@@ -10,10 +10,12 @@ from google.adk.models.google_llm import Gemini
 from google.adk.tools import AgentTool, BaseTool, FunctionTool, ToolContext
 from google.adk.tools.google_search_tool import GoogleSearchTool
 from google.adk.utils import _schema_utils as _adk_schema_utils
+from google.genai import types as genai_types
 from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.agents import prompts, style_tags, switches
-from agentic_librarian.agents.schemas import Targets
+from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets
+from agentic_librarian.chat.interactions import INTERACTIONS_API_SETTING, interactions_api_allowed
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.llm_retry import RETRY_OPTIONS
@@ -79,6 +81,15 @@ def model_for(agent: Literal["librarian", "analyst", "critic"]) -> str:
     return os.environ.get(_AGENT_MODEL_SETTINGS[agent]) or os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
 
 
+def _switched_on(setting: str) -> bool:
+    """Whether an evaluation-only switch is set to ``on``; unset, blank or any other value is off.
+
+    Read when the mesh is built, like ``model_for``. Production sets neither switch, so with
+    both unset the mesh is built exactly as before them.
+    """
+    return os.environ.get(setting, "").strip().lower() == "on"
+
+
 def _grounding_model() -> str:
     """Generative model for grounded web discovery (the Explorer): the same model as the grounded
     scouts (core/tiers.grounding_model_name; GROUNDING_MODEL, then EXPLORER_MODEL for back-compat)."""
@@ -106,10 +117,47 @@ def _log_explorer_search(callback_context, llm_response) -> None:
     return None
 
 
+_warned_interactions_ignored = False
+
+
+def librarian_uses_interactions_api() -> bool:
+    """Whether the evaluation-only ``CHAT_INTERACTIONS_API`` switch is on (GH #193).
+
+    On, the Librarian's model calls go through Gemini's Interactions API; the specialists stay
+    on generate_content, since each AgentTool call runs them in a fresh nested session and there
+    is nothing to chain. Read when the mesh is built, and by the eval's opener, which keeps the
+    interaction ids between turns (``chat/interactions.py``).
+
+    The variable counts only in a process that called ``allow_interactions_api`` (the eval):
+    Google retains Interactions API conversations, and this mesh also serves the web chat. Set
+    anywhere else it is ignored with one warning, never an error, so a stray variable cannot
+    take the chat down.
+    """
+    global _warned_interactions_ignored
+    if not _switched_on(INTERACTIONS_API_SETTING):
+        return False
+    if interactions_api_allowed():
+        return True
+    if not _warned_interactions_ignored:
+        _warned_interactions_ignored = True
+        logger.warning(
+            "%s=on is ignored: the Interactions API is allowed only in the eval process", INTERACTIONS_API_SETTING
+        )
+    return False
+
+
 def _gemini(model_name: str) -> Gemini:
     """Wrap a model id in an ADK Gemini model carrying the shared transient-error retry config, so
     every mesh agent rides through 429/5xx demand spikes instead of crashing the run (REC-020)."""
     return Gemini(model=model_name, retry_options=RETRY_OPTIONS)
+
+
+def _interactions_gemini(model_name: str) -> Gemini:
+    """``_gemini`` on Gemini's Interactions API: the Librarian's model with CHAT_INTERACTIONS_API on.
+
+    A separate function so the switch-off path still calls ``_gemini`` exactly as before.
+    """
+    return Gemini(model=model_name, retry_options=RETRY_OPTIONS, use_interactions_api=True)
 
 
 # --- SPECIALIST AGENTS ---
@@ -144,6 +192,17 @@ class ExplorerAgent(LlmAgent):
     """The Scout. External web discovery via grounded search (ADR-035)."""
 
     def __init__(self):
+        extra: dict[str, Any] = {}
+        if _switched_on("CHAT_EXPLORER_LIST"):
+            # Evaluation only. The schema goes in the request config, not output_schema, which ADK
+            # enforces through function calling and so cannot share a request with the built-in
+            # search. ADK refuses response_schema here but not response_json_schema. The eval's paid
+            # smoke (run 5493a2b6586f45ba836df2cae6c770c4, 2026-12-16) showed ADK 2.14.1 and the
+            # Gemini API both accept it with search kept: both Explorer answers were Discoveries JSON.
+            extra["generate_content_config"] = genai_types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_json_schema=Discoveries.model_json_schema(),
+            )
         super().__init__(
             model=_gemini(_grounding_model()),
             name="Explorer",
@@ -156,6 +215,7 @@ class ExplorerAgent(LlmAgent):
             tools=[GoogleSearchTool(bypass_multi_tools_limit=True)],
             output_key="discoveries",
             after_model_callback=_log_explorer_search,
+            **extra,
         )
 
 
@@ -248,7 +308,11 @@ class LibrarianAgent(LlmAgent):
 
     def __init__(self, analyst, explorer, critic):
         super().__init__(
-            model=_gemini(model_for("librarian")),
+            model=(
+                _interactions_gemini(model_for("librarian"))
+                if librarian_uses_interactions_api()
+                else _gemini(model_for("librarian"))
+            ),
             name="Librarian",
             description="The entry point for users. Orchestrates the recommendation process.",
             instruction=ADK_LIBRARIAN_INSTRUCTION,
@@ -278,7 +342,8 @@ def create_agent_mesh():
     """Initializes and connects the agents using the AgentTool delegation pattern."""
     analyst = AnalystAgent()
     explorer = ExplorerAgent()
-    critic = CriticAgent()
+    # CHAT_CRITIC_VERDICT=on (evaluation only): the Librarian then receives the verdict JSON.
+    critic = CriticAgent(output_schema=CriticVerdict if _switched_on("CHAT_CRITIC_VERDICT") else None)
 
     # The Librarian is initialized with its staff of specialists
     librarian = LibrarianAgent(analyst=analyst, explorer=explorer, critic=critic)

@@ -132,3 +132,23 @@ def test_an_error_building_the_runner_is_not_wrapped(spy: _Spy) -> None:
         asyncio.run(GeminiChatBackend(build_runner=build).open(_request()))  # type: ignore[arg-type]
     assert raised.value is boom and raised.value.__cause__ is None
     assert spy.calls == []
+
+
+def test_a_previous_interaction_id_is_passed_to_astart_conversation(spy: _Spy) -> None:
+    """Eval only (CHAT_INTERACTIONS_API): the id is Gemini's, so it is the backend's keyword,
+    never a TurnRequest field."""
+    asyncio.run(GeminiChatBackend(build_runner=lambda: FAKE_RUNNER, previous_interaction_id="int-7").open(_request()))
+    expected = {
+        "user_id": "u1",
+        "runner": FAKE_RUNNER,
+        "session_id": "ab12",
+        "history": HISTORY,
+        "on_event": _on_event,
+        "previous_interaction_id": "int-7",
+    }
+    assert spy.calls == [expected]
+
+
+def test_without_a_previous_interaction_id_the_call_is_exactly_todays(spy: _Spy) -> None:
+    asyncio.run(GeminiChatBackend(previous_interaction_id=None).open(_request()))
+    assert "previous_interaction_id" not in spy.calls[0]

@@ -639,7 +639,16 @@ password, an address or a real reader's data:
 - `EVAL_READER_A_EMAIL` / `EVAL_READER_B_EMAIL`: the two consenting readers' prod emails (`readers copy`).
 - `EVAL_ADMIN_URL`: the local Postgres maintenance database. When unset it is built from
   `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_PORT` on the `postgres` database.
-- `MLFLOW_TRACKING_URI`: the local MLflow store (`run`, `report`).
+- `MLFLOW_TRACKING_URI`: the local MLflow store (`run`, `report`, `judge`, `label`, `agreement`,
+  `compare`).
+- `JUDGE_REAL_READERS`: `send` or `none`. It overrides `real_readers` in
+  `evals/rubrics/judge.toml` (`send`, the owner's decision of 2026-12-16). With `none`, `judge`
+  makes no call for the two real readers' cases and builds no prompt for them, and `run` leaves
+  their evidence span without text.
+- `judge` needs the `claude` extra (`uv sync --locked --extra dev --extra claude`) and the owner's
+  Claude sign-in. It refuses to start while `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL` or any `CLAUDE_CODE_USE_*` variable is set, because each would send the
+  judge's calls somewhere other than that sign-in. The judge model is pinned in `judge.toml`.
 
 First-time setup, in order:
 1. `db snapshot --dry-run`: prints prod's revision and catalog row counts; copies nothing.
@@ -649,8 +658,124 @@ First-time setup, in order:
 4. `readers copy --yes`: copies the real readers not yet in the template; prints four counts each.
 5. `readers seed`: seeds every persona in `evals/personas/` not yet in the template, on the
    template's recorded seed date; prints each persona's resolved and unresolved books.
-6. `cases check`: validates personas and cases (no database); prints counts per tag and reader
+6. `readers holdout`: makes the hold-out variant of every reader of a hold-out case (local only,
+   counts printed; ADR-102). A variant is never re-made; a run whose hold-out case has no variant is
+   refused before anything is charged.
+7. `cases check`: validates personas and cases (no database); prints counts per tag and reader
    and the case-set hash.
+
+The full sequence for a comparison, each command ending with a `Next:` line naming the next one with
+the run ids filled in:
+`run` (once for the baseline with `--comparison NAME`, once per candidate configuration under the same
+name) → `report <run ids>` → `judge <run ids>` (Claude on the owner's subscription; prints an estimated
+duration first: hours for a full set) → `label <run ids>` (a review queue in the MLflow UI; the owner
+labels there) → `agreement <run ids>` → `compare --comparison NAME --candidate-config <configuration>`.
+What a run leaves in MLflow: run tags `eval.config`, `eval.comparison` (when given), `eval.role`,
+`eval.case_set`, `eval.git`, and a one-line description; per case trace the tags `reader`, `config`,
+`repeat`, `comparison` (when given) and `eval.conversation` (the readable conversation, cut to the tag
+limit), the conversation as Markdown in the trace's response preview and the case and first message
+in its request preview (1000 characters each, local store only: they hold the reader's text), and a
+`review_evidence` child span: per rubric, exactly the input the judge pass builds its prompt from
+(`rubrics.prepare_judge_call`), plus Markdown for the owner. `label` saves the experiment custom view
+"Judge evidence" (`label --install-view` alone does only that), which shows that span in the review
+pane with no verdict; `label` writes the `eval.review.<rubric>` tag only on traces without the span or
+whose span differs from what the judge is given at labelling time, and queues those pairs apart in
+`label-<date>-<rubric>-tag` (their evidence is read through "View full trace", which is not blind).
+Like `judge`, `label` refuses runs whose persona files changed since the run unless
+`--allow-changed-personas` (use it only if the judge pass judged them with today's files). The owner
+reads each question by its plain name (`labels.OWNER_NAMES`), never `judge.<rubric>`, except as the
+title MLflow's pane gives the question. With an `http(s)` tracking URI,
+`run` prints each run's link.
+
+**Agreement is counted across the whole experiment**: an owner's label on any trace of the
+experiment counts toward its rubric's trust, so trust carries across case sets and configurations at
+one rubric version, rubric file, judge model and prompt format (`agreement --these-runs-only` narrows
+it).
+
+**Where the owner labels, and the agreement step (ADR-106).** `label` prints each queue's name and
+link. The queues are in the MLflow UI under the runs' experiment, on its review-queue page
+(`<server>/#/experiments/<id>/review-queue?selectedQueueId=<queue>`): one per question, named
+`label-<date>[-<comparison>]-<rubric>`, plus `-tag` queues (above) and, with `--comparison`, a
+`-preference` queue. In a queue, choose the "Judge evidence" view; do not open "View full trace"
+before answering, because it shows the judge's answer. After labelling, `agreement <run ids>` prints
+per question: labels compared, agreed, cannot tell (left out of both), labels without a counting
+verdict, stale labels, the four owner/judge counts, and how many labelled cases are real readers'
+(a count only). It reads the store and writes nothing. A judge's scores are **checked** at 10 or
+more compared labels with 80% or more agreeing (`labels.TRUST_MIN_LABELS`,
+`TRUST_MIN_AGREEMENT`); otherwise `report` and `compare` show them as "unchecked". Status on 2026-12-25: `matches_move` (92% of 38) and `meets_case_note` (85% of 13) are
+checked; `customized` (65% of 17) and `justification_supported` (67% of 21) are under the bar, after the
+owner's second pass over both queues (ADR-106 has both measurements);
+`stays_on_task` has 6 labels, all agreeing, which is under the minimum. A rubric under the bar gets
+a new version file, its own `judge` pass and a fresh labelling pass (`evals/rubrics/README.md`);
+that is not done yet.
+
+**Known limit: the `-preference` queue cannot be used as built.** It holds only the candidate's
+traces and asks for a choice against the base run's trace, which nothing on the screen shows or
+links. No preference has been recorded; no fix is decided.
+
+`judge` asks the Claude CLI not to save a session transcript (`--no-session-persistence`); the CLI's
+help says the flag works only with `--print`, so that it holds in the SDK's mode is an observed fact:
+the operator-run live test (`test_evals_judging_live.py`, which compares transcript file names before
+and after one call) passed on the installed CLI on 2026-12-17. Run it again after any upgrade of the
+`claude` CLI or `claude-agent-sdk`; until it passes on the new version, assume each judge call leaves
+a transcript under `~/.claude/projects/`.
+
+Two evaluation-only switches, read when the mesh is built and OFF unless set to `on` (production
+sets neither): `CHAT_CRITIC_VERDICT` gives the chat Critic `output_schema=CriticVerdict`, so the
+Librarian receives verdict JSON (a prose answer becomes ADR-099's error result); `CHAT_EXPLORER_LIST`
+gives the Explorer a `generate_content_config` asking for `Discoveries` JSON, search kept. The paid
+smoke (run 5493a2b6586f45ba836df2cae6c770c4, 2026-12-16) showed ADK 2.14.1 and the Gemini API both
+accept the Explorer's schema together with search: both Explorer answers were `Discoveries` JSON and
+neither ADK nor the API refused. Candidate configurations: `evals/configs/critic-verdict.toml`, `explorer-list.toml`; each
+is `baseline.toml` plus its one setting. `baseline.toml` is production's models (Librarian and
+Explorer on `gemini-3.5-flash-lite`).
+
+**First comparison (`base-20261217`, 2026-12-17; ADR-106, issue #193): neither candidate is
+adopted.** `critic-verdict` gave no gain and was 1.8 s slower per message step; `explorer-list` was
+mixed on small case counts. Both switches stay in the code, off.
+
+`CHAT_READER_PROFILE` (ADR-103) is not a setting the eval knows yet: a configuration that sets it is
+refused, a run does not record it, and a run is not refused when it is set in the environment. Keep
+it unset when running the eval.
+
+A third evaluation-only switch, `CHAT_INTERACTIONS_API`, puts the Librarian's model on Gemini's
+Interactions API (`Gemini(use_interactions_api=True)`; the specialists are unchanged). **It is honoured
+only in a process that allowed it in code**: `librarian_uses_interactions_api()` needs the variable set
+to `on` AND `chat.interactions.allow_interactions_api()` called, which only the eval's opener does. Set
+anywhere else (the web service included) it is ignored with one warning, because the mesh is shared
+and this switch makes Google retain what is sent. The eval's opener keeps each conversation's newest
+Librarian interaction id in the eval process's memory only (`chat/interactions.py`, no table, no
+migration) and seeds it on the last replayed Librarian reply, which is where ADK 2.14.1 looks for it
+(`flows/llm_flows/context/_interactions.py`); ADK then sends only the current turn. The eval records
+each model call's request-side `previous_interaction_id` (a before-model callback, eval path only), and
+the report's "Chained Librarian turns" line counts turns whose first Librarian request continued the
+previous turn's interaction (0 for every run with the switch off). Configuration:
+`evals/configs/interactions.toml`.
+
+**A different context, not only a transport.** From turn 2 the chained Librarian's context is Google's
+stored chain, not the app's history: earlier turns' tool calls and results (specialists' replies,
+candidate lists, intermediate steps) and every earlier turn's app thread note (prefixed to what the
+agent receives, never stored, so all the stale notes are there as well as the current one); no seed
+limit or 30-message window; and never the app's seeded history. Quality and cost differences against
+the baseline therefore mix a transport effect with a context effect and cannot be put down to the
+transport alone.
+
+**Retention.** An Interactions run sends every selected case to Google to be retained there: ADK 2.14.1
+sends no `store` field and cannot set one (checked in the installed source), so the API default
+applies, which google-genai 2.34.0 documents as `store=True`; the retention period is Google's default,
+per Google's documentation (55 days as of the plan; not re-verified). **The owner approved on
+2026-12-17 sending both consenting real readers' eval cases in Interactions runs**, retained at Google
+like every other case. The approval covers the eval only: turning the switch on for the web app (real
+readers' live chat) remains a separate decision, and the code blocks it through the permission above.
+The report also shows model calls without usage (zero input tokens, priced at $0) and input + output
+against the total token count as recorded (the API's, or ADK's own input + output when the API omits
+it), for all agents and for the Librarian alone.
+
+**Smoke result: no saving.** The paid smoke (run f05dadae73c74edb9515773aba4636e0, 2026-12-17,
+`interactions.toml`, the 8 multi-turn cases, one repeat) chained all 12 later turns but billed no less
+input: Librarian input per later-turn step 48,169 tokens against 46,283 with replayed history, and per
+call 14,098 against 10,414; tool use was worse on that small sample. `interactions.toml` is therefore
+left out of the first comparison (its header says so).
 
 Routine run:
 1. `cases check`.
@@ -668,16 +793,28 @@ Routine run:
    naming a case id, a step, an error's type, counts or dollars. It ends by printing the MLflow run ids (one per repeat).
    **The run log may contain real readers' book names.** It stays on this machine (the
    directory is private to your user where the OS supports it). Never paste it into an issue,
-   a PR or chat, and never share it.
+   a PR or chat, and never share it. The judge log (`~/.shelfwright-eval/logs/judge-*.log`, written
+   while `judge` runs) is private for the same reason: a third-party error line in it can quote a
+   fragment of a judge's answer, which can name a real reader's books.
    - **To stop a run, press Ctrl-C once, then wait** (up to 6 minutes: one turn timeout plus 60 s)
      while the cases under way finish their current step; the terminal says how many and for how
      long. Do not press it again.
    - **Run one `librarian-eval` process at a time**: the spend ledger's reads are not locked
-     against another process's writes.
+     against another process's writes, and a `judge` pass reading a real reader's profile holds a
+     session on the template, which makes a concurrent `run`'s `CREATE DATABASE ... TEMPLATE` fail
+     (loudly, before any case runs).
 3. `report <run id>...`: markdown summary (cases read per run, prompt versions and digests,
    pass rates per scorer and tag, spread across repeats, cost and speed, persona overlap).
    Real readers' cases appear as counts only. It refuses a run MLflow cannot read or that has
    no case, and warns when repeats of one configuration read different numbers of cases.
+
+**One comparison name, one base, any number of candidates.** The baseline runs once under a
+comparison name (`run --config evals/configs/baseline.toml --comparison NAME`, role `base`), and each
+candidate configuration runs under the same name (role `candidate`). The candidate side then holds
+several configurations, so read each against the base with
+`compare --comparison NAME --candidate-config <configuration name>` (the runs' `eval.config` tag).
+Without `--candidate-config`, a name whose candidate side holds more than one configuration is refused,
+listing the configurations and the option to add.
 
 With a local (sqlite) `MLFLOW_TRACKING_URI`, MLflow writes run artifacts (each run's prompt
 files) to `./mlruns` in the directory the command runs from, for a new experiment; `run` says
@@ -686,7 +823,8 @@ so. `mlruns/` is git-ignored.
 Commands that need the template take `--template eval_base_<id>`; without it they use the
 newest one and say which. `db clone --as eval_<name>` copies the template; `db drop
 eval_run_<...>` removes a kept run database (templates are refused). The spend ledger is
-`~/.shelfwright-eval/spend.json`; caps are $15 per comparison and $60 per month (`evals/config.py`).
+`~/.shelfwright-eval/spend.json`; caps are $15 per comparison and $60 per month (`evals/config.py`),
+and each configuration's own cap is `max_usd = 8.0` (a full run of the 47 cases estimates $6.32).
 
 ## Dormant chat conversations (ADR-097, GH #264)
 - **Last activity** = newest message's time (conversation's creation time if it has none).

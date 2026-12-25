@@ -31,6 +31,7 @@ from opentelemetry.trace import NoOpTracer, ProxyTracer
 from agentic_librarian.evals import tracing
 from agentic_librarian.evals.records import ModelCall, calls_from_trace
 from agentic_librarian.evals.tracing import (
+    INTERACTION_ID_ATTRIBUTE,
     MODEL_VERSION_ATTRIBUTE,
     SEARCH_QUERIES_ATTRIBUTE,
     TracingConfigError,
@@ -203,9 +204,13 @@ def test_adk_tracer_not_yet_bound_or_bound_to_mlflow_is_accepted(
 # --- record_model_facts ---------------------------------------------------------------------
 
 
-def _response(version: str | None, queries: list[str] | None, *, partial: bool = False) -> SimpleNamespace:
+def _response(
+    version: str | None, queries: list[str] | None, *, partial: bool = False, interaction_id: str | None = None
+) -> SimpleNamespace:
     meta = None if queries is None else SimpleNamespace(web_search_queries=queries)
-    return SimpleNamespace(model_version=version, grounding_metadata=meta, partial=partial)
+    return SimpleNamespace(
+        model_version=version, grounding_metadata=meta, partial=partial, interaction_id=interaction_id
+    )
 
 
 class _Exploding:
@@ -244,6 +249,21 @@ def test_model_facts_append_one_entry_per_model_call_on_the_agent_span() -> None
     assert attributes[MODEL_VERSION_ATTRIBUTE] == ("gemini-3.5-flash-lite-001", "", "gemini-3.5-flash-lite-002")
     # -1: the response carried no grounding record at all (not searched, or not reported).
     assert attributes[SEARCH_QUERIES_ATTRIBUTE] == (2, -1, 0)
+
+
+def test_record_model_facts_appends_interaction_id() -> None:
+    attributes = _record_on_one_span(
+        _response("gemini-x", ["q"], interaction_id="ix-9"),
+        _response("gemini-x", None),
+        _response("gemini-x", None, partial=True, interaction_id="ix-partial"),
+        # A response object with no such field at all (not an Interactions response).
+        SimpleNamespace(model_version="gemini-x", grounding_metadata=None, partial=False),
+    )
+
+    # "" for "none": sequence attributes hold no None. One entry per call, aligned with the others.
+    assert attributes[INTERACTION_ID_ATTRIBUTE] == ("ix-9", "", "")
+    assert len(attributes[INTERACTION_ID_ATTRIBUTE]) == len(attributes[MODEL_VERSION_ATTRIBUTE]) == 3
+    assert len(attributes[SEARCH_QUERIES_ATTRIBUTE]) == 3
 
 
 def test_model_facts_never_raise() -> None:
@@ -307,3 +327,68 @@ def test_a_second_experiment_is_refused_without_printing_the_tracking_uris_crede
     message = str(raised.value)
     assert "https://mlflow.example.invalid" in message
     assert "hunter2" not in message and "user" not in message and "t0k" not in message and "/path" not in message
+
+
+# --- the request's previous interaction id and the response's total (Task 11 fix round 1) -------
+
+
+def _usage_response(interaction_id: str | None, total: int | None) -> SimpleNamespace:
+    response = _response("gemini-x", None, interaction_id=interaction_id)
+    response.usage_metadata = SimpleNamespace(total_token_count=total)
+    return response
+
+
+def test_each_calls_request_previous_id_and_total_are_appended_beside_its_response_facts() -> None:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    with provider.get_tracer("test").start_as_current_span("invoke_agent Librarian"):
+        assert tracing.record_request_facts(None, SimpleNamespace(previous_interaction_id="ix-0")) is None
+        record_model_facts(None, _usage_response("ix-1", 130))
+        # A call whose model raised: its request was noted, no response came back.
+        tracing.record_request_facts(None, SimpleNamespace(previous_interaction_id="ix-lost"))
+        tracing.record_request_facts(None, SimpleNamespace(previous_interaction_id=None))
+        record_model_facts(None, _usage_response("ix-2", None))
+        # No request callback ran before this one (as when it is not attached).
+        record_model_facts(None, _usage_response("", 7))
+    (span,) = exporter.get_finished_spans()
+    attributes = dict(span.attributes or {})
+
+    assert attributes[tracing.PREVIOUS_INTERACTION_ID_ATTRIBUTE] == ("ix-0", "", "")
+    assert attributes[tracing.TOTAL_TOKENS_ATTRIBUTE] == (130, -1, 7)
+    assert attributes[INTERACTION_ID_ATTRIBUTE] == ("ix-1", "ix-2", "")
+    assert len(attributes[MODEL_VERSION_ATTRIBUTE]) == 3
+
+
+def test_request_facts_never_raise_and_need_a_recording_span() -> None:
+    class _Exploding:
+        @property
+        def previous_interaction_id(self) -> str:
+            raise RuntimeError("no")
+
+    assert tracing.record_request_facts(None, SimpleNamespace(previous_interaction_id="ix")) is None
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    with provider.get_tracer("test").start_as_current_span("invoke_agent Librarian"):
+        assert tracing.record_request_facts(None, _Exploding()) is None
+        record_model_facts(None, _usage_response("ix-1", 1))
+    (span,) = exporter.get_finished_spans()
+    assert dict(span.attributes or {})[tracing.PREVIOUS_INTERACTION_ID_ATTRIBUTE] == ("",)
+
+
+def test_adk_sets_the_requests_previous_id_before_the_before_model_callbacks_run() -> None:
+    """The hook choice rests on ADK 2.14.1's order: every request processor (the Interactions
+    one included) in _preprocess_async, then call_llm_async, which runs the before-model
+    callbacks. Read from the installed source, so an ADK upgrade that reorders it fails here."""
+    import inspect
+
+    from google.adk.flows.llm_flows import base_llm_flow
+    from google.adk.flows.llm_flows.core import _model_call
+    from google.adk.models.llm_request import LlmRequest
+
+    step = inspect.getsource(base_llm_flow.BaseLlmFlow._run_one_step_async)
+    assert step.index("self._preprocess_async(") < step.index("self._call_llm_async(")
+    call = inspect.getsource(_model_call.call_llm_async)
+    assert call.index("_handle_before_model_callback(") < call.index("generate_content_async(")
+    assert "previous_interaction_id" in LlmRequest.model_fields

@@ -33,7 +33,7 @@ from sqlalchemy.pool import NullPool
 
 from agentic_librarian.db.models import User
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.evals import terminal
+from agentic_librarian.evals import evidence, review, terminal
 from agentic_librarian.evals.cases import Case, case_set_hash
 from agentic_librarian.evals.config import (
     COMPARISON_CAP_USD,
@@ -46,19 +46,36 @@ from agentic_librarian.evals.config import (
     SpendLedger,
     apply_config,
     check_budget,
+    crlf_to_lf,
     estimate_usd,
     load_prices,
     run_cost,
     step_estimate_usd,
+    text_sha256,
 )
+from agentic_librarian.evals.constants import AMBIENT_SETTINGS as _AMBIENT_SETTINGS
 from agentic_librarian.evals.constants import DEFAULT_PERSONAS, DEFAULT_PRICES, REPO_ROOT
 from agentic_librarian.evals.errors import CasesStillRunningError, EvalInputError
 from agentic_librarian.evals.guard import assert_eval_database
+from agentic_librarian.evals.holdout import HOLDOUT_COMMAND, HOLDOUT_SUFFIX, template_key
 from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.readers import read_seeded_on
 from agentic_librarian.evals.records import MESSAGE_ERROR_KINDS, CaseRecord
+from agentic_librarian.evals.rubrics import (
+    DEFAULT_RUBRICS,
+    JUDGE_SETTINGS_FILE,
+    Rubric,
+    load_judge_settings,
+    load_rubrics,
+)
 from agentic_librarian.evals.runner import not_run_steps, run_case
-from agentic_librarian.evals.snapshot import RUN_PREFIX, create_run_database, drop_run_database, read_manifest
+from agentic_librarian.evals.snapshot import (
+    RUN_PREFIX,
+    create_run_database,
+    drop_run_database,
+    migrate_run_database,
+    read_manifest,
+)
 from agentic_librarian.evals.tracing import configure_tracing
 from agentic_librarian.evals.usage_check import compare_usage, read_usage
 
@@ -91,6 +108,10 @@ _COMPLETION_ENQUEUE_MODULE = "agentic_librarian.enrichment.edition_fill"
 
 class MissingTemplateReaderError(LookupError):
     """A case names a reader the eval template has no template user for."""
+
+
+class MissingHoldoutVariantError(MissingTemplateReaderError):
+    """A hold-out case's reader has no hold-out variant in the template (``librarian-eval readers holdout``)."""
 
 
 class UnmeasuredCallsError(RuntimeError):
@@ -333,16 +354,9 @@ def _git_state() -> tuple[str, bool]:
     return head.stdout.strip(), bool(status.stdout.strip())
 
 
-# Settings the chat path reads at run time that no configuration field names; logged as
-# env.<NAME> (or "(unset)") so two runs that differ in one of them can be told apart.
-AMBIENT_SETTINGS = (
-    "WEB_FALLBACK_MODE",
-    "PITCH_COOLDOWN_DAYS",
-    "CHAT_HISTORY_SEED_LIMIT",
-    "STYLE_SCOUT_MODE",
-    "GROUNDED_TRANSPORT",
-    "ADK_MAX_LLM_CALLS",
-)
+# Logged as env.<NAME> (or "(unset)") so two runs that differ in one of them can be told apart.
+# Defined in constants.py (config.py checks configuration settings against it).
+AMBIENT_SETTINGS = _AMBIENT_SETTINGS
 # Where ADK and the scouts find the Gemini key, in the order they look (google-genai reads
 # GOOGLE_API_KEY first; agents/runtime.py fills it from the others when both are unset).
 GEMINI_KEY_SOURCES = ("GOOGLE_API_KEY", "GEMINI_API_KEY", "GOOGLE_SEARCH_API_KEY")
@@ -350,10 +364,10 @@ UNSET = "(unset)"
 
 
 def _files_sha256(paths: Sequence[Path]) -> str:
-    """One digest over files' names and bytes, in name order."""
+    """One digest over files' names and bytes (CRLF read as LF, ``config.crlf_to_lf``), in name order."""
     digest = hashlib.sha256()
     for path in sorted(paths, key=lambda p: p.name):
-        digest.update(path.name.encode("utf-8") + b"\0" + path.read_bytes() + b"\0")
+        digest.update(path.name.encode("utf-8") + b"\0" + crlf_to_lf(path.read_bytes()) + b"\0")
     return digest.hexdigest()
 
 
@@ -421,17 +435,31 @@ def _template_reader_counts(url: str, users: Mapping[str, UUID]) -> dict[str, tu
 
 
 def _template_readers(url: str, readers: Sequence[str]) -> tuple[dict[str, UUID], date]:
-    """The template user id of every reader, and the template's seed date.
+    """The template user id of every template key, and the template's seed date.
+
+    ``readers`` are template keys (``holdout.template_key``): a reader's own key, or its
+    hold-out variant's for a hold-out case.
 
     Raises:
-        MissingTemplateReaderError: Naming every reader with no template user, or when the
-            template was never seeded.
+        MissingHoldoutVariantError: Naming every reader whose hold-out variant is missing,
+            and the command that makes it, when nothing else is missing.
+        MissingTemplateReaderError: Naming every reader with no template user (and any
+            missing variant), or when the template was never seeded.
     """
     emails = {key: template_email(key) for key in readers}
     found = _template_reader_ids(url, list(emails.values()))
     missing = sorted(key for key, email in emails.items() if email not in found)
-    if missing:
-        raise MissingTemplateReaderError(f"the template has no template user for: {', '.join(missing)}")
+    plain = [key for key in missing if not key.endswith(HOLDOUT_SUFFIX)]
+    variants = [key.removesuffix(HOLDOUT_SUFFIX) for key in missing if key.endswith(HOLDOUT_SUFFIX)]
+    problems = [f"the template has no template user for: {', '.join(plain)}"] if plain else []
+    if variants:
+        problems.append(
+            f"the template has no hold-out variant for: {', '.join(variants)}; make it with"
+            f" `{HOLDOUT_COMMAND} --readers {','.join(variants)}`"
+        )
+    if problems:
+        error = MissingTemplateReaderError if plain else MissingHoldoutVariantError
+        raise error("; ".join(problems))
     seeded_on = _seeded_on(url)
     if seeded_on is None:
         raise MissingTemplateReaderError("the template has no seeded_on date: seed its readers first")
@@ -546,6 +574,49 @@ def _record_usd(record: CaseRecord, cases: Mapping[str, Case], config: EvalConfi
         return sum(step_estimate_usd(step, config, prices) for step in cases[record.case_id].steps)
 
 
+def _set_preview(record: CaseRecord, case: Case) -> None:
+    """Put the readable conversation on the active trace; a failure costs the preview only."""
+    import mlflow
+
+    try:
+        mlflow.update_current_trace(
+            request_preview=review.case_request_preview(record, case),
+            response_preview=review.case_preview(record, case),
+            # Trace-level only (never a run tag): it holds the conversation text.
+            tags={"eval.conversation": review.case_conversation(record, case)},
+        )
+    except Exception:  # noqa: BLE001 - the case was paid for; the record still reaches the trace's outputs
+        # No exc_info: the traceback could quote the conversation text.
+        logger.warning("could not set the preview of case %s", case.id)
+
+
+class EvidenceContext:
+    """What a run's review evidence is built from: the rubrics, the profiles and ``real_readers``.
+
+    Read once before any case runs (``evidence.run_profiles``), so the cases' threads only read it.
+    """
+
+    def __init__(self, rubrics: Mapping[str, Rubric], profiles: Mapping[str, str], real_readers: str) -> None:
+        self.rubrics = rubrics
+        self.profiles = profiles
+        self.real_readers = real_readers
+
+
+def _write_evidence(record: CaseRecord, case: Case, context: EvidenceContext | None) -> None:
+    """Write the case's ``review_evidence`` span; a failure costs the span only (the case was paid for)."""
+    if context is None:
+        return
+    try:
+        # The record as the judge reads it back from the root span's outputs.
+        stored = CaseRecord.from_dict(record.to_dict())
+        evidence.write_evidence_span(
+            evidence.build_evidence(stored, case, context.rubrics, context.profiles, context.real_readers)
+        )
+    except Exception as error:  # noqa: BLE001 - the record still reaches the trace's outputs
+        # The type only: a message or traceback could quote the conversation.
+        logger.warning("could not write the review evidence of case %s (%s)", case.id, type(error).__name__)
+
+
 def _predict_fn(
     cases: Mapping[str, Case],
     template_users: dict[str, UUID],
@@ -554,6 +625,9 @@ def _predict_fn(
     control: _RunControl,
     config: EvalConfig,
     prices: Prices,
+    repeat: int = 1,
+    comparison: str | None = None,
+    evidence_context: EvidenceContext | None = None,
 ) -> tuple[Callable[[str], dict], list[CaseRecord]]:
     """evaluate's ``predict_fn`` (one ``case`` trace per call) and the list it fills.
 
@@ -568,11 +642,17 @@ def _predict_fn(
     @mlflow.trace(name="case", span_type="CHAIN")
     def predict_fn(case_id: str) -> dict:
         case = cases[case_id]
+        trace_tags = {"reader": case.reader, "config": config.name, "repeat": str(repeat)}
+        if comparison:
+            trace_tags["comparison"] = comparison
+        mlflow.update_current_trace(tags=trace_tags)
         refused = control.enter()
         if refused is not None:
             record = CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(not_run_steps(case, 0, refused)))
             with lock:
                 records.append(record)
+            _set_preview(record, case)
+            _write_evidence(record, case, evidence_context)
             return record.to_dict()
         usd = 0.0
         try:
@@ -589,6 +669,8 @@ def _predict_fn(
                 records.append(record)
         finally:
             control.leave(usd)
+        _set_preview(record, case)
+        _write_evidence(record, case, evidence_context)
         return record.to_dict()
 
     return predict_fn, records
@@ -608,6 +690,11 @@ def run_suite(
     ledger: SpendLedger | None = None,
     personas_dir: Path = DEFAULT_PERSONAS,
     in_flight: InFlight | None = None,
+    comparison: str | None = None,
+    role: str = "candidate",
+    experiment_ids: dict[str, str] | None = None,
+    rubrics_dir: Path = DEFAULT_RUBRICS,
+    real_profile: Callable[[str, str], str] | None = None,
 ) -> list[str]:
     """Run every case ``config.repeats`` times, one MLflow evaluation run per repeat.
 
@@ -638,13 +725,26 @@ def run_suite(
     ends with cases in flight the run raises ``CasesStillRunningError`` unless a later fault
     replaces it.
 
+    Each run database is migrated to this tree's Alembic head right after it is copied
+    (``snapshot.migrate_run_database``; the revision is the parameter ``alembic_head``); a
+    template at a revision this tree does not know stops the repeat before any case runs and
+    before anything is charged. Every run is tagged ``eval.config``, ``eval.comparison`` (when
+    given), ``eval.role``, ``eval.case_set`` and ``eval.git`` and described in one line
+    (``review.run_tags``, ``review.run_description``); every case trace is tagged ``reader``,
+    ``config``, ``repeat`` and ``comparison`` (when given) and carries the readable
+    conversation as its response preview, the case and first message as its request preview,
+    and a ``review_evidence`` child span holding, per rubric of ``rubrics_dir``, what the judge
+    pass will be given (``evidence.build_evidence``; local store only: all of it holds the
+    reader's text). The profiles for that span are read before the first run database is copied
+    (the persona files, and a real reader's rows in the template through ``real_profile``).
+
     Run parameters (names are stable; reports read them): ``config.name``,
     ``config.backend``, ``config.repeats``, ``config.workers``, ``config.max_usd``,
     ``config.turn_timeout_seconds``, ``models.<agent>``, ``settings.<key>``,
     ``git_revision``, ``git_dirty``, ``snapshot_id``, ``case_set_hash``, ``today``,
-    ``seeded_on``, ``template``, ``personas_sha256`` (the persona files),
+    ``seeded_on``, ``template``, ``alembic_head``, ``personas_sha256`` (the persona files),
     ``template_readers_sha256`` (each case reader's template row counts), ``prices_sha256``
-    (the prices file's bytes), ``env.<NAME>`` for each ``AMBIENT_SETTINGS`` entry,
+    (the prices file's bytes; both file digests read CRLF as LF, ``config.crlf_to_lf``), ``env.<NAME>`` for each ``AMBIENT_SETTINGS`` entry,
     ``gemini_key.source`` and ``gemini_key.sha256_8`` (never the key), and for
     each chat prompt (``analyst``, ``explorer``, ``critic``, ``critic_verdict``,
     ``librarian``) ``prompt.<name>.version`` and ``prompt.<name>.sha256``. Each prompt's
@@ -670,13 +770,23 @@ def run_suite(
         personas_dir: The persona files, whose digest is a run parameter.
         in_flight: Says whether a case is in flight; pass the one the caller's own
             restorations ask (``cli.run_logging``). A new one when None.
+        comparison: Names the comparison the runs belong to (``review.check_comparison``);
+            becomes the run tag ``eval.comparison`` and the trace tag ``comparison``.
+        role: ``base`` or ``candidate``: the run tag ``eval.role``.
+        experiment_ids: Filled with each finished run's experiment id, by run id, so the caller
+            can link to the runs without asking the tracking server again.
+        rubrics_dir: The rubric files and ``judge.toml`` the review evidence is built with.
+        real_profile: ``(template, reader key) -> profile`` for the real readers' evidence;
+            the judge pass's own loader on ``admin_url`` when None.
 
     Returns:
         The MLflow run ids, one per repeat.
 
     Raises:
         NotAnEvalDatabaseError: If the template or a run database is not a local eval one.
-        MissingTemplateReaderError: If a case's reader has no template user.
+        MissingTemplateReaderError: If a case's reader has no template user
+            (``MissingHoldoutVariantError`` when a hold-out case's reader has no hold-out
+            variant), before any case runs or anything is charged.
         OverBudgetError: If the estimate (or, between repeats, the spend so far plus the rest's
             estimate) passes a cap, or a repeat's measured spend did.
         UnmeasuredCallsError: If a turn ran with no model call in its trace.
@@ -690,8 +800,11 @@ def run_suite(
         raise EvalInputError("no cases to run")
     template_url = make_url(admin_url).set(database=template).render_as_string(hide_password=False)
     assert_eval_database(template_url, connect=True)
-    template_users, seeded_on = _template_readers(template_url, sorted({c.reader for c in cases}))
+    # Before the budget check and before tracing: a missing variant spends nothing.
+    template_users, seeded_on = _template_readers(template_url, sorted({template_key(c) for c in cases}))
     snapshot_id = read_manifest(template_url).snapshot_id
+    # Before the first run database is copied from the template: a real reader's profile is read there.
+    evidence_context = _evidence_context(cases, rubrics_dir, personas_dir, admin_url, template, real_profile)
 
     today = date.today()
     ledger = ledger or SpendLedger()
@@ -728,7 +841,7 @@ def run_suite(
         "template_readers_sha256": hashlib.sha256(
             json.dumps(_template_reader_counts(template_url, template_users), sort_keys=True).encode()
         ).hexdigest(),
-        "prices_sha256": hashlib.sha256(Path(prices_path).read_bytes()).hexdigest(),
+        "prices_sha256": text_sha256(Path(prices_path)),
         **prompt_params(versions),
     }
     by_id = {case.id: case for case in cases}
@@ -766,15 +879,34 @@ def run_suite(
             charged = False
             run_url = create_run_database(admin_url, template, run_key)
             try:
+                # Before the guard's connection and before any case: the cases run on the models' schema.
+                alembic_head = migrate_run_database(run_url)
                 assert_eval_database(run_url, connect=True)
                 # Before any case can spend: a process killed mid-repeat leaves this estimate behind.
                 pending = ledger.add_pending(repeat_estimate, database, today)
-                predict_fn, records = _predict_fn(by_id, template_users, shift_days, today, control, config, prices)
+                predict_fn, records = _predict_fn(
+                    by_id,
+                    template_users,
+                    shift_days,
+                    today,
+                    control,
+                    config,
+                    prices,
+                    repeat,
+                    comparison,
+                    evidence_context,
+                )
                 with (
                     run_database(run_url, config.workers, hold) as manager,
                     mlflow.start_run(run_name=f"{config.name}-{repeat}") as run,
                 ):
-                    mlflow.log_params(params)
+                    mlflow.log_params({**params, "alembic_head": alembic_head})
+                    mlflow.set_tags(
+                        {
+                            **review.run_tags(config, comparison, role, params["case_set_hash"], revision),
+                            "mlflow.note.content": review.run_description(config, repeat),
+                        }
+                    )
                     try:
                         _attach_prompts(versions)
                     except Exception as error:
@@ -808,6 +940,8 @@ def run_suite(
                         )
                         _check_usage(manager, records)
                 run_ids.append(run.info.run_id)
+                if experiment_ids is not None:
+                    experiment_ids[run.info.run_id] = run.info.experiment_id
             except BaseException:
                 if pending is not None and not charged and control.admitted == 0:
                     # Nothing ran (the tracking server refused the run, say): nothing was spent.
@@ -836,6 +970,38 @@ def run_suite(
                     f" than {ERRORED_STOP_SHARE:.0%}; the run stopped after it"
                 )
     return run_ids
+
+
+def _real_reader_profile_loader(admin_url: str) -> Callable[[str, str], str]:
+    """The judge pass's own reader of the real readers' profiles, on this run's maintenance URL."""
+    from agentic_librarian.evals import judging
+
+    return judging.template_profile_loader(admin_url)
+
+
+def _evidence_context(
+    cases: Sequence[Case],
+    rubrics_dir: Path,
+    personas_dir: Path,
+    admin_url: str,
+    template: str,
+    real_profile: Callable[[str, str], str] | None,
+) -> EvidenceContext:
+    """The rubrics, ``real_readers`` and profiles the judge pass would use now, for the review evidence.
+
+    The profiles come from the judge pass's own source (``judging._ProfileSource``: the persona
+    files, and the real readers' rows in this run's template), read before any case runs.
+
+    Raises:
+        EvalInputError: If a rubric file or the judge settings cannot be read (before anything is spent).
+    """
+    from agentic_librarian.evals import judging
+
+    rubrics = load_rubrics(rubrics_dir)
+    settings = load_judge_settings(Path(rubrics_dir) / JUDGE_SETTINGS_FILE)
+    source = judging._ProfileSource(Path(personas_dir), real_profile or _real_reader_profile_loader(admin_url))
+    profiles = evidence.run_profiles(cases, rubrics, settings.real_readers, lambda reader: source.get(template, reader))
+    return EvidenceContext(rubrics, profiles, settings.real_readers)
 
 
 def _unmeasured_diagnosis(cost: RunCost) -> str:

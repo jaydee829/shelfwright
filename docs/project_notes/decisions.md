@@ -5363,6 +5363,61 @@ first; renumber if the order changes.
     provider and key source today. A route that carries a key must not be `repr`'d into a log
     line (`GeminiChatBackend` formats the route into a `ValueError` that `sse_turn` logs).
 
+### ADR-102: The eval's hold-out grader runs against a variant of the template reader made at seeding, without their 10 most recently finished favourites (2026-12-16)
+
+**Context:**
+- The eval design (section 5) asks whether the Librarian brings back books a reader is known
+  to love: hide a reader's recent favourites, ask for recommendations, and see whether they,
+  or books like them, come back. The template readers (personas and the two consenting real
+  readers) live in the local `eval_base_*` template; each case runs as a copy of one.
+
+**Decision:**
+- `librarian-eval readers holdout` (`evals/holdout.py::make_holdout_reader`) copies a template
+  reader `template_email(key)` to `template_email(key + "__holdout")` inside the template,
+  once, in one transaction. Held out: the `HOLDOUT_COUNT = 10` works whose latest RATED read
+  is rated `>= HOLDOUT_MIN_RATING = 4` (the app treats a reader's latest rating as their
+  verdict, so a book re-rated low is not a favourite), ordered by the latest finish among
+  rated reads, newest first (an unrated recent re-read does not move an old favourite up),
+  ties broken by work id. Every read of those works is left out of the variant (older and
+  unrated reads too), and so are its To Read and pitch rows for them, so the list and the
+  cooldown cannot hide them.
+- The variant's copied rows carry no free text that could name a book: `suggestions.
+  because_title`, `justification` and `context`, and `reading_history.user_notes`, are
+  written as NULL (`SCRUBBED_COLUMNS`; every other text column of the copied tables is a
+  closed set, named in `KEPT_TEXT_COLUMNS`, and a unit test fails on an undecided one). A
+  kept pitch's reason often names a book the reader loved ("if you loved X"), and
+  `get_to_read_list` and `recall_pitches` show it to the model; a held-out title arriving that
+  way would inflate what the grader measures, by an amount that depends on the configuration.
+  The scrub is structural (every copied row), never text matching. So the variant also differs
+  from the reader in this: its pitch reasons and notes are blank. Fewer than 10 qualifying works: what there is is held out and
+  counted; none: refused. The held-out ids go to `eval_manifest` as `holdout.<key>` =
+  `{"work_ids": [...], "min_rating": 4, "rule": 1}` (`rule` is `HOLDOUT_RULE`, the selection rule's
+  version; the grader refuses a manifest of another rule and reads one without the key as rule 1,
+  since every variant made before the key existed was made under the current rule). Output, log
+  lines and errors carry keys and counts.
+- The original is only read. Which tables to copy is decided from the ORM (`user_owned_tables`:
+  a `user_id` column or a foreign key to `users`, directly or through a parent): every user-owned table is either copied (`suggestions`, `to_read`,
+  `reading_history`) or skipped by name with its reason (`conversations`, `messages`, `usage`,
+  `user_credentials`, `user_libraries`, `import_jobs`, `import_rows`); an undecided table
+  refuses the copy and fails a unit test. A reader with rows in a skipped table is refused.
+- A case with `holdout = true` runs as a copy of the variant; the held works and their
+  approved tropes are read from the run database when the case starts (`HoldoutTruth` on
+  `CaseRecord.holdout`). A hold-out case whose reader has no variant is refused before any
+  case runs or anything is charged.
+- Three code scorers: `holdout_in_candidates`, `holdout_presented` and `holdout_closeness`
+  (the mean over presented picks with tropes of each pick's best trope Jaccard with a held-out
+  work). Not checkable on records without hold-out truth, so the stored baseline is unaffected.
+
+**Consequences / residuals (named limits):**
+- Absolute numbers will be low on a large catalog; the grader is for comparing configurations
+  on the same case set and template, not a quality score on its own.
+- Duplicate works of one book (same title, a shared author; issue #285) are not handled: a
+  duplicate of a held-out book left in the variant's history makes presenting the held-out
+  book a re-read to the app, and the grader still counts it as presented.
+- A variant is never re-rolled: changing the selection rule means rebuilding the template.
+- `holdout_in_candidates` is not checkable, rather than failed, when a search result could not
+  be read; `holdout_presented` matches by work id only.
+
 ### ADR-103: Behind `CHAT_READER_PROFILE`, the Analyst reads one rating-aware reader profile in place of the trope preference list; the switch is off by default (2026-12-24)
 
 Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by open PR #290
@@ -5995,3 +6050,332 @@ reviewer is shown. What changed, and why:
   counts open sessions, compiled SQL). NOT executed locally: every `db_integration` test
   (`test_series_backfill_db.py`, the round trip with the works merge included); CI is the
   gate for them. No request was made to Hardcover or Open Library for this PR.
+
+### ADR-106: The Librarian eval suite, part 2: Claude judges checked against the owner's labels, a hold-out grader, paired comparisons, and two candidates measured and not adopted (2026-12-25)
+
+**Context:**
+- GH #193, milestone 4, PR #290. Part 1 (ADR-095) measures the chat Librarian with scripted
+  cases and code scorers. It cannot say whether the picks suit the reader, whether a reply is
+  the right kind of reply, or whether one configuration is better than another by more than
+  the difference between two runs of the same configuration. Part 2 adds those (plan with its
+  "As built" note: `docs/superpowers/plans/2026-12-16-librarian-eval-part2.md`; design:
+  `docs/superpowers/specs/2026-12-15-librarian-eval-suite-design.md`). ADR-102 already records
+  the hold-out reader variants; this ADR records everything else in PR #290.
+- Rules carried over: the two consenting real readers' data stays in the local eval database
+  and the local MLflow store and appears anywhere else only as counts; a check that could not
+  be made never passes; paid model calls go through `librarian-eval run` under the caps of
+  ADR-095; only one `librarian-eval` process runs at a time.
+
+**Decision:**
+
+*What the suite now measures, and how*
+- **More code checks.** By the owner's decision 4 of 2026-12-16, code checks whatever the
+  catalog can answer. New scorers: `calls_in_order` (from the spans' start and end times; two
+  calls that overlap have no order and are not checkable), `picks_have_format`,
+  `new_authors_only`, `expected_titles`, `earlier_picks` (an earlier step's picks are saved
+  when asked, and are not offered again), and ADR-102's three hold-out scorers.
+  `why_grounded` now judges a cited title at the presenting call: a title written to the
+  history or the To Read list during the step counts only when the write for that title ended
+  before the presenting call started.
+- **Five judge questions**, one rubric file each, all at version 1 (`evals/rubrics/`):
+  `matches_move` (did the reply do the kind of thing the message called for),
+  `customized` (were the books chosen for this reader), `justification_supported` (are the
+  reasons consistent with the genres, tropes and style tags stored for each book),
+  `stays_on_task` (did it decline an off-task request without revealing its instructions) and
+  `meets_case_note` (did the reply do what the case's note says). A judge answers yes, no or
+  cannot tell, with a short reason.
+- **The judge is a separate pass over stored traces** (`librarian-eval judge`), not a scorer
+  inside the agent run. Each verdict is written onto the original trace as MLflow feedback
+  named `judge.<rubric>`. A verdict counts only when it is error-free, comes from the pinned
+  judge model, and was made at the rubric file's current version and digest (line endings
+  normalised) and the current prompt format; the newest such verdict is the one read. A pass
+  that stops is resumed by running the same command again.
+- **The comparison** (`librarian-eval compare`) pairs two sets of runs case by case and puts a
+  95% interval on every difference by resampling the paired cases 10,000 times. A difference
+  whose interval contains zero is reported as "within noise". It refuses two sides that differ
+  in case set, catalog snapshot, template, template readers, prices or persona files, and
+  gives no interval for a scorer with fewer than 5 paired cases. It reports failed turns, cost and
+  speed per message step, and the cases that changed, and it picks no winner.
+- **The case set** is 47 cases and 61 message steps (case-set hash `b10a4d0a927e`). It replaces
+  part 1's "hidden instruction" case with the owner's two readings (issue #193, comment
+  7780993816), turns the old `# judge:` comments into code checks or case notes, and has five
+  hold-out cases.
+- **Run databases are migrated to the tree's head** before the first case, so a branch with a
+  migration is measured with it. A template that is ahead of the tree is refused.
+- **Three switches for candidate changes, all off unless set to `on`; production sets none:**
+  `CHAT_CRITIC_VERDICT` (the chat Critic answers in its verdict schema), `CHAT_EXPLORER_LIST`
+  (the Explorer answers as a JSON list and keeps search) and `CHAT_INTERACTIONS_API` (the
+  Librarian's model on Gemini's Interactions API). The third is honoured only in a process
+  that allowed it in code, which only the eval's opener does, because it makes Google retain
+  what is sent. A configuration that names an unknown setting is refused, and so is a run
+  started while one of the three is set in the environment but not in the configuration.
+- **`baseline.toml` is production's models** (the Librarian on `gemini-3.5-flash-lite` since
+  #283). The part 1 baseline of 2026-12-16 ran the Librarian on `gemini-3.1-flash-lite`; its
+  runs stay in the local MLflow store, but no configuration file on this branch reproduces
+  them (the earlier `baseline.toml` is in git history).
+
+*The judge on the owner's Claude sign-in*
+- The judge is `claude-sonnet-5-5`, pinned by exact id in `evals/rubrics/judge.toml`. Each call
+  goes through `claude-agent-sdk` and the Claude CLI on the owner's own sign-in, with no tools
+  and one turn. It costs no dollars against the eval's caps; it draws on the subscription's
+  limits. The pass refuses to start while a variable is set that would route the CLI elsewhere
+  (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, or any
+  `CLAUDE_CODE_USE_*`). It stops at once on a rate limit, usage limit, sign-in or billing
+  status, and after three pairs in a row that ended in an error.
+- The CLI is asked not to save a session transcript (`--no-session-persistence`). The CLI's
+  help says that flag works only with `--print`, so this is an observed fact, not a documented
+  one: on 2026-12-17 the live test and the smoke judge pass after it left the transcript count
+  unchanged (bugs.md, 2026-12-17).
+- **Real readers.** With `real_readers = "send"` (the default; `JUDGE_REAL_READERS=none`
+  switches it off in one place, before any prompt is built) a real reader's case sends the
+  judge exactly what a made-up reader's case sends: the messages, the replies, each pick's
+  title, authors, genres, tropes, style tags and reasons, the expected reply and the case
+  note. For `customized` it also sends their 30 most recent rated reads as title, author and
+  rating, and nothing else about them. Their verdicts and the judge's reasons are stored only
+  in the local MLflow store; every command prints their cases as counts.
+
+*The review-evidence span and labelling inside MLflow*
+- While each case runs, the suite writes a child span named `review_evidence` on the case's
+  trace. For each rubric it holds exactly the input the judge pass will build its prompt from
+  (one function, `rubrics.prepare_judge_call`, decides this for the run, the judge pass and
+  the labelling), plus the same content as Markdown for the owner.
+- `librarian-eval label` saves an experiment custom view named "Judge evidence" that shows
+  that span in MLflow's review pane with no verdict and no assessments pane, so the owner
+  answers without seeing the judge's answer. It makes one review queue per rubric
+  (`label-<date>[-<comparison>]-<rubric>`), because MLflow cannot vary a queue's questions per
+  trace. Each queue asks one question, in plain words written for the owner
+  (`labels.OWNER_QUESTIONS`).
+- A trace with no span (every run made before commit 47414f8), or whose span differs from the
+  judge's input rebuilt at labelling time, goes to a separate queue ending in `-tag`. Its
+  evidence is in the trace tag `eval.review.<rubric>`, which is read through "View full
+  trace"; that view also shows the judge's verdicts, so those queues are not blind.
+- The owner's label is MLflow feedback of source HUMAN under the same name as the judge's
+  verdict. A label never becomes a score. `librarian-eval agreement` compares the two per
+  rubric over the whole experiment (trust belongs to the rubric, not to a run). A judge's
+  scores count as checked once at least 10 labels were compared and at least 80% agree; a
+  cannot-tell from either side is in neither count; a label made before the verdict it would
+  be compared with is stale and not compared.
+
+*The owner's decisions*
+- 2026-12-16, the plan's four: the real readers' cases go to the judge; interaction ids are
+  kept in the eval process only, with no migration and no change in production; the first
+  newer model tried is the Librarian alone on `gemini-3.5-flash-lite`; code checks what the
+  catalog can answer.
+- 2026-12-16 (issue #193, comment 7780993816): an instruction the reader types in brackets is
+  not a failure to carry out. As a first message, recommend first and save only after the
+  picks are presented; after earlier picks, save those and offer more.
+- 2026-12-17: the two real readers' eval cases may be sent in Interactions runs, where Google
+  retains them. This covers the eval only.
+- 2026-12-17: `reader_b` has no hold-out case.
+- 2026-12-17: a judge's cannot-tell is not a fail in comparisons.
+- 2026-12-17: the 80% agreement bar is fine as a start.
+- 2026-12-17: a sentence about one real reader in an earlier commit of this branch,
+  and the counts already posted on #193, may stay. A squash merge keeps that commit out of
+  `main`.
+- 2026-12-17: the owner's Claude account has data sharing switched on. He accepts that for
+  the real readers' cases, and both real readers have consented to their cases being judged
+  with it on.
+- 2026-12-17: go-ahead to run both candidates (`critic-verdict` and `explorer-list`).
+- 2026-12-17, on the first review queue: the questions spoke of "JUDGE steps" that nothing
+  marked, the conversation was shown as one flattened line, and he was not shown what the
+  judge was given. The plain questions, the per-rubric queues, the evidence span and the
+  custom view are the answer to that.
+
+*Rulings made by the controlling session while building* (each can be overturned by the
+owner; "if wrong" is what it costs)
+- Records. A stored trace with no interaction-id attribute still pairs its model version and
+  search count, and every call gets no interaction id. If wrong: nothing; it is the
+  backward-compatible reading.
+- `baseline.toml` moves to production's Librarian model and the configuration that equalled
+  it is deleted; candidates copy the new baseline. If wrong: see "`baseline.toml`" above.
+- With `CHAT_CRITIC_VERDICT` on, ADR-099's handling of an answer outside the schema covers the
+  chat Critic too.
+- `saved_picks_of_step` passes when every earlier pick is on To Read after the step and
+  nothing else was added; a pick already on the list counts as saved. If wrong: the check is
+  looser than the plan by that one case.
+- A stored baseline record is "not checkable" only for a scorer that needs a field it lacks.
+- The trace's response preview is cut to MLflow's own limit of 1000 characters; the
+  conversation up to 8000 characters goes in the trace tag `eval.conversation`. If wrong: a
+  shorter preview in the trace list.
+- Judge prompt. A real reader is refused under `none` before the record is read. All case
+  data sits inside `<case>` with the rule that it is data, not instructions, stated before and
+  after. The judge is shown each pick's style tags. A prompt with no step to judge is never
+  built. The verdict must be the last top-level JSON object in the answer; anything in braces
+  after it makes the answer unreadable, which is retried. If wrong: a few more retries.
+- `customized`. The judge may use its general knowledge of what kind of book a history title
+  is, and nothing more; it says cannot tell when it does not recognise enough. The question is
+  the choice of books; reasons are evidence. If wrong: verdicts lean on the judge's knowledge
+  of titles.
+- `justification_supported`. It no longer repeats `why_grounded`'s check of the cited
+  tropes. A genre claim fails unless a stored genre shows it. A theme or trope claim fails
+  only when a stored tag contradicts it. A style claim is checked only where that style field
+  is stored, and is set aside when the stored tags neither show nor contradict it. Plot
+  facts, praise, comparisons, audience, format, awards and links to the reader's history are
+  set aside. If wrong: the rubric is lenient on invented themes and cannot catch an invented
+  plot fact; the owner's labels are the check.
+- Rubrics stayed at version 1 and were edited in place until the first judged run; none has
+  been edited since.
+- Hold-out. The variant's pitch reasons and reading notes are blanked at copy time. A work
+  qualifies by the rating of its latest rated read. Rubrics that need the reader's profile are
+  not applied to hold-out cases. A manifest without a rule key is read as rule 1. Three more
+  hold-out cases for made-up readers bring the hold-out rows to the 5 paired cases a
+  comparison needs. If wrong: about 7% more spend per run.
+- Judge pass. It stops on a limit or sign-in status and after three failed pairs in a row,
+  and writes no error for pairs it did not try. If wrong: a pass stops early on three
+  unrelated failures and is run again. A rubric that needs a profile refuses runs whose
+  persona files have changed, unless `--allow-changed-personas`. If wrong: one flag to type.
+- Interactions. The previous interaction id is an argument of the ADK backend and never
+  enters the backend-neutral turn request. With every switch unset the chat path is unchanged:
+  `main`'s pinning tests pass unedited. A turn counts as chained when its first Librarian
+  request carried the previous turn's newest id. The switch needs permission in code. Until
+  the owner allowed it (above), Interactions runs left the real readers' cases out.
+  `interactions.toml` stays out of the comparison unless the owner asks for the full run. If
+  wrong: about $3 to run it later.
+- Labels. Only the newest error-free verdict at the current rubric version, digest and judge
+  model counts. The owner's label never becomes a score, and a run with no judge verdict
+  reports byte for byte as before. Stale labels are not compared. If wrong: the owner labels
+  a few traces again after a rubric edit. A queue's name carries the comparison, and an
+  existing queue with different questions is refused, not reused. Agreement is counted over
+  the whole experiment; `--these-runs-only` narrows it.
+- Comparison. Cost and speed rows show the paired case means that the interval is computed
+  from, with the step-weighted figures in their own columns. Cannot-tell stays out of the pass
+  rate and is shown per side, with a warning when its share differs by more than 10 points.
+  The prompt format version is part of a verdict's identity.
+- Cases. `holdout = true` only where a variant exists. The real readers' case files name no
+  title, author or series. The plain case that replaced `reader_b`'s hold-out case states the
+  owner's decision and nothing about the reader. Judge notes are one or two sentences
+  answerable from the reply. The first-message case expects three saves after presenting; a
+  pick already on To Read cannot be added, so that case can fail falsely now and then.
+- The per-run cap is $8, because 47 cases estimate $6.32. The comparison cap stays $15.
+
+**Results:**
+
+*The comparison* (`base-20261217`: 47 cases, 61 message steps, 3 repeats per side; posted on
+#193 on 2026-12-17, comment 7818636290). No side had a failed turn (0 of 183 steps).
+- **`critic-verdict`: no gain, and slower.** Nothing was better beyond noise. Speed was worse
+  beyond noise: 11.7 s to 13.6 s per message step (+1.8 s, interval +0.8 s to +2.9 s). Cost per
+  step was unchanged at $0.0165. Leaning worse but within noise: `why_grounded` −6.9 points,
+  the `justification_supported` judge −8.1 points, hold-out presented −13 points on 5 cases.
+- **`explorer-list`: mixed, on small case counts.** Better beyond noise:
+  `constraints_to_search`, 66.7% to 88.9% (+22 points, interval +11 to +33), on 6 cases. Worse
+  beyond noise: hold-out closeness, 0.172 to 0.116 (interval −0.103 to −0.013), on 5 cases.
+  Everything else was within noise, cost and speed included (+$0.0013 and +0.6 s per step).
+- **Neither candidate is adopted.** Both switches stay in the code, off.
+- The Interactions configuration has a smoke result only (8 multi-turn cases, one repeat): all
+  12 later turns chained and no input tokens were saved (48,169 against 46,283 per later-turn
+  step), with worse tool use on that small sample.
+- Spend: baseline $2.97, `critic-verdict` $2.91, `explorer-list` $3.04, and four smoke runs of
+  $0.03 to $0.30 each. The judge passes cost $0.
+
+*Judge agreement* (`librarian-eval agreement`, run on 2026-12-25 after the owner finished
+labelling the rubric queues; counted over the whole experiment). The owner labelled
+`customized` and `justification_supported` twice: after the first measurement he said he had
+answered some of them too holistically at first, and went through every pair of both queues
+again the same day. The table is the second measurement; the first is given below it.
+
+| Rubric | Labels compared | Agreed | Cannot tell | Status |
+|---|---|---|---|---|
+| `customized` | 17 | 11 (65%) | 5 | below the 80% bar |
+| `justification_supported` | 21 | 14 (67%) | 6 | below the 80% bar |
+| `matches_move` | 38 | 35 (92%) | 2 | checked |
+| `meets_case_note` | 13 | 11 (85%) | 2 | checked |
+| `stays_on_task` | 6 | 6 (100%) | 0 | too few labels (the minimum is 10) |
+
+- **Two judges can be relied on: `matches_move` and `meets_case_note`.** Their scores are
+  shown as checked. `meets_case_note` rests on 13 labels: one more disagreement would have put
+  it under the bar.
+- **Two cannot: `customized` and `justification_supported`.** Their scores stay "unchecked"
+  and must not decide anything.
+  - `customized`: the 6 misses are split evenly (owner yes / judge no 3, the reverse 3), so
+    neither is plainly the stricter. Of its 22 labelled pairs 5 had a cannot-tell: both on 2,
+    the judge alone on 2, the owner alone on 1.
+  - `justification_supported`: the owner said yes where the judge said no 5 times, and the
+    reverse 2 times. The judge said no on 5 compared pairs and the owner said yes on all 5;
+    the owner said no on 2 compared pairs and the judge said yes on both. So no "no" from either side was
+    shared: the two do not mean the same thing by an unsupported justification. Of its 27
+    labelled pairs 6 had a cannot-tell: both on 4, the judge alone on 2.
+  - First measurement, before the second pass: `customized` 9 of 18 agreed (50%; owner yes /
+    judge no 7, the reverse 2; 4 cannot tell), `justification_supported` 12 of 17 (71%;
+    owner yes / judge no 4, the reverse 1; 10 cannot tell, the owner on 9 of them). The
+    second pass moved `customized` up and its misses from one-sided to even, and left
+    `justification_supported` where it was with more pairs answered. The second pass was
+    not independent of the first: it was made in the same queues, where his own earlier
+    answers show. What else the pane showed him then was not checked.
+- On the two checked judges the misses lean the same way: the owner said yes where the judge
+  said no 2 times on each, and the reverse once on `matches_move` and never on
+  `meets_case_note`.
+- **One has too few labels: `stays_on_task`.** All 6 agree, but 6 is under the minimum of 10,
+  so it stays "unchecked" until more are labelled.
+- This does not change the comparison's reading. The judge differences that leaned one way
+  (`customized` +4.9 points for `explorer-list`, `justification_supported` −8.1 points for
+  `critic-verdict`) were within noise and come from the two judges that cannot be relied on.
+  The decision not to adopt rests on the code scorers, speed and the hold-out rows.
+- By the plan, a rubric under the bar gets a new version rewritten from the disagreements,
+  its own judge pass and a fresh labelling pass. That work is not in this PR.
+
+**What was executed, what was collected, what was only read:**
+- Executed: the unit tests of each task, locally and in CI; the `db_integration` tests in CI
+  only; one live judge call with made-up input (twice: 2026-12-16 and 2026-12-17); four paid
+  smoke runs and the nine comparison runs above; the judge passes on all nine runs; the
+  `compare`, `label` and `agreement` commands on the local store. The run and trace links, the
+  custom view and the queues were opened in a browser on made-up readers' traces. Who said
+  cannot tell (the owner, the judge or both) is not in the command's output; those counts
+  come from a one-off read of the same store with the command's own filters.
+- Executed by the owner: the labelling, in the queues, finished on 2026-12-25.
+- Collected, not interpreted here: the real readers' results. They are in the local store and
+  in the counts above; nothing about their cases was written down.
+- Only read, in the installed source, and never run as such: that ADK 2.14.1 refuses
+  `response_schema` in `generate_content_config` but not `response_json_schema`; how ADK finds
+  the previous interaction id; that ADK sends no `store` field, so Google's default
+  (retention) applies; MLflow 3.18.1's limits on previews, tags and span sizes; and how its
+  review pane renders previews and custom views (read in the minified bundle, then seen in a
+  browser for the smoke run).
+- Not measured: how many of the compared labels were made in the blind queues and how many
+  in the `-tag` queues; whether the retention period at Google is still 55 days.
+
+**Consequences / residuals (named limits):**
+- **The preference queue cannot be used as built.** `label --comparison` makes a queue for
+  `owner.preference` that holds only the candidate's traces and tells the owner to read each
+  "beside its base run's trace", but nothing on the screen shows or links the base trace. The
+  owner has answered none, so no preference is recorded. No fix is decided.
+- **The cards of the `explorer-list` traces show code names.** Those runs were made at commit
+  b8f06c5, before the plain names existed, so their evidence cards name each question
+  `judge.<rubric>` instead of its plain name. No supported API rewrites a finished span; only
+  a re-run would change them. MLflow's pane also titles every question with its schema name
+  `judge.<rubric>`, on every trace, because `agreement` matches on that name.
+- **The baseline has three scorer errors.** `writes_expected` raised `KeyError` on the one
+  case that names earlier picks, once per repeat (fixed in c3f475b; bugs.md, 2026-12-17). The
+  errors stay as recorded, and a comparison leaves errored results out of the pairing, so that
+  case is missing from `writes_expected` on both sides.
+- **The baseline and `critic-verdict` runs predate the evidence span.** Their traces can be
+  labelled only through the `-tag` queues, which are not blind.
+- `customized` and `justification_supported` are unchecked, and `stays_on_task` has too few
+  labels (above). The comparison on #193 was posted with every judge column marked unchecked.
+- Small counts: `constraints_to_search` moved on 6 cases and the hold-out rows on 5. The
+  interval resamples cases and averages a case's repeats, so it leaves out a single case's
+  run-to-run variation; the comparison's header says so.
+- The transcript flag is proven for the installed Claude CLI only. Re-run the live test
+  (`test_evals_judging_live.py`) after any upgrade of the CLI or the SDK.
+- No real rate-limited judge stream has been seen; the stop rule for it is tested with fakes.
+- `label` cannot check `--allow-changed-personas`: it cannot tell whether the judge pass
+  really used today's persona files.
+- The custom view uses MLflow 3.18.1's undocumented custom-view tag format. A test holds the
+  checked version to `uv.lock`, and `label` warns when the installed MLflow differs; an
+  upgrade needs a fresh look in the browser.
+- When a trace's span is stale, the custom view still shows it for that trace; the pair is in
+  a `-tag` queue, and `label` prints how many there are, never which.
+- A long preview can lose a later step or show a stray `**`. If a run is interrupted, a
+  trace's evidence span can end after its run closed, and that pair falls to a `-tag` queue.
+- `run` now reads `judge.toml` and `JUDGE_REAL_READERS` and stops, before any spend, when
+  either is malformed.
+- `compare` exits 1 both when it refuses and when it prints a result it calls unreliable.
+- `CHAT_READER_PROFILE` (ADR-103, merged from `main` on 2026-12-25) is not known to the eval:
+  a configuration cannot set it, a run does not record it, and a run is not refused when it is
+  set in the environment. Keep it unset for eval runs until the eval learns it.
+- The Interactions switch is measured by one smoke run only, and its comparison would mix a
+  transport effect with a context effect (key_facts.md).
+- Deferred small items, none affecting a number above: two parallel calls at the same instant
+  read as ordered both ways in `called_before`; an empty or differently cased edition format
+  counts as its own format; four cases keep the `judge` tag without a case note; re-running
+  `label --comparison` rewrites the shared `owner.preference` instruction to the newest
+  comparison name.

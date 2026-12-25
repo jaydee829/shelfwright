@@ -158,6 +158,43 @@ def test_well_formed_analyst_answer_is_unchanged(scripted, usage_rows, caplog): 
     assert not [r for r in caplog.records if r.name == SERVICES_LOGGER]
 
 
+def test_critic_prose_answer_with_the_verdict_setting_on_does_not_fail_the_turn(
+    scripted,
+    usage_rows,  # noqa: F811
+    monkeypatch,
+    caplog,
+):
+    """CHAT_CRITIC_VERDICT=on gives the chat Critic an output schema, and ADR-099's callback
+    covers it like the Analyst."""
+    monkeypatch.setenv("CHAT_CRITIC_VERDICT", "on")
+    caplog.set_level(logging.DEBUG)
+    scripted["Librarian"] = [
+        _call("Critic", {"request": "rank these"}, _usage(100, 10), CHAT_MODEL),
+        _text("Here are some picks.", _usage(200, 20), CHAT_MODEL),
+    ]
+    scripted["Critic"] = [_text("1. The Thursday Murder Club", _usage(11, 1), CHAT_MODEL)]
+
+    reply, _ = _turn()
+
+    assert reply == "Here are some picks."
+    responses = [
+        part.function_response.response
+        for content in _REQUESTS["Librarian"][1].contents
+        for part in content.parts or []
+        if part.function_response is not None and part.function_response.name == "Critic"
+    ]
+    assert responses == [
+        {"error": "The Critic returned no result: its answer was not in its required format. Carry on without it."}
+    ]
+    assert len(usage_rows) == 3
+    ours = [r.getMessage() for r in caplog.records if r.name == SERVICES_LOGGER]
+    assert ours == [
+        "specialist Critic answered outside its output schema CriticVerdict (json_invalid); "
+        "the Librarian is told it returned no result"
+    ]
+    assert "The Thursday Murder Club" not in " ".join(r.getMessage() for r in caplog.records)
+
+
 class _Probe(BaseModel):
     n: int
 

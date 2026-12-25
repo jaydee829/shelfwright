@@ -663,3 +663,52 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   the app uses, not just a model listing. The real fix is #193 (move off 2.5 Flash). Cloud
   Run resolves a `:latest` secret when an instance starts, so a bad latest version can reach
   new instances and jobs before any redeploy.
+
+### 2026-12-17 - The eval judge's Claude CLI kept every prompt as a session transcript (#193, PR #290)
+- **Issue**: each judge call left a `<session>.jsonl` under `~/.claude/projects/<cwd slug>/`
+  holding the whole prompt (conversation, reader profile) and the answer: a third store for
+  real readers' data, beside the run database and the local MLflow store. Found by both
+  pre-compute reviews before any real reader's case was judged; one synthetic transcript from
+  a live test existed and was deleted.
+- **Root Cause**: `claude_agent_sdk` drives the bundled `claude` CLI, and the CLI saves a
+  session by default. Nothing in the SDK's options says so; no test could see a file written
+  outside the repo.
+- **Solution**: the judge client passes `extra_args={"no-session-persistence": None}`
+  (013dddc). Unit tests prove only that the flag reaches the command line. The operator-run
+  live test (`test_evals_judging_live.py`) proves the effect: it lists the `*.jsonl` names in
+  every project folder before and after one real call. It passed on the installed CLI on
+  2026-12-17, and the smoke judge pass that followed left the count unchanged (271 files
+  before and after 7 calls).
+- **Prevention**: re-run the live test after any upgrade of the `claude` CLI or the SDK; the
+  CLI's help says the flag "only works with --print", so the SDK's streaming mode honouring it
+  is an observed fact, not a documented one. When a tool wraps a CLI, list what the CLI writes
+  to disk on its own before sending it anyone's data.
+
+### 2026-12-17 - A rubric's digest depended on the checkout's line endings (#193, PR #290)
+- **Issue**: a judge verdict is counted only when its stored rubric sha matches the rubric
+  file's. The sha hashed the file's raw bytes, and this Windows worktree held the rubric file
+  with CRLF where the repository holds LF. Verdicts stamped here would have gone uncounted
+  from any LF checkout (CI, WSL), and the other way round. Found by the adversarial pass
+  before any verdict was stored.
+- **Root Cause**: `core.autocrlf` gives a Windows working copy CRLF; a digest of raw bytes
+  then names the checkout, not the content.
+- **Solution**: `config.crlf_to_lf` reads CRLF as LF before hashing (013dddc). The rubric and
+  persona digests use it, each with a test that the two forms of a file agree.
+- **Prevention**: any digest of a checked-in text file that is compared across machines goes
+  through `config.text_sha256` (or `crlf_to_lf`), never `sha256(read_bytes())`.
+
+### 2026-12-17 - `writes_expected` raised KeyError on a case that names earlier picks (#193, PR #290)
+- **Issue**: the first paid baseline recorded 3 scorer errors (`KeyError:
+  'saved_picks_of_step'`) on `heavy-parenthetical-instruction-after-picks`, the only case that
+  sets that field.
+- **Root Cause**: `writes_expected` treated every set field of `WriteExpect` as a row count
+  to look up. `saved_picks_of_step` is not a count; the `earlier_picks` scorer judges it. The
+  field was added for one scorer and the other was not told to skip it, and no unit test ran
+  `writes_expected` on a case that set it.
+- **Solution**: a named `_JUDGED_ELSEWHERE` set that `writes_expected` leaves out (c3f475b),
+  and a guard test over every `WriteExpect` field: each must be a count or be in that set.
+  The baseline's 3 errors stay as recorded (scores are logged at run time); a comparison
+  leaves errored results out of the pairing, so that case drops out of `writes_expected` on
+  both sides.
+- **Prevention**: a field added to a shared expectation model needs a decision in every
+  scorer that reads the model; the guard test now fails until that decision is written down.

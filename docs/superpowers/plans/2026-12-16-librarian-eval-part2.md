@@ -1,5 +1,59 @@
 # Librarian Eval Suite, Part 2 (judges, hold-out grader, comparisons, review view) Implementation Plan
 
+> **As built (2026-12-25, PR #290).** Where this plan and the code differ, the code, ADR-102
+> (the hold-out variants) and ADR-106 (everything else; `docs/project_notes/decisions.md`) are
+> right:
+>
+> - **Files not in the File Structure table:** `evals/evidence.py` (the `review_evidence` span
+>   and the "Judge evidence" custom view), `evals/verdicts.py` (which judge feedback counts)
+>   and `test/unit/golden/` (the judge prompts and the judge-free report, byte for byte).
+>   `AMBIENT_SETTINGS` lives in `evals/constants.py`.
+> - **Task 4:** the trace's response preview is cut to MLflow's limit of 1000 characters, not
+>   8000; the conversation up to 8000 characters is in the trace tag `eval.conversation`. The
+>   request preview is set too. Both previews are Markdown.
+> - **Task 5:** a rubric's digest reads CRLF as LF. The judge is also shown each pick's style
+>   tags. The verdict must be the last top-level JSON object in the answer (not "the last such
+>   object counts"). `justification_supported` asks whether the reasons are consistent with
+>   what is stored, with the rules per kind of claim in its file. `JudgeSettings` has
+>   `call_timeout_seconds`. `rubrics.prepare_judge_call` is the one rule for whether the judge
+>   is asked and on what.
+> - **Task 6:** a verdict's metadata also carries `prompt_format`. The pass does not "go on"
+>   after every error: it stops on a limit, sign-in or billing status and after three failed
+>   pairs in a row. It refuses changed persona files unless `--allow-changed-personas`, refuses
+>   to start while a variable routes the CLI away from the owner's sign-in, and asks the CLI
+>   for no session transcript. Rubrics that need a profile are not applied to hold-out cases.
+>   A judge call took about 10 s in the smoke pass (7 calls in 71 s), not 24 s.
+> - **Task 7:** one review queue per rubric, `label-<date>[-<comparison>]-<rubric>`, not one
+>   queue `label-<date>`; a `-tag` queue per rubric for traces the custom view cannot serve;
+>   `owner.preference` in its own `-preference` queue. The owner's questions and their plain
+>   names are `labels.OWNER_QUESTIONS` and `labels.OWNER_NAMES`. Agreement is counted over the
+>   whole experiment (`--these-runs-only` narrows it), a label older than its verdict is stale,
+>   and "checked" needs 10 compared labels, cannot-tell left out. `label` also takes
+>   `--install-view`, `--refresh-view`, `--allow-changed-personas` and `--seed`. Step 5 was left
+>   to Task 13: the owner's real labels were read by `agreement` with none unreadable.
+> - **Task 8:** a work is held out by the rating of its latest rated read; the variant's pitch
+>   reasons and reading notes are blank; the manifest carries a rule version (ADR-102).
+> - **Task 9:** like for like also needs the same template and persona files.
+>   `compare --comparison NAME --candidate-config <configuration>` reads one candidate when a
+>   name holds several. Cost and speed rows show paired case means, with the step-weighted
+>   figures beside them. Cannot-tell is shown per side and is never a fail.
+> - **Task 10:** `baseline.toml` is production's models (the Librarian on
+>   `gemini-3.5-flash-lite`), and `librarian-3-5-flash-lite.toml`, which equalled it, is gone.
+>   Each configuration's `max_usd` is 8.
+> - **Task 11:** the previous interaction id is a keyword of `runtime.astart_conversation` and
+>   of `GeminiChatBackend.__init__`, not part of the turn request. `chained_librarian_turns`
+>   counts turns whose first Librarian request carried the previous turn's id
+>   (`ModelCall.previous_interaction_id`), not ids that came back. The switch is honoured only
+>   after `chat.interactions.allow_interactions_api()`, which only the eval's opener calls. The
+>   report also counts model calls without usage.
+> - **Task 12:** 47 cases and 61 message steps. `reader_b` has no hold-out case (the owner's
+>   decision); three hold-out cases for made-up readers were added, so five cases are held out.
+> - **Task 13:** the comparison is named `base-20261217`. Two candidates were run and judged
+>   (`critic-verdict`, `explorer-list`); neither is adopted. `interactions.toml` has a smoke
+>   result only. The agreement result of 2026-12-25 is in ADR-106: two judges checked, two
+>   under the bar, one with too few labels. The rewrite of the two rubrics under the bar
+>   (Step 4's second sentence) is not done. The preference queue could not be used.
+
 ## Owner's decisions, 2026-12-16
 
 1. **The real readers' cases go to the judge**, as the design decided on 2026-12-15 with both
@@ -330,7 +384,7 @@ suite" in `docs/project_notes/key_facts.md`; the part 1 plan's "As built" note
   - `real_reader_profile(session, user_id: UUID) -> str`: the 30 (`PROFILE_READS`) most recent rated reads as title, author and rating, from the eval template named by the run's `template` parameter, opened read-only after `assert_eval_database`. Read only when a rubric needing a profile is run on a real reader's case.
   - `judge_runs(run_ids: list[str], rubrics: list[Rubric], settings: JudgeSettings, client: JudgeClient, *, cases: str | None = None, rerun: bool = False) -> JudgePassSummary` (per rubric: judged, yes, no, cannot tell, errors, skipped as already judged, refused as real reader (only under `none`), not applicable). The summary, the terminal lines and the log name a real reader's case by count only and never carry a rationale or a reply of theirs; their verdicts and rationales go only into the local MLflow store as feedback. Cases run one at a time, at least `min_interval_seconds` apart; a call that raises is retried up to `max_attempts` with doubling waits from 30 s, then recorded as an error and the pass goes on. A case already carrying a non-error `judge.<rubric>` feedback from this model at this rubric version is skipped unless `rerun`.
   - Command: `librarian-eval judge <run_id>... [--rubric NAME]... [--cases TAG] [--rerun]`. Prints, before the first call, the number of calls it will make and the judge model; after, the summary counts. Refuses when the `claude` extra is missing, naming `uv sync --locked --extra dev --extra claude`.
-  - What a judge pass costs: no dollars against the caps; subscription limits. About 5 s a call (spike); a full repeat set with every rubric is roughly 400 to 500 calls (about 40 minutes).
+  - What a judge pass costs: no dollars against the caps; subscription limits. About 24 s a call measured once, CLI start included (the spike had guessed 5 s); a full repeat set with every rubric is roughly 400 to 500 calls, so hours, not minutes (`judge` prints its own estimate before the first call).
 
 - [ ] **Step 1: Failing tests** with a fake client and real MLflow on a temporary sqlite store (as part 1's suite tests do):
   - `test_each_applicable_case_gets_one_feedback_per_rubric` (source type LLM_JUDGE, name, value, metadata keys).
@@ -493,7 +547,7 @@ suite" in `docs/project_notes/key_facts.md`; the part 1 plan's "As built" note
 
 - [ ] **Step 1: Whole-branch review before compute** (the owner's rule): one reviewer for plan compliance, then one adversarial pass, charter "assume something was missed; hunt runtime failure modes tests can't see": a judge pass and an agent run in two processes at once; judge feedback written to the wrong trace when two runs share case ids; the hold-out variant leaking into non-hold-out cases; a comparison mixing a stale judge version; a judge prompt carrying more of a real reader than Task 5 lists, or a judge's rationale about their case reaching a log line, the terminal or a report; the Interactions store shared across parallel cases. Fix what it finds; commit.
 - [ ] **Step 2: Smoke on the revised set** (cents): `librarian-eval run --config evals/configs/baseline.toml --smoke`, then `librarian-eval judge <run>` on it; read one trace's preview, tags and judge feedback in the UI.
-- [ ] **Step 3: New baseline** (paid: about $1.70 for 3 repeats of about 45 cases, estimate printed first; against the $15 comparison cap and the month's $60, of which $2.28 was spent by 2026-12-16): `librarian-eval run --config evals/configs/baseline.toml --comparison base-20261216 --role base`. Then `librarian-eval report <runs>` and `librarian-eval judge <runs>` (subscription; about 40 minutes).
+- [ ] **Step 3: New baseline** (paid: about $1.70 for 3 repeats of about 45 cases, estimate printed first; against the $15 comparison cap and the month's $60, of which $2.28 was spent by 2026-12-16): `librarian-eval run --config evals/configs/baseline.toml --comparison base-20261216 --role base`. Then `librarian-eval report <runs>` and `librarian-eval judge <runs>` (subscription; hours: the command prints its estimate first).
 - [ ] **Step 4: The owner's first labelling pass** (about an hour of his time, about 40 cases): `librarian-eval label <runs> --n 40`; he labels in the queue; then `librarian-eval agreement <runs>`. A rubric under the trust rule gets a new version (instructions rewritten from the disagreements) and its own re-judge; its scores stay "unchecked" until a later labelling pass agrees.
 - [ ] **Step 5: First comparison with part 2's tools** (paid; about $1.70 on flash-lite models, estimate printed first; the comparison's $15 cap covers the base runs of Step 3 plus this candidate). The Librarian-model comparison (decision 3) was run on 2026-12-16 with part 1's tools against the part 1 baseline; its case-set hash differs from this set's, so it is not re-used here and is re-run on this set only if the owner asks. The first candidate here is the next one the owner picks among `critic-verdict.toml`, `explorer-list.toml` (if its Task 10 smoke passed) and `interactions.toml`: `librarian-eval run --config <candidate> --comparison base-20261216 --role candidate`, `judge`, then `librarian-eval compare --comparison base-20261216`. Each further candidate is its own comparison against the same base runs, each only with the owner's go-ahead for its estimate.
 - [ ] **Step 6: Post to #193:** the new baseline with judge scores and their agreement, hold-out numbers, the known gaps ranked by measured effect (design, order of work step 6), and each comparison's tables. Made-up readers' examples and aggregate numbers only.

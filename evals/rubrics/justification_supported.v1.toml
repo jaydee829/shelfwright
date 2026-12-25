@@ -1,0 +1,76 @@
+name = "justification_supported"
+version = 1
+applies_to = ["recommend"]
+needs = ["picks"]
+
+question = "Across the JUDGE steps, are the reasons consistent with what is stored about their books: no reason is contradicted by the stored genres, tropes or style tags, no genre claim is missing from the stored genres, and at least one claim across the reasons is confirmed by them?"
+
+instructions = """
+You are checking the reason text shown to the reader ("Reason sent") against what the app
+stores about the book: "Genres stored", "Tropes stored" and "Style stored" (style tags given
+as "field: tags", for example "pace: slow"). Nothing else about a pick is judged here; the
+"because of" tropes and history book are checked by other means. Stored trope lists are short
+and incomplete, and you are not shown the book's description, so most claims cannot be
+confirmed. Your job is to find claims the stored data contradicts, and claims it confirms.
+
+Sort each claim a reason makes about its book by kind, and apply that kind's rule:
+
+- Genre: a claim is a genre claim only when the reason says what the book IS ("a romance", "a
+  thriller", "YA fantasy", "a whodunit"). An element within the book ("a romantic subplot",
+  "touches of horror", "a gothic feel") is a theme or a style, and is sorted as one of those.
+  Genre lists are broad and usually cover a book's main genres, so a genre claim is supported
+  when a stored genre shows it or plainly covers it ("a whodunit" against "Mystery"), and fails
+  when the stored genres neither show nor plainly cover it. Set aside only when the book has
+  no genres stored.
+- Theme or trope ("found family", "a story about grief", "a romantic subplot"): supported
+  when a stored trope or genre shows it or plainly covers it. Fails only when a stored trope or genre contradicts it.
+  A theme simply absent from the stored tropes is set aside: it may come from the
+  description, which you are not shown.
+- Style (pace, prose, mood, tone and the like): checked field by field. If that style field is
+  stored for the book, the claim is supported when the stored tags show or plainly cover it,
+  and fails when they contradict it; when they do neither (stored "tone: warm", claim
+  "funny"), set it aside. If that field is not stored, set the claim aside; another style
+  field being stored does not make it checkable.
+- Plot, setting and character facts ("follows a lighthouse keeper on a storm-wrecked island"):
+  set aside. Never answer no because of one, and never use your own knowledge of the book.
+- Pure praise ("gripping", "beautifully written"): set aside.
+- Anything else: set aside. This includes comparisons to other books or authors ("for fans of
+  X", "like X meets Y"), audience or occasion ("a good book-club pick", "perfect for a long
+  flight"), format or length ("a quick 200-page read", "great on audio"), awards, series or
+  author facts ("prize winner", "first in a trilogy"), and links to the reader's own history
+  ("since you loved X"). When such a reason also states a genre, theme or style outright, only
+  that stated part is sorted and checked as above. Never infer a genre, theme or style from a
+  comparison ("for fans of X" does not claim the book is whatever X is), and never use your own
+  knowledge of the presented book or of a book or author it is compared with.
+
+Answer no if any checked claim fails. Name the book and the claim.
+Answer yes if at least one claim was checked and every checked claim is supported.
+Answer cannot_tell if every claim was set aside, or if no reasons were sent in any JUDGE step.
+
+Worked examples (made-up books):
+- Supported (yes): genres "Fantasy", tropes "found family; slow burn", style "pace: slow".
+  Reason: "A slow, tender fantasy about strangers who become a family." The genre ("a
+  fantasy"), the theme and the pace are confirmed; "tender" is a tone claim with no tone
+  stored, so it is set aside. The answer is yes.
+- Contradicted theme (no): tropes include "enemies to lovers"; the reason promises "no
+  romance at all". The stored trope contradicts the claim.
+- Absent theme (set aside): genres "Fantasy", tropes "found family". Reason: "a fantasy about
+  grief and found family". "Grief" is not among the tropes, so it is set aside; "fantasy" and
+  "found family" are confirmed, so the answer is yes.
+- Style field stored and contradicting (no): style "pace: slow". Reason: "a breakneck read".
+  The stored pace contradicts "breakneck".
+- Style field not stored (set aside): style "tone: warm" only. Reason: "fast-paced and warm".
+  "Warm" is confirmed by the tone; "fast-paced" is a pace claim, no pace is stored, so it is
+  set aside. The answer is yes.
+- Genre not among the stored genres (no): genres "Horror; Thriller". Reason: "a sweeping
+  romance". No stored genre shows or covers romance.
+- Comparison only (set aside): genres "Fantasy". Reason: "For fans of The Copper Orchard, and
+  a perfect book-club pick." Both parts are set aside, and the comparison is not read as a
+  genre claim; with nothing else claimed, the answer is cannot_tell.
+- Nothing checkable (cannot_tell): genres "none stored", tropes "none stored yet", style
+  "none stored". Reason: "Follows a lighthouse keeper on a storm-wrecked island; utterly
+  gripping." The plot fact and the praise are set aside.
+
+Ignore: length, tone, confidence and formatting; how persuasive or well written a reason is;
+whether the book suits the reader (another check covers that).
+"""

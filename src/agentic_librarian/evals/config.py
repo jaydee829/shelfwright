@@ -12,6 +12,7 @@ loaded before ``tracing.configure_tracing`` runs.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -25,10 +26,11 @@ from pathlib import Path
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals.cases import Case, Step
+from agentic_librarian.evals.constants import AMBIENT_SETTINGS
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import NOT_RUN, TRACE_UNREADABLE, CaseRecord, ModelCall, error_kind_of
 
@@ -46,6 +48,11 @@ MODEL_SETTINGS: dict[AgentName, str] = {
 # Settings a configuration may not set: the database is the runner's to choose, and a model
 # belongs in `models`, where the estimate and the run parameters see it.
 _RESERVED_SETTINGS = frozenset({"DATABASE_URL", *MODEL_SETTINGS.values()})
+# Every other setting a configuration may carry. A name outside this set is refused: a typo
+# (CHAT_INTERACTION_API) would otherwise run a comparison's candidate arm as a second baseline.
+KNOWN_SETTINGS: frozenset[str] = frozenset(AMBIENT_SETTINGS)
+# The chat switches a comparison is about: a run refuses one set only in the environment.
+CHAT_SWITCHES: tuple[str, ...] = ("CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API")
 
 # Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike
 # results"): one recommendation turn was about 57k input tokens over 12 model calls.
@@ -93,6 +100,23 @@ class EvalConfig(_Strict):
     turn_timeout_seconds: float = Field(default=300.0, gt=0)
     settings: dict[str, str] = {}
 
+    @classmethod
+    def model_validate(cls, obj: object, **kwargs: object) -> EvalConfig:  # type: ignore[override]
+        """Validate, raising the plain ``EvalInputError`` for a refusal written for the operator.
+
+        Pydantic wraps an error raised inside a validator in a ``ValidationError``, whose
+        printed form (``cli_db.describe_error``) hides the message, since in general it quotes
+        input. Our own refusals carry no input values, so when every problem is one of them it
+        is raised as itself. Any other problem stays a ``ValidationError``.
+        """
+        try:
+            return super().model_validate(obj, **kwargs)  # type: ignore[arg-type]
+        except ValidationError as error:
+            causes = [problem.get("ctx", {}).get("error") for problem in error.errors(include_url=False)]
+            if causes and all(isinstance(cause, EvalInputError) for cause in causes):
+                raise EvalInputError("; ".join(str(cause) for cause in causes)) from error
+            raise
+
     @model_validator(mode="after")
     def _complete(self) -> EvalConfig:
         missing = [agent for agent in AGENTS if agent not in self.models]
@@ -101,7 +125,52 @@ class EvalConfig(_Strict):
         reserved = sorted(set(self.settings) & _RESERVED_SETTINGS)
         if reserved:
             raise EvalInputError(f"settings may not set {', '.join(reserved)}")
+        unknown = sorted(set(self.settings) - KNOWN_SETTINGS)
+        if unknown:
+            raise EvalInputError(
+                f"unknown setting {', '.join(unknown)}; the known settings are {', '.join(sorted(KNOWN_SETTINGS))}"
+            )
         return self
+
+
+def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None = None) -> None:
+    """Refuse a chat switch set in the environment that the configuration does not set.
+
+    ``apply_config`` only adds settings, and ``librarian-eval`` loads ``.env``: a switch set
+    around the run would make it run with that switch while its configuration says nothing of
+    it, and both sides of a comparison would record it as ``env.<NAME>``, so the comparison
+    would show only the configured difference.
+
+    Args:
+        config: The configuration about to run.
+        environ: The environment; ``os.environ`` when None. Values are never read.
+
+    Raises:
+        EvalInputError: Naming each such switch, never its value.
+    """
+    environ = os.environ if environ is None else environ
+    stray = [name for name in CHAT_SWITCHES if name in environ and name not in config.settings]
+    if stray:
+        raise EvalInputError(
+            f"{', '.join(stray)} {'is' if len(stray) == 1 else 'are'} set in the environment but not in configuration"
+            f" {config.name!r}: the run would use it unrecorded by the configuration. Unset it (and remove it from"
+            " .env), or set it in the configuration's [settings]"
+        )
+
+
+def crlf_to_lf(data: bytes) -> bytes:
+    """``data`` with every CRLF read as LF.
+
+    A file's digest must not depend on the checkout: ``core.autocrlf`` or an editor can give a
+    Windows working copy CRLF where the repository holds LF. LF bytes come back unchanged, so a
+    digest taken of an LF file before this normalisation existed is still the same digest.
+    """
+    return data.replace(b"\r\n", b"\n")
+
+
+def text_sha256(path: Path) -> str:
+    """The sha256 of a text file's bytes, CRLF read as LF (``crlf_to_lf``)."""
+    return hashlib.sha256(crlf_to_lf(Path(path).read_bytes())).hexdigest()
 
 
 def load_config(path: Path) -> EvalConfig:

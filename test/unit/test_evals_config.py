@@ -39,6 +39,7 @@ from agentic_librarian.evals.config import (
     measured_usd,
     run_cost,
 )
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import CaseRecord, ModelCall, ReaderState, StepRecord
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -77,11 +78,11 @@ def _case(*moves: str, tools_none: list[str] | None = None) -> Case:
 
 
 def test_apply_config_sets_each_model_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    for setting in (*MODEL_SETTINGS.values(), "SOME_FLAG"):
+    for setting in (*MODEL_SETTINGS.values(), "PITCH_COOLDOWN_DAYS"):
         monkeypatch.setenv(setting, "before")  # monkeypatch restores what was there
     config = _config(
         models={"librarian": "m-lib", "analyst": "m-ana", "critic": "m-cri", "explorer": "m-exp"},
-        settings={"SOME_FLAG": "on"},
+        settings={"PITCH_COOLDOWN_DAYS": "7"},
     )
 
     apply_config(config)
@@ -91,18 +92,59 @@ def test_apply_config_sets_each_model_setting(monkeypatch: pytest.MonkeyPatch) -
     assert os.environ["CRITIC_MODEL"] == "m-cri"
     # The Explorer's model is the grounding model (agents/services.py _grounding_model).
     assert os.environ["GROUNDING_MODEL"] == "m-exp"
-    assert os.environ["SOME_FLAG"] == "on"
+    assert os.environ["PITCH_COOLDOWN_DAYS"] == "7"
+
+
+def test_a_text_files_digest_does_not_depend_on_its_line_endings(tmp_path: Path) -> None:
+    import hashlib
+
+    from agentic_librarian.evals.config import text_sha256
+
+    body = b'[models]\nname = "x"\n'
+    (tmp_path / "lf.toml").write_bytes(body)
+    (tmp_path / "crlf.toml").write_bytes(body.replace(b"\n", b"\r\n"))
+
+    # An LF file's digest is the plain sha256 of its bytes, so digests already recorded stay valid.
+    assert text_sha256(tmp_path / "lf.toml") == text_sha256(tmp_path / "crlf.toml") == hashlib.sha256(body).hexdigest()
 
 
 def test_config_needs_a_model_for_every_agent() -> None:
-    with pytest.raises(ValidationError, match="explorer"):
+    with pytest.raises(EvalInputError, match="explorer"):
         _config(models={"librarian": "m", "analyst": "m", "critic": "m"})
 
 
 @pytest.mark.parametrize("key", ["DATABASE_URL", "LIBRARIAN_MODEL", "GROUNDING_MODEL"])
 def test_settings_may_not_name_the_database_or_a_model_setting(key: str) -> None:
-    with pytest.raises(ValidationError, match=key):
+    with pytest.raises(EvalInputError, match=key):
         _config(settings={key: "x"})
+
+
+def test_unknown_setting_is_refused() -> None:
+    from agentic_librarian.evals.config import KNOWN_SETTINGS
+
+    # A one-letter slip would otherwise run a whole comparison on the wrong arm, silently.
+    with pytest.raises(EvalInputError) as raised:
+        _config(settings={"CHAT_INTERACTION_API": "on"})
+    message = str(raised.value)
+    assert "CHAT_INTERACTION_API" in message
+    assert all(known in message for known in KNOWN_SETTINGS)
+
+
+def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
+    from agentic_librarian.evals import suite
+    from agentic_librarian.evals.config import KNOWN_SETTINGS
+
+    assert set(suite.AMBIENT_SETTINGS) <= KNOWN_SETTINGS
+    assert {"CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API"} <= set(suite.AMBIENT_SETTINGS)
+    assert frozenset(suite.AMBIENT_SETTINGS) == KNOWN_SETTINGS
+
+
+@pytest.mark.parametrize("path", sorted((REPO_ROOT / "evals" / "configs").glob("*.toml")), ids=lambda p: p.name)
+def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) -> None:
+    from agentic_librarian.evals.config import KNOWN_SETTINGS
+
+    assert path.name in {"baseline.toml", "critic-verdict.toml", "explorer-list.toml", "interactions.toml"}
+    assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
 
 def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> None:
@@ -110,12 +152,12 @@ def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> Non
     prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
 
     assert config.models == {
-        "librarian": "gemini-3.1-flash-lite",
+        "librarian": "gemini-3.5-flash-lite",
         "analyst": "gemini-3.1-flash-lite",
         "critic": "gemini-3.1-flash-lite",
         "explorer": "gemini-3.5-flash-lite",
     }
-    assert config.max_usd == 6.0
+    assert config.max_usd == 8.0
     for model in set(config.models.values()):
         price = prices.price_of(model)
         assert price.input_per_million_usd > 0 and price.output_per_million_usd > 0
@@ -530,3 +572,56 @@ def test_a_lock_held_too_long_is_refused_not_ignored(tmp_path: Path, monkeypatch
     (tmp_path / "spend.json.lock").write_text("", encoding="utf-8")
     with pytest.raises(LedgerError, match="locked"):
         ledger.add(1.0, "run", TODAY)
+
+
+CONFIGS_DIR = REPO_ROOT / "evals" / "configs"
+
+
+def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
+    """What a candidate changes: each model that differs, each setting added, removed or
+    changed, and every other field except the name, which always differs."""
+    found = [f"models.{a}" for a in baseline.models if candidate.models[a] != baseline.models[a]]
+    for key in sorted(set(candidate.settings) | set(baseline.settings)):
+        if candidate.settings.get(key) != baseline.settings.get(key):
+            found.append(f"settings.{key}")
+    skipped = {"name", "models", "settings"}
+    found += [f for f in EvalConfig.model_fields if f not in skipped and getattr(candidate, f) != getattr(baseline, f)]
+    return found
+
+
+def test_each_candidate_config_differs_from_baseline_in_one_thing() -> None:
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    candidates = sorted(p for p in CONFIGS_DIR.glob("*.toml") if p.name != "baseline.toml")
+    assert {p.name for p in candidates} >= {"critic-verdict.toml", "explorer-list.toml", "interactions.toml"}
+    for path in candidates:
+        candidate = load_config(path)
+        assert candidate.name == path.stem != baseline.name, path.name
+        assert len(_differences(candidate, baseline)) == 1, (path.name, _differences(candidate, baseline))
+
+
+def test_the_candidates_change_what_their_names_say() -> None:
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    assert _differences(load_config(CONFIGS_DIR / "critic-verdict.toml"), baseline) == ["settings.CHAT_CRITIC_VERDICT"]
+    assert _differences(load_config(CONFIGS_DIR / "explorer-list.toml"), baseline) == ["settings.CHAT_EXPLORER_LIST"]
+    assert load_config(CONFIGS_DIR / "critic-verdict.toml").settings["CHAT_CRITIC_VERDICT"] == "on"
+    assert load_config(CONFIGS_DIR / "explorer-list.toml").settings["CHAT_EXPLORER_LIST"] == "on"
+    assert _differences(load_config(CONFIGS_DIR / "interactions.toml"), baseline) == ["settings.CHAT_INTERACTIONS_API"]
+    assert load_config(CONFIGS_DIR / "interactions.toml").settings["CHAT_INTERACTIONS_API"] == "on"
+
+
+def test_the_one_change_check_catches_zero_and_two_differences() -> None:
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    assert _differences(baseline.model_copy(update={"name": "same"}), baseline) == []
+    two = baseline.model_copy(
+        update={
+            "models": {**baseline.models, "critic": "other-model"},
+            "settings": {**baseline.settings, "CHAT_CRITIC_VERDICT": "on"},
+        }
+    )
+    assert len(_differences(two, baseline)) == 2
+
+
+def test_the_baseline_leaves_both_chat_switches_unset() -> None:
+    settings = load_config(CONFIGS_DIR / "baseline.toml").settings
+    assert "CHAT_CRITIC_VERDICT" not in settings and "CHAT_EXPLORER_LIST" not in settings
+    assert "CHAT_INTERACTIONS_API" not in settings

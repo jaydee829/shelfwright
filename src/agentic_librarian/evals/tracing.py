@@ -40,9 +40,20 @@ TRACING_ENV = {
 
 MODEL_VERSION_ATTRIBUTE = "shelfwright.model_version"
 SEARCH_QUERIES_ATTRIBUTE = "shelfwright.search_queries"
+INTERACTION_ID_ATTRIBUTE = "shelfwright.interaction_id"
+# The interaction the request continued (Interactions API), as ADK's request processors left
+# it; and the response's own total token count, to set against input plus output.
+PREVIOUS_INTERACTION_ID_ATTRIBUTE = "shelfwright.previous_interaction_id"
+TOTAL_TOKENS_ATTRIBUTE = "shelfwright.total_tokens"
+# Set by record_request_facts before a call, taken by record_model_facts after it: one call at
+# a time per agent span, so a scalar suffices, and a call that fails in between is overwritten
+# by the next request instead of shifting the appended lists.
+PENDING_PREVIOUS_ATTRIBUTE = "shelfwright.pending_previous_interaction_id"
 # OpenTelemetry sequences hold no None: these entries mean "the response did not say".
 UNKNOWN_MODEL_VERSION = ""
+NO_INTERACTION_ID = ""
 NO_GROUNDING_RECORD = -1
+NO_TOTAL_TOKENS = -1
 
 _ADK_TRACING_MODULE = "google.adk.telemetry.tracing"
 
@@ -162,12 +173,62 @@ def _search_queries(llm_response: Any) -> int:
         return NO_GROUNDING_RECORD
 
 
+def _interaction_id(llm_response: Any) -> str:
+    try:
+        value = getattr(llm_response, "interaction_id", None)
+        return value if isinstance(value, str) and value else NO_INTERACTION_ID
+    except Exception:  # noqa: BLE001 - as above
+        logger.debug("could not read the interaction id", exc_info=True)
+        return NO_INTERACTION_ID
+
+
+def _total_tokens(llm_response: Any) -> int:
+    try:
+        value = getattr(getattr(llm_response, "usage_metadata", None), "total_token_count", None)
+        return value if isinstance(value, int) and value >= 0 else NO_TOTAL_TOKENS
+    except Exception:  # noqa: BLE001 - as above
+        logger.debug("could not read the total token count", exc_info=True)
+        return NO_TOTAL_TOKENS
+
+
+def record_request_facts(callback_context: Any, llm_request: Any) -> None:
+    """ADK ``before_model_callback``: note the interaction the request continues, if any.
+
+    ADK 2.14.1 runs every request processor, the Interactions one that sets
+    ``LlmRequest.previous_interaction_id`` included, before the before-model callbacks, and
+    runs those on the same span as the after-model callbacks (``flows/llm_flows/base_llm_flow.py``
+    ``_run_one_step_async``; ``core/_model_call.py`` ``call_llm_async``). So the value read here
+    is the one the request is sent with. It is left on the span for ``record_model_facts``,
+    which appends it beside the response's facts.
+
+    Never raises and never returns a response, so the model is always called.
+
+    Args:
+        callback_context: ADK's callback context (unused).
+        llm_request: The request about to be sent.
+    """
+    try:
+        span = trace.get_current_span()
+        if not span.is_recording():
+            return None
+        value = getattr(llm_request, "previous_interaction_id", None)
+        span.set_attribute(PENDING_PREVIOUS_ATTRIBUTE, value if isinstance(value, str) and value else NO_INTERACTION_ID)
+    except Exception:  # noqa: BLE001 - never fail the turn over a trace annotation
+        logger.debug("could not record request facts", exc_info=True)
+    return None
+
+
 def record_model_facts(callback_context: Any, llm_response: Any) -> None:
-    """ADK ``after_model_callback``: note which model answered and how many searches it ran.
+    """ADK ``after_model_callback``: note which model answered, how many searches it ran, and
+    the Interactions API interaction it belongs to.
 
     Appends one entry per model response to ``shelfwright.model_version`` (``""`` when the
-    response names no version) and ``shelfwright.search_queries`` (``-1`` when it carries
-    no grounding record) on the current span, which under ADK's default schema is the
+    response names no version), ``shelfwright.search_queries`` (``-1`` when it carries
+    no grounding record), ``shelfwright.interaction_id`` (``""`` when it has none),
+    ``shelfwright.previous_interaction_id`` (what ``record_request_facts`` saw on the request;
+    ``""`` when none, or when that callback is not attached) and ``shelfwright.total_tokens``
+    (the response's ``usage_metadata.total_token_count``; ``-1`` when absent) on the
+    current span, which under ADK's default schema is the
     calling agent's ``invoke_agent`` span (see the module docstring). Partial (streamed)
     responses are skipped, so there is one entry per model call.
 
@@ -190,8 +251,20 @@ def record_model_facts(callback_context: Any, llm_response: Any) -> None:
         existing = getattr(span, "attributes", None) or {}
         versions = (*existing.get(MODEL_VERSION_ATTRIBUTE, ()), _model_version(llm_response))
         queries = (*existing.get(SEARCH_QUERIES_ATTRIBUTE, ()), _search_queries(llm_response))
+        interaction_ids = (*existing.get(INTERACTION_ID_ATTRIBUTE, ()), _interaction_id(llm_response))
+        pending = existing.get(PENDING_PREVIOUS_ATTRIBUTE)
+        previous = (
+            *existing.get(PREVIOUS_INTERACTION_ID_ATTRIBUTE, ()),
+            pending if isinstance(pending, str) else NO_INTERACTION_ID,
+        )
+        totals = (*existing.get(TOTAL_TOKENS_ATTRIBUTE, ()), _total_tokens(llm_response))
+        # All are set together at the end, so a failure above leaves the lists the same length.
         span.set_attribute(MODEL_VERSION_ATTRIBUTE, versions)
         span.set_attribute(SEARCH_QUERIES_ATTRIBUTE, queries)
+        span.set_attribute(INTERACTION_ID_ATTRIBUTE, interaction_ids)
+        span.set_attribute(PREVIOUS_INTERACTION_ID_ATTRIBUTE, previous)
+        span.set_attribute(TOTAL_TOKENS_ATTRIBUTE, totals)
+        span.set_attribute(PENDING_PREVIOUS_ATTRIBUTE, NO_INTERACTION_ID)
     except Exception:  # noqa: BLE001 - never fail the turn over a trace annotation
         logger.debug("could not record model facts", exc_info=True)
     return None

@@ -23,7 +23,17 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from agentic_librarian.db.models import TROPE_APPROVED, Edition, ReadingHistory, Suggestions, Trope, Work, WorkTrope
+from agentic_librarian.db.models import (
+    TROPE_APPROVED,
+    Author,
+    Edition,
+    ReadingHistory,
+    Suggestions,
+    Trope,
+    Work,
+    WorkContributor,
+    WorkTrope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,10 +47,14 @@ OUTPUT_SCHEMA_TOOL_TYPE = "SetModelResponseTool"
 MERGED_TOOLS_NAME = "(merged tools)"
 CACHED_INPUT_ATTRIBUTE = "gen_ai.usage.cache_read.input_tokens"
 PRESENT_TOOL = "present_recommendations"
+AUTHOR_ROLE = "Author"
 
 # Written by tracing.record_model_facts; repeated here so reading needs no tracing import.
 _MODEL_VERSION_ATTRIBUTE = "shelfwright.model_version"
 _SEARCH_QUERIES_ATTRIBUTE = "shelfwright.search_queries"
+_INTERACTION_ID_ATTRIBUTE = "shelfwright.interaction_id"
+_PREVIOUS_INTERACTION_ID_ATTRIBUTE = "shelfwright.previous_interaction_id"
+_TOTAL_TOKENS_ATTRIBUTE = "shelfwright.total_tokens"
 
 
 @dataclass(frozen=True)
@@ -52,6 +66,29 @@ class ToolCall:
     tool_type: str
     args: dict
     result: Any
+    # The span's start and end, for ordering calls. Defaulted because records stored before
+    # 2026-12-16 do not carry them.
+    started_ns: int | None = None
+    ended_ns: int | None = None
+
+
+def called_before(first: ToolCall, second: ToolCall) -> bool | None:
+    """Whether ``first`` ran entirely before ``second``.
+
+    Returns:
+        True when ``first`` ended at or before ``second`` started, False when ``second``
+        ended at or before ``first`` started, None when either lacks timing or the calls
+        overlap (calls run in parallel have no order).
+    """
+    times = (first.started_ns, first.ended_ns, second.started_ns, second.ended_ns)
+    if any(t is None for t in times):
+        return None
+    first_start, first_end, second_start, second_end = times
+    if first_end <= second_start:  # type: ignore[operator]
+        return True
+    if second_end <= first_start:  # type: ignore[operator]
+        return False
+    return None
 
 
 @dataclass(frozen=True)
@@ -68,6 +105,14 @@ class ModelCall:
     output_tokens: int
     search_queries: int | None
     cached_input_tokens: int = 0
+    # The Interactions API interaction of this call (None when it has none, or on records
+    # stored before the field existed).
+    interaction_id: str | None = None
+    # The interaction the request continued, as sent (None when it continued none, or on
+    # records stored before the field existed).
+    previous_interaction_id: str | None = None
+    # The response's own total token count (None when it gave none, or on older records).
+    total_tokens: int | None = None
 
 
 @dataclass(frozen=True)
@@ -75,9 +120,11 @@ class Pick:
     """A book presented in a turn, as its pitch row and the catalog hold it now.
 
     ``position`` counts from 0 in the order the reader sees the rows. ``tropes`` and
-    ``styles`` are None when nothing is known yet about the book. ``reread_marked`` is
-    whether the row marked the book as a re-read (GH #282); None in records stored before
-    the field existed, which are judged by the reply's tags instead.
+    ``styles`` are None when nothing is known yet about the book. ``authors`` are the work's
+    contributors with role Author; ``formats`` its distinct edition formats, None when no
+    edition has one. ``reread_marked`` is whether the row marked the book as a re-read
+    (GH #282); None in records stored before the field existed, which are judged by the
+    reply's tags instead.
     """
 
     pitch_id: str
@@ -91,6 +138,9 @@ class Pick:
     tropes: tuple[str, ...] | None
     styles: dict[str, tuple[str, ...]] | None
     genres: tuple[str, ...]
+    # Defaulted because records stored before 2026-12-16 do not carry them.
+    authors: tuple[str, ...] = ()
+    formats: tuple[str, ...] | None = None
     reread_marked: bool | None = None
 
 
@@ -115,6 +165,8 @@ class ReaderState:
     # Titles on the To Read list (saved or being read): a pick may cite one as its reason.
     # Defaulted because records stored before 2026-12-16 do not carry it.
     to_read_titles: frozenset[str] = frozenset()
+    # Authors of every work in the history, as the catalog names them (same defaulting reason).
+    history_authors: frozenset[str] = frozenset()
 
 
 # Why a step carries an error (StepRecord.error_kind). Records stored before the field
@@ -183,12 +235,34 @@ def error_kind_of(step: StepRecord) -> str | None:
 
 
 @dataclass(frozen=True)
+class HoldoutTruth:
+    """The books a hold-out case's reader variant was made without (``evals.holdout``).
+
+    Read from the run database when the case starts. Work ids may be a real reader's: the
+    record stays in the local MLflow store, and scorer rationales give their counts only.
+
+    Attributes:
+        work_ids: The held-out works, as the template's manifest lists them (most recently
+            finished first).
+        tropes: Approved trope names per held-out work id; an empty tuple for a work with none.
+    """
+
+    work_ids: tuple[str, ...]
+    tropes: dict[str, tuple[str, ...]]
+
+
+@dataclass(frozen=True)
 class CaseRecord:
-    """Every step of one case for one reader."""
+    """Every step of one case for one reader.
+
+    ``holdout`` is set only for a hold-out case that started; defaulted because records
+    stored before 2026-12-16 do not carry it.
+    """
 
     case_id: str
     reader: str
     steps: tuple[StepRecord, ...]
+    holdout: HoldoutTruth | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-safe form: tuples and sets become lists (sets sorted)."""
@@ -197,7 +271,12 @@ class CaseRecord:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> CaseRecord:
         """The record ``to_dict`` produced, rebuilt."""
-        return cls(case_id=data["case_id"], reader=data["reader"], steps=tuple(_step(s) for s in data["steps"]))
+        return cls(
+            case_id=data["case_id"],
+            reader=data["reader"],
+            steps=tuple(_step(s) for s in data["steps"]),
+            holdout=_holdout(data.get("holdout")),
+        )
 
 
 def _jsonable(value: Any) -> Any:
@@ -213,7 +292,7 @@ def _jsonable(value: Any) -> Any:
 
 
 def _state(data: Mapping[str, Any]) -> ReaderState:
-    # Only a field with a default (to_read_titles, added after records were first stored) may
+    # Only a field with a default (to_read_titles and history_authors, added after records were first stored) may
     # be absent; a record missing any other field is damaged and must not read as "nothing".
     return ReaderState(
         **{
@@ -224,15 +303,26 @@ def _state(data: Mapping[str, Any]) -> ReaderState:
 
 
 def _pick(data: Mapping[str, Any]) -> Pick:
-    tropes, styles = data["tropes"], data["styles"]
+    tropes, styles, formats = data["tropes"], data["styles"], data.get("formats")
     return Pick(
         **{
             **data,
+            "authors": tuple(data.get("authors", ())),
+            "formats": None if formats is None else tuple(formats),
             "because_tropes": tuple(data["because_tropes"]),
             "tropes": None if tropes is None else tuple(tropes),
             "styles": None if styles is None else {k: tuple(v) for k, v in styles.items()},
             "genres": tuple(data["genres"]),
         }
+    )
+
+
+def _holdout(data: Mapping[str, Any] | None) -> HoldoutTruth | None:
+    if data is None:
+        return None
+    return HoldoutTruth(
+        work_ids=tuple(data["work_ids"]),
+        tropes={str(work_id): tuple(names) for work_id, names in data["tropes"].items()},
     )
 
 
@@ -266,9 +356,11 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
     call is ``gen_ai.agent.name`` on the span or its nearest ancestor carrying it.
     ``set_model_response`` (ADK's output-schema mechanism) and ADK's ``(merged tools)``
     span over parallel calls are not tool calls. A model
-    call's version and search count are the matching entries that
-    ``tracing.record_model_facts`` appended to its parent span; when the entries do not
-    number one per model call of that parent, none of them is used.
+    call's version, search count, interaction id, previous interaction id and total tokens
+    are the matching entries that ``tracing.record_model_facts`` appended to its parent span;
+    when the entries do not number one per model call of that parent, none of them is used.
+    (A parent without the newer lists, as in traces stored before they were recorded, still
+    pairs the version and search count; each missing list reads as none.)
 
     Args:
         trace: An ``mlflow.entities.Trace`` (anything with ``data.spans`` of spans having
@@ -318,10 +410,14 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                         tool_type=tool_type,
                         args=_args(_attr(span, "gen_ai.tool.call.arguments")),
                         result=_attr(span, "gen_ai.tool.call.result"),
+                        started_ns=span.start_time_ns,
+                        ended_ns=getattr(span, "end_time_ns", None),
                     )
                 )
             elif operation == MODEL_OPERATION:
-                version, queries = facts.get(span.span_id, (None, None))
+                version, queries, interaction_id, previous_id, total = facts.get(
+                    span.span_id, (None, None, None, None, None)
+                )
                 models.append(
                     ModelCall(
                         agent=agent_of(span),
@@ -331,6 +427,9 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                         output_tokens=int(_attr(span, "gen_ai.usage.output_tokens") or 0),
                         search_queries=queries,
                         cached_input_tokens=int(_attr(span, CACHED_INPUT_ATTRIBUTE) or 0),
+                        interaction_id=interaction_id,
+                        previous_interaction_id=previous_id,
+                        total_tokens=total,
                     )
                 )
         turns.append((tools, models))
@@ -345,32 +444,67 @@ def _args(value: Any) -> dict:
     return value if isinstance(value, dict) else {"_raw": value}
 
 
-def _model_facts_by_span(
-    spans: Sequence[Any], children: Mapping[str | None, list[Any]]
-) -> dict[str, tuple[str | None, int | None]]:
-    """Model span id to (model version, search queries), from its parent's appended entries."""
-    facts: dict[str, tuple[str | None, int | None]] = {}
+_Facts = tuple[str | None, int | None, str | None, str | None, int | None]
+
+
+def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, list[Any]]) -> dict[str, _Facts]:
+    """Model span id to (model version, search queries, interaction id, previous interaction id,
+    total tokens), from its parent's appended entries."""
+    facts: dict[str, _Facts] = {}
     for parent in spans:
         versions = _attr(parent, _MODEL_VERSION_ATTRIBUTE)
         queries = _attr(parent, _SEARCH_QUERIES_ATTRIBUTE)
         # Lists once MLflow has stored the trace; still tuples on a trace read while it is open.
         if not isinstance(versions, (list, tuple)) or not isinstance(queries, (list, tuple)):
             continue
+        # Each absent on spans written before it was recorded: none known, the rest kept.
+        optional = {
+            key: _attr(parent, key)
+            for key in (_INTERACTION_ID_ATTRIBUTE, _PREVIOUS_INTERACTION_ID_ATTRIBUTE, _TOTAL_TOKENS_ATTRIBUTE)
+        }
+        if any(v is not None and not isinstance(v, (list, tuple)) for v in optional.values()):
+            continue
         calls = [c for c in children.get(parent.span_id, []) if _attr(c, "gen_ai.operation.name") == MODEL_OPERATION]
-        if not len(calls) == len(versions) == len(queries):
+        present = {key: value for key, value in optional.items() if value is not None}
+        counts = [len(calls), len(versions), len(queries)] + [len(v) for v in present.values()]
+        if len(set(counts)) != 1:
             # A call failed before the callback ran, or the callback was not on every call:
             # no safe pairing, and silently unknown facts would look like "not reported".
+            interaction_ids = optional[_INTERACTION_ID_ATTRIBUTE]
+            newer = [
+                f", {len(present[key])} {label}"
+                for key, label in (
+                    (_PREVIOUS_INTERACTION_ID_ATTRIBUTE, "previous interaction ids"),
+                    (_TOTAL_TOKENS_ATTRIBUTE, "total token counts"),
+                )
+                if key in present
+            ]
             logger.warning(
-                "model facts dropped for agent %s (span %s): %d versions and %d search counts for %d model calls",
+                "model facts dropped for agent %s (span %s): %d versions, %d search counts and %d interaction ids"
+                "%s for %d model calls",
                 _attr(parent, "gen_ai.agent.name") or "?",
                 parent.span_id,
                 len(versions),
                 len(queries),
+                len(interaction_ids) if interaction_ids is not None else 0,
+                "".join(newer),
                 len(calls),
             )
             continue
-        for call, version, count in zip(calls, versions, queries, strict=True):
-            facts[call.span_id] = (version or None, count if isinstance(count, int) and count >= 0 else None)
+        none = [None] * len(calls)
+        ids = optional[_INTERACTION_ID_ATTRIBUTE] or none
+        previous = optional[_PREVIOUS_INTERACTION_ID_ATTRIBUTE] or none
+        totals = optional[_TOTAL_TOKENS_ATTRIBUTE] or none
+        for call, version, count, interaction_id, previous_id, total in zip(
+            calls, versions, queries, ids, previous, totals, strict=True
+        ):
+            facts[call.span_id] = (
+                version or None,
+                count if isinstance(count, int) and count >= 0 else None,
+                interaction_id or None,
+                previous_id or None,
+                total if isinstance(total, int) and total >= 0 else None,
+            )
     return facts
 
 
@@ -432,6 +566,17 @@ def reader_state(session: Session, user_id: UUID, *, today: date, now: datetime 
     ).all()
     on_list = toread.active_work_ids(session, user_id=user_id)
     list_titles = session.execute(select(Work.title).where(Work.id.in_(on_list))).scalars().all() if on_list else []
+    history_authors = (
+        session.execute(
+            select(Author.name)
+            .join(WorkContributor, WorkContributor.author_id == Author.id)
+            .where(WorkContributor.role == AUTHOR_ROLE, WorkContributor.work_id.in_([w for w, _t, _l in reads]))
+        )
+        .scalars()
+        .all()
+        if reads
+        else []
+    )
     return ReaderState(
         read_work_ids=frozenset(str(work_id) for work_id, _title, _last in reads),
         reread_eligible_work_ids=frozenset(
@@ -442,11 +587,39 @@ def reader_state(session: Session, user_id: UUID, *, today: date, now: datetime 
         cooling_work_ids=_ids(pitches.cooling_work_ids(session, user_id=user_id, now=now)),
         history_titles=frozenset(title for _work_id, title, _last in reads),
         to_read_titles=frozenset(list_titles),
+        history_authors=frozenset(history_authors),
     )
 
 
 def _ids(work_ids: Iterable[UUID]) -> frozenset[str]:
     return frozenset(str(w) for w in work_ids)
+
+
+def approved_tropes(session: Session, work_ids: Iterable[UUID]) -> dict[UUID, list[str]]:
+    """The approved trope names of each work, by name; a work with none is absent.
+
+    The one query the scorers' trope data comes from: a pick's ``tropes`` and a hold-out
+    case's ``HoldoutTruth.tropes``.
+
+    Args:
+        session: An open session on the eval database.
+        work_ids: The works.
+
+    Returns:
+        Names per work id, sorted.
+    """
+    ids = list(work_ids)
+    tropes: dict[UUID, list[str]] = {}
+    if not ids:
+        return tropes
+    for work_id, name in session.execute(
+        select(WorkTrope.work_id, Trope.name)
+        .join(Trope, Trope.id == WorkTrope.trope_id)
+        .where(WorkTrope.work_id.in_(ids), Trope.status == TROPE_APPROVED)
+        .order_by(WorkTrope.work_id, Trope.name)
+    ):
+        tropes.setdefault(work_id, []).append(name)
+    return tropes
 
 
 def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick, ...]:
@@ -476,15 +649,21 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
         p.id: p for p in session.execute(select(Suggestions).where(Suggestions.id.in_(pitch_ids))).scalars().all()
     }
     genres = dict(session.execute(select(Work.id, Work.genres).where(Work.id.in_(work_ids))).all())
-    tropes: dict[UUID, list[str]] = {}
-    for work_id, name in session.execute(
-        select(WorkTrope.work_id, Trope.name)
-        .join(Trope, Trope.id == WorkTrope.trope_id)
-        .where(WorkTrope.work_id.in_(work_ids), Trope.status == TROPE_APPROVED)
-        .order_by(WorkTrope.work_id, Trope.name)
-    ):
-        tropes.setdefault(work_id, []).append(name)
+    tropes = approved_tropes(session, work_ids)
     styles = style_reads.work_style_tags(session, work_ids)
+    authors: dict[UUID, list[str]] = {}
+    for work_id, name in session.execute(
+        select(WorkContributor.work_id, Author.name)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id.in_(work_ids), WorkContributor.role == AUTHOR_ROLE)
+        .order_by(WorkContributor.work_id, Author.name)
+    ):
+        authors.setdefault(work_id, []).append(name)
+    formats: dict[UUID, set[str]] = {}
+    for work_id, edition_format in session.execute(
+        select(Edition.work_id, Edition.format).where(Edition.work_id.in_(work_ids), Edition.format.is_not(None))
+    ):
+        formats.setdefault(work_id, set()).add(edition_format)
 
     picks: list[Pick] = []
     for position, row in enumerate(rows):
@@ -505,6 +684,8 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
                 if work_styles is None
                 else {field: tuple(tag.name for tag in tags) for field, tags in work_styles.items()},
                 genres=tuple(genres.get(work_id) or ()),
+                authors=tuple(dict.fromkeys(authors.get(work_id, ()))),
+                formats=tuple(sorted(formats[work_id])) if work_id in formats else None,
                 reread_marked=row["finished_on"] is not None,
             )
         )

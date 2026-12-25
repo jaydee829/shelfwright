@@ -19,16 +19,22 @@ from mlflow.entities import Trace
 
 from agentic_librarian.evals.records import (
     CaseRecord,
+    HoldoutTruth,
     ModelCall,
     Pick,
     ReaderState,
     Refusal,
     StepRecord,
     ToolCall,
+    called_before,
     calls_from_trace,
     refusals_from_calls,
 )
-from agentic_librarian.evals.tracing import MODEL_VERSION_ATTRIBUTE, SEARCH_QUERIES_ATTRIBUTE
+from agentic_librarian.evals.tracing import (
+    INTERACTION_ID_ATTRIBUTE,
+    MODEL_VERSION_ATTRIBUTE,
+    SEARCH_QUERIES_ATTRIBUTE,
+)
 
 FIXTURE = Path(__file__).resolve().parents[1] / "data" / "evals" / "trace_mystery.json"
 MODEL = "gemini-3.1-flash-lite"
@@ -202,8 +208,176 @@ def test_model_facts_are_read_per_call_from_the_agent_span(
     (warning,) = [r for r in caplog.records if r.name == "agentic_librarian.evals.records"]
     assert warning.levelno == logging.WARNING
     assert warning.getMessage() == (
-        f"model facts dropped for agent Critic (span {critic_span}): 4 versions and 4 search counts for 5 model calls"
+        f"model facts dropped for agent Critic (span {critic_span}): 4 versions, 4 search counts and 0 interaction ids"
+        " for 5 model calls"
     )
+
+
+def test_tool_calls_carry_span_timing(trace_json: dict[str, Any], mystery: Trace) -> None:
+    ((tools, _models),) = calls_from_trace(mystery)
+    spans = [
+        s
+        for s in mystery.data.spans
+        if s.attributes.get("gen_ai.operation.name") == "execute_tool"
+        and s.attributes.get("gen_ai.tool.type") != "SetModelResponseTool"
+        and s.attributes.get("gen_ai.tool.name") != "(merged tools)"
+    ]
+    spans.sort(key=lambda s: s.start_time_ns)
+
+    assert len(tools) == len(spans) == 9
+    assert [(c.started_ns, c.ended_ns) for c in tools] == [(s.start_time_ns, s.end_time_ns) for s in spans]
+    assert all(c.started_ns is not None and c.ended_ns is not None and c.started_ns <= c.ended_ns for c in tools)
+
+
+def _timed(started: int | None, ended: int | None) -> ToolCall:
+    return ToolCall(
+        agent="A", name="t", tool_type="FunctionTool", args={}, result=None, started_ns=started, ended_ns=ended
+    )
+
+
+def test_called_before() -> None:
+    first, second, overlapping = _timed(10, 20), _timed(20, 30), _timed(15, 25)
+
+    assert called_before(first, second) is True
+    assert called_before(second, first) is False
+    # Parallel calls have no order, either way round.
+    assert called_before(first, overlapping) is None
+    assert called_before(overlapping, first) is None
+    # A call with no timing (a record stored before it existed) has none either.
+    assert called_before(first, _timed(None, None)) is None
+    assert called_before(_timed(10, None), second) is None
+    assert called_before(first, _timed(25, None)) is None
+
+
+def test_old_records_load_with_defaults() -> None:
+    state = _state(history_titles=frozenset({"Emma"}))
+    call = ToolCall(agent="A", name="t", tool_type="FunctionTool", args={}, result=None)
+    model = ModelCall("A", "m", None, 1, 2, None)
+    pick = Pick("p", "w", "T", 0, "none", None, (), None, None, None, ())
+    step = StepRecord(0, "message", None, "hi", "yo", (call,), (model,), (pick,), (), state, state, 1.0, None, True)
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(step,)).to_dict()
+    raw = stored["steps"][0]
+    for key in ("started_ns", "ended_ns"):
+        del raw["tool_calls"][0][key]
+    del raw["model_calls"][0]["interaction_id"]
+    for key in ("authors", "formats"):
+        del raw["picks"][0][key]
+    for key in ("state_before", "state_after"):
+        del raw[key]["history_authors"]
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(stored)))
+
+    assert loaded == CaseRecord(case_id="c", reader="cosy", steps=(step,))
+    (loaded_step,) = loaded.steps
+    assert (loaded_step.tool_calls[0].started_ns, loaded_step.tool_calls[0].ended_ns) == (None, None)
+    assert loaded_step.model_calls[0].interaction_id is None
+    assert (loaded_step.picks[0].authors, loaded_step.picks[0].formats) == ((), None)
+    assert loaded_step.state_before.history_authors == frozenset()
+    assert loaded_step.state_before.history_titles == frozenset({"Emma"})
+
+
+def test_new_fields_round_trip_through_json() -> None:
+    state = _state(history_titles=frozenset({"Emma"}), history_authors=frozenset({"Jane Austen", "Ida Quill"}))
+    pick = Pick(
+        "p", "w", "T", 0, "none", None, (), None, None, None, (), authors=("Ida Quill", "Jo Co"), formats=("ebook",)
+    )
+    call = ToolCall("A", "t", "FunctionTool", {}, None, started_ns=5, ended_ns=9)
+    model = ModelCall("A", "m", None, 1, 2, None, interaction_id="ix-1")
+    step = StepRecord(0, "message", None, "hi", "yo", (call,), (model,), (pick,), (), state, state, 1.0, None, True)
+    record = CaseRecord(case_id="c", reader="cosy", steps=(step,))
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(record.to_dict())))
+
+    assert loaded == record
+    assert isinstance(loaded.steps[0].picks[0].authors, tuple)
+    assert isinstance(loaded.steps[0].state_before.history_authors, frozenset)
+
+
+def test_hold_out_truth_round_trips_with_its_declared_types() -> None:
+    state = _state()
+    step = StepRecord(0, "message", None, "hi", "yo", (), (), (), (), state, state, 1.0, None, True)
+    truth = HoldoutTruth(work_ids=("w2", "w1"), tropes={"w2": ("Found Family", "Heist"), "w1": ()})
+    record = CaseRecord(case_id="c", reader="cosy", steps=(step,), holdout=truth)
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(record.to_dict())))
+
+    assert loaded == record
+    assert isinstance(loaded.holdout, HoldoutTruth)
+    assert isinstance(loaded.holdout.work_ids, tuple) and loaded.holdout.work_ids == ("w2", "w1")
+    assert all(isinstance(names, tuple) for names in loaded.holdout.tropes.values())
+
+
+def test_a_record_stored_before_hold_out_existed_still_loads() -> None:
+    state = _state()
+    step = StepRecord(0, "message", None, "hi", "yo", (), (), (), (), state, state, 1.0, None, True)
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(step,)).to_dict()
+    del stored["holdout"]
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(stored)))
+
+    assert loaded.holdout is None
+    assert loaded == CaseRecord(case_id="c", reader="cosy", steps=(step,))
+
+
+def _stamp_analyst(trace_json: dict[str, Any], **attributes: Any) -> Trace:
+    stamped = json.loads(json.dumps(trace_json))
+    for span in stamped["data"]["spans"]:
+        if span["name"] == "invoke_agent Analyst":
+            for key, value in attributes.items():
+                span["attributes"][key] = json.dumps(value)
+    return Trace.from_json(json.dumps(stamped))
+
+
+def test_interaction_id_is_paired_per_model_call(trace_json: dict[str, Any], caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.WARNING, logger="agentic_librarian.evals.records")
+    # "" is how record_model_facts says "the response had none" (sequences hold no None).
+    paired = _stamp_analyst(
+        trace_json,
+        **{
+            MODEL_VERSION_ATTRIBUTE: ["v-1", "v-2"],
+            SEARCH_QUERIES_ATTRIBUTE: [-1, 2],
+            INTERACTION_ID_ATTRIBUTE: ["ix-1", ""],
+        },
+    )
+
+    ((_tools, models),) = calls_from_trace(paired)
+
+    analyst = [m for m in models if m.agent == "Analyst"]
+    assert [(m.model_version, m.search_queries, m.interaction_id) for m in analyst] == [
+        ("v-1", None, "ix-1"),
+        ("v-2", 2, None),
+    ]
+    assert {m.interaction_id for m in models if m.agent != "Analyst"} == {None}
+    assert not caplog.records
+
+    # One interaction id for two calls: none of the three facts can be trusted.
+    short = _stamp_analyst(
+        trace_json,
+        **{
+            MODEL_VERSION_ATTRIBUTE: ["v-1", "v-2"],
+            SEARCH_QUERIES_ATTRIBUTE: [-1, 2],
+            INTERACTION_ID_ATTRIBUTE: ["ix-1"],
+        },
+    )
+    ((_tools, models),) = calls_from_trace(short)
+    assert {(m.model_version, m.search_queries, m.interaction_id) for m in models if m.agent == "Analyst"} == {
+        (None, None, None)
+    }
+    (warning,) = [r for r in caplog.records if r.name == "agentic_librarian.evals.records"]
+    assert warning.levelno == logging.WARNING
+    assert "model facts dropped for agent Analyst" in warning.getMessage()
+
+
+def test_a_span_stored_before_interaction_ids_still_pairs_version_and_searches(trace_json: dict[str, Any]) -> None:
+    # The baseline's traces have the two older attributes and no interaction ids.
+    old = _stamp_analyst(trace_json, **{MODEL_VERSION_ATTRIBUTE: ["v-1", "v-2"], SEARCH_QUERIES_ATTRIBUTE: [-1, 2]})
+
+    ((_tools, models),) = calls_from_trace(old)
+
+    assert [(m.model_version, m.search_queries, m.interaction_id) for m in models if m.agent == "Analyst"] == [
+        ("v-1", None, None),
+        ("v-2", 2, None),
+    ]
 
 
 def test_model_facts_on_a_trace_still_open_are_read_too(trace_json: dict[str, Any]) -> None:
@@ -431,6 +605,24 @@ def test_a_pick_stored_before_the_reread_mark_existed_loads_as_unknown() -> None
     assert loaded.steps[0].picks[0].title == "Brass Meridian"
 
 
+def test_a_record_stored_by_main_with_the_reread_mark_but_none_of_this_branchs_fields_loads() -> None:
+    # Main's records carry reread_marked but no authors, formats, call timing, interaction ids,
+    # history authors or hold-out truth; neither shape may be read as damaged.
+    stored = CaseRecord(case_id="c", reader="cosy", steps=(_picked_step(_a_pick(reread_marked=True)),)).to_dict()
+    step = stored["steps"][0]
+    for key in ("authors", "formats"):
+        del step["picks"][0][key]
+    for key in ("state_before", "state_after"):
+        del step[key]["history_authors"]
+    del stored["holdout"]
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(stored)))
+
+    pick = loaded.steps[0].picks[0]
+    assert (pick.reread_marked, pick.authors, pick.formats) == (True, (), None)
+    assert loaded.holdout is None and loaded.steps[0].state_before.history_authors == frozenset()
+
+
 def _with_tool_attributes(trace_json: dict[str, Any], tool: str, **raw: str) -> Trace:
     """The fixture with one tool span's raw (JSON-encoded) attributes replaced."""
     edited = json.loads(json.dumps(trace_json))
@@ -539,3 +731,58 @@ def test_a_record_missing_a_field_that_always_existed_does_not_load_as_empty() -
 
     with pytest.raises(KeyError):
         CaseRecord.from_dict(stored)
+
+
+def test_previous_interaction_id_and_total_tokens_are_paired_per_model_call(
+    trace_json: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    from agentic_librarian.evals.tracing import PREVIOUS_INTERACTION_ID_ATTRIBUTE, TOTAL_TOKENS_ATTRIBUTE
+
+    caplog.set_level(logging.WARNING, logger="agentic_librarian.evals.records")
+    base = {
+        MODEL_VERSION_ATTRIBUTE: ["v-1", "v-2"],
+        SEARCH_QUERIES_ATTRIBUTE: [-1, 2],
+        INTERACTION_ID_ATTRIBUTE: ["a", "b"],
+    }
+    paired = _stamp_analyst(
+        trace_json, **base, **{PREVIOUS_INTERACTION_ID_ATTRIBUTE: ["", "a"], TOTAL_TOKENS_ATTRIBUTE: [120, -1]}
+    )
+
+    ((_tools, models),) = calls_from_trace(paired)
+
+    analyst = [m for m in models if m.agent == "Analyst"]
+    assert [(m.interaction_id, m.previous_interaction_id, m.total_tokens) for m in analyst] == [
+        ("a", None, 120),
+        ("b", "a", None),
+    ]
+    assert not caplog.records
+
+    # A span without the newer lists (every trace stored before them): none, the rest kept.
+    old = _stamp_analyst(trace_json, **base)
+    ((_tools, models),) = calls_from_trace(old)
+    assert [(m.interaction_id, m.previous_interaction_id, m.total_tokens) for m in models if m.agent == "Analyst"] == [
+        ("a", None, None),
+        ("b", None, None),
+    ]
+
+    # One previous id for two calls: no fact of that span can be trusted.
+    short = _stamp_analyst(trace_json, **base, **{PREVIOUS_INTERACTION_ID_ATTRIBUTE: ["a"]})
+    ((_tools, models),) = calls_from_trace(short)
+    assert {(m.model_version, m.interaction_id, m.previous_interaction_id) for m in models if m.agent == "Analyst"} == {
+        (None, None, None)
+    }
+    (warning,) = [r for r in caplog.records if r.name == "agentic_librarian.evals.records"]
+    assert "1 previous interaction ids" in warning.getMessage()
+
+
+def test_a_stored_record_from_before_previous_ids_and_totals_loads() -> None:
+    model = ModelCall("A", "m", None, 1, 2, None, interaction_id="ix-1", previous_interaction_id="ix-0", total_tokens=3)
+    raw = {
+        f: getattr(model, f)
+        for f in ("agent", "model", "model_version", "input_tokens", "output_tokens", "search_queries")
+    }
+
+    loaded = ModelCall(**raw)
+
+    assert (loaded.previous_interaction_id, loaded.total_tokens) == (None, None)
+    assert ModelCall(**{**raw, "previous_interaction_id": "ix-0", "total_tokens": 3}).total_tokens == 3

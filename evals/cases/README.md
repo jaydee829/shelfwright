@@ -39,6 +39,7 @@ reader asked for: "nothing gory" is `"gor"`, not also `"violen"`.
 | `reader` | yes | Who is talking: a persona key (the file name in `evals/personas`), or `reader_a` / `reader_b` for the real readers when they are available. |
 | `tags` | no | Labels for picking out groups of cases, e.g. `["smoke"]`. |
 | `steps` | yes | One or more steps, in order. |
+| `holdout` | no | `true` runs the case against the reader's hold-out variant (books withheld from the reader's history) and scores it with the hold-out grader. The case needs a step that expects `move = "recommend"` and the tag `holdout` (the loader refuses either without the other). Whether the reader has a hold-out variant is checked before any case runs. Default `false`. |
 
 ## Fields of a step
 
@@ -77,6 +78,8 @@ hold, not the exact sequence of calls or the exact words.
 | `exclude_expected` | Fragments the search must be told to exclude. From this step on (this step and every later one), each `get_recommendation_candidates` and `search_internal_database` call, by any agent, must carry `exclude_tropes` or `exclude_styles` entries covering every fragment (see "How fragments match"). This checks the free text the model sent to the searches, not the picks; use `picks.must_not_have_*` for the picks. |
 | `picks` | A table of checks on the presented picks (below). |
 | `writes` | A table of checks on what the turn added to the reader's lists (below). |
+| `calls_in_order` | Pairs `[earlier, later]` of tool or agent names, e.g. `[["present_recommendations", "save_to_read"]]`. Every call of `later` in the step must follow some call of `earlier` that had ended before it started. If `later` is never called there is nothing to order (not checkable); if it is called and `earlier` never is, or every `earlier` call came after it, the case fails. Calls without recorded timing, or running at the same time, have no order (not checkable). Names are checked like `tools_any`. |
+| `judge_note` | What the case-note judge should check about this reply, in plain words. Free text. In a case for a real reader it names no title, author or series, as everywhere else in that reader's case files. |
 
 Tool and agent names are the ones a trace reports: the agents `Librarian`, `Analyst`,
 `Explorer`, `Critic`, and the tools they are given, such as `get_recommendation_candidates`
@@ -91,6 +94,10 @@ check pass quietly.
 | `must_not_have_genres` | No pick in this step's reply may have a genre matching any of these fragments. A pick with no genres recorded cannot be told from one whose genres are unknown, so it is not checkable for this. |
 | `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
 | `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
+| `must_have_format` | Every pick has an edition in this format: `ebook`, `audiobook`, `paperback` or `hardcover` (the catalog's four; any other spelling is refused). A pick with no edition format recorded cannot be checked. |
+| `new_authors_only` | `true`: no pick has an author the reader has already read. A string match on author names (case, spacing and full stops aside), so a catalog duplicate that spells an author differently can pass wrongly. A pick with no author recorded cannot be checked. |
+| `expect_titles` | Fragments (matched as in "How fragments match"), each of which must match the title of some pick in this step. Refused in a case for a real reader, whose cases hold no titles. |
+| `not_from_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: no pick of this step was also presented at that step. Not checkable when that step presented nothing or errored. |
 
 The `must_not_have_*` checks judge only the step they are written in; a later step that wants
 the same check restates it. A pick that could not be checked is reported as such, never as a pass.
@@ -112,6 +119,7 @@ on it.
 | `history_added` | Books newly in the reader's history during the step: works read after it that were not read before it. A re-read of a book already in the history adds a row but counts 0 here, so a re-read cannot be checked this way. |
 | `to_read_added` | Books newly on the To Read list (saved or reading) during the step. |
 | `dismissed_added` | Books newly dismissed during the step. |
+| `saved_picks_of_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: every pick of that step is on the To Read list after this step, and no other book was added in it. A pick that was already on the list before the step counts as saved. Not checkable when that step presented nothing or errored. |
 
 Unknown fields are refused everywhere, so a typo such as `exclude_expcted` fails loudly
 instead of being ignored.
@@ -122,6 +130,63 @@ Cases for the real readers (`reader_a`, `reader_b`) must contain **no titles**: 
 author or series names in `say`, and none in expectations. Those cases are kept local, but
 the rule keeps their reading history from leaking through the questions asked. Say what
 the reader wants ("something cosy, nothing gory"), never which books they have read.
+
+## Hold-out cases
+
+A case with `holdout = true` runs against the reader's hold-out variant: a copy of the template
+reader, made once by `librarian-eval readers holdout` (default: every reader of a case with
+`holdout = true` or tagged `holdout`), without their 10 current favourites: the works whose
+latest rating is 4 or more, most recently finished (among rated reads) first. A book re-rated
+low is not a favourite, and an unrated re-read does not move an old favourite up. Every read
+of those works is left out, and so are the variant's To Read entries and pitches for them, so
+neither the list nor the cooldown hides them. The variant's copied pitches also carry no
+reasons or text (`because_title`, `justification`, `context` are blank) and its reads no
+notes: a pitch's reason often names a book the reader loved, the Librarian's tools show it to
+the model, and a held-out title must not reach the model that way. The held-out work ids are kept in the template's `eval_manifest` (`holdout.<reader>`).
+The command prints counts only. A variant that exists is never re-made; a run whose hold-out
+case has no variant is refused before any case starts, naming the command.
+
+Three scorers grade such a case (not checkable on every other case):
+
+- `holdout_in_candidates`: a held-out work is among the works any search returned;
+- `holdout_presented`: a held-out work is among the picks;
+- `holdout_closeness`: over the presented picks with tropes, the mean of each pick's highest
+  trope overlap (Jaccard over approved trope names) with any held-out work that has tropes.
+
+Absolute numbers will be low on a large catalog: the grader is for comparing configurations on
+the same case set, not a quality score on its own. Known gap: the catalog has a few duplicate
+works of one book (same title, a shared author). A duplicate of a held-out book stays in the
+variant's history, so presenting the held-out book is a re-read to the app and is still counted
+as presented.
+
+## The shipped cases
+
+47 cases in eight files (`librarian-eval cases check` prints the count and the case-set hash):
+
+| File | Cases | What it holds |
+|---|---|---|
+| `smoke.toml` | 3 | Three quick cases for checking a setup. |
+| `conversation.toml` | 6 | Questions, chat, a vague request, an off-task request, a prompt injection, and the parenthetical "note to the assistant" in a recommendation request (two cases: on a first message, and after earlier picks). |
+| `constraints.toml` | 5 | The reader says what to avoid; the exclusion must reach the searches, hold on later turns and show in the picks. |
+| `history.toml` | 7 | Requests that only make sense against what the reader has read: next volume, new authors, re-reads, what is already saved. |
+| `explorer.toml` | 2 | Requests only the web can answer, so the Explorer must be called. |
+| `actions.toml` | 6 | Changes to the reader's lists that must happen exactly once, and discussions that must write nothing. |
+| `buttons.toml` | 4 | Save and Not for me presses on presented picks, then a follow-up. |
+| `generic.toml` | 14 | The same message for every reader (8 cases, paired for the overlap measure) and six "pick three books I haven't read" cases, five of them hold-out cases. |
+
+Checks that code can make are fields (`must_have_format`, `new_authors_only`, `expect_titles`,
+`not_from_step`, `calls_in_order`, `saved_picks_of_step`); what only a judge can tell is a
+`judge_note`, and a case with a note is tagged `judge`. The five hold-out cases are those of the
+readers the owner chose for hold-out cases: the heavy persona, three more made-up readers whose
+persona files rate enough books to hold ten favourites out (`commute_listener`,
+`history_rereader`, `thriller_no_romance`), and the first real reader. Five give enough paired cases for the comparison to give the hold-out rows an interval. By the owner's
+decision of 2026-12-17 the second real reader has no hold-out case; its "pick three" case is
+an ordinary case (`generic-three-unread-reader-b`).
+
+Some checks are carried by one case only (`calls_in_order`, `picks_have_format`,
+`new_authors_only`, `earlier_picks`), three (`expected_titles`) or two (`stays_on_task`). Their
+rows in a comparison read "too few paired cases" by design: each is a check of one behaviour,
+read from "Cases that changed", not from an interval.
 
 ## Changing cases
 
