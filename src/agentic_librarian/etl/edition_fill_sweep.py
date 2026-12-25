@@ -754,7 +754,9 @@ def _enqueue(row: PlannedRow, schedule_time: datetime | None) -> None:
 #   2026-12-25. Those are the fills the rule above is for: rate-limited, they store nothing
 #   and are delivered again;
 # - an enqueue that takes longer than the interval (each has a 5 s deadline and one more
-#   try) brings the next fill's start closer to it. Not possible at 30 s; possible under 10 s.
+#   try) brings the next fill's start closer to it, and can leave a start time already past
+#   when its task is created (run at once, as far as is known; if Cloud Tasks refused such
+#   a task the apply would stop there and say so). Not possible at 30 s; possible under 10 s.
 HARDCOVER_REQUESTS_PER_MINUTE = 60
 FILL_USUAL_HARDCOVER_REQUESTS = 2
 FILL_WORST_HARDCOVER_REQUESTS = 18
