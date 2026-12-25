@@ -1718,8 +1718,10 @@ def edition_clear(edition_id: str, work_id: str):
     )
 
 
-def _changed(session: Session, statement, expected: int, what: str) -> int:
-    changed = session.execute(statement.execution_options(synchronize_session=False)).rowcount
+def _changed(session: Session, statement, expected: int, what: str, *, orm: bool = True) -> int:
+    if orm:
+        statement = statement.execution_options(synchronize_session=False)
+    changed = session.execute(statement).rowcount
     if changed != expected:
         raise RepairRefusedError(f"{what} changed {changed} rows, not {expected}; rolled back, nothing was changed")
     return changed
@@ -1762,6 +1764,7 @@ def execute_plan(session: Session, plan: Plan) -> dict[str, int]:
                 delete(edition_narrators).where(edition_narrators.c.edition_id == UUID(edition.edition_id)),
                 len(edition.narrators),
                 f"narrator links of edition {edition.edition_id}",
+                orm=False,
             )
             if styled:
                 counts["edition_style_rows_deleted"] += _delete_style(

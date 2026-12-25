@@ -543,7 +543,8 @@ def test_the_apply_refuses_a_report_whose_sha256_is_not_the_approved_one(manager
 def test_the_apply_refuses_an_edited_report_even_with_its_own_sha256(manager, sources, tmp_path, capsys):
     ids = _seed(manager)
     report, payload, _sha = _dry_run(tmp_path, ids)
-    payload["inputs"]["answers"][0]["by_credit"][0]["sources"][wr.HARDCOVER]["record"]["description"] = "edited"
+    [answer] = [a for a in payload["inputs"]["answers"] if a["work_id"] == str(ids["gale"])]
+    answer["by_credit"][0]["sources"][wr.HARDCOVER]["record"]["description"] = "edited"
     edited = tmp_path / "edited.json"
     edited.write_text(json.dumps(payload), encoding="utf-8")
     before = _snapshot(manager.engine)
