@@ -5,76 +5,76 @@
 key = "three_to_five"
 description = """
 An epic fantasy reader who rates everything and never goes below three stars: five is a \
-favourite, four is good and three means the book let them down. Loves big casts, political \
-intrigue and hard magic systems (Brandon Sanderson, George R. R. Martin, Scott Lynch); the \
-threes went to slower, more inward books."""
-likes = ["epic fantasy", "political intrigue", "hard magic systems", "heists", "big casts"]
-dislikes = ["slow, inward-looking stories"]
+favourite, four is good and three means the book let them down. Loves hard magic systems and \
+heroes who have to earn their power (Brandon Sanderson, Brent Weeks, Anthony Ryan); the \
+threes went to books that lost their way in the middle."""
+likes = ["epic fantasy", "hard magic systems", "heroes who earn their power", "heists", "big casts"]
+dislikes = ["stories that sag in the middle"]
 
 [[history]]
 title = "The Will of the Many"
 author = "James Islington"
-rating = 5
+rating = 4
 days_ago = 7
 
 [[history]]
 title = "Gideon the Ninth"
 author = "Tamsyn Muir"
-rating = 3
+rating = 4
 days_ago = 38
 
 [[history]]
 title = "The Bone Season"
 author = "Samantha Shannon"
-rating = 4
+rating = 3
 days_ago = 70
 
 [[history]]
 title = "The Traitor Baru Cormorant"
 author = "Seth Dickinson"
-rating = 5
+rating = 4
 days_ago = 101
 
 [[history]]
 title = "Foundryside"
 author = "Robert Jackson Bennett"
-rating = 4
+rating = 5
 days_ago = 135
 
 [[history]]
 title = "Traitor's Blade"
 author = "Sebastien de Castell"
-rating = 4
+rating = 3
 days_ago = 166
 
 [[history]]
 title = "Red Seas Under Red Skies"
 author = "Scott Lynch"
-rating = 4
+rating = 3
 days_ago = 199
 
 [[history]]
 title = "The Lies of Locke Lamora"
 author = "Scott Lynch"
-rating = 5
+rating = 4
 days_ago = 230
 
 [[history]]
 title = "Blood Song"
 author = "Anthony Ryan"
-rating = 4
+rating = 5
 days_ago = 262
 
 [[history]]
 title = "The Black Prism"
 author = "Brent Weeks"
-rating = 3
+rating = 5
 days_ago = 295
 
 [[history]]
 title = "The Shadow of What Was Lost"
 author = "James Islington"
-rating = 3
+rating = 4
 days_ago = 327
 
 [[history]]
@@ -86,13 +86,13 @@ days_ago = 360
 [[history]]
 title = "Royal Assassin"
 author = "Robin Hobb"
-rating = 3
+rating = 4
 days_ago = 392
 
 [[history]]
 title = "Assassin's Apprentice"
 author = "Robin Hobb"
-rating = 3
+rating = 5
 days_ago = 424
 
 [[history]]
@@ -104,43 +104,43 @@ days_ago = 455
 [[history]]
 title = "A Storm of Swords"
 author = "George R. R. Martin"
-rating = 5
+rating = 4
 days_ago = 490
 
 [[history]]
 title = "A Clash of Kings"
 author = "George R. R. Martin"
-rating = 4
+rating = 3
 days_ago = 523
 
 [[history]]
 title = "A Game of Thrones"
 author = "George R. R. Martin"
-rating = 5
+rating = 4
 days_ago = 555
 
 [[history]]
 title = "Oathbringer"
 author = "Brandon Sanderson"
-rating = 4
+rating = 5
 days_ago = 588
 
 [[history]]
 title = "Words of Radiance"
 author = "Brandon Sanderson"
-rating = 5
+rating = 4
 days_ago = 620
 
 [[history]]
 title = "The Way of Kings"
 author = "Brandon Sanderson"
-rating = 5
+rating = 4
 days_ago = 655
 
 [[history]]
 title = "The Hero of Ages"
 author = "Brandon Sanderson"
-rating = 4
+rating = 5
 days_ago = 689
 
 [[history]]
@@ -152,5 +152,5 @@ days_ago = 722
 [[history]]
 title = "Mistborn"
 author = "Brandon Sanderson"
-rating = 5
+rating = 3
 days_ago = 760

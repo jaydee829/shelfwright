@@ -19,7 +19,6 @@ days_ago = 11
 [[history]]
 title = "The Wright Brothers"
 author = "David McCullough"
-rating = 5
 days_ago = 39
 
 [[history]]
@@ -30,6 +29,7 @@ days_ago = 66
 [[history]]
 title = "Dead Wake"
 author = "Erik Larson"
+rating = 5
 days_ago = 97
 
 [[history]]
@@ -40,6 +40,7 @@ days_ago = 125
 [[history]]
 title = "The Indifferent Stars Above"
 author = "Daniel James Brown"
+rating = 5
 days_ago = 158
 
 [[history]]
@@ -50,7 +51,6 @@ days_ago = 187
 [[history]]
 title = "Devil in the White City"
 author = "Erik Larson"
-rating = 5
 days_ago = 219
 
 [[history]]
@@ -66,6 +66,7 @@ days_ago = 280
 [[history]]
 title = "The Lincoln Myth"
 author = "Steve Berry"
+rating = 4
 days_ago = 309
 
 [[history]]
@@ -146,7 +147,6 @@ days_ago = 768
 [[history]]
 title = "The Race"
 author = "Clive Cussler"
-rating = 4
 days_ago = 797
 
 [[history]]

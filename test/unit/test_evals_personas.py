@@ -350,3 +350,40 @@ def test_a_new_persona_names_only_books_an_earlier_made_up_persona_already_names
 
     assert named <= known, sorted(named - known)
     assert not personas[key].to_read and not personas[key].dismissed
+
+
+_EARLIER = (
+    "commute_listener",
+    "cradle_midseries",
+    "history_rereader",
+    "new_reader",
+    "sff_omnivore",
+    "thriller_no_romance",
+)
+
+
+@pytest.mark.parametrize(
+    "key", ["book_club_romantasy", "rates_all_five", "rates_nothing", "rates_one_in_ten", "ten_books", "three_to_five"]
+)
+def test_a_new_personas_ratings_and_dates_are_its_own(key: str) -> None:
+    """The new personas borrow their books from the earlier ones, and only their books: no read
+    carries the rating or the date an earlier persona gives the same book. The one exception is
+    the reader who gives every book five stars, whose rating is the habit under test."""
+    personas = load_personas(_SHIPPED)
+    ratings: dict[tuple[str, str], set[int]] = {}
+    dates: dict[tuple[str, str], set[int]] = {}
+    for name in _EARLIER:
+        for entry in personas[name].history:
+            dates.setdefault((entry.title, entry.author), set()).add(entry.days_ago)
+            if entry.rating is not None:
+                ratings.setdefault((entry.title, entry.author), set()).add(entry.rating)
+
+    history = personas[key].history
+    same_date = [e.title for e in history if e.days_ago in dates.get((e.title, e.author), set())]
+    same_rating = [e.title for e in history if e.rating in ratings.get((e.title, e.author), set())]
+
+    assert same_date == []
+    if key == "rates_all_five":
+        assert {e.rating for e in history} == {5}
+    else:
+        assert same_rating == []
