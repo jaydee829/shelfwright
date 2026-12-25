@@ -12,6 +12,26 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-25 - A failed Google Books request printed its URL, and so its API key, into the service log (found in GH #322)
+- **Issue**: `APIScout._make_request` printed `Warning: <scout> request failed: <the error>`.
+  `requests` and urllib3 put the request URL in an error's text ("... for url: <URL>", "Max
+  retries exceeded with url: <path and query>"), and the Google Books search carries its API
+  key and the title asked for in the query. So a Google Books request that failed (a 403, or
+  a 429 that outlasted the retries) wrote the key into Cloud Logging. Seen locally with a fake
+  key against a local server. The prod log holds no such line in the 30 days to 2026-12-25
+  (0 `GoogleBooksScout request failed` lines), so no key is known to have been written.
+- **Root Cause**: the line was built from the exception's own text.
+- **Solution**: the line is built from two parts only, the HTTP status the request ended on
+  and the error's class: `Warning: GoogleBooksScout request failed: HTTP 429 (RetryError)`.
+  Hardcover's lines keep the words and the `401` / `429` the runbooks search for.
+- **Prevention**: `test_scout_request_text.py` drives the real Google Books search against a
+  local server with a fake key, for a 403 and for a 429, and checks stdout, stderr and the
+  WARNING-level log. Never print an HTTP library's error text: it holds the URL.
+- **Not fixed**: urllib3 itself logs `Retrying (...) after connection broken by ...: <path
+  and query>` at WARNING when a retried request times out or its connection breaks, and with
+  no logging configured that reaches stderr. Seen in a local test's captured log; the prod
+  log holds no such line in the same 30 days.
+
 ### 2026-12-25 - The edition sweep ran its 35 fills at once, Hardcover rate-limited them, and the fills read that as "Hardcover has nothing" (GH #304)
 - **Issue**: the full apply of the edition sweep queued 35 fills in one go. Nine Hardcover
   requests failed between 02:09:12Z and 02:09:41Z with "too many 429 error responses", and
