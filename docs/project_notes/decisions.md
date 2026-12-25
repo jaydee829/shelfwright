@@ -6461,8 +6461,9 @@ Numbering: ADR-106 (PR #290) is the highest on main when written.
   to 5% of a history to be missing, so a book an earlier persona names is likely, not
   certain, to resolve.
 - **Older runs need a flag to be judged or labelled again.** Adding persona files changes
-  `personas_sha256`, so `judge` and `label` refuse the persona cases of runs made before this
-  change unless `--allow-changed-personas` is given. The six earlier persona files are
+  `personas_sha256`, so `judge` and `label` refuse a pass in which a rubric that needs the
+  reader's profile (`customized`) would cover a persona's case from a run made before this
+  change, unless `--allow-changed-personas` is given. The six earlier persona files are
   unchanged byte for byte, so the flag is safe for those runs.
 - **The trope fragments are unchecked.** `Enemies to Lovers`, `Fated Mates` and `Love
   Triangle` were not compared with the catalog's trope names (that needs a database read).

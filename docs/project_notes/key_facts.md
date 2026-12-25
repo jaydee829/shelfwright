@@ -908,7 +908,9 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
      reader-profile`, as for any comparison. Read it against the pass mark in the design ("How
      the eval would show a gain").
 - **After the new personas are on main**, `judge` and `label` on runs made before them need
-  `--allow-changed-personas` for persona cases; the six older persona files did not change.
+  `--allow-changed-personas` whenever a rubric that needs the reader's profile (`customized`)
+  covers a persona's case; the six older persona files did not change, so the flag is safe
+  for those runs.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
