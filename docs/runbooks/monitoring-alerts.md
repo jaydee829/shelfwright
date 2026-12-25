@@ -530,7 +530,8 @@ sweep is run.
      --format='value(timestamp,jsonPayload.work_id,jsonPayload.format,jsonPayload.reason)'
    gcloud logging read 'jsonPayload.message="scout_request_failed" AND jsonPayload.source="HardcoverScout"' \
      --project=agentic-librarian-prod --freshness=1d --limit=1000 \
-     --format='value(timestamp,jsonPayload.kind,jsonPayload.status)'      | awk -F'	' '{print substr($1,1,13), $2, $3}' | sort | uniq -c
+     --format='value(timestamp,jsonPayload.kind,jsonPayload.status)' \
+     | awk -F'\t' '{print substr($1,1,13), $2, $3}' | sort | uniq -c
    ```
 
    The second command counts the failed requests by hour (UTC), kind and status.
