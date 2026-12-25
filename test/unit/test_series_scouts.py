@@ -192,15 +192,24 @@ def test_malformed_links_are_skipped(monkeypatch):
 SERIES_REFUSED = {"errors": [{"message": "field 'book_series' not found in type: 'books'"}]}
 
 
-def test_a_refused_series_part_is_retried_once_without_it_and_every_other_field_arrives(monkeypatch, caplog):
-    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, _book_response(with_series=False))
+def _parts(recorder: _Recorder) -> list[tuple[bool, bool, bool]]:
+    """Which optional parts each book request asked for: (the editions with no language,
+    the series links, the audio editions)."""
+    queries = [request["query"] for request in recorder.requests[1:]]
+    return [("unlabelled_editions" in q, "book_series" in q, "audio_editions" in q) for q in queries]
+
+
+def test_a_refused_series_part_is_retried_without_it_and_every_other_field_arrives(monkeypatch, caplog):
+    # GH #304: the editions with no language are the first part dropped from a refused
+    # request, so a refused series part now costs one request more than it did.
+    scout, recorder = _hardcover(
+        monkeypatch, _search_response(), SERIES_REFUSED, SERIES_REFUSED, _book_response(with_series=False)
+    )
     caplog.set_level("WARNING", logger=md_scout.__name__)
 
     record = scout.search(TITLE, AUTHOR, format="paperback")
 
-    assert len(recorder.requests) == 3
-    assert "book_series" in recorder.requests[1]["query"]
-    assert "book_series" not in recorder.requests[2]["query"]
+    assert _parts(recorder) == [(True, True, False), (False, True, False), (False, False, False)]
     # None, not []: Hardcover was not heard on the series, which is not "lists none".
     assert record["series_links"] is None
     # Every other field of the record, each as the plain request gives it.
@@ -225,15 +234,17 @@ def test_a_refused_audio_part_does_not_cost_the_book_its_series(monkeypatch):
     cause, and the series part is asked for again without it (PR #317 review: it was not,
     and a refused audio field cost the series)."""
     with_series = _book_response(_link(DISCWORLD, 8))
-    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, {"data": None}, with_series)
+    scout, recorder = _hardcover(
+        monkeypatch, _search_response(), SERIES_REFUSED, SERIES_REFUSED, {"data": None}, with_series
+    )
 
     record = scout.search(TITLE, AUTHOR, format="audiobook")
 
-    queries = [request["query"] for request in recorder.requests[1:]]
-    assert [("book_series" in q, "audio_editions" in q) for q in queries] == [
-        (True, True),
-        (False, True),
-        (True, False),
+    assert _parts(recorder) == [
+        (True, True, True),
+        (False, True, True),
+        (False, False, True),
+        (False, True, False),
     ]
     assert [link["series_id"] for link in record["series_links"]] == [1018]
     assert record["title"] == TITLE
@@ -241,37 +252,66 @@ def test_a_refused_audio_part_does_not_cost_the_book_its_series(monkeypatch):
 
 def test_a_refused_series_part_of_an_audiobook_request_keeps_the_audio_part(monkeypatch):
     without_series = _book_response(with_series=False)
-    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, without_series)
+    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, SERIES_REFUSED, without_series)
 
     record = scout.search(TITLE, AUTHOR, format="audiobook")
 
-    queries = [request["query"] for request in recorder.requests[1:]]
-    assert [("book_series" in q, "audio_editions" in q) for q in queries] == [(True, True), (False, True)]
+    assert _parts(recorder) == [(True, True, True), (False, True, True), (False, False, True)]
     assert record["series_links"] is None
 
 
-def test_an_audiobook_request_that_keeps_failing_makes_four_requests_at_most(monkeypatch):
-    """The worst case, named in ADR-104: with both parts, without series, without audio, plain."""
+def test_an_audiobook_request_that_keeps_failing_makes_five_requests_at_most(monkeypatch):
+    """The worst case, named in ADR-104 as amended for GH #304: with every part, without the
+    editions that have no language, without series, without audio, plain."""
     plain = _book_response(with_series=False)
-    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, SERIES_REFUSED, SERIES_REFUSED, plain)
+    refused = [SERIES_REFUSED] * 4
+    scout, recorder = _hardcover(monkeypatch, _search_response(), *refused, plain)
 
     record = scout.search(TITLE, AUTHOR, format="audiobook")
 
-    queries = [request["query"] for request in recorder.requests[1:]]
-    assert [("book_series" in q, "audio_editions" in q) for q in queries] == [
-        (True, True),
-        (False, True),
-        (True, False),
-        (False, False),
+    assert _parts(recorder) == [
+        (True, True, True),
+        (False, True, True),
+        (False, False, True),
+        (False, True, False),
+        (False, False, False),
     ]
     assert (record["series_links"], record["title"]) == (None, TITLE)
 
 
 def test_a_request_that_keeps_failing_is_given_up_after_the_plain_one(monkeypatch):
-    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, SERIES_REFUSED)
+    scout, recorder = _hardcover(monkeypatch, _search_response(), SERIES_REFUSED, SERIES_REFUSED, SERIES_REFUSED)
 
     assert scout.search(TITLE, AUTHOR, format="paperback") == {}
-    assert len(recorder.requests) == 3
+    assert _parts(recorder) == [(True, True, False), (False, True, False), (False, False, False)]
+
+
+UNLABELLED_REFUSED = {"errors": [{"message": "field 'language_id' not found in type: 'editions_bool_exp'"}]}
+
+
+@pytest.mark.parametrize(
+    ("fmt", "asked"),
+    [
+        pytest.param("paperback", [(True, True, False), (False, True, False)], id="paperback"),
+        pytest.param("audiobook", [(True, True, True), (False, True, True)], id="audiobook"),
+    ],
+)
+def test_a_refused_unlabelled_editions_part_costs_only_those_editions(monkeypatch, caplog, fmt, asked):
+    """GH #304: a change at Hardcover to how an edition with no language is asked for must
+    not cost the record, its series links or the audio part: that part is dropped first."""
+    with_series = _book_response(_link(DISCWORLD, 8))
+    scout, recorder = _hardcover(monkeypatch, _search_response(), UNLABELLED_REFUSED, with_series)
+    caplog.set_level("WARNING", logger=md_scout.__name__)
+
+    record = scout.search(TITLE, AUTHOR, format=fmt)
+
+    assert _parts(recorder) == asked
+    assert [link["series_id"] for link in record["series_links"]] == [1018]
+    assert (record["title"], record["description"]) == (TITLE, "The eighth Discworld novel.")
+    if fmt == "paperback":
+        assert (record["isbn_13"], record["page_count"]) == ("9780062225757", 416)
+    messages = " ".join(r.getMessage() for r in caplog.records)
+    assert "field 'language_id' not found" in messages and "no language" in messages
 
 
 def test_a_book_that_does_not_exist_is_not_asked_for_again(monkeypatch):

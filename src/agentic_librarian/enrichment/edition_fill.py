@@ -37,7 +37,19 @@ sweeps editions; an operator can (etl/edition_fill_sweep.py, below). The fill is
   error and returns nothing); the endpoint answers 200 and the task is done;
 - the task arrives over budget (the reader's daily one, or the global one) and the
   endpoint's re-enqueue for the next day fails: it logs "dropping to the requeue sweep"
-  (api/internal.py), which for an edition is the operator's sweep, when someone runs it.
+  (api/internal.py), which for an edition is the operator's sweep, when someone runs it;
+- the task is given up: the endpoint does not run a task redelivered more than five times
+  (`EDITION_FILL_GIVE_UP_AFTER_RETRIES`, api/internal.py); it answers 200 and writes the
+  completion line with status `gave_up`. A task is redelivered when the pass raised (a
+  database or persist error), answered "missing", or outran the request. Until the queue's
+  minimum backoff is raised from Cloud Tasks' 0.1 s, six failed deliveries can pass in
+  about three seconds (a database restart, a deploy); with 10 s they take about five
+  minutes (infra/08-cloud-tasks.sh; the change to the live queue is the owner's to make).
+  As far as is known, the count includes deliveries that failed before reaching the
+  handler; not verified here;
+- the work has several Author credits and the choosing among them left one unasked with no
+  catalog source behind any credit asked (`two_phase._choose_author_credit`): the pass
+  answers "empty".
 After any of these the edition stays as it is. A later read or Start in that format finds
 it and queues nothing. A history format edit onto it queues the pass again, and so does
 the operator sweep (etl/edition_fill_sweep.py, docs/runbooks/edition-fill-sweep-304.md):

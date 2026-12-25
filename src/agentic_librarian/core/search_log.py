@@ -104,7 +104,8 @@ def log_edition_completion(*, work_id: object, fmt: str, status: str) -> None:
     Args:
         work_id: The work whose edition the fill was for.
         fmt: The edition's format, as the task named it.
-        status: What the pass answered: ``done``, ``empty`` or ``missing``.
+        status: What the pass answered: ``done``, ``empty`` or ``missing``; or ``gave_up``
+            for a task the endpoint did not run because it had been redelivered too often.
     """
     with contextlib.suppress(Exception):  # the line must not fail the request it describes
         _emit("INFO", EDITION_COMPLETION, {"work_id": str(work_id), "format": fmt, "status": status})

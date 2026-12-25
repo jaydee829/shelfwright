@@ -184,11 +184,38 @@ def enrich(
     return {"work_id": str(work_id), "status": "enriched"}
 
 
+# A fill is redelivered when it answers outside 200-299 ('missing', a persist or database
+# error) or outruns the request timeout. Each redelivery runs its scouts again, for an
+# audiobook the model call too, and a pass that always overruns would do so on every attempt
+# the queue allows. Five redeliveries are allowed (six runs); after that the task is given
+# up. A reader-chosen edition that is still empty is planned the next time an operator runs
+# the edition sweep (etl/edition_fill_sweep.py); nothing else queues it.
+#
+# Why five and not the style scout's two (review of PR #318). The live queue, as the owner's
+# session read it on 2026-12-24: minBackoff 0.1 s, maxDoublings 16, maxBackoff 3600 s,
+# maxAttempts 100 (not the 12 infra/08-cloud-tasks.sh sets: the queue has not been converged
+# to the script). Redeliveries therefore come 0.1, 0.2, 0.4, 0.8 and 1.6 s apart: a bound of
+# two was spent inside one second of a database restart or a deploy. RESIDUAL, until the
+# queue's minimum backoff is raised: six failed deliveries can still pass in about three
+# seconds, and then the fill is given up. With `--min-backoff=10s` (in the script, and a
+# one-off command in docs/runbooks/edition-fill-sweep-304.md; an owner-approved prod change
+# NOT made as of 2026-12-24) they take about five minutes (10+20+40+80+160 s). As far as is
+# known, the retry-count header also counts deliveries that failed before reaching this
+# handler (an instance that was not up); not verified here.
+#
+# Six quick deliveries do not race the edition's own commit: every caller queues the task
+# AFTER the transaction that made the edition has committed (enrichment/edition_fill.py, the
+# history edit in api/main.py, the sweep), so a 'missing' is a work or edition that is gone,
+# which more attempts would not bring back.
+EDITION_FILL_GIVE_UP_AFTER_RETRIES = 5
+
+
 @router.post("/internal/complete-edition/{work_id}")
 def complete_edition(
     work_id: UUID,
     format: str = Query(..., max_length=50),  # noqa: B008
     authorization: str | None = Header(None),  # noqa: B008
+    x_cloudtasks_taskretrycount: str | None = Header(None),  # noqa: B008
     user_id: UUID | None = Query(None),  # noqa: B008
 ):
     """Format-completion pass target (history-format-edit spec; since GH #304 also queued
@@ -197,8 +224,13 @@ def complete_edition(
     reader did is already saved). 'missing' → 404: the work, its author or the edition is
     not there, and a retry would not change that. The 404 does NOT stop the queue: Cloud
     Tasks retries every response outside 200-299 (its HttpRequest documentation; not
-    observed on this queue), up to the queue's --max-attempts=12 (infra/08-cloud-tasks.sh).
+    observed on this queue), until this endpoint gives the task up (below).
     Each redelivery of a 'missing' is one short read and no scout call.
+
+    A task past EDITION_FILL_GIVE_UP_AFTER_RETRIES redeliveries (Cloud Tasks' retry-count
+    header) is not run: 'gave_up' → 200, which stops the queue, and the completion line
+    carries that status. The count is read before the budget, so a given-up task is never
+    deferred as a new one.
 
     'empty' INCLUDES the all-scouts-failed case: ScoutManager.enrich swallows each scout's
     exception internally and returns {} when nobody contributed (the GH #98 guard), so a
@@ -210,6 +242,15 @@ def complete_edition(
     A 500 → normal Cloud Tasks retry only fires for a failure OUTSIDE the scout manager
     (persist/DB error) propagating uncaught, never for the scouts merely finding nothing."""
     _require_queue_caller(authorization)
+    try:
+        retry_count = int(x_cloudtasks_taskretrycount) if x_cloudtasks_taskretrycount is not None else 0
+    except ValueError:
+        retry_count = 0
+    if retry_count > EDITION_FILL_GIVE_UP_AFTER_RETRIES:
+        # No reader in either line.
+        logger.warning("edition fill gave up after %d redeliveries: work_id=%s format=%s", retry_count, work_id, format)
+        search_log.log_edition_completion(work_id=work_id, fmt=format, status="gave_up")
+        return {"work_id": str(work_id), "format": format, "status": "gave_up"}
     allowed, why = budgets.enrichment_allowed(user_id)
     if not allowed:
         when = budgets.next_utc_day_start_with_jitter()
