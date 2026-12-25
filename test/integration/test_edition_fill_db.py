@@ -23,11 +23,21 @@ from agentic_librarian.api import main as api_main
 from agentic_librarian.api import to_read as api
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID, as_user
-from agentic_librarian.db.models import Edition, ImportJob, ImportRow, ReadingHistory, ToRead, edition_narrators
+from agentic_librarian.db.models import (
+    Author,
+    Edition,
+    ImportJob,
+    ImportRow,
+    ReadingHistory,
+    ToRead,
+    WorkContributor,
+    edition_narrators,
+)
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.imports import worker
 from agentic_librarian.mcp import server as mcp_server
+from agentic_librarian.scouts import metadata_scout as md_scout
 from agentic_librarian.toread import service
 from test.integration.toread_helpers import history_count, make_user, make_work
 
@@ -509,3 +519,90 @@ def test_an_imported_read_in_a_format_an_existing_work_lacks_queues_one_fill_for
     # Cloud Tasks redelivers the row: done is done.
     assert worker.process_import_row(row_id) == "done"
     assert queued == [(str(work_id), "audiobook", str(ME))]
+
+
+# --- a work with two Author credits (GH #304, the Cinder canary) ---------------------------------
+
+
+class _Source(md_scout.BaseScout):
+    """A scout that answers by the author asked under, and records what it was asked and
+    how many connections were checked out of the pool at that moment."""
+
+    def __init__(self, name: str, answers: dict, pool, *, catalog: bool = True):
+        super().__init__(api_key=None)
+        self.source_name = name
+        self.catalog_record = catalog
+        self._answers = answers
+        self._pool = pool
+        self.asked: list[str] = []
+        self.checked_out: list[int] = []
+
+    def search(self, title, author, **kwargs):
+        self.asked.append(author)
+        self.checked_out.append(self._pool.checkedout())
+        assert kwargs == {"format": "audiobook", "edition_only": True}
+        return dict(self._answers.get(author, {}))
+
+
+def test_a_work_with_a_wrong_author_credit_is_filled_under_the_one_the_catalog_sources_know(manager, monkeypatch):
+    """The work is credited to its author and to a publisher, whose name sorts first. The
+    catalog sources are asked under both; the fill is the author's, the model is asked once,
+    no connection is held while any source is asked, and no credit is touched."""
+    publisher, author = "Aardvark Learning Corporation", "Marissa Meyer"
+    with manager.get_session() as s:
+        work_id = make_work(s, "Cinder", publisher)
+        real = Author(name=author)
+        s.add(real)
+        s.flush()
+        s.add(WorkContributor(work_id=work_id, author_id=real.id, role="Author"))
+        s.add(Edition(work_id=work_id, format="ebook", isbn_13=ISBN, page_count=412, publication_date=date(2021, 3, 4)))
+        s.add(Edition(work_id=work_id, format="audiobook"))
+
+    def credits() -> list[tuple]:
+        with manager.get_session() as s:
+            return sorted(
+                s.execute(
+                    select(Author.name, WorkContributor.role)
+                    .join(WorkContributor, WorkContributor.author_id == Author.id)
+                    .where(WorkContributor.work_id == work_id)
+                ).all()
+            )
+
+    before = _editions(manager, work_id)
+    assert _details(before["audiobook"]) == EMPTY
+    assert credits() == [(publisher, "Author"), (author, "Author")]
+
+    def record(**details) -> dict:
+        return {"title": "Cinder", "contributors": [{"name": author, "role": "Author"}], **details}
+
+    pool = manager.engine.pool
+    hardcover = _Source(
+        "HardcoverScout", {author: record(isbn_13="9781427215000", publication_date="2012-01-01")}, pool
+    )
+    open_library = _Source("OpenLibraryScout", {author: record(isbn_13="9781427215000")}, pool)
+    said = {"narrator_names": ["Rebecca Soler"], "audio_minutes": 606}
+    model = _Source("DirectKnowledgeScout", {publisher: said, author: said}, pool, catalog=False)
+    scouts = md_scout.ScoutManager()
+    for priority, scout in enumerate((hardcover, open_library, model), start=1):
+        scouts.register_scout(scout, priority=priority)
+    monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: scouts)
+    style_requests = []
+    monkeypatch.setattr(two_phase, "_request_style_scout", style_requests.append)
+
+    assert two_phase.complete_edition(work_id, "audiobook") == "done"
+
+    assert (hardcover.asked, open_library.asked, model.asked) == ([publisher, author], [publisher, author], [author])
+    assert hardcover.checked_out + open_library.checked_out + model.checked_out == [0] * 5
+    after = _editions(manager, work_id)
+    assert set(after) == {"ebook", "audiobook"}
+    assert after["ebook"] == before["ebook"]
+    assert _details(after["audiobook"]) == {
+        "isbn_13": "9781427215000",
+        "page_count": None,
+        "audio_minutes": 606,
+        "publication_date": date(2012, 1, 1),
+        "narrators": 1,
+    }
+    assert after["audiobook"]["id"] == before["audiobook"]["id"]
+    assert credits() == [(publisher, "Author"), (author, "Author")]  # the wrong credit is an operator's to remove
+    assert style_requests == [work_id]

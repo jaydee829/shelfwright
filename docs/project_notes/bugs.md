@@ -12,6 +12,70 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-24 - Two edition fills of the #304 canary missed details the sources hold (GH #304)
+- **Issue**: the five-edition canary of the edition sweep left two editions with second-best
+  details. The ebook of "A Bargain So Bloody" got 497 pages and no ISBN; Hardcover holds its
+  ISBN (9781966921097) and date. The audiobook of "Cinder" got a length and a narrator and
+  no ISBN or date; all three catalog sources hold them. An edition with any detail is never
+  planned by the sweep again, so both were permanent.
+- **Root Cause**: (1) `HardcoverScout._fetch_book` asked only for editions labelled English.
+  Hardcover leaves the language empty on many editions; that book's ebook and audio editions
+  have none, so the picker was handed the paperback alone. With no edition of the medium
+  selected, the record's page count fell back to the book's own, which is the paperback's
+  (`selected.get("pages") or book.get("pages")`). (2) `two_phase.complete_edition` asked the
+  scouts under `next(...)` of the work's Author credits, in whatever order the database
+  returned them. The work is also credited to "Perfection Learning Corporation" (a
+  publisher). Under that name Hardcover still finds the book (it searches by title) and the
+  record guard refuses the record whole, as another author's
+  (`record_guard.judge_record`: "author: the title matches but none of the record's
+  contributors is the author"; discarded in `ScoutManager.merge`). Only the audiobook
+  model's answer was left. The second-source ISBN check was not involved: it keeps an ISBN
+  no other source can speak to.
+- **Solution**: (1) the book query also asks, as a list of its own, for the 20 most-used
+  editions with no language (`language_id: {_is_null: true}`, checked against the live API
+  on 2026-12-24). They are a fallback: looked at only when no English-labelled edition fits
+  the medium, so every book that had one keeps its pick. One is a candidate only when its
+  title is the book's (a direct match, no "(German Edition)" bracket), its ISBN, if any, is
+  in an English-language group, its country, if any, is English-speaking, and a print
+  edition says print in its format text. The live check showed why the ISBN group alone is
+  not enough: Harry Potter's unlabelled editions include Russian, German and French ones
+  under 978-0 and 978-1, and a Russian ebook filed as "Read". The record says when such an
+  edition was selected, and the narrator repair never treats that as a verified fill. The
+  completion pass passes `edition_only=True`: Hardcover then gives no book-level page count
+  and Google Books gives its volume's count only for that volume's medium. A new work's
+  first edition keeps the book-level count (ADR-075). (2) a work with ONE Author credit is
+  filled as before. For a work with several, the catalog sources alone are asked under each
+  credit in name order, at most three; the asking stops at the first credit two of them
+  stand behind (a record that lists that name), otherwise the credit more of them stand
+  behind is chosen, then the one a higher-priority source stands behind. The model scout is
+  asked once, under the chosen credit, and the chosen credit's catalog answers are kept, not
+  asked for again (`two_phase._choose_author_credit`; `ScoutManager.collect`, `supporting`,
+  `merge`). A further credit is asked about only while the rounds so far took 60 s or less,
+  and never past the third. With a credit left unasked, the fill goes on under the best
+  credit a catalog source stands behind and stores nothing only when none does. (3)
+  `/internal/complete-edition` gives a task up after five redeliveries. The bound was two
+  at first; the live queue retries 0.1 s, 0.2 s and 0.4 s apart, so two were spent inside
+  one second of a database restart. `infra/08-cloud-tasks.sh` now sets `--min-backoff=10s`;
+  the change to the live queue is the owner's to make.
+- **Prevention**: a filter on a field a source often leaves empty hides rows; ask what the
+  source does when the field is not set before filtering on it. A value that describes
+  another row (the book's page count on an ebook edition) is worse than no value when
+  "has any value" is what a later tool reads as done. A pass that reads "the first" of an
+  unordered relationship has no defined input: pick by a stated order, and by evidence when
+  a wrong member can exist. And a fix for one caller that changes a shared picker changes
+  it for every caller: the first version of this fix let an unlabelled edition compete
+  with labelled ones and ran the model once per credit; review narrowed both (PR #318).
+  A bound on redeliveries has to be set against the queue's real backoff, read from the
+  queue, not against a number in a script. Residuals: the deep pass (`_enrich_deep_pass`)
+  still takes the first Author credit for its model prompts; a translation with no
+  language, country or non-English ISBN passes the unlabelled-edition rule when its title is
+  the book's, alone or with a bracket holding its own series name or subtitle, and the book
+  has no English-labelled edition in the medium; a wrong credit two catalog sources stand
+  behind is chosen; until the queue's minimum backoff is raised, six failed deliveries can
+  pass in about three seconds and the fill is given up; a fill that finds no ISBN, page
+  count or length leaves the edition `empty`, and it is planned again when an operator next
+  runs the sweep.
+
 ### 2026-12-24 - The works-merge apply printed more recomputed author profiles than the report held (GH #285)
 - **Issue**: the prod apply of 21 `works_lookup_rule` clusters printed
   `recompute_author_profile 23`; the reviewed report held 16 `recompute_author_profile:<id>`
