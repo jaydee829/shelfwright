@@ -24,7 +24,9 @@ approves the reviewed report, by its SHA-256, before any apply (ADR-091).
     approval:
     `fill_unverified` (no narrators stored, names not verified that way), `replace` (none of
     the stored names in Hardcover's list) or `add` (Hardcover has more). Length filled only
-    where NULL. ISBN and edition never touched. No record, or a record the guard refuses: the
+    where NULL, and never from an edition Hardcover gives no language (those are listed
+    under `audio_minutes_from_unlabelled_edition` and left alone). ISBN and edition never
+    touched. No record, or a record the guard refuses: the
     edition is left alone.
 - A narrator a replace leaves on no edition is deleted only when it has no style tags and no
   scout record; otherwise it stays and is listed (`unlinked_narrators_kept`).
@@ -102,6 +104,8 @@ Read the report (`gcloud storage cat <uri> | less`):
   - `hardcover_no_record`, `hardcover_refused`, `hardcover_failed`, `hardcover_no_author`,
     `hardcover_no_narrators`: left alone.
   - `stored_names_hardcover_lacks`: the edition credits someone Hardcover does not; kept.
+  - `audio_minutes_from_unlabelled_edition`: Hardcover's length comes from an edition it
+    gives no language; the stored length stays empty. Set it by hand if the edition is right.
   - `stale_answers`, `editions_not_asked` (with `--limit`), `unlinked_narrators_kept`.
 
 ## 2. Approve, then plan again

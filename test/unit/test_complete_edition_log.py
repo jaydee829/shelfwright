@@ -85,12 +85,13 @@ def test_a_deferred_task_writes_no_completion_line(monkeypatch, capsys):
         pytest.param(None, True, id="no_header"),
         pytest.param("0", True, id="first_delivery"),
         pytest.param("2", True, id="second_redelivery"),
-        pytest.param("3", False, id="third_redelivery"),
-        pytest.param("11", False, id="the_queues_last_attempt"),
+        pytest.param("5", True, id="fifth_redelivery"),
+        pytest.param("6", False, id="sixth_redelivery"),
+        pytest.param("99", False, id="the_queues_last_attempt"),
         pytest.param("many", True, id="a_header_that_is_no_number"),
     ],
 )
-def test_a_fill_redelivered_more_than_twice_is_given_up_with_a_line_and_no_reader(
+def test_a_fill_redelivered_more_than_five_times_is_given_up_with_a_line_and_no_reader(
     as_queue, monkeypatch, capsys, caplog, retry_count, runs
 ):
     ran = []
@@ -145,7 +146,7 @@ def test_a_given_up_fill_is_not_deferred_or_queued_again(monkeypatch, capsys):
 
     response = client.post(
         f"/internal/complete-edition/{uuid4()}?format=ebook",
-        headers={"Authorization": "Bearer x", "X-CloudTasks-TaskRetryCount": "3"},
+        headers={"Authorization": "Bearer x", "X-CloudTasks-TaskRetryCount": "6"},
     )
 
     assert (response.status_code, response.json()["status"]) == (200, "gave_up")
@@ -168,5 +169,18 @@ def test_the_queues_gate_still_comes_before_giving_up(monkeypatch, capsys):
     assert _completion_lines(capsys.readouterr().out) == []
 
 
-def test_the_fill_is_given_up_at_the_style_scouts_count():
-    assert internal_mod.EDITION_FILL_GIVE_UP_AFTER_RETRIES == internal_mod.STYLE_SCOUT_GIVE_UP_AFTER_RETRIES == 2
+def test_the_fill_gets_six_runs_and_the_style_scout_keeps_its_three():
+    """Review of PR #318: the live queue's first retries come 0.1 s, 0.2 s and 0.4 s apart, so
+    a bound of two was spent inside one second of a database restart."""
+    assert internal_mod.EDITION_FILL_GIVE_UP_AFTER_RETRIES == 5
+    assert internal_mod.STYLE_SCOUT_GIVE_UP_AFTER_RETRIES == 2
+
+
+def test_the_enrich_queue_is_created_with_a_ten_second_minimum_backoff():
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parents[2] / "infra" / "08-cloud-tasks.sh").read_text(encoding="utf-8")
+    flags = next(line for line in script.splitlines() if line.startswith("ENRICH_QUEUE_FLAGS=("))
+
+    assert "--min-backoff=10s" in flags
+    assert "--max-attempts=12" in flags and "--max-concurrent-dispatches=4" in flags  # as they were

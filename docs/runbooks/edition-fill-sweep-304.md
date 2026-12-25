@@ -56,13 +56,15 @@ something missing (a date, a page count). They are left alone for the same reaso
   A work with ONE Author credit is filled in one round, as before. A work with several has
   its credit chosen first: the catalog sources alone are asked under each, in name order, at
   most three, until two of them stand behind one; each is another round of requests to the
-  catalog sources and no model call. If those rounds took more than 90 seconds and a credit
-  is still to ask, the fill goes on under the best credit so far when a catalog source
-  stands behind it; when none does, it stores nothing and its line says `empty`.
-- **A fill redelivered more than twice is given up.** The queue redelivers a fill that
-  answered an error or outran the request. On its third redelivery the service does not run
+  catalog sources and no model call. A credit can be left unasked: the rounds so far took
+  more than 60 seconds, or the work has more than three Author credits. The fill then goes
+  on under the best credit so far when a catalog source stands behind it; when none does,
+  it stores nothing and its line says `empty`.
+- **A fill redelivered more than five times is given up.** The queue redelivers a fill that
+  answered an error or outran the request. On its sixth redelivery the service does not run
   it: it answers 200, and the line says `gave_up`. The edition is as the last attempt left
-  it; if it is still empty, the next dry run plans it.
+  it; if it is still empty, the next dry run plans it. See step 0 for how fast six
+  deliveries can pass.
 - **An audiobook's fill** also asks the grounded model for the narrators and the length
   (one call, two if the first answer has to be asked for again) and links the narrators,
   creating narrator rows that do not exist yet.
@@ -111,6 +113,24 @@ Google credentials (step 3).
   ```
 
   No lines: go on. Any line with `401`: stop and fix the key first.
+- **Raise the queue's minimum backoff first. This is a prod change that needs the owner's
+  go-ahead, and it has NOT been made (as of 2026-12-24).** The live queue retries a failed
+  task after 0.1 s, then 0.2 s, 0.4 s, 0.8 s and 1.6 s (read from the queue on 2026-12-24:
+  `minBackoff: 0.100s`, `maxDoublings: 16`, `maxBackoff: 3600s`, `maxAttempts: 100`). The
+  service gives a fill up after five redeliveries, so until this is changed a one-second
+  blip (a Cloud SQL restart, a deploy window: the fill answers 500) can spend all six
+  deliveries in about three seconds, and that fill is lost until the next sweep. With a
+  10-second minimum they take about five minutes. As far as is known, the count also
+  includes deliveries that failed before reaching the service; that was not verified. The
+  one-off command (not run by the author; `infra/08-cloud-tasks.sh` now sets the same flag
+  when it creates or updates the queue):
+
+  ```bash
+  gcloud tasks queues update librarian-enrich --location=us-central1 --min-backoff=10s
+  ```
+
+  It applies to every task on that queue: a redelivered deep enrichment or style scout also
+  waits at least 10 seconds.
 - **Know what the service will do with an audiobook**: step 3 prints `STYLE_SCOUT_MODE`
   with the queue settings. `tags` (or not set) means the style scout runs as described above.
 - **Nothing in the tool ties the database to the service.** `DATABASE_URL` says which
@@ -279,7 +299,8 @@ A task the service deferred over budget writes no line until it runs, the next d
 `done`: details were stored. `empty`: no source returned anything (or, for a work with
 several Author credits, the choosing ran out of time with no catalog source behind a credit);
 the edition is as it was. `missing`: the work or edition was gone (merged or deleted since
-the apply). `gave_up`: the task had been redelivered more than twice and was not run. Match the
+the apply). `gave_up`: the task had been redelivered more than five times and was not run
+(look at the service log for the errors of its earlier deliveries). Match the
 work ids against the apply's output. After a `--limit` run, also look at two or three of
 the filled editions in the app before planning the rest: the right book's ISBN, a sensible
 page count or length, the right narrator.
@@ -334,7 +355,25 @@ looked at the report-only rows.
   new edition, and the edition is then no longer `empty`. The ISBN repair
   (`isbn-repair-145.md`) finds an ISBN that ends up on two works.
 - A planned work that is merged away or deleted before its task runs answers 404; the queue
-  redelivers it up to its attempt limit, each time one short read.
+  redelivers it five times, each time one short read, and the sixth redelivery is given up
+  (`gave_up`).
+- Until the queue's minimum backoff is raised (step 0), a fill that fails six times in a
+  row, which can take about three seconds, is given up. Its edition stays empty and the next
+  dry run plans it.
+- A work with several Author credits is filled under the one the catalog sources stand
+  behind. That goes wrong when: two catalog sources file the book under a wrong credit (it
+  is chosen); one source backs a wrong credit and none knows the book under its author; or
+  one source backs each of two credits and the wrong one's name sorts first (the service
+  log has a line with "a tie between Author credits"). A work with more than three Author
+  credits whose first three, in name order, are backed by no catalog source is not filled:
+  its line says `empty` and the service log names the credits not asked about.
+- When a book has no edition Hardcover labels English in the format's medium, an edition
+  with no language can be taken (the service log has a line with "took an edition with no
+  language"). Such an edition is refused when its title, country or ISBN says it is a
+  translation. Still taken: a translation with no country and no ISBN (or an English-group
+  one) whose title is the book's, alone or with a bracket that holds the translation's own
+  series name or subtitle ("Cinder (Luna-Chroniken, Band 1)"); and an unlabelled large-print
+  or library-binding edition, whose page count then differs from the common edition's.
 - The sweep's model calls are not metered (see "What a fill does and costs").
 - The enqueue from an operator's shell, the credentials mount and the `gcloud` commands
   in this runbook were not run against Google by the author.

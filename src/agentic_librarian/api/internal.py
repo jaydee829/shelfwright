@@ -186,17 +186,28 @@ def enrich(
 
 # A fill is redelivered when it answers outside 200-299 ('missing', a persist or database
 # error) or outruns the request timeout. Each redelivery runs its scouts again, for an
-# audiobook the model call too, and a pass that always overruns would do so on every one of
-# the queue's twelve attempts. Two redeliveries are allowed, as for the style scout; after
-# that the task is given up. A reader-chosen edition that is still empty is planned the next
-# time an operator runs the edition sweep (etl/edition_fill_sweep.py); nothing else queues it.
+# audiobook the model call too, and a pass that always overruns would do so on every attempt
+# the queue allows. Five redeliveries are allowed (six runs); after that the task is given
+# up. A reader-chosen edition that is still empty is planned the next time an operator runs
+# the edition sweep (etl/edition_fill_sweep.py); nothing else queues it.
 #
-# Three quick deliveries do not race the edition's own commit (review of PR #318): every
-# caller queues the task AFTER the transaction that made the edition has committed
-# (enrichment/edition_fill.py, the history edit in api/main.py, the sweep), so a 'missing' is
-# a work or edition that is gone, which more attempts would not bring back. The queue's
-# backoff is not set in this repo (Cloud Tasks' default applies; not read from the queue).
-EDITION_FILL_GIVE_UP_AFTER_RETRIES = 2
+# Why five and not the style scout's two (review of PR #318). The live queue, as the owner's
+# session read it on 2026-12-24: minBackoff 0.1 s, maxDoublings 16, maxBackoff 3600 s,
+# maxAttempts 100 (not the 12 infra/08-cloud-tasks.sh sets: the queue has not been converged
+# to the script). Redeliveries therefore come 0.1, 0.2, 0.4, 0.8 and 1.6 s apart: a bound of
+# two was spent inside one second of a database restart or a deploy. RESIDUAL, until the
+# queue's minimum backoff is raised: six failed deliveries can still pass in about three
+# seconds, and then the fill is given up. With `--min-backoff=10s` (in the script, and a
+# one-off command in docs/runbooks/edition-fill-sweep-304.md; an owner-approved prod change
+# NOT made as of 2026-12-24) they take about five minutes (10+20+40+80+160 s). As far as is
+# known, the retry-count header also counts deliveries that failed before reaching this
+# handler (an instance that was not up); not verified here.
+#
+# Six quick deliveries do not race the edition's own commit: every caller queues the task
+# AFTER the transaction that made the edition has committed (enrichment/edition_fill.py, the
+# history edit in api/main.py, the sweep), so a 'missing' is a work or edition that is gone,
+# which more attempts would not bring back.
+EDITION_FILL_GIVE_UP_AFTER_RETRIES = 5
 
 
 @router.post("/internal/complete-edition/{work_id}")
@@ -213,7 +224,7 @@ def complete_edition(
     reader did is already saved). 'missing' → 404: the work, its author or the edition is
     not there, and a retry would not change that. The 404 does NOT stop the queue: Cloud
     Tasks retries every response outside 200-299 (its HttpRequest documentation; not
-    observed on this queue), up to the queue's --max-attempts=12 (infra/08-cloud-tasks.sh).
+    observed on this queue), until this endpoint gives the task up (below).
     Each redelivery of a 'missing' is one short read and no scout call.
 
     A task past EDITION_FILL_GIVE_UP_AFTER_RETRIES redeliveries (Cloud Tasks' retry-count

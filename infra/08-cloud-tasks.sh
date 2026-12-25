@@ -34,7 +34,12 @@ gcloud services enable cloudtasks.googleapis.com
 #    X-CloudTasks-TaskRetryCount header and returns 200, so Cloud Tasks normally never even
 #    reaches attempt 12 — this queue-level cap is a backstop in case that in-app logic is ever
 #    bypassed or misconfigured, not the primary mechanism.
-ENRICH_QUEUE_FLAGS=(--max-concurrent-dispatches=4 --max-dispatches-per-second=5 --max-attempts=12)
+#    --min-backoff=10s (GH #304): Cloud Tasks' default is 0.1 s, doubling, so six failed
+#    deliveries pass in about three seconds, inside one database restart. The edition fill's
+#    endpoint gives a task up after five redeliveries (api/internal.py); with 10 s those take
+#    about five minutes. It applies to every task on this queue (deep enrichment and the
+#    style scout too): their redeliveries also wait at least 10 s.
+ENRICH_QUEUE_FLAGS=(--max-concurrent-dispatches=4 --max-dispatches-per-second=5 --max-attempts=12 --min-backoff=10s)
 if gcloud tasks queues describe "${TASKS_QUEUE_NAME}" --location="${REGION}" >/dev/null 2>&1; then
   gcloud tasks queues update "${TASKS_QUEUE_NAME}" --location="${REGION}" "${ENRICH_QUEUE_FLAGS[@]}"
 else

@@ -294,6 +294,9 @@ def test_an_unlabelled_edition_with_the_books_title_and_an_isbn_of_another_langu
         pytest.param(HP_UK, "harry potter and the philosophers stone", id="case_and_punctuation"),
         pytest.param(HP_UK, f"{HP_UK} (English Edition)", id="an_english_edition_bracket"),
         pytest.param(HP_UK, f"{HP_UK} (Kindle Edition)", id="a_bracket_that_names_no_language"),
+        pytest.param(HP_UK, f"{HP_UK} (English)", id="english_alone_in_a_bracket"),
+        pytest.param(HP_UK, f"{HP_UK} (Movie Tie-In Edition)", id="a_tie_in_edition"),
+        pytest.param(HP_UK, f"{HP_UK} (Harry Potter, #1)", id="a_series_bracket"),
     ],
 )
 def test_an_unlabelled_edition_that_names_the_book_is_picked(asked, edition_title):
@@ -312,6 +315,19 @@ def test_an_unlabelled_edition_that_names_the_book_is_picked(asked, edition_titl
         "(Italian Translation)",
         "(Portuguese-language edition)",
         "(Dune Chronicles, Book 1) (German Edition)",
+        # Review of PR #318: a language's name alone, a language the first list lacked, and
+        # another language's own word for "edition".
+        "(French)",
+        "[German]",
+        "(Spanish)",
+        "(Deutsch)",
+        "(Bengali Edition)",
+        "(Tagalog Edition)",
+        "(Deutsche Ausgabe)",
+        "(Edición española)",
+        "(Version française)",
+        "(Edition française)",
+        "(Edizione italiana)",
     ],
 )
 @pytest.mark.parametrize("isbn", [None, "9781234567897"], ids=["no_isbn", "english_group_isbn"])
@@ -389,6 +405,48 @@ def test_known_residual_a_translation_that_keeps_the_title_and_says_nothing_else
     translation = _edition(None, None, reading="Ebook", title="Eragon", pages=736, date="2011-09-12", users=3)
 
     assert _picked("Eragon", "ebook", editions=[], unlabelled=[translation], title="Eragon") == translation
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "Cinder (Luna-Chroniken, Band 1)",
+        "Cinder (Chroniques lunaires)",
+        "Cinder (Crónicas lunares 1)",
+    ],
+)
+def test_known_residual_a_translations_own_series_name_in_a_bracket_still_passes(title):
+    """Review of PR #318. The bracket names no language, only the series as the translation
+    calls it, and the title comparison drops a trailing bracket. With no language, country or
+    ISBN on the edition nothing says it is a translation."""
+    translation = _edition(None, None, reading="Ebook", title=title, pages=420)
+
+    assert _picked("Cinder", "ebook", editions=[], unlabelled=[translation], title="Cinder") == translation
+
+
+@pytest.mark.parametrize(
+    ("title", "names_it"),
+    [
+        ("Spanish Lessons (Spanish Edition)", True),
+        ("The Polish Officer (Polish Edition)", True),
+        ("Dune (Japanese Edition) (Vol. 1)", True),
+        ("Dune (German translation by X)", True),
+        ("French Lessons [French-language edition]", True),
+        # A language's name alone counts only in the LAST bracket, and only alone.
+        ("Dune (French)", True),
+        ("Dune (French) (Abridged)", False),
+        ("Dune (French Flaps)", False),
+        ("French (Dune)", False),
+        ("The English Patient (Movie Tie-In Edition)", False),
+        ("Spanish Lessons (Large Print Edition)", False),
+        ("Dune (Latin American Edition)", False),
+        ("Dune German Edition", False),
+        ("Dune (English)", False),
+        (None, False),
+    ],
+)
+def test_names_another_language(title, names_it):
+    assert record_guard.names_another_language(title) is names_it
 
 
 # --- a fallback only: an English-labelled candidate decides as it did before ------------------
@@ -523,3 +581,97 @@ def test_a_selected_english_labelled_audio_edition_is_not_marked_unlabelled(monk
     record = scout.search(TITLE, AUTHOR, format="audiobook")
 
     assert (record["narrator_names"], record["selected_is_unlabelled"]) == (["Ada Reader"], False)
+
+
+# --- a stored fallback leaves a line ------------------------------------------------------------
+
+
+def test_an_unlabelled_pick_writes_one_warning_with_the_title_format_and_isbn(monkeypatch, caplog):
+    scout, _recorder = _scout(monkeypatch, BARGAIN)
+    caplog.set_level("WARNING", logger=md_scout.__name__)
+
+    scout.search(TITLE, AUTHOR, format="ebook", edition_only=True)
+
+    lines = [record.getMessage() for record in caplog.records]
+    assert len(lines) == 1
+    assert TITLE in lines[0] and "ebook" in lines[0] and "9781966921097" in lines[0] and "no language" in lines[0]
+    assert "replayed" not in lines[0]  # the API key never reaches the log
+
+
+@pytest.mark.parametrize("fmt", ["paperback", "hardcover"], ids=["labelled_pick", "no_pick"])
+def test_a_labelled_pick_or_no_pick_writes_no_such_line(monkeypatch, caplog, fmt):
+    book = _book(editions=[PAPERBACK] if fmt == "paperback" else [], unlabelled=[EBOOK])
+    scout, _recorder = _scout(monkeypatch, book)
+    caplog.set_level("WARNING", logger=md_scout.__name__)
+
+    scout.search(TITLE, AUTHOR, format=fmt)
+
+    assert [record.getMessage() for record in caplog.records] == []
+
+
+# --- another edition's narrator: the same rule for an edition with no language ------------------
+
+
+def _audio(
+    title: str, *narrators: str, users: int, country: str | None = None, isbn: str | None = None, **more
+) -> dict:
+    return _credited(
+        _edition(isbn, None, reading="Listened", title=title, users=users, country=country, **more), *narrators
+    )
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        pytest.param(
+            _audio("Dune (German Edition)", "Simon Jäger", users=50, country="Germany"), id="bracket_and_country"
+        ),
+        pytest.param(_audio("Dune", "Simon Jäger", users=50, country="Germany"), id="country"),
+        pytest.param(_audio("Dune (German)", "Simon Jäger", users=50), id="language_bracket"),
+        pytest.param(_audio("Der Wüstenplanet", "Simon Jäger", users=50), id="another_title"),
+        pytest.param(_audio("Dune", "Simon Jäger", users=50, isbn="9783837108927"), id="isbn_of_another_group"),
+    ],
+)
+def test_a_narrator_is_not_borrowed_from_an_unlabelled_edition_the_picker_would_refuse(monkeypatch, other):
+    """Review of PR #318 (the rule predates it): the selected reading credits nobody, and
+    the most-used other audio edition is an unlabelled translation."""
+    reading = _audio("Dune", users=3, seconds=75600)
+    english = _audio("Dune", "Scott Brick", users=2)
+    book = {
+        **_book(editions=[], unlabelled=[reading, other], title="Dune"),
+        "audio_editions": [other, reading, english],
+    }
+    scout = md_scout.HardcoverScout(api_key="replayed")
+
+    record = scout._book_to_metadata(book, "audiobook", asked="Dune", edition_only=True)
+
+    assert record["audio_minutes"] == 1260  # the plain reading is selected
+    assert (record["narrator_names"], record["narrators_from"]) == (["Scott Brick"], md_scout.OTHER_EDITION)
+
+    # With no English reading to borrow from there is no narrator, not the translation's.
+    book["audio_editions"] = [other, reading]
+    record = scout._book_to_metadata(book, "audiobook", asked="Dune", edition_only=True)
+    assert (record["narrator_names"], record["narrators_from"]) == ([], None)
+
+
+def test_an_edition_labelled_english_still_lends_its_narrator_whatever_its_country(monkeypatch):
+    # As before: the rule above is for editions with no language only.
+    reading = _audio("Dune", users=3, seconds=75600)
+    labelled = {**_audio("Dune", "Scott Brick", users=2, country="Germany"), "language": {"code2": "en"}}
+    book = {**_book(editions=[], unlabelled=[reading], title="Dune"), "audio_editions": [labelled]}
+
+    record = md_scout.HardcoverScout(api_key="replayed")._book_to_metadata(book, "audiobook", asked="Dune")
+
+    assert (record["narrator_names"], record["narrators_from"]) == (["Scott Brick"], md_scout.OTHER_EDITION)
+
+
+def test_the_audio_editions_part_asks_for_what_that_rule_reads(monkeypatch):
+    scout, recorder = _scout(monkeypatch, {**BARGAIN, "audio_editions": [AUDIO]})
+
+    scout.search(TITLE, AUTHOR, format="audiobook")
+
+    query = _squeezed(recorder.requests[1]["query"])
+    audio_part = query[query.index("audio_editions: editions(") :]
+    audio_part = audio_part[: audio_part.index("}") + 400]
+    for field in ("title", "isbn_13", "edition_format", "users_count", "country { name }", "language { code2 }"):
+        assert field in audio_part

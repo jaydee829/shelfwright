@@ -50,10 +50,13 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   behind is chosen, then the one a higher-priority source stands behind. The model scout is
   asked once, under the chosen credit, and the chosen credit's catalog answers are kept, not
   asked for again (`two_phase._choose_author_credit`; `ScoutManager.collect`, `supporting`,
-  `merge`). A further credit is asked about only while the rounds so far took 90 s or less;
-  out of time, the fill goes on under the best credit a catalog source stands behind and
-  stores nothing only when none does. (3) `/internal/complete-edition` gives a task up
-  after two redeliveries, as the style scout's endpoint does.
+  `merge`). A further credit is asked about only while the rounds so far took 60 s or less,
+  and never past the third. With a credit left unasked, the fill goes on under the best
+  credit a catalog source stands behind and stores nothing only when none does. (3)
+  `/internal/complete-edition` gives a task up after five redeliveries. The bound was two
+  at first; the live queue retries 0.1 s, 0.2 s and 0.4 s apart, so two were spent inside
+  one second of a database restart. `infra/08-cloud-tasks.sh` now sets `--min-backoff=10s`;
+  the change to the live queue is the owner's to make.
 - **Prevention**: a filter on a field a source often leaves empty hides rows; ask what the
   source does when the field is not set before filtering on it. A value that describes
   another row (the book's page count on an ebook edition) is worse than no value when
@@ -62,12 +65,16 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   a wrong member can exist. And a fix for one caller that changes a shared picker changes
   it for every caller: the first version of this fix let an unlabelled edition compete
   with labelled ones and ran the model once per credit; review narrowed both (PR #318).
-  Residuals: the deep pass (`_enrich_deep_pass`) still takes the first Author credit for
-  its model prompts; a translation that keeps the English title exactly and carries no
-  language, country, language bracket, or non-English ISBN passes the unlabelled-edition
-  rule when the book has no English-labelled edition in the medium; a wrong credit two
-  catalog sources stand behind is chosen; a fill that finds no ISBN, page count or length
-  leaves the edition `empty`, and it is planned again when an operator next runs the sweep.
+  A bound on redeliveries has to be set against the queue's real backoff, read from the
+  queue, not against a number in a script. Residuals: the deep pass (`_enrich_deep_pass`)
+  still takes the first Author credit for its model prompts; a translation with no
+  language, country or non-English ISBN passes the unlabelled-edition rule when its title is
+  the book's, alone or with a bracket holding its own series name or subtitle, and the book
+  has no English-labelled edition in the medium; a wrong credit two catalog sources stand
+  behind is chosen; until the queue's minimum backoff is raised, six failed deliveries can
+  pass in about three seconds and the fill is given up; a fill that finds no ISBN, page
+  count or length leaves the edition `empty`, and it is planned again when an operator next
+  runs the sweep.
 
 ### 2026-12-24 - The works-merge apply printed more recomputed author profiles than the report held (GH #285)
 - **Issue**: the prod apply of 21 `works_lookup_rule` clusters printed

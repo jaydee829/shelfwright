@@ -56,7 +56,9 @@ names are compared by `name_words`:
 
 A Hardcover name resolves to an existing row by the persist rule (`narrators.same_person_id`,
 a merged row resolving to its survivor), else a row is created. ``audio_minutes`` is filled
-only when NULL. The ISBN and the edition choice are never touched.
+only when NULL, and never from an edition Hardcover gives no language (listed as
+``audio_minutes_from_unlabelled_edition``, GH #304). The ISBN and the edition choice are
+never touched.
 
 **Excluded narrators** (`--exclude-narrators`, as `--exclude-authors` for the author repair)
 are never merged, retired, relinked, removed by a replace or chosen for a Hardcover name: an
@@ -575,6 +577,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
         "hardcover_failed": [],
         "hardcover_no_author": [],
         "hardcover_no_narrators": [],
+        "audio_minutes_from_unlabelled_edition": [],
         "stored_names_hardcover_lacks": [],
         "excluded_narrators_left_alone": [],
         "stale_answers": [],
@@ -624,7 +627,19 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
             refuse_approval(edition_id, f"Hardcover's answer was {answer.status}")
             report_only[f"hardcover_{answer.status}"].append({**ref, "detail": answer.detail})
             continue
-        if edition.audio_minutes is None and answer.audio_minutes:
+        if edition.audio_minutes is None and answer.audio_minutes and answer.selected_is_unlabelled:
+            # GH #304: the length is the selected edition's, as its narrators are. From an
+            # edition Hardcover gives no language neither is verified, and a length has no
+            # approval of its own: it is listed, never planned.
+            report_only["audio_minutes_from_unlabelled_edition"].append(
+                {
+                    **ref,
+                    "audio_minutes": answer.audio_minutes,
+                    "selected_isbn": answer.selected_isbn,
+                    "reason": "the length is of an edition Hardcover gives no language; it is not filled",
+                }
+            )
+        elif edition.audio_minutes is None and answer.audio_minutes:
             plan.minutes.append((SET_AUDIO_MINUTES, edition_id, str(answer.audio_minutes)))
             minutes_filled.append({**ref, "audio_minutes": answer.audio_minutes})
         hardcover = usable_narrators(list(answer.narrators))

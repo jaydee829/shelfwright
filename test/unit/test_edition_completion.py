@@ -552,24 +552,96 @@ def test_with_no_catalog_source_behind_any_credit_the_first_credit_gets_the_full
     ]
 
 
-def test_at_most_three_author_credits_are_asked_about(monkeypatch, merged):
-    # An anthology with twenty Author credits must not become twenty rounds of requests.
+def test_credits_beyond_the_third_are_not_asked_and_with_no_backing_nothing_is_stored(
+    monkeypatch, merged, side_calls, caplog
+):
+    """Review of PR #318: the real author sorts fourth. The first three are backed by no
+    catalog source. Asking the model under the first name would store its narrator and length
+    with no ISBN and no date: the original Cinder outcome. Nothing is stored, and it is logged."""
+    monkeypatch.setenv("STYLE_SCOUT_MODE", "tags")
+    authors = ("Cc Corp", "Bb Books", REAL_AUTHOR, "Aa Press")
     sources = _multi(
         monkeypatch,
-        ("E", "D", "C", "B", "A"),
-        hardcover={"D": _by("D", isbn_13="9780000000011")},
-        model={"D": MODEL_ANSWER},
+        authors,
+        hardcover={REAL_AUTHOR: _by(REAL_AUTHOR, isbn_13="9781427215000")},
+        model=dict.fromkeys(authors, MODEL_ANSWER),
     )
+    caplog.set_level("WARNING", logger=two_phase.__name__)
+    work_id = uuid4()
 
-    assert two_phase.complete_edition(uuid4(), "audiobook") == "empty"
+    assert two_phase.complete_edition(work_id, "audiobook") == "empty"
 
+    # An anthology with twenty Author credits is three rounds of requests, never twenty.
     assert sources.asked() == {
-        "HardcoverScout": ["A", "B", "C"],
-        "GoogleBooksScout": ["A", "B", "C"],
-        "OpenLibraryScout": ["A", "B", "C"],
-        "DirectKnowledgeScout": ["A"],
+        "HardcoverScout": ["Aa Press", "Bb Books", "Cc Corp"],
+        "GoogleBooksScout": ["Aa Press", "Bb Books", "Cc Corp"],
+        "OpenLibraryScout": ["Aa Press", "Bb Books", "Cc Corp"],
+        "DirectKnowledgeScout": [],
     }
     assert merged == []
+    assert side_calls["requested"] == []
+    warning = " ".join(record.getMessage() for record in caplog.records)
+    assert str(work_id) in warning and REAL_AUTHOR in warning and "nothing" in warning
+
+
+def test_with_a_credit_beyond_the_third_the_fill_goes_on_under_a_backed_one(monkeypatch, merged, caplog):
+    authors = ("A", "B", "C", "D")
+    sources = _multi(monkeypatch, authors, hardcover={"B": _by("B", isbn_13="9780000000011")})
+    caplog.set_level("WARNING", logger=two_phase.__name__)
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, "ebook") == "done"
+
+    assert sources.hardcover.asked == ["A", "B", "C"]
+    assert [kw["isbn_13"] for kw in merged] == ["9780000000011"]
+    warning = " ".join(record.getMessage() for record in caplog.records)
+    assert str(work_id) in warning and "'D'" in warning and "not asked" in warning
+
+
+def test_a_confirmed_credit_leaves_no_line_about_the_credits_it_made_unnecessary(monkeypatch, merged, caplog):
+    first = "Abe First"
+    sources = _multi(
+        monkeypatch,
+        (first, "B", "C", "D", "E"),
+        hardcover={first: _by(first, isbn_13="9780000000011")},
+        google={first: _by(first, page_count=300)},
+    )
+    caplog.set_level("WARNING", logger=two_phase.__name__)
+
+    assert two_phase.complete_edition(uuid4(), "ebook") == "done"
+
+    assert sources.hardcover.asked == [first]
+    assert [kw["isbn_13"] for kw in merged] == ["9780000000011"]
+    assert [record.getMessage() for record in caplog.records] == []
+
+
+def test_a_tie_that_name_order_decides_is_logged(monkeypatch, merged, caplog):
+    """Review of PR #318: one source behind each of two credits. The earlier name is taken;
+    it may be the wrong one, so the choice leaves a line an operator can find."""
+    sources = _multi(
+        monkeypatch,
+        (REAL_AUTHOR, PUBLISHER),
+        google={PUBLISHER: _by(PUBLISHER, page_count=390), REAL_AUTHOR: _by(REAL_AUTHOR, page_count=400)},
+    )
+    caplog.set_level("WARNING", logger=two_phase.__name__)
+    work_id = uuid4()
+
+    assert two_phase.complete_edition(work_id, "ebook") == "done"
+
+    assert sources.google.asked == [PUBLISHER, REAL_AUTHOR]
+    assert [kw["page_count"] for kw in merged] == [390]  # the earlier name, as before
+    ties = [record.getMessage() for record in caplog.records if "tie" in record.getMessage()]
+    assert len(ties) == 1
+    assert str(work_id) in ties[0] and PUBLISHER in ties[0] and REAL_AUTHOR in ties[0] and "GoogleBooksScout" in ties[0]
+
+
+def test_a_choice_that_is_no_tie_logs_no_tie(monkeypatch, merged, caplog):
+    _multi(monkeypatch, (PUBLISHER, REAL_AUTHOR), **THREE_SOURCES)
+    caplog.set_level("WARNING", logger=two_phase.__name__)
+
+    assert two_phase.complete_edition(uuid4(), "ebook") == "done"
+
+    assert [record.getMessage() for record in caplog.records if "tie" in record.getMessage()] == []
 
 
 # --- the time the choosing may cost (PR #318 reviews) -------------------------------------------
@@ -592,6 +664,13 @@ def _timed(monkeypatch, authors, *, seconds, **sources) -> _Sources:
 
 
 OVER = two_phase.EXTRA_CREDIT_BUDGET_SECONDS + 5
+
+
+def test_a_further_credit_is_asked_about_only_within_a_minute():
+    # 60 s, then one more round of about 170 s and the ISBN lookups, against the request's 300 s.
+    assert two_phase.EXTRA_CREDIT_BUDGET_SECONDS == 60
+
+
 CO_AUTHORS = ("Ann Author", "Bo Author")
 HARDCOVER_ONLY = {name: _by(name, isbn_13="9780000000011", audio_minutes=600) for name in CO_AUTHORS}
 

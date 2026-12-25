@@ -757,16 +757,21 @@ MAX_AUTHOR_CREDITS_ASKED = 3
 # proof: recorded live, Google Books lists a "Cinder" volume whose only author is that
 # publisher (test_scout_live_fixtures.py).
 CONFIRMING_CATALOG_SOURCES = 2
-# A further credit is asked about only while the rounds so far took no longer than this. By
-# arithmetic, not measured: one round of the catalog sources can take about 170 s (Hardcover
-# two requests of 4 tries x 10 s plus backoff, Google Books one, Open Library about 28 s with
-# the ISBN lookups, ADR-083), and the request has 300 s (Cloud Run). The chosen credit's
-# answers are kept and not asked for again, so the choosing adds at most this to a pass's
-# worst case, which is otherwise the one pass's it always was. An audiobook's pass also holds
-# a model call (120 s a try, up to five tries), which could outrun the request on its own
-# before this change and still can; the endpoint gives a task up after its third delivery
+# A further credit is asked about only while the rounds so far took no longer than this.
+# By arithmetic from the code's timeouts, not measured:
+# - one round of the catalog sources: Hardcover two requests (search, book) of 4 tries x 10 s
+#   plus about 7 s of backoff, 94 s; Google Books one such request, 47 s; Open Library two
+#   requests of about 15 s, 30 s. About 170 s.
+# - so the choosing ends within this + about 170 s (about 230 s); the chosen credit's answers
+#   are kept and not asked for again;
+# - the merge's ISBN lookups, as in every pass: up to about 28 s (ADR-083).
+# About 260 s against the request's 300 s (Cloud Run). NOT counted: Hardcover's thinner-query
+# retries when it refuses a query (up to two more book requests, four for an audiobook; a
+# refusal is normally answered at once), and an audiobook's model call (120 s a try, up to
+# five tries), which could outrun the request on its own before this change and still can.
+# A request that is cut off is redelivered; the endpoint gives a task up after its sixth run
 # (api/internal.py).
-EXTRA_CREDIT_BUDGET_SECONDS = 90
+EXTRA_CREDIT_BUDGET_SECONDS = 60
 
 
 def _clock() -> float:
@@ -804,59 +809,89 @@ def _choose_author_credit(
     The asking stops at the first credit `CONFIRMING_CATALOG_SOURCES` catalog sources stand
     behind. Otherwise the credit more of them stand behind is chosen; between equals the one
     a higher-priority source stands behind (Hardcover first: the manager's own order); then
-    the earlier name. A source stands behind a credit only with a record of the book that
-    lists that name (`ScoutManager.supporting`).
+    the earlier name, which is logged as a tie. A source stands behind a credit only with a
+    record of the book that lists that name (`ScoutManager.supporting`).
 
-    Time: a further credit is asked about only while the rounds so far took no longer than
-    `EXTRA_CREDIT_BUDGET_SECONDS`. When that time is spent with a credit still to ask, the
-    best credit so far is chosen if a catalog source stands behind it; if none stands behind
-    any credit asked, None: the credit not asked about could be the real author.
+    Credits not asked about. A further credit is asked about only while the rounds so far
+    took no longer than `EXTRA_CREDIT_BUDGET_SECONDS`, and credits past the limit are never
+    asked about. When the asking ends unconfirmed with such a credit left, the best credit
+    so far is chosen if a catalog source stands behind it. If none stands behind any credit
+    asked, None: a credit not asked about could be the real author, and going on would ask
+    the model under a name no catalog knows and store its narrator and length alone.
 
-    Residuals: a work with more credits than the limit whose real author sorts after it is
-    asked about under the wrong names only. A wrong credit two catalog sources stand behind
-    ends the asking, as does one a single source stands behind when no source knows the book
-    under its author. Each credit asked is one more round of the catalog sources.
+    Residuals: a wrong credit two catalog sources stand behind ends the asking. A wrong
+    credit a single source stands behind is chosen when no source knows the book under its
+    author, and wins a tie when its name is the earlier one. Each credit asked is one more
+    round of the catalog sources.
 
     Returns:
-        The chosen credit with the catalog answers it got, or None when the time ran out and
-        no catalog source stood behind any credit asked.
+        The chosen credit with the catalog answers it got; None when a credit was left
+        unasked and no catalog source stood behind any credit asked.
     """
     credits = authors[:MAX_AUTHOR_CREDITS_ASKED]
     asked: list[_CreditAnswer] = []
-    not_asked: list[str] = []
+    out_of_time: list[str] = []
+    confirmed = False
     started = _clock()
     for index, author in enumerate(credits):
         if index and _clock() - started > EXTRA_CREDIT_BUDGET_SECONDS:
-            not_asked = credits[index:]
+            out_of_time = credits[index:]
             break
         # edition_only: see `_scout_edition`.
         found = manager.collect(title, author, fmt, catalog=True, edition_only=True)
         answer = _CreditAnswer(author, found, manager.supporting(found, title=title, author=author))
         asked.append(answer)
         if len(answer.support) >= CONFIRMING_CATALOG_SOURCES:
+            confirmed = True
             break
-    # min() keeps the first of equals: name order.
-    best = min(asked, key=lambda answer: (-len(answer.support), [place for place, _name in answer.support]))
+
+    def backing(answer: _CreditAnswer) -> tuple[int, list[int]]:
+        return -len(answer.support), [place for place, _name in answer.support]
 
     def names(answer: _CreditAnswer) -> str:
         return ", ".join(name for _place, name in answer.support) or "none"
 
+    # min() keeps the first of equals: name order.
+    best = min(asked, key=backing)
+    past_the_limit = authors[MAX_AUTHOR_CREDITS_ASKED:]
+    not_asked = [] if confirmed else [*out_of_time, *past_the_limit]
+
     # WARNING, not INFO: the app configures no logging. Catalog data only.
     if not_asked:
+        reasons = []
+        if out_of_time:
+            reasons.append(f"the first {len(asked)} took {_clock() - started:.0f} s")
+        if past_the_limit:
+            reasons.append(f"at most {MAX_AUTHOR_CREDITS_ASKED} credits are asked about")
         logger.warning(
-            "edition fill of work %s (%s): %.0f s spent asking the catalog sources under %d Author credit(s); "
-            "not asked: %s; %s (GH #304)",
+            "edition fill of work %s (%s): no Author credit was confirmed by %d catalog sources; not asked: %s (%s); "
+            "%s (GH #304)",
             work_id,
             fmt,
-            _clock() - started,
-            len(asked),
+            CONFIRMING_CATALOG_SOURCES,
             ", ".join(repr(name) for name in not_asked),
+            "; ".join(reasons),
             f"going on under {best.author!r} (catalog sources: {names(best)})"
             if best.support
             else "no catalog source stood behind a credit asked, so nothing is stored",
         )
         if not best.support:
             return None
+    tied = [
+        answer.author for answer in asked if answer is not best and answer.support and backing(answer) == backing(best)
+    ]
+    if tied:
+        # Name order decided, and the earlier name may be the wrong one.
+        logger.warning(
+            "edition fill of work %s (%s): a tie between Author credits %r and %s, each backed by %s; "
+            "filled under %r, the earlier name (GH #304)",
+            work_id,
+            fmt,
+            best.author,
+            ", ".join(repr(name) for name in tied),
+            names(best),
+            best.author,
+        )
     unknown = [answer.author for answer in asked if not answer.support and answer is not best]
     if best.support and unknown:
         # A credit the catalogs do not know under this book is something an operator should
@@ -888,7 +923,8 @@ def _scout_edition(work_id: UUID, title: str, authors: list[str], fmt: str) -> d
 
     Returns:
         The merged row (`ScoutManager.enrich`); {} when no scout found anything, or when the
-        choosing ran out of time with no catalog source behind any credit asked. The pass
+        choosing left a credit unasked (out of time, or past the limit) with no catalog
+        source behind any credit asked. The pass
         then answers "empty" and stores nothing. Nothing queues the fill again by itself: a
         reader-chosen edition that is still `empty` is planned the next time an operator
         runs the sweep (etl/edition_fill_sweep.py).
@@ -943,9 +979,10 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
                   deep pass there is no requeue-sweep backstop economics to protect. A 500 → Cloud Tasks retry only
                   occurs for failures OUTSIDE the scout manager (persist/DB errors), which
                   propagate uncaught. Also (GH #304) a work with several Author credits
-                  whose choosing ran out of time with no catalog source behind any credit
-                  asked (`_choose_author_credit`): nothing is stored, so the edition stays
-                  as it was.
+                  whose choosing left a credit unasked (out of time, or more than three
+                  credits) with no catalog source behind any credit asked
+                  (`_choose_author_credit`): nothing is stored, so the edition stays as it
+                  was.
       "done"    — scouted values merged onto the edition."""
     fmt = (fmt or "")[:50]
 

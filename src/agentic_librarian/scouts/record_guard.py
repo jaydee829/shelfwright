@@ -508,24 +508,48 @@ ENGLISH_SPEAKING_COUNTRIES = frozenset(
     }
 )
 
-# Languages a translation's title names in a bracket: "Dune (German Edition)". A list, like the
-# derivative words: a language that is not on it is not recognised.
+# How a translation's title says so in a bracket. Three shapes, all lists: a language or a
+# word that is not on them is not recognised.
+#
+# 1. An English language name with "edition", "translation" or "version", anywhere in the
+#    title: "Dune (German Edition)", "Dune (Japanese Edition) (Vol. 1)".
 _OTHER_LANGUAGES = (
-    "afrikaans|arabic|bulgarian|catalan|chinese|croatian|czech|danish|dutch|estonian|finnish|french|german|greek"
-    "|hebrew|hindi|hungarian|icelandic|indonesian|irish|italian|japanese|korean|latin|latvian|lithuanian|norwegian"
-    "|persian|polish|portuguese|romanian|russian|scots|serbian|slovak|slovenian|spanish|swedish|thai|turkish"
-    "|ukrainian|vietnamese|welsh"
+    "afrikaans|albanian|arabic|armenian|basque|bengali|bulgarian|catalan|chinese|croatian|czech|danish|dutch"
+    "|esperanto|estonian|filipino|finnish|french|galician|georgian|german|greek|gujarati|hebrew|hindi|hungarian"
+    "|icelandic|indonesian|irish|italian|japanese|korean|latin|latvian|lithuanian|macedonian|malay|marathi"
+    "|norwegian|persian|polish|portuguese|punjabi|romanian|russian|scots|serbian|slovak|slovenian|spanish|swahili"
+    "|swedish|tagalog|tamil|telugu|thai|turkish|ukrainian|urdu|vietnamese|welsh"
 )
 _OTHER_LANGUAGE_BRACKET = re.compile(
     rf"[(\[][^()\[\]]*\b(?:{_OTHER_LANGUAGES})(?:[\s-]+language)?\s+(?:edition|translation|version)\b[^()\[\]]*[)\]]",
     re.IGNORECASE,
 )
+# 2. Another language's own word for an edition, or for itself, anywhere in a bracket:
+#    "Dune (Deutsche Ausgabe)", "Dune (Edición española)", "Dune (Version française)".
+_FOREIGN_EDITION_WORDS = (
+    "ausgabe|deutsche|edición|edicion|española|espanola|édition|française|francaise|edizione|italiana"
+    "|edição|edicao|portuguesa|versión|versione|versão|uitgave|nederlandse|wydanie|издание"
+)
+_FOREIGN_EDITION_BRACKET = re.compile(rf"[(\[][^()\[\]]*\b(?:{_FOREIGN_EDITION_WORDS})\b[^()\[\]]*[)\]]", re.IGNORECASE)
+# 3. A language's name alone in the LAST bracket: "Dune (French)", "Dune [German]".
+_OWN_LANGUAGE_NAMES = "deutsch|français|francais|español|espanol|italiano|português|portugues|nederlands"
+_BARE_LANGUAGE_BRACKET = re.compile(
+    rf"[(\[]\s*(?:{_OTHER_LANGUAGES}|{_OWN_LANGUAGE_NAMES})\s*[)\]][\s.,;!]*$", re.IGNORECASE
+)
 
 
 def names_another_language(title: object) -> bool:
     """Whether a title says, in a bracket, that it is an edition in a language other than
-    English: "Dune (German Edition)", "Dune [Spanish Edition]". The title comparison drops a
-    trailing bracket (`title_tier`), so without this such an edition is the book itself."""
-    return (
-        isinstance(title, str) and len(title) <= MAX_LABEL_TITLE_CHARS and bool(_OTHER_LANGUAGE_BRACKET.search(title))
+    English (the three shapes above). The title comparison drops a trailing bracket
+    (`title_tier`), so without this such an edition is the book itself.
+
+    Not recognised, by design of a check on words: a bracket that holds the translation's
+    own series name or subtitle ("Cinder (Luna-Chroniken, Band 1)", "Cinder (Chroniques
+    lunaires)"), and any language or word the lists lack."""
+    if not isinstance(title, str) or len(title) > MAX_LABEL_TITLE_CHARS:
+        return False
+    return bool(
+        _OTHER_LANGUAGE_BRACKET.search(title)
+        or _FOREIGN_EDITION_BRACKET.search(title)
+        or _BARE_LANGUAGE_BRACKET.search(title)
     )

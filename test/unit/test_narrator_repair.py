@@ -544,6 +544,35 @@ def test_the_report_round_trips_and_its_hash_covers_hardcovers_answers():
             nr.parse_report(json.dumps(edited))
 
 
+@pytest.mark.parametrize("unlabelled", [False, True])
+def test_a_length_from_an_edition_with_no_language_is_listed_and_not_filled(unlabelled):
+    """Review of PR #318: the length is the selected edition's too. From an edition Hardcover
+    gives no language it is as unverified as its narrators, and nobody approves a length."""
+    cat = catalog({JARVIS: "Martin Jarvis"}, {(E4, JARVIS)}, editions={E4: edition(E4)})
+    reply = answer(E4, ["Martin Jarvis"], minutes=752, unlabelled=unlabelled)
+
+    plan = plan_repair(cat, PlanInputs(answers=(reply,)))
+
+    held_back = plan.report_only.get("audio_minutes_from_unlabelled_edition", [])
+    if not unlabelled:
+        assert plan.operations() == [(nr.SET_AUDIO_MINUTES, E4, "752")]
+        assert [row["edition_id"] for row in plan.sections["audio_minutes_filled"]] == [E4]
+        assert held_back == []
+        return
+    assert plan.operations() == []
+    assert plan.sections["audio_minutes_filled"] == []
+    assert held_back == [
+        {
+            "edition_id": E4,
+            "work_id": edition(E4).work_id,
+            "title": TITLES[E4],
+            "audio_minutes": 752,
+            "selected_isbn": reply.selected_isbn,
+            "reason": "the length is of an edition Hardcover gives no language; it is not filled",
+        }
+    ]
+
+
 def test_an_answer_says_it_came_from_an_unlabelled_edition_only_when_it_did():
     """GH #304. The key is written only when true, so a report made before it existed reads
     and hashes as it did; in a new report it is part of the hash like the rest of the answer."""

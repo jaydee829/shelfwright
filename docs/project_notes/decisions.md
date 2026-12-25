@@ -2495,16 +2495,22 @@ This file documents key architectural decisions, their context, and trade-offs.
     keeps the pick it had, for every caller (the fast pass, imports, the narrator repair,
     the completion pass). One of them is a candidate only when all of these hold: its
     title is the book's (a direct match with the title asked for or Hardcover's own, and
-    no bracket naming another language: "Dune (German Edition)"); its ISBN, if any, is in
+    no bracket naming another language: "Dune (German Edition)", "Dune (French)", "Dune
+    (Deutsche Ausgabe)"; `record_guard.names_another_language`); its ISBN, if any, is in
     an English-language group; its country, if any, is an English-speaking one
     (`record_guard.ENGLISH_SPEAKING_COUNTRIES`); and, for a print edition, its format text
     says print (Hardcover files an edition nobody described as "Read": live, a Russian
     Pottermore ebook). Among them: one with an ISBN first, then the most used, then the
     exact format, then a US edition. The record says when the selected edition was one of
-    these (`selected_is_unlabelled`), and the narrator repair never treats such a pick as
-    a verified fill. Residual: a translation that keeps the title exactly and carries no
-    language, no country, no language bracket, and no ISBN or one in an English group is
-    taken when the book has no English-labelled edition in the medium. And the book's own
+    these (`selected_is_unlabelled`) and the scout logs one warning for each such pick;
+    the narrator repair never treats one as a verified fill, never fills a length from
+    one, and no narrator is borrowed from an unlabelled audio edition this rule refuses.
+    Residuals, all only when the book has no English-labelled edition in the medium: a
+    translation with no language, no country, and no ISBN or one in an English group is
+    taken when its title is the book's exactly, or the book's with a bracket that holds
+    the translation's own series name or subtitle ("Cinder (Luna-Chroniken, Band 1)"), or
+    a language or word the lists lack; and an unlabelled large-print or library-binding
+    edition is taken as a labelled one would be. And the book's own
     page count is used only for a NEW work's first edition: the completion pass
     (`edition_only`) takes a page count only from an edition in the MEDIUM of the format
     it fills (print, ebook or audio: a paperback fill can store a hardcover's count), from

@@ -574,6 +574,9 @@ class HardcoverScout(APIScout):
         # pushed out of the 40 by one of them; `_pick_edition` decides which of them may be
         # used. `language_id: {_is_null: true}` answered live on 2026-12-24.
         edition_credits = "contributions { author { name } contribution }" if audio else ""
+        # `audio_editions` below also asks for `isbn_13` and `country`: the narrator fallback
+        # judges an audio edition with no language by them (`_reads_as_english`). Both are
+        # fields of the same type the list above already asks for.
         edition_fields = f"""
                         title
                         isbn_13
@@ -595,8 +598,10 @@ class HardcoverScout(APIScout):
                         limit: 10
                     ) {
                         title
+                        isbn_13
                         edition_format
                         users_count
+                        country { name }
                         language { code2 }
                         reading_format { format }
                         contributions { author { name } contribution }
@@ -732,11 +737,16 @@ class HardcoverScout(APIScout):
         (9781781109571) and a German edition (9780685360958) under 978-1 and 978-0, and an
         edition's pages and date are never checked by it.
 
-        Residual: a translation that keeps the title exactly, with no language, no country,
-        no language bracket in its title, and no ISBN or one in an English group, is taken
-        when the book has no English-labelled edition in the medium. Its ISBN still goes
-        through the second-source check (scouts/isbn_check.py); its pages, date and length
-        do not.
+        Residuals, all only when the book has no English-labelled edition in the medium: a
+        translation with no language and no country, and no ISBN or one in an English group,
+        is taken when its title is the book's exactly, or the book's with a bracket that
+        holds the translation's own series name or subtitle ("Cinder (Luna-Chroniken, Band
+        1)": the bracket names no language and is dropped when titles are compared), or a
+        language or word `record_guard.names_another_language` does not know. So is an
+        unlabelled large-print or library-binding edition, as a labelled one would be. An
+        ISBN taken this way still goes through the second-source check
+        (scouts/isbn_check.py); pages, date and length do not. `_book_to_metadata` writes
+        one warning for every such pick.
         """
         want = medium(format_val)
         if not want:
@@ -779,8 +789,7 @@ class HardcoverScout(APIScout):
 
         candidates = [e for e in (book.get("editions") or []) if fits(e)]
         if not candidates:
-            asked_as = (asked, search_title(asked) if isinstance(asked, str) else None, book.get("title"))
-            names = [name for name in dict.fromkeys(asked_as) if isinstance(name, str) and name.strip()]
+            names = HardcoverScout._book_names(book, asked)
             candidates = [
                 e
                 for e in (book.get("unlabelled_editions") or [])
@@ -793,6 +802,13 @@ class HardcoverScout(APIScout):
         if want == AUDIO:
             candidates = [e for e in candidates if not is_other_production(e, asked)] or candidates
         return max(candidates, key=rank) if candidates else {}
+
+    @staticmethod
+    def _book_names(book: dict, asked: object) -> list[str]:
+        """The titles an edition of the book may carry: the title asked for, as asked and as
+        searched, and Hardcover's own."""
+        asked_as = (asked, search_title(asked) if isinstance(asked, str) else None, book.get("title"))
+        return [name for name in dict.fromkeys(asked_as) if isinstance(name, str) and name.strip()]
 
     @staticmethod
     def _reads_as_english(edition: dict, want: str, names: list[str]) -> bool:
@@ -850,7 +866,8 @@ class HardcoverScout(APIScout):
     ) -> tuple[list[str], str | None]:
         """Narrators for an audiobook request, and where they came from: the selected
         edition's own credits (SELECTED_EDITION); else, with `fallback`, those of the most-used
-        English (or unlabeled) audio edition of this book that credits one (OTHER_EDITION);
+        English audio edition of this book that credits one (OTHER_EDITION; one with no
+        language counts only when it reads as the book in English, `_reads_as_english`);
         else a narrator the book itself credits (BOOK_CREDIT). A fallback edition must be a
         reading of this book: not a boxed set or other derivative (as `_pick_edition` skips its
         ISBN), and not a dramatisation, full-cast or radio production or an abridgement, whose
@@ -864,12 +881,18 @@ class HardcoverScout(APIScout):
         if not fallback:
             return [], None
 
+        names_of_the_book = cls._book_names(book, asked)
+
         def usable(edition: dict) -> bool:
             language = edition.get("language")
             if isinstance(language, dict) and language.get("code2") not in (None, "en"):
                 return False
             reading_format = (edition.get("reading_format") or {}).get("format")
             if medium(edition.get("edition_format"), reading_format) != AUDIO:
+                return False
+            # GH #304: an audio edition with no language lends its narrator only when the
+            # picker would take it: a translation's reader is not this reading's narrator.
+            if language is None and not cls._reads_as_english(edition, AUDIO, names_of_the_book):
                 return False
             return not is_derivative(edition.get("title"), asked) and not is_other_production(edition, asked)
 
@@ -925,6 +948,17 @@ class HardcoverScout(APIScout):
         )
 
         edition_release = selected.get("release_date")
+        unlabelled = any(selected is e for e in book.get("unlabelled_editions") or [])
+        if unlabelled:
+            # GH #304: taken on its title, ISBN group and country, not on a language Hardcover
+            # states. One line for every such pick, so a stored one leaves a trail (catalog
+            # data only).
+            logger.warning(
+                "Hardcover: %r as %s took an edition with no language, as a fallback: ISBN %s (GH #304)",
+                asked_title,
+                format_val,
+                selected_isbn or "none",
+            )
         return {
             "title": book.get("title"),
             "contributors": contributors,
@@ -940,7 +974,7 @@ class HardcoverScout(APIScout):
             "selected_edition_isbn": selected_isbn,
             "selected_by_isbn": by_isbn,
             "selected_is_production": bool(audio and selected and is_other_production(selected, asked_title)),
-            "selected_is_unlabelled": any(selected is e for e in book.get("unlabelled_editions") or []),
+            "selected_is_unlabelled": unlabelled,
             "edition_format": selected.get("edition_format"),
             "page_count": selected.get("pages") or (None if edition_only else book.get("pages")),
             "publication_date": edition_release,
