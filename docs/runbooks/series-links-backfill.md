@@ -314,6 +314,14 @@ way to record "this work is not in that series", so a link that was removed is p
 again by a dry run that is not given the file. With the file, it is listed under
 `report_only.suppressed_by_correction` instead.
 
+What a `remove` holds back: for that work, every link the sources give to the series the
+line names. That is the series with the same Hardcover id when the row has one; for a row
+with no Hardcover id it is any series of that NAME (the row's key or an alias), Hardcover's
+included. So removing a work's link to a label's own row also holds back Hardcover's link
+to a series of the same name. Each one is listed under `suppressed_by_correction` on every
+dry run. If that is not what you want (you removed a link to a duplicate row and the work
+does belong in the series), delete the line once the removal has been applied.
+
 After a works merge has deleted a work, delete that work's lines from the file: a line that
 names a work or a series row that no longer exists refuses the dry run (`no such work`),
 before any source is asked. The operator's link itself went to the surviving work with the

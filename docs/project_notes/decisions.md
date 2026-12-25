@@ -5755,7 +5755,9 @@ ADR-102, and PR #318 amends existing ADRs and adds none. Renumber if another PR 
 - A Hardcover record that lists no series is not "in no series": such a work with a bare
   title gets no link and is only counted (`no_series_known`).
 - A `remove` lives in the corrections file, not in the database: a later dry run that is
-  not given the file plans the link again. A line naming a work that a merge deleted refuses
+  not given the file plans the link again. A `remove` of a link to a row with no Hardcover
+  id holds back every link to a series of that name for the work, Hardcover's included
+  (listed under `suppressed_by_correction`), until the line is taken out of the file. A line naming a work that a merge deleted refuses
   the dry run until it is taken out of the file.
 - A book added between the dry run and the apply can create a series row the report planned
   to create; the apply refuses and a new dry run is needed (no request, with the checkpoint).

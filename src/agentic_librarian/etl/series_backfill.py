@@ -118,6 +118,10 @@ Residuals, named so nobody assumes otherwise:
 - The request counts are requests this tool handed to the scouts. The HTTP adapter under
   Hardcover's scout resends a 429 or 5xx up to three times; those are not counted.
 - A `remove` is undone by a later dry run that is not given the corrections file.
+- A `remove` of a link to a row with no Hardcover id holds back, for that work, every link
+  to a series of that name, Hardcover's included (`_is_series`): the operator's word is read
+  as "not in the series called this". Each is listed (`suppressed_by_correction`); taking
+  the line out of the file lets the sources' link through.
 - Two rows of one key that both hold books of one author stay two rows; a work linked to
   one is not linked to the other, and no list names such pairs. The series merge joins them.
 - A book added between the dry run and the apply can create a series row the report planned
