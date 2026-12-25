@@ -141,6 +141,9 @@ def _prices_file(tmp_path: Path) -> Path:
         '[models."m"]\ninput_per_million_usd = 1.0\noutput_per_million_usd = 2.0\n'
         'source = "https://x.invalid"\nread_on = 2026-12-15\n',
         encoding="utf-8",
+        # LF on every host: a test compares the recorded digest with the digest of these bytes,
+        # and the recorded one reads CRLF as LF (config.crlf_to_lf).
+        newline="\n",
     )
     return path
 
