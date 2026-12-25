@@ -734,9 +734,11 @@ Explorer on `gemini-3.5-flash-lite`).
 adopted.** `critic-verdict` gave no gain and was 1.8 s slower per message step; `explorer-list` was
 mixed on small case counts. Both switches stay in the code, off.
 
-`CHAT_READER_PROFILE` (ADR-103) is not a setting the eval knows yet: a configuration that sets it is
-refused, a run does not record it, and a run is not refused when it is set in the environment. Keep
-it unset when running the eval.
+`CHAT_READER_PROFILE` (ADR-103) is a setting the eval knows (ADR-107): a configuration may set it,
+every run records `env.CHAT_READER_PROFILE`, and `run` refuses to start when it is set in the
+environment but not in the configuration. Its candidate configuration is
+`evals/configs/reader-profile.toml`. What the comparison needs is under "Reader profile for the
+Analyst" below.
 
 A third evaluation-only switch, `CHAT_INTERACTIONS_API`, puts the Librarian's model on Gemini's
 Interactions API (`Gemini(use_interactions_api=True)`; the specialists are unchanged). **It is honoured
@@ -824,7 +826,8 @@ Commands that need the template take `--template eval_base_<id>`; without it the
 newest one and say which. `db clone --as eval_<name>` copies the template; `db drop
 eval_run_<...>` removes a kept run database (templates are refused). The spend ledger is
 `~/.shelfwright-eval/spend.json`; caps are $15 per comparison and $60 per month (`evals/config.py`),
-and each configuration's own cap is `max_usd = 8.0` (a full run of the 47 cases estimates $6.32).
+and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases estimates $7.63; the
+47 cases of the first comparison estimated $6.32 and cost $2.97).
 
 ## Dormant chat conversations (ADR-097, GH #264)
 - **Last activity** = newest message's time (conversation's creation time if it has none).
@@ -876,7 +879,36 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 47 cases 
   `test/integration/test_reader_profile_db.py` (CI); made-up readers in
   `test/reader_profile_fakes.py`. Switched-on Analyst snapshot:
   `test/data/chat/adk_mesh_declarations_reader_profile.json`.
-- **Not built yet**: the eval's side of the switch (after PR #290).
+- **The eval's side (ADR-107)**: `evals/configs/reader-profile.toml`; six made-up readers
+  (`book_club_romantasy`, who rated their most-read kind low, and `rates_nothing`,
+  `rates_all_five`, `ten_books`, `three_to_five`, `rates_one_in_ten`, who must not get worse);
+  nine cases (`evals/cases/ratings.toml` and `generic.toml`; tags `rated_low` and `ratings`);
+  four scorers (`no_unasked_exclusions`, `analyst_consulted`, `reader_profile_read`,
+  `styles_to_search`). The case set is 56 cases, 70 message steps, hash `973f04b64be4`.
+- **The comparison has not been run.** Each step below needs the owner's go-ahead; only the two
+  full runs and the optional first look cost money. The comparison name is free to choose.
+  1. `uv run librarian-eval readers seed` (local template only; adds the six personas and prints
+     each one's resolved and missing books; a persona with more than 5% missing is refused).
+  2. `uv run librarian-eval readers holdout --readers book_club_romantasy` (local only; counts).
+  3. Check the three trope names the rating cases use against the catalog, read-only:
+     `SELECT name, status FROM tropes WHERE name ILIKE ANY (ARRAY['%enemies%lovers%',
+     '%fated%mate%', '%love triangle%']) ORDER BY name;` and the romance genres:
+     `SELECT DISTINCT g FROM works, unnest(genres) AS g WHERE g ILIKE '%roman%' ORDER BY g;`.
+     If a spelling differs, change the fragments in the four `rated_low` cases before any run
+     (that changes the case-set hash).
+  4. `uv run librarian-eval cases check`.
+  5. Optional first look, one repeat of the four `rated_low` cases on each side (estimate $0.19
+     each): `uv run librarian-eval run --config evals/configs/baseline.toml --cases rated_low
+     --repeats 1`, then the same with `reader-profile.toml`.
+  6. `uv run librarian-eval run --config evals/configs/baseline.toml --comparison
+     reader-profile-1`, then `uv run librarian-eval run --config
+     evals/configs/reader-profile.toml --comparison reader-profile-1` (estimate $7.63 each;
+     about $3.47 each at the first baseline's measured cost per message step).
+  7. `report`, `judge` and `compare --comparison reader-profile-1 --candidate-config
+     reader-profile`, as for any comparison. Read it against the pass mark in the design ("How
+     the eval would show a gain").
+- **After the new personas are on main**, `judge` and `label` on runs made before them need
+  `--allow-changed-personas` for persona cases; the six older persona files did not change.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

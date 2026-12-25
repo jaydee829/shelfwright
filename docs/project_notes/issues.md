@@ -1189,3 +1189,16 @@ This file tracks work history and ticket references.
   approvals (`docs/runbooks/series-links-backfill.md`). Next: series merge and the rulings
   file; then "does order matter".
 - **URL**: https://github.com/jaydee829/shelfwright/issues/300
+
+### 2026-12-25 - GH #258: the Analyst's rating-aware reader profile, and the eval's side of it (ADR-103, ADR-107)
+- **Status**: First PR merged (#316: the tool, the prompt and the switch, off in production).
+  Second PR open (branch `feat/258-eval-reader-profile`): the eval's side. The paid comparison
+  has not been run and waits for the owner.
+- **Description**: Behind `CHAT_READER_PROFILE` the Analyst reads one profile built from what
+  the reader read and how they rated it. The eval now knows the switch, has a candidate
+  configuration, six made-up readers, nine more cases and four more scorers.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/258
+- **Notes**: Next: seed the new personas into the local template, make the hold-out variant,
+  check three trope names against the catalog, then run both sides (key_facts.md, "Reader
+  profile for the Analyst"). The profile is switched on for readers only if the comparison
+  meets the pass mark in the design.

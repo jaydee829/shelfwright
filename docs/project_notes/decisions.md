@@ -5503,7 +5503,8 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
 - A run's prompt record (`chat_prompt_versions`) lists both Analyst texts and does not say
   which one the Analyst was given. The eval records the switch only when a configuration's
   `[settings]` carries it; until `CHAT_READER_PROFILE` is among the eval's ambient settings, a
-  switch set in the operator's shell or `.env` would run the profile Analyst unrecorded.
+  switch set in the operator's shell or `.env` would run the profile Analyst unrecorded. (It
+  is among them since ADR-107, and such a run is refused.)
 - A failed read is logged with the exception's class and the module and line of the frame
   that raised it, never its message or arguments.
 - Style tags are not compared with the catalog. The design asked for a count of how the tags
@@ -6371,7 +6372,8 @@ again the same day. The table is the second measurement; the first is given belo
 - `compare` exits 1 both when it refuses and when it prints a result it calls unreliable.
 - `CHAT_READER_PROFILE` (ADR-103, merged from `main` on 2026-12-25) is not known to the eval:
   a configuration cannot set it, a run does not record it, and a run is not refused when it is
-  set in the environment. Keep it unset for eval runs until the eval learns it.
+  set in the environment. Keep it unset for eval runs until the eval learns it. (It has:
+  ADR-107.)
 - The Interactions switch is measured by one smoke run only, and its comparison would mix a
   transport effect with a context effect (key_facts.md).
 - Deferred small items, none affecting a number above: two parallel calls at the same instant
@@ -6379,3 +6381,125 @@ again the same day. The table is the second measurement; the first is given belo
   counts as its own format; four cases keep the `judge` tag without a case note; re-running
   `label --comparison` rewrites the shared `owner.preference` instruction to the newest
   comparison name.
+
+### ADR-107: The eval can measure the reader profile: the switch is a setting it knows, with a candidate configuration, six made-up readers, nine cases and four counts (2026-12-25)
+
+Numbering: ADR-106 (PR #290) is the highest on main when written.
+
+**Context:**
+- GH #258, second PR. ADR-103 put the rating-aware reader profile behind
+  `CHAT_READER_PROFILE` and left the eval's side out, because it builds on eval part 2
+  (ADR-106). ADR-106 named the gap as a residual: a configuration could not set the switch, a
+  run did not record it, and a run was not refused when it was set in the environment.
+- The owner-approved design
+  (`docs/superpowers/specs/2026-12-23-ratings-and-profile-in-picks-design.md`, "How the eval
+  would show a gain") says what the comparison must show before the profile is switched on
+  for readers, and what the eval needs for that. Its "As built: the eval's side" note lists
+  where this change differs from it.
+- Nothing in this change calls a model or opens a database. The paid comparison is a separate
+  step that the owner approves.
+
+**Decision:**
+- **The switch is a setting the eval knows.** `CHAT_READER_PROFILE` is in
+  `evals/constants.AMBIENT_SETTINGS`, so a configuration may set it and every run logs
+  `env.CHAT_READER_PROFILE` (`(unset)` when it is not set). It is in `evals/config.CHAT_SWITCHES`,
+  so `run` refuses, before any estimate or charge, a run started with the variable set in the
+  environment but not in the configuration. Any value counts, `off` included: the
+  configuration must be the one record of what ran. The name is written in the eval's
+  constants and in `agents/switches.py`; a test ties the two.
+- **A candidate configuration**, `evals/configs/reader-profile.toml`: `baseline.toml` plus
+  `CHAT_READER_PROFILE = "on"`, with the same models, repeats and cap.
+- **`get_reader_profile` is a tool name a case may use** (`evals/cases.KNOWN_TOOL_NAMES`).
+  No shipped case names either of the Analyst's taste tools: a case that required
+  `get_reader_profile` would fail the baseline side by construction.
+- **Six made-up readers** (`evals/personas/`), each named for its rating habit:
+  - `book_club_romantasy` shows the fault. 48 books: 28 romantasy novels, 24 of them rated one
+    or two stars, and 20 crime novels and mysteries, 19 of them rated four or five. Counting
+    books read, this reader "prefers" romantasy.
+  - Five readers who must simply not get worse: `rates_nothing` (24 books, no rating),
+    `rates_all_five` (20 books, all rated 5), `ten_books` (10 books), `three_to_five` (24
+    books rated 3, 4 or 5) and `rates_one_in_ten` (30 books, 3 of them rated).
+  - Every title and author is copied from the six earlier made-up personas, because a persona
+    may only name books the catalog snapshot holds and those files are the only list of such
+    books in the repository. Every rating and date is invented. No database and no real
+    reader's data was read to write them.
+- **Nine cases**, which makes 56 cases and 70 message steps (case-set hash `973f04b64be4`):
+  - the generic request for each of the six readers (`generic.toml`), so each also pairs with
+    every other reader for the overlap measure;
+  - two more open requests for `book_club_romantasy` (`ratings.toml`) and a hold-out case for
+    that reader, which the design asks for;
+  - all four cases of `book_club_romantasy` (tag `rated_low`) require that no pick has a
+    romance genre (fragments `romance` and `romant`) or one of three romance tropes. The
+    reader names no kind of book and nothing to avoid in any of them.
+- **Four counts**, as code scorers over each case's tool calls (`evals/scorers.py`). They
+  judge every case of a run:
+  - `no_unasked_exclusions`: in the steps before a case first states `exclude_expected`, no
+    search by any agent carries an exclusion. This is the design's "count of exclusions on
+    cases where the reader stated none": a kind the reader rated low may steer the targets and
+    must never become an exclusion.
+  - `analyst_consulted`: the share of recommending steps in which the Analyst ran.
+  - `reader_profile_read`: of the steps in which the Analyst ran, the share where it called
+    `get_reader_profile` (0 with the switch off).
+  - `styles_to_search`: the share of the Librarian's candidate searches that carried a style
+    target.
+  - The last three count what happened. A comparison shows them as higher or lower and never
+    as better or worse (`compare.DIRECTIONS` gives them no direction).
+- **One switch reader.** `agents/services.py` had its own `_switched_on`, a copy of
+  `switches.switched_on`. It is removed; the Critic-verdict, Explorer-list and Interactions
+  switches are read through `switches.switched_on`. No behaviour changes.
+- **Caps are unchanged.** A full run of the 56 cases estimates $7.63, under each
+  configuration's `max_usd = 8.0`; a test fails if the shipped cases stop fitting under it.
+
+**Consequences / residuals (named limits):**
+- **The first baseline cannot be reused.** The case set and the template's readers both
+  change, and `compare` refuses sides that differ in either. Both sides of the reader-profile
+  comparison run fresh.
+- **Before any run, the template needs the new readers.** `librarian-eval readers seed` adds
+  the six personas to the local template, and `librarian-eval readers holdout --readers
+  book_club_romantasy` makes that reader's hold-out variant. Neither was run for this change.
+  Seeding is the first real check that every named book is in the snapshot: a seed allows up
+  to 5% of a history to be missing, so a book an earlier persona names is likely, not
+  certain, to resolve.
+- **Older runs need a flag to be judged or labelled again.** Adding persona files changes
+  `personas_sha256`, so `judge` and `label` refuse the persona cases of runs made before this
+  change unless `--allow-changed-personas` is given. The six earlier persona files are
+  unchanged byte for byte, so the flag is safe for those runs.
+- **The trope fragments are unchecked.** `Enemies to Lovers`, `Fated Mates` and `Love
+  Triangle` were not compared with the catalog's trope names (that needs a database read).
+  Each is a whole trope name, so it can only match a trope spelled that way; if the catalog
+  spells them otherwise they add nothing. The genre fragments carry the check: `roman` is
+  already relied on by `dislikes-no-romance-holds-and-no-save`, and `romance` and `romant` are
+  narrower forms of it that leave out "Roman History".
+- **The fault is shown by one reader in four cases.** The picks check shares the
+  `constraints_in_picks` row with four older cases, so a comparison's interval for that row
+  is over eight cases, four of which should not move. Read the four `rated_low` cases under
+  "Cases that changed" as well. Two of the four use a request other readers also get (the
+  generic one and the hold-out one), and the hold-out one runs against the variant without
+  this reader's ten most recent favourites.
+- **`no_unasked_exclusions` trusts the case files.** It reads "the reader stated nothing to
+  avoid" as "no `exclude_expected` yet". A case whose reader says what to avoid without
+  stating it there is judged as if an agent had invented the exclusion. The shipped cases
+  were read for this by hand; nothing enforces it.
+- **`reader_profile_read` counts steps, not Analyst runs,** and `analyst_consulted` counts
+  only steps the case expects to recommend. A step in which the Analyst ran twice and read
+  the profile once counts as read.
+- **`styles_to_search` counts the Librarian's own candidate searches only.** The Critic
+  searches too, with targets of its own choosing.
+- **Two of the five "must not get worse" habits were already present.** `commute_listener`
+  and `cradle_midseries` use only three to five stars, and `cradle_midseries` has 12 books.
+  The design lists a reader of each kind, so both were added anyway; either could be dropped
+  to save about $0.15 of estimate per run.
+- **Cost by the suite's own estimate:** $7.63 a side, $15.26 for both sides. The $15
+  comparison budget is applied in code to each run, not to the sum of a comparison's runs
+  (ADR-095), so nothing refuses this; the sum of the estimates is $0.26 over that figure. The
+  estimate is deliberately high: the first baseline estimated $6.32 and cost $2.97. At that
+  run's $0.0165 per message step, 70 steps and 3 repeats come to about $3.47 a side.
+- The `customized` judge is still unchecked (ADR-106), so its row in this comparison is a
+  hint only, as the design's pass mark already says.
+- Executed locally, with no database and no model: the unit tests of the settings, the
+  refusal, the candidate configuration, the four scorers (also on the recorded trace of one
+  real turn of today's mesh), the shape of each new persona read through
+  `reader_profile/ranking.py`, and the shipped cases; `librarian-eval cases check`, which
+  printed 56 cases, 70 message steps and the hash above; and the estimate, computed by
+  `config.estimate_usd` without starting a run. Not executed: seeding, the hold-out variant,
+  any run, any judge pass.
