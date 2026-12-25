@@ -378,10 +378,10 @@ def test_known_tool_names_match_the_mesh_building_code() -> None:
 
     assert agents == {"Librarian", "Analyst", "Explorer", "Critic"}
     assert tools, "no FunctionTool names found: the extraction no longer matches services.py"
-    # get_reader_profile is built only with CHAT_READER_PROFILE on (GH #258). The case format
-    # learns the name with the eval's other additions for that switch, on top of eval part 2.
-    assert frozenset(tools | agents) == KNOWN_TOOL_NAMES | {"get_reader_profile"}
-    assert "get_reader_profile" not in KNOWN_TOOL_NAMES
+    # Both of the Analyst's taste tools are here: which one it is given follows
+    # CHAT_READER_PROFILE (GH #258), and a trace reports whichever was called.
+    assert frozenset(tools | agents) == KNOWN_TOOL_NAMES
+    assert {"get_reader_profile", "get_user_trope_preferences"} <= KNOWN_TOOL_NAMES
     assert "set_model_response" not in KNOWN_TOOL_NAMES
     assert cases_module.KNOWN_TOOL_NAMES is KNOWN_TOOL_NAMES
 
