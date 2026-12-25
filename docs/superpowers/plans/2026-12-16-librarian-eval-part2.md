@@ -1,5 +1,59 @@
 # Librarian Eval Suite, Part 2 (judges, hold-out grader, comparisons, review view) Implementation Plan
 
+> **As built (2026-12-25, PR #290).** Where this plan and the code differ, the code, ADR-102
+> (the hold-out variants) and ADR-106 (everything else; `docs/project_notes/decisions.md`) are
+> right:
+>
+> - **Files not in the File Structure table:** `evals/evidence.py` (the `review_evidence` span
+>   and the "Judge evidence" custom view), `evals/verdicts.py` (which judge feedback counts)
+>   and `test/unit/golden/` (the judge prompts and the judge-free report, byte for byte).
+>   `AMBIENT_SETTINGS` lives in `evals/constants.py`.
+> - **Task 4:** the trace's response preview is cut to MLflow's limit of 1000 characters, not
+>   8000; the conversation up to 8000 characters is in the trace tag `eval.conversation`. The
+>   request preview is set too. Both previews are Markdown.
+> - **Task 5:** a rubric's digest reads CRLF as LF. The judge is also shown each pick's style
+>   tags. The verdict must be the last top-level JSON object in the answer (not "the last such
+>   object counts"). `justification_supported` asks whether the reasons are consistent with
+>   what is stored, with the rules per kind of claim in its file. `JudgeSettings` has
+>   `call_timeout_seconds`. `rubrics.prepare_judge_call` is the one rule for whether the judge
+>   is asked and on what.
+> - **Task 6:** a verdict's metadata also carries `prompt_format`. The pass does not "go on"
+>   after every error: it stops on a limit, sign-in or billing status and after three failed
+>   pairs in a row. It refuses changed persona files unless `--allow-changed-personas`, refuses
+>   to start while a variable routes the CLI away from the owner's sign-in, and asks the CLI
+>   for no session transcript. Rubrics that need a profile are not applied to hold-out cases.
+>   A judge call took about 10 s in the smoke pass (7 calls in 71 s), not 24 s.
+> - **Task 7:** one review queue per rubric, `label-<date>[-<comparison>]-<rubric>`, not one
+>   queue `label-<date>`; a `-tag` queue per rubric for traces the custom view cannot serve;
+>   `owner.preference` in its own `-preference` queue. The owner's questions and their plain
+>   names are `labels.OWNER_QUESTIONS` and `labels.OWNER_NAMES`. Agreement is counted over the
+>   whole experiment (`--these-runs-only` narrows it), a label older than its verdict is stale,
+>   and "checked" needs 10 compared labels, cannot-tell left out. `label` also takes
+>   `--install-view`, `--refresh-view`, `--allow-changed-personas` and `--seed`. Step 5 was done
+>   on the first real queues in Task 13.
+> - **Task 8:** a work is held out by the rating of its latest rated read; the variant's pitch
+>   reasons and reading notes are blank; the manifest carries a rule version (ADR-102).
+> - **Task 9:** like for like also needs the same template and persona files.
+>   `compare --comparison NAME --candidate-config <configuration>` reads one candidate when a
+>   name holds several. Cost and speed rows show paired case means, with the step-weighted
+>   figures beside them. Cannot-tell is shown per side and is never a fail.
+> - **Task 10:** `baseline.toml` is production's models (the Librarian on
+>   `gemini-3.5-flash-lite`), and `librarian-3-5-flash-lite.toml`, which equalled it, is gone.
+>   Each configuration's `max_usd` is 8.
+> - **Task 11:** the previous interaction id is a keyword of `runtime.astart_conversation` and
+>   of `GeminiChatBackend.__init__`, not part of the turn request. `chained_librarian_turns`
+>   counts turns whose first Librarian request carried the previous turn's id
+>   (`ModelCall.previous_interaction_id`), not ids that came back. The switch is honoured only
+>   after `chat.interactions.allow_interactions_api()`, which only the eval's opener calls. The
+>   report also counts model calls without usage.
+> - **Task 12:** 47 cases and 61 message steps. `reader_b` has no hold-out case (the owner's
+>   decision); three hold-out cases for made-up readers were added, so five cases are held out.
+> - **Task 13:** the comparison is named `base-20261217`. Two candidates were run and judged
+>   (`critic-verdict`, `explorer-list`); neither is adopted. `interactions.toml` has a smoke
+>   result only. The agreement result of 2026-12-25 is in ADR-106: two judges checked, two
+>   under the bar, one with too few labels. The rewrite of the two rubrics under the bar
+>   (Step 4's second sentence) is not done. The preference queue could not be used.
+
 ## Owner's decisions, 2026-12-16
 
 1. **The real readers' cases go to the judge**, as the design decided on 2026-12-15 with both

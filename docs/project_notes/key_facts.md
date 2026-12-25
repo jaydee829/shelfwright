@@ -641,6 +641,14 @@ password, an address or a real reader's data:
   `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_PORT` on the `postgres` database.
 - `MLFLOW_TRACKING_URI`: the local MLflow store (`run`, `report`, `judge`, `label`, `agreement`,
   `compare`).
+- `JUDGE_REAL_READERS`: `send` or `none`. It overrides `real_readers` in
+  `evals/rubrics/judge.toml` (`send`, the owner's decision of 2026-12-16). With `none`, `judge`
+  makes no call for the two real readers' cases and builds no prompt for them, and `run` leaves
+  their evidence span without text.
+- `judge` needs the `claude` extra (`uv sync --locked --extra dev --extra claude`) and the owner's
+  Claude sign-in. It refuses to start while `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`,
+  `ANTHROPIC_BASE_URL` or any `CLAUDE_CODE_USE_*` variable is set, because each would send the
+  judge's calls somewhere other than that sign-in. The judge model is pinned in `judge.toml`.
 
 First-time setup, in order:
 1. `db snapshot --dry-run`: prints prod's revision and catalog row counts; copies nothing.
@@ -684,11 +692,33 @@ experiment counts toward its rubric's trust, so trust carries across case sets a
 one rubric version, rubric file, judge model and prompt format (`agreement --these-runs-only` narrows
 it).
 
+**Where the owner labels, and the agreement step (ADR-106).** `label` prints each queue's name and
+link. The queues are in the MLflow UI under the runs' experiment, on its review-queue page
+(`<server>/#/experiments/<id>/review-queue?selectedQueueId=<queue>`): one per question, named
+`label-<date>[-<comparison>]-<rubric>`, plus `-tag` queues (above) and, with `--comparison`, a
+`-preference` queue. In a queue, choose the "Judge evidence" view; do not open "View full trace"
+before answering, because it shows the judge's answer. After labelling, `agreement <run ids>` prints
+per question: labels compared, agreed, cannot tell (left out of both), labels without a counting
+verdict, stale labels, the four owner/judge counts, and how many labelled cases are real readers'
+(a count only). It reads the store and writes nothing. A
+judge's scores are **checked** at 10 or more compared labels with 80% or more agreeing
+(`labels.TRUST_MIN_LABELS`, `TRUST_MIN_AGREEMENT`); otherwise `report` and `compare` show them as
+"unchecked". Status on 2026-12-25: `matches_move` (92% of 38) and `meets_case_note` (85% of 13) are
+checked; `customized` (50% of 18) and `justification_supported` (71% of 17) are under the bar;
+`stays_on_task` has 6 labels, all agreeing, which is under the minimum. A rubric under the bar gets
+a new version file, its own `judge` pass and a fresh labelling pass (`evals/rubrics/README.md`);
+that is not done yet.
+
+**Known limit: the `-preference` queue cannot be used as built.** It holds only the candidate's
+traces and asks for a choice against the base run's trace, which nothing on the screen shows or
+links. No preference has been recorded; no fix is decided.
+
 `judge` asks the Claude CLI not to save a session transcript (`--no-session-persistence`); the CLI's
-help says the flag works only with `--print`, so whether it holds in the SDK's mode is proven only by
+help says the flag works only with `--print`, so that it holds in the SDK's mode is an observed fact:
 the operator-run live test (`test_evals_judging_live.py`, which compares transcript file names before
-and after one call). Until it passes, assume each judge call leaves a transcript under
-`~/.claude/projects/`.
+and after one call) passed on the installed CLI on 2026-12-17. Run it again after any upgrade of the
+`claude` CLI or `claude-agent-sdk`; until it passes on the new version, assume each judge call leaves
+a transcript under `~/.claude/projects/`.
 
 Two evaluation-only switches, read when the mesh is built and OFF unless set to `on` (production
 sets neither): `CHAT_CRITIC_VERDICT` gives the chat Critic `output_schema=CriticVerdict`, so the
@@ -699,6 +729,14 @@ accept the Explorer's schema together with search: both Explorer answers were `D
 neither ADK nor the API refused. Candidate configurations: `evals/configs/critic-verdict.toml`, `explorer-list.toml`; each
 is `baseline.toml` plus its one setting. `baseline.toml` is production's models (Librarian and
 Explorer on `gemini-3.5-flash-lite`).
+
+**First comparison (`base-20261217`, 2026-12-17; ADR-106, issue #193): neither candidate is
+adopted.** `critic-verdict` gave no gain and was 1.8 s slower per message step; `explorer-list` was
+mixed on small case counts. Both switches stay in the code, off.
+
+`CHAT_READER_PROFILE` (ADR-103) is not a setting the eval knows yet: a configuration that sets it is
+refused, a run does not record it, and a run is not refused when it is set in the environment. Keep
+it unset when running the eval.
 
 A third evaluation-only switch, `CHAT_INTERACTIONS_API`, puts the Librarian's model on Gemini's
 Interactions API (`Gemini(use_interactions_api=True)`; the specialists are unchanged). **It is honoured
@@ -785,7 +823,8 @@ so. `mlruns/` is git-ignored.
 Commands that need the template take `--template eval_base_<id>`; without it they use the
 newest one and say which. `db clone --as eval_<name>` copies the template; `db drop
 eval_run_<...>` removes a kept run database (templates are refused). The spend ledger is
-`~/.shelfwright-eval/spend.json`; caps are $15 per comparison and $60 per month (`evals/config.py`).
+`~/.shelfwright-eval/spend.json`; caps are $15 per comparison and $60 per month (`evals/config.py`),
+and each configuration's own cap is `max_usd = 8.0` (a full run of the 47 cases estimates $6.32).
 
 ## Dormant chat conversations (ADR-097, GH #264)
 - **Last activity** = newest message's time (conversation's creation time if it has none).

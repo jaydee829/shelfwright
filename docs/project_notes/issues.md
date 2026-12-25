@@ -1165,13 +1165,19 @@ This file tracks work history and ticket references.
   prompt version 4. See bugs.md 2026-12-17.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/282
 
-### 2026-12-17 - GH #193: Librarian eval suite, part 2
-- **Status**: In progress: draft PR #290 (branch `feat/193-eval-part2`); baseline and first candidate measured, comparisons and ADR pending.
+### 2026-12-17 - GH #193: Librarian eval suite, part 2 (ADR-102, ADR-106)
+- **Status**: PR #290 (branch `feat/193-eval-part2`) ready for the owner's merge decision since
+  2026-12-25.
 - **Description**: An LLM judge (Claude, through the owner's subscription, no API key) with five
   rubrics and a trust rule against the owner's labels; paired-bootstrap comparisons; hold-out
   readers; three off-by-default switches for candidate changes (Critic verdict, Explorer list,
   Interactions API).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/193
+- **Notes**: First comparison (2026-12-17): neither the Critic verdict nor the Explorer list is
+  adopted. Judge agreement (2026-12-25): two judges checked (`matches_move`,
+  `meets_case_note`), two under the 80% bar (`customized`, `justification_supported`), one
+  with too few labels (`stays_on_task`). Not done: new versions of the two rubrics under the
+  bar; a usable preference queue.
 
 ### 2026-12-24 - GH #300: series links backfill tool and link corrections (ADR-105)
 - **Status**: In review (branch `feat/300-links-backfill`). Second PR of slice 1; the first
