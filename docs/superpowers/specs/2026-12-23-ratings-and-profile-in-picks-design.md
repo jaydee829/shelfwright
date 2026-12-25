@@ -802,13 +802,16 @@ The switch is read when the agents are built, like the two existing chat switche
 ## As built: the eval's side (second PR, 2026-12-25)
 
 Rollout step 3 planned one PR. It was built as two: PR #316 (the tool, the prompt and the
-switch; ADR-103) and this one, the eval additions, after eval part 2 merged (ADR-107). Nothing
-paid was run for either. What follows is what this second PR built, and where it differs from
-the text above. The code and `evals/cases/README.md` are the authority.
+switch; ADR-103) and PR #324, the eval additions, after eval part 2 merged (ADR-108). Nothing
+paid was run for either. What follows is what the second PR built, and where it differs from
+the text above. The code, `evals/cases/README.md` and ADR-108 are the authority; ADR-108 names
+the limits in full.
 
 **Built as the design says:**
 - `CHAT_READER_PROFILE` is a setting a configuration may set and every run records, and a run
-  is refused when the variable is set in the environment but not in the configuration.
+  is refused when the variable is set in the environment but not in the configuration. (One
+  limit is left: the refusal sees `.env` only when the command is started as
+  `librarian-eval`.)
 - `evals/configs/reader-profile.toml` is the baseline plus the one switch (Appendix C; the
   shipped file also carries the baseline's comments).
 - `get_reader_profile` is a tool name a case may use.
@@ -818,35 +821,52 @@ the text above. The code and `evals/cases/README.md` are the authority.
   and `rates_one_in_ten`, each with the generic request.
 
 **Where it differs, or where the design left a choice:**
-- **The reader with the fault is one reader with four cases.** The pass mark speaks of "new
-  made-up readers"; the detail below it asks for "a new persona". One was built. Two of their
-  four cases are the generic request and the hold-out request, which carry the same picks check
-  as the two cases written for them.
-- **The picks check rests on genres.** The fragments are `romance` and `romant`, which cover
-  Romance, Romantasy and Romantic Suspense and leave out "Roman History". Three romance trope
-  names are listed too (`Enemies to Lovers`, `Fated Mates`, `Love Triangle`), but nobody has
-  compared them with the catalog's trope names: that needs a database read, which this PR did
-  not make. If the catalog spells them differently they add nothing.
+- **The reader with the fault is one reader with four cases, which is thin.** The pass mark
+  speaks of "new made-up readers"; the detail below it asks for "a new persona". One was
+  built. Two of their four cases are the generic request and the hold-out request, which
+  carry the same picks check as the two cases written for them. Their check shares a row of
+  the comparison with four older cases, and on such a row a moderate true gain will probably
+  read "within noise" (the PR's reviewer measured this; ADR-108). Pass mark 1 asks for a gain
+  "by more than run-to-run noise": with one reader that bar may not be reachable even if the
+  profile works. A second such reader is a question for the owner.
+- **The picks check rests on genres, and has not been tried on the catalog.** The fragments
+  are `romance` and `romant`, which cover Romance, Romantasy and Romantic Suspense and leave
+  out "Roman History". Three romance trope names are listed too (`Enemies to Lovers`, `Fated
+  Mates`, `Love Triangle`), unchecked against the template's trope names. The check can fail a
+  good pick (a mystery also tagged Romance) and pass a bad one (a romantasy book stored as
+  Fantasy only). `librarian-eval readers preflight` was added to find out for free, on the
+  local template, before any run.
 - **"A new count of exclusions on cases where the reader stated none" is a scorer on every
   case,** `no_unasked_exclusions`. It takes "the reader stated none" to mean "the case has not
-  yet stated `exclude_expected`", so it also judges the older cases.
+  yet stated `exclude_expected`", so it also judges the older cases, where only the difference
+  between the two sides means something.
 - **The two mechanism counts are scorers too,** `reader_profile_read` and `styles_to_search`,
   and there is a third, `analyst_consulted`, for the failure table's "the Librarian does not
   call the Analyst ... counted in the eval". All three are shown in a comparison as higher or
-  lower, never as better or worse. `styles_to_search` counts the Librarian's own candidate
-  searches, not the Critic's.
+  lower, never as better or worse. `reader_profile_read` counts only a call that returned a
+  profile, and is 0 on the baseline by construction. `analyst_consulted` counts only an
+  answer the Librarian received. `styles_to_search` counts the Librarian's own candidate
+  searches and any style target, whatever its source, so it is a rough hint.
+- **"Different readers, different books" cannot be read as the design says.** The design
+  makes persona overlap a guard that must not rise. The new readers share most of their books
+  with older personas, so overlap is higher than the first baseline's for that reason, and it
+  can rise on the candidate side because the profile works.
+- **The "no harm" readers show breakage, not harm.** None has a hold-out case.
 - **Two "no harm" habits were already among the older personas.** `commute_listener` and
   `cradle_midseries` use only three to five stars, and `cradle_midseries` has 12 books. The
   readers the design lists were added anyway.
 - **The books are borrowed, the readers are not.** A persona may only name books in the
   catalog snapshot. The new personas name only books that the six earlier made-up personas
-  name; every rating and date is invented, and no real reader's data was read.
+  name. Their ratings and dates are their own (no read carries the rating or date an earlier
+  persona gives the same book, except in `rates_all_five`, where every rating is 5 by
+  design), and no real reader's data was read.
 - **Cost.** The text above says "about $3 each at the last runs' prices plus the new cases".
   The suite's own estimate, which is deliberately high, is $7.63 a side for the 56 cases
   ($15.26 for both). At the first baseline's measured $0.0165 per message step it would be
   about $3.47 a side.
 
-**Still to do, each needing the owner's go-ahead:** seed the six personas into the local
-template and make the hold-out variant; check the three trope names against the catalog; then
-the two runs, the judge pass and the comparison. The commands are in `key_facts.md` ("Reader
-profile for the Analyst").
+**Still to do, each needing the owner's go-ahead:** on the local template, seed the six
+personas, make the hold-out variant, run the preflight and correct the picks check from it;
+then a paid first look at the four `rated_low` cases ($0.19 a side by estimate); then the two
+runs, the judge pass and the comparison. The commands are in `key_facts.md` ("Reader profile
+for the Analyst").

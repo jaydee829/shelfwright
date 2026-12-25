@@ -203,31 +203,61 @@ their books, and not only how many of a kind they read.
   request and the hold-out request) ask open questions and require that no pick has a romance
   genre (`"romance"`, `"romant"`) or one of three romance tropes. The reader names nothing to
   avoid, so the picks can only stay clear of romance through what the Librarian knows of them.
-  The three trope fragments have not been checked against the catalog's trope names; the genre
-  fragments carry the check.
+  The three trope fragments have not been checked against the template's trope names, and the
+  check can be wrong both ways: it fails a mystery that is also tagged Romance, and passes a
+  romantasy book stored as Fantasy only. "Before paying for a run" below is how to find out.
 - **Five readers must simply not get worse** (tag `ratings`, the generic request only): one who
   never rates (`rates_nothing`), one who gives every book five stars (`rates_all_five`), one
   with ten books (`ten_books`), one who uses only three to five stars (`three_to_five`) and one
   who rates one book in ten (`rates_one_in_ten`).
 
-Four scorers were added with them. They judge every case, not only these:
+Four scorers were added with them. They judge every case, not only these. Each has limits,
+stated here and in its docstring; ADR-108 repeats them.
 
 - `no_unasked_exclusions`: in the steps before a case first states `exclude_expected`, no
   search by any agent carries an `exclude_tropes` or `exclude_styles` entry. Exclusions are
   for what the reader asked to avoid; a kind of book they rated low may steer the targets and
   must not be excluded. So **a case whose reader says what to avoid must state it in
   `exclude_expected`**, or this scorer reads the resulting exclusion as unasked.
+  *Limit:* it reads only the two search tools' arguments, and an agent can send an exclusion
+  for a reason it cannot tell from a fault. Its pass rate on the older cases means nothing on
+  its own; the paired difference between two configurations is what counts.
 - `analyst_consulted`: the share of the steps a case expects to recommend in which the
-  Analyst ran. The profile reaches a turn only when the Librarian calls the Analyst.
-- `reader_profile_read`: of the steps in which the Analyst ran, the share where it called
-  `get_reader_profile`. It is 0 for a run with `CHAT_READER_PROFILE` off, where the Analyst
-  does not hold that tool.
+  Librarian received an answer from the Analyst. An Analyst whose answer was thrown away for
+  being outside its schema is not counted; the rationale says in how many steps that
+  happened. *Limit:* an answer received is not an answer used.
+- `reader_profile_read`: of the steps in which the Analyst ran, the share where
+  `get_reader_profile` returned it a profile. A call that came back with the tool's error
+  result is not a read; the rationale says how many did. *Limit:* it is 0 for a run with
+  `CHAT_READER_PROFILE` off, where the Analyst does not hold that tool, so the difference
+  between the two sides is not evidence. Only the level on the side with the switch on says
+  something.
 - `styles_to_search`: the share of the Librarian's `get_recommendation_candidates` calls that
-  carried a `target_styles` entry.
+  carried a `target_styles` entry. *Limit:* any style target counts, whatever its source: one
+  the reader asked for in the message, or free text the Analyst made up, counts the same as a
+  tag from the profile. It is a rough hint that styles are in play.
 
 The last three count what happened and say nothing about quality: a comparison shows them as
 higher or lower, never as better or worse. They are there so a change in the picks can be put
 down to the profile, or not.
+
+### Before paying for a run
+
+`librarian-eval readers preflight --reader book_club_romantasy` is a free look, on the local
+template, with no model call. It prints what the Analyst's two taste tools return for the
+reader and for their hold-out variant, and how each picks check of the reader's cases sorts
+the reader's own books: how many of the books they rated low it would fail, how many of the
+books they liked it would fail, and which books go against their rating. It also lists the
+trope fragments that match no approved trope name in the template, and the real trope names
+on the low-rated books. Correct the fragments from it before any run. It is for made-up
+readers only. The steps, in order, are in `docs/project_notes/key_facts.md` ("Reader profile
+for the Analyst").
+
+What the rating cases cannot show, however the run goes: the fault rests on one reader and
+four cases; the five "must not get worse" readers have no hold-out case, so their cases
+detect breakage, not worse picks; and the new readers share most of their books with older
+personas (they could only name books the catalog is known to hold), so the persona-overlap
+figure is not comparable with a run made before them.
 
 ## Changing cases
 

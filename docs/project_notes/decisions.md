@@ -5504,7 +5504,7 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
   which one the Analyst was given. The eval records the switch only when a configuration's
   `[settings]` carries it; until `CHAT_READER_PROFILE` is among the eval's ambient settings, a
   switch set in the operator's shell or `.env` would run the profile Analyst unrecorded. (It
-  is among them since ADR-107, and such a run is refused.)
+  is among them since ADR-108, and such a run is refused when started as `librarian-eval`.)
 - A failed read is logged with the exception's class and the module and line of the frame
   that raised it, never its message or arguments.
 - Style tags are not compared with the catalog. The design asked for a count of how the tags
@@ -6372,8 +6372,8 @@ again the same day. The table is the second measurement; the first is given belo
 - `compare` exits 1 both when it refuses and when it prints a result it calls unreliable.
 - `CHAT_READER_PROFILE` (ADR-103, merged from `main` on 2026-12-25) is not known to the eval:
   a configuration cannot set it, a run does not record it, and a run is not refused when it is
-  set in the environment. Keep it unset for eval runs until the eval learns it. (It has:
-  ADR-107.)
+  set in the environment. Keep it unset for eval runs until the eval learns it. (It
+  has, with one limit left: ADR-108.)
 - The Interactions switch is measured by one smoke run only, and its comparison would mix a
   transport effect with a context effect (key_facts.md).
 - Deferred small items, none affecting a number above: two parallel calls at the same instant
@@ -6382,12 +6382,13 @@ again the same day. The table is the second measurement; the first is given belo
   `label --comparison` rewrites the shared `owner.preference` instruction to the newest
   comparison name.
 
-### ADR-107: The eval can measure the reader profile: the switch is a setting it knows, with a candidate configuration, six made-up readers, nine cases and four counts (2026-12-25)
+### ADR-108: The eval can measure the reader profile: the switch is a setting it knows, with a candidate configuration, six made-up readers, nine cases, four counts and a free look before any paid run (2026-12-25)
 
-Numbering: ADR-106 (PR #290) is the highest on main when written.
+Numbering: ADR-106 (PR #290) is the highest on main when written, and ADR-107 is taken by
+open PR #325; renumber if the order changes.
 
 **Context:**
-- GH #258, second PR. ADR-103 put the rating-aware reader profile behind
+- GH #258, second PR (#324). ADR-103 put the rating-aware reader profile behind
   `CHAT_READER_PROFILE` and left the eval's side out, because it builds on eval part 2
   (ADR-106). ADR-106 named the gap as a residual: a configuration could not set the switch, a
   run did not record it, and a run was not refused when it was set in the environment.
@@ -6398,6 +6399,9 @@ Numbering: ADR-106 (PR #290) is the highest on main when written.
   where this change differs from it.
 - Nothing in this change calls a model or opens a database. The paid comparison is a separate
   step that the owner approves.
+- An independent review of the PR (2026-12-25) found that the first version could have paid
+  for a comparison that measured the wrong thing. Its findings are fixed or named below; where
+  a number is the reviewer's own measurement it is marked so.
 
 **Decision:**
 - **The switch is a setting the eval knows.** `CHAT_READER_PROFILE` is in
@@ -6421,8 +6425,13 @@ Numbering: ADR-106 (PR #290) is the highest on main when written.
     books rated 3, 4 or 5) and `rates_one_in_ten` (30 books, 3 of them rated).
   - Every title and author is copied from the six earlier made-up personas, because a persona
     may only name books the catalog snapshot holds and those files are the only list of such
-    books in the repository. Every rating and date is invented. No database and no real
-    reader's data was read to write them.
+    books in the repository. The ratings and dates are the new personas' own: no read carries
+    the rating or the date an earlier persona gives the same book, and a test holds that. The
+    one exception is `rates_all_five`, where a rating of 5 is the habit, so some of its
+    ratings equal an earlier persona's. (The first version of this PR did not meet this: 17 of
+    `three_to_five`'s 24 ratings, 19 of `book_club_romantasy`'s 46, 6 of `ten_books`'s 9 and
+    all 3 of `rates_one_in_ten`'s equalled an earlier persona's. The review found the first;
+    all four were changed.) No database and no real reader's data was read to write them.
 - **Nine cases**, which makes 56 cases and 70 message steps (case-set hash `973f04b64be4`):
   - the generic request for each of the six readers (`generic.toml`), so each also pairs with
     every other reader for the overlap measure;
@@ -6432,18 +6441,34 @@ Numbering: ADR-106 (PR #290) is the highest on main when written.
     romance genre (fragments `romance` and `romant`) or one of three romance tropes. The
     reader names no kind of book and nothing to avoid in any of them.
 - **Four counts**, as code scorers over each case's tool calls (`evals/scorers.py`). They
-  judge every case of a run:
+  judge every case of a run. What each cannot tell is under "residuals" and in its docstring.
   - `no_unasked_exclusions`: in the steps before a case first states `exclude_expected`, no
     search by any agent carries an exclusion. This is the design's "count of exclusions on
     cases where the reader stated none": a kind the reader rated low may steer the targets and
     must never become an exclusion.
-  - `analyst_consulted`: the share of recommending steps in which the Analyst ran.
-  - `reader_profile_read`: of the steps in which the Analyst ran, the share where it called
-    `get_reader_profile` (0 with the switch off).
+  - `analyst_consulted`: the share of recommending steps in which the Librarian received an
+    answer from the Analyst. An Analyst whose answer was thrown away for being outside its
+    schema (ADR-099) is not counted, because the profile can only reach a turn through an
+    answer the Librarian was given; the rationale says in how many steps that happened. The
+    other choice, counting every call and naming the limit, was not taken: it would have
+    counted as "consulted" a turn the profile could not have influenced.
+  - `reader_profile_read`: of the steps in which the Analyst ran, the share where
+    `get_reader_profile` returned it a profile. The tool answers a failed read with an error
+    result; a call counts only when its result is a profile, and the rationale says how many
+    calls returned none. (The first version counted the call whatever came back, so a run in
+    which the profile never loaded would have scored 100%.)
   - `styles_to_search`: the share of the Librarian's candidate searches that carried a style
     target.
   - The last three count what happened. A comparison shows them as higher or lower and never
     as better or worse (`compare.DIRECTIONS` gives them no direction).
+- **A free look before any paid run**, `librarian-eval readers preflight --reader <persona>`
+  (`evals/preflight.py`). On the local template, with no model call, it prints what
+  `get_user_trope_preferences` and `get_reader_profile` return for the reader and for their
+  hold-out variant, and for each picks check of the reader's cases how many of the books
+  they rated low it would fail and how many of the books they liked it would fail, naming
+  the books that go against their rating. It lists the trope fragments that match no
+  approved trope name in the template, and the real trope names on the low-rated books. The
+  tools run on sessions the server holds read-only. It refuses the two real readers.
 - **One switch reader.** `agents/services.py` had its own `_switched_on`, a copy of
   `switches.switched_on`. It is removed; the Critic-verdict, Explorer-list and Interactions
   switches are read through `switches.switched_on`. No behaviour changes.
@@ -6451,41 +6476,85 @@ Numbering: ADR-106 (PR #290) is the highest on main when written.
   configuration's `max_usd = 8.0`; a test fails if the shipped cases stop fitting under it.
 
 **Consequences / residuals (named limits):**
+- **The fault is shown by one reader in four cases, and that is thin.** The picks check
+  shares the `constraints_in_picks` row with four older cases, so a comparison's interval for
+  that row is over eight cases, four of which should not move. The reviewer ran
+  `compare.paired_difference` on such a row: a moderate true effect on the four cases read
+  "better" less than half the time, and when only two of the four improved it read "within
+  noise". So a real but moderate gain will probably not show as "better" on this row; read
+  the four `rated_low` cases under "Cases that changed" as well. Two of the four use a
+  request other readers also get (the generic one and the hold-out one), and the hold-out one
+  runs against the variant without this reader's ten most recent favourites. A second
+  rated-low reader, or more cases, is a question for the owner: it would push the estimate
+  over the $8 run cap.
+- **The picks check can be wrong both ways, and has not been tried on the catalog.** It can
+  fail a good pick (a mystery also tagged Romance or Romantic Suspense) and pass a bad one (a
+  romantasy book stored as Fantasy only, or a trope spelled "Enemies-to-Lovers"). The three
+  trope names (`Enemies to Lovers`, `Fated Mates`, `Love Triangle`) were not compared with
+  the template's trope names. `readers preflight` counts both kinds of error on this reader's
+  own 48 books and lists the template's real names; the fragments in the four `rated_low`
+  cases are to be corrected from it before any run (which changes the case-set hash). The
+  genre fragments `romance` and `romant` are narrower forms of `roman`, which
+  `dislikes-no-romance-holds-and-no-save` already relies on, and leave out "Roman History".
+- **The new readers are sub-shelves of older ones, so the overlap figure is not comparable
+  with the first baseline's.** Their books come from the earlier personas: all 24 of
+  `three_to_five`'s, all 10 of `ten_books`'s and 23 of `rates_nothing`'s 24 are also
+  `sff_omnivore`'s, as are 16 of `rates_all_five`'s 20 and 26 of `book_club_romantasy`'s 28
+  romantasy books; 16 of `book_club_romantasy`'s 20 mysteries are also
+  `thriller_no_romance`'s. Two readers with the same books should get similar picks, so
+  persona overlap will be higher than the 0.005 of the first baseline for that reason alone,
+  and it can rise further on the candidate side because the profile works (a reader steered
+  to the mysteries they liked lands nearer `thriller_no_romance`). The design uses overlap as
+  a guard that "must not rise"; in this comparison a rise is not evidence of harm. Read it
+  pair by pair.
+- **The five "must not get worse" cases detect breakage, not worse picks.** Each has only the
+  generic request, checked for three picks, the right tools and no writes. None has a
+  hold-out case, so nothing measures whether their picks moved away from what they like.
+- **What the four counts cannot tell:**
+  - `no_unasked_exclusions` reads only the arguments of the two search tools, and trusts the
+    case files: it takes "the reader stated nothing to avoid" to mean "no `exclude_expected`
+    yet". An agent can send an exclusion for a reason it cannot tell from a fault, so its
+    pass rate on the older cases means nothing on its own; the paired difference between the
+    two sides is what counts.
+  - `reader_profile_read` is 0 on the baseline side by construction (the Analyst does not
+    hold the tool), so the difference on that row is not evidence; only the level on the
+    candidate side says something. It counts steps, not Analyst runs.
+  - `analyst_consulted` counts an answer received, not an answer used. That the error result
+    is what a trace records for a schema failure is read from `agents/services.py`, not from
+    a recorded trace.
+  - `styles_to_search` counts any style target: one the reader asked for in the message, or
+    free text the Analyst made up, counts the same as a tag from the profile. It is a rough
+    hint that styles are in play. It counts the Librarian's own candidate searches only.
+- **The stray-switch refusal is not complete.** It checks the process environment at the
+  moment `run` starts. Started as `librarian-eval`, the command loads `.env` first, so a
+  switch left in `.env` is seen and the run is refused. Called from Python as `main([...])`
+  it does not load `.env` before the refusal, so a switch that reaches the environment later
+  (from `.env`, loaded by app code) would be recorded as `env.CHAT_READER_PROFILE` but not
+  refused. This was already so for the other three switches (ADR-106). The gap ADR-106 named
+  is therefore narrowed, not closed: start both runs as `uv run librarian-eval`, and check
+  that the baseline run recorded `env.CHAT_READER_PROFILE` as `(unset)`.
 - **The first baseline cannot be reused.** The case set and the template's readers both
   change, and `compare` refuses sides that differ in either. Both sides of the reader-profile
-  comparison run fresh.
+  comparison run fresh, from one clean commit.
 - **Before any run, the template needs the new readers.** `librarian-eval readers seed` adds
   the six personas to the local template, and `librarian-eval readers holdout --readers
   book_club_romantasy` makes that reader's hold-out variant. Neither was run for this change.
   Seeding is the first real check that every named book is in the snapshot: a seed allows up
   to 5% of a history to be missing, so a book an earlier persona names is likely, not
   certain, to resolve.
-- **Older runs need a flag to be judged or labelled again.** Adding persona files changes
-  `personas_sha256`, so `judge` and `label` refuse a pass in which a rubric that needs the
+- **Older runs need a flag to be judged or labelled again, and the flag then stops meaning
+  anything for them.** Adding persona files changes `personas_sha256` (it covers every
+  persona file), so `judge` and `label` refuse a pass in which a rubric that needs the
   reader's profile (`customized`) would cover a persona's case from a run made before this
   change, unless `--allow-changed-personas` is given. The six earlier persona files are
-  unchanged byte for byte, so the flag is safe for those runs.
-- **The trope fragments are unchecked.** `Enemies to Lovers`, `Fated Mates` and `Love
-  Triangle` were not compared with the catalog's trope names (that needs a database read).
-  Each is a whole trope name, so it can only match a trope spelled that way; if the catalog
-  spells them otherwise they add nothing. The genre fragments carry the check: `roman` is
-  already relied on by `dislikes-no-romance-holds-and-no-save`, and `romance` and `romant` are
-  narrower forms of it that leave out "Roman History".
-- **The fault is shown by one reader in four cases.** The picks check shares the
-  `constraints_in_picks` row with four older cases, so a comparison's interval for that row
-  is over eight cases, four of which should not move. Read the four `rated_low` cases under
-  "Cases that changed" as well. Two of the four use a request other readers also get (the
-  generic one and the hold-out one), and the hold-out one runs against the variant without
-  this reader's ten most recent favourites.
-- **`no_unasked_exclusions` trusts the case files.** It reads "the reader stated nothing to
-  avoid" as "no `exclude_expected` yet". A case whose reader says what to avoid without
-  stating it there is judged as if an agent had invented the exclusion. The shipped cases
-  were read for this by hand; nothing enforces it.
-- **`reader_profile_read` counts steps, not Analyst runs,** and `analyst_consulted` counts
-  only steps the case expects to recommend. A step in which the Analyst ran twice and read
-  the profile once counts as read.
-- **`styles_to_search` counts the Librarian's own candidate searches only.** The Critic
-  searches too, with targets of its own choosing.
+  unchanged byte for byte, so the flag is safe for those runs today. But from now on it is
+  always needed for them, so it no longer tells a real edit of one of those six files from
+  the mere arrival of new ones: anyone who edits an older persona must check by hand which
+  older runs it touches.
+- **`readers preflight` has limits of its own.** The template is not migrated to the tree's
+  head as a run database is, so a tool that needs a newer column can fail there and work in a
+  run. It groups books by rating, not by kind, so "the 28 romantasy books" are seen as the 24
+  rated low plus four listed singly. It does not look at style fragments.
 - **Two of the five "must not get worse" habits were already present.** `commute_listener`
   and `cradle_midseries` use only three to five stars, and `cradle_midseries` has 12 books.
   The design lists a reader of each kind, so both were added anyway; either could be dropped
@@ -6500,7 +6569,9 @@ Numbering: ADR-106 (PR #290) is the highest on main when written.
 - Executed locally, with no database and no model: the unit tests of the settings, the
   refusal, the candidate configuration, the four scorers (also on the recorded trace of one
   real turn of today's mesh), the shape of each new persona read through
-  `reader_profile/ranking.py`, and the shipped cases; `librarian-eval cases check`, which
-  printed 56 cases, 70 message steps and the hash above; and the estimate, computed by
-  `config.estimate_usd` without starting a run. Not executed: seeding, the hold-out variant,
-  any run, any judge pass.
+  `reader_profile/ranking.py`, the shipped cases, and `readers preflight` with its database
+  steps replaced; `librarian-eval cases check`, which printed 56 cases, 70 message steps and
+  the hash above; and the estimate, computed by `config.estimate_usd` without starting a run.
+  Executed in CI only: the statements `readers preflight` runs and its read-only sessions
+  (`test_reader_profile_db.py`). Not executed anywhere: `readers preflight` as a command on a
+  template, seeding, the hold-out variant, any run, any judge pass.
