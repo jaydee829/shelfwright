@@ -37,11 +37,15 @@ BODIES = {
 
 
 class _Handler(BaseHTTPRequestHandler):
-    """Answers `/<status>` with that status and the paths in BODIES with their body."""
+    """Answers `/<status>` with that status and the paths in BODIES with their body. `/hang`
+    is accepted and never answered."""
 
     def _answer(self) -> None:
         path = self.path.partition("?")[0]
         self.server.seen[path] += 1
+        if path == "/hang":
+            self.server.release.wait(30)
+            return
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)
@@ -67,11 +71,13 @@ class _Handler(BaseHTTPRequestHandler):
 def server():
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
     httpd.seen = Counter()
+    httpd.release = threading.Event()
     thread = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     try:
         yield httpd
     finally:
+        httpd.release.set()
         httpd.shutdown()
         httpd.server_close()
         thread.join(timeout=5)
@@ -192,8 +198,8 @@ def test_a_request_that_is_answered_writes_no_line(monkeypatch, capsys, server):
 @pytest.mark.parametrize(
     ("error", "kind"),
     [
-        pytest.param(requests.exceptions.ReadTimeout("read timed out"), "timeout", id="read_timeout"),
-        # A ConnectTimeout is also a ConnectionError: it must still read as a timeout.
+        # A ConnectTimeout is also a ConnectionError: it must still read as a timeout. (A read
+        # timeout is not built by hand: see the test below.)
         pytest.param(requests.exceptions.ConnectTimeout("connect timed out"), "timeout", id="connect_timeout"),
         pytest.param(requests.exceptions.ConnectionError("connection refused"), "connection", id="refused"),
         pytest.param(requests.exceptions.SSLError("certificate verify failed"), "connection", id="tls"),
@@ -212,6 +218,21 @@ def test_a_request_that_got_no_answer_writes_its_kind_and_no_status(monkeypatch,
         scout.search(TITLE, AUTHOR)
 
     assert _failure_lines(capsys.readouterr().out) == [_line(kind)]
+
+
+def test_a_read_timeout_that_outlasts_the_retries_reads_as_a_timeout(monkeypatch, capsys, server):
+    """Hardcover accepts the request and never answers. The session's retry rule retries a
+    read timeout, so what `requests` raises in the end is not a ReadTimeout: it is a
+    ConnectionError around urllib3's MaxRetryError, whose reason is the read timeout. Sent
+    four times, then one line that still says `timeout`."""
+    scout = _hardcover_at(monkeypatch, server, "/hang")
+    scout.timeout = 0.3
+
+    with pytest.raises(errors.SourceUnavailableError):
+        scout.search(TITLE, AUTHOR)
+
+    assert server.seen["/hang"] == 4
+    assert _failure_lines(capsys.readouterr().out) == [_line("timeout")]
 
 
 # --- a 2xx body that is no GraphQL answer -----------------------------------------------------------

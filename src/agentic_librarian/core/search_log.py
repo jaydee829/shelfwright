@@ -24,10 +24,13 @@ Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse
   the request log, so without this line nobody can tell afterwards what a fill did; the
   edition sweep's runbook reads it (docs/runbooks/edition-fill-sweep-304.md). No reader.
   A log-based metric counts the ``gave_up`` lines by ``reason`` (GH #322).
-* ``scout_request_failed`` (WARNING), one per request to a catalog source's API that got no
-  usable answer, after the HTTP retries: the ``source`` (the scout's class name), the ``kind``
-  of failure (``scouts/metadata_scout.py`` has the vocabulary) and the HTTP ``status`` when
-  the source answered with one. A log-based metric counts Hardcover's by ``kind``, which is
+* ``scout_request_failed`` (WARNING), one per request made through
+  ``APIScout._make_request`` that got no usable answer, after the HTTP retries: the
+  ``source`` (the scout's class name), the ``kind`` of failure (``scouts/metadata_scout.py``
+  has the vocabulary) and the HTTP ``status`` when the source answered with one. That is
+  every Hardcover request and the Google Books search. Open Library and the ISBN cross-check
+  go through ``APIScout._fetch_json`` and write no such line.
+  A log-based metric counts Hardcover's by ``kind``, which is
   how a refused key is told from a rate limit (the key expired unnoticed from 2026-12-20 to
   2026-12-23). Never the URL (Google Books carries its key there), a header, the error's
   text or anything about the book asked for.

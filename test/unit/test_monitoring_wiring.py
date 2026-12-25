@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 import requests
 import yaml
+from urllib3.exceptions import MaxRetryError, ReadTimeoutError
 
 from agentic_librarian.core import search_log
 from agentic_librarian.scouts import errors as scout_errors
@@ -130,8 +131,9 @@ EXPECTED_LOG_METRICS = {
     "edition_fill_gave_up": {
         "description": (
             "An edition fill the completion endpoint gave up, by reason (GH #322, ADR-107). "
-            "reason hardcover_unavailable = Hardcover did not answer any of its six runs; "
-            "an empty reason = redelivered more than five times for another cause."
+            "reason hardcover_unavailable = Hardcover did not answer the fill's last allowed run "
+            "(its sixth delivery; usually none of the six); "
+            "an empty reason = redelivered more than five times, whatever the cause."
         ),
         "filter": _LOG_FILTER.format("edition_completion") + ' AND jsonPayload.status="gave_up"',
         "labelExtractors": {"reason": "EXTRACT(jsonPayload.reason)"},
@@ -384,6 +386,11 @@ _RATE_LIMITED = requests.exceptions.RetryError(
     "HTTPSConnectionPool(host='api.hardcover.app', port=443): Max retries exceeded with url: /v1/graphql "
     "(Caused by ResponseError('too many 429 error responses'))"
 )
+# A read timeout on every try: `requests` raises it as a ConnectionError around urllib3's
+# MaxRetryError, never as a ReadTimeout (test_scout_request_log.py gets it from a real server).
+_TIMED_OUT = requests.exceptions.ConnectionError(
+    MaxRetryError(None, "/v1/graphql", ReadTimeoutError(None, "/v1/graphql", "Read timed out. (read timeout=10)"))
+)
 
 
 def _fail_a_request(scout: md_scout.APIScout, outcome: object, monkeypatch) -> None:
@@ -435,9 +442,7 @@ def hardcover_lines(capsys, monkeypatch):
         "hardcover_rate_limited": lambda: _fail_a_request(
             md_scout.HardcoverScout(api_key="k"), _RATE_LIMITED, monkeypatch
         ),
-        "hardcover_timed_out": lambda: _fail_a_request(
-            md_scout.HardcoverScout(api_key="k"), requests.exceptions.ReadTimeout("read timed out"), monkeypatch
-        ),
+        "hardcover_timed_out": lambda: _fail_a_request(md_scout.HardcoverScout(api_key="k"), _TIMED_OUT, monkeypatch),
         "google_books_key_refused": lambda: _fail_a_request(
             md_scout.GoogleBooksScout(api_key="k"), _Refused(401), monkeypatch
         ),
@@ -696,6 +701,11 @@ def test_the_hardcover_alerts_say_what_to_do_in_terms_that_exist():
     assert gave_up["severity"] == "WARNING"
     for fact in (f"{runs} runs", internal.EDITION_FILL_OUTAGE_REASON, "gave_up", sweep_runbook):
         assert fact in gave_up["documentation"]["content"], fact
+    # The line is written on the last allowed run; the queue's retry count that brings a fill
+    # there counts redeliveries for any cause (api/internal.py), so the email must not say
+    # Hardcover failed all of them.
+    assert "any of its" not in gave_up["documentation"]["content"]
+    assert "source_unavailable" in gave_up["documentation"]["content"]
 
     runbook = RUNBOOK.read_text(encoding="utf-8")
     for fact in (secret, search_log.SCOUT_REQUEST_FAILED, md_scout.AUTH_REFUSED, internal.EDITION_FILL_OUTAGE_REASON):
@@ -902,6 +912,51 @@ def test_apply_updates_the_log_metrics_already_created_by_hand(stub):
     assert updated == {p.stem for p in METRIC_FILES}
     assert "some_other_metric" not in " ".join(calls), "the script only touches its own metrics"
     assert stub.sent_metrics() == {p.stem: p.read_text(encoding="utf-8") for p in METRIC_FILES}
+
+
+@needs_bash
+def test_the_first_apply_after_the_hardcover_alerts_creates_only_the_four_new_resources(stub):
+    """Prod as it stood before GH #322: the channel, the uptime check, 13 policies and the 2
+    Gemini metrics. The runbook's apply steps quote the lines checked here, so the operator
+    can tell a plan that would do more (a second channel, a duplicate policy) before applying."""
+    existing = sorted(EXPECTED_POLICY_KEYS - set(HARDCOVER_POLICY_KEYS))
+    assert len(existing) == 13
+    (stub.dir / "channels.tsv").write_bytes(f"projects/stub/notificationChannels/111\temail\t{EMAIL}\n".encode())
+    (stub.dir / "uptime.tsv").write_bytes(
+        b"projects/stub/uptimeCheckConfigs/shelfwright-health-abc123\tshelfwright-health\n"
+    )
+    stub.seed_policies([(f"projects/stub/alertPolicies/{i}", key) for i, key in enumerate(existing)])
+    stub.seed_metrics(["gemini_model_rerouted", "gemini_search_queries"])
+    new_metrics = ("edition_fill_gave_up", "hardcover_request_failed")
+
+    dry = stub.run("--dry-run")
+    assert dry.returncode == 0, dry.stderr
+    channel = "notification channel exists: projects/stub/notificationChannels/111"
+    assert channel in dry.stdout and "uptime check exists: " in dry.stdout
+    assert "channels create" not in dry.stdout and "uptime create" not in dry.stdout
+    for metric in new_metrics:
+        assert f"WOULD RUN: gcloud logging metrics create {metric} " in dry.stdout
+    assert dry.stdout.count("WOULD RUN: gcloud logging metrics create ") == 2
+    assert dry.stdout.count("WOULD RUN: gcloud monitoring policies create ") == 2
+    plan = "DRY RUN: nothing was changed. Would create 2 and update 13 policies; create 2 and update 2 log metrics."
+    assert dry.stdout.rstrip().endswith(plan)
+    assert stub.mutating_calls() == []
+
+    applied = stub.run()
+    assert applied.returncode == 0, applied.stderr
+    done = "Monitoring applied: 2 policies created, 13 updated; 2 log metrics created, 2 updated."
+    assert done in applied.stdout
+    calls = stub.calls()
+    assert {c.split()[3] for c in calls if c.startswith("logging metrics create ")} == set(new_metrics)
+    assert not any("channels create" in c or "uptime create" in c for c in calls)
+    created = [re.search(r"/([a-z-]+)\.json", c).group(1) for c in calls if "monitoring policies create" in c]
+    # File order: the first of these is where a "metric not known yet" refusal stops the run.
+    assert created == ["hardcover-fill-gave-up", "hardcover-key-refused"]
+    assert sum("monitoring policies update" in c for c in calls) == 13
+
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    for quoted in (plan.removeprefix("DRY RUN: nothing was changed. "), done, "notification channel exists"):
+        assert quoted in runbook, quoted
 
 
 @needs_bash

@@ -16,8 +16,8 @@ This file tracks work history and ticket references.
 - **Status**: PR open; applying the metrics and policies to prod (`infra/10-monitoring.sh`)
   waits for the owner. The issue stays open: its other items (pacing imports, `Retry-After`,
   the fast pass reading an outage as "no record") are not part of this.
-- **Description**: One JSON line per failed catalog request (`scout_request_failed`: source,
-  kind, status), two log-based metrics and two alert policies, `hardcover-key-refused` and
+- **Description**: One JSON line per failed Hardcover request or Google Books search
+  (`scout_request_failed`: source, kind, status), two log-based metrics and two alert policies, `hardcover-key-refused` and
   `hardcover-fill-gave-up` (ADR-107).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/322
 - **Notes**: Runbook `docs/runbooks/monitoring-alerts.md` ("The Hardcover alerts", and one

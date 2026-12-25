@@ -12,6 +12,7 @@ from contextlib import suppress
 import requests
 from pydantic import ValidationError
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
 from urllib3.util.retry import Retry
 
 from agentic_librarian.core.api_keys import gemini_api_key
@@ -113,7 +114,7 @@ AUTH_REFUSED = "auth_refused"  # 401 or 403: the key is expired, revoked or wron
 RATE_LIMITED = "rate_limited"  # 429 on every try the session's retry allows
 SERVER_ERROR = "server_error"  # 5xx, on every try when it is one the session retries
 HTTP_ERROR = "http_error"  # any other status outside 200-299
-TIMEOUT = "timeout"
+TIMEOUT = "timeout"  # connect or read, on every try the session's retry allows
 CONNECTION = "connection"  # refused, reset, DNS, TLS
 BAD_BODY = "bad_body"  # an answer whose body is not JSON
 NOT_GRAPHQL = "not_graphql"  # a JSON body with neither `data` nor `errors` (Hardcover only)
@@ -159,11 +160,22 @@ def _request_failure(error: requests.RequestException, response: object) -> tupl
             return _status_kind(status), status
         return OTHER, None
     # Timeout first: a ConnectTimeout is also a ConnectionError.
-    if isinstance(error, requests.exceptions.Timeout):
+    if isinstance(error, requests.exceptions.Timeout) or _retries_spent_on_timeouts(error):
         return TIMEOUT, None
     if isinstance(error, requests.exceptions.ConnectionError):
         return CONNECTION, None
     return OTHER, None
+
+
+def _retries_spent_on_timeouts(error: requests.RequestException) -> bool:
+    """Whether a ConnectionError is a read timeout that outlasted the session's retries.
+
+    The session retries a read timeout (`_API_RETRY`), so the last one reaches `requests` as
+    urllib3's MaxRetryError, which it raises as a plain ConnectionError and never as a
+    ReadTimeout. The timeout is the wrapped error's `reason`.
+    """
+    wrapped = error.args[0] if error.args else None
+    return isinstance(getattr(wrapped, "reason", None), Urllib3TimeoutError)
 
 
 # Audio editions that are another production of the book, not a reading of it: a fallback

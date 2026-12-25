@@ -6380,7 +6380,7 @@ again the same day. The table is the second measurement; the first is given belo
   `label --comparison` rewrites the shared `owner.preference` instruction to the newest
   comparison name.
 
-### ADR-107: A refused Hardcover key and an edition fill given up on Hardcover each send an alert, from one countable log line per failed catalog request (2026-12-25)
+### ADR-107: A refused Hardcover key and an edition fill given up on Hardcover each send an alert, from one countable log line per failed Hardcover request (2026-12-25)
 
 **Context:**
 - GH #322. Hardcover is the first source for every book's details, on one API key shared by
@@ -6408,9 +6408,15 @@ again the same day. The table is the second measurement; the first is given belo
   `not_graphql` for a 2xx JSON body with neither `data` nor `errors`, the one failure the
   request layer cannot see. The kind comes from the response's status, or, when the
   session's retries were spent on a 429 or 5xx, from the status in urllib3's
-  `too many <status> error responses` (the RetryError carries no response). Never the URL,
-  a header, the error's text or the book asked for. Writing the line never changes what the
-  request answers.
+  `too many <status> error responses` (the RetryError carries no response). A read timeout
+  is also retried, and after the last one `requests` raises a plain ConnectionError around
+  urllib3's MaxRetryError, never a ReadTimeout; the kind is `timeout` when that error's
+  reason is a timeout (review of PR #325: the first version called it `connection`). Never
+  the URL, a header, the error's text or the book asked for. Writing the line never changes
+  what the request answers.
+- **Which requests write it.** Those made through `_make_request`: every Hardcover request
+  and the Google Books search. Open Library and the ISBN cross-check go through
+  `_fetch_json`, which raises to its caller, and write no line.
 - **Two log-based metrics** (`infra/monitoring/log-metrics/`): `hardcover_request_failed`
   (the lines whose `source` is `HardcoverScout`, label `kind`) and `edition_fill_gave_up`
   (`edition_completion` lines with `status: gave_up`, label `reason`).
@@ -6419,15 +6425,17 @@ again the same day. The table is the second measurement; the first is given belo
   `hardcover-key-refused` (ERROR) on `kind="auth_refused"`, and `hardcover-fill-gave-up`
   (WARNING) on `reason="hardcover_unavailable"`.
 - **Why a floor of one line.** For the key: a refused key is never expected, and December's
-  outage was three lines in three days. For the fill: a fill is given up only after 6 runs
-  spread over at least 310 s (10 + 20 + 40 + 80 + 160 s between them), so one line already
-  says Hardcover did not answer for five minutes and a reader's edition was left empty.
+  outage was three lines in three days. For the fill: the line is written on a fill's sixth
+  and last run, at least 310 s after its first (10 + 20 + 40 + 80 + 160 s between the runs),
+  when Hardcover does not answer that run. One line always says a reader's edition was left
+  empty, and as a rule that Hardcover did not answer for five minutes (the exception is
+  under the residuals).
 - **Why a rate limit does not page.** It is another `kind`, so the key alert cannot see it
-  however many requests are refused. It reaches the fill alert only by outlasting all 6 runs
-  of one fill. The burst of 2026-12-25 (one minute) would not have; a paced sweep (about 4
-  requests a minute) does not cause one; an import that keeps Hardcover over its 60
-  requests a minute for more than 5 minutes while a fill waits can, and then an edition
-  really is empty.
+  however many requests are refused. It reaches the fill alert only by being there on a
+  fill's last run, which as a rule means it outlasted all 6. The burst of 2026-12-25 (one
+  minute) would not have; a paced sweep (about 4 requests a minute) does not cause one; an
+  import that keeps Hardcover over its 60 requests a minute for more than 5 minutes while a
+  fill waits can, and then an edition really is empty.
 
 **Alternatives considered:**
 - A metric or log-match policy on the existing text line -> rejected: it matches library
@@ -6457,7 +6465,17 @@ again the same day. The table is the second measurement; the first is given belo
   that moment.
 - An expired key is noticed at the first refused request, not at the expiry. The email
   follows that request by about 10 minutes (reasoned from the 5-minute evaluation, not
-  measured).
+  measured). A calendar reminder for the key's expiry date is the only thing that speaks
+  earlier (runbook).
+- **A given-up fill proves Hardcover failed its last run, not all six.** The endpoint writes
+  `gave_up` / `hardcover_unavailable` when the Cloud Tasks retry count is 5 and Hardcover
+  did not answer that run. The count includes redeliveries for any cause (a database error,
+  a run cut off at 300 s, and as far as is known an instance that was not up:
+  `api/internal.py`). So in the rare case that the five earlier deliveries failed on
+  something else, one rate-limited request on the sixth (four tries in about 6 s) fires the
+  alert. The fill's `source_unavailable` lines, one per run Hardcover failed, tell the two
+  apart; the runbook's first step lists them. The 5 minutes also stand on the queue's 10 s
+  minimum backoff (`infra/08-cloud-tasks.sh`).
 - Not seen by either alert: a failure Hardcover reports inside a GraphQL answer (HTTP 200
   with `errors`, or `data: null`; still read as "no record", no line); a deployment with no
   `HARDCOVER_API_KEY` (the scout asks nothing); a rate limit, timeout or outage that only

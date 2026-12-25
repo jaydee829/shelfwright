@@ -1,9 +1,9 @@
 # Log-based metric (GH #322, ADR-107), applied by infra/10-monitoring.sh. The metric's name is
 # this file's basename. Counts the `scout_request_failed` WARNING lines Hardcover's scout writes
 # (core/search_log; one per request that got no usable answer, after the HTTP retries), by
-# kind: auth_refused, rate_limited, server_error, http_error, timeout, connection, bad_body,
-# not_graphql, other (scouts/metadata_scout.py). The alert hardcover-key-refused reads
-# kind="auth_refused" only.
+# kind: auth_refused, rate_limited, server_error, http_error, timeout (connect or read),
+# connection, bad_body, not_graphql, other (scouts/metadata_scout.py). The alert
+# hardcover-key-refused reads kind="auth_refused" only.
 description: "A Hardcover request that got no usable answer, by kind of failure (GH #322, ADR-107). kind auth_refused = the key was refused (401 or 403)."
 filter: 'resource.type=("cloud_run_revision" OR "cloud_run_job") AND jsonPayload.message="scout_request_failed" AND jsonPayload.source="HardcoverScout"'
 labelExtractors:

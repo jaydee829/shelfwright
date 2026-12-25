@@ -228,15 +228,20 @@ This file tracks important project configuration, constants, and environment det
   always-true policy, since deleted. Not yet observed: the two log-match policies firing on a
   real event. Rollback and restore are unrehearsed (`rollback.md` section 6).
 - **Hardcover alerts (ADR-107, GH #322; in the repo since 2026-12-25, NOT applied until the
-  owner runs `infra/10-monitoring.sh`)**: every failed request to a catalog source's API writes
-  one JSON line, `jsonPayload.message="scout_request_failed"`, with `source`
-  (`HardcoverScout`, `GoogleBooksScout`), `kind` (`auth_refused` for 401/403, `rate_limited`
-  for 429, `server_error`, `http_error`, `timeout`, `connection`, `bad_body`, `not_graphql`,
-  `other`) and `status`; never a URL or key. Metrics `hardcover_request_failed` (label
+  owner runs `infra/10-monitoring.sh`)**: every failed request made through
+  `APIScout._make_request` (all of Hardcover's requests and the Google Books search; NOT Open
+  Library or the ISBN cross-check, which use `_fetch_json` and write nothing) writes one JSON
+  line, `jsonPayload.message="scout_request_failed"`, with `source` (`HardcoverScout`,
+  `GoogleBooksScout`), `kind` (`auth_refused` for 401/403, `rate_limited` for 429,
+  `server_error`, `http_error`, `timeout`, `connection`, `bad_body`, `not_graphql`, `other`)
+  and `status`; never a URL or key. Metrics `hardcover_request_failed` (label
   `kind`) and `edition_fill_gave_up` (label `reason`). `hardcover-key-refused` fires on one
   `auth_refused` line in an hour, `hardcover-fill-gave-up` on one fill given up for
-  `hardcover_unavailable` in an hour. A rate limit pages only if it outlasts all 6 runs of a
-  fill (5 minutes or more). Not seen: an expired key before its first use, a failure inside a
+  `hardcover_unavailable` in an hour: Hardcover did not answer the fill's sixth and last run
+  (as a rule none of the six, over 5 minutes or more; rarely the earlier redeliveries failed
+  for another cause, since the queue's count includes those). A rate limit pages only by being
+  there on a fill's last run. Apply steps, the end-to-end check and the rollback: runbook
+  `monitoring-alerts.md` section 2. Not seen: an expired key before its first use, a failure inside a
   GraphQL answer, a deployment with no key. Replacing the key (secret
   `librarian-hardcover-key`, then a new revision): runbook `monitoring-alerts.md`,
   `hardcover-key-refused`.
