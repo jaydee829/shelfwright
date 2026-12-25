@@ -183,22 +183,38 @@ Read three things in the trial before anything else:
   (`summary.before_a_full_run` in the report).
 
 **A small first apply.** A trial may be applied (section 5) before the full run **when that
-line says yes**: the report plans no link without a Hardcover series id, which means
-`works_by_class.label_only` is 0 and `disputes_by_outcome` has no `possible_second_name`.
-A link that carries a Hardcover series id goes to the row with that id whenever it is
-written, so the full run afterwards ends where one run would have. When the line says NO,
-do not apply the trial: a link from a label alone is placed by what the catalog holds at
-that moment, and applied early it can land on a row of its own, or on the one Hardcover
-series of its name that existed then, where a full run would have decided otherwise. To
-get a trial that can be applied, try another `--limit` (the first N works by id), or read
-the trial and apply only the full run.
+line says yes**. Yes means both of these:
+- the report plans no link without a Hardcover series id: `works_by_class.label_only` is 0
+  and `disputes_by_outcome` has no `possible_second_name`;
+- every answer in it is final: `works_by_class.hardcover_failed` and `stale_answer` are 0
+  and `disputes_by_outcome` has no `not_settled`. Those works are asked about again by a
+  later run.
 
-What that rule rests on: over random catalogs starting from an EMPTY series catalog, every
-trial the rule calls safe ended, after the full run, exactly where one run ends (357 of
-357 in the review's probe; 120 seeded catalogs in the unit tests), and 66 of 665 trials it
-calls unsafe did not. Prod's series tables are not empty by the time this runs (books added
-since PR #317 have links). For rows the live path already stored, the rule rests on the
-reasoning above, not on a measurement.
+Why both. A `--limit` trial is a prefix of the works in id order, the same works a full run
+starts with. A link that carries a Hardcover series id goes to the row with that id; when
+no row has the id yet, it takes over (adopts) its author's row of that name that has no
+Hardcover id, and the series that gets there first keeps that row. With final answers the
+prefix reaches every row in the order one run does. A work answered only later breaks that:
+the review's case is a failed request for work 1 ("Cradle"), so work 2's other series ("The
+Cradle Series") adopts the row a label had made, and the label's book ends on the wrong one
+of the two. A link from a label alone is placed by what the catalog holds at that moment,
+and applied early it can land on a row of its own, or on the one Hardcover series of its
+name that existed then.
+
+When the line says NO, do not apply the trial; the reason in brackets names the counts.
+(The count of id-less links includes a label's link that is already stored and plans
+nothing: the line can say NO for a report with no operation of that kind.) To get a trial
+that can be applied, try another `--limit` (the first N works by id), run the dry run
+again so a failed request is answered, or read the trial and apply only the full run.
+
+What that rule rests on (measured 2026-12-24 on made-up catalogs, with the same answers in
+the trial and in the full run; not a proof): from an EMPTY series catalog, every trial with
+no id-less link ended, after the full run, exactly where one run ends (357 of 357 in the
+review's probe), and 66 of 665 trials with one did not. Prod's series tables are not empty
+by the time this runs (books added since PR #317 have links): from catalogs a simulated
+live path had linked 30% or 60% of first, 135 of 135 trials with no id-less link equalled
+one run (400 seeds; 69 of them also have only final answers, which the line now asks for).
+Seeded catalogs of both kinds are in the unit tests.
 
 What a later report shows of an early apply that did go differently: an id-less row beside
 another row of its name and author is under `same_key_rows`; a label linked to one of two

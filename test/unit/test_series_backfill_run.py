@@ -473,7 +473,7 @@ def test_a_book_request_that_answers_without_a_list_of_books_is_failed_never_no_
 
 
 def test_a_credit_written_with_other_initials_is_the_same_author_to_the_backfill():
-    """The guard's author rule now knows the catalog lookup's spelling rule (GH #285), so a
+    """The guard's author rule now knows persist's author-row spelling rule (GH #285), so a
     stored "C.G. Drews" is behind Hardcover's "CG Drews"; "Jo Walton" is still not behind
     "J. O. Walton"."""
     scout = md_scout.HardcoverScout(api_key="replayed")

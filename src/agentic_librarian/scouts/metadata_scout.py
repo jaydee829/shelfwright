@@ -1227,6 +1227,9 @@ class ScoutManager:
         Returns:
             The merged row, or {} when no answer was merged (GH #98).
         """
+        # Imported here: persist imports the scouts package.
+        from agentic_librarian.etl.persist import same_author_spelling
+
         places = {id(scout): place for place, (scout, _) in enumerate(self.scouts)}
         found = sorted(found, key=lambda pair: places.get(id(pair[0]), len(places)))
         merged_data = {
@@ -1302,15 +1305,25 @@ class ScoutManager:
             # Merge Contributors: one per person and role. A person is their name's words,
             # ignoring case, accents and punctuation: Open Library writes "R. F. Kuang" where
             # Hardcover and the reader write "R.F. Kuang", and persist would make two authors.
-            existing_contributors = {(person_key(c["name"]), c["role"]) for c in merged_data["contributors"]}
+            # Or the same spelling in another spacing or punctuation (persist's author-row
+            # rule): the guard accepts a record by "C.G. Drews" for a book asked under "CG
+            # Drews" (GH #300), and the row must not then carry both as Authors. The FIRST
+            # spelling held is kept: the one asked for, which the lookup and persist find
+            # the work and its author row by, then the higher-priority source's.
+            held = merged_data["contributors"]
+            existing_contributors = {(person_key(c["name"]), c["role"]) for c in held}
             for new_c in res.get("contributors", []):
                 name = new_c.get("name") if isinstance(new_c, dict) else None
                 if not isinstance(name, str) or not name.strip():
                     continue
-                key = (person_key(name), new_c.get("role"))
-                if key not in existing_contributors:
-                    merged_data["contributors"].append(new_c)
-                    existing_contributors.add(key)
+                role = new_c.get("role")
+                key = (person_key(name), role)
+                if key in existing_contributors:
+                    continue
+                if any(c.get("role") == role and same_author_spelling(c["name"], name) for c in held):
+                    continue
+                held.append(new_c)
+                existing_contributors.add(key)
 
             self._merge_narrators(
                 merged_data, res.get("narrator_names"), getattr(scout, "narrator_source", narrators.MODEL)

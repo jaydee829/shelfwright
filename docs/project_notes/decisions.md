@@ -5837,14 +5837,23 @@ reviewer is shown. What changed, and why:
 
 **Follow-up after the scoped review of that fix round (2026-12-24, before the first prod dry run):**
 - *A small first apply.* The report says whether it may be applied before a full run
-  (`summary.before_a_full_run`, and the summary's last line): yes when it plans no id-less
-  link (no `label_only` work, no `possible_second_name`; and, so that "yes" does not rest
-  on those two classes staying the only sources of such a link, a count of the decided
-  links themselves, `Plan.id_less_links`, must be 0 too). Measured from an EMPTY series
-  catalog (the review's probe: 357 of 357 such trials equalled one run, 66 of 665 others
-  did not; 120 seeded catalogs are a unit test); with rows the live path stored first it
-  rests on reasoning: a Hardcover-identified link goes to its id's row whenever it is
-  written. The runbook's blanket "do not apply the trial" is replaced by that condition.
+  (`summary.before_a_full_run`, and the summary's last line). Yes needs two things. (1) It
+  plans no id-less link: no `label_only` work, no `possible_second_name`; and, so that
+  "yes" does not rest on those two classes staying the only sources of such a link, a count
+  of the decided links themselves, `Plan.id_less_links`, must be 0 too (it counts a label's
+  link that is already stored and plans nothing; the reason says so). (2) Every answer is
+  final: no `hardcover_failed`, no `stale_answer`, no `not_settled` dispute. The second
+  came from the independent review of PR #320: a link with a Hardcover id is not placed by
+  its id alone, it ADOPTS its author's id-less row of that key when no row has the id, and
+  the first series there keeps the row. A `--limit` trial is safe as a prefix in id order
+  whose answers are final; a failed request for work 1, answered by the full run, let work
+  2's other series adopt a label's row first. Measured 2026-12-24 on made-up catalogs, with
+  the same answers in the trial and the full run: from an empty series catalog 357 of 357
+  trials with no id-less link equalled one run (66 of 665 others did not); from catalogs a
+  simulated live path had linked 30% or 60% of first, 135 of 135 such trials did (400
+  seeds; 69 of them also meet the second condition). Seeded catalogs of both kinds are a
+  unit test. Not a proof. The runbook's blanket
+  "do not apply the trial" is replaced by that condition.
 - *`label_between_series` also lists a label that is already linked* to one of two or more
   Hardcover series of its name (`linked_to`). The link is left as it is.
 - *A bracket that is part of the record's own title does not hold a work back*
@@ -5853,7 +5862,11 @@ reviewer is shown. What changed, and why:
   record titled "Dune" is still held.
 - *A book answer with no `errors` and no list of books* is a refusal, as the search side
   already was. An empty list is still "no such book".
-- *The guard's author comparison knows the lookup's spelling rule.* Measured before the
+- *The guard's author comparison knows persist's author-row spelling rule.* (Not "the
+  catalog lookup's rule", as the first commit of this follow-up called it:
+  `persist.same_author_spelling` is the rule persist credits a book to an existing author
+  row by, deliberately narrower than the lookup's author fold `two_phase._author_key`,
+  which does take "Jo Walton" as "J. O. Walton".) Measured before the
   change, on pairs of one author written two ways: `record_guard.author_listed` compared
   names by their words, so "CG Drews" ("cg") was refused against "C.G. Drews" ("c", "g"),
   and so were "JRR Tolkien" / "J.R.R. Tolkien", "NK Jemisin" / "N.K. Jemisin", "TL Greylock"
@@ -5863,20 +5876,56 @@ reviewer is shown. What changed, and why:
   pairs and refuses each of its own negative cases ("Jo Walton" / "J. O. Walton", "Ali
   Smith" / "A. Li Smith", "Al Ewing" / "A.L. Ewing", "Homer" / "H. Omer", "Ab Cole" / "A
   Bcole", a name all in capitals). `author_listed` now answers yes when EITHER rule does;
-  nothing else in the guard changed, and both lists are pinned as guard tests. What widens,
-  everywhere `author_listed` is used: `judge_record` and `candidate_rank` (every scout
-  lookup accepts and prefers a record by the author in the other spelling),
-  `ScoutManager.supporting` (the edition fill's and the backfill's credit rule),
-  `pitches.service` (a pick and a read book by the same author in two spellings are the
-  same author for "already read") and `web_identify` (the typed author against the one a
-  web search found).
+  nothing else in the guard changed, and both lists are pinned as guard tests.
+  What widens, everywhere `author_listed` is used (a record is still accepted only when
+  the TITLE matches too):
+  - `judge_record`, so every place a record is judged: `ScoutManager.merge` (every lookup
+    that merges the sources' records), `ScoutManager.supporting` (the edition fill's
+    and the backfill's credit rule), the links backfill, `scouts/isbn_check.py` (an ISBN
+    lookup whose record respells the author is now CONFIRMED and ends the check, where it
+    was "unconfirmed" and the next source was asked) and the operator's narrator repair
+    (`etl/narrator_repair.py`);
+  - `candidate_rank`, so selection in Hardcover, Google Books and Open Library: a hit by
+    the author in the other spelling is ranked as the author's own;
+  - `pitches.service.completion_dates`: a pick and a read copy by the same author in two
+    spellings are the same book for "already read";
+  - `scouts/web_identify.py`, in name only: its own `_similar` check already accepted every
+    pair listed here.
+  What the spelling rule equates beyond the initials cases (the review ran them; pinned as
+  guard tests): words written together or apart ("De La Cruz" / "Delacruz", "St John" /
+  "Stjohn", "Mary Ann Shaffer" / "Maryann Shaffer", "Li Na" / "Lina", "村上 春樹" /
+  "村上春樹"), and a word in capitals read as initials when the name also has lower case
+  ("JO Walton" / "J. O. Walton", "ED Smith" / "E. D. Smith", "AL Ewing" / "A.L. Ewing").
+- *The merge keeps one spelling of a person per role.* Once the guard accepted a record by
+  "C.G. Drews" for a book asked under "CG Drews", the merged row carried both as Authors
+  (the merge compared contributors by their words only). `ScoutManager.merge` now also
+  skips a contributor that is `same_author_spelling` of one already held in the same role.
+  The first held wins: the spelling asked for, which the lookup and persist find the work
+  and its author row by, then the higher-priority source's. Persist, by reading
+  (`etl/persist.py`, the contributor loop and `find_person`): each name resolves to the row
+  of that exact name (case aside) first, then to the ONE row spelled like it, else a new
+  row; two names that resolve to one row make one link. So one author in two spellings can
+  still be credited twice on a work only when the authors table ALREADY holds both
+  spellings as two rows (the state the author-credit repair exists for), because the exact
+  name wins before the spelling rule: when persist is handed both spellings, which the
+  merge no longer does for one role, or the spelling the work is not yet credited under,
+  which was so before this PR.
 - The report's `series_adopted[].was` carries the row's alias keys as they were (report
   only; no token changed).
 
 **Residuals added by the follow-up:**
 - The author rules do not combine: a name that is both shortened and respelled is still
-  refused ("Ursula Le Guin" against "Ursula K. LeGuin"), and initials in a name written all
-  in capitals are not recognised ("CG DREWS").
+  refused ("Ursula Le Guin" against "Ursula K. LeGuin"), so is an accent with another
+  spacing ("Zoë Mc Carthy" against "Zoe McCarthy"), and initials in a name written all in
+  capitals are not recognised ("CG DREWS").
+- *A lookup that worked before can lose its Hardcover record.* Selection ranks authors
+  before the title tier (`record_guard.candidate_rank`). Asked "Hazelthorn" by "CG Drews",
+  with hits "Hazelthorn" listing nobody and "Don't Let the Forest In" by "C.G. Drews":
+  before, the first was picked and accepted; now the second is picked, and refused as
+  another book's. It is the existing behaviour for an exactly spelled author, extended to
+  respelled ones (pinned as a known-residual test for both spellings).
+- Two different people whose names are the same letters are one author to the spelling
+  rule ("Li Na" and "Lina"); with the same title as well, the record is accepted.
 - The self-titled-volume rule in the vote (`compare.titled_as_its_series`) has known
   misses, none of them changed here:
   - a second bracket between the title and the label hides it: "Saga (Deluxe Edition)

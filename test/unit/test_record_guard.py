@@ -684,9 +684,11 @@ def test_a_title_longer_than_any_real_title_gets_no_label_handling():
 #
 # The guard compared authors by their words only, so "CG Drews" (one word, "cg") was not
 # "C.G. Drews" (two words, "c" and "g"), and a source's record of the right book was refused
-# for its author. The catalog lookup already has a reviewed rule for exactly these spellings
-# (`persist.same_author_spelling`, GH #285 / PR #306); the guard now asks it too. Its
-# positive and its negative cases are pinned here as guard cases.
+# for its author. Persist already has a reviewed rule for exactly these spellings, the one
+# it credits a book to an existing author row by (`persist.same_author_spelling`, GH #285 /
+# PR #306; narrower than the catalog lookup's author fold, which takes "Jo Walton" as "J. O.
+# Walton"). The guard now asks it too. Its positive and its negative cases are pinned here
+# as guard cases.
 
 SAME_AUTHOR_OTHER_SPELLING = [
     ("C.G. Drews", "CG Drews"),
@@ -707,9 +709,27 @@ NOT_THE_SAME_AUTHOR = [
     ("HOMER", "H. Omer"),
     ("JO WALTON", "J. O. Walton"),
     ("Ab Cole", "A Bcole"),
-    ("CG DREWS", "C.G. Drews"),  # all capitals shows no initials: the lookup rule's own residual
+    ("CG DREWS", "C.G. Drews"),  # all capitals shows no initials: the spelling rule's own residual
     ("Nora Roberts", "James Kerr"),
-    ("Renée Ahdieh", "Rene Ahdieh"),
+    ("Dan Brown", "Dan Browne"),  # one letter more is another name
+    # An accent AND another spacing. The words rule sets the accent aside but needs the same
+    # words; the spelling rule joins the words but never drops an accent. Neither takes both.
+    ("Zoë Mc Carthy", "Zoe McCarthy"),
+]
+# What the spelling rule equates beyond initials (independent review of PR #320): each of
+# these was refused by the words rule alone. Known and listed in ADR-105; pinned so a change
+# to `same_author_spelling` shows here what it does to every lookup.
+ALSO_THE_SAME_AUTHOR_NOW = [
+    ("De La Cruz", "Delacruz"),
+    ("St John", "Stjohn"),
+    ("Mary Ann Shaffer", "Maryann Shaffer"),
+    ("Li Na", "Lina"),
+    ("村上 春樹", "村上春樹"),
+    ("Zoë Mc Carthy", "Zoë McCarthy"),
+    # A word in capitals, in a name that also has lower case, is read as initials.
+    ("JO Walton", "J. O. Walton"),
+    ("ED Smith", "E. D. Smith"),
+    ("AL Ewing", "A.L. Ewing"),
 ]
 ACCEPTED_BEFORE_AND_STILL = [
     ("Dennis Taylor", "Dennis E. Taylor"),
@@ -726,7 +746,7 @@ def _by(name: str) -> dict:
     return {"title": "Legacy", "contributors": [{"name": name, "role": "Author"}]}
 
 
-@pytest.mark.parametrize(("asked", "listed"), SAME_AUTHOR_OTHER_SPELLING)
+@pytest.mark.parametrize(("asked", "listed"), SAME_AUTHOR_OTHER_SPELLING + ALSO_THE_SAME_AUTHOR_NOW)
 def test_an_author_written_with_other_initials_or_spacing_is_listed(asked, listed):
     for one, other in ((asked, listed), (listed, asked)):
         assert rg.author_listed(one, [other]) is True
@@ -734,7 +754,7 @@ def test_an_author_written_with_other_initials_or_spacing_is_listed(asked, liste
 
 
 @pytest.mark.parametrize(("asked", "listed"), NOT_THE_SAME_AUTHOR)
-def test_the_spelling_rules_negative_cases_are_still_other_authors_to_the_guard(asked, listed):
+def test_persists_spelling_rules_negative_cases_are_still_other_authors_to_the_guard(asked, listed):
     for one, other in ((asked, listed), (listed, asked)):
         assert rg.author_listed(one, [other]) is False
         assert rg.judge_record(_by(other), title="Legacy", author=one) == (
@@ -763,3 +783,32 @@ def test_a_hit_by_the_author_in_another_spelling_is_ranked_as_the_authors():
     another = rg.candidate_rank("Legacy", None, ["Nora Roberts"], asked="Legacy", author="C.G. Drews")
     assert theirs > nobody > another
     assert rg.is_direct_candidate(theirs)
+
+
+def test_the_same_title_is_still_required_whatever_the_author_rule_says():
+    """The author rule decides nothing alone: a record by the author in the other spelling
+    is accepted only as the book asked for."""
+    theirs = {"title": "Don't Let the Forest In", "contributors": [{"name": "C.G. Drews", "role": "Author"}]}
+    assert rg.judge_record(theirs, title="Hazelthorn", author="CG Drews") == "title: it is another book's"
+
+
+@pytest.mark.parametrize(
+    ("asked", "listed", "refusal"),
+    [
+        ("CG Drews", "C.G. Drews", None),
+        ("C.G. Drews", "CG Drews", None),
+        ("Jo Walton", "J. O. Walton", "author: the title matches but none of the record's contributors is the author"),
+    ],
+)
+def test_a_subtitle_match_takes_the_author_in_another_spelling(asked, listed, refusal):
+    """The subtitle tier is where the author is REQUIRED (the title alone is not enough), so
+    it is where the widened rule decides most. (These pass since the guard change itself;
+    the reviewer's probe showed the first two refused before it.)"""
+    record = {
+        "title": "Legacy",
+        "subtitle": "The Long Night",
+        "direct_candidate": False,
+        "series_names": [],
+        "contributors": [{"name": listed, "role": "Author"}],
+    }
+    assert rg.judge_record(record, title="Legacy", author=asked) == refusal

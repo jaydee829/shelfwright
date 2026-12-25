@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid5
 
@@ -616,21 +616,17 @@ def test_a_report_says_whether_it_may_be_applied_before_a_full_run():
     )
 
     safe = sb.plan_backfill(catalog(works), sb.PlanInputs(hardcover_only))
-    assert sb.summarize(safe)["before_a_full_run"] == {
-        "safe_to_apply": True,
-        "why": "every planned link carries a Hardcover series id",
-    }
-    assert "Safe to apply before a full run: yes (every planned link carries a Hardcover series id)" in (
-        sb.format_summary(safe, "db", None)
-    )
+    assert sb.summarize(safe)["before_a_full_run"] == {"safe_to_apply": True, "why": SAFE_TO_APPLY}
+    assert f"Safe to apply before a full run: yes ({SAFE_TO_APPLY})" in sb.format_summary(safe, "db", None)
 
     from_a_label = sb.plan_backfill(catalog(works), sb.PlanInputs(label_only))
     assert sb.summarize(from_a_label)["before_a_full_run"] == {
         "safe_to_apply": False,
-        "why": "1 link(s) in this plan carry no Hardcover series id (1 work(s) linked from a label alone, 0 label(s) "
-        "stored as a second name): where such a link lands depends on what the catalog holds when it is written",
+        "why": "1 link(s) the vote decided on carry no Hardcover series id (1 work(s) linked from a label alone, 0 "
+        "label(s) stored as a second name; a link that is already stored is counted, though it plans nothing): "
+        "where such a link lands depends on what the catalog holds when it is written",
     }
-    assert "Safe to apply before a full run: NO (1 link(s) in this plan carry no Hardcover series id" in (
+    assert "Safe to apply before a full run: NO (1 link(s) the vote decided on carry no Hardcover series id" in (
         sb.format_summary(from_a_label, "db", None)
     )
     named_twice = sb.plan_backfill(catalog(works), sb.PlanInputs(second_name))
@@ -642,6 +638,97 @@ def test_a_report_says_whether_it_may_be_applied_before_a_full_run():
 
     corrections_only = sb.plan_backfill(catalog(works), sb.PlanInputs((), (), sb.CORRECTIONS_ONLY))
     assert sb.summarize(corrections_only)["before_a_full_run"] is None
+
+
+SAFE_TO_APPLY = "every link in this plan carries a Hardcover series id, and no work in it will be asked about again"
+
+
+def test_a_trial_holding_a_work_that_will_be_asked_again_is_not_safe_to_apply_first():
+    """Independent review of PR #320. A link WITH a Hardcover id adopts its author's id-less
+    row of that key when no row has the id yet, and which series gets there first depends
+    on the order. A trial is safe only as a prefix in id order whose answers are FINAL:
+    here work 1's request failed, so work 2 ("The Cradle Series") adopts the label's row
+    that work 1 ("Cradle") takes in one run."""
+    works = {
+        uid(1): sb.WorkRow("Unsouled", (WIGHT,)),
+        uid(2): sb.WorkRow("Soulsmith", (WIGHT,)),
+        uid(9): sb.WorkRow("Ghostwater (Cradle, #5)", (WIGHT,)),
+    }
+    label_row = uid(70)  # id-less: the live path linked work 9 from its label
+    start = catalog(works, [row(label_row, "Cradle", "cradle")], {uid(9): (stored(label_row, 5, source=TITLE_LABEL),)})
+    final = (
+        answer(uid(1), works[uid(1)], found(raw(2001, "Cradle", 1), book_id=1)),
+        answer(uid(2), works[uid(2)], found(raw(2002, "The Cradle Series", 2), book_id=2)),
+        answer(uid(9), works[uid(9)], not_found()),
+    )
+    failed = answer(uid(1), works[uid(1)], sb.HardcoverAnswer(sb.FAILED, credits_asked=(WIGHT,), detail="timeout"))
+    import random
+
+    def then_the_full_run(trial: sb.Plan) -> tuple:
+        return _shape(sb.plan_backfill(_as_read_back(trial.after, random.Random(1)), sb.PlanInputs(final)).after)
+
+    one_run = _shape(sb.plan_backfill(start, sb.PlanInputs(final)).after)
+    trial = sb.plan_backfill(start, sb.PlanInputs((failed, final[1])))
+
+    assert [token[0] for token in trial.operations()] == ["adopt_series", "link"]
+    assert then_the_full_run(trial) != one_run  # what the report must not call safe
+    assert sb.before_a_full_run(trial) == {
+        "safe_to_apply": False,
+        "why": "1 work(s) in this plan will be asked about again (1 hardcover_failed, 0 stale_answer, 0 "
+        "not_settled): a later answer can change which series takes a row that has no Hardcover id",
+    }
+    # The same works with final answers: safe, and it is.
+    answered = sb.plan_backfill(start, sb.PlanInputs(final[:2]))
+    assert sb.before_a_full_run(answered) == {"safe_to_apply": True, "why": SAFE_TO_APPLY}
+    assert then_the_full_run(answered) == one_run
+
+
+def test_a_stale_answer_or_an_unsettled_dispute_also_makes_a_trial_unsafe_and_both_reasons_are_given():
+    retitled = {uid(1): sb.WorkRow("Unsouled", (WIGHT,)), uid(2): sb.WorkRow("Soulsmith (Cradle, #2)", (WIGHT,))}
+    stale = sb.plan_backfill(
+        catalog(retitled),
+        sb.PlanInputs(
+            (
+                answer(uid(1), retitled[uid(1)], found(raw(*CRADLE, 1))),
+                sb.Answer(uid(2), "Soulsmith", (WIGHT,), found(raw(*CRADLE, 2))),
+            )
+        ),
+    )
+    assert stale.by_class[sb.STALE_ANSWER] == 1
+    assert sb.before_a_full_run(stale) == {
+        "safe_to_apply": False,
+        "why": "1 work(s) in this plan will be asked about again (0 hardcover_failed, 1 stale_answer, 0 "
+        "not_settled): a later answer can change which series takes a row that has no Hardcover id",
+    }
+
+    disputed = {uid(1): sb.WorkRow(UNSOULED_AS_3, (WIGHT,)), uid(2): sb.WorkRow("A Serial (Tide Tales, #2)", (WIGHT,))}
+    unsettled = plan_for(disputed, {uid(1): (found(raw(*CRADLE, 4)), None), uid(2): not_found()})
+    assert [entry["outcome"] for entry in unsettled.sections["disputes"]] == [compare.NOT_SETTLED]
+    assert sb.before_a_full_run(unsettled) == {
+        "safe_to_apply": False,
+        "why": "1 link(s) the vote decided on carry no Hardcover series id (1 work(s) linked from a label alone, 0 "
+        "label(s) stored as a second name; a link that is already stored is counted, though it plans nothing): "
+        "where such a link lands depends on what the catalog holds when it is written; and 1 work(s) in this plan "
+        "will be asked about again (0 hardcover_failed, 0 stale_answer, 1 not_settled): a later answer can change "
+        "which series takes a row that has no Hardcover id",
+    }
+
+
+def test_a_label_link_that_is_already_stored_is_counted_and_the_reason_says_so():
+    """It plans no operation, and the report still says NO: the count is of the links the
+    vote decided on, and the reason names that."""
+    works = {uid(9): sb.WorkRow("Ghostwater (Cradle, #5)", (WIGHT,))}
+    held = uid(70)
+    plan = plan_for(
+        works,
+        {uid(9): not_found()},
+        series=[row(held, "Cradle", "cradle")],
+        links={uid(9): (stored(held, 5, source=TITLE_LABEL),)},
+    )
+
+    assert plan.operations() == []
+    assert sb.before_a_full_run(plan)["safe_to_apply"] is False
+    assert "a link that is already stored is counted, though it plans nothing" in sb.before_a_full_run(plan)["why"]
 
 
 def test_a_link_without_a_hardcover_id_makes_a_report_unsafe_whatever_class_its_work_is_in():
@@ -662,28 +749,42 @@ def test_a_link_without_a_hardcover_id_makes_a_report_unsafe_whatever_class_its_
         assert bool(by_class) == bool(plan.id_less_links), seed
 
 
-def test_a_trial_the_report_calls_safe_applied_first_gives_what_one_run_gives():
+def _linked_one_at_a_time(works: dict[str, sb.WorkRow], inputs: sb.PlanInputs, rng, share: float) -> sb.Catalog:
+    """The catalog as the live write path leaves it: a share of the works linked earlier,
+    one work at a time in no particular order, each row created a minute after the last."""
+    current = catalog(works)
+    chosen = [one for one in inputs.answers if rng.random() < share]
+    rng.shuffle(chosen)
+    for minute, one in enumerate(chosen):
+        after = sb.plan_backfill(current, sb.PlanInputs((one,))).after
+        rows = [replace(s, created_at=s.created_at or EARLY + timedelta(minutes=minute + 1)) for s in after.series]
+        current = sb.Catalog(dict(after.works), tuple(rows), dict(after.links))
+    return current
+
+
+@pytest.mark.parametrize("linked_earlier", [0.0, 0.3], ids=["empty_series_catalog", "some_linked_by_the_live_path"])
+def test_a_trial_the_report_calls_safe_applied_first_gives_what_one_run_gives(linked_earlier):
     """The rule above, measured: over seeded catalogs, a trial of the first works by id that
-    plans no id-less link, applied, then the full run, ends exactly where one full run ends.
-    From an EMPTY series catalog; with rows the live path stored first it rests on
-    reasoning (a Hardcover-identified link goes to its id's row whatever else is there)."""
+    the report calls safe, applied, then the full run WITH THE SAME ANSWERS, ends exactly
+    where one full run ends. From an empty series catalog, and from one where a simulated
+    live path linked three works in ten first. (Few trials are safe: most of these catalogs
+    hold a label-only work, a failed request or an unsettled dispute early on.)"""
     import random
 
     safe_trials = 0
-    for seed in range(120):
+    for seed in range(400):
         rng = random.Random(seed)
         works, inputs = _random_catalog(seed)
+        start = _linked_one_at_a_time(works, inputs, rng, linked_earlier) if linked_earlier else catalog(works)
         first_works = set(sorted(works)[: rng.randint(1, max(1, len(works) // 2))])
-        trial = sb.plan_backfill(
-            catalog(works), sb.PlanInputs(tuple(a for a in inputs.answers if a.work_id in first_works))
-        )
+        trial = sb.plan_backfill(start, sb.PlanInputs(tuple(a for a in inputs.answers if a.work_id in first_works)))
         if not trial.tokens or not sb.summarize(trial)["before_a_full_run"]["safe_to_apply"]:
             continue
         safe_trials += 1
         # What the report's reason claims: no new row and no link is without a Hardcover id.
         assert [op for op in ops(trial, "create_series") if op[2].startswith("-|")] == [], seed
         assert [op for op in ops(trial, "link") if op[3].startswith("-|")] == [], seed
-        one_run = sb.plan_backfill(catalog(works), inputs)
+        one_run = sb.plan_backfill(start, inputs)
         staged = sb.plan_backfill(_as_read_back(trial.after, rng), inputs)
         assert _shape(staged.after) == _shape(one_run.after), seed
     assert safe_trials >= 20  # the property is not vacuous

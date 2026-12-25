@@ -2409,31 +2409,60 @@ def before_a_full_run(plan: Plan) -> dict[str, Any] | None:
     applied before the full run without changing where the full run ends. None for a
     corrections-only plan.
 
-    Safe when it plans no id-less link: no work linked from a label alone, no label stored
-    as a second name. A link that carries a Hardcover series id belongs to the row with that
-    id whenever it is written; an id-less one belongs to the row of its name that holds a
-    book by the same author AT THAT MOMENT, which an early apply sees less of.
+    Yes needs BOTH of these, and holds for what a `--limit` trial is: a prefix of the works
+    in id order, the same works the full run starts with.
 
-    The two classes are every way the vote keeps an id-less link today (`compare.plan_links`:
-    the label alone when Hardcover gave no links, and a `SECOND_NAME` ruling; Hardcover's own
-    links always carry an id). `plan.id_less_links` counts the links themselves, so "yes" does
-    not rest on that staying true: it needs both.
+    1. No id-less link: no work linked from a label alone, no label stored as a second name.
+       A link that carries a Hardcover series id belongs to the row with that id; an id-less
+       one belongs to the row of its name that holds a book by the same author AT THAT
+       MOMENT, which an early apply sees less of. The two classes are every way the vote
+       keeps an id-less link today (`compare.plan_links`: the label alone when Hardcover
+       gave no links, and a `SECOND_NAME` ruling; Hardcover's own links always carry an id).
+       `plan.id_less_links` counts the links themselves, so "yes" does not rest on that
+       staying true. It counts a label's link that is already stored, too: conservative.
+    2. Every answer is FINAL: no work that a later run asks about again (`hardcover_failed`,
+       `stale_answer`, a `not_settled` dispute). A link WITH a Hardcover id is not placed by
+       its id alone: when no row has the id yet, it ADOPTS its author's id-less row of that
+       key (`service.plan_writes`), and the series that gets there first takes the row. In a
+       prefix with final answers that is the same series a full run gives it to. A work
+       answered only later can be the one that should have had it (independent review of
+       PR #320: a failed request for work 1, and work 2's other series adopts the label row).
 
-    Measured from an EMPTY series catalog only (the reviewer's 1,022 random worlds: 357 of
-    357 safe trials equalled one run, 66 of 665 others differed; 120 seeded catalogs are a
-    unit test). With rows the live write path stored first it rests on that reasoning.
+    Measured, 2026-12-24, with the same answers in the trial and in the full run: from an
+    empty series catalog, 357 of 357 trials with no id-less link equalled one run (1,022
+    random catalogs; 66 of 665 others differed); from catalogs a simulated live path had
+    linked 30% or 60% of first, 135 of 135 such trials (400 seeds; 69 of them also meet
+    condition 2). Seeded catalogs of both kinds are a unit test. Measurements of made-up
+    catalogs, not a proof.
     """
     if plan.inputs.scope != LINKS:
         return None
     from_a_label = plan.by_class.get(LABEL_ONLY, 0)
-    second_names = sum(1 for entry in plan.sections.get("disputes", []) if entry["outcome"] == compare.SECOND_NAME)
-    if not from_a_label and not second_names and not plan.id_less_links:
-        return {"safe_to_apply": True, "why": "every planned link carries a Hardcover series id"}
+    outcomes = Counter(entry["outcome"] for entry in plan.sections.get("disputes", []))
+    second_names = outcomes[compare.SECOND_NAME]
+    failed, stale = plan.by_class.get(HARDCOVER_FAILED, 0), plan.by_class.get(STALE_ANSWER, 0)
+    unsettled = len(
+        {entry["work_id"] for entry in plan.sections.get("disputes", []) if entry["outcome"] == compare.NOT_SETTLED}
+    )
+    why = []
+    if from_a_label or second_names or plan.id_less_links:
+        why.append(
+            f"{plan.id_less_links} link(s) the vote decided on carry no Hardcover series id ({from_a_label} work(s) "
+            f"linked from a label alone, {second_names} label(s) stored as a second name; a link that is already "
+            "stored is counted, though it plans nothing): where such a link lands depends on what the catalog "
+            "holds when it is written"
+        )
+    if failed or stale or unsettled:
+        why.append(
+            f"{failed + stale + unsettled} work(s) in this plan will be asked about again ({failed} "
+            f"hardcover_failed, {stale} stale_answer, {unsettled} not_settled): a later answer can change which "
+            "series takes a row that has no Hardcover id"
+        )
+    if why:
+        return {"safe_to_apply": False, "why": "; and ".join(why)}
     return {
-        "safe_to_apply": False,
-        "why": f"{plan.id_less_links} link(s) in this plan carry no Hardcover series id ({from_a_label} work(s) linked "
-        f"from a label alone, {second_names} label(s) stored as a second name): where such a link lands depends "
-        "on what the catalog holds when it is written",
+        "safe_to_apply": True,
+        "why": "every link in this plan carries a Hardcover series id, and no work in it will be asked about again",
     }
 
 
