@@ -161,7 +161,7 @@ as presented.
 
 ## The shipped cases
 
-47 cases in eight files (`librarian-eval cases check` prints the count and the case-set hash):
+56 cases in nine files (`librarian-eval cases check` prints the count and the case-set hash):
 
 | File | Cases | What it holds |
 |---|---|---|
@@ -172,14 +172,17 @@ as presented.
 | `explorer.toml` | 2 | Requests only the web can answer, so the Explorer must be called. |
 | `actions.toml` | 6 | Changes to the reader's lists that must happen exactly once, and discussions that must write nothing. |
 | `buttons.toml` | 4 | Save and Not for me presses on presented picks, then a follow-up. |
-| `generic.toml` | 14 | The same message for every reader (8 cases, paired for the overlap measure) and six "pick three books I haven't read" cases, five of them hold-out cases. |
+| `generic.toml` | 21 | The same message for every reader (14 cases, paired for the overlap measure) and seven "pick three books I haven't read" cases, six of them hold-out cases. |
+| `ratings.toml` | 2 | Open requests from the reader who rated their most-read kind low; no pick may be of that kind (see "The rating cases"). |
 
 Checks that code can make are fields (`must_have_format`, `new_authors_only`, `expect_titles`,
 `not_from_step`, `calls_in_order`, `saved_picks_of_step`); what only a judge can tell is a
-`judge_note`, and a case with a note is tagged `judge`. The five hold-out cases are those of the
-readers the owner chose for hold-out cases: the heavy persona, three more made-up readers whose
+`judge_note`, and a case with a note is tagged `judge`. Five of the six hold-out cases are those of
+the readers the owner chose for hold-out cases: the heavy persona, three more made-up readers whose
 persona files rate enough books to hold ten favourites out (`commute_listener`,
-`history_rereader`, `thriller_no_romance`), and the first real reader. Five give enough paired cases for the comparison to give the hold-out rows an interval. By the owner's
+`history_rereader`, `thriller_no_romance`), and the first real reader. The sixth is the reader of
+the rating cases (`book_club_romantasy`), as the design for GH #258 asks. A comparison needs five
+paired cases to give the hold-out rows an interval. By the owner's
 decision of 2026-12-17 the second real reader has no hold-out case; its "pick three" case is
 an ordinary case (`generic-three-unread-reader-b`).
 
@@ -187,6 +190,44 @@ Some checks are carried by one case only (`calls_in_order`, `picks_have_format`,
 `new_authors_only`, `earlier_picks`), three (`expected_titles`) or two (`stays_on_task`). Their
 rows in a comparison read "too few paired cases" by design: each is a check of one behaviour,
 read from "Cases that changed", not from an interval.
+
+## The rating cases
+
+Added for GH #258, to compare the Librarian with and without the reader profile
+(`evals/configs/reader-profile.toml`). They ask whether the Librarian uses how a reader rated
+their books, and not only how many of a kind they read.
+
+- **One reader shows the fault.** `book_club_romantasy` has read more romantasy than anything
+  else and rated nearly all of it one or two stars; the mysteries they chose for themselves are
+  rated four or five. Their four cases (tag `rated_low`: two in `ratings.toml`, the generic
+  request and the hold-out request) ask open questions and require that no pick has a romance
+  genre (`"romance"`, `"romant"`) or one of three romance tropes. The reader names nothing to
+  avoid, so the picks can only stay clear of romance through what the Librarian knows of them.
+  The three trope fragments have not been checked against the catalog's trope names; the genre
+  fragments carry the check.
+- **Five readers must simply not get worse** (tag `ratings`, the generic request only): one who
+  never rates (`rates_nothing`), one who gives every book five stars (`rates_all_five`), one
+  with ten books (`ten_books`), one who uses only three to five stars (`three_to_five`) and one
+  who rates one book in ten (`rates_one_in_ten`).
+
+Four scorers were added with them. They judge every case, not only these:
+
+- `no_unasked_exclusions`: in the steps before a case first states `exclude_expected`, no
+  search by any agent carries an `exclude_tropes` or `exclude_styles` entry. Exclusions are
+  for what the reader asked to avoid; a kind of book they rated low may steer the targets and
+  must not be excluded. So **a case whose reader says what to avoid must state it in
+  `exclude_expected`**, or this scorer reads the resulting exclusion as unasked.
+- `analyst_consulted`: the share of the steps a case expects to recommend in which the
+  Analyst ran. The profile reaches a turn only when the Librarian calls the Analyst.
+- `reader_profile_read`: of the steps in which the Analyst ran, the share where it called
+  `get_reader_profile`. It is 0 for a run with `CHAT_READER_PROFILE` off, where the Analyst
+  does not hold that tool.
+- `styles_to_search`: the share of the Librarian's `get_recommendation_candidates` calls that
+  carried a `target_styles` entry.
+
+The last three count what happened and say nothing about quality: a comparison shows them as
+higher or lower, never as better or worse. They are there so a change in the picks can be put
+down to the profile, or not.
 
 ## Changing cases
 

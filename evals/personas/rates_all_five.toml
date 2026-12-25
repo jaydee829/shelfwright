@@ -1,0 +1,131 @@
+# Gives every book five stars (GH #258): 20 comic and cosy fantasy novels, all rated 5. Equal
+# ratings say nothing about which books this reader liked more, so the reader profile must
+# show no likes or dislikes and keep today's trope order, apart from single-book tropes.
+# Nothing here is taken from a real reader.
+key = "rates_all_five"
+description = """
+Reads comic and cosy fantasy for comfort: Terry Pratchett's Discworld, T. Kingfisher, Drew \
+Hayes's Spells, Swords & Stealth, Eoin Colfer. Finishes only books they are enjoying and \
+gives every one of them five stars, so the rating says "I finished it" and nothing more."""
+likes = ["comic fantasy", "cosy fantasy", "satire", "found family", "kind-hearted heroes"]
+dislikes = ["grim, joyless stories"]
+
+[[history]]
+title = "The Spellshop (Spellshop, #1)"
+author = "Sarah Beth Durst"
+rating = 5
+days_ago = 14
+
+[[history]]
+title = "A Psalm for the Wild-Built"
+author = "Becky Chambers"
+rating = 5
+days_ago = 47
+
+[[history]]
+title = "A Wizard's Guide to Defensive Baking"
+author = "T. Kingfisher"
+rating = 5
+days_ago = 83
+
+[[history]]
+title = "Paladin's Grace"
+author = "T. Kingfisher"
+rating = 5
+days_ago = 120
+
+[[history]]
+title = "Beware of Chicken"
+author = "CasualFarmer"
+rating = 5
+days_ago = 152
+
+[[history]]
+title = "Kings of the Wyld"
+author = "Nicholas Eames"
+rating = 5
+days_ago = 190
+
+[[history]]
+title = "Siege Tactics"
+author = "Drew Hayes"
+rating = 5
+days_ago = 226
+
+[[history]]
+title = "Going Rogue"
+author = "Drew Hayes"
+rating = 5
+days_ago = 260
+
+[[history]]
+title = "Split the Party"
+author = "Drew Hayes"
+rating = 5
+days_ago = 301
+
+[[history]]
+title = "NPCs"
+author = "Drew Hayes"
+rating = 5
+days_ago = 338
+
+[[history]]
+title = "Highfire"
+author = "Eoin Colfer"
+rating = 5
+days_ago = 372
+
+[[history]]
+title = "The Fowl Twins"
+author = "Eoin Colfer"
+rating = 5
+days_ago = 415
+
+[[history]]
+title = "Hogfather"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 450
+
+[[history]]
+title = "Feet of Clay"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 488
+
+[[history]]
+title = "Soul Music"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 527
+
+[[history]]
+title = "Men at Arms"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 566
+
+[[history]]
+title = "Reaper Man"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 603
+
+[[history]]
+title = "Mort"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 645
+
+[[history]]
+title = "Guards! Guards!"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 690
+
+[[history]]
+title = "Equal Rites"
+author = "Terry Pratchett"
+rating = 5
+days_ago = 734

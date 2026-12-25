@@ -1,0 +1,130 @@
+# Never rates (GH #258): 24 science fiction novels and not one rating. The reader profile has
+# no likes or dislikes to show for this reader, so its trope order must be the order the
+# Analyst is given today, apart from single-book tropes. Nothing here is taken from a real reader.
+key = "rates_nothing"
+description = """
+Reads science fiction steadily, about a book a month: space opera, first contact, stories \
+told by artificial minds and the occasional classic. Logs every book and has never given \
+one a rating, so what they read is the only evidence of what they like."""
+likes = ["space opera", "first contact", "artificial minds", "big ideas"]
+dislikes = []
+
+[[history]]
+title = "Project Hail Mary"
+author = "Andy Weir"
+days_ago = 9
+
+[[history]]
+title = "Children of Ruin"
+author = "Adrian Tchaikovsky"
+days_ago = 40
+
+[[history]]
+title = "Children of Time"
+author = "Adrian Tchaikovsky"
+days_ago = 75
+
+[[history]]
+title = "Exit Strategy"
+author = "Martha Wells"
+days_ago = 111
+
+[[history]]
+title = "Rogue Protocol"
+author = "Martha Wells"
+days_ago = 140
+
+[[history]]
+title = "Artificial Condition"
+author = "Martha Wells"
+days_ago = 178
+
+[[history]]
+title = "All Systems Red"
+author = "Martha Wells"
+days_ago = 215
+
+[[history]]
+title = "A Memory Called Empire"
+author = "Arkady Martine"
+days_ago = 250
+
+[[history]]
+title = "Ancillary Justice"
+author = "Ann Leckie"
+days_ago = 291
+
+[[history]]
+title = "The Vanished Birds"
+author = "Simon Jimenez"
+days_ago = 330
+
+[[history]]
+title = "Cibola Burn"
+author = "James S. A. Corey"
+days_ago = 362
+
+[[history]]
+title = "Abaddon's Gate"
+author = "James S. A. Corey"
+days_ago = 401
+
+[[history]]
+title = "Caliban's War"
+author = "James S. A. Corey"
+days_ago = 437
+
+[[history]]
+title = "Leviathan Wakes"
+author = "James S. A. Corey"
+days_ago = 470
+
+[[history]]
+title = "All These Worlds"
+author = "Dennis E. Taylor"
+days_ago = 512
+
+[[history]]
+title = "For We Are Many"
+author = "Dennis E. Taylor"
+days_ago = 548
+
+[[history]]
+title = "We Are Legion (We Are Bob)"
+author = "Dennis E. Taylor"
+days_ago = 590
+
+[[history]]
+title = "Old Man's War"
+author = "John Scalzi"
+days_ago = 631
+
+[[history]]
+title = "Empire of Silence"
+author = "Christopher Ruocchio"
+days_ago = 668
+
+[[history]]
+title = "The Dreaming Void"
+author = "Peter F. Hamilton"
+days_ago = 707
+
+[[history]]
+title = "Speaker for the Dead"
+author = "Orson Scott Card"
+days_ago = 750
+
+[[history]]
+title = "Starship Troopers"
+author = "Robert A. Heinlein"
+days_ago = 790
+
+[[history]]
+title = "Dune"
+author = "Frank Herbert"
+days_ago = 835
+
+[[history]]
+title = "Red Rising"
+author = "Pierce Brown"
+days_ago = 880

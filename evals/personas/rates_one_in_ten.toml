@@ -1,0 +1,165 @@
+# Rates one book in ten, and only books they liked (GH #258): 30 books of narrative history and
+# adventure thrillers, three of them rated (5, 5 and 4). With so few ratings the reader
+# profile is built from what was read, and the three ratings still count as likes. Nothing
+# here is taken from a real reader.
+key = "rates_one_in_ten"
+description = """
+Alternates narrative history with adventure thrillers: Erik Larson and David McCullough on \
+one side, Clive Cussler, Steve Berry and James Rollins on the other. Rarely bothers to rate \
+a book, and only does so when one stood out, so the few ratings are all high and most of \
+the history is unrated."""
+likes = ["narrative history", "adventure thrillers", "treasure hunts", "real events told as stories"]
+dislikes = ["dry academic history"]
+
+[[history]]
+title = "Kingdom of Bones"
+author = "James Rollins"
+days_ago = 11
+
+[[history]]
+title = "The Wright Brothers"
+author = "David McCullough"
+rating = 5
+days_ago = 39
+
+[[history]]
+title = "Shadow Tyrants"
+author = "Clive Cussler"
+days_ago = 66
+
+[[history]]
+title = "Dead Wake"
+author = "Erik Larson"
+days_ago = 97
+
+[[history]]
+title = "Typhoon Fury"
+author = "Clive Cussler"
+days_ago = 125
+
+[[history]]
+title = "The Indifferent Stars Above"
+author = "Daniel James Brown"
+days_ago = 158
+
+[[history]]
+title = "The Demon Crown"
+author = "James Rollins"
+days_ago = 187
+
+[[history]]
+title = "Devil in the White City"
+author = "Erik Larson"
+rating = 5
+days_ago = 219
+
+[[history]]
+title = "Origin"
+author = "Dan Brown"
+days_ago = 247
+
+[[history]]
+title = "The Templars"
+author = "Dan Jones"
+days_ago = 280
+
+[[history]]
+title = "The Lincoln Myth"
+author = "Steve Berry"
+days_ago = 309
+
+[[history]]
+title = "Black Flags, Blue Waters"
+author = "Eric Jay Dolin"
+days_ago = 341
+
+[[history]]
+title = "The King's Deception"
+author = "Steve Berry"
+days_ago = 370
+
+[[history]]
+title = "Venice"
+author = "John Julius Norwich"
+days_ago = 402
+
+[[history]]
+title = "The Cutthroat"
+author = "Clive Cussler"
+days_ago = 431
+
+[[history]]
+title = "The Island at the Center of the World"
+author = "Russell Shorto"
+days_ago = 463
+
+[[history]]
+title = "The Jefferson Key"
+author = "Steve Berry"
+days_ago = 492
+
+[[history]]
+title = "The First Conspiracy"
+author = "Brad Meltzer"
+days_ago = 524
+
+[[history]]
+title = "The Bootlegger"
+author = "Clive Cussler"
+days_ago = 553
+
+[[history]]
+title = "The British Are Coming"
+author = "Rick Atkinson"
+days_ago = 585
+
+[[history]]
+title = "The Judas Strain"
+author = "James Rollins"
+days_ago = 614
+
+[[history]]
+title = "Bunker Hill"
+author = "Nathaniel Philbrick"
+days_ago = 646
+
+[[history]]
+title = "The Striker"
+author = "Clive Cussler"
+days_ago = 675
+
+[[history]]
+title = "Alexander Hamilton"
+author = "Ron Chernow"
+days_ago = 707
+
+[[history]]
+title = "The Alexandria Link"
+author = "Steve Berry"
+days_ago = 736
+
+[[history]]
+title = "American Revolutions"
+author = "Alan Taylor"
+days_ago = 768
+
+[[history]]
+title = "The Race"
+author = "Clive Cussler"
+rating = 4
+days_ago = 797
+
+[[history]]
+title = "The Men Who Lost America"
+author = "Andrew Jackson O'Shaughnessy"
+days_ago = 829
+
+[[history]]
+title = "The Templar Legacy"
+author = "Steve Berry"
+days_ago = 858
+
+[[history]]
+title = "1776"
+author = "David McCullough"
+days_ago = 890
