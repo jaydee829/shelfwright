@@ -126,6 +126,20 @@ OTHER = "other"
 _RETRIES_SPENT_ON = re.compile(r"too many (\d{3}) error responses")
 
 
+def _failure_text(error: requests.RequestException) -> str:
+    """What `APIScout._make_request` prints for a failed request: the HTTP status it ended on
+    and the error's class. Never the error's own text: `requests` and urllib3 put the request
+    URL in it, and the Google Books URL holds the API key and the title asked for. Built from
+    those two parts, not by removing things from the text, so no wording of an error can
+    carry the URL into the log."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if not isinstance(status, int):
+        spent_on = _RETRIES_SPENT_ON.search(str(error))
+        status = int(spent_on.group(1)) if spent_on else None
+    name = type(error).__name__
+    return f"HTTP {status} ({name})" if status is not None else name
+
+
 def _status_kind(status: int) -> str:
     """The kind of failure an HTTP status outside 200-299 is."""
     if status in (401, 403):
@@ -287,7 +301,7 @@ class APIScout(BaseScout):
             response.raise_for_status()
             return response.json()
         except requests.RequestException as e:
-            print(f"Warning: {self.source_name} request failed: {e}")
+            print(f"Warning: {self.source_name} request failed: {_failure_text(e)}")
             # The countable line beside the text one (GH #322): kind and status only, never
             # the error's text, which for Google Books holds the URL and so its key. Naming
             # the kind must not turn a failed request into a raised one.
