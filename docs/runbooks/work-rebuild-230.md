@@ -1,0 +1,381 @@
+# Runbook: rebuild a work's details from a fresh scout (GH #230, ADR-109)
+
+Operator-run, after the PR that adds the tool is merged. It writes to prod (the named works,
+their trope links, their style rows and their editions' details), so the owner approves the
+reviewed report, by its SHA-256, before the apply, and approves the queue step separately. The
+prod dry run needs the owner's go-ahead too: it spends Hardcover requests on the key production
+shares.
+
+- Tool: `scripts/rebuild_work_details.py` (rules, classes and residuals in
+  `src/agentic_librarian/etl/work_rebuild.py`; `--help` lists every option). Also runnable as
+  `python -m agentic_librarian.etl.work_rebuild`.
+- What it is for: works that hold another book's details. The author-credit repair (ADR-082)
+  already removed the wrong Author link from each; their year, description, genres, moods,
+  tropes, style tags and edition details still describe the other book. Nothing in the app
+  refreshes an existing work, so this tool does it for the works an operator names.
+- No migration. No model is called by the dry run or the apply. Only the dry run talks to a
+  source; the apply re-plans from the answers recorded in the report and makes no request to
+  any source. The queue step sends Cloud Tasks only, through the app's own enqueue.
+
+> **NOT REHEARSED (2026-12-25, written with the tool).** Nothing in this runbook has been run
+> by an operator, against any database, any live source or any queue.
+>
+> Executed by the author, on a Windows host with no database and no network source:
+> - the unit tests (`test/unit/test_work_rebuild.py`, 87 tests): planning, the safeguard,
+>   drift in every reviewed field, the report's hash and its refusals, the input file, the
+>   checkpoint, the asking with fake sources (pacing, budget, a failure never read as "no
+>   record"), the scout list (three catalog sources, no model client built), the apply's
+>   statements compiled for Postgres, the queue's plan and schedule, and the command line
+>   (dry run, second dry run from the checkpoint, report never overwritten, apply pinned to
+>   its SHA-256 and to its database) with the database read replaced.
+>
+> Executed only in CI (the PR's checks), never locally: `test/integration/test_work_rebuild_db.py`
+> (`db_integration`), the real dry run, apply, drift refusals and queue against Postgres with
+> fake sources.
+>
+> NOT executed, anywhere: every command below; the tool against live Hardcover, Google Books
+> or Open Library; the apply's locks and timings on a real catalog; the queue step against
+> Cloud Tasks; a deep pass or edition fill on a rebuilt work; the undo. Read each command
+> before running it and stop at the first output that is not what the step says to expect.
+
+## What is planned and what is only reported
+
+Every named work gets exactly one class. The report repeats these (`classes`).
+
+| Class | Meaning | Apply |
+| --- | --- | --- |
+| `rebuild` | A source the wrong-book guard accepts lists the work's Author credit; every source answered; the fresh record has at least one of year, description, genres, moods, and differs from what is stored. | Replaces the four fields, deletes the trope links and the style rows of the work and its editions, clears each edition's ISBN, page count, length, date and narrator links, resets the deep-pass stamp. |
+| `already_matches` | Found, and the stored details equal the fresh record. | Nothing. |
+| `not_found` | No source the guard accepts lists any of the work's credits. | Nothing ("not found, left as it is"). |
+| `ambiguous` | Two credits lead to two different Hardcover books. | Nothing. |
+| `fresh_record_empty` | Found, but no year, description, genre or mood. | Nothing. |
+| `source_failed` | A source did not answer. | Nothing; the next dry run with the same checkpoint asks again. |
+| `no_author_credit` | No Author credit. Never asked. | Nothing. |
+| `stale_answer` | Title or credits changed since the answer was recorded. | Nothing. |
+| `not_asked` | No answer (the run stopped before it). | Nothing. |
+| `work_gone` | Named but no longer in the catalog. | Nothing. |
+
+**How a work is found** (read this twice). It is asked under each of its Author credits as
+stored, in name order, at most three. A credit is found only when a source's record passes
+the scouts' wrong-book guard AND lists that credit (`ScoutManager.supporting`, the write
+path's rule). A record that lists nobody does not count. The fresh record is the app's own
+merge of only the records behind the chosen credit (the one most sources stand behind; the
+earlier name between equals).
+
+**What the apply never changes:** the work's id and title, its contributors (the Author
+credits are the owner's repair's; ADR-109), its editions' ids and formats, reading history,
+To Read rows, suggestions, import rows, series links, the trope rows themselves, narrator
+rows, and the authors' own scouted style. The report says, per work, how many of each it
+keeps.
+
+**What the apply deletes** is counted per work under `deleted` and copied in full under
+`archive`: the old details and deep-pass stamp (`works`), the trope links with their scores
+and justifications (`trope_links`), the editions' old details (`editions`), the narrator
+links (`narrator_links`), and every style tag and scout record of the work and its editions.
+
+## Cost and time
+
+Arithmetic from the code, not measured.
+
+- **Dry run, per work, per Author credit asked**: Hardcover 2 requests (at worst 4, when it
+  refuses the book query and the scout asks thinner ones), Google Books 1, Open Library 2.
+  A work with one credit: 5 requests, at worst 7. Free: the catalog sources are not billed,
+  and no model is asked. The Hardcover key allows 60 requests a minute and 5,000 a day, both
+  shared with production; at the default pace (`--request-interval 1.2`) the dry run takes
+  about 50 a minute while it asks. Seventeen works with one credit each: 34 Hardcover requests
+  (at worst 68), well under a minute of asking.
+- **Apply**: no request, no model. One transaction of a few statements per work.
+- **Queue**, what the tasks then cost:
+  - each edition fill: Hardcover 2 requests (at worst 18), and for an audiobook one grounded
+    model call (two when the schema is refused);
+  - each deep pass: about 2 cents (the owner's figure for the trope pass), plus for a work
+    whose first edition is an audiobook the audiobook model call;
+  - each completed deep pass requests the style scout for the work's subjects that have no
+    scout record: the work itself and its audiobook editions (this tool deleted their
+    records), usually not the authors or narrators (they keep theirs). Up to eight model calls
+    a subject; `style-rescout.md` §3 puts a subject at roughly 1 to 6 cents and about 3
+    grounded search queries (5,000 a month are free across the account).
+  - Seventeen works with two editions each, one an audiobook: about $0.35 of deep passes,
+    $0.35 to $2 of style scouts, a few cents of audiobook calls; about 100 grounded queries.
+- **Time without tropes** (the residual, ADR-109): from the apply until each work's deep
+  pass has run. With the queue step run straight after the apply and the defaults, fills
+  start at once, one every 30 s; the first deep pass starts 10 minutes after the last fill,
+  then one a minute. For 17 works with 34 editions: about 17 minutes of fills, 10 minutes,
+  and 17 minutes of deep passes, so roughly 45 minutes until the last work has tropes again.
+  If the queue step is not run, the works stay without tropes until someone queues them.
+
+## Where it runs
+
+As the other prod data tools (`series-links-backfill.md`, `narrator-repair.md`): a plain WSL
+shell at `~/agentic_librarian` with the Cloud SQL proxy running and `PROD_DB_URL` set
+(`lift1-multi-user-rollout.md` §3 steps 1 and 2), the tool docker-wrapped, from a checkout
+that contains it. Keys are read into the shell only and passed by name:
+
+```bash
+: "${PROD_DB_URL:?not set}"
+export HARDCOVER_API_KEY="$(gcloud secrets versions access latest --secret=librarian-hardcover-key --project=agentic-librarian-prod)"
+export GOOGLE_BOOKS_API_KEY="$(gcloud secrets versions access latest --secret=librarian-google-books-key --project=agentic-librarian-prod)"
+ADC="$HOME/.config/gcloud/application_default_credentials.json"
+RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -v '"$ADC"':/home/appuser/.config/gcloud/application_default_credentials.json:ro -e GOOGLE_CLOUD_PROJECT=agentic-librarian-prod -e PYTHONPATH=/app/src -e PYTHONIOENCODING=utf-8 -e DATABASE_URL='"$PROD_DB_URL"' -e HARDCOVER_API_KEY -e GOOGLE_BOOKS_API_KEY -e OPEN_LIBRARY_CONTACT agentic_librarian-app:latest'
+B=gs://agentic-librarian-prod-style-reports
+STAMP=$(date -u +%Y%m%dT%H%M%SZ)
+CHECKPOINT=data/reports/work-rebuild-answers.jsonl
+```
+
+Never echo `PROD_DB_URL` or a key. **Google Books prints its request URL, which carries its
+key, when a request fails** (ADR-107's residual): do not paste the dry run's output anywhere
+shared. Reports may be local paths under `data/reports/` (git-ignored) or `gs://` objects and
+are never overwritten. The checkpoint is always a local file under the mounted checkout.
+
+**The works file** names one work id a line; put the title after a `#` so the file reads:
+
+```text
+# GH #230: works whose details came from another book (2026-12-25)
+00000000-0000-0000-0000-000000000000  # Whirlwind
+```
+
+A line names no author: the work is scouted under its Author credits as stored. If a credit
+is wrong, correct it with the author-credit repair (`author-credit-repair-203.md`) first. At
+most 100 works a report. Keep the file beside the reports (`$B/work-rebuild/works-$STAMP.txt`
+or `data/reports/`); it holds work ids and titles only.
+
+## 0. Before you start
+
+- **Hardcover must be answering.** A dry run with a dead key shows `a source failed for 3
+  works in a row` within seconds and plans nothing (`source_failed`); with no key at all it
+  refuses before asking (`HARDCOVER_API_KEY is not set`). Check the alert
+  `hardcover-key-refused` and `monitoring-alerts.md` first. After a work with a failed
+  request the run waits 31 seconds (Open Library pauses itself for 30 after a failure).
+- **The author-credit repair has been applied** for these works: the credits the tool scouts
+  under are the ones stored now.
+- **Take an on-demand backup before the APPLY** and note its ID (`rollback.md` section 5):
+  `gcloud sql backups create --instance=librarian-sql --description="pre work rebuild (#230)"`.
+- Pick a quiet moment for the apply. Do not run a works merge, a style re-scout apply or an
+  author-credit repair apply at the same time (this apply refuses while a style re-scout
+  apply holds its lock; the others would make one of the two roll back).
+
+## 1. Rehearsal on a throwaway local copy (first; no prod write)
+
+On a copy of a catalog snapshot taken after the author-credit repair (the eval suite's
+snapshot is one: `key_facts.md`, "Running the eval suite"; a new `db snapshot` reads prod and
+needs the owner's go-ahead). Never against a database a reader's data is used from, and never
+against the local development database.
+
+```bash
+docker exec agentic_librarian_db sh -c 'createdb -U "$POSTGRES_USER" -T eval_base_<date> rebuild_rehearsal'
+export DATABASE_URL=postgresql://<local user>@localhost:5432/rebuild_rehearsal
+uv run python scripts/rebuild_work_details.py --works data/reports/works-$STAMP.txt \
+    --checkpoint "$CHECKPOINT" --report data/reports/rebuild-rehearsal-$STAMP.json
+uv run python scripts/rebuild_work_details.py --apply \
+    --report data/reports/rebuild-rehearsal-$STAMP.json --expect-report-sha256 <the SHA-256 it printed>
+# step 5's verify snippet, against the copy
+uv run python scripts/rebuild_work_details.py --works data/reports/works-$STAMP.txt \
+    --checkpoint "$CHECKPOINT" --report data/reports/rebuild-rehearsal-again-$STAMP.json
+docker exec agentic_librarian_db sh -c 'dropdb -U "$POSTGRES_USER" rebuild_rehearsal'
+REHEARSAL_DB="$(head -1 "$CHECKPOINT" | python -c 'import json,sys; print(json.load(sys.stdin)["database"])')"
+```
+
+Expect: the first dry run prints `Asking about N works (0 answers kept ...)` and the requests
+it made; the apply prints `APPLIED:` with `works_rebuilt` equal to the report's
+`summary.by_class.rebuild`; the second dry run prints `Asking about 0 works (N answers kept
+...)`, makes no request, and classes every rebuilt work `already_matches`. Do not run the
+queue step against the copy: there is no queue for it (with the four queue settings unset it
+refuses, `the queue is not configured`). Drop the copy and, if the snapshot's template was
+made for this, the template too (`series-links-backfill.md` §1 says why).
+
+The rehearsal's answers are real requests on the same key and are not wasted: the copy holds
+the same works under the same ids, so the prod dry run reuses them with
+`--accept-checkpoint-database "$REHEARSAL_DB"`. An answer is used only for a work with the
+same id, title and Author credits. Without a rehearsal, leave that flag out.
+
+## 2. Dry run on prod (read-only)
+
+```bash
+$RUN python scripts/rebuild_work_details.py --works "$B/work-rebuild/works-$STAMP.txt" \
+    --checkpoint "$CHECKPOINT" ${REHEARSAL_DB:+--accept-checkpoint-database "$REHEARSAL_DB"} \
+    --report "$B/work-rebuild/plans/plan-$STAMP.json"
+```
+
+It reads the named works in a read-only transaction and closes it, asks the sources with no
+transaction open, reads the works again and plans from that. It refuses before asking
+anything when a named id is not in the catalog. It prints the counts per class, what the
+apply would delete, the requests it made, the report's location and its SHA-256. A run that
+stopped early (`STOPPED EARLY: ...`) kept every answer it had: run the same command again
+with a new `--report` path.
+
+## 3. Read the report
+
+For each work, in `works[]`:
+
+- **`class` and `reason`.** Only `rebuild` changes anything.
+- **`details`**: `now` and `new` side by side for year, genres, moods and description, and
+  `cleared` (fields the fresh record does not have, which the apply clears). **This is the
+  check that matters**: the `new` column must describe the book the reader meant. If it
+  describes yet another book, take the work out of the works file and plan again.
+- **`chosen_credit`, `sources_behind_it`, `sources`**: which credit it was found under, which
+  sources stand behind it, and for every source and credit what it answered and why it was or
+  was not accepted (the guard's reason, or `the guard accepts it, but the record lists no
+  contributor ...`).
+- **`contributors`**: stored, by role, beside the fresh record's. The apply does not change
+  them (`changed_by_the_apply: false`).
+- **`editions`**: what each edition holds now. All of it is cleared and refilled by the fill.
+- **`deleted`** and **`kept`**: counts. `kept.reading_history` and the others must be what
+  you expect the work to have.
+
+And in `report_only`:
+
+- **`contributor_differences`**: stored links the fresh record does not list (each with its
+  `remove_line` for the author-credit repair's `--remove-links` file) and the record's
+  contributors the work lacks. Nothing here is applied; a link judged wrong goes through
+  `author-credit-repair-203.md`.
+- **`series_links_kept`**: rebuilt works with a series link. The link is kept; if it is the
+  other book's series, correct it with `series-links-backfill.md` §7.
+
+`summary.run.requests` is what the run asked; `archive` is what the apply would delete, in
+full.
+
+## 4. Apply (the owner's go-ahead for this report; backup first)
+
+```bash
+$RUN python scripts/rebuild_work_details.py --apply \
+    --report "$B/work-rebuild/plans/plan-$STAMP.json" --expect-report-sha256 <the SHA-256>
+```
+
+One transaction: the tool's advisory lock (namespace 230), a refusal if a style re-scout
+apply is running, `work_contributors`, `work_tropes`, `editions` and `edition_narrators`
+locked against writers (a deep pass, a fill, a new edition or a merge waits; at most 10
+seconds before the apply gives up), the named works' rows locked, and every rebuilt work's
+and edition's style lock. Then it re-plans from the report's recorded answers against the
+database as it is, and applies only if the operations equal the reviewed ones in both
+directions. It prints the count of each thing it wrote and each rebuilt work.
+
+It refuses (`REFUSED: the database has drifted from the report ...`, nothing changed) when
+anything the report reviewed changed since the dry run: a field of a work, a contributor
+link, an edition added or changed, a trope or narrator linked, a style re-scout, a deep pass
+that ran, a work deleted, or a named work whose class changed. Run step 2 again; with the
+same checkpoint it asks nothing for works that did not change. It also refuses a report
+whose bytes are not the approved SHA-256, an edited report, or one made against another
+database (`--accept-report-database '<its database>'` when that is this database under
+another address).
+
+## 5. Verify (read-only)
+
+```bash
+WORKS='<id1>,<id2>'     # the rebuilt work ids, comma-separated
+$RUN python -c '
+import os, sys
+from sqlalchemy import create_engine, text
+from agentic_librarian.db.session import resolve_database_url
+ids = sys.argv[1].split(",")
+c = create_engine(resolve_database_url()).connect()
+q = lambda sql: c.execute(text(sql), {"ids": ids}).all()
+print("works:", q("SELECT id, title, original_publication_year, genres, moods, deep_enriched_at IS NULL AS deep_pass_due FROM works WHERE id::text = ANY(:ids)"))
+print("trope links (expect none):", q("SELECT work_id, count(*) FROM work_tropes WHERE work_id::text = ANY(:ids) GROUP BY 1"))
+print("editions (expect every detail empty):", q("SELECT e.work_id, e.id, e.format, e.isbn_13, e.page_count, e.audio_minutes, e.publication_date, (SELECT count(*) FROM edition_narrators n WHERE n.edition_id = e.id) FROM editions e WHERE e.work_id::text = ANY(:ids) ORDER BY 1, 3"))
+print("style rows (expect none):", q("SELECT (SELECT count(*) FROM work_style_tags WHERE work_id::text = ANY(:ids)), (SELECT count(*) FROM style_scout_records r JOIN editions e ON e.id = r.edition_id WHERE e.work_id::text = ANY(:ids)), (SELECT count(*) FROM style_scout_records WHERE work_id::text = ANY(:ids))"))
+print("kept:", q("SELECT w.id, (SELECT count(*) FROM reading_history h JOIN editions e ON e.id = h.edition_id WHERE e.work_id = w.id), (SELECT count(*) FROM to_read t WHERE t.work_id = w.id), (SELECT count(*) FROM suggestions s WHERE s.work_id = w.id), (SELECT count(*) FROM import_rows i WHERE i.work_id = w.id), (SELECT count(*) FROM work_series ws WHERE ws.work_id = w.id) FROM works w WHERE w.id::text = ANY(:ids)"))
+c.close()' "$WORKS"
+```
+
+Pass: each work's year and tags are the report's `details.*.new`; `deep_pass_due` is true;
+no trope link and no style row; every edition is still there with every detail empty and no
+narrator; the `kept` counts equal the report's `kept` (reading history, To Read,
+suggestions, import rows, series links). Not run by the author.
+
+## 6. Queue the fills, then the deep passes (owner's go-ahead)
+
+The apply made each work eligible for the deep pass (`deep_enriched_at` is NULL) and each
+edition for the fill (no ISBN, page count or length), but nothing queues them by itself. The
+app queues a deep pass only for a work it has just created, and a fill only for an edition a
+reader has just created. The existing sweeps would pick these up, but they sweep the whole
+catalog: `clean_catalog.py --requeue-unenriched` queues every unenriched work at once, with no
+report and no pacing, and the edition sweep plans only editions a reader chose. So this tool
+queues exactly what its apply cleared.
+
+Read the four queue settings from the live service (`edition-fill-sweep-304.md` §3 has the
+`gcloud run services describe` snippet and the credentials the Cloud Tasks client needs), export
+them, then:
+
+```bash
+docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gateway \
+  -v "$ADC:/home/appuser/.config/gcloud/application_default_credentials.json:ro" \
+  -e GOOGLE_CLOUD_PROJECT=agentic-librarian-prod -e PYTHONPATH=/app/src \
+  -e DATABASE_URL="$PROD_DB_URL" \
+  -e CLOUD_TASKS_QUEUE="$CLOUD_TASKS_QUEUE" -e ENRICH_TARGET_BASE_URL="$ENRICH_TARGET_BASE_URL" \
+  -e ENRICH_INVOKER_SA="$ENRICH_INVOKER_SA" -e ENRICH_OIDC_AUDIENCE="$ENRICH_OIDC_AUDIENCE" \
+  agentic_librarian-app:latest \
+  python scripts/rebuild_work_details.py --queue \
+  --report "$B/work-rebuild/plans/plan-$STAMP.json" --expect-report-sha256 <the same SHA-256>
+```
+
+It checks the report against the SHA-256, prints the database and all four settings (**read
+them**), reads the rebuilt works and their editions, and queues:
+
+- one edition fill per cleared edition that is still empty on the same work, the first at
+  once and then one every 30 s (`--interval-seconds`, at least 10: the edition sweep's pace for
+  the shared Hardcover key);
+- then one deep pass per rebuilt work that still has the reviewed details, no deep-pass stamp
+  and no trope link, the first 600 s after the last fill (`--deep-delay-seconds`, at least
+  300), then one every 60 s (`--deep-interval-seconds`).
+
+Fills first on purpose: for an audiobook the fill stores the catalog's narrators, and the
+deep pass then adds a model's narrators only to an edition that has none. Each completed deep
+pass requests the style scout itself. A work or edition not in that state is listed as `NOT
+QUEUED` with the reason (`not rebuilt by this report` means the apply has not run, or the work
+changed since). It prints each task with the time it runs and the last time. **Do not run it
+again before that last time plus about 15 minutes**: each task would be queued twice. A
+failed enqueue stops the run (`STOPPED at work ...`); the task it stopped at may or may not be
+queued; check the queue before running it again (`gcloud tasks list --queue=librarian-enrich
+--location=us-central1`).
+
+**The backstops, if this step is not used.** Each sweeps more than these works, so read its
+dry run before applying:
+
+```bash
+$RUN python scripts/clean_catalog.py --requeue-unenriched --dry-run     # lists every unenriched work
+$RUN python scripts/requeue_edition_fills.py --report "data/reports/edition-fill-304-$STAMP.json"   # reader-chosen editions only
+```
+
+## 7. After the deep passes
+
+When the last task's time has passed, run step 5's snippet again: each work should have trope
+links and `deep_pass_due` false, and its editions their details back. Then:
+
+- **A deep pass that found nothing** answers 503 and is delivered again, up to eight times at
+  the queue's backoff (hours), then given up (`empty_deep_pass_gave_up` in the service log).
+  The work has `deep_enriched_at` set and no trope: `clean_catalog.py --requeue-unenriched`
+  lists it as `no_real_trope`. Queue it again only after looking at why (a title the trope
+  model cannot place stays empty however often it is asked).
+- **A deep pass over the daily budget** is deferred to the next UTC day (`deferred`).
+- **A fill that Hardcover did not answer** is delivered again for about five minutes and then
+  given up (`hardcover-fill-gave-up` alert); the edition stays empty and step 6 queues it
+  again on its next run (or the edition sweep, for a reader-chosen edition).
+
+Until a work's deep pass has run, a reader's profile and the Librarian's picks see it without
+tropes (ADR-109's residual).
+
+## Undo
+
+The apply OVERWRITES four fields and the deep-pass stamp of each rebuilt work and the details
+of each edition, and DELETES trope links, narrator links and style rows. The report's
+`archive` holds every one of them as it was:
+
+- `works`: year, description, genres, moods and `deep_enriched_at` before the apply;
+- `trope_links`: work, trope, score and justification (the trope rows were not deleted);
+- `editions`: ISBN, page count, length and date before; `narrator_links`: edition and
+  narrator (the narrator rows were not deleted);
+- `work_style_tags`, `edition_style_tags`, `work_scout_records`, `edition_scout_records`: the
+  rows in full.
+
+Putting a work back is a hand-written, reviewed statement from those rows, on the owner's
+go-ahead; no tool does it. Style rows are written only through `style_vocab/service.py`, so
+restoring them by hand bypasses its rules: prefer letting the style scout re-scout the work.
+What the fills and deep passes wrote after the queue step is not in the archive (see
+`edition-fill-sweep-304.md`, Rollback). Restoring the backup from step 0 undoes everything
+since, including what readers did. Not run by the author.
+
+## Not in this tool
+
+Finding which works are affected (GH #230's audit); changing contributors (the author-credit
+repair); correcting series links (the series links backfill); works named by a sweep rather
+than by an operator.

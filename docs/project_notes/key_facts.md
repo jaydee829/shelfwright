@@ -409,6 +409,16 @@ This file tracks important project configuration, constants, and environment det
   contributor links (runbook `docs/runbooks/author-credit-repair-203.md`). A combined row's
   style data is deleted, never moved; a merge follows the rule above. Apply lock: advisory
   namespace 203; it refuses while the re-scout's lock (173) is held.
+- **Rebuild a work's details (ADR-109, GH #230)**: `scripts/rebuild_work_details.py`
+  (`etl/work_rebuild.py`, runbook `docs/runbooks/work-rebuild-230.md`, NOT REHEARSED). For
+  operator-named work ids: dry run asks Hardcover, Google Books and Open Library (no model)
+  under each Author credit as stored, keeps answers in a local `--checkpoint`; apply replaces
+  year, description, genres and moods, deletes trope links and the work's and editions' style
+  rows, clears edition details and narrator links (rows kept), resets `deep_enriched_at`;
+  never changes contributors. `--queue` sends fills (every 30 s) then deep passes (10 min
+  later, every 60 s). Apply lock: advisory namespace 230; refuses while lock 173 is held.
+  Costs: dry run 5 requests a one-credit work (Hardcover 2, at worst 4); a deep pass about
+  2 cents plus the style scout it requests.
 
 ## Catalog sources and the ISBN cross-check (ADR-075, ADR-083, GH #145/#201)
 - **Order** in the fast, format-completion and Flow-1 managers: Hardcover, Google Books, Open

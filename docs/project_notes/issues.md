@@ -12,6 +12,18 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-25 - GH #230: rebuild a work's details from a fresh scout (first piece)
+- **Status**: PR open; NOT REHEARSED. The rehearsal, the prod dry run, the apply and the queue
+  step each wait for the owner. The issue stays open: finding the affected works (its audit) is
+  not part of this.
+- **Description**: Operator tool for works that hold another book's details: a read-only dry
+  run that scouts each named work under its own Author credits, an apply pinned to the
+  report's SHA-256 that replaces the details, clears tropes, style rows and edition details,
+  and a paced `--queue` of fills and deep passes (ADR-109).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/230
+- **Notes**: Runbook `docs/runbooks/work-rebuild-230.md`. Contributors are never changed by it
+  (the author-credit repair owns that).
+
 ### 2026-12-25 - GH #322: alerts for a refused Hardcover key and for an edition fill given up on Hardcover
 - **Status**: PR open; applying the metrics and policies to prod (`infra/10-monitoring.sh`)
   waits for the owner. The issue stays open: its other items (pacing imports, `Retry-After`,
