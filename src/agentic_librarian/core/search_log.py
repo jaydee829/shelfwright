@@ -1,5 +1,5 @@
-"""Structured log lines for Gemini metering alerts (GH #193, ADR-089), and one for an
-operator (GH #304).
+"""Structured log lines for Gemini metering alerts (GH #193, ADR-089), one for an operator
+(GH #304), and one for the Hardcover alerts (GH #322, ADR-107).
 
 Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse into
 ``jsonPayload`` (``severity`` becomes the entry's severity):
@@ -23,6 +23,14 @@ Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse
   format and the result (``done``, ``empty`` or ``missing``). The response body is not in
   the request log, so without this line nobody can tell afterwards what a fill did; the
   edition sweep's runbook reads it (docs/runbooks/edition-fill-sweep-304.md). No reader.
+  A log-based metric counts the ``gave_up`` lines by ``reason`` (GH #322).
+* ``scout_request_failed`` (WARNING), one per request to a catalog source's API that got no
+  usable answer, after the HTTP retries: the ``source`` (the scout's class name), the ``kind``
+  of failure (``scouts/metadata_scout.py`` has the vocabulary) and the HTTP ``status`` when
+  the source answered with one. A log-based metric counts Hardcover's by ``kind``, which is
+  how a refused key is told from a rate limit (the key expired unnoticed from 2026-12-20 to
+  2026-12-23). Never the URL (Google Books carries its key there), a header, the error's
+  text or anything about the book asked for.
 
 The lines are written directly, not through ``logging``: the app configures no logging, and
 a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
@@ -41,6 +49,7 @@ GROUNDED_SEARCH = "grounded_search"
 MODEL_REROUTED = "gemini_model_rerouted"
 AUDIOBOOK_DISCARDED = "audiobook_answer_discarded_no_search"
 EDITION_COMPLETION = "edition_completion"
+SCOUT_REQUEST_FAILED = "scout_request_failed"
 
 _write_lock = threading.Lock()
 
@@ -116,6 +125,23 @@ def log_edition_completion(*, work_id: object, fmt: str, status: str, reason: st
         if reason is not None:
             fields["reason"] = reason
         _emit("INFO", EDITION_COMPLETION, fields)
+
+
+def log_scout_request_failed(*, source: str, kind: str, status: int | None) -> None:
+    """Write one ``scout_request_failed`` line. Never raises.
+
+    Args:
+        source: The scout that made the request, by class name (``HardcoverScout``).
+        kind: The kind of failure, from a fixed vocabulary (``scouts/metadata_scout.py``).
+        status: The HTTP status the request ended on. None, and left out of the line, when
+            the source sent no answer (a timeout, a refused connection) or the status is not
+            known at the place that writes the line.
+    """
+    with contextlib.suppress(Exception):  # the line must not change what the request answers
+        fields: dict[str, object] = {"source": source, "kind": kind}
+        if isinstance(status, int) and not isinstance(status, bool):
+            fields["status"] = status
+        _emit("WARNING", SCOUT_REQUEST_FAILED, fields)
 
 
 def response_model_version(response) -> str | None:

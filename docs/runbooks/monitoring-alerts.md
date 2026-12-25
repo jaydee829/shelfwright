@@ -1,13 +1,13 @@
 # Runbook: monitoring and alerts (GH #114, ADR-067)
 
-Operator-run. One email channel, one uptime check, two log-based metrics, thirteen alert
+Operator-run. One email channel, one uptime check, four log-based metrics, fifteen alert
 policies. Everything is defined in the repo and applied by `infra/10-monitoring.sh`; nothing
 is configured by hand in the console.
 
 - Policies: `infra/monitoring/policies/<key>.json` (one file per alert; `<key>` is also the
   policy's `policy_key` label and the anchor of its section below).
-- Log-based metrics: `infra/monitoring/log-metrics/<name>.yaml` (GH #193, ADR-089; the
-  metric's name is the file name). They are applied before the policies, because a PromQL
+- Log-based metrics: `infra/monitoring/log-metrics/<name>.yaml` (GH #193, ADR-089; GH #322,
+  ADR-107; the metric's name is the file name). They are applied before the policies, because a PromQL
   policy is refused when the metric it names does not exist yet.
 - Rollback and restore procedures: [`rollback.md`](rollback.md).
 
@@ -37,6 +37,8 @@ TS = <https://cloud.google.com/run/docs/troubleshooting>.
 | `sql-cpu` | CPU utilization > 90% for 15 min | `cloudsql.googleapis.com/database/cpu/utilization` (GAUGE DOUBLE, fraction) | Shared-core tier: bursts during imports are normal, a 15-minute plateau is not. | M-C |
 | `gemini-search-queries-daily` | more than 500 Gemini web searches in the last 24 h | log metric `gemini_search_queries` (DELTA DISTRIBUTION, one point per `grounded_search` line valued at its `search_queries`), PromQL on `_sum` | Gemini 3 grounding is billed per search: 5,000 a month free, then $14 per 1,000 (ADR-089). 500 a day would use the month in ten days. On the grounded scouts' Interactions transport the value is the search count the API reports; on generateContent paths (rollback transport, web_identify, ADK Explorer, style/trope jobs) it is a lower bound: Google can bill searches the response does not list. | PQ-A, PQ-M, PQ-C (below) |
 | `gemini-model-rerouted` | any `gemini_model_rerouted` line in the last hour | log metric `gemini_model_rerouted` (DELTA INT64, labels `requested_model`, `model_version`), PromQL | Google answering with another model is never expected: it is how the 2026-12-01 shutdown of gemini-2.5-flash went unnoticed for two weeks. | PQ-A, PQ-M, PQ-C |
+| `hardcover-key-refused` | any Hardcover request answered 401 or 403 in the last hour | log metric `hardcover_request_failed` (DELTA INT64, label `kind`; one point per `scout_request_failed` line whose `source` is `HardcoverScout`), PromQL on `kind="auth_refused"` | A refused key is never expected, and the service is near idle: the expiry of 2026-12-20 wrote three refused requests in three days, so any floor above one line would have missed it. A rate limit is another `kind` and cannot fire it. | PQ-A, PQ-M, PQ-C; "The Hardcover alerts" below |
+| `hardcover-fill-gave-up` | any edition fill given up in the last hour because Hardcover did not answer | log metric `edition_fill_gave_up` (DELTA INT64, label `reason`; one point per `edition_completion` line with `status: gave_up`), PromQL on `reason="hardcover_unavailable"` | A fill is given up only after 6 runs spread over at least 5 minutes, so one line already means a sustained outage and a reader's edition left empty. Its five 503s are under the floors of `run-5xx-ratio` (10) and `tasks-attempt-failures` (20). | PQ-A, PQ-M, PQ-C; "The Hardcover alerts" below |
 
 ### PromQL on the two log-based metrics (GH #193)
 
@@ -95,6 +97,102 @@ sum by (requested_model, model_version) (sum_over_time(logging_googleapis_com:us
 
 The 24 h window stays inside the 25 h limit for log-based metrics (PQ-L).
 
+### The Hardcover alerts (GH #322, ADR-107)
+
+Hardcover is the first source for every book's details, on one API key shared by chat,
+imports, edition fills and the operator tools. The key expired on 2026-12-20 and was replaced
+on 2026-12-23. In between, every Hardcover request was answered 401 and the app stored what
+the other sources gave. Nothing alerted.
+
+**The lines.** Two JSON lines on stdout (`core/search_log`), each counted by one metric:
+
+- `scout_request_failed` (WARNING), written by `APIScout._make_request` once per request that
+  got no usable answer, after the HTTP retries: `source` (`HardcoverScout`), `kind`, and
+  `status` when Hardcover answered with one. Kinds: `auth_refused` (401, 403), `rate_limited`
+  (429 on all four tries), `server_error` (5xx), `http_error` (another status), `timeout`,
+  `connection`, `bad_body` (not JSON), `not_graphql` (JSON with neither `data` nor `errors`),
+  `other`. Never the URL, a header, the error's text or the book asked for. Every path that
+  asks Hardcover writes it: a reader adding a book, an import row, a chat lookup, an edition
+  fill. The older text line (`Warning: HardcoverScout request failed: ...`) is still printed
+  beside it.
+- `edition_completion` (INFO) with `status: gave_up` and `reason: hardcover_unavailable`,
+  written by the completion endpoint on a fill's sixth run when Hardcover has not answered
+  any of them (GH #304).
+
+```promql
+# hardcover-key-refused (evaluated every 5 minutes)
+sum(sum_over_time(logging_googleapis_com:user_hardcover_request_failed{monitored_resource="cloud_run_revision",kind="auth_refused"}[1h])) > 0
+  or sum(sum_over_time(logging_googleapis_com:user_hardcover_request_failed{monitored_resource="cloud_run_job",kind="auth_refused"}[1h])) > 0
+
+# hardcover-fill-gave-up (evaluated every 5 minutes)
+sum(sum_over_time(logging_googleapis_com:user_edition_fill_gave_up{monitored_resource="cloud_run_revision",reason="hardcover_unavailable"}[1h])) > 0
+  or sum(sum_over_time(logging_googleapis_com:user_edition_fill_gave_up{monitored_resource="cloud_run_job",reason="hardcover_unavailable"}[1h])) > 0
+```
+
+**What the prod log held** (read on 2026-12-25, the 30 days before; the old text lines):
+
+| When (UTC) | Lines | What |
+|---|---|---|
+| 2026-12-20 21:27 and 21:28 | 2 | 401, the expired key |
+| 2026-12-22 01:28 | 1 | 401, the expired key |
+| 2026-12-25 02:09 | 9 | 429, the edition sweep that ran its 35 fills at once |
+
+No other Hardcover failure, no `Hardcover GraphQL errors` line, and 54 `edition_completion`
+lines (51 `done`, 3 `empty`).
+
+**`hardcover-key-refused` fires** on one refused request. The check runs every 5 minutes over
+the last hour, so the email follows the first refused request by about 10 minutes (5 minutes
+of evaluation plus the time a log line takes to reach the metric; reasoned, not measured). In
+December the email would have been sent at about 21:40 UTC on 2026-12-20, three days before
+the key was replaced, and again after the request of 2026-12-22. **It does not fire** on any number of
+rate-limited requests (the 9 of 2026-12-25, or the hundreds a large import can produce: they
+are `rate_limited`), on timeouts or server errors, or on a Google Books failure (another
+`source`).
+
+**`hardcover-fill-gave-up` fires** on one fill given up for `hardcover_unavailable`. A fill
+is redelivered 10, 20, 40, 80 and 160 s after the run before at the soonest (the queue's 10 s
+minimum backoff, doubling), so its 6 runs span at least 310 s plus the runs themselves: about
+6 minutes when rate-limited (6 s a run), 10 to 15 minutes when its requests time out (46 to
+92 s a run). **It does not fire** when Hardcover answers any of the 6 runs:
+
+- a rate limit that clears within 5 minutes, such as the burst of 2026-12-25 (nine requests
+  refused inside one minute);
+- a paced edition sweep (one fill every 30 s is about 4 Hardcover requests a minute, against
+  the 60 allowed);
+- an import that keeps Hardcover over its limit for less than about 4 minutes: a fill queued
+  when it starts gets its sixth run 310 s later, after the import has ended and the last
+  counted minute has passed.
+
+It **can** fire during an import that keeps Hardcover over its limit for more than 5 minutes
+while a fill is waiting (the import queue may dispatch up to 120 rows a minute, with two
+Hardcover requests for each new work, against the 60 requests a minute Hardcover allows). Then an edition really was left empty and the sweep is needed,
+which is what the alert is for. The import's own rate-limited requests never page.
+
+**What neither alert can see:**
+
+- **An expired key that nothing has used yet.** Both alerts read what the app's own requests
+  met. On a quiet day the email follows the first refused request, not the expiry. A
+  scheduled probe was not built (ADR-107).
+- **A rate limit, a timeout or a Hardcover outage that only meets the fast pass** (a reader
+  adding a book, an import, a chat lookup). Those requests are counted (`kind`), and the book
+  is stored from the other sources, but nothing pages: on a service this quiet no count
+  separates a three-day outage (3 lines) from one busy import (hundreds in minutes). It pages
+  only once it makes an edition fill give up.
+- **A failure Hardcover reports inside a GraphQL answer** (HTTP 200 with `errors`, or
+  `data: null`). The scout reads it as "no record" and writes no `scout_request_failed`
+  line. `errors` still writes the text line `Hardcover GraphQL errors: ...` (none in the 30
+  days read). The December expiry was an HTTP 401, which is counted.
+- **A deployment with no key.** A scout without `HARDCOVER_API_KEY` asks nothing and writes
+  nothing. deploy.yml mounts the secret on the service unconditionally and a missing secret
+  fails the deploy, so this needs a service or job set up another way.
+- **A fill given up for another cause** (redelivered more than five times; `gave_up` with no
+  reason). It is counted under an empty `reason` and not alerted on.
+- **The operator tools.** A dry run or repair started from the WSL shell writes these lines
+  to that terminal, not to Cloud Logging.
+- **A 2xx body of exactly `{}`**: it cannot be told from a failure already counted, so it
+  writes no second line (the fill still treats it as "did not answer").
+- **Anything before the metrics exist.** A log-based metric counts from its creation.
+
 Not built, and why:
 
 - **Oldest-task age**: Cloud Tasks publishes four metrics (`api/request_count`,
@@ -125,9 +223,16 @@ in the repo. Use an inbox you actually read on your phone.
 Re-running is safe and is how changes are rolled out: the script finds the channel by
 address, the uptime check by its display name `shelfwright-health`, each log metric by its
 name and each policy by its `policy_key` label, then **updates in place**. It refuses to
-continue if two policies carry the same key. The two log metrics were first created by hand
-on 2026-12-14 with exactly the definitions in the files, so the first scripted apply updates
-them to the same values (`test_log_metric_files_converge_to_the_live_definitions` pins this).
+continue if two policies carry the same key. The two Gemini log metrics were first created
+by hand on 2026-12-14 with exactly the definitions in the files, so the first scripted apply
+updates them to the same values (`test_log_metric_files_converge_to_the_live_definitions`
+pins this). The two Hardcover log metrics (GH #322) are created by the first apply after
+that change, and their two policies after them. If a policy is refused because its metric is
+not known yet, wait a minute and re-run: what exists is updated in place.
+
+The Hardcover metrics count lines only the code of GH #322 writes (`scout_request_failed`),
+so apply after that code is deployed, or the key alert has nothing to count. Applying first
+is harmless: the metrics stay at zero.
 
 If apply stops at one policy (the API rejected a filter, see section 6), fix that file and
 re-run: the ones already created are updated, not duplicated.
@@ -142,8 +247,8 @@ gcloud beta monitoring channels list --format='table(displayName,type,verificati
 gcloud logging metrics list --format='table(name,metricDescriptor.valueType,filter)'
 ```
 
-Expect 1 check, 13 policies, 1 channel, and the 2 log metrics `gemini_search_queries` and
-`gemini_model_rerouted`. Then:
+Expect 1 check, 15 policies, 1 channel, and the 4 log metrics `gemini_search_queries`,
+`gemini_model_rerouted`, `hardcover_request_failed` and `edition_fill_gave_up`. Then:
 
 1. Console > Monitoring > Uptime checks > `shelfwright-health`: all regions green within
    ~10 minutes.
@@ -158,6 +263,25 @@ Expect 1 check, 13 policies, 1 channel, and the 2 log metrics `gemini_search_que
    gcloud logging read "$(python3 -c "import json;print(json.load(open('infra/monitoring/policies/run-revision-failed.json'))['conditions'][0]['conditionMatchedLog']['filter'].replace('\${SERVICE}','librarian-api'))")" \
      --freshness=30d --limit=5 --format='value(timestamp,logName,textPayload,protoPayload.status.message)'
    ```
+
+4. Check the Hardcover key alert end to end (GH #322; **this writes one log entry to prod
+   and sends one alert email, so it needs the owner's go-ahead**; not run by the author). It
+   writes a line shaped like the scout's, on the service's resource type, under a log name of
+   its own:
+
+   ```bash
+   gcloud logging write shelfwright-alert-test \
+     '{"message":"scout_request_failed","source":"HardcoverScout","kind":"auth_refused","status":401}' \
+     --payload-type=json --severity=WARNING --project=agentic-librarian-prod \
+     --monitored-resource-type=cloud_run_revision \
+     --monitored-resource-labels=project_id=agentic-librarian-prod,service_name=librarian-api,revision_name=alert-test,configuration_name=librarian-api,location=us-central1
+   ```
+
+   Expect the email "Hardcover refused Shelfwright's API key in the last hour" within about
+   10 minutes, and the incident to close by itself a little over an hour later. Nothing in
+   the app reads this log, and no key is touched. For `hardcover-fill-gave-up` the same
+   command with `'{"message":"edition_completion","status":"gave_up","reason":"hardcover_unavailable","work_id":"alert-test","format":"ebook"}'`
+   and `--severity=INFO`.
 
 ## 4. Change, silence, remove
 
@@ -256,8 +380,9 @@ of quota - pause the queue until it recovers. 401/403: the invoker service accou
 OIDC audience changed (`infra/08-cloud-tasks.sh`, deploy.yml `ENRICH_*`).
 503 on `/internal/complete-edition` (GH #304): Hardcover did not answer an edition fill;
 the fill stored nothing and its `edition_completion` log line says `source_unavailable`,
-`reason: hardcover_unavailable`. Find the cause in the "HardcoverScout request failed"
-lines (`429`: over its 60 requests a minute; `401`: the key was refused or has expired).
+`reason: hardcover_unavailable`. Find the cause in the `scout_request_failed` lines (the
+query is under `hardcover-fill-gave-up` below; `rate_limited`: over its 60 requests a minute;
+`auth_refused`: the key was refused or has expired, and `hardcover-key-refused` fires).
 Do NOT pause the queue for these: each fill makes no model call on such a run and
 gives up after its sixth, and if an edition sweep is running
 (`edition-fill-sweep-304.md`), a paused queue releases its scheduled fills together when
@@ -345,6 +470,82 @@ On 2026-12-01 Google shut down `gemini-2.5-flash` and silently answered our call
 The grounded budgets count usage rows by the **requested** model name, so they keep working
 during a reroute; what changes is cost and behaviour.
 
+<a id="hardcover-key-refused"></a>
+### hardcover-key-refused - Hardcover refused the API key
+
+Hardcover answered at least one request 401 or 403 in the last hour. While the key is
+refused, new books are stored from the lower-priority sources and edition fills store nothing
+and give up. The expiry of 2026-12-20 went unnoticed for three days; this alert is that
+signal. What it cannot see: section 1, "The Hardcover alerts".
+
+1. **Read the lines** (last day, by kind and status; `auth_refused 401` is the key):
+
+   ```bash
+   gcloud logging read 'jsonPayload.message="scout_request_failed" AND jsonPayload.source="HardcoverScout"' \
+     --project=agentic-librarian-prod --freshness=1d --limit=1000 \
+     --format='value(jsonPayload.kind,jsonPayload.status)' | sort | uniq -c | sort -rn
+   ```
+
+2. **Test the key the service uses** (one request; prints only the HTTP status; the key goes
+   from Secret Manager to curl through a pipe and is never shown; not run by the author):
+
+   ```bash
+   gcloud secrets versions access latest --secret=librarian-hardcover-key --project=agentic-librarian-prod \
+     | sed 's/^/Authorization: Bearer /' \
+     | curl -sS -o /dev/null -w '%{http_code}\n' https://api.hardcover.app/v1/graphql \
+         -H 'Content-Type: application/json' -H @- -d '{"query":"{ __typename }"}'
+   ```
+
+   `200`: the key is accepted now; nothing to replace, watch whether the lines go on. `401`
+   or `403`: replace it.
+3. **Replace the key.** Create a new one in Hardcover's account settings (the Hardcover API
+   page). Store it without a `Bearer ` prefix (the app adds it):
+
+   ```bash
+   read -rsp 'New Hardcover API key: ' K; echo
+   printf '%s' "$K" | gcloud secrets versions add librarian-hardcover-key --project=agentic-librarian-prod --data-file=-
+   unset K
+   ```
+
+   Cloud Run reads a `:latest` secret when an instance starts, so a running instance keeps
+   the old key. Start a new revision: Actions > "Deploy to Cloud Run" > Run workflow, on
+   `main`. Then repeat step 2 and expect `200`. Put the same key in the local `.env`.
+4. **Afterwards.** Editions whose fill was given up during the outage are still empty
+   (`hardcover-fill-gave-up` below lists them). Run the edition sweep:
+   [`edition-fill-sweep-304.md`](edition-fill-sweep-304.md). Books first stored while the key
+   was refused keep the other sources' details; no tool re-reads those.
+
+<a id="hardcover-fill-gave-up"></a>
+### hardcover-fill-gave-up - an edition fill gave up on Hardcover
+
+At least one edition fill ran its 6 runs, over 5 minutes or more, without an answer from
+Hardcover, and was given up. The edition the reader chose has no details until the edition
+sweep is run.
+
+1. **Which editions, and why Hardcover did not answer:**
+
+   ```bash
+   gcloud logging read 'jsonPayload.message="edition_completion" AND jsonPayload.status="gave_up"' \
+     --project=agentic-librarian-prod --freshness=1d --limit=200 \
+     --format='value(timestamp,jsonPayload.work_id,jsonPayload.format,jsonPayload.reason)'
+   gcloud logging read 'jsonPayload.message="scout_request_failed" AND jsonPayload.source="HardcoverScout"' \
+     --project=agentic-librarian-prod --freshness=1d --limit=1000 \
+     --format='value(timestamp,jsonPayload.kind,jsonPayload.status)'      | awk -F'	' '{print substr($1,1,13), $2, $3}' | sort | uniq -c
+   ```
+
+   The second command counts the failed requests by hour (UTC), kind and status.
+2. **By kind.** `auth_refused`: the key; go to `hardcover-key-refused`. `rate_limited`: more
+   than 60 requests a minute on the shared key; look for an import draining
+   (`gcloud tasks queues describe librarian-import --location us-central1`) or an operator
+   tool running, and wait for it to end. `timeout`, `connection`, `server_error`: Hardcover
+   itself; nothing to fix here. No failed-request line at all: the body was `{}` or the
+   lines are older than the query looks.
+3. **Do not pause the queue.** A given-up fill is not retried, and a fill still being
+   redelivered makes no model call on such a run.
+4. **When Hardcover answers again**, run the edition sweep; its dry run plans every edition
+   that is still empty, the given-up ones included:
+   [`edition-fill-sweep-304.md`](edition-fill-sweep-304.md).
+
 ## 6. What was not validated
 
 Nothing in this change has been applied to GCP. Checked offline: the script passes
@@ -383,6 +584,16 @@ Only the first real apply can confirm:
    measurement on other DELTA metrics (section 1), not on these two.
 9. **`logging metrics update --config-from-file`** with the same definition as the live
    metric is expected to be a no-op; it was not run.
+10. **The two Hardcover metrics and policies (GH #322)** have not been created. Checked
+    offline: each metric's filter matches the lines the real scout and the real completion
+    endpoint write, and nothing else they write; each policy's label matcher names a value
+    the code writes; the kinds were read from a real 401, 403, 429 and 5xx served by a local
+    HTTP server through the scout's own session. Only the apply can confirm that the API
+    accepts the two metrics and the two queries, that a string label extracted from a missing
+    field is empty (the LogMetric reference says so; the alert does not depend on it), and how
+    long a line takes to reach the metric. Section 3 step 4 checks the key alert end to end.
+    The step 2 `curl` under `hardcover-key-refused` (`-H @-`, the `__typename` query) was
+    written without running it.
 
 ## 7. Cost
 
@@ -390,12 +601,12 @@ Only the first real apply can confirm:
   first 1,000,000 per project are free (<https://cloud.google.com/stackdriver/pricing>).
 - Alert policies: free today. The pricing page announces charging "no sooner than
   September 1, 2027": $0.35 per month per metric condition (log-match conditions are not
-  metric conditions) plus $0.50 per million points read. This set has twelve metric
-  conditions (the two PromQL conditions assumed to count as metric conditions), about
-  $4.20 a month then. The search alert is evaluated hourly, not every 30 s, because each
+  metric conditions) plus $0.50 per million points read. This set has fourteen metric
+  conditions (the four PromQL conditions assumed to count as metric conditions), about
+  $4.90 a month then. The search alert is evaluated hourly, not every 30 s, because each
   evaluation reads a full 24 h of points.
-- The two log-based metrics are billed as Monitoring ingestion. They write at most one point
+- The four log-based metrics are billed as Monitoring ingestion. They write at most one point
   per minute per label combination, and only in minutes with a matching line; that volume
-  was not priced.
+  was not priced. The two Hardcover metrics have at most nine and two label values.
 - The probes also keep one instance warm most of the time (see ADR-067 on min-instances):
   about 52,560 billed requests a month of ~100 ms each, inside the Cloud Run free tier.

@@ -6379,3 +6379,102 @@ again the same day. The table is the second measurement; the first is given belo
   counts as its own format; four cases keep the `judge` tag without a case note; re-running
   `label --comparison` rewrites the shared `owner.preference` instruction to the newest
   comparison name.
+
+### ADR-107: A refused Hardcover key and an edition fill given up on Hardcover each send an alert, from one countable log line per failed catalog request (2026-12-25)
+
+**Context:**
+- GH #322. Hardcover is the first source for every book's details, on one API key shared by
+  chat, imports, edition fills and the operator tools. The key expired on 2026-12-20 and was
+  replaced on 2026-12-23; every request in between was answered 401, the app stored what the
+  other sources gave, and nothing alerted.
+- The prod log for the 30 days to 2026-12-25 (read-only) holds the whole signal: three 401
+  lines (2026-12-20 21:27 and 21:28 UTC, 2026-12-22 01:28 UTC) and nine 429 lines in one
+  minute (2026-12-25 02:09 UTC, the edition sweep that ran its fills at once). The service
+  is near idle, so an outage is a handful of lines and one busy hour is many more.
+- A failed request was one text line, `Warning: HardcoverScout request failed: <the error>`.
+  A filter can match it, but only by the wording of two libraries' error messages, and for
+  Google Books the same text holds the request URL with the key in it.
+- Since PR #321 an edition fill whose Hardcover did not answer stores nothing, answers 503,
+  and on its sixth run is given up with an `edition_completion` line (`gave_up`,
+  `reason: hardcover_unavailable`). One such fill is five 503s: under `run-5xx-ratio`'s
+  floor of 10 and `tasks-attempt-failures`' floor of 20.
+
+**Decision:**
+- **One JSON line per failed request.** `APIScout._make_request` writes
+  `scout_request_failed` (WARNING; `core/search_log`) beside the text line: `source` (the
+  scout's class name), `kind`, and `status` when the source answered. Kinds:
+  `auth_refused` (401, 403), `rate_limited` (429), `server_error` (5xx), `http_error`,
+  `timeout`, `connection`, `bad_body`, `other`; `HardcoverScout._graphql` adds
+  `not_graphql` for a 2xx JSON body with neither `data` nor `errors`, the one failure the
+  request layer cannot see. The kind comes from the response's status, or, when the
+  session's retries were spent on a 429 or 5xx, from the status in urllib3's
+  `too many <status> error responses` (the RetryError carries no response). Never the URL,
+  a header, the error's text or the book asked for. Writing the line never changes what the
+  request answers.
+- **Two log-based metrics** (`infra/monitoring/log-metrics/`): `hardcover_request_failed`
+  (the lines whose `source` is `HardcoverScout`, label `kind`) and `edition_fill_gave_up`
+  (`edition_completion` lines with `status: gave_up`, label `reason`).
+- **Two PromQL policies**, each "more than 0 in the last hour", evaluated every 5 minutes,
+  on both resources, as `gemini-model-rerouted` is:
+  `hardcover-key-refused` (ERROR) on `kind="auth_refused"`, and `hardcover-fill-gave-up`
+  (WARNING) on `reason="hardcover_unavailable"`.
+- **Why a floor of one line.** For the key: a refused key is never expected, and December's
+  outage was three lines in three days. For the fill: a fill is given up only after 6 runs
+  spread over at least 310 s (10 + 20 + 40 + 80 + 160 s between them), so one line already
+  says Hardcover did not answer for five minutes and a reader's edition was left empty.
+- **Why a rate limit does not page.** It is another `kind`, so the key alert cannot see it
+  however many requests are refused. It reaches the fill alert only by outlasting all 6 runs
+  of one fill. The burst of 2026-12-25 (one minute) would not have; a paced sweep (about 4
+  requests a minute) does not cause one; an import that keeps Hardcover over its 60
+  requests a minute for more than 5 minutes while a fill waits can, and then an edition
+  really is empty.
+
+**Alternatives considered:**
+- A metric or log-match policy on the existing text line -> rejected: it matches library
+  wording that an upgrade can change without a test failing, and cannot be filtered by kind
+  without more of the same.
+- One alert on any failed Hardcover request above a count -> rejected: on this service no
+  count separates a three-day outage (3 lines) from one large import (hundreds of
+  rate-limited lines in minutes).
+- The fill alert alone (the line PR #321 added) -> rejected as the only signal: it sees edition
+  fills, not the fast pass, imports or chat lookups, and a dead key would be noticed only when
+  a reader next chose a new format. Kept as the second alert because it is the one signal of
+  an outage that is not the key.
+- A log-match (`conditionMatchedLog`) policy on the new line -> rejected: it would work, but
+  the metric also gives a count by kind to chart (GH #322's rate-limit questions), and the
+  PromQL form is the one the Gemini alerts already use and the tests already check.
+- A scheduled probe that asks Hardcover something every hour, so an expired key is noticed
+  before anyone uses it -> not built: a new scheduled job or a second copy of the key in an
+  uptime check, for a gap that costs nothing until the first request is refused.
+- Raising the fill alert's floor so an import can never fire it -> rejected: one given-up
+  fill on a quiet day is exactly the case GH #322 records as unnoticed.
+
+**Consequences / residuals:**
+- **Nothing here has been applied.** The definitions are validated offline
+  (`test_monitoring_wiring.py`, `test_scout_request_log.py`); the Monitoring API is the only
+  validator of the metrics and queries. The alerts count nothing until both the code is
+  deployed and `infra/10-monitoring.sh` is applied (owner's go-ahead), and nothing before
+  that moment.
+- An expired key is noticed at the first refused request, not at the expiry. The email
+  follows that request by about 10 minutes (reasoned from the 5-minute evaluation, not
+  measured).
+- Not seen by either alert: a failure Hardcover reports inside a GraphQL answer (HTTP 200
+  with `errors`, or `data: null`; still read as "no record", no line); a deployment with no
+  `HARDCOVER_API_KEY` (the scout asks nothing); a rate limit, timeout or outage that only
+  meets the fast pass (counted by kind, never paged); a fill given up for another cause
+  (counted under an empty `reason`); requests the operator tools make from a shell (their
+  lines go to that terminal); a 2xx body of exactly `{}` (not counted a second time).
+- An import that rate-limits Hardcover for more than five minutes can page through the fill
+  alert (above). GH #322's other items (pacing the import, honouring `Retry-After`, telling
+  the fast pass about an outage) are not part of this change.
+- The lines share stdout with `print`, which writes its text and its newline separately: a
+  line written by another thread between the two is glued to that text and is not parsed
+  as JSON, so it is not counted. This holds for every `core/search_log` line. It needs two
+  threads writing in the same instant, and each alert needs only one line counted.
+- A 403 is counted as `auth_refused`. Whether Hardcover ever answers 403 for something other
+  than the key is not known; the runbook's first step tests the key before replacing it.
+- The text line is unchanged, so for Google Books it still prints the request URL, which
+  carries that key, when a request fails (none in the 30 days read). Found here, not fixed
+  here.
+- Two more metric conditions when alert policies start to be billed (2027-09-01 at the
+  earliest): fourteen in all, about $4.90 a month.

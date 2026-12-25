@@ -1,0 +1,16 @@
+# Log-based metric (GH #322, ADR-107), applied by infra/10-monitoring.sh. The metric's name is
+# this file's basename. Counts the `edition_completion` lines with status `gave_up`
+# (api/internal.py complete_edition, core/search_log), by reason. The alert
+# hardcover-fill-gave-up reads reason="hardcover_unavailable" only; a fill given up after too
+# many redeliveries for another cause has no `reason` field, which extracts as "".
+description: "An edition fill the completion endpoint gave up, by reason (GH #322, ADR-107). reason hardcover_unavailable = Hardcover did not answer any of its six runs; an empty reason = redelivered more than five times for another cause."
+filter: 'resource.type=("cloud_run_revision" OR "cloud_run_job") AND jsonPayload.message="edition_completion" AND jsonPayload.status="gave_up"'
+labelExtractors:
+  reason: "EXTRACT(jsonPayload.reason)"
+metricDescriptor:
+  metricKind: DELTA
+  valueType: INT64
+  unit: "1"
+  labels:
+    - key: reason
+      valueType: STRING

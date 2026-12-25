@@ -205,10 +205,14 @@ This file tracks important project configuration, constants, and environment det
   `shelfwright-health` (HTTPS `shelfwright.app/health`, every 5 min, 30 s timeout, SSL validated)
   and the alert policies in `infra/monitoring/policies/*.json`. Alert address = operator-supplied
   `ALERT_EMAIL`; it is stored only in the channel, never in the repo.
-- **Policies (key = file name = `policy_key` label)**: `uptime-health`, `uptime-ssl-expiry`,
-  `run-5xx-ratio`, `run-memory`, `run-instance-terminated`, `run-revision-failed`,
-  `tasks-queue-depth`, `tasks-attempt-failures`, `sql-disk`, `sql-connections`, `sql-cpu`.
-  Thresholds, sources and what to do for each: `docs/runbooks/monitoring-alerts.md`.
+- **Policies (key = file name = `policy_key` label)**, fifteen in the repo: `uptime-health`,
+  `uptime-ssl-expiry`, `run-5xx-ratio`, `run-memory`, `run-instance-terminated`,
+  `run-revision-failed`, `tasks-queue-depth`, `tasks-attempt-failures`, `sql-disk`,
+  `sql-connections`, `sql-cpu`; since 2026-12-14 `gemini-search-queries-daily` and
+  `gemini-model-rerouted` (ADR-089); since GH #322 `hardcover-key-refused` and
+  `hardcover-fill-gave-up` (ADR-107, below). Four log-based metrics in
+  `infra/monitoring/log-metrics/`. Thresholds, sources and what to do for each:
+  `docs/runbooks/monitoring-alerts.md`.
 - **Change an alert**: edit the JSON, merge, re-run the script (updates in place). Silence with
   Snooze in the console, not by disabling (the next apply re-enables). The script never deletes.
 - **Rollback**: `gcloud run services update-traffic librarian-api --region us-central1
@@ -223,6 +227,19 @@ This file tracks important project configuration, constants, and environment det
   uptime check, 11 policies, all enabled). Email delivery was confirmed with a temporary
   always-true policy, since deleted. Not yet observed: the two log-match policies firing on a
   real event. Rollback and restore are unrehearsed (`rollback.md` section 6).
+- **Hardcover alerts (ADR-107, GH #322; in the repo since 2026-12-25, NOT applied until the
+  owner runs `infra/10-monitoring.sh`)**: every failed request to a catalog source's API writes
+  one JSON line, `jsonPayload.message="scout_request_failed"`, with `source`
+  (`HardcoverScout`, `GoogleBooksScout`), `kind` (`auth_refused` for 401/403, `rate_limited`
+  for 429, `server_error`, `http_error`, `timeout`, `connection`, `bad_body`, `not_graphql`,
+  `other`) and `status`; never a URL or key. Metrics `hardcover_request_failed` (label
+  `kind`) and `edition_fill_gave_up` (label `reason`). `hardcover-key-refused` fires on one
+  `auth_refused` line in an hour, `hardcover-fill-gave-up` on one fill given up for
+  `hardcover_unavailable` in an hour. A rate limit pages only if it outlasts all 6 runs of a
+  fill (5 minutes or more). Not seen: an expired key before its first use, a failure inside a
+  GraphQL answer, a deployment with no key. Replacing the key (secret
+  `librarian-hardcover-key`, then a new revision): runbook `monitoring-alerts.md`,
+  `hardcover-key-refused`.
 
 ## To Read list (ADR-070, GH #160/#129, 2026-12-10)
 - **Table**: `to_read` (state `saved | reading | finished | removed`; source

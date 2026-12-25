@@ -1,0 +1,28 @@
+{
+  "displayName": "shelfwright: an edition fill gave up because Hardcover did not answer",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "hardcover-fill-gave-up"
+  },
+  "severity": "WARNING",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "A Shelfwright edition fill was given up because Hardcover did not answer",
+    "content": "At least one edition fill in the last hour was given up because Hardcover did not answer on any of its 6 runs (edition_completion log line with status gave_up and reason hardcover_unavailable). The queue spaces those runs over at least 5 minutes (10, 20, 40, 80 and 160 seconds apart), so for that long Hardcover was rate-limiting, timing out, down or refusing the key. The edition the reader chose has no details, and nothing fills it until the edition sweep is run.\n\nThis alert does not fire for a fill that Hardcover answers on a later run, however many 503s came first, nor for a fill given up for another cause (gave_up with no reason).\n\n**What to do.** Find the cause in the failed-request lines (the runbook has the query): auth_refused is the key (the hardcover-key-refused alert will have fired too); rate_limited is more than Hardcover's 60 requests a minute on the shared key, usually an import or an operator tool running at the same time; timeout, connection or server_error is Hardcover itself. Do not pause the queue: a given-up fill is not retried, and a fill still being redelivered makes no model call. When Hardcover answers again, run the edition sweep, which plans every edition that is still empty: docs/runbooks/edition-fill-sweep-304.md.\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#hardcover-fill-gave-up"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "conditions": [
+    {
+      "displayName": "Edition fills given up because Hardcover did not answer in the last hour above 0",
+      "conditionPrometheusQueryLanguage": {
+        "query": "sum(sum_over_time(logging_googleapis_com:user_edition_fill_gave_up{monitored_resource=\"cloud_run_revision\",reason=\"hardcover_unavailable\"}[1h])) > 0 or sum(sum_over_time(logging_googleapis_com:user_edition_fill_gave_up{monitored_resource=\"cloud_run_job\",reason=\"hardcover_unavailable\"}[1h])) > 0",
+        "duration": "0s",
+        "evaluationInterval": "300s"
+      }
+    }
+  ]
+}

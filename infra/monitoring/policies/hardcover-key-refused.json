@@ -1,0 +1,28 @@
+{
+  "displayName": "shelfwright: Hardcover refused the API key",
+  "userLabels": {
+    "managed_by": "infra-10-monitoring",
+    "policy_key": "hardcover-key-refused"
+  },
+  "severity": "ERROR",
+  "enabled": true,
+  "combiner": "OR",
+  "documentation": {
+    "mimeType": "text/markdown",
+    "subject": "Hardcover refused Shelfwright's API key in the last hour",
+    "content": "At least one request to Hardcover in the last hour was answered 401 or 403: Hardcover refused the API key (scout_request_failed log line with source HardcoverScout and kind auth_refused; the line's status says which). A rate limit (429), a timeout or a server error does not fire this alert.\n\nHardcover is the first source for every book's details, on one key shared by chat, imports and edition fills. While the key is refused, new books are stored from the lower-priority sources, and an edition fill stores nothing and is given up after 6 runs. This is how the key's expiry went unnoticed from 2026-12-20 to 2026-12-23: three refused requests in three days, and nothing alerted.\n\n**What to do.** Read the lines and test the key (the runbook has both commands). If the key is refused: create a new one in Hardcover's account settings, add it as a new version of the secret librarian-hardcover-key, and start a new revision, because running instances keep the old value (commands in the runbook). If the test shows the key is accepted, there is nothing to replace: watch whether the lines go on.\n\n**Afterwards.** An edition whose fill was given up during the outage stays empty until the edition sweep is run (docs/runbooks/edition-fill-sweep-304.md). Books first stored while the key was refused keep the other sources' details.\n\nThe incident closes by itself about an hour after the last refused request; a later one opens a new incident.\n\nRunbook: https://github.com/jaydee829/shelfwright/blob/main/docs/runbooks/monitoring-alerts.md#hardcover-key-refused"
+  },
+  "notificationChannels": [
+    "${NOTIFICATION_CHANNEL}"
+  ],
+  "conditions": [
+    {
+      "displayName": "Hardcover requests refused with 401 or 403 in the last hour above 0",
+      "conditionPrometheusQueryLanguage": {
+        "query": "sum(sum_over_time(logging_googleapis_com:user_hardcover_request_failed{monitored_resource=\"cloud_run_revision\",kind=\"auth_refused\"}[1h])) > 0 or sum(sum_over_time(logging_googleapis_com:user_hardcover_request_failed{monitored_resource=\"cloud_run_job\",kind=\"auth_refused\"}[1h])) > 0",
+        "duration": "0s",
+        "evaluationInterval": "300s"
+      }
+    }
+  ]
+}
