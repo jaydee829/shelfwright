@@ -12,16 +12,18 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import replace
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
 from google.api_core.exceptions import DeadlineExceeded, PermissionDenied
 from sqlalchemy.dialects import postgresql
 
+from agentic_librarian.api import internal
 from agentic_librarian.enrichment import tasks, two_phase
 from agentic_librarian.etl import edition_fill_sweep as sweep
 from agentic_librarian.etl import report_store
+from agentic_librarian.scouts import metadata_scout
 from agentic_librarian.scouts.metadata_scout import HardcoverScout
 
 QUEUE = "projects/p/locations/us-central1/queues/librarian-enrich"
@@ -36,6 +38,8 @@ QUEUE_ENV = {
 DATABASE = "db.example:5432/catalog"
 # The one moment the tool reads its clock at (`sweep._now`, replaced for every test here).
 NOW = datetime(2026, 12, 25, 2, 9, 0, tzinfo=UTC)
+# What the fake connection of the read-seam tests answers for the database's clock.
+DATABASE_NOW = datetime(2026, 12, 25, 2, 9, 1, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
@@ -213,6 +217,8 @@ class _Connection:
         self.sent.append(sql)
         if sql == "SHOW transaction_read_only":
             return SimpleNamespace(scalar=lambda: self.read_only)
+        if sql == "SELECT now() AS now_1":
+            return SimpleNamespace(scalar=lambda: DATABASE_NOW)
         return []
 
     def rollback(self):
@@ -227,13 +233,15 @@ def test_the_snapshot_is_read_in_a_read_only_transaction_that_is_rolled_back():
 
     snapshot = sweep.load_snapshot(SimpleNamespace(connect=lambda: connection))
 
-    assert snapshot == sweep.Snapshot(editions=(), reading_gaps=())
+    # The database's own clock comes back with the rows: the apply counts its schedule from it.
+    assert snapshot == sweep.Snapshot(editions=(), reading_gaps=(), read_at=DATABASE_NOW)
     assert connection.sent[:2] == [
         "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY",
         "SHOW transaction_read_only",
     ]
-    assert len(connection.sent) == 4  # the two reads, and nothing else
+    assert len(connection.sent) == 5  # the two reads and the clock, and nothing else
     assert all(sql.startswith("SELECT ") for sql in connection.sent[2:])
+    assert connection.sent.count("SELECT now() AS now_1") == 1
     assert (connection.rolled_back, connection.committed) == (1, 0)
 
 
@@ -556,12 +564,14 @@ def _tasks(*editions: sweep.EditionState, interval: int = 30) -> list[tuple]:
 def catalog(monkeypatch):
     """The database, as the tool's one read seam returns it. `editions` and `gaps` can be
     changed between a dry run and an apply; `loads` counts the reads; `host` is the address
-    the tool believes it is connected to."""
-    state = SimpleNamespace(editions=list(SNAPSHOT.editions), gaps=[GAP], loads=0, host="db.example")
+    the tool believes it is connected to; `database_now` is the database's own clock at the read."""
+    state = SimpleNamespace(editions=list(SNAPSHOT.editions), gaps=[GAP], loads=0, host="db.example", database_now=NOW)
 
     def _load(engine):
         state.loads += 1
-        return sweep.Snapshot(editions=tuple(state.editions), reading_gaps=tuple(state.gaps))
+        return sweep.Snapshot(
+            editions=tuple(state.editions), reading_gaps=tuple(state.gaps), read_at=state.database_now
+        )
 
     def _manager():
         engine = SimpleNamespace(
@@ -980,7 +990,9 @@ def test_the_apply_gives_each_fill_its_own_start_time_and_says_when_the_last_one
     assert f"  {editions[0].edition_id}  work {editions[0].work_id}  ebook  runs at once" in out
     assert f"  {editions[1].edition_id}  work {editions[1].work_id}  audiobook  runs at 2026-12-25T02:09:30Z" in out
     assert f"  {editions[2].edition_id}  work {editions[2].work_id}  paperback  runs at 2026-12-25T02:10:00Z" in out
-    assert "is still empty until its fill has run" in out[out.index("QUEUED") :]
+    closing = out[out.index("QUEUED") :]
+    assert "is still empty until its fill has run" in closing
+    assert "until the queue lists no complete-edition task" in closing
 
 
 def test_the_interval_is_the_operators_to_set_on_the_apply(catalog, queue, tmp_path, capsys):
@@ -1074,9 +1086,13 @@ def test_the_interval_is_not_part_of_the_report(catalog, queue, tmp_path):
     assert not [key for key in payload if "interval" in key or "schedule" in key]
 
 
-@pytest.mark.parametrize("interval", ["0", "-30"])
+@pytest.mark.parametrize("interval", ["0", "-30", "1", "9"])
 @pytest.mark.parametrize("mode", ["dry_run", "apply"])
-def test_an_interval_must_be_a_whole_number_of_seconds_of_one_or_more(catalog, queue, tmp_path, capsys, interval, mode):
+def test_an_interval_under_ten_seconds_is_refused(catalog, queue, tmp_path, capsys, interval, mode):
+    """Ten seconds is the shortest interval a sweep has gone through at (by hand, 2026-12-25):
+    12 Hardcover requests a minute as usual. It is also the longest one enqueue can take, so
+    no fill's start time is past when its task is made. The interval is not in the reviewed
+    report, so the tool itself is the only check on it."""
     path = tmp_path / "sweep.json"
     sha = _dry_run(path)
     capsys.readouterr()
@@ -1090,7 +1106,101 @@ def test_an_interval_must_be_a_whole_number_of_seconds_of_one_or_more(catalog, q
     assert queue.created == []
     assert catalog.loads == 1  # the first dry run's read only
     assert not (tmp_path / "second.json").exists()
-    assert "--interval-seconds must be 1 or more" in capsys.readouterr().out
+    assert "--interval-seconds must be 10 or more" in capsys.readouterr().out
+
+
+def test_ten_seconds_is_the_shortest_interval_and_no_shorter_than_one_enqueue_can_take():
+    assert sweep.MIN_INTERVAL_SECONDS == 10
+    assert sweep.MIN_INTERVAL_SECONDS >= tasks.COMPLETION_ENQUEUE_ATTEMPTS * tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS
+
+
+# The schedule is absolute times, and Cloud Tasks reads them on Google's clock. The apply runs
+# in a container under WSL, whose clock falls behind after the host has slept: counted from
+# that clock, the first fills' times would already be past and Cloud Tasks would run them
+# together, as on 2026-12-25. The database's clock (Cloud SQL in prod) is read with the rows.
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+@pytest.mark.parametrize(
+    ("database_ahead", "note"),
+    [
+        pytest.param(timedelta(minutes=5), True, id="this_machine_is_five_minutes_behind"),
+        pytest.param(timedelta(seconds=11), True, id="eleven_seconds_behind"),
+        pytest.param(timedelta(seconds=3), False, id="three_seconds_behind"),
+    ],
+)
+def test_the_schedule_is_counted_from_the_databases_clock_when_this_machines_is_behind(
+    catalog, queue, tmp_path, capsys, database_ahead, note
+):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    catalog.database_now = NOW + database_ahead
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    start = NOW + database_ahead
+    late = int(database_ahead.total_seconds())
+    assert queue.created == [
+        _task(editions[0]),
+        _task(editions[1], after=late + 30),
+        _task(editions[2], after=late + 60),
+    ]
+    out = capsys.readouterr().out
+    last = start + timedelta(seconds=60)
+    assert f"the first at once ({_stamp(start)}), the last of 3 at {_stamp(last)}" in out
+    assert ("NOTE: this machine's clock (2026-12-25T02:09:00Z)" in out) is note
+    if note:
+        assert f"and the database's ({_stamp(start)}) differ" in out
+        assert "counted from the later one" in out
+
+
+def test_a_database_clock_in_another_zone_is_still_printed_and_sent_as_utc(catalog, queue, tmp_path, capsys):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    # The same instant as NOW + 5 min, as a session in UTC+2 gives it.
+    catalog.database_now = (NOW + timedelta(minutes=5)).astimezone(timezone(timedelta(hours=2)))
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == [_task(editions[0]), _task(editions[1], after=330), _task(editions[2], after=360)]
+    assert [task["schedule_time"].utcoffset() for _parent, task in queue.created[1:]] == [timedelta(0)] * 2
+    out = capsys.readouterr().out
+    assert "and the database's (2026-12-25T02:14:00Z) differ" in out
+    assert "the first at once (2026-12-25T02:14:00Z), the last of 3 at 2026-12-25T02:15:00Z" in out
+
+
+def test_a_clock_that_is_ahead_of_the_databases_only_delays_the_schedule_and_is_noted(catalog, queue, tmp_path, capsys):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    catalog.database_now = NOW - timedelta(hours=1)
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == _tasks(*editions)
+    out = capsys.readouterr().out
+    assert "NOTE: this machine's clock (2026-12-25T02:09:00Z) and the database's (2026-12-25T01:09:00Z) differ" in out
+
+
+def test_without_a_database_clock_the_schedule_is_counted_from_this_machines(catalog, queue, tmp_path, capsys):
+    editions = _three_empty(catalog)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    catalog.database_now = None
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    assert queue.created == _tasks(*editions)
+    assert "NOTE: this machine's clock" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(
@@ -1117,6 +1227,11 @@ def test_the_default_interval_keeps_the_sweep_under_hardcovers_limit_even_at_its
     assert sweep.FILL_WORST_HARDCOVER_REQUESTS == two_phase.MAX_AUTHOR_CREDITS_ASKED * (1 + 5) == 18
     # Two fills start a minute: 4 requests as usual, 36 at the worst, of the 60 the app shares.
     assert sweep.hardcover_requests_per_minute(sweep.DEFAULT_INTERVAL_SECONDS) == (4, 36)
+    # While Hardcover is refusing: a fill's six deliveries each end at one request, sent four
+    # times by the HTTP retry. Two fills a minute: 48 sends a minute, still under the 60.
+    runs = internal.EDITION_FILL_GIVE_UP_AFTER_RETRIES + 1
+    sends = metadata_scout._API_RETRY.total + 1
+    assert (runs, sends, 2 * runs * sends) == (6, 4, 48)
     # The sweep of 2026-12-25, one every 10 s by hand, went through: 12 as usual.
     assert sweep.hardcover_requests_per_minute(10) == (12, 108)
 

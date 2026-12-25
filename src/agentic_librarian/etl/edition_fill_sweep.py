@@ -100,7 +100,8 @@ Residuals:
   values. That is the fill's behaviour for every caller, not something this tool adds.
 - An apply run twice before the first run's tasks have executed queues each edition twice,
   and with scheduled fills that is any time before the last fill's printed start time (plus
-  about six minutes for one that is delivered again). The second task repeats the first:
+  6 to 15 minutes for one that is delivered again; the queue listing no complete-edition
+  task is the sure sign). The second task repeats the first:
   the same scouts, merged onto the same edition.
 - An edition whose fill answered "empty" (no source knows it, or Hardcover has no such book
   and every other source failed at that moment) is still empty: every re-apply of the same
@@ -124,7 +125,7 @@ Residuals:
 - Only edition, work and format are compared between dry run and apply: a title or author
   corrected in between is not drift, and the task scouts under the new one.
 - A task for a work that is deleted or merged away before it runs answers 404 and is
-  redelivered up to the queue's attempt limit; each redelivery is one short read.
+  redelivered five times, each one short read; the endpoint gives up the sixth redelivery.
 - The enqueue was never run against Cloud Tasks from an operator's shell before this tool:
   the credentials it needs are in docs/runbooks/edition-fill-sweep-304.md.
 """
@@ -254,10 +255,18 @@ class ReadingGap:
 
 @dataclass(frozen=True)
 class Snapshot:
-    """What one read-only transaction saw."""
+    """What one read-only transaction saw.
+
+    Attributes:
+        editions: Every reader-chosen edition.
+        reading_gaps: Formats being read now that have no edition.
+        read_at: The database's own clock when the transaction began (`now()`); None when
+            it gave no time with a zone. The apply counts its schedule from it (see "pacing").
+    """
 
     editions: tuple[EditionState, ...]
     reading_gaps: tuple[ReadingGap, ...]
+    read_at: datetime | None = None
 
 
 @dataclass(frozen=True)
@@ -425,8 +434,13 @@ def reading_gaps_statement() -> Select:
     )
 
 
+def clock_statement() -> Select:
+    """The database's clock: `now()`, the time the transaction began. No table is read."""
+    return select(func.now())
+
+
 def read_snapshot(connection: Connection) -> Snapshot:
-    """Run the two reads on `connection` (the caller owns its transaction)."""
+    """Run the two reads on `connection`, and read its clock (the caller owns its transaction)."""
     editions = tuple(
         EditionState(
             edition_id=str(row.id),
@@ -448,7 +462,10 @@ def read_snapshot(connection: Connection) -> Snapshot:
         ReadingGap(work_id=str(row.work_id), title=row.title, format=row.format, readers=row.readers)
         for row in connection.execute(reading_gaps_statement())
     )
-    return Snapshot(editions=editions, reading_gaps=gaps)
+    read_at = connection.execute(clock_statement()).scalar()
+    if not (isinstance(read_at, datetime) and read_at.tzinfo is not None):
+        read_at = None
+    return Snapshot(editions=editions, reading_gaps=gaps, read_at=read_at)
 
 
 def load_snapshot(engine: Engine) -> Snapshot:
@@ -748,19 +765,35 @@ def _enqueue(row: PlannedRow, schedule_time: datetime | None) -> None:
 #   within 6 s (`_API_RETRY`), so once a limit is hit, each request counts up to four times.
 #   A fill ends at its first request that gets no answer, stores nothing, and is delivered
 #   again 10, 20, 40, 80 and 160 s later (api/internal.py): one request, sent up to four
-#   times, on each delivery while the outage lasts;
+#   times, on each delivery while the outage lasts.
 # - a start time is "not before". A queue that was paused, or that Cloud Tasks slowed down
 #   after errors, releases the tasks that came due meanwhile together, four at a time, as on
 #   2026-12-25. Those are the fills the rule above is for: rate-limited, they store nothing
-#   and are delivered again;
-# - an enqueue that takes longer than the interval (each has a 5 s deadline and one more
-#   try) brings the next fill's start closer to it, and can leave a start time already past
-#   when its task is created (run at once, as far as is known; if Cloud Tasks refused such
-#   a task the apply would stop there and say so). Not possible at 30 s; possible under 10 s.
+#   and are delivered again.
+#   While Hardcover refuses everything, that is 6 deliveries x 4 sends = 24 sends a fill,
+#   48 a minute at two fills a minute: more than the 36 above, still under the 60. Whether
+#   Hardcover counts a refused request toward its limit is not known.
+#
+# The shortest interval the tool accepts is 10 s. The interval is not in the reviewed report,
+# so nothing else checks it; 10 s is the shortest a sweep has gone through at (by hand, on
+# 2026-12-25: 12 requests a minute as usual, 108 at the worst), and it is the longest one
+# enqueue can take (a 5 s deadline and one more try), so a fill's start time is never
+# already past because the enqueues before it were slow.
+#
+# WHOSE CLOCK. The start times are absolute, and Cloud Tasks reads them on Google's clock.
+# The apply runs in a container under WSL, whose clock falls behind when the host has slept;
+# counted from a clock five minutes slow, the first ten start times would already be past
+# and Cloud Tasks would run those fills together. So the schedule is counted from the LATER
+# of this machine's clock and the database's (`Snapshot.read_at`; Cloud SQL in prod), and
+# the apply prints a note when the two differ by more than `CLOCK_NOTE_SECONDS`. A clock
+# that is ahead only delays the schedule. Not covered: both clocks slow (a database on this
+# machine), and a start time that is past all the same is, as far as is known, run at once.
 HARDCOVER_REQUESTS_PER_MINUTE = 60
 FILL_USUAL_HARDCOVER_REQUESTS = 2
 FILL_WORST_HARDCOVER_REQUESTS = 18
 DEFAULT_INTERVAL_SECONDS = 30
+MIN_INTERVAL_SECONDS = 10
+CLOCK_NOTE_SECONDS = 10
 
 
 def hardcover_requests_per_minute(interval_seconds: int) -> tuple[int, int]:
@@ -788,7 +821,7 @@ def span(seconds: int) -> str:
 
 
 def _stamp(moment: datetime) -> str:
-    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return moment.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _hardcover_line(interval_seconds: int) -> str:
@@ -889,10 +922,20 @@ def _apply(engine: Engine, args: argparse.Namespace) -> int:
             )
         print(f"NOTE: applying a report generated against {report.database} (--accept-report-database).")
 
-    result = compare(report.planned, load_snapshot(engine))
+    snapshot = load_snapshot(engine)
+    result = compare(report.planned, snapshot)
     interval = args.interval_seconds
-    # One reading of the clock: every start time is counted from the same moment.
-    times = run_times(_now(), len(result.queue), interval)
+    # One reading of each clock: every start time is counted from the same moment, the later
+    # of the two (see WHOSE CLOCK above).
+    here, there = _now(), snapshot.read_at
+    # In UTC: the database gives its time in the session's zone.
+    start = (max(here, there) if there is not None else here).astimezone(UTC)
+    if there is not None and abs((here - there).total_seconds()) > CLOCK_NOTE_SECONDS:
+        print(
+            f"NOTE: this machine's clock ({_stamp(here)}) and the database's ({_stamp(there)}) differ; the schedule "
+            "is counted from the later one. The times below are on that clock."
+        )
+    times = run_times(start, len(result.queue), interval)
     if times:
         print(
             f"Schedule: one fill every {interval} s (--interval-seconds), the first at once ({_stamp(times[0])}), "
@@ -919,8 +962,9 @@ def _apply(engine: Engine, args: argparse.Namespace) -> int:
         print(f"  {row.edition_id}  work {row.work_id}  {row.format}  runs {when}")
     if queued:
         print(
-            "  A queued edition is still empty until its fill has run: wait for the last one, and about six "
-            "minutes more for a fill that is delivered again, before another dry run or apply."
+            "  A queued edition is still empty until its fill has run. Before another dry run or apply, wait "
+            "until the queue lists no complete-edition task: that is the last time above, and 6 to 15 minutes "
+            "more for a fill that is delivered again."
         )
     if failure is not None:
         # A request that timed out (the enqueue's deadline is 5 s) or whose answer was lost
@@ -966,8 +1010,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         default=DEFAULT_INTERVAL_SECONDS,
         metavar="N",
-        help=f"Apply: start one fill every N seconds (default {DEFAULT_INTERVAL_SECONDS}), so the sweep stays "
-        "under Hardcover's 60 requests a minute. Dry run: the interval its printed estimate is for.",
+        help=f"Apply: start one fill every N seconds (default {DEFAULT_INTERVAL_SECONDS}, at least "
+        f"{MIN_INTERVAL_SECONDS}), to keep the sweep under Hardcover's 60 requests a minute. Dry run: the "
+        "interval its printed estimate is for.",
     )
     parser.add_argument(
         "--expect-report-sha256",
@@ -992,8 +1037,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if engine.dialect.name != "postgresql":
             raise RepairRefusedError("this tool only runs against PostgreSQL")
-        if args.interval_seconds < 1:
-            raise RepairRefusedError("--interval-seconds must be 1 or more")
+        if args.interval_seconds < MIN_INTERVAL_SECONDS:
+            raise RepairRefusedError(
+                f"--interval-seconds must be {MIN_INTERVAL_SECONDS} or more: shorter than that, a sweep's usual "
+                "Hardcover requests alone come near its limit of 60 a minute"
+            )
         if args.apply:
             return _apply(engine, args)
         if args.expect_report_sha256 or args.accept_report_database:

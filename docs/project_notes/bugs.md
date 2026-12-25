@@ -32,8 +32,11 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   other sources while Hardcover's key was expired.
 - **Solution**: (1) the apply gives each fill a start time (`schedule_time`, which the
   enqueue already had for the over-budget deferral), one every `--interval-seconds`, 30 by
-  default; the first is the app's own task with no schedule. Cloud Tasks holds each task
-  till its time, so the apply still ends in seconds. At 30 s the sweep sends about 4
+  default and never under 10; the first is the app's own task with no schedule. Cloud Tasks
+  holds each task till its time, so the apply still ends in seconds. The times are counted
+  from the later of the operator machine's clock and the database's: a container clock that
+  lags would put the first start times in the past, and Cloud Tasks would run those fills
+  together. At 30 s the sweep sends about 4
   Hardcover requests a minute and 36 at the worst (three Author credits x one search and
   five book requests), of 60. The apply prints the schedule with the time of the last fill,
   the dry run prints how long its plan takes; the report and its pin are unchanged. (2)
@@ -42,7 +45,8 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   completion pass names Hardcover. It then stores nothing and answers `source_unavailable`;
   Google Books, Open Library and an audiobook's model call are not made on that delivery.
   The endpoint answers 503, the queue delivers the task again (10, 20, 40, 80, 160 s
-  apart), and the sixth run answers 200 `gave_up` with `reason: hardcover_unavailable` in
+  apart at the soonest; Cloud Tasks documents a harder backoff after a 503, not measured),
+  and the sixth run answers 200 `gave_up` with `reason: hardcover_unavailable` in
   the completion line. The edition stays empty and the sweep plans it again. Every "did not
   answer" counts, not the 429 alone: the pass cannot tell a short outage from a long one,
   waiting costs six short runs, and not waiting is a permanent second-best fill. The fast

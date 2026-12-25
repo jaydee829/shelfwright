@@ -18,10 +18,23 @@ def _fake_tasks_v2(counter):
     return SimpleNamespace(CloudTasksClient=FakeClient)
 
 
+def _install(monkeypatch, fake) -> None:
+    """Make `from google.cloud import tasks_v2` give `fake`. That statement reads the
+    attribute on the `google.cloud` package first, and the attribute is there once anything
+    in the process has imported the real module (test_enqueue_enrichment.py does), so
+    replacing the `sys.modules` entry alone only works in a process that never has."""
+    import sys
+
+    import google.cloud
+
+    monkeypatch.setitem(sys.modules, "google.cloud.tasks_v2", fake)
+    monkeypatch.setattr(google.cloud, "tasks_v2", fake, raising=False)
+
+
 def test_import_client_is_cached(monkeypatch):
     counter = []
     monkeypatch.setattr(import_tasks, "_client_cached", None)
-    monkeypatch.setitem(__import__("sys").modules, "google.cloud.tasks_v2", _fake_tasks_v2(counter))
+    _install(monkeypatch, _fake_tasks_v2(counter))
     monkeypatch.setenv("IMPORT_TASKS_QUEUE", "q")
     monkeypatch.setenv("ENRICH_TARGET_BASE_URL", "https://x")
     monkeypatch.setenv("ENRICH_INVOKER_SA", "sa@x")
@@ -33,7 +46,7 @@ def test_import_client_is_cached(monkeypatch):
 def test_enrich_client_is_cached(monkeypatch):
     counter = []
     monkeypatch.setattr(enrich_tasks, "_client_cached", None)
-    monkeypatch.setitem(__import__("sys").modules, "google.cloud.tasks_v2", _fake_tasks_v2(counter))
+    _install(monkeypatch, _fake_tasks_v2(counter))
     monkeypatch.setenv("CLOUD_TASKS_QUEUE", "q")
     monkeypatch.setenv("ENRICH_TARGET_BASE_URL", "https://x")
     monkeypatch.setenv("ENRICH_INVOKER_SA", "sa@x")

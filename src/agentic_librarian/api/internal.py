@@ -219,9 +219,11 @@ EDITION_FILL_GIVE_UP_AFTER_RETRIES = 5
 #
 # The runs, with the live queue's settings as the owner's session set them on 2026-12-25
 # (minBackoff 10 s, maxAttempts 12): redeliveries come 10, 20, 40, 80 and 160 s after the
-# run before, so the six runs this endpoint allows span about 310 s plus the runs
-# themselves (about 6 s each when rate-limited, up to about 92 s each when Hardcover times
-# out). Hardcover's limit is counted by the minute, so a rate limit has several fresh
+# run before at the soonest (see the last paragraph), so the six runs this endpoint allows
+# span at least 310 s plus the runs themselves: about 6 s each when rate-limited (about six
+# minutes in all), up to about 92 s each when Hardcover times out, about 150 s for a work
+# with several Author credits (ten to fifteen minutes in all, or more).
+# Hardcover's limit is counted by the minute, so a rate limit has several fresh
 # minutes to clear in. The sixth run (retry count 5) is the last: if Hardcover still does
 # not answer, it is answered 200 with `gave_up` and this reason, which stops the queue and
 # leaves a line an operator can search for. Answering 503 there instead would bring a

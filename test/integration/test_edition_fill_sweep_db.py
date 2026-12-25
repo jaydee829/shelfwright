@@ -42,8 +42,10 @@ def engine(db_url):
     eng.dispose()
 
 
-# The moment the tool reads its clock at: the apply counts every fill's start time from it.
-NOW = datetime(2026, 12, 25, 2, 9, 0, tzinfo=UTC)
+# The moment the tool reads its own clock at. The apply counts every fill's start time from
+# the LATER of that clock and the database's; this one is later than any real database's, so
+# the expected times do not depend on when the tests run.
+NOW = datetime(2099, 1, 1, 0, 0, 0, tzinfo=UTC)
 
 
 @pytest.fixture(autouse=True)
@@ -321,7 +323,7 @@ def test_apply_queues_exactly_the_planned_fills_and_writes_nothing(db_url, engin
     assert queue.created == _tasks(ids, PLANNED)
     out = capsys.readouterr().out
     assert "QUEUED 4 of 4 planned fill(s)" in out
-    assert "the first at once (2026-12-25T02:09:00Z), the last of 4 at 2026-12-25T02:10:30Z (1 min 30 s later)" in out
+    assert "the first at once (2099-01-01T00:00:00Z), the last of 4 at 2099-01-01T00:01:30Z (1 min 30 s later)" in out
     assert _tables(engine) == before
 
 
@@ -463,11 +465,57 @@ def test_the_read_runs_in_a_transaction_postgres_refuses_to_write_in(db_url, eng
         seen.append(connection.execute(text("SHOW transaction_isolation")).scalar())
         return real(connection)
 
-    monkeypatch.setattr(sweep, "read_snapshot", _probe)
+    def _probe_with_clock(connection):
+        seen.append(connection.execute(text("SELECT now()")).scalar())
+        return _probe(connection)
+
+    monkeypatch.setattr(sweep, "read_snapshot", _probe_with_clock)
 
     snapshot = sweep.load_snapshot(engine)
 
+    # The clock the apply counts its schedule from is Postgres' own, with its zone: inside one
+    # transaction `now()` does not move, so the probe's reading is the snapshot's.
+    transaction_began = seen.pop(0)
+    assert snapshot.read_at == transaction_began
+    assert snapshot.read_at.tzinfo is not None
     assert seen == ["on", "repeatable read"]
     assert {e.edition_id for e in snapshot.editions if sweep.classify(e) == sweep.EMPTY} == {
         ids[key] for key in PLANNED
     }
+
+
+def test_a_machine_clock_that_is_behind_does_not_put_the_schedule_in_the_past(
+    db_url, engine, queue, tmp_path, monkeypatch, capsys
+):
+    """GH #304: the apply runs in a container whose clock can lag. Start times counted from
+    it would already be past for Cloud Tasks, which would run those fills together. They are
+    counted from the database's clock when that is the later one."""
+    ids = _seed(db_url)
+    path = tmp_path / "sweep.json"
+    sha = _dry_run(path)
+    monkeypatch.setattr(sweep, "_now", lambda: datetime(2000, 1, 1, tzinfo=UTC))
+    snapshots = []
+    real = sweep.load_snapshot
+
+    def _load(engine_):
+        snapshots.append(real(engine_))
+        return snapshots[-1]
+
+    monkeypatch.setattr(sweep, "load_snapshot", _load)
+    before = _tables(engine)
+    capsys.readouterr()
+
+    assert _apply(path, sha) == 0
+
+    (snapshot,) = snapshots
+    database_now = snapshot.read_at
+    assert database_now.year > 2000
+    scheduled = [task.get("schedule_time") for _parent, task in queue.created]
+    assert scheduled == [None, *(database_now + timedelta(seconds=30 * index) for index in range(1, len(PLANNED)))]
+    assert [task["http_request"] for _parent, task in queue.created] == [
+        _task(ids, key)[1]["http_request"] for key in PLANNED
+    ]
+    out = capsys.readouterr().out
+    assert "NOTE: this machine's clock (2000-01-01T00:00:00Z) and the database's" in out
+    assert "counted from the later one" in out
+    assert _tables(engine) == before

@@ -67,7 +67,8 @@ something missing (a date, a page count). They are left alone for the same reaso
   Books, Open Library and an audiobook's model call are not made on that delivery. The
   service answers 503 and its line says `source_unavailable` with
   `reason: hardcover_unavailable`. The queue delivers the task again 10, 20, 40, 80 and
-  160 seconds after the delivery before. If Hardcover still does not answer on the sixth
+  160 seconds after the delivery before, at the soonest (Cloud Tasks documents a harder
+  backoff after a 503; how much was not measured). If Hardcover still does not answer on the sixth
   run, the fill is given up: the line says `gave_up` with the same reason, the edition is
   as it was, and the next dry run plans it. A Hardcover that answers "no such book" is not
   an outage: that fill is completed from the other sources, as before.
@@ -272,8 +273,15 @@ last one is due. **Note the last time.** The first task is the one the app queue
 each later one carries a start time, 30 seconds after the one before (add
 `--interval-seconds N` to change it; the line under `Schedule:` says how many Hardcover
 requests a minute that interval means, against its limit of 60). The apply does not wait
-for them: it ends in seconds and the queue holds each task until its time. Do not go below
-10 seconds, the interval the hand-run of 2026-12-25 went through at.
+for them: it ends in seconds and the queue holds each task until its time. The tool refuses
+an interval under 10 seconds, the one the hand-run of 2026-12-25 went through at.
+
+The times are counted from the later of two clocks: this machine's and the database's. The
+container's clock can fall behind when the host has slept, and start times counted from a
+slow clock would already be past for Cloud Tasks, which would then run those fills
+together. If the two clocks differ by more than 10 seconds the apply prints a `NOTE:` line
+with both; the schedule is still right, but fix the machine's clock before the next run
+(`wsl --shutdown` and reopen, or `sudo hwclock -s`).
 
 It then prints each edition it queued with the time its fill runs, and:
 
@@ -306,10 +314,10 @@ still-empty check.
 
 **Running the apply again.** It never queues an edition that has details, and an edition is
 still empty until its fill has run. With scheduled fills that is no longer a matter of
-seconds: **wait until the last fill's time on the `Schedule:` line has passed, and six
-minutes more** (a fill that is delivered again finishes up to about five minutes after its
-time), **or until the queue lists no `complete-edition` task**, before another apply or
-another dry run. After that, a second apply of the same report drops every edition that
+seconds: **wait until the queue lists no `complete-edition` task** (the `gcloud tasks
+list` line above) before another apply or another dry run. That is the last fill's time on
+the `Schedule:` line, and more for a fill that is delivered again: about 6 minutes when
+Hardcover is rate-limiting, 10 to 15 when it is timing out. After that, a second apply of the same report drops every edition that
 was filled. It does queue again:
 
 - every edition whose fill answered `empty` (no source knows the book, or Hardcover has no
@@ -337,9 +345,9 @@ apply ran), and a fill is the app's own, which reads the database again when it 
 
 ## 4. Verify (read-only)
 
-Wait for the schedule to run out: the last fill's time on the apply's `Schedule:` line,
-and six minutes more for a fill that is delivered again; then the `gcloud tasks list` line
-above shows no `complete-edition` task. Each run of a fill leaves one structured line in
+Wait for the schedule to run out: until the `gcloud tasks list` line above shows no
+`complete-edition` task. That is the last fill's time on the apply's `Schedule:` line, and
+6 to 15 minutes more for a fill that is delivered again. Each run of a fill leaves one structured line in
 the service log, written like the `grounded_search` line (`core/search_log.py`;
 `monitoring-alerts.md` reads that one the same way):
 
@@ -438,7 +446,14 @@ looked at the report-only rows.
   traffic uses the same Hardcover key; a start time is "not before", so a queue that was
   paused or slowed releases the fills that came due together, four at a time; and once
   Hardcover answers 429, the HTTP client sends each request up to four times within six
-  seconds. A fill that is rate-limited all the same stores nothing and is delivered again.
+  seconds (while Hardcover refuses everything, a sweep at 30 seconds sends about 48
+  requests a minute: six deliveries of four sends for each of two fills). A fill that is
+  rate-limited all the same stores nothing and is delivered again.
+- **A sweep run while Hardcover is not answering sets off two alerts**, `run-5xx-ratio` and
+  `tasks-attempt-failures` (`monitoring-alerts.md`): each fill answers 503 five times. They
+  are true alarms about Hardcover. Do not pause the queue for them: these runs make no
+  model call and end by themselves, and a paused queue releases the fills that came due
+  together when it is resumed.
 - While Hardcover does not answer for longer than about five minutes, a fill (the sweep's,
   and the one the app queues when a reader starts a book) is given up and its edition gets
   no details at all, where it used to get the other sources'. It stays `empty` until this
@@ -451,8 +466,8 @@ looked at the report-only rows.
 - A planned work that is merged away or deleted before its task runs answers 404; the queue
   redelivers it five times, each time one short read, and the sixth redelivery is given up
   (`gave_up`).
-- Until the queue's minimum backoff is raised (step 0), a fill that fails six times in a
-  row, which can take about three seconds, is given up. Its edition stays empty and the next
+- A fill that fails six times in a row is given up; with the queue's 10-second minimum
+  backoff (step 0) that takes five minutes or more. Its edition stays empty and the next
   dry run plans it.
 - A work with several Author credits is filled under the one the catalog sources stand
   behind. That goes wrong when: two catalog sources file the book under a wrong credit (it

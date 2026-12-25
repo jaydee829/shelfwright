@@ -802,8 +802,10 @@ EXTRA_CREDIT_BUDGET_SECONDS = 60
 # Time, by arithmetic from the code's timeouts, not measured. One Hardcover request is sent
 # at most 4 times (the session's `Retry`: total=3, waits of 0 + 2 + 4 s, Retry-After not
 # honoured; test_scout_manager_parts.py). Rate-limited, the answers come at once: about 6 s
-# to the 503. Timing out: 4 tries x 10 s + 6 s, about 46 s, and twice that when the search
-# answered and the book request did not. The delivery ends at the first request that gets
+# to the 503. Timing out: 4 tries x 10 s + 6 s, about 46 s; up to about 92 s when the
+# search answered only on its last try and the book request then got no answer; and for a
+# work with several Author credits up to about 150 s, the rounds before the failing one
+# included (EXTRA_CREDIT_BUDGET_SECONDS). The delivery ends at the first request that gets
 # no answer, so it is never longer than the same delivery was before this rule, which fits
 # the request's 300 s by the arithmetic above.
 EDITION_FILL_MUST_ANSWER = ("HardcoverScout",)

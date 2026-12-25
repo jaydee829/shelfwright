@@ -26,7 +26,7 @@ TS = <https://cloud.google.com/run/docs/troubleshooting>.
 |---|---|---|---|---|
 | `uptime-health` | `/health` fails from 2+ regions for 10 min | `monitoring.googleapis.com/uptime_check/check_passed` (GAUGE BOOL, `uptime_url`, label `check_id`) | One region or one slow probe is noise; two regions for two consecutive 5-minute probes is an outage. Probe timeout is 30 s so a ~17 s cold start passes. | M-IO; filter and aggregation copied from the uptime sample in <https://cloud.google.com/monitoring/alerts/policies-in-json> |
 | `uptime-ssl-expiry` | certificate has < 10 days left | `monitoring.googleapis.com/uptime_check/time_until_ssl_cert_expires` (GAUGE DOUBLE, days) | The domain mapping renews automatically long before this; 10 days still leaves time to fix DNS. | M-IO, same sample |
-| `run-5xx-ratio` | in a 5-min window: 5xx / all > 10% **and** 5xx count > 10 | `run.googleapis.com/request_count` (DELTA INT64, `cloud_run_revision`, label `response_code_class`) | A quiet service makes any ratio meaningless on its own (one failed request = 100%), so the count floor is AND-ed in. The enrich worker answers 503 on purpose to ask Cloud Tasks for a retry and gives up after 8, so one hard book can never exceed the floor of 10; `infra/08-cloud-tasks.sh` sets no retry backoff, so do not assume those 8 are spread out. | M-PZ; ratio shape from the `denominatorFilter` sample in policies-in-json |
+| `run-5xx-ratio` | in a 5-min window: 5xx / all > 10% **and** 5xx count > 10 | `run.googleapis.com/request_count` (DELTA INT64, `cloud_run_revision`, label `response_code_class`) | A quiet service makes any ratio meaningless on its own (one failed request = 100%), so the count floor is AND-ed in. The enrich worker answers 503 on purpose to ask Cloud Tasks for a retry and gives up after 8, so one hard book can never exceed the floor of 10; `infra/08-cloud-tasks.sh` sets a 10 s minimum backoff (since GH #304), so those 8 are spread over minutes. An edition fill whose Hardcover does not answer also answers 503 on purpose, five times and then gives up (GH #304): one fill stays under the floor, an edition sweep run during a Hardcover outage passes it within minutes. | M-PZ; ratio shape from the `denominatorFilter` sample in policies-in-json |
 | `run-memory` | p99 memory utilization > 90% for 5 min | `run.googleapis.com/container/memory/utilizations` (DELTA DISTRIBUTION, fraction of the limit) | The 2026-06 OOM storm (ADR-051). Four concurrent deep scouts are budgeted at ~½ GiB each in 2 GiB, so brief peaks are expected; five sustained minutes above 90% is the pre-OOM state. Tune after two weeks of data. | M-PZ |
 | `run-instance-terminated` | Cloud Run logs an instance killed for memory, or a request lost to a broken instance connection | log match on the two messages quoted in TS ("...found to be using too much memory and was terminated", "The request failed because either the HTTP response was malformed or connection to the instance had an error") | There is **no** restart/crash metric for Cloud Run services (checked: M-PZ lists none), so the documented log lines are the signal. Rate-limited to one email per 30 min. | TS; log-match policy shape from <https://cloud.google.com/logging/docs/alerting/log-based-alerts> |
 | `run-revision-failed` | a revision or a cold-starting instance fails to start | log match on the startup-failure messages quoted in TS, plus `MigrationMismatchError` (the ADR-058 guard's exception, raised in `db/migration_guard.py`) | The deploy job already goes red for this; the alert covers manual deploys and, more importantly, cold starts failing with no deploy in progress. | TS + our own code |
@@ -205,7 +205,8 @@ registrar's (`docs/runbooks/shelfwright-launch.md`).
 
 1. Which route? `gcloud logging read 'resource.type="cloud_run_revision" AND httpRequest.status>=500' --freshness=30m --limit=30 --format='value(timestamp,httpRequest.status,httpRequest.requestUrl)'`
 2. All `/internal/enrich...` with 503: an enrichment retry storm, not a user-facing outage.
-   See `tasks-attempt-failures`.
+   See `tasks-attempt-failures`. All `/internal/complete-edition...` with 503: Hardcover is
+   not answering edition fills (rate limit, outage or key); also there.
 3. User routes right after a deploy: roll back ([`rollback.md`](rollback.md) section 2).
 4. Together with `sql-connections` or `sql-cpu`: the database is the cause; start there.
 
@@ -253,6 +254,14 @@ import needs no action beyond knowing what it costs. A queue that is not drainin
 503 with `empty_deep_pass` across many works: the LLM or a metadata API is failing or out
 of quota - pause the queue until it recovers. 401/403: the invoker service account or the
 OIDC audience changed (`infra/08-cloud-tasks.sh`, deploy.yml `ENRICH_*`).
+503 on `/internal/complete-edition` (GH #304): Hardcover did not answer an edition fill;
+the fill stored nothing and its `edition_completion` log line says `source_unavailable`,
+`reason: hardcover_unavailable`. Find the cause in the "HardcoverScout request failed"
+lines (`429`: over its 60 requests a minute; `401`: the key was refused or has expired).
+Do NOT pause the queue for these: each fill makes no model call on such a run and
+gives up after its sixth, and if an edition sweep is running
+(`edition-fill-sweep-304.md`), a paused queue releases its scheduled fills together when
+resumed. Fix Hardcover, then apply the sweep's report again.
 
 <a id="sql-disk"></a>
 ### sql-disk - disk filling
