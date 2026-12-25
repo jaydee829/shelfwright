@@ -12,6 +12,49 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-25 - The edition sweep ran its 35 fills at once, Hardcover rate-limited them, and the fills read that as "Hardcover has nothing" (GH #304)
+- **Issue**: the full apply of the edition sweep queued 35 fills in one go. Nine Hardcover
+  requests failed between 02:09:12Z and 02:09:41Z with "too many 429 error responses", and
+  about ten fills were completed from Google Books, Open Library and the model alone and
+  answered `done`. An edition with any detail is never planned by the sweep again. Queued
+  again by hand, one every ten seconds, eight of the ten changed: dates filled, page counts
+  corrected, two ISBNs replaced by Hardcover's.
+- **Root Cause**: two faults. (1) `edition_fill_sweep._apply` called the enqueue in a plain
+  loop. The queue runs four tasks at a time, a fill takes a few seconds and asks Hardcover
+  two or three times, and Hardcover allows 60 requests a minute on a key the app shares. The
+  five-edition canary was too small to show it. (2) A 429 that outlasts the HTTP session's
+  retries (`_API_RETRY`: four tries inside six seconds, Retry-After not honoured) makes
+  `APIScout._make_request` print a warning and return `{}`; `HardcoverScout._graphql` raises
+  `SourceUnavailableError` for that; `ScoutManager.collect` catches every scout's exception,
+  prints it and leaves the scout out, exactly as it leaves out a source with no record. The
+  pass (`two_phase.complete_edition`) could not tell the two apart. A timeout, a 5xx and a
+  refused key take the same path: it is how the fills of 2026-12-20 to 23 fell back to the
+  other sources while Hardcover's key was expired.
+- **Solution**: (1) the apply gives each fill a start time (`schedule_time`, which the
+  enqueue already had for the over-budget deferral), one every `--interval-seconds`, 30 by
+  default; the first is the app's own task with no schedule. Cloud Tasks holds each task
+  till its time, so the apply still ends in seconds. At 30 s the sweep sends about 4
+  Hardcover requests a minute and 36 at the worst (three Author credits x one search and
+  five book requests), of 60. The apply prints the schedule with the time of the last fill,
+  the dry run prints how long its plan takes; the report and its pin are unchanged. (2)
+  `ScoutManager.collect` takes `must_answer`, a list of source names: when one of them did
+  not answer it raises `RequiredSourceUnavailableError` and asks no scout after it. The
+  completion pass names Hardcover. It then stores nothing and answers `source_unavailable`;
+  Google Books, Open Library and an audiobook's model call are not made on that delivery.
+  The endpoint answers 503, the queue delivers the task again (10, 20, 40, 80, 160 s
+  apart), and the sixth run answers 200 `gave_up` with `reason: hardcover_unavailable` in
+  the completion line. The edition stays empty and the sweep plans it again. Every "did not
+  answer" counts, not the 429 alone: the pass cannot tell a short outage from a long one,
+  waiting costs six short runs, and not waiting is a permanent second-best fill. The fast
+  pass, the deep pass, imports and the ETL do not name a source and behave as before.
+- **Prevention**: a batch tool that queues work for a rate-limited upstream states that
+  upstream's limit and its own worst-case requests a minute, in the code, and paces to
+  them; a canary of five cannot show a rate limit. A caller that catches a source's errors
+  must keep "did not answer" apart from "has nothing" wherever the answer is stored for
+  good. Still open: the fast pass (a reader adding a book) and imports read a Hardcover
+  outage as "no record" too, and store what the other sources give; the deep pass does not
+  ask Hardcover.
+
 ### 2026-12-24 - Two edition fills of the #304 canary missed details the sources hold (GH #304)
 - **Issue**: the five-edition canary of the edition sweep left two editions with second-best
   details. The ebook of "A Bargain So Bloody" got 497 pages and no ISBN; Hardcover holds its

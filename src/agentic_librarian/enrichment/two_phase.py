@@ -52,7 +52,7 @@ from agentic_librarian.orchestration.definitions import (
     create_deep_scout_manager,
     create_fast_scout_manager,
 )
-from agentic_librarian.scouts.errors import SourceUnavailableError
+from agentic_librarian.scouts.errors import RequiredSourceUnavailableError, SourceUnavailableError
 from agentic_librarian.scouts.metadata_scout import ScoutManager
 from agentic_librarian.scouts.narrators import name_words
 from agentic_librarian.scouts.open_library import OpenLibraryScout
@@ -756,8 +756,8 @@ CONFIRMING_CATALOG_SOURCES = 2
 # A further credit is asked about only while the rounds so far took no longer than this.
 # By arithmetic from the code's timeouts, not measured:
 # - one round of the catalog sources: Hardcover two requests (search, book) of 4 tries x 10 s
-#   plus about 7 s of backoff, 94 s; Google Books one such request, 47 s; Open Library two
-#   requests of about 15 s, 30 s. About 170 s.
+#   plus 6 s of backoff (0 + 2 + 4), 92 s; Google Books one such request, 46 s; Open Library
+#   two requests of about 15 s, 30 s. About 170 s.
 # - so the choosing ends within this + about 170 s (about 230 s); the chosen credit's answers
 #   are kept and not asked for again;
 # - the merge's ISBN lookups, as in every pass: up to about 28 s (ADR-083).
@@ -768,6 +768,47 @@ CONFIRMING_CATALOG_SOURCES = 2
 # A request that is cut off is redelivered; the endpoint gives a task up after its sixth run
 # (api/internal.py).
 EXTRA_CREDIT_BUDGET_SECONDS = 60
+
+# GH #304 (the sweep of 2026-12-25): the source a fill cannot do without, by `source_name`.
+# Hardcover is the first choice for every field the pass stores, and what the other sources
+# give in its place is second-best: when the ten fills that sweep completed without it were
+# run again, eight changed (dates filled, page counts corrected, two ISBNs replaced). A
+# second-best fill is also permanent: an edition with any detail leaves the operator sweep's
+# `empty` class. So when Hardcover did not answer, the pass stores NOTHING and answers
+# `SOURCE_UNAVAILABLE`; the endpoint answers 503 and the queue delivers the task again
+# (api/internal.py).
+#
+# "Did not answer" is every case `HardcoverScout._graphql` raises for, not the 429 alone: a
+# 429 or 5xx that outlasted the HTTP retries, a timeout, a refused connection, a 401. The
+# pass cannot tell a short outage from a long one, and the two mistakes are not equal.
+# Waiting costs six short runs and leaves an `empty` edition that the sweep plans again;
+# not waiting is the permanent second-best fill above (three days of them while the key was
+# expired, 2026-12-20 to 23, and nothing said so). The price: during an outage that outlasts
+# the redeliveries (about five minutes) a reader-chosen edition gets no details at all,
+# where it used to get the other sources', until an operator runs the sweep. The same holds
+# for ONE book whose requests Hardcover keeps failing while it answers for every other: it
+# cannot be told from an outage, is given up on every sweep, and stays empty.
+#
+# NOT an outage, and filled from the other sources as before: Hardcover answering that it
+# has no such book; answering with GraphQL `errors` (a refused query is asked again thinner,
+# then read as no record); a scout that raised anything else (it broke on an answer it got,
+# and would break on the next one); no HARDCOVER_API_KEY at all (the scout asks nothing).
+#
+# Nothing paid runs first. Hardcover is the first scout asked (priority 1 of
+# `create_completion_scout_manager`; test_scout_factories.py pins the order) and
+# `ScoutManager.collect` ends the asking at it: on such a delivery Google Books, Open
+# Library and an audiobook's model call are not made.
+#
+# Time, by arithmetic from the code's timeouts, not measured. One Hardcover request is sent
+# at most 4 times (the session's `Retry`: total=3, waits of 0 + 2 + 4 s, Retry-After not
+# honoured; test_scout_manager_parts.py). Rate-limited, the answers come at once: about 6 s
+# to the 503. Timing out: 4 tries x 10 s + 6 s, about 46 s, and twice that when the search
+# answered and the book request did not. The delivery ends at the first request that gets
+# no answer, so it is never longer than the same delivery was before this rule, which fits
+# the request's 300 s by the arithmetic above.
+EDITION_FILL_MUST_ANSWER = ("HardcoverScout",)
+# What `complete_edition` answers then.
+SOURCE_UNAVAILABLE = "source_unavailable"
 
 
 def _clock() -> float:
@@ -823,6 +864,10 @@ def _choose_author_credit(
     Returns:
         The chosen credit with the catalog answers it got; None when a credit was left
         unasked and no catalog source stood behind any credit asked.
+
+    Raises:
+        RequiredSourceUnavailableError: Hardcover did not answer in one of the rounds
+            (`EDITION_FILL_MUST_ANSWER`). What earlier rounds found is dropped with it.
     """
     credits = authors[:MAX_AUTHOR_CREDITS_ASKED]
     asked: list[_CreditAnswer] = []
@@ -834,7 +879,9 @@ def _choose_author_credit(
             out_of_time = credits[index:]
             break
         # edition_only: see `_scout_edition`.
-        found = manager.collect(title, author, fmt, catalog=True, edition_only=True)
+        found = manager.collect(
+            title, author, fmt, catalog=True, edition_only=True, must_answer=EDITION_FILL_MUST_ANSWER
+        )
         answer = _CreditAnswer(author, found, manager.supporting(found, title=title, author=author))
         asked.append(answer)
         if len(answer.support) >= CONFIRMING_CATALOG_SOURCES:
@@ -924,10 +971,16 @@ def _scout_edition(work_id: UUID, title: str, authors: list[str], fmt: str) -> d
         then answers "empty" and stores nothing. Nothing queues the fill again by itself: a
         reader-chosen edition that is still `empty` is planned the next time an operator
         runs the sweep (etl/edition_fill_sweep.py).
+
+    Raises:
+        RequiredSourceUnavailableError: Hardcover did not answer (`EDITION_FILL_MUST_ANSWER`).
+            No scout after it was asked: not the model either.
     """
     manager = create_completion_scout_manager()
     if len(authors) == 1:
-        return manager.enrich(title=title, author=authors[0], format=fmt, edition_only=True)
+        return manager.enrich(
+            title=title, author=authors[0], format=fmt, edition_only=True, must_answer=EDITION_FILL_MUST_ANSWER
+        )
     chosen = _choose_author_credit(manager, work_id, title, authors, fmt)
     if chosen is None:
         return {}
@@ -962,8 +1015,15 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
                   when the work or edition vanished while scouts ran — re-checked in the
                   write session). Nothing a retry would change; the endpoint answers 404,
                   which Cloud Tasks redelivers all the same (see api/internal.py).
-      "empty"   — no scout contributed anything, INCLUDING the all-scouts-failed case: a
-                  transient outage of every scout lands here too, because ScoutManager.enrich
+      "source_unavailable" — Hardcover did not answer: rate-limited, timed out, refused, or
+                  its key was refused (`EDITION_FILL_MUST_ANSWER`, GH #304). NOTHING is
+                  stored, no other source and no model was asked, and no style scout is
+                  requested. The endpoint answers 503 so the queue delivers the task again,
+                  and gives it up on its sixth run (api/internal.py); the edition is then
+                  as it was, and still `empty` for the operator sweep if it was.
+      "empty"   — no scout contributed anything, INCLUDING the case where Hardcover answered
+                  that it has no such book and every OTHER scout failed: a transient outage
+                  of those lands here, because ScoutManager.enrich
                   swallows each scout's exception internally and returns {} when nobody
                   contributed (the GH #98 guard). This is a deliberate FINAL state, not a
                   transient error to retry-loop: what the reader did is already saved. The
@@ -994,7 +1054,18 @@ def complete_edition(work_id: UUID, fmt: str) -> str:
         if edition is None:
             return "missing"
 
-    enriched = _scout_edition(work_id, title, authors, fmt)
+    try:
+        enriched = _scout_edition(work_id, title, authors, fmt)
+    except RequiredSourceUnavailableError as outage:
+        # WARNING, not INFO: the app configures no logging. Catalog data only.
+        logger.warning(
+            "edition fill of work %s (%s): %s did not answer; nothing is stored and the task is to be "
+            "delivered again (GH #304)",
+            work_id,
+            fmt,
+            outage.source_name,
+        )
+        return SOURCE_UNAVAILABLE
     if not enriched:
         return "empty"
 

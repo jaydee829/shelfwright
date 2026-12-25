@@ -185,21 +185,23 @@ def enrich(
 
 
 # A fill is redelivered when it answers outside 200-299 ('missing', a persist or database
-# error) or outruns the request timeout. Each redelivery runs its scouts again, for an
-# audiobook the model call too, and a pass that always overruns would do so on every attempt
+# error, or 'source_unavailable': see EDITION_FILL_OUTAGE_REASON below) or outruns the
+# request timeout. Each redelivery runs its scouts again, for an
+# audiobook the model call too (not after 'source_unavailable': that run ended at Hardcover,
+# before the model), and a pass that always overruns would do so on every attempt
 # the queue allows. Five redeliveries are allowed (six runs); after that the task is given
 # up. A reader-chosen edition that is still empty is planned the next time an operator runs
 # the edition sweep (etl/edition_fill_sweep.py); nothing else queues it.
 #
 # Why five and not the style scout's two (review of PR #318). The live queue, as the owner's
 # session read it on 2026-12-24: minBackoff 0.1 s, maxDoublings 16, maxBackoff 3600 s,
-# maxAttempts 100 (not the 12 infra/08-cloud-tasks.sh sets: the queue has not been converged
-# to the script). Redeliveries therefore come 0.1, 0.2, 0.4, 0.8 and 1.6 s apart: a bound of
-# two was spent inside one second of a database restart or a deploy. RESIDUAL, until the
-# queue's minimum backoff is raised: six failed deliveries can still pass in about three
-# seconds, and then the fill is given up. With `--min-backoff=10s` (in the script, and a
-# one-off command in docs/runbooks/edition-fill-sweep-304.md; an owner-approved prod change
-# NOT made as of 2026-12-24) they take about five minutes (10+20+40+80+160 s). As far as is
+# maxAttempts 100. Redeliveries came 0.1, 0.2, 0.4, 0.8 and 1.6 s apart: a bound of
+# two was spent inside one second of a database restart or a deploy, and six failed
+# deliveries could pass in about three seconds. On 2026-12-25 the owner's session set the
+# live queue to `--min-backoff=10s` and 12 attempts, as infra/08-cloud-tasks.sh does (GH
+# #304's comment of that day; not read from the queue here): six deliveries now take about
+# five minutes (10+20+40+80+160 s). A queue recreated without the script would be back at
+# Cloud Tasks' 0.1 s. As far as is
 # known, the retry-count header also counts deliveries that failed before reaching this
 # handler (an instance that was not up); not verified here.
 #
@@ -208,6 +210,31 @@ def enrich(
 # history edit in api/main.py, the sweep), so a 'missing' is a work or edition that is gone,
 # which more attempts would not bring back.
 EDITION_FILL_GIVE_UP_AFTER_RETRIES = 5
+
+# GH #304 (the sweep of 2026-12-25). The pass answers `two_phase.SOURCE_UNAVAILABLE` when
+# Hardcover, the one source it cannot do without, did not answer; it has then stored
+# nothing and asked no other source and no model (two_phase.EDITION_FILL_MUST_ANSWER has
+# the reasons, and the time one such run takes). This endpoint answers 503, the queue
+# delivers the task again, and the completion line carries this reason.
+#
+# The runs, with the live queue's settings as the owner's session set them on 2026-12-25
+# (minBackoff 10 s, maxAttempts 12): redeliveries come 10, 20, 40, 80 and 160 s after the
+# run before, so the six runs this endpoint allows span about 310 s plus the runs
+# themselves (about 6 s each when rate-limited, up to about 92 s each when Hardcover times
+# out). Hardcover's limit is counted by the minute, so a rate limit has several fresh
+# minutes to clear in. The sixth run (retry count 5) is the last: if Hardcover still does
+# not answer, it is answered 200 with `gave_up` and this reason, which stops the queue and
+# leaves a line an operator can search for. Answering 503 there instead would bring a
+# seventh delivery, given up above without knowing why. The edition is as it was; if it
+# was `empty`, the next dry run of the operator sweep plans it.
+#
+# 503 and not another status: it is the truth, and it is what the deep pass answers for a
+# run to be repeated. google-cloud-tasks 2.26 documents (HttpRequest) that the queue backs
+# off harder after a 429 or 503 from its target than after other errors. NOT measured here:
+# how much harder, and so by how much a deep pass or style scout waiting on the same queue
+# is dispatched later while fills are answering 503. When the cause is a rate limit, a
+# queue that slows down is the wanted effect.
+EDITION_FILL_OUTAGE_REASON = "hardcover_unavailable"
 
 
 @router.post("/internal/complete-edition/{work_id}")
@@ -221,7 +248,10 @@ def complete_edition(
     """Format-completion pass target (history-format-edit spec; since GH #304 also queued
     for an edition a Start reading or a logged read created). Same OIDC gate as
     /internal/enrich. 'empty' and 'done' → 200 (final — no retry economics here, what the
-    reader did is already saved). 'missing' → 404: the work, its author or the edition is
+    reader did is already saved). 'source_unavailable' → 503: Hardcover did not answer,
+    nothing was stored, and the queue delivers the task again; on the last run allowed it
+    is 200 'gave_up' with the reason instead (EDITION_FILL_OUTAGE_REASON above).
+    'missing' → 404: the work, its author or the edition is
     not there, and a retry would not change that. The 404 does NOT stop the queue: Cloud
     Tasks retries every response outside 200-299 (its HttpRequest documentation; not
     observed on this queue), until this endpoint gives the task up (below).
@@ -232,9 +262,10 @@ def complete_edition(
     carries that status. The count is read before the budget, so a given-up task is never
     deferred as a new one.
 
-    'empty' INCLUDES the all-scouts-failed case: ScoutManager.enrich swallows each scout's
+    'empty' INCLUDES the case where Hardcover answered that it has no such book and every
+    other scout failed: ScoutManager.enrich swallows each scout's
     exception internally and returns {} when nobody contributed (the GH #98 guard), so a
-    transient outage of every scout resolves to 'empty' → 200, NOT to a retry. That is
+    transient outage of the other scouts resolves to 'empty' → 200, NOT to a retry. That is
     deliberate, and it loses the fill: the pass is queued for the edition again only by a
     history format edit onto it. A later read or Start reading in that format finds the
     edition and queues nothing, and the only sweep of editions is the operator's
@@ -283,10 +314,28 @@ def complete_edition(
     # The one place a fill's result is visible afterwards (the response body is not logged):
     # the edition sweep's runbook verifies against this line. No reader in it. Written
     # directly, not with logger.info: the app configures no logging, so INFO is dropped.
+    base = {"work_id": str(work_id), "format": format}
+    if result == two_phase.SOURCE_UNAVAILABLE:
+        last_run = retry_count >= EDITION_FILL_GIVE_UP_AFTER_RETRIES
+        answer = {**base, "status": "gave_up" if last_run else result, "reason": EDITION_FILL_OUTAGE_REASON}
+        search_log.log_edition_completion(
+            work_id=work_id, fmt=format, status=answer["status"], reason=EDITION_FILL_OUTAGE_REASON
+        )
+        if not last_run:
+            raise HTTPException(status_code=503, detail=answer)
+        # No reader in either line.
+        logger.warning(
+            "edition fill gave up after %d redeliveries (%s): work_id=%s format=%s",
+            retry_count,
+            EDITION_FILL_OUTAGE_REASON,
+            work_id,
+            format,
+        )
+        return answer
     search_log.log_edition_completion(work_id=work_id, fmt=format, status=result)
     if result == "missing":
         raise HTTPException(status_code=404, detail="work or edition not found")
-    return {"work_id": str(work_id), "format": format, "status": result}
+    return {**base, "status": result}
 
 
 @router.post("/internal/import-row/{row_id}")

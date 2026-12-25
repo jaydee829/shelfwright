@@ -33,18 +33,25 @@ sweeps editions; an operator can (etl/edition_fill_sweep.py, below). The fill is
   UNAVAILABLE, is logged here and dropped;
 - the process dies between the commit and `request`;
 - the pass answers "empty". That is what it answers when no source knows the edition, and
-  ALSO when every scout failed transiently (`ScoutManager.enrich` swallows each scout's
-  error and returns nothing); the endpoint answers 200 and the task is done;
+  ALSO when Hardcover has no such book and every other scout failed transiently
+  (`ScoutManager.enrich` swallows each scout's error and returns nothing); the endpoint
+  answers 200 and the task is done. NOT when Hardcover itself did not answer (rate-limited,
+  timed out, its key refused): the pass then stores nothing and answers
+  "source_unavailable", the endpoint answers 503, and the queue delivers the task again
+  (`two_phase.EDITION_FILL_MUST_ANSWER`, the sweep of 2026-12-25). If Hardcover still does
+  not answer on the sixth run, the fill is given up (next point), with the reason in its
+  completion line;
 - the task arrives over budget (the reader's daily one, or the global one) and the
   endpoint's re-enqueue for the next day fails: it logs "dropping to the requeue sweep"
   (api/internal.py), which for an edition is the operator's sweep, when someone runs it;
 - the task is given up: the endpoint does not run a task redelivered more than five times
   (`EDITION_FILL_GIVE_UP_AFTER_RETRIES`, api/internal.py); it answers 200 and writes the
   completion line with status `gave_up`. A task is redelivered when the pass raised (a
-  database or persist error), answered "missing", or outran the request. Until the queue's
-  minimum backoff is raised from Cloud Tasks' 0.1 s, six failed deliveries can pass in
-  about three seconds (a database restart, a deploy); with 10 s they take about five
-  minutes (infra/08-cloud-tasks.sh; the change to the live queue is the owner's to make).
+  database or persist error), answered "missing" or "source_unavailable", or outran the
+  request. With the queue's 10 s minimum backoff six deliveries take about five minutes
+  (infra/08-cloud-tasks.sh; set on the live queue on 2026-12-25 according to GH #304, not
+  read from the queue here). At Cloud Tasks' own 0.1 s they could pass in about three
+  seconds (a database restart, a deploy).
   As far as is known, the count includes deliveries that failed before reaching the
   handler; not verified here;
 - the work has several Author credits and the choosing among them left one unasked with no

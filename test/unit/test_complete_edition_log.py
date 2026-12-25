@@ -184,3 +184,110 @@ def test_the_enrich_queue_is_created_with_a_ten_second_minimum_backoff():
 
     assert "--min-backoff=10s" in flags
     assert "--max-attempts=12" in flags and "--max-concurrent-dispatches=4" in flags  # as they were
+
+
+# --- a fill whose Hardcover did not answer is delivered again (GH #304, the 2026-12-25 sweep) ------
+#
+# The pass stores nothing and answers "source_unavailable". The endpoint must answer outside
+# 200-299, which is the only thing that makes Cloud Tasks deliver a task again, and on the
+# last run it allows it must stop the queue and say why the fill was given up.
+
+OUTAGE = "hardcover_unavailable"
+
+
+def _outage(monkeypatch) -> list[tuple]:
+    ran = []
+    monkeypatch.setattr(
+        internal_mod.two_phase,
+        "complete_edition",
+        lambda work_id, fmt: ran.append((work_id, fmt)) or "source_unavailable",
+    )
+    return ran
+
+
+@pytest.mark.parametrize("retry_count", [None, "0", "1", "4", "many"])
+def test_a_fill_whose_hardcover_did_not_answer_is_answered_503_with_a_line_that_says_why(
+    as_queue, monkeypatch, capsys, caplog, retry_count
+):
+    ran = _outage(monkeypatch)
+    queued = []
+    monkeypatch.setattr(internal_mod, "enqueue_edition_completion", lambda *a, **kw: queued.append((a, kw)) or True)
+    work_id, reader = uuid4(), uuid4()
+    headers = {"Authorization": "Bearer x"}
+    if retry_count is not None:
+        headers["X-CloudTasks-TaskRetryCount"] = retry_count
+    caplog.set_level("WARNING", logger=internal_mod.__name__)
+
+    response = client.post(f"/internal/complete-edition/{work_id}?format=audiobook&user_id={reader}", headers=headers)
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "detail": {"work_id": str(work_id), "format": "audiobook", "status": "source_unavailable", "reason": OUTAGE}
+    }
+    assert ran == [(work_id, "audiobook")]
+    # The queue's own redelivery is the retry: the endpoint queues no second task.
+    assert queued == []
+    out = capsys.readouterr().out
+    assert _completion_lines(out) == [
+        {
+            "severity": "INFO",
+            "message": "edition_completion",
+            "work_id": str(work_id),
+            "format": "audiobook",
+            "status": "source_unavailable",
+            "reason": OUTAGE,
+        }
+    ]
+    warnings = " ".join(record.getMessage() for record in caplog.records)
+    assert "gave up" not in warnings
+    assert str(reader) not in out and str(reader) not in warnings
+
+
+def test_on_its_last_run_a_fill_whose_hardcover_still_does_not_answer_is_given_up_and_the_line_says_why(
+    as_queue, monkeypatch, capsys, caplog
+):
+    """The sixth run is the last the endpoint allows. Answering 503 there would bring a
+    seventh delivery that is given up without knowing why; answering 200 stops the queue
+    with the reason in the line, so an operator can find the edition."""
+    ran = _outage(monkeypatch)
+    work_id, reader = uuid4(), uuid4()
+    caplog.set_level("WARNING", logger=internal_mod.__name__)
+
+    response = client.post(
+        f"/internal/complete-edition/{work_id}?format=audiobook&user_id={reader}",
+        headers={"Authorization": "Bearer x", "X-CloudTasks-TaskRetryCount": "5"},
+    )
+
+    assert (response.status_code, response.json()) == (
+        200,
+        {"work_id": str(work_id), "format": "audiobook", "status": "gave_up", "reason": OUTAGE},
+    )
+    assert ran == [(work_id, "audiobook")]  # the sixth run is a real run
+    out = capsys.readouterr().out
+    assert _completion_lines(out) == [
+        {
+            "severity": "INFO",
+            "message": "edition_completion",
+            "work_id": str(work_id),
+            "format": "audiobook",
+            "status": "gave_up",
+            "reason": OUTAGE,
+        }
+    ]
+    warnings = " ".join(record.getMessage() for record in caplog.records)
+    assert "gave up" in warnings and str(work_id) in warnings and OUTAGE in warnings
+    assert str(reader) not in out and str(reader) not in warnings
+
+
+def test_the_outage_runs_end_before_the_queues_own_attempts_do():
+    """Six runs: redeliveries 0 to 4 answer 503 and the fifth is given up, inside the 12
+    attempts the queue allows (infra/08-cloud-tasks.sh), so it is always this endpoint that
+    ends them, with its line."""
+    from pathlib import Path
+
+    script = (Path(__file__).resolve().parents[2] / "infra" / "08-cloud-tasks.sh").read_text(encoding="utf-8")
+    flags = next(line for line in script.splitlines() if line.startswith("ENRICH_QUEUE_FLAGS=("))
+    attempts = int(flags.split("--max-attempts=")[1].split()[0].rstrip(")"))
+
+    assert attempts > internal_mod.EDITION_FILL_GIVE_UP_AFTER_RETRIES + 1
+    assert internal_mod.EDITION_FILL_OUTAGE_REASON == OUTAGE

@@ -98,17 +98,24 @@ def log_audiobook_discarded(*, caller: str, title: str, path: str) -> None:
         _emit("INFO", AUDIOBOOK_DISCARDED, {"caller": caller, "title": title, "path": path})
 
 
-def log_edition_completion(*, work_id: object, fmt: str, status: str) -> None:
+def log_edition_completion(*, work_id: object, fmt: str, status: str, reason: str | None = None) -> None:
     """Write one ``edition_completion`` line. Never raises.
 
     Args:
         work_id: The work whose edition the fill was for.
         fmt: The edition's format, as the task named it.
-        status: What the pass answered: ``done``, ``empty`` or ``missing``; or ``gave_up``
-            for a task the endpoint did not run because it had been redelivered too often.
+        status: What the pass answered: ``done``, ``empty``, ``missing``, or
+            ``source_unavailable`` (nothing stored; the queue delivers the task again); or
+            ``gave_up`` for a task the endpoint will not run again.
+        reason: Why, for ``source_unavailable`` and for a ``gave_up`` that followed one: the
+            source outage (``hardcover_unavailable``). The line has no ``reason`` key
+            otherwise.
     """
     with contextlib.suppress(Exception):  # the line must not fail the request it describes
-        _emit("INFO", EDITION_COMPLETION, {"work_id": str(work_id), "format": fmt, "status": status})
+        fields = {"work_id": str(work_id), "format": fmt, "status": status}
+        if reason is not None:
+            fields["reason"] = reason
+        _emit("INFO", EDITION_COMPLETION, fields)
 
 
 def response_model_version(response) -> str | None:

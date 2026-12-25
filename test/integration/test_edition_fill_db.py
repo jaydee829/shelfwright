@@ -28,6 +28,7 @@ from agentic_librarian.db.models import (
     Edition,
     ImportJob,
     ImportRow,
+    Narrator,
     ReadingHistory,
     ToRead,
     WorkContributor,
@@ -38,6 +39,7 @@ from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.imports import worker
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.scouts import metadata_scout as md_scout
+from agentic_librarian.scouts.errors import SourceUnavailableError
 from agentic_librarian.toread import service
 from test.integration.toread_helpers import history_count, make_user, make_work
 
@@ -541,7 +543,10 @@ class _Source(md_scout.BaseScout):
         self.asked.append(author)
         self.checked_out.append(self._pool.checkedout())
         assert kwargs == {"format": "audiobook", "edition_only": True}
-        return dict(self._answers.get(author, {}))
+        answer = self._answers.get(author, {})
+        if isinstance(answer, Exception):
+            raise answer
+        return dict(answer)
 
 
 def test_a_work_with_a_wrong_author_credit_is_filled_under_the_one_the_catalog_sources_know(manager, monkeypatch):
@@ -605,4 +610,72 @@ def test_a_work_with_a_wrong_author_credit_is_filled_under_the_one_the_catalog_s
     }
     assert after["audiobook"]["id"] == before["audiobook"]["id"]
     assert credits() == [(publisher, "Author"), (author, "Author")]  # the wrong credit is an operator's to remove
+    assert style_requests == [work_id]
+
+
+# --- Hardcover did not answer (GH #304, the sweep of 2026-12-25) ----------------------------------
+
+
+def test_a_fill_whose_hardcover_did_not_answer_writes_nothing_and_the_next_delivery_fills_the_edition(
+    manager, monkeypatch
+):
+    """Rate-limited, Hardcover is not a source with nothing: the edition, its narrators and
+    the narrator table are as they were, no other source and no model is asked, and no style
+    scout is requested. The same task delivered again, with Hardcover answering, fills it."""
+    work_id = _book(manager)
+    with manager.get_session() as s:
+        s.add(Edition(work_id=work_id, format="audiobook"))
+
+    def narrator_names() -> list[str]:
+        with manager.get_session() as s:
+            return sorted(s.execute(select(Narrator.name)).scalars())
+
+    before = _editions(manager, work_id)
+    assert _details(before["audiobook"]) == EMPTY
+    narrators_before = narrator_names()
+
+    def record(**details) -> dict:
+        return {"title": TITLE, "contributors": [{"name": AUTHOR, "role": "Author"}], **details}
+
+    pool = manager.engine.pool
+    hardcover_answers: dict = {AUTHOR: SourceUnavailableError("Hardcover did not answer")}
+    hardcover = _Source("HardcoverScout", hardcover_answers, pool)
+    open_library = _Source("OpenLibraryScout", {AUTHOR: record(isbn_13="9781427215000")}, pool)
+    model = _Source(
+        "DirectKnowledgeScout",
+        {AUTHOR: {"narrator_names": ["Odile Brandt"], "audio_minutes": 600}},
+        pool,
+        catalog=False,
+    )
+    scouts = md_scout.ScoutManager()
+    for priority, scout in enumerate((hardcover, open_library, model), start=1):
+        scouts.register_scout(scout, priority=priority)
+    monkeypatch.setattr(two_phase, "create_completion_scout_manager", lambda: scouts)
+    style_requests = []
+    monkeypatch.setattr(two_phase, "_request_style_scout", style_requests.append)
+
+    assert two_phase.complete_edition(work_id, "audiobook") == "source_unavailable"
+
+    assert (hardcover.asked, open_library.asked, model.asked) == ([AUTHOR], [], [])
+    assert hardcover.checked_out == [0]
+    assert _editions(manager, work_id) == before
+    assert narrator_names() == narrators_before
+    assert style_requests == []
+
+    hardcover_answers[AUTHOR] = record(isbn_13="9781427215000", audio_minutes=615, publication_date="2022-09-13")
+
+    assert two_phase.complete_edition(work_id, "audiobook") == "done"
+
+    assert (hardcover.asked, open_library.asked, model.asked) == ([AUTHOR, AUTHOR], [AUTHOR], [AUTHOR])
+    after = _editions(manager, work_id)
+    assert after["ebook"] == before["ebook"]
+    assert after["audiobook"]["id"] == before["audiobook"]["id"]
+    assert _details(after["audiobook"]) == {
+        "isbn_13": "9781427215000",
+        "page_count": None,
+        "audio_minutes": 615,
+        "publication_date": date(2022, 9, 13),
+        "narrators": 1,
+    }
+    assert narrator_names() == sorted([*narrators_before, "Odile Brandt"])
     assert style_requests == [work_id]

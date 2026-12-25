@@ -60,11 +60,30 @@ something missing (a date, a page count). They are left alone for the same reaso
   more than 60 seconds, or the work has more than three Author credits. The fill then goes
   on under the best credit so far when a catalog source stands behind it; when none does,
   it stores nothing and its line says `empty`.
+- **A fill whose Hardcover does not answer stores nothing and is delivered again** (since the
+  sweep of 2026-12-25, when Hardcover answered 429 to nine requests and about ten fills were
+  completed from the other sources alone). "Does not answer" is a rate limit, a timeout, a
+  refused connection, a server error or a refused key. The fill stops at Hardcover: Google
+  Books, Open Library and an audiobook's model call are not made on that delivery. The
+  service answers 503 and its line says `source_unavailable` with
+  `reason: hardcover_unavailable`. The queue delivers the task again 10, 20, 40, 80 and
+  160 seconds after the delivery before. If Hardcover still does not answer on the sixth
+  run, the fill is given up: the line says `gave_up` with the same reason, the edition is
+  as it was, and the next dry run plans it. A Hardcover that answers "no such book" is not
+  an outage: that fill is completed from the other sources, as before.
 - **A fill redelivered more than five times is given up.** The queue redelivers a fill that
   answered an error or outran the request. On its sixth redelivery the service does not run
-  it: it answers 200, and the line says `gave_up`. The edition is as the last attempt left
+  it: it answers 200, and the line says `gave_up` (with no reason: the service does not
+  know what the earlier deliveries failed on). The edition is as the last attempt left
   it; if it is still empty, the next dry run plans it. See step 0 for how fast six
   deliveries can pass.
+- **The apply spaces the fills.** It gives each task a start time, one every 30 seconds
+  unless `--interval-seconds` says otherwise, and Cloud Tasks holds each task until then.
+  Hardcover allows 60 requests a minute on a key the app shares. A fill asks it twice as a
+  rule (18 times at the very worst: three Author credits, an audiobook, every query
+  refused and asked again thinner), so at 30 seconds the sweep sends about 4 requests a
+  minute and at the worst 36. The apply and the dry run print these numbers for the
+  interval in use. 35 fills take 17 minutes from the first to the last.
 - **An audiobook's fill** also asks the grounded model for the narrators and the length
   (one call, two if the first answer has to be asked for again) and links the narrators,
   creating narrator rows that do not exist yet.
@@ -99,10 +118,11 @@ Google credentials (step 3).
 ## 0. Before you start
 
 - **Check that Hardcover is answering.** It is the first source a fill asks. Its key expired
-  on 2026-12-20 and for three days fills fell back to the other sources. That matters more
-  here than anywhere: an edition that gets any ISBN is no longer `empty` and this sweep
-  never looks at it again, so a sweep run while Hardcover is down fixes the editions with
-  second-best details for good. Look for its failure line in the service log for the last
+  on 2026-12-20 and for three days fills fell back to the other sources. A fill no longer
+  does that: while Hardcover does not answer it stores nothing, and after six runs it is
+  given up (`gave_up`, `reason: hardcover_unavailable`). So a sweep run while Hardcover is
+  down no longer fixes editions with second-best details; it fills nothing, and has to be
+  run again. Look for its failure line in the service log for the last
   day (not run by the author; the text is what `scouts/metadata_scout.py` prints):
 
   ```bash
@@ -113,24 +133,29 @@ Google credentials (step 3).
   ```
 
   No lines: go on. Any line with `401`: stop and fix the key first.
-- **Raise the queue's minimum backoff first. This is a prod change that needs the owner's
-  go-ahead, and it has NOT been made (as of 2026-12-24).** The live queue retries a failed
-  task after 0.1 s, then 0.2 s, 0.4 s, 0.8 s and 1.6 s (read from the queue on 2026-12-24:
-  `minBackoff: 0.100s`, `maxDoublings: 16`, `maxBackoff: 3600s`, `maxAttempts: 100`). The
-  service gives a fill up after five redeliveries, so until this is changed a one-second
-  blip (a Cloud SQL restart, a deploy window: the fill answers 500) can spend all six
-  deliveries in about three seconds, and that fill is lost until the next sweep. With a
-  10-second minimum they take about five minutes. As far as is known, the count also
-  includes deliveries that failed before reaching the service; that was not verified. The
-  one-off command (not run by the author; `infra/08-cloud-tasks.sh` now sets the same flag
-  when it creates or updates the queue):
+- **Check the queue's minimum backoff.** The service gives a fill up after five
+  redeliveries. With the 10-second minimum the six runs take about five minutes
+  (10 + 20 + 40 + 80 + 160 s between them), which is the time a rate-limited Hardcover has
+  to recover in. The owner's session set it on the live queue on 2026-12-25 (GH #304; the
+  queue had `minBackoff: 0.100s` and `maxAttempts: 100` on 2026-12-24, and at 0.1 s six
+  failed deliveries pass in about three seconds). Read it before a sweep (not run by the
+  author):
+
+  ```bash
+  gcloud tasks queues describe librarian-enrich --location=us-central1 \
+    --format='value(retryConfig.minBackoff,retryConfig.maxAttempts,rateLimits.maxConcurrentDispatches)'
+  ```
+
+  Expect `10s`, `12` and `4`. If the backoff is lower (a queue recreated without
+  `infra/08-cloud-tasks.sh`), raising it is a prod change that needs the owner's go-ahead:
 
   ```bash
   gcloud tasks queues update librarian-enrich --location=us-central1 --min-backoff=10s
   ```
 
   It applies to every task on that queue: a redelivered deep enrichment or style scout also
-  waits at least 10 seconds.
+  waits at least 10 seconds. As far as is known, the redelivery count also includes
+  deliveries that failed before reaching the service; that was not verified.
 - **Know what the service will do with an audiobook**: step 3 prints `STYLE_SCOUT_MODE`
   with the queue settings. `tags` (or not set) means the style scout runs as described above.
 - **Nothing in the tool ties the database to the service.** `DATABASE_URL` says which
@@ -155,8 +180,11 @@ docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gate
   --report "data/reports/edition-fill-304-$STAMP.json"
 ```
 
-It prints counts per class, the number of planned audiobooks on its own line, and the
-SHA-256 of the report. Nothing is queued. A report is never overwritten; a second dry run
+It prints counts per class, the number of planned audiobooks on its own line, how long an
+apply of this plan takes from its first fill to its last (`Pacing:`, for the default
+interval or the `--interval-seconds` you pass), and the SHA-256 of the report. Nothing is
+queued. The interval is not written into the report: the same plan has the same SHA-256
+whatever interval is named. A report is never overwritten; a second dry run
 needs a new path (`gs://bucket/object` works too).
 
 Check the `Database:` line. The checkout is mounted at `/app` and the code loads a `.env`
@@ -236,8 +264,18 @@ file in the mounted checkout could supply a value you never looked at.
 What it does: checks the report against the approved SHA-256, prints the database and all
 four settings it will use (**read them**: queue, target, invoker and audience must be the
 values printed above), reads the database again, and queues a fill for a planned edition
-only if it is still `empty` on the same work and format. It then prints each edition it
-queued, and:
+only if it is still `empty` on the same work and format.
+
+**The fills are scheduled, not run together.** Before it queues, the apply prints a
+`Schedule:` line: the interval, the time the first fill runs (at once) and the time the
+last one is due. **Note the last time.** The first task is the one the app queues itself;
+each later one carries a start time, 30 seconds after the one before (add
+`--interval-seconds N` to change it; the line under `Schedule:` says how many Hardcover
+requests a minute that interval means, against its limit of 60). The apply does not wait
+for them: it ends in seconds and the queue holds each task until its time. Do not go below
+10 seconds, the interval the hand-run of 2026-12-25 went through at.
+
+It then prints each edition it queued with the time its fill runs, and:
 
 - **Dropped as stale**: planned editions that are no longer `empty` (filled since, moved by
   a works merge, deleted, history gone). Not queued. Expected when time passed.
@@ -253,61 +291,103 @@ another address), or when any of the four settings is missing or empty.
 If an enqueue fails (credentials, permissions, a timeout) the apply **stops** at that
 edition (exit 1, `STOPPED`). It prints what it queued before it, the edition it stopped on
 as `MAY OR MAY NOT have been queued` (a request that timed out after its 5 seconds, or whose
-answer was lost, may have been accepted), and the rest as `NOT queued`. Before running the
-apply again, look at the queue:
+answer was lost, may have been accepted), and the rest as `NOT queued`. The fills it did
+queue keep their start times and run. Before running the apply again, look at the queue (a
+task that is waiting for its time is listed, with that time):
 
 ```bash
 gcloud tasks list --queue=librarian-enrich --location=us-central1 \
-  --format='value(name,httpRequest.url)' | grep complete-edition
+  --format='value(name,scheduleTime,httpRequest.url)' | grep complete-edition
 ```
 
-If the edition it stopped on has a task there, wait for it to run before the next apply, or
-that edition is queued twice. Do not queue the rest by hand from the report: a hand-made
-task skips the still-empty check.
+Wait until no `complete-edition` task is left there before the next apply (see "Running the
+apply again"). Do not queue the rest by hand from the report: a hand-made task skips the
+still-empty check.
 
-**Running the apply again.** It never queues an edition that has details. So once the first
-run's tasks have finished, a second apply of the same report drops every edition that was
-filled. It does queue again:
+**Running the apply again.** It never queues an edition that has details, and an edition is
+still empty until its fill has run. With scheduled fills that is no longer a matter of
+seconds: **wait until the last fill's time on the `Schedule:` line has passed, and six
+minutes more** (a fill that is delivered again finishes up to about five minutes after its
+time), **or until the queue lists no `complete-edition` task**, before another apply or
+another dry run. After that, a second apply of the same report drops every edition that
+was filled. It does queue again:
 
-- every edition whose fill answered `empty` (no source knows the book, or every source
-  failed at that moment): it is still empty, so each re-apply repeats its fill, and for an
-  audiobook its model call;
-- every edition whose task has not run yet, if you re-apply before the queue has drained:
-  the second task repeats the first on the same edition.
+- every edition whose fill answered `empty` (no source knows the book, or Hardcover has no
+  such book and every other source failed at that moment): it is still empty, so each
+  re-apply repeats its fill, and for an audiobook its model call;
+- every edition whose fill was given up because Hardcover did not answer (`gave_up`,
+  `reason: hardcover_unavailable`): it is still empty, and this is the case a re-apply is
+  for, once Hardcover answers again (step 0);
+- every edition whose task has not run yet, if you re-apply before the schedule has run
+  out: the second task repeats the first on the same edition. A dry run made in that time
+  plans those editions again too, and its report would queue them twice.
 
-Neither corrupts anything; both cost the sources and the model again. Re-apply only for a
-reason (a run that stopped, sources that were down).
+None of these corrupts anything; all cost the sources, and for an audiobook the model,
+again. Re-apply only for a reason (a run that stopped, sources that were down).
+
+**What can change between the apply and a scheduled fill.** The still-empty check is made
+once, when the apply runs; the last fill runs up to (fills − 1) × interval later. In that
+time a reader's history edit can fill the edition, or you can repair it by hand: the
+scheduled fill then runs anyway and replaces that ISBN, page count or length with what its
+sources return (delete the task first if a hand-made value must stay; see Rollback). A
+work that is deleted or merged away answers `missing` and nothing is written. A title or
+Author credit corrected in between is the one the fill scouts under. The gate is not
+weakened by the wait: it decides which editions get a fill (reviewed, and empty when the
+apply ran), and a fill is the app's own, which reads the database again when it runs.
 
 ## 4. Verify (read-only)
 
-Wait for the queue to drain (the `gcloud tasks list` line above shows no `complete-edition`
-task). Each fill that ran leaves one structured line in the service log, written like the
-`grounded_search` line (`core/search_log.py`; `monitoring-alerts.md` reads that one the
-same way):
+Wait for the schedule to run out: the last fill's time on the apply's `Schedule:` line,
+and six minutes more for a fill that is delivered again; then the `gcloud tasks list` line
+above shows no `complete-edition` task. Each run of a fill leaves one structured line in
+the service log, written like the `grounded_search` line (`core/search_log.py`;
+`monitoring-alerts.md` reads that one the same way):
 
 ```
-{"format": "<format>", "message": "edition_completion", "severity": "INFO", "status": "<done|empty|missing|gave_up>", "work_id": "<work id>"}
+{"format": "<format>", "message": "edition_completion", "severity": "INFO", "status": "<done|empty|missing|source_unavailable|gave_up>", "work_id": "<work id>"}
 ```
+
+A `source_unavailable` line, and the `gave_up` line that ends such a fill, also carry
+`"reason": "hardcover_unavailable"`.
 
 ```bash
-gcloud logging read 'jsonPayload.message="edition_completion"' --freshness=2h --limit=100 \
-  --format='value(timestamp,jsonPayload.work_id,jsonPayload.format,jsonPayload.status)'
+gcloud logging read 'jsonPayload.message="edition_completion"' --freshness=2h --limit=200 \
+  --format='value(timestamp,jsonPayload.work_id,jsonPayload.format,jsonPayload.status,jsonPayload.reason)'
 ```
 
-A task the service deferred over budget writes no line until it runs, the next day.
+A fill that was delivered again has one line per run: read the last line of each work and
+format. A task the service deferred over budget writes no line until it runs, the next day.
+
+The editions a Hardcover outage left unfilled (not run by the author):
+
+```bash
+gcloud logging read 'jsonPayload.message="edition_completion" AND jsonPayload.status="gave_up"
+  AND jsonPayload.reason="hardcover_unavailable"' --freshness=1d --limit=200 \
+  --format='value(timestamp,jsonPayload.work_id,jsonPayload.format)'
+```
+
+They are still empty: once Hardcover answers again (step 0), apply the same report again,
+or make a new dry run. Any `source_unavailable` line at all means Hardcover was not
+answering during the sweep: look at the "HardcoverScout request failed" lines of step 0 for
+the cause (`429`: the sweep or the app's own traffic went over the limit, so use a longer
+interval; `401`: the key).
 
 `done`: details were stored. `empty`: no source returned anything (or, for a work with
 several Author credits, the choosing ran out of time with no catalog source behind a credit);
 the edition is as it was. `missing`: the work or edition was gone (merged or deleted since
-the apply). `gave_up`: the task had been redelivered more than five times and was not run
+the apply). `source_unavailable`: Hardcover did not answer on that run; nothing was stored
+and the task is delivered again. `gave_up` with a reason: the sixth run still got no answer
+from Hardcover; the edition is as it was. `gave_up` with no reason: the task had been
+redelivered more than five times and was not run
 (look at the service log for the errors of its earlier deliveries). Match the
 work ids against the apply's output. After a `--limit` run, also look at two or three of
 the filled editions in the app before planning the rest: the right book's ISBN, a sensible
 page count or length, the right narrator.
 
 Then run the dry run again to a new path. With no limit, `planned` should hold only the
-editions whose line said `empty`, and any whose line said `done` while the sources gave no
-ISBN, page count or length (a date or a narrator alone leaves an edition `empty`).
+editions whose last line said `empty` or `gave_up`, and any whose line said `done` while
+the sources gave no ISBN, page count or length (a date or a narrator alone leaves an
+edition `empty`).
 
 The count, for a quick look in a read-only session (`BEGIN TRANSACTION READ ONLY; ...
 ROLLBACK;`). It is the `empty` class without the Author-credit check:
@@ -329,7 +409,9 @@ looked at the report-only rows.
 ## Rollback
 
 - The tool wrote nothing to the database. A queued task that has not run yet can be deleted
-  (`gcloud tasks delete <task> --queue=librarian-enrich --location=us-central1`).
+  (`gcloud tasks delete <task> --queue=librarian-enrich --location=us-central1`); with
+  scheduled fills, every task whose time has not come is one of those (the `gcloud tasks
+  list` line of step 3 shows each with its time).
 - A fill that has run is not undone by any tool. What it wrote, per edition in the report:
   the ISBN, page count or length and the publication date (if it had none); for an
   audiobook, narrator links and any narrator rows it created; and, through the style scout
@@ -348,9 +430,21 @@ looked at the report-only rows.
   title or author was corrected in between is filled under its new name; the report shows
   the old one.
 - Between the apply's check and a task's run, another writer (a reader's history edit, the
-  deep pass) can fill the same edition; the task then replaces that ISBN, page count or
-  length with its own sources' values. The window is seconds, or a day for a task deferred
-  over budget.
+  deep pass, a hand repair) can fill the same edition; the task then replaces that ISBN,
+  page count or length with its own sources' values. The window is the length of the
+  schedule (17 minutes for 35 fills at 30 seconds), and a day more for a task deferred over
+  budget.
+- The pacing is arithmetic, not a measurement, and it counts only the sweep. The app's own
+  traffic uses the same Hardcover key; a start time is "not before", so a queue that was
+  paused or slowed releases the fills that came due together, four at a time; and once
+  Hardcover answers 429, the HTTP client sends each request up to four times within six
+  seconds. A fill that is rate-limited all the same stores nothing and is delivered again.
+- While Hardcover does not answer for longer than about five minutes, a fill (the sweep's,
+  and the one the app queues when a reader starts a book) is given up and its edition gets
+  no details at all, where it used to get the other sources'. It stays `empty` until this
+  sweep is run again.
+- A fill still takes second-best details for good when Hardcover ANSWERS that it has no
+  such book, or refuses the query, and another source has one.
 - A source can return the wrong edition's details; the fill stores them as it does for any
   new edition, and the edition is then no longer `empty`. The ISBN repair
   (`isbn-repair-145.md`) finds an ISBN that ends up on two works.

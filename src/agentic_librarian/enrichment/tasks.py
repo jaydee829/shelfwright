@@ -111,7 +111,10 @@ def enqueue_edition_completion(
     the reader its full length.
 
     user_id (#100) attributes the eventual /internal/complete-edition metering to the
-    requesting user; omitted for pre-#100 callers. schedule_time added for Task 4."""
+    requesting user; omitted for pre-#100 callers. schedule_time added for Task 4: the
+    over-budget deferral's next-day time, and each fill's start time in an operator sweep
+    (etl/edition_fill_sweep.py, GH #304). With None the task has no `schedule_time` key and
+    is the one every other caller has always sent (pinned in test_enqueue_enrichment.py)."""
     queue = os.environ.get("CLOUD_TASKS_QUEUE")
     base = os.environ.get("ENRICH_TARGET_BASE_URL")
     sa = os.environ.get("ENRICH_INVOKER_SA")
