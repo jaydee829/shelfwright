@@ -42,7 +42,7 @@ Every work gets exactly one class. The report repeats these definitions (`classe
 | `title_bracket_not_read` | The title ends in a bracket that is not a readable series label ("(Volume 2)", "(Graphic Novel)", "(Omnibus)"), and Hardcover's record does not carry the same title in full. | Nothing, whatever Hardcover answered. Listed with the record that was found. |
 | `no_series_known` | An accepted record that lists no series, and no label. | Nothing. Counted only. |
 | `not_found_no_label` | Hardcover does not know the work and the title has no label. | Nothing. Listed. |
-| `hardcover_failed` | The request failed, Hardcover refused it (errors, or a search with no list of hits), or it came back without its series part. | Nothing, the label included. Asked again by the next run. |
+| `hardcover_failed` | The request failed, Hardcover refused it (errors, a search with no list of hits, or a book answer with no list of books), or it came back without its series part. | Nothing, the label included. Asked again by the next run. |
 | `no_author_credit` | The work has no Author credit. | Nothing. Listed. |
 | `stale_answer` | The title or the Author credits changed since the work was asked about, or the work is gone. | Nothing. Asked again by the next run. If it went stale after the report was written, the apply refuses. |
 | `not_asked` | No answer recorded (beyond `--limit`, or added since). | Nothing. |
@@ -202,8 +202,10 @@ reasoning above, not on a measurement.
 
 What a later report shows of an early apply that did go differently: an id-less row beside
 another row of its name and author is under `same_key_rows`; a label linked to one of two
-Hardcover series of its name is under `label_between_series` with `linked_to` set. Other
-differences (a work linked where one run would have left it for the owner) are in no list.
+Hardcover series of its name is under `label_between_series` with `linked_to` set. In the
+review's probe (300 random catalogs, a half applied first) every difference was in one of
+those two lists; that is a measurement of those catalogs, not a proof that no other kind
+exists.
 
 ## 3. Full dry run on prod (read-only)
 

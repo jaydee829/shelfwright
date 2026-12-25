@@ -627,18 +627,39 @@ def test_a_report_says_whether_it_may_be_applied_before_a_full_run():
     from_a_label = sb.plan_backfill(catalog(works), sb.PlanInputs(label_only))
     assert sb.summarize(from_a_label)["before_a_full_run"] == {
         "safe_to_apply": False,
-        "why": "1 work(s) are linked from a label alone and 0 label(s) are stored as a second name: where such "
-        "a link lands depends on what the catalog holds when it is written",
+        "why": "1 link(s) in this plan carry no Hardcover series id (1 work(s) linked from a label alone, 0 label(s) "
+        "stored as a second name): where such a link lands depends on what the catalog holds when it is written",
     }
-    assert "Safe to apply before a full run: NO (1 work(s) are linked from a label alone" in sb.format_summary(
-        from_a_label, "db", None
+    assert "Safe to apply before a full run: NO (1 link(s) in this plan carry no Hardcover series id" in (
+        sb.format_summary(from_a_label, "db", None)
     )
     named_twice = sb.plan_backfill(catalog(works), sb.PlanInputs(second_name))
     assert sb.summarize(named_twice)["before_a_full_run"]["safe_to_apply"] is False
-    assert "1 label(s) are stored as a second name" in sb.summarize(named_twice)["before_a_full_run"]["why"]
+    assert (
+        "0 work(s) linked from a label alone, 1 label(s) stored as a second name"
+        in (sb.summarize(named_twice)["before_a_full_run"]["why"])
+    )
 
     corrections_only = sb.plan_backfill(catalog(works), sb.PlanInputs((), (), sb.CORRECTIONS_ONLY))
     assert sb.summarize(corrections_only)["before_a_full_run"] is None
+
+
+def test_a_link_without_a_hardcover_id_makes_a_report_unsafe_whatever_class_its_work_is_in():
+    """Review of PR #320. The classes are how the operator reads the rule; the count of
+    decided id-less links is what the rule is about. Today the two cannot disagree (a link
+    lacks an id only for a label-only work or a second name), and the report does not
+    depend on that staying true."""
+    plan = sb.Plan(sb.PlanInputs(), by_class={sb.LABEL_ONLY: 0, sb.HARDCOVER_LINKS: 1}, id_less_links=1)
+    assert sb.before_a_full_run(plan)["safe_to_apply"] is False
+    assert sb.before_a_full_run(sb.Plan(sb.PlanInputs(), by_class={sb.HARDCOVER_LINKS: 1}))["safe_to_apply"] is True
+
+    for seed in range(120):
+        works, inputs = _random_catalog(seed)
+        plan = sb.plan_backfill(catalog(works), inputs)
+        by_class = plan.by_class[sb.LABEL_ONLY] + sum(
+            1 for entry in plan.sections["disputes"] if entry["outcome"] == "possible_second_name"
+        )
+        assert bool(by_class) == bool(plan.id_less_links), seed
 
 
 def test_a_trial_the_report_calls_safe_applied_first_gives_what_one_run_gives():
@@ -659,6 +680,9 @@ def test_a_trial_the_report_calls_safe_applied_first_gives_what_one_run_gives():
         if not trial.tokens or not sb.summarize(trial)["before_a_full_run"]["safe_to_apply"]:
             continue
         safe_trials += 1
+        # What the report's reason claims: no new row and no link is without a Hardcover id.
+        assert [op for op in ops(trial, "create_series") if op[2].startswith("-|")] == [], seed
+        assert [op for op in ops(trial, "link") if op[3].startswith("-|")] == [], seed
         one_run = sb.plan_backfill(catalog(works), inputs)
         staged = sb.plan_backfill(_as_read_back(trial.after, rng), inputs)
         assert _shape(staged.after) == _shape(one_run.after), seed

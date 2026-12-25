@@ -5762,7 +5762,7 @@ ADR-102, and PR #318 amends existing ADRs and adds none. Renumber if another PR 
   says of its series (model text: a cross-check that changes no operation).
 - No migration. No new dependency.
 
-**Fix round after the independent review of PR #319 (2026-12-25).** The review found the
+**Fix round after the independent review of PR #319 (2026-12-24).** The review found the
 apply gate sound and the problems in which book a work is matched to and in what the
 reviewer is shown. What changed, and why:
 - *A record must list the credit it was asked under.* `record_guard.judge_record` accepts a
@@ -5835,10 +5835,12 @@ reviewer is shown. What changed, and why:
 - An ambiguous work (two credits, two Hardcover records of one book) cannot be linked by a
   correction when no other work is in its series: a correction cannot create a series row.
 
-**Follow-up after the scoped review of that fix round (2026-12-25, before the first prod dry run):**
+**Follow-up after the scoped review of that fix round (2026-12-24, before the first prod dry run):**
 - *A small first apply.* The report says whether it may be applied before a full run
   (`summary.before_a_full_run`, and the summary's last line): yes when it plans no id-less
-  link (no `label_only` work, no `possible_second_name`). Measured from an EMPTY series
+  link (no `label_only` work, no `possible_second_name`; and, so that "yes" does not rest
+  on those two classes staying the only sources of such a link, a count of the decided
+  links themselves, `Plan.id_less_links`, must be 0 too). Measured from an EMPTY series
   catalog (the review's probe: 357 of 357 such trials equalled one run, 66 of 665 others
   did not; 120 seeded catalogs are a unit test); with rows the live path stored first it
   rests on reasoning: a Hardcover-identified link goes to its id's row whenever it is
@@ -5886,8 +5888,11 @@ reviewer is shown. What changed, and why:
   - a false positive: "Foundation (Foundation, #3)" against Hardcover #1 with Open Library
     saying 3 would have stored #3 on the label's and Open Library's word (which may well be
     right: the rule cannot tell); now nothing is stored and the book is for the owner.
-- An early apply of a trial the report calls unsafe can leave differences no list names (a
-  work linked where one run would have left it for the owner).
+- An early apply of a trial the report calls unsafe still ends differently from one run
+  (19 of 300 random catalogs in the review's probe). Each of those differences was listed
+  afterwards, under `same_key_rows` (15) or under `label_between_series` with `linked_to`
+  (4, in no list before this follow-up). Measured on those catalogs; nothing proves there
+  is no other kind.
 - The live path's warning says "probably a links backfill apply": SQLSTATE 55P03 is also
   raised for the wait behind another writer's uncommitted row of the series.
 

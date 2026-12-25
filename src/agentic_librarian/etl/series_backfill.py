@@ -48,7 +48,8 @@ credits, and a wrong match would write another book's series. So:
   writes no report while more than `--allow-failed` works are in that state. So is a request
   Hardcover REFUSED, under any of the work's credits: answered with GraphQL `errors` (HTTP
   200; the scout itself carries on with no data, which reads as "no such book"), or a
-  search answered without a list of hits. One refusal is not a failure: of a part of the
+  search answered without a list of hits, or a book request answered without a list of
+  books (an empty list is an answer). One refusal is not a failure: of a part of the
   BOOK request that the scout's own retry then left out, when the record still came back
   with its series links (the scout drops its newest part first, GH #304). An answer that
   came back without the series part is a failure.
@@ -324,8 +325,8 @@ CLASSES = {
         "record carries the stored title in full, bracket included ('We Are Legion (We Are Bob)')."
     ),
     HARDCOVER_FAILED: (
-        "The request failed (an outage, a bad key, the daily limit), was answered with errors, or came back "
-        "without its series part. "
+        "The request failed (an outage, a bad key, the daily limit), was answered with errors or without the "
+        "list it was asked for (hits, books), or came back without its series part. "
         "Never read as 'no series': nothing is planned, the title's label included. Asked again by the next "
         "dry run with the same checkpoint."
     ),
@@ -884,6 +885,8 @@ class Plan:
         writes: (work id, the writer's operations for it) in work order.
         tokens: Every operation's token.
         after: The catalog as the operations leave it (a second plan from it plans nothing).
+        id_less_links: How many links the vote decided on that carry no Hardcover series id
+            (a correction's removals left out): the links `before_a_full_run` is about.
     """
 
     inputs: PlanInputs
@@ -895,6 +898,7 @@ class Plan:
     by_class: dict[str, int] = field(default_factory=dict)
     measures: dict[str, Any] = field(default_factory=dict)
     after: Catalog | None = None
+    id_less_links: int = 0
 
     def operations(self) -> list[Token]:
         """Every operation as a tagged token, sorted: the reviewed set."""
@@ -1738,6 +1742,7 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     plan.by_class = {name: by_class.get(name, 0) for name in WORK_CLASSES}
     plan.measures = _measures(state)
     plan.after = state.catalog(catalog.works)
+    plan.id_less_links = sum(1 for item, link in id_less if link not in item.suppressed)
     return plan
 
 
@@ -1874,8 +1879,8 @@ def _graphql_refusal(answer: object, kind: str = BOOK_REQUEST) -> str | None:
     """Why a GraphQL answer is not an answer, or None. Hardcover answers a query it could not
     run (a timeout, a throttle, a field it no longer has) with HTTP 200 and `errors`; the
     scout logs that and carries on with no data, which a lookup reads as "no such book".
-    A degraded search can also answer with no `errors` and no list of hits. Messages only:
-    never the request."""
+    A degraded search can also answer with no `errors` and no list of hits, and a book
+    request with no list of books. Messages only: never the request."""
     if not isinstance(answer, dict):
         return None
     errors = answer.get("errors")
@@ -2409,6 +2414,11 @@ def before_a_full_run(plan: Plan) -> dict[str, Any] | None:
     id whenever it is written; an id-less one belongs to the row of its name that holds a
     book by the same author AT THAT MOMENT, which an early apply sees less of.
 
+    The two classes are every way the vote keeps an id-less link today (`compare.plan_links`:
+    the label alone when Hardcover gave no links, and a `SECOND_NAME` ruling; Hardcover's own
+    links always carry an id). `plan.id_less_links` counts the links themselves, so "yes" does
+    not rest on that staying true: it needs both.
+
     Measured from an EMPTY series catalog only (the reviewer's 1,022 random worlds: 357 of
     357 safe trials equalled one run, 66 of 665 others differed; 120 seeded catalogs are a
     unit test). With rows the live write path stored first it rests on that reasoning.
@@ -2417,12 +2427,13 @@ def before_a_full_run(plan: Plan) -> dict[str, Any] | None:
         return None
     from_a_label = plan.by_class.get(LABEL_ONLY, 0)
     second_names = sum(1 for entry in plan.sections.get("disputes", []) if entry["outcome"] == compare.SECOND_NAME)
-    if not from_a_label and not second_names:
+    if not from_a_label and not second_names and not plan.id_less_links:
         return {"safe_to_apply": True, "why": "every planned link carries a Hardcover series id"}
     return {
         "safe_to_apply": False,
-        "why": f"{from_a_label} work(s) are linked from a label alone and {second_names} label(s) are stored as "
-        "a second name: where such a link lands depends on what the catalog holds when it is written",
+        "why": f"{plan.id_less_links} link(s) in this plan carry no Hardcover series id ({from_a_label} work(s) linked "
+        f"from a label alone, {second_names} label(s) stored as a second name): where such a link lands depends "
+        "on what the catalog holds when it is written",
     }
 
 
