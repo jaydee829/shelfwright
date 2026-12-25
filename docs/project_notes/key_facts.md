@@ -464,7 +464,13 @@ This file tracks important project configuration, constants, and environment det
   without `--corrections <file>` or `--no-corrections`).
 - **Who is linked**: only a work whose Hardcover record lists the Author credit asked under
   (`ScoutManager.supporting`); never a work whose title ends in a bracket the label reader
-  cannot read; never a label that could be either of two Hardcover series of its name.
+  cannot read (unless Hardcover's record carries that title in full); never a label that
+  could be either of two Hardcover series of its name.
+- **A trial may be applied first** only when the dry run's summary says `Safe to apply
+  before a full run: yes` (it plans no link without a Hardcover series id).
+- **Author names in the record guard** (`record_guard.author_listed`): the same words, or
+  the same spelling by the catalog lookup's rule (`persist.same_author_spelling`: "CG Drews"
+  is "C.G. Drews"; "Jo Walton" is not "J. O. Walton").
 - **Locks**: the apply holds `series` and `work_series` in SHARE ROW EXCLUSIVE for a few
   statements (bulk inserts, 500 rows each). The live write path's series writes wait at most
   3 s for a lock (`series.service.SERIES_LOCK_WAIT`), then the book is stored without links

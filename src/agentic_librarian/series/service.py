@@ -4,8 +4,9 @@ INVARIANT: this module is the only writer of both tables (after the migration th
 them). A book's links reach the database through `write_work_links`; the works-merge tool
 moves and drops a losing work's links through `move_link` and `delete_link`
 (etl/series_link_merge.py); the links backfill executes the plan it reviewed through
-`apply_writes`, and an operator's correction of one link through `correct_link`, `add_link`
-and `delete_link` (etl/series_backfill.py, ADR-105). Nothing here calls a model, the network
+`apply_planned_writes` (kind by kind, the inserts in bulk), and an operator's correction of
+one link through `correct_link`, `add_link` and `delete_link` (etl/series_backfill.py,
+ADR-105). Nothing here calls a model, the network
 or an embedder, and no function commits: the caller owns the transaction.
 
 WHICH ROW A LINK BELONGS TO (the design's rules R1 to R8):

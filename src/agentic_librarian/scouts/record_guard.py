@@ -43,7 +43,15 @@ Lunar Chronicles").
       another volume. A source with no series data (Google Books) gets no match this way.
 - Anything else is another book.
 
+AUTHORS are compared by `author_listed`: one name's words contain the other's, or the two
+are one spelling by the catalog lookup's rule (`persist.same_author_spelling`: initials and
+name particles written together or apart, "CG Drews" / "C.G. Drews").
+
 RESIDUALS, by design of a check on titles, names and what the source says about series:
+- A name that is BOTH shortened and respelled is refused: "Ursula Le Guin" against "Ursula K.
+  LeGuin" (the words rule needs the same words, the spelling rule the same letters).
+- Initials in a name written all in capitals are not recognised ("CG DREWS" against "C.G.
+  Drews"), as in the lookup's rule.
 - Two books with the same title and a matching author name pass as DIRECT.
 - Google Books gives no series data. Asked for a short title that is also a series name,
   with only a later volume "Series: Volume Title" by the same author among its results and
@@ -261,8 +269,16 @@ def person_key(name: object) -> frozenset[str] | object:
 
 
 def author_listed(author: str, names: list) -> bool | None:
-    """Whether `names` include `author`: one name's words contain the other's ("Dennis
-    Taylor" / "Dennis E. Taylor", "R.F. Kuang" / "R. F Kuang").
+    """Whether `names` include `author`. Either of two rules says so:
+
+    - one name's words contain the other's ("Dennis Taylor" / "Dennis E. Taylor", "R.F.
+      Kuang" / "R. F Kuang");
+    - the two are one spelling written with other spacing or punctuation, by the catalog
+      lookup's reviewed rule (`persist.same_author_spelling`, GH #285): "CG Drews" is "C.G.
+      Drews", "JRR Tolkien" is "J.R.R. Tolkien", "LeGuin" is "Le Guin". By words alone those
+      are different names ("cg" is not "c" and "g"), and a source's record of the right book
+      was refused for its author. That rule's negative cases stay negative here: "Jo Walton"
+      is not "J. O. Walton", "Ali Smith" is not "A. Li Smith", "Homer" is not "H. Omer".
 
     Returns:
         None when there is nothing to compare: no author asked for, or no usable name listed.
@@ -271,7 +287,12 @@ def author_listed(author: str, names: list) -> bool | None:
     listed = [tokens for tokens in (_name_tokens(name) for name in names) if tokens]
     if not wanted or not listed:
         return None
-    return any(tokens <= wanted or wanted <= tokens for tokens in listed)
+    if any(tokens <= wanted or wanted <= tokens for tokens in listed):
+        return True
+    # Imported here: persist imports the scouts package.
+    from agentic_librarian.etl.persist import same_author_spelling
+
+    return any(isinstance(name, str) and same_author_spelling(author, name) for name in names)
 
 
 def contributor_names(record: dict) -> list:

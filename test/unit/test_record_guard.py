@@ -678,3 +678,88 @@ def test_collapsing_whitespace_does_not_change_what_strip_labels_answers():
 def test_a_title_longer_than_any_real_title_gets_no_label_handling():
     long_title = "Lie " * 200 + ": A Novel"
     assert rg.strip_labels(long_title) is long_title
+
+
+# --- the same author written with other spacing or punctuation (GH #300, ADR-105) -------------------
+#
+# The guard compared authors by their words only, so "CG Drews" (one word, "cg") was not
+# "C.G. Drews" (two words, "c" and "g"), and a source's record of the right book was refused
+# for its author. The catalog lookup already has a reviewed rule for exactly these spellings
+# (`persist.same_author_spelling`, GH #285 / PR #306); the guard now asks it too. Its
+# positive and its negative cases are pinned here as guard cases.
+
+SAME_AUTHOR_OTHER_SPELLING = [
+    ("C.G. Drews", "CG Drews"),
+    ("C. G. Drews", "CG Drews"),
+    ("JRR Tolkien", "J.R.R. Tolkien"),
+    ("NK Jemisin", "N.K. Jemisin"),
+    ("TL Greylock", "T. L. Greylock"),
+    ("LJ Andrews", "L.J. Andrews"),
+    ("Le Guin", "LeGuin"),
+    ("Ursula K. Le Guin", "Ursula K. LeGuin"),
+    ("Cormac McCarthy", "Cormac Mc Carthy"),
+]
+NOT_THE_SAME_AUTHOR = [
+    ("Jo Walton", "J. O. Walton"),
+    ("Ali Smith", "A. Li Smith"),
+    ("Al Ewing", "A.L. Ewing"),
+    ("Homer", "H. Omer"),
+    ("HOMER", "H. Omer"),
+    ("JO WALTON", "J. O. Walton"),
+    ("Ab Cole", "A Bcole"),
+    ("CG DREWS", "C.G. Drews"),  # all capitals shows no initials: the lookup rule's own residual
+    ("Nora Roberts", "James Kerr"),
+    ("Renée Ahdieh", "Rene Ahdieh"),
+]
+ACCEPTED_BEFORE_AND_STILL = [
+    ("Dennis Taylor", "Dennis E. Taylor"),
+    ("R.F. Kuang", "R. F Kuang"),
+    ("J. R. R. Tolkien", "J.R.R. Tolkien"),
+    ("Tolkien, J.R.R.", "J.R.R. Tolkien"),
+    ("Renée Ahdieh", "Renee Ahdieh"),
+    ("brandon sanderson", "Brandon Sanderson"),
+    ("King", "Stephen King"),
+]
+
+
+def _by(name: str) -> dict:
+    return {"title": "Legacy", "contributors": [{"name": name, "role": "Author"}]}
+
+
+@pytest.mark.parametrize(("asked", "listed"), SAME_AUTHOR_OTHER_SPELLING)
+def test_an_author_written_with_other_initials_or_spacing_is_listed(asked, listed):
+    for one, other in ((asked, listed), (listed, asked)):
+        assert rg.author_listed(one, [other]) is True
+        assert rg.judge_record(_by(other), title="Legacy", author=one) is None
+
+
+@pytest.mark.parametrize(("asked", "listed"), NOT_THE_SAME_AUTHOR)
+def test_the_spelling_rules_negative_cases_are_still_other_authors_to_the_guard(asked, listed):
+    for one, other in ((asked, listed), (listed, asked)):
+        assert rg.author_listed(one, [other]) is False
+        assert rg.judge_record(_by(other), title="Legacy", author=one) == (
+            "author: the title matches but none of the record's contributors is the author"
+        )
+
+
+@pytest.mark.parametrize(("asked", "listed"), ACCEPTED_BEFORE_AND_STILL)
+def test_what_the_guard_accepted_by_its_words_it_still_accepts(asked, listed):
+    assert rg.author_listed(asked, [listed]) is True
+
+
+def test_nothing_to_compare_is_still_no_answer_and_one_listed_name_is_enough():
+    assert rg.author_listed("", ["CG Drews"]) is None
+    assert rg.author_listed("C.G. Drews", []) is None
+    assert rg.author_listed("C.G. Drews", [None, 7, ""]) is None
+    assert rg.author_listed("C.G. Drews", ["An Illustrator", None, "CG Drews"]) is True
+    assert rg.author_listed("C.G. Drews", ["An Illustrator", "A Translator"]) is False
+
+
+def test_a_hit_by_the_author_in_another_spelling_is_ranked_as_the_authors():
+    """Selection uses the same comparison: the author's own record must not rank below a
+    record that lists nobody, or beside one by somebody else."""
+    theirs = rg.candidate_rank("Legacy", None, ["CG Drews"], asked="Legacy", author="C.G. Drews")
+    nobody = rg.candidate_rank("Legacy", None, [], asked="Legacy", author="C.G. Drews")
+    another = rg.candidate_rank("Legacy", None, ["Nora Roberts"], asked="Legacy", author="C.G. Drews")
+    assert theirs > nobody > another
+    assert rg.is_direct_candidate(theirs)

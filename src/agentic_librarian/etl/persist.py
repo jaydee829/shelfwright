@@ -433,10 +433,11 @@ def _store_series_links(session: Session, work: Work, row: dict) -> None:
             logger.exception("series links not stored for work %s; the rest of the book is kept", work.id)
             return
         # Not a fault: the writer gave up waiting for a lock (the savepoint's rollback also
-        # undid its lock timeout). One line, the work's id only.
+        # undid its lock timeout). One line, the work's id only. "Probably": the same code
+        # is raised for the rarer wait behind another writer's uncommitted row of the series.
         logger.warning(
-            "series links not stored for work %s: the series tables were locked for more than %s (a links "
-            "backfill apply is running); the book is kept and the next links backfill links it",
+            "series links not stored for work %s: the series tables were locked for more than %s (probably "
+            "a links backfill apply); the book is kept and the next links backfill links it",
             work.id,
             series_service.SERIES_LOCK_WAIT,
         )

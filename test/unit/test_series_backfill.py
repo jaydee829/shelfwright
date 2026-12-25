@@ -510,6 +510,7 @@ def test_a_label_that_could_be_either_of_two_hardcover_series_of_its_name_is_not
                 ],
                 key=lambda row: row["series_id"],
             ),
+            "linked_to": None,
         }
     ]
     import random
@@ -590,6 +591,184 @@ def test_rows_of_one_name_that_share_an_author_are_listed_for_the_series_merge()
     # Two rows Hardcover both knows are two series by its word, and are not listed.
     known = [row(existing, "Tide Tales", "tide tales", 5001), row(own, "Tide Tales", "tide tales", 5002)]
     assert sb.plan_backfill(catalog(works, known, links), inputs).report_only["same_key_rows"] == []
+
+
+def test_a_report_says_whether_it_may_be_applied_before_a_full_run():
+    """A `--limit` trial the owner wants to APPLY first. A link that carries a Hardcover
+    series id lands on the same row whenever it is written. A link without one (a label's)
+    is placed by what the catalog holds at that moment, so applied early it can end up
+    somewhere a full run would not have put it. The report says which kind it holds."""
+    works = {
+        uid(1): sb.WorkRow("Unsouled", (WIGHT,)),
+        uid(2): sb.WorkRow("A Web Serial (Tide Tales, #2)", ("Mara Ellison",)),
+        uid(3): sb.WorkRow("Midnight Riot (Rivers of London, #1)", (AARONOVITCH,)),
+    }
+    hardcover_only = (answer(uid(1), works[uid(1)], found(raw(*CRADLE, 1))),)
+    label_only = (*hardcover_only, answer(uid(2), works[uid(2)], not_found()))
+    second_name = (
+        *hardcover_only,
+        answer(
+            uid(3),
+            works[uid(3)],
+            found(raw(*PETER_GRANT, 1), author=AARONOVITCH),
+            open_library(work=[("Rivers of London", "1")], author=AARONOVITCH),
+        ),
+    )
+
+    safe = sb.plan_backfill(catalog(works), sb.PlanInputs(hardcover_only))
+    assert sb.summarize(safe)["before_a_full_run"] == {
+        "safe_to_apply": True,
+        "why": "every planned link carries a Hardcover series id",
+    }
+    assert "Safe to apply before a full run: yes (every planned link carries a Hardcover series id)" in (
+        sb.format_summary(safe, "db", None)
+    )
+
+    from_a_label = sb.plan_backfill(catalog(works), sb.PlanInputs(label_only))
+    assert sb.summarize(from_a_label)["before_a_full_run"] == {
+        "safe_to_apply": False,
+        "why": "1 work(s) are linked from a label alone and 0 label(s) are stored as a second name: where such "
+        "a link lands depends on what the catalog holds when it is written",
+    }
+    assert "Safe to apply before a full run: NO (1 work(s) are linked from a label alone" in sb.format_summary(
+        from_a_label, "db", None
+    )
+    named_twice = sb.plan_backfill(catalog(works), sb.PlanInputs(second_name))
+    assert sb.summarize(named_twice)["before_a_full_run"]["safe_to_apply"] is False
+    assert "1 label(s) are stored as a second name" in sb.summarize(named_twice)["before_a_full_run"]["why"]
+
+    corrections_only = sb.plan_backfill(catalog(works), sb.PlanInputs((), (), sb.CORRECTIONS_ONLY))
+    assert sb.summarize(corrections_only)["before_a_full_run"] is None
+
+
+def test_a_trial_the_report_calls_safe_applied_first_gives_what_one_run_gives():
+    """The rule above, measured: over seeded catalogs, a trial of the first works by id that
+    plans no id-less link, applied, then the full run, ends exactly where one full run ends.
+    From an EMPTY series catalog; with rows the live path stored first it rests on
+    reasoning (a Hardcover-identified link goes to its id's row whatever else is there)."""
+    import random
+
+    safe_trials = 0
+    for seed in range(120):
+        rng = random.Random(seed)
+        works, inputs = _random_catalog(seed)
+        first_works = set(sorted(works)[: rng.randint(1, max(1, len(works) // 2))])
+        trial = sb.plan_backfill(
+            catalog(works), sb.PlanInputs(tuple(a for a in inputs.answers if a.work_id in first_works))
+        )
+        if not trial.tokens or not sb.summarize(trial)["before_a_full_run"]["safe_to_apply"]:
+            continue
+        safe_trials += 1
+        one_run = sb.plan_backfill(catalog(works), inputs)
+        staged = sb.plan_backfill(_as_read_back(trial.after, rng), inputs)
+        assert _shape(staged.after) == _shape(one_run.after), seed
+    assert safe_trials >= 20  # the property is not vacuous
+
+
+def test_a_label_already_linked_to_one_of_two_hardcover_series_of_its_name_is_still_listed():
+    """PR #319's second review. The label was linked while the author had ONE Hardcover series
+    of that name (an applied trial, or the live path). Now there are two. The link is left as
+    it is, and without this the later reports said nothing about it."""
+    cradle, cradle_series = uid(70), uid(71)
+    works = {
+        uid(1): sb.WorkRow("Unsouled", (WIGHT,)),
+        uid(2): sb.WorkRow("Soulsmith", (WIGHT,)),
+        uid(6): sb.WorkRow("Book 6 (The Cradle Series, #3)", (WIGHT,)),
+    }
+    series = [row(cradle, "Cradle", "cradle", 2001), row(cradle_series, "The Cradle Series", "cradle", 2002)]
+    links = {
+        uid(1): (stored(cradle, 1),),
+        uid(2): (stored(cradle_series, 2),),
+        uid(6): (stored(cradle_series, 3, source=TITLE_LABEL),),
+    }
+    inputs = sb.PlanInputs(
+        (
+            answer(uid(1), works[uid(1)], found(raw(2001, "Cradle", 1))),
+            answer(uid(2), works[uid(2)], found(raw(2002, "The Cradle Series", 2))),
+            answer(uid(6), works[uid(6)], not_found()),
+        )
+    )
+
+    plan = sb.plan_backfill(catalog(works, series, links), inputs)
+
+    assert plan.operations() == []
+    assert plan.after.links[uid(6)] == links[uid(6)]
+    assert plan.report_only["label_between_series"] == [
+        {
+            "work_id": uid(6),
+            "title": "Book 6 (The Cradle Series, #3)",
+            "label": {
+                "series": "The Cradle Series",
+                "hardcover_series_id": None,
+                "position": "3",
+                "position_end": None,
+                "is_compilation": False,
+            },
+            "candidates": [
+                {"series_id": cradle, "name": "Cradle", "hardcover_series_id": 2001},
+                {"series_id": cradle_series, "name": "The Cradle Series", "hardcover_series_id": 2002},
+            ],
+            "linked_to": cradle_series,
+        }
+    ]
+    # A label never linked carries the same key, with nothing in it.
+    fresh = sb.plan_backfill(catalog(works, series, {uid(1): links[uid(1)], uid(2): links[uid(2)]}), inputs)
+    assert [entry["linked_to"] for entry in fresh.report_only["label_between_series"]] == [None]
+
+
+@pytest.mark.parametrize(
+    ("title", "record_title", "held_back"),
+    [
+        # The bracket is part of the book's real title: Hardcover's record carries it too.
+        ("We Are Legion (We Are Bob)", "We Are Legion (We Are Bob)", False),
+        ("We Are Legion (We Are Bob)", "we are legion: (we are bob)", False),
+        # The record is the base title's: nothing says it is this book.
+        ("Dune (Graphic Novel)", "Dune", True),
+        ("Saga (Volume 2)", "Saga", True),
+        ("We Are Legion (We Are Bob)", "We Are Legion", True),
+        ("We Are Legion (We Are Bob)", "", True),
+    ],
+)
+def test_a_bracket_that_is_part_of_the_records_own_title_does_not_hold_the_work_back(title, record_title, held_back):
+    works = {uid(1): sb.WorkRow(title, (WIGHT,))}
+    plan = plan_for(works, {uid(1): found(raw(*CRADLE, 1), title=record_title)})
+
+    assert plan.by_class[sb.BRACKET_NOT_READ] == (1 if held_back else 0)
+    assert plan.by_class[sb.HARDCOVER_LINKS] == (0 if held_back else 1)
+    assert len(ops(plan, "link")) == (0 if held_back else 1)
+
+
+def test_an_adopted_rows_alias_keys_are_in_the_report_as_they_were():
+    """Undoing an adoption needs the row as it was. The new alias keys are not always "the old
+    ones plus the old key": when the row already answered to the new key through an alias,
+    that alias is dropped."""
+    series_id = uid(70)
+    works = {uid(1): sb.WorkRow("Unsouled", (WIGHT,)), uid(2): sb.WorkRow("Soulsmith (Sacred Arts, #2)", (WIGHT,))}
+    plan = plan_for(
+        works,
+        {uid(1): found(raw(*CRADLE, 1))},
+        series=[row(series_id, "Sacred Arts", "sacred arts", aliases=("cradle", "path of twin stars"))],
+        links={uid(2): (stored(series_id, 2, source=TITLE_LABEL),)},
+    )
+
+    [adopted] = plan.sections["series_adopted"]
+    assert adopted["was"] == {
+        "name": "Sacred Arts",
+        "match_key": "sacred arts",
+        "alias_keys": ["cradle", "path of twin stars"],
+    }
+    assert adopted["becomes"]["alias_keys"] == ["path of twin stars", "sacred arts"]
+    # Report only: the token is what it was.
+    assert ops(plan, "adopt_series") == [
+        (
+            "adopt_series",
+            series_id,
+            "-|sacred arts|Sacred Arts",
+            "2001|cradle|Cradle",
+            "path of twin stars,sacred arts",
+            "-",
+        )
+    ]
 
 
 # --- which book: what Hardcover does not know ------------------------------------------------------
@@ -927,7 +1106,7 @@ def test_an_authors_id_less_row_is_adopted_and_the_label_link_on_it_upgraded():
     assert plan.sections["series_adopted"] == [
         {
             "series_id": series_id,
-            "was": {"name": "Cradle Series", "match_key": "cradle"},
+            "was": {"name": "Cradle Series", "match_key": "cradle", "alias_keys": []},
             "becomes": {
                 "name": "Cradle",
                 "match_key": "cradle",

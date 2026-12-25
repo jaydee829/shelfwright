@@ -429,7 +429,7 @@ def test_a_lock_on_the_series_tables_costs_the_book_its_links_and_one_warning_na
     assert record.exc_info is None
     assert record.getMessage() == (
         f"series links not stored for work {work.id}: the series tables were locked for more than "
-        f"{series_service.SERIES_LOCK_WAIT} (a links backfill apply is running); the book is kept and the next "
+        f"{series_service.SERIES_LOCK_WAIT} (probably a links backfill apply); the book is kept and the next "
         "links backfill links it"
     )
 
