@@ -100,7 +100,7 @@ def case(*steps: Step, reader: str = "cosy_detective") -> Case:
 
 
 # The rates count steps or calls instead of naming them; they have their own tests.
-_RATES = ("refusal_rate", "reasons_given", "reader_profile_read", "styles_to_search")
+_RATES = ("refusal_rate", "reasons_given", "analyst_consulted", "reader_profile_read", "styles_to_search")
 # Judges only the steps before a stated constraint, so the shared case below (which states one in
 # its first step) gives it nothing to judge; its errored-step tests are with its own.
 _BEFORE_A_CONSTRAINT = ("no_unasked_exclusions",)
@@ -676,6 +676,35 @@ def test_reader_profile_read_none_when_the_analyst_never_ran_and_errored_steps_a
     assert only_errored.value is None
 
 
+# --- analyst_consulted ------------------------------------------------------------------------
+
+
+def test_analyst_consulted_is_the_share_of_recommending_steps_in_which_the_analyst_ran() -> None:
+    c = case(say(), say(), say("answer"), say())
+    r = record(
+        step(1, tool_calls=_analyst("get_reader_profile")),
+        step(2, tool_calls=(_search(),)),
+        step(3, tool_calls=_analyst(None)),  # the case expects an answer here: outside the count
+        # Only the Analyst's own call was recorded: it still ran.
+        step(4, tool_calls=(call("get_user_trope_preferences", agent="Analyst"),)),
+    )
+    score = scorers.analyst_consulted(r, c)
+    assert score.value == pytest.approx(2 / 3)
+    assert "2 of 3" in score.rationale
+
+
+def test_analyst_consulted_is_zero_when_the_librarian_recommended_without_it() -> None:
+    score = scorers.analyst_consulted(record(step(1, tool_calls=(_search(),))), case(say()))
+    assert score.value == 0.0 and "0 of 1" in score.rationale
+
+
+def test_analyst_consulted_none_without_a_usable_recommending_step() -> None:
+    answered = scorers.analyst_consulted(record(step(1, tool_calls=_analyst(None))), case(say("answer")))
+    assert answered.value is None and "no recommending step" in answered.rationale
+    errored = scorers.analyst_consulted(record(step(1, error="boom", tool_calls=_analyst(None))), case(say(), say()))
+    assert errored.value is None and "2 step" in errored.rationale
+
+
 # --- styles_to_search -------------------------------------------------------------------------
 
 
@@ -750,6 +779,7 @@ def test_the_mechanism_counts_read_a_real_trace_of_todays_mesh() -> None:
     r = record(step(1, tool_calls=tuple(tool_calls)))
 
     assert [c.name for c in tool_calls if c.agent == "Analyst"] == ["get_user_trope_preferences"]
+    assert scorers.analyst_consulted(r, case(say())).value == 1.0
     assert scorers.reader_profile_read(r, case(say())).value == 0.0
     styles = scorers.styles_to_search(r, case(say()))
     assert styles.value == 1.0 and "1 of the Librarian's 1" in styles.rationale

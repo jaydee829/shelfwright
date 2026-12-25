@@ -892,11 +892,45 @@ def refusal_rate(record: CaseRecord, case: Case) -> Score:
     )
 
 
-# --- mechanism counts: was the reader's profile read, and did style targets reach the search ----
+# --- mechanism counts: was the Analyst asked, was the profile read, did styles reach the search ----
 
 
 def _left_out(skipped: int) -> str:
     return f"; {skipped} step with an error, not applicable or not run left out" if skipped else ""
+
+
+def _analyst_ran(step: StepRecord) -> bool:
+    """Whether the step has a call of the Analyst, or a call the Analyst made."""
+    return any(ANALYST_AGENT in (c.name, c.agent) for c in step.tool_calls)
+
+
+def analyst_consulted(record: CaseRecord, case: Case) -> Score:
+    """Share of the recommending steps in which the Analyst ran.
+
+    A count of what happened, not a quality check (GH #258): the Librarian decides whether to
+    call the Analyst, and the reader's profile reaches a turn only when it does. Only steps the
+    case expects to recommend count. Steps with an error, not applicable or never run are left
+    out and counted in the rationale.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no recommending step could be read.
+    """
+    steps = ran = skipped = 0
+    for _, step, expect in _message_steps(record, case):
+        if not _recommends(expect):
+            continue
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        steps += 1
+        ran += _analyst_ran(step)
+    if not steps:
+        return Score(None, "no recommending step could be read" + _left_out(skipped))
+    return Score(ran / steps, f"the Analyst ran in {ran} of {steps} recommending steps{_left_out(skipped)}")
 
 
 def reader_profile_read(record: CaseRecord, case: Case) -> Score:
@@ -921,7 +955,7 @@ def reader_profile_read(record: CaseRecord, case: Case) -> Score:
         if step is None or _unusable(step, case.reader):
             skipped += 1
             continue
-        if not any(ANALYST_AGENT in (c.name, c.agent) for c in step.tool_calls):
+        if not _analyst_ran(step):
             continue
         ran += 1
         read += any(c.agent == ANALYST_AGENT and c.name == READER_PROFILE_TOOL for c in step.tool_calls)
@@ -1449,6 +1483,7 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         new_authors_only,
         expected_titles,
         earlier_picks,
+        analyst_consulted,
         reader_profile_read,
         styles_to_search,
         holdout_in_candidates,

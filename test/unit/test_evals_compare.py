@@ -283,10 +283,22 @@ def test_every_scorer_and_measure_has_an_explicit_direction() -> None:
     assert compare.DIRECTIONS["no_unasked_exclusions"] == compare.HIGHER
     # Mechanism counts (GH #258): they say whether the profile was read and used, not whether
     # the picks were better, so a change is never called better or worse.
-    assert "reader_profile_read" in compare.DIRECTIONS and compare.DIRECTIONS["reader_profile_read"] is None
-    assert "styles_to_search" in compare.DIRECTIONS and compare.DIRECTIONS["styles_to_search"] is None
+    for count in ("analyst_consulted", "reader_profile_read", "styles_to_search"):
+        assert count in compare.DIRECTIONS and compare.DIRECTIONS[count] is None, count
     assert compare.direction_of("judge.fits") == compare.HIGHER
     assert compare.direction_of("someone_elses_scorer") is None
+
+
+@pytest.mark.parametrize("count", ["analyst_consulted", "reader_profile_read", "styles_to_search"])
+def test_a_mechanism_count_that_moves_is_higher_or_lower_never_better_or_worse(count: str) -> None:
+    cases = [f"c{i}" for i in range(8)]
+    base = _side("b", {c: [0.0, 0.0] for c in cases}, scorer=count)
+    candidate = _side("c", {c: [1.0, 1.0] for c in cases}, scorer=count)
+
+    risen = next(row for row in _compare(base, candidate).scorers if row.name == count)
+    fallen = next(row for row in _compare(candidate, base).scorers if row.name == count)
+
+    assert risen.reading == "higher, beyond noise" and fallen.reading == "lower, beyond noise"
 
 
 def test_a_rise_in_refusals_or_seconds_is_worse_never_better() -> None:
