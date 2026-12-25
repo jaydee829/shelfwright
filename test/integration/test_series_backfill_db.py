@@ -109,6 +109,9 @@ class FakeHardcover:
     """Answers like `HardcoverScout.search`: two requests for a found title, one for no
     record, a record the guard accepts."""
 
+    catalog_record = True
+    source_name = "HardcoverScout"
+
     def __init__(self) -> None:
         self.answers = dict(HARDCOVER)
         self.asked: list[tuple[str, str, str]] = []
@@ -137,6 +140,9 @@ class FakeHardcover:
 
 class FakeOpenLibrary:
     """Answers like `OpenLibraryScout`: a search, and a work's subjects."""
+
+    catalog_record = True
+    source_name = "OpenLibraryScout"
 
     def __init__(self) -> None:
         self.asked: list[str] = []

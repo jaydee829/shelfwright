@@ -262,6 +262,9 @@ class _RecoveringScout:
     series links (what the Hardcover scout does when only a newer part of its query is
     refused, PR #318)."""
 
+    catalog_record = True
+    source_name = "HardcoverScout"
+
     def __init__(self, book_answers: list[dict], record: dict):
         self._book_answers = list(book_answers)
         self._record = record
@@ -327,7 +330,7 @@ GRAPHQL_ERROR = {"errors": [{"message": "query execution timed out"}]}
     [
         [GRAPHQL_ERROR],  # the search itself
         [{"data": None, "errors": [{"message": "query execution timed out"}]}],
-        ["search", GRAPHQL_ERROR, GRAPHQL_ERROR],  # the book request, and its retry without the series part
+        ["search", GRAPHQL_ERROR, GRAPHQL_ERROR, GRAPHQL_ERROR],  # the book request and both of its retries
         [{"data": None}],  # an answer with no data and no reason
     ],
     ids=["the_search", "the_search_with_null_data", "the_book_request_twice", "null_data"],
@@ -359,6 +362,88 @@ def test_an_error_under_a_later_credit_fails_the_whole_answer():
 
     assert queue == []
     assert (answer.status, answer.asked_author, answer.series_links) == (sb.FAILED, "", None)
+
+
+def _refusing(part: str | None) -> tuple[md_scout.HardcoverScout, list[str]]:
+    """The real scout against a Hardcover that refuses every book request whose query asks
+    for `part` (None: refuses none; "": refuses all) and answers the rest from the recording
+    of "Guards! Guards!". Returns the scout and the queries it sent."""
+    search, book = _fixture("hardcover_guards_guards")["hardcover_responses"]
+    scout = md_scout.HardcoverScout(api_key="replayed")
+    sent: list[str] = []
+
+    def answer(method, url, **kwargs):
+        query = kwargs["json"]["query"]
+        sent.append(query)
+        if "search(" in query:
+            return search
+        if part is not None and part in query:
+            return {"errors": [{"message": f"field '{part or 'books'}' not found in type: 'books'"}]}
+        if "book_series" not in query:
+            without = copy.deepcopy(book)
+            del without["data"]["books"][0]["book_series"]
+            return without
+        return book
+
+    scout._make_request = answer
+    return scout, sent
+
+
+def test_hardcover_refusing_only_the_newest_part_of_the_book_request_fails_no_work():
+    """PR #318 added a part to the book request (the editions with no language) and a retry
+    without it. If Hardcover ever refuses that part, the scout's own retry still brings the
+    record back with its series links: that is an answer. Read as a failure, every work in
+    the catalog would fail and no report could be written."""
+    scout, sent = _refusing("unlabelled_editions")
+
+    answer = _about(sb.WorkRow("Guards! Guards!", ("Terry Pratchett",)), scout)
+
+    assert (answer.status, answer.book_id) == (sb.FOUND, 446212)
+    assert [link["name"] for link in answer.series_links] == ["Discworld", "Discworld - Ankh-Morpork City Watch"]
+    assert len(sent) == 3  # the search, the refused request, the retry without that part
+    assert "unlabelled_editions" in sent[1] and "unlabelled_editions" not in sent[2] and "book_series" in sent[2]
+    assert answer.detail.startswith(
+        "Terry Pratchett: a part of the book request was refused and the scout's retry answered"
+    )
+
+
+@pytest.mark.parametrize("part", ["book_series", ""], ids=["the_series_part", "every_book_request"])
+def test_a_refusal_the_scout_cannot_recover_the_series_links_from_is_still_a_failure(part):
+    scout, sent = _refusing(part)
+
+    answer = _about(sb.WorkRow("Guards! Guards!", ("Terry Pratchett",)), scout)
+
+    assert (answer.status, answer.series_links, answer.book_id) == (sb.FAILED, None, None)
+    assert answer.detail.startswith("Hardcover refused a request (field ")
+    # The scout's whole chain was tried: with every part, without the newest, without series.
+    assert len(sent) == 1 + 3
+
+
+def test_the_request_budget_counts_a_credit_at_the_scouts_real_worst_case():
+    """The budget stops BEFORE a work whose worst case would pass it. The worst case is the
+    scout's own retry chain; this fails when that chain grows and the constant does not."""
+    scout, sent = _refusing("")
+    _about(sb.WorkRow("Guards! Guards!", ("Terry Pratchett",)), scout)
+    assert len(sent) == sb.WORST_REQUESTS_PER_CREDIT == 4
+
+
+def test_a_source_stands_behind_a_credit_by_the_write_paths_own_rule():
+    """One rule, in one place: `ScoutManager.supporting` (GH #304). A record stands behind a
+    credit when the guard accepts it AND it lists that name."""
+    scout = md_scout.HardcoverScout(api_key="replayed")
+    listed = {"title": "Legacy", "contributors": [{"name": "James Kerr", "role": "Author"}]}
+    nobody = {"title": "Legacy", "contributors": []}
+    another = {"title": "Another Book", "contributors": [{"name": "James Kerr", "role": "Author"}]}
+
+    assert sb.why_not_this_book(scout, listed, title="Legacy", credit="James Kerr") is None
+    assert sb.why_not_this_book(scout, nobody, title="Legacy", credit="James Kerr") == sb.NOBODY_LISTED
+    assert sb.why_not_this_book(scout, another, title="Legacy", credit="James Kerr") == "title: it is another book's"
+    assert sb.why_not_this_book(scout, listed, title="Legacy", credit="Nora Roberts") == (
+        "author: the title matches but none of the record's contributors is the author"
+    )
+    manager = md_scout.ScoutManager()
+    for record, stands in ((listed, True), (nobody, False), (another, False)):
+        assert bool(manager.supporting([(scout, record)], title="Legacy", author="James Kerr")) is stands
 
 
 def test_an_answer_without_the_series_part_is_failed_not_a_record_that_lists_no_series():
@@ -403,6 +488,9 @@ class FakeHardcover:
     """Answers like `HardcoverScout.search`: two requests a credit, and a record the guard
     accepts for a title it knows. `answers` maps a title to (book id, [series links]), to
     None for no record, or to an exception to raise."""
+
+    catalog_record = True
+    source_name = "HardcoverScout"
 
     def __init__(self, answers: dict, probe=None) -> None:
         self.answers = answers
@@ -626,6 +714,9 @@ class FakeOpenLibrary:
     """Answers like `OpenLibraryScout`: its search swallows a failed request and returns
     nothing. `answers` maps a title to an `open_library_series` record, to None for no
     record, or to an exception its request seam raises."""
+
+    catalog_record = True
+    source_name = "OpenLibraryScout"
 
     def __init__(self, answers: dict, probe=None) -> None:
         self.answers = answers

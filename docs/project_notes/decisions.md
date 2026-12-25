@@ -5761,6 +5761,77 @@ ADR-102, and PR #318 amends existing ADRs and adds none. Renumber if another PR 
   says of its series (model text: a cross-check that changes no operation).
 - No migration. No new dependency.
 
+**Fix round after the independent review of PR #319 (2026-12-25).** The review found the
+apply gate sound and the problems in which book a work is matched to and in what the
+reviewer is shown. What changed, and why:
+- *A record must list the credit it was asked under.* `record_guard.judge_record` accepts a
+  direct title match when the record lists no contributor, and `candidate_rank` puts such a
+  hit above hits by other authors. Asked under an author Hardcover does not list, "Legacy"
+  with no contributors (in another author's series, #4) was accepted and linked. The guard
+  is not changed. The backfill asks `ScoutManager.supporting` (PR #318's rule: accepted by
+  the guard AND lists the name) through `why_not_this_book`, for Hardcover's record and for
+  Open Library's before it votes. The record's contributors are kept and shown.
+- *A trailing bracket is never part of the title for the sources.* Two consequences:
+  - in `series/compare.py`, so the LIVE WRITE PATH gets it too: a disputed position of a
+    later volume titled as its series ("Saga (Saga, #2)", "Mistborn (Mistborn, #1-3)") is
+    `no_two_agree` whatever Open Library says. Every source is searched for "Saga" and finds
+    volume 1; their agreement was storing volume 2 as #1. `plan_links(..., title=)`; the
+    fast pass passes the title, and nothing else about it changes (tests for both callers);
+  - in the backfill: a work whose title ends in a bracket the label reader cannot read is
+    never linked (class `title_bracket_not_read`, listed with the record found). This also
+    holds back "We Are Legion (We Are Bob)": a bracket that is part of a title cannot be
+    told from one that is not.
+- *Every outvoted label is listed* (`label_outvoted`), to be read before approving.
+- *A degraded search is a failure.* A search answer with no list of hits (`search: null`, an
+  error object in `results`) is refused like GraphQL `errors`. The refusal rule now knows
+  which request was refused: a refused search always fails the work; a refused part of the
+  BOOK request does not when the scout's own retry brought the record back with its series
+  links (after PR #318 the scout drops its newest part, the editions with no language,
+  first). `WORST_REQUESTS_PER_CREDIT` is 4, pinned by a test to the scout's real chain.
+- *A label between two Hardcover series of one name is not linked* (`label_between_series`).
+  The writer would take the older row, which for rows made in one run is the lower work id.
+- *Round two is a fixpoint, per group of connected keys*: a link that finds a row before
+  one that would create a row, a Hardcover row before an id-less one, the Hardcover joins
+  decided a generation at a time against one snapshot. The same books under other work ids
+  now get the same links (60 seeded catalogs, forward and reversed ids), and a trial
+  applied first, then the full run, then a dry run plans nothing whatever order the rows
+  are read in (60 more). `same_key_rows` lists rows of one name that share an author.
+- *The apply holds the tables for seconds.* One statement per kind of operation, 500 rows
+  each (`service.apply_planned_writes`), in place of one a row (about 2,000 round trips, a
+  minute or two through the proxy); `idle_in_transaction_session_timeout` 60 s; the
+  enrichment package's slow first import happens before the lock.
+- *The live write path does not wait for it.* `service.write_work_links` runs its WRITES
+  (not its reads, not its key locks) under `SET LOCAL lock_timeout` of 3 s
+  (`bounded_lock_wait`) and puts the caller's setting back; on a timeout (SQLSTATE 55P03)
+  persist's savepoint is rolled back, which also undoes the setting, the book is stored
+  without its links and ONE warning names the work. CI proves both halves against Postgres
+  (an add completes while another connection holds the table lock; the setting does not
+  outlive the writes).
+- *A links dry run must be told `--corrections <file>` or `--no-corrections`*, prints which,
+  and records it. A checkpoint torn inside a multibyte character opens (the tail is cut by
+  bytes before decoding).
+
+**Residuals added by that round:**
+- The pace of 1.2 s takes about 50 of the shared key's 60 requests a minute for the 50
+  minutes of a full run. Production's lookups in that time can be refused; those books are
+  added from the other sources, without series links. `--max-requests` bounds one run, not
+  a day: two runs can pass Hardcover's 5,000.
+- How many works need Open Library has not been counted (the design guessed 50 to 150).
+- A search that answers a well-formed empty list while degraded is still `no_record`, for
+  good in that checkpoint. The runbook compares the full run's `no_record` share with the
+  trial's.
+- The 3 s lock wait of the live write path also bounds its (rare) wait behind another
+  writer's uncommitted row of the same series: that book is stored without links.
+- A trial that is APPLIED before the full run can leave rows a single run would have
+  decided otherwise; and among several id-less rows of one key that existed before a run,
+  which one a work joins can depend on order. `same_key_rows` lists such rows.
+- `title_bracket_not_read` holds back correct links too (a bracket that is part of the
+  title); the owner fixes the title or leaves the work unlinked.
+- The lock-time figures are arithmetic (a plan timed at under a second on a made-up catalog
+  of prod's size; six statements), not measured against prod.
+- An ambiguous work (two credits, two Hardcover records of one book) cannot be linked by a
+  correction when no other work is in its series: a correction cannot create a series row.
+
 **Departures from the design, each named:**
 - A work is asked about under up to three credits, not once, and `ambiguous` is a status
   the design does not have. Cost: two requests more for each further credit.

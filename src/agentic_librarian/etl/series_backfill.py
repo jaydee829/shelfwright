@@ -26,23 +26,38 @@ credits, and a wrong match would write another book's series. So:
   credit is not among its contributors;
 * every answer goes through the guard as it is, with the stored title and the credit asked
   under. A refused record contributes nothing;
-* the answers the guard accepts must be ONE Hardcover book. When two credits lead to two
+* the record must also LIST the credit it was asked under (`why_not_this_book`, which is
+  the write path's `ScoutManager.supporting`). The guard accepts a direct title match on a
+  record that lists no contributor at all, and the scout ranks such a hit above hits by
+  other authors: asked under an author Hardcover does not list, a same-titled record that
+  names nobody was accepted and its series planned (PR #319 review). The record's
+  contributors are kept in the answer and shown for every linked work. Open Library's
+  record is held to the same rule before it votes;
+* the answers accepted that way must be ONE Hardcover book. When two credits lead to two
   different books the work is `ambiguous` and is treated as not found;
+* a work whose title ends in a bracket the label reader cannot read ("(Volume 2)",
+  "(Graphic Novel)", "(Omnibus)") is NEVER linked (`title_bracket_not_read`): the title
+  match and every search drop a trailing bracket, so the record that comes back is the base
+  title's, with nothing to dispute it;
 * `no_record`, `refused` and `ambiguous` are "Hardcover does not know this work": no link of
   Hardcover's is planned. Such a work is linked from its own title's label when it has one,
   as the write path does, and is listed either way;
 * a request that FAILED (an outage, a bad key, the daily limit) is never read as "no record"
   or "no series": nothing at all is planned for that work, label included, and the dry run
   writes no report while more than `--allow-failed` works are in that state. So is a request
-  Hardcover answered with GraphQL `errors` (HTTP 200; the scout itself carries on with no
-  data, which reads as "no such book"), under any of the work's credits, and an answer that
-  came back without the series part of the request.
+  Hardcover REFUSED, under any of the work's credits: answered with GraphQL `errors` (HTTP
+  200; the scout itself carries on with no data, which reads as "no such book"), or a
+  search answered without a list of hits. One refusal is not a failure: of a part of the
+  BOOK request that the scout's own retry then left out, when the record still came back
+  with its series links (the scout drops its newest part first, GH #304). An answer that
+  came back without the series part is a failure.
 
 BOUNDED AND RESUMABLE. Hardcover documents 60 requests a minute and 5,000 a day on the free
 plan (read 2026-12-24; not measured). The dry run spaces its requests `--request-interval`
-seconds apart (default 1.2), stops before it would pass `--max-requests` (default 3000; the
-key is the app's own, so the day's limit is shared with production), and stops after
-`--stop-after-failures` works in a row fail. Every answer is appended to `--checkpoint`, a
+seconds apart (default 1.2), stops before it would pass `--max-requests` (default 3000, for
+ONE run: two runs on a day can pass the day's limit, and the key is the app's own, so both
+limits are shared with production), and stops after `--stop-after-failures` works in a row
+fail. A credit costs two requests and at worst four (`WORST_REQUESTS_PER_CREDIT`). Every answer is appended to `--checkpoint`, a
 local JSON-lines file, and flushed to disk before the next request, so a run that dies or
 stops keeps what it fetched: the same command with the same checkpoint asks only what is
 missing. A failed answer is not kept as final and is asked again. A kept answer is used only
@@ -53,9 +68,14 @@ the same ids) are used for prod only with `--accept-checkpoint-database`.
 THE PLAN is the writer's own (`service.plan_writes`), run against the rows as the plan's
 earlier operations leave them, in two rounds over every work: the links that carry a
 Hardcover series id first, then the id-less ones (a label's), so a label finds the Hardcover
-row its author's other books were just linked to. An id-less link plans nothing when the
-work already holds a link to a row of its key. A second plan from the catalog a plan leaves
-plans nothing.
+row its author's other books were just linked to. Round two runs to a fixpoint, so that it
+does not depend on the works' ids: a link that finds a row is planned before any link that
+would create one, and after every creation the links that can now find that row go first.
+An id-less link plans nothing when the work already holds a link to a row of its key, and
+nothing when the author has TWO Hardcover series of that key (`label_between_series`: no
+rule says which is meant). A second plan from the catalog a plan leaves plans nothing, and
+the same books under other work ids get the same links (both are unit tests over seeded
+random catalogs).
 
 THE REPORT lists, per work, every link that would be written (series, position, source, who
 agreed), every dispute and how the vote came out, and the classes below (`CLASSES`, repeated
@@ -95,7 +115,11 @@ recorded answer for that). ``--apply --report <r>
 --expect-report-sha256 <sha>``, in one transaction: this tool's advisory lock, both tables
 locked against writers, a re-plan from the report's recorded answers against the database
 as it now is, and a refusal unless the operations equal the reviewed ones in both
-directions. THE APPLY MAKES NO NETWORK REQUEST and builds no scout.
+directions. THE APPLY MAKES NO NETWORK REQUEST and builds no scout. The writes go out as one
+statement per kind of operation, 500 rows at a time (`service.apply_planned_writes`), so
+the tables are locked for seconds; an idle transaction is ended by the server after 60
+seconds; and the live write path waits at most `service.SERIES_LOCK_WAIT` for the lock,
+then stores its book without links and says so in one warning.
 
 SCHEMA. Runs against the schema at head: it needs the tables of migration `e1f2a3b4c5d6`
 and refuses without them. It is not a migration gate, so there is no earlier schema it must
@@ -117,7 +141,21 @@ Residuals, named so nobody assumes otherwise:
   the guard accepts (asking again changes nothing). The report says which.
 - The request counts are requests this tool handed to the scouts. The HTTP adapter under
   Hardcover's scout resends a 429 or 5xx up to three times; those are not counted.
-- A `remove` is undone by a later dry run that is not given the corrections file.
+- A `remove` is undone by a later dry run that is not given the corrections file. A links
+  dry run must be given the file or `--no-corrections`, so it cannot be left out by
+  forgetting; it can still be left out on purpose.
+- A degraded Hardcover search that answers a well-formed EMPTY list of hits cannot be told
+  from "no such book": the work is `no_record` and is not asked again from that checkpoint.
+  The runbook compares the full run's share of `no_record` with the trial's before approving.
+- While the dry run runs it takes about 50 of the key's 60 requests a minute: production's
+  own lookups in that hour can be refused (429), and those books are added without series.
+- How many works need Open Library (a label that disagrees with Hardcover) has not been
+  counted; the run prints the number before it asks.
+- Applying a `--limit` trial and then the full run can leave rows a single run would have
+  decided otherwise (a label's own row made before the Hardcover row of that series
+  existed; a label linked to the only Hardcover row of its name before a second one
+  appeared). `same_key_rows` lists the first kind. Among several id-less rows of one key
+  that existed before a run, which one a work joins can depend on the order.
 - A `remove` of a link to a row with no Hardcover id holds back, for that work, every link
   to a series of that name, Hardcover's included (`_is_series`): the operator's word is read
   as "not in the series called this". Each is listed (`suppressed_by_correction`); taking
@@ -175,7 +213,8 @@ from agentic_librarian.etl.merge_repair import (
 from agentic_librarian.etl.style_rescout import database_label
 from agentic_librarian.scouts import open_library
 from agentic_librarian.scouts.errors import SourceUnavailableError
-from agentic_librarian.scouts.record_guard import author_listed, contributor_names, judge_record
+from agentic_librarian.scouts.metadata_scout import ScoutManager
+from agentic_librarian.scouts.record_guard import contributor_names, judge_record
 from agentic_librarian.series import compare, names, service
 from agentic_librarian.series.names import OPERATOR, TITLE_LABEL, SeriesLink
 from agentic_librarian.series.service import SERIES, WORK_SERIES, AddLink, AdoptSeries, CreateSeries, SeriesRow
@@ -198,9 +237,10 @@ IDLE_TIMEOUT = text("SET LOCAL idle_in_transaction_session_timeout = '60s'")
 
 ASK_FORMAT = "ebook"
 MAX_CREDITS = 3
-# One credit costs the search and the book request, and a third when Hardcover refuses the
-# series part and the scout asks again without it.
-WORST_REQUESTS_PER_CREDIT = 3
+# One credit costs the search and the book request, and at worst two more book requests:
+# the scout asks again without the editions that have no language (GH #304), and again
+# without the series part. test_series_backfill_run.py pins this to the scout's own chain.
+WORST_REQUESTS_PER_CREDIT = 4
 DEFAULT_REQUEST_INTERVAL = 1.2
 DEFAULT_MAX_REQUESTS = 3000
 DEFAULT_STOP_AFTER_FAILURES = 3
@@ -287,7 +327,8 @@ CLASSES = {
     NO_AUTHOR_CREDIT: "The work has no Author credit to ask with or to tie a series to. Nothing is planned.",
     STALE_ANSWER: (
         "The work's title or Author credits changed since it was asked about, or the work is gone. Nothing is "
-        "planned; at apply time this refuses the report."
+        "planned, and the next dry run asks about it again. A work that goes stale AFTER the report was "
+        "written loses its planned operations, and the apply then refuses the report."
     ),
     NOT_ASKED: "No answer is recorded for the work (beyond --limit, or added since). Nothing is planned.",
     "report_only": {
@@ -1834,6 +1875,17 @@ NOBODY_LISTED = "author: the record lists no contributor, so nothing confirms it
 MAX_CONTRIBUTORS = 20
 
 
+def why_not_this_book(scout, record: dict, *, title: str, credit: str) -> str | None:
+    """Why a source's record does not stand behind `credit` as an author of `title`, or None
+    when it does. The rule is the write path's own, `ScoutManager.supporting` (GH #304): the
+    wrong-book guard accepts the record AND the record lists that name. Only the wording of
+    the refusal is added here: the guard's own reason, or `NOBODY_LISTED` for a record the
+    guard accepts because it lists no contributor at all."""
+    if ScoutManager().supporting([(scout, record)], title=title, author=credit):
+        return None
+    return judge_record(record, title=title, author=credit) or NOBODY_LISTED
+
+
 def _listed_names(record: Mapping[str, Any]) -> tuple[str, ...]:
     """The names a record lists, as text, in its order (authors and any other credit)."""
     found = [name.strip() for name in contributor_names(dict(record)) if isinstance(name, str) and name.strip()]
@@ -1850,10 +1902,11 @@ def ask_hardcover_about(work: WorkRow, scout, watch: _Paced, *, now: Callable[[]
     would have led to is not known.
 
     One thing is stricter here than in the guard, which is not changed: after the guard
-    accepts a record, the credit asked under must be LISTED on it. The guard accepts a
-    direct title match when the record lists no contributor at all (for a book a reader has
-    just looked up, that finds books whose records are thin); here it would link a work to
-    a same-titled record that names nobody.
+    accepts a record, the credit asked under must be LISTED on it (`why_not_this_book`: the
+    write path's own `ScoutManager.supporting`, GH #304). The guard accepts a direct title
+    match when the record lists no contributor at all (for a book a reader has just looked
+    up, that finds books whose records are thin); here it would link a work to a
+    same-titled record that names nobody.
 
     Args:
         work: The work as stored.
@@ -1891,9 +1944,7 @@ def ask_hardcover_about(work: WorkRow, scout, watch: _Paced, *, now: Callable[[]
         if not record:
             reasons.append(f"{credit}: no record")
             continue
-        refusal = judge_record(record, title=work.title, author=credit)
-        if refusal is None and author_listed(credit, list(_listed_names(record))) is not True:
-            refusal = NOBODY_LISTED
+        refusal = why_not_this_book(scout, record, title=work.title, credit=credit)
         if refusal is not None:
             refused = True
             reasons.append(f"{credit}: {refusal}")
@@ -2029,9 +2080,8 @@ def ask_open_library_about(
     if not record:
         failed = watch.failures - failed_before
         return OpenLibraryAnswer(FAILED if failed else NO_RECORD, credit, failed_requests=failed, asked_at=now())
-    refusal = judge_record(record, title=work.title, author=credit)
-    if refusal is None and author_listed(credit, list(_listed_names(record))) is not True:
-        refusal = NOBODY_LISTED  # as for Hardcover's record: a vote needs the author on the record
+    # As for Hardcover's record: a vote needs the author on the record.
+    refusal = why_not_this_book(scout, record, title=work.title, credit=credit)
     if refusal is not None:
         return OpenLibraryAnswer(REFUSED, credit, detail=str(refusal)[:300], asked_at=now())
     series = _recorded_open_library(record.get("open_library_series")) or {

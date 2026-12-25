@@ -460,10 +460,19 @@ This file tracks important project configuration, constants, and environment det
   advisory lock namespace 301, both series tables locked. Corrections file
   (`--corrections`, `--corrections-only`): `set <work> <series> <place> [compilation]`,
   `remove <work> <series>`; a `set` writes an `operator` link. Keep ONE corrections file and
-  pass it to every dry run: a removal is recorded nowhere else.
+  pass it to every dry run: a removal is recorded nowhere else (a links dry run refuses
+  without `--corrections <file>` or `--no-corrections`).
+- **Who is linked**: only a work whose Hardcover record lists the Author credit asked under
+  (`ScoutManager.supporting`); never a work whose title ends in a bracket the label reader
+  cannot read; never a label that could be either of two Hardcover series of its name.
+- **Locks**: the apply holds `series` and `work_series` in SHARE ROW EXCLUSIVE for a few
+  statements (bulk inserts, 500 rows each). The live write path's series writes wait at most
+  3 s for a lock (`series.service.SERIES_LOCK_WAIT`), then the book is stored without links
+  and logs `series links not stored for work <id>: the series tables were locked ...`.
 - **Hardcover limits** (its docs, read 2026-12-24, not measured): 60 requests a minute,
   5,000 a day on the free plan, shared by the app and every operator tool on the same key.
-  The backfill paces at 1.2 s and stops at 3,000 requests a run by default.
+  The backfill paces at 1.2 s (about 50 of the 60 a minute while it runs) and stops at
+  3,000 requests a RUN by default; two runs on one day can pass the daily limit.
 
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
