@@ -5842,8 +5842,12 @@ reviewer is shown. What changed, and why:
   "yes" does not rest on those two classes staying the only sources of such a link, a count
   of the decided links themselves, `Plan.id_less_links`, must be 0 too (it counts a label's
   link that is already stored and plans nothing; the reason says so). (2) Every answer is
-  final: no `hardcover_failed`, no `stale_answer`, no `not_settled` dispute. The second
-  came from the independent review of PR #320: a link with a Hardcover id is not placed by
+  final: no `hardcover_failed`, no `stale_answer`, no `not_settled` dispute, and no
+  disputed work whose Open Library answer the checkpoint will ask again, whatever its
+  outcome today (Codex review of PR #320: a work read with its editions request failed
+  gives `no_two_agree` now and `hardcover_outvoted` once the editions are read). The
+  checkpoint and the report share that rule as one function (`open_library_is_final`). The
+  second condition came from the independent review of PR #320: a link with a Hardcover id is not placed by
   its id alone, it ADOPTS its author's id-less row of that key when no row has the id, and
   the first series there keeps the row. A `--limit` trial is safe as a prefix in id order
   whose answers are final; a failed request for work 1, answered by the full run, let work

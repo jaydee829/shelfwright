@@ -186,9 +186,11 @@ Read three things in the trial before anything else:
 line says yes**. Yes means both of these:
 - the report plans no link without a Hardcover series id: `works_by_class.label_only` is 0
   and `disputes_by_outcome` has no `possible_second_name`;
-- every answer in it is final: `works_by_class.hardcover_failed` and `stale_answer` are 0
-  and `disputes_by_outcome` has no `not_settled`. Those works are asked about again by a
-  later run.
+- every answer in it is final: `works_by_class.hardcover_failed` and `stale_answer` are 0,
+  `disputes_by_outcome` has no `not_settled`, and no disputed work has an Open Library
+  answer the checkpoint will ask again (one of its requests failed, say), whatever outcome
+  that dispute shows today. Those works are asked about again by a later run. The last of
+  these is in no summary count; the line's reason names it.
 
 Why both. A `--limit` trial is a prefix of the works in id order, the same works a full run
 starts with. A link that carries a Hardcover series id goes to the row with that id; when

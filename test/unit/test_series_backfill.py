@@ -675,7 +675,8 @@ def test_a_trial_holding_a_work_that_will_be_asked_again_is_not_safe_to_apply_fi
     assert sb.before_a_full_run(trial) == {
         "safe_to_apply": False,
         "why": "1 work(s) in this plan will be asked about again (1 hardcover_failed, 0 stale_answer, 0 "
-        "not_settled): a later answer can change which series takes a row that has no Hardcover id",
+        "not_settled, 0 more whose Open Library answer is asked again): a later answer can change which series "
+        "takes a row that has no Hardcover id",
     }
     # The same works with final answers: safe, and it is.
     answered = sb.plan_backfill(start, sb.PlanInputs(final[:2]))
@@ -698,7 +699,8 @@ def test_a_stale_answer_or_an_unsettled_dispute_also_makes_a_trial_unsafe_and_bo
     assert sb.before_a_full_run(stale) == {
         "safe_to_apply": False,
         "why": "1 work(s) in this plan will be asked about again (0 hardcover_failed, 1 stale_answer, 0 "
-        "not_settled): a later answer can change which series takes a row that has no Hardcover id",
+        "not_settled, 0 more whose Open Library answer is asked again): a later answer can change which series "
+        "takes a row that has no Hardcover id",
     }
 
     disputed = {uid(1): sb.WorkRow(UNSOULED_AS_3, (WIGHT,)), uid(2): sb.WorkRow("A Serial (Tide Tales, #2)", (WIGHT,))}
@@ -709,9 +711,59 @@ def test_a_stale_answer_or_an_unsettled_dispute_also_makes_a_trial_unsafe_and_bo
         "why": "1 link(s) the vote decided on carry no Hardcover series id (1 work(s) linked from a label alone, 0 "
         "label(s) stored as a second name; a link that is already stored is counted, though it plans nothing): "
         "where such a link lands depends on what the catalog holds when it is written; and 1 work(s) in this plan "
-        "will be asked about again (0 hardcover_failed, 0 stale_answer, 1 not_settled): a later answer can change "
-        "which series takes a row that has no Hardcover id",
+        "will be asked about again (0 hardcover_failed, 0 stale_answer, 1 not_settled, 0 more whose Open Library "
+        "answer is asked again): a later answer can change which series takes a row that has no Hardcover id",
     }
+
+
+def test_an_open_library_answer_the_next_run_asks_again_makes_a_trial_unsafe_whatever_the_outcome():
+    """Codex review of PR #320. "Final" is what the checkpoint will not ask again, not an
+    outcome: Open Library named the series with no position while its editions request
+    failed, so the dispute reads `no_two_agree` today; the next run reads the editions
+    ("Cradle, Volume 3"), the outcome becomes `hardcover_outvoted` and a link is planned."""
+    works = {uid(1): sb.WorkRow(UNSOULED_AS_3, (WIGHT,))}
+    half_read = open_library(work=[("Cradle", None)], editions=None, failed=1)
+    read = open_library(work=[("Cradle", None)], editions=["Cradle, Volume 3"])
+
+    today = plan_for(works, {uid(1): (found(raw(*CRADLE, 4)), half_read)})
+    later = plan_for(works, {uid(1): (found(raw(*CRADLE, 4)), read)})
+
+    assert [entry["outcome"] for entry in today.sections["disputes"]] == [compare.NO_TWO_AGREE]
+    assert today.operations() == []
+    assert [entry["outcome"] for entry in later.sections["disputes"]] == [compare.HARDCOVER_OUTVOTED]
+    assert len(ops(later, "link")) == 1
+    assert sb.before_a_full_run(today) == {
+        "safe_to_apply": False,
+        "why": "1 work(s) in this plan will be asked about again (0 hardcover_failed, 0 stale_answer, 0 "
+        "not_settled, 1 more whose Open Library answer is asked again): a later answer can change which series "
+        "takes a row that has no Hardcover id",
+    }
+    assert sb.before_a_full_run(later) == {"safe_to_apply": True, "why": SAFE_TO_APPLY}
+
+
+@pytest.mark.parametrize(
+    ("second", "final"),
+    [
+        (open_library(work=[("Cradle", "4")]), True),
+        (open_library(status=sb.NO_RECORD), True),  # an answer: Open Library has no such book
+        (open_library(work=[("Cradle", None)], editions=None, failed=1), False),
+        (open_library(status=sb.FAILED, failed=1), False),
+        (open_library(work=[("Cradle", "4")], author="Another Credit"), False),
+        (None, False),
+    ],
+    ids=["read", "no_record", "a_request_failed", "failed", "asked_under_another_credit", "not_asked"],
+)
+def test_the_checkpoint_and_the_report_agree_on_which_open_library_answer_is_final(second, final, tmp_path):
+    """One rule (`open_library_is_final`): what the checkpoint will not ask again is what the
+    report calls final."""
+    work = sb.WorkRow(UNSOULED_AS_3, (WIGHT,))
+    hardcover = found(raw(*CRADLE, 4))
+    assert sb.open_library_is_final(answer(uid(1), work, hardcover, second)) is final
+
+    checkpoint = sb.Checkpoint.open(str(tmp_path / "answers.jsonl"), "db")
+    if second is not None:
+        checkpoint.add_open_library(uid(1), work, second)
+    assert (checkpoint.open_library(uid(1), work, hardcover) is not None) is final
 
 
 def test_a_label_link_that_is_already_stored_is_counted_and_the_reason_says_so():

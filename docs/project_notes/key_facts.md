@@ -468,7 +468,8 @@ This file tracks important project configuration, constants, and environment det
   could be either of two Hardcover series of its name.
 - **A trial may be applied first** only when the dry run's summary says `Safe to apply
   before a full run: yes`: it plans no link without a Hardcover series id, and holds no
-  work that will be asked about again (`hardcover_failed`, `stale_answer`, `not_settled`).
+  work that will be asked about again (`hardcover_failed`, `stale_answer`, `not_settled`,
+  an Open Library answer the checkpoint does not reuse).
 - **Author names in the record guard** (`record_guard.author_listed`): the same words, or
   the same spelling by persist's author-row rule (`persist.same_author_spelling`: "CG Drews"
   is "C.G. Drews"; "Jo Walton" is not "J. O. Walton"). It is narrower than the catalog

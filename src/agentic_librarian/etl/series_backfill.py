@@ -812,6 +812,24 @@ def subjects_missing(answer: Answer) -> bool:
     return wanted is not None
 
 
+def open_library_is_final(answer: Answer) -> bool:
+    """Whether a disputed work's Open Library answer is one the next run will NOT ask again.
+
+    The one rule for both of its users: the checkpoint reuses exactly these answers, and
+    `before_a_full_run` calls a work "asked again" when its answer is not one of them. Not
+    final: no answer; a failed one; one with a failed request among its requests (the work
+    was read and its editions were not, say); one asked under another credit than Hardcover's
+    record was found under; one whose subjects the vote now wants and were not read. Final
+    all the same: "no record" and "refused", which are answers.
+    """
+    found = answer.open_library
+    if found is None or found.failed_requests or found.status == FAILED:
+        return False
+    if found.asked_author != answer.hardcover.asked_author:
+        return False
+    return not subjects_missing(answer)
+
+
 def series_plan(answer: Answer) -> tuple[compare.SeriesPlan, tuple[names.SeriesClaim, ...] | None]:
     """The links to store for one work, from its recorded answers: `two_phase._series_links`
     without its request. Open Library's opinion is read only when the label disagrees with
@@ -2336,11 +2354,8 @@ class Checkpoint:
         if entry is None:
             return None
         answer = OpenLibraryAnswer.from_json(entry["answer"])
-        if answer.failed_requests or answer.status == FAILED or answer.asked_author != hardcover.asked_author:
-            return None
-        if subjects_missing(Answer(work_id, work.title, work.authors, hardcover, answer)):
-            return None
-        return answer
+        final = open_library_is_final(Answer(work_id, work.title, work.authors, hardcover, answer))
+        return answer if final else None
 
     def open_library_as_kept(self, work_id: str, work: WorkRow, hardcover: HardcoverAnswer) -> OpenLibraryAnswer | None:
         """The kept answer to the question now asked (this title, these credits, the credit
@@ -2421,7 +2436,9 @@ def before_a_full_run(plan: Plan) -> dict[str, Any] | None:
        `plan.id_less_links` counts the links themselves, so "yes" does not rest on that
        staying true. It counts a label's link that is already stored, too: conservative.
     2. Every answer is FINAL: no work that a later run asks about again (`hardcover_failed`,
-       `stale_answer`, a `not_settled` dispute). A link WITH a Hardcover id is not placed by
+       `stale_answer`, a `not_settled` dispute, or a disputed work whose Open Library answer
+       the checkpoint will not reuse, whatever outcome it gave today: `open_library_is_final`;
+       Codex review of PR #320). A link WITH a Hardcover id is not placed by
        its id alone: when no row has the id yet, it ADOPTS its author's id-less row of that
        key (`service.plan_writes`), and the series that gets there first takes the row. In a
        prefix with final answers that is the same series a full run gives it to. A work
@@ -2441,8 +2458,13 @@ def before_a_full_run(plan: Plan) -> dict[str, Any] | None:
     outcomes = Counter(entry["outcome"] for entry in plan.sections.get("disputes", []))
     second_names = outcomes[compare.SECOND_NAME]
     failed, stale = plan.by_class.get(HARDCOVER_FAILED, 0), plan.by_class.get(STALE_ANSWER, 0)
-    unsettled = len(
-        {entry["work_id"] for entry in plan.sections.get("disputes", []) if entry["outcome"] == compare.NOT_SETTLED}
+    disputes = plan.sections.get("disputes", [])
+    not_settled = {entry["work_id"] for entry in disputes if entry["outcome"] == compare.NOT_SETTLED}
+    unsettled = len(not_settled)
+    # Only works the plan ruled on: a stale or failed work is counted above, once.
+    ruled_on = {entry["work_id"] for entry in disputes} - not_settled
+    retried = sum(
+        1 for answer in plan.inputs.answers if answer.work_id in ruled_on and not open_library_is_final(answer)
     )
     why = []
     if from_a_label or second_names or plan.id_less_links:
@@ -2452,11 +2474,11 @@ def before_a_full_run(plan: Plan) -> dict[str, Any] | None:
             "stored is counted, though it plans nothing): where such a link lands depends on what the catalog "
             "holds when it is written"
         )
-    if failed or stale or unsettled:
+    if failed or stale or unsettled or retried:
         why.append(
-            f"{failed + stale + unsettled} work(s) in this plan will be asked about again ({failed} "
-            f"hardcover_failed, {stale} stale_answer, {unsettled} not_settled): a later answer can change which "
-            "series takes a row that has no Hardcover id"
+            f"{failed + stale + unsettled + retried} work(s) in this plan will be asked about again ({failed} "
+            f"hardcover_failed, {stale} stale_answer, {unsettled} not_settled, {retried} more whose Open Library "
+            "answer is asked again): a later answer can change which series takes a row that has no Hardcover id"
         )
     if why:
         return {"safe_to_apply": False, "why": "; and ".join(why)}
