@@ -133,7 +133,10 @@ Google credentials (step 3).
     --format='value(timestamp,textPayload,jsonPayload.message)'
   ```
 
-  No lines: go on. Any line with `401`: stop and fix the key first.
+  No lines: go on. Any line with `401`: stop and fix the key first. Since GH #322 the same
+  failures are also written as countable `scout_request_failed` lines, and a refused key
+  sends an alert (`monitoring-alerts.md`, `hardcover-key-refused`, which has the steps to
+  replace it).
 - **Check the queue's minimum backoff.** The service gives a fill up after five
   redeliveries. With the 10-second minimum the six runs take about five minutes
   (10 + 20 + 40 + 80 + 160 s between them), which is the time a rate-limited Hardcover has

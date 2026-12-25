@@ -12,6 +12,7 @@ from contextlib import suppress
 import requests
 from pydantic import ValidationError
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
 from urllib3.util.retry import Retry
 
 from agentic_librarian.core.api_keys import gemini_api_key
@@ -22,7 +23,7 @@ from agentic_librarian.core.publication_dates import (
     plausible_edition_date,
     plausible_publication_year,
 )
-from agentic_librarian.core.search_log import log_audiobook_discarded
+from agentic_librarian.core.search_log import log_audiobook_discarded, log_scout_request_failed
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.scouts import narrators, scout_prompts
 from agentic_librarian.scouts.errors import RequiredSourceUnavailableError, SourceUnavailableError
@@ -104,6 +105,77 @@ _LIGHT_RETRY = Retry(
 LIGHT_TIMEOUT = (3.05, 5)
 
 logger = logging.getLogger(__name__)
+
+# The kinds of failed request a `scout_request_failed` line names (core/search_log; GH #322).
+# The log-based metric `hardcover_request_failed` counts Hardcover's lines by kind, and the
+# alert `hardcover-key-refused` fires on AUTH_REFUSED alone, so a rate limit must never be
+# given that kind (infra/monitoring; test_monitoring_wiring.py reads these names).
+AUTH_REFUSED = "auth_refused"  # 401 or 403: the key is expired, revoked or wrong
+RATE_LIMITED = "rate_limited"  # 429 on every try the session's retry allows
+SERVER_ERROR = "server_error"  # 5xx, on every try when it is one the session retries
+HTTP_ERROR = "http_error"  # any other status outside 200-299
+TIMEOUT = "timeout"  # connect or read, on every try the session's retry allows
+CONNECTION = "connection"  # refused, reset, DNS, TLS
+BAD_BODY = "bad_body"  # an answer whose body is not JSON
+NOT_GRAPHQL = "not_graphql"  # a JSON body with neither `data` nor `errors` (Hardcover only)
+OTHER = "other"
+
+# urllib3's text when the retries were spent on answers with a retried status
+# (`ResponseError.SPECIFIC_ERROR`). `requests` raises a RetryError that carries no response,
+# so this text is the only place the status survives.
+_RETRIES_SPENT_ON = re.compile(r"too many (\d{3}) error responses")
+
+
+def _status_kind(status: int) -> str:
+    """The kind of failure an HTTP status outside 200-299 is."""
+    if status in (401, 403):
+        return AUTH_REFUSED
+    if status == 429:
+        return RATE_LIMITED
+    if status >= 500:
+        return SERVER_ERROR
+    return HTTP_ERROR
+
+
+def _request_failure(error: requests.RequestException, response: object) -> tuple[str, int | None]:
+    """The kind of a failed request and the HTTP status it ended on.
+
+    Args:
+        error: What the request, its status check or its body parse raised.
+        response: The answer when one was received before the error, else None.
+
+    Returns:
+        (kind, status). The status is None when the source sent no answer.
+    """
+    status = getattr(response, "status_code", None)
+    if isinstance(status, int):
+        # An answer was received: its status was refused, or its body did not parse.
+        if isinstance(error, requests.HTTPError):
+            return _status_kind(status), status
+        return (BAD_BODY if isinstance(error, requests.exceptions.InvalidJSONError) else OTHER), status
+    if isinstance(error, requests.exceptions.RetryError):
+        spent_on = _RETRIES_SPENT_ON.search(str(error))
+        if spent_on:
+            status = int(spent_on.group(1))
+            return _status_kind(status), status
+        return OTHER, None
+    # Timeout first: a ConnectTimeout is also a ConnectionError.
+    if isinstance(error, requests.exceptions.Timeout) or _retries_spent_on_timeouts(error):
+        return TIMEOUT, None
+    if isinstance(error, requests.exceptions.ConnectionError):
+        return CONNECTION, None
+    return OTHER, None
+
+
+def _retries_spent_on_timeouts(error: requests.RequestException) -> bool:
+    """Whether a ConnectionError is a read timeout that outlasted the session's retries.
+
+    The session retries a read timeout (`_API_RETRY`), so the last one reaches `requests` as
+    urllib3's MaxRetryError, which it raises as a plain ConnectionError and never as a
+    ReadTimeout. The timeout is the wrapped error's `reason`.
+    """
+    wrapped = error.args[0] if error.args else None
+    return isinstance(getattr(wrapped, "reason", None), Urllib3TimeoutError)
 
 
 # Audio editions that are another production of the book, not a reading of it: a fallback
@@ -209,12 +281,19 @@ class APIScout(BaseScout):
 
     def _make_request(self, method: str, url: str, **kwargs) -> dict:
         """Shared request logic with error handling."""
+        response = None
         try:
             response = self._session.request(method, url, timeout=self.timeout, **kwargs)
             response.raise_for_status()
             return response.json()
         except requests.RequestException as e:
             print(f"Warning: {self.source_name} request failed: {e}")
+            # The countable line beside the text one (GH #322): kind and status only, never
+            # the error's text, which for Google Books holds the URL and so its key. Naming
+            # the kind must not turn a failed request into a raised one.
+            with suppress(Exception):
+                kind, status = _request_failure(e, response)
+                log_scout_request_failed(source=self.source_name, kind=kind, status=status)
             return {}
 
     def _request_headers(self) -> dict:
@@ -470,6 +549,12 @@ class HardcoverScout(APIScout):
             # retried as a thinner query. ScoutManager catches it per scout, so enrichment
             # carries on without Hardcover; only a caller that names Hardcover in
             # `collect(must_answer=...)` is told (the edition fill, GH #304).
+            if data != {}:
+                # `_make_request` has written the line for every failure it answers {} for.
+                # This is the one it cannot see: a 2xx JSON body that is no GraphQL answer.
+                # (A body of exactly `{}` is the same case and is not counted: it cannot be
+                # told from a failure already counted.)
+                log_scout_request_failed(source=self.source_name, kind=NOT_GRAPHQL, status=None)
             raise SourceUnavailableError("Hardcover did not answer (request failed, timed out or was refused)")
         if errors := data.get("errors"):
             # Hasura answers a rejected query with HTTP 200 and `errors`; without this line the

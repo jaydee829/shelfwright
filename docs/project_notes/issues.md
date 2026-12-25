@@ -12,6 +12,18 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-25 - GH #322: alerts for a refused Hardcover key and for an edition fill given up on Hardcover
+- **Status**: PR open; applying the metrics and policies to prod (`infra/10-monitoring.sh`)
+  waits for the owner. The issue stays open: its other items (pacing imports, `Retry-After`,
+  the fast pass reading an outage as "no record") are not part of this.
+- **Description**: One JSON line per failed Hardcover request or Google Books search
+  (`scout_request_failed`: source, kind, status), two log-based metrics and two alert policies, `hardcover-key-refused` and
+  `hardcover-fill-gave-up` (ADR-107).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/322
+- **Notes**: Runbook `docs/runbooks/monitoring-alerts.md` ("The Hardcover alerts", and one
+  section per alert). Found and not fixed: a failed Google Books request prints its URL,
+  which carries that key.
+
 ### 2026-12-24 - GH #300: store a book's series and its position (slice 1, first PR)
 - **Status**: PR open; the prod migration (`e1f2a3b4c5d6`) and the merge each wait for the owner.
 - **Description**: Two new tables (`series`, `work_series`) and their one writer; the scouts
