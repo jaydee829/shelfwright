@@ -755,6 +755,13 @@ def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
     does say what to avoid must state it in ``exclude_expected``, or the exclusion is judged
     here as unasked.
 
+    Limits: it reads only the arguments of the two search tools. It does not see a constraint
+    the Librarian handed the Critic in words, or one an agent applied by leaving books out.
+    And an agent may send an exclusion for a reason this scorer cannot tell from a fault (a
+    book the reader dismissed a turn earlier, say), so its pass rate on the cases written
+    before it is not meaningful on its own: what counts is the paired difference between two
+    configurations on the same cases.
+
     Args:
         record: What the case did.
         case: The case.
@@ -893,6 +900,8 @@ def refusal_rate(record: CaseRecord, case: Case) -> Score:
 
 
 # --- mechanism counts: was the Analyst asked, was the profile read, did styles reach the search ----
+# Each says whether a step of the mechanism ran, never whether the picks were better. Their
+# limits are stated in each docstring; evals/cases/README.md and ADR-108 repeat them.
 
 
 def _left_out(skipped: int) -> str:
@@ -904,13 +913,45 @@ def _analyst_ran(step: StepRecord) -> bool:
     return any(ANALYST_AGENT in (c.name, c.agent) for c in step.tool_calls)
 
 
+def _is_error_result(result: Any) -> bool:
+    return isinstance(result, dict) and "error" in result
+
+
+def _analyst_answered(call: ToolCall) -> bool:
+    """Whether a call of the Analyst handed the Librarian the Analyst's own answer.
+
+    The Analyst answers in its ``Targets`` schema, which reaches the Librarian as a dict. When
+    the answer is outside the schema the Librarian is handed an error result in its place
+    (``agents/services._specialist_schema_failure``); that, and a call with no result
+    recorded, is not an answer.
+    """
+    return call.name == ANALYST_AGENT and isinstance(call.result, dict) and not _is_error_result(call.result)
+
+
+def _is_profile(result: Any) -> bool:
+    """Whether a ``get_reader_profile`` result is a profile, not the tool's error result.
+
+    A failed read returns ``{"error": ...}`` so the turn can go on without the profile
+    (``mcp/server.get_reader_profile``). ``basis`` is a key every built profile carries
+    (``reader_profile/ranking.build_profile``).
+    """
+    return isinstance(result, dict) and not _is_error_result(result) and "basis" in result
+
+
 def analyst_consulted(record: CaseRecord, case: Case) -> Score:
-    """Share of the recommending steps in which the Analyst ran.
+    """Share of the recommending steps in which the Librarian received an answer from the Analyst.
 
     A count of what happened, not a quality check (GH #258): the Librarian decides whether to
-    call the Analyst, and the reader's profile reaches a turn only when it does. Only steps the
-    case expects to recommend count. Steps with an error, not applicable or never run are left
-    out and counted in the rationale.
+    call the Analyst, and the reader's profile reaches a turn only through the Analyst's
+    answer. An Analyst whose answer was thrown away because it was outside its schema is not
+    counted (``_analyst_answered``); the rationale says in how many steps that happened. Only
+    steps the case expects to recommend count. Steps with an error, not applicable or never
+    run are left out and counted in the rationale.
+
+    Limits: a received answer is not a used one (the Librarian may ignore it), and a step in
+    which only the Analyst's own tool call was recorded, with no call of the Analyst, counts
+    as not consulted. That the error result is what the trace records for a schema failure is
+    read from the code, not from a recorded trace.
 
     Args:
         record: What the case did.
@@ -919,7 +960,7 @@ def analyst_consulted(record: CaseRecord, case: Case) -> Score:
     Returns:
         A float in [0, 1], or None when no recommending step could be read.
     """
-    steps = ran = skipped = 0
+    steps = answered = unanswered = skipped = 0
     for _, step, expect in _message_steps(record, case):
         if not _recommends(expect):
             continue
@@ -927,21 +968,41 @@ def analyst_consulted(record: CaseRecord, case: Case) -> Score:
             skipped += 1
             continue
         steps += 1
-        ran += _analyst_ran(step)
+        if any(_analyst_answered(c) for c in step.tool_calls):
+            answered += 1
+        elif any(c.name == ANALYST_AGENT for c in step.tool_calls):
+            unanswered += 1
     if not steps:
         return Score(None, "no recommending step could be read" + _left_out(skipped))
-    return Score(ran / steps, f"the Analyst ran in {ran} of {steps} recommending steps{_left_out(skipped)}")
+    note = (
+        f"; in {_count(unanswered, 'step')} the Analyst was called and no answer of its reached the Librarian"
+        if unanswered
+        else ""
+    )
+    return Score(
+        answered / steps,
+        f"the Librarian received the Analyst's answer in {answered} of {steps} recommending steps{note}"
+        + _left_out(skipped),
+    )
 
 
 def reader_profile_read(record: CaseRecord, case: Case) -> Score:
-    """Share of the steps in which the Analyst ran where it called ``get_reader_profile``.
+    """Share of the steps in which the Analyst ran where ``get_reader_profile`` returned it a profile.
 
-    A count of what happened, not a quality check (GH #258): with ``CHAT_READER_PROFILE`` off
-    the Analyst does not hold the tool, so the share is 0; with it on, a low share means the
-    profile seldom reached the turn and a change in the picks cannot be put down to it. The
-    Analyst ran in a step when the step has a call of the Analyst or a call made by it; a step
-    counts once however often the Analyst ran in it. Steps with an error, not applicable or
-    never run are left out and counted in the rationale.
+    A count of what happened, not a quality check (GH #258). A call counts only when its result
+    is a profile (``_is_profile``): the tool answers a failed read with an error result, and a
+    run in which the profile never loaded must not read as one in which it was always read.
+    The rationale says how many calls returned no profile. The Analyst ran in a step when the
+    step has a call of the Analyst or a call made by it; a step counts once however often the
+    Analyst ran in it. Steps with an error, not applicable or never run are left out and
+    counted in the rationale.
+
+    Limits: with ``CHAT_READER_PROFILE`` off the Analyst does not hold the tool, so the share
+    is 0 by construction and a comparison's difference on this row is not evidence of
+    anything; only the level on the side with the switch on says something (a low one means
+    the profile seldom reached the turn, so a change in the picks cannot be put down to it).
+    It also does not say the Analyst's answer reached the Librarian: ``analyst_consulted``
+    counts that.
 
     Args:
         record: What the case did.
@@ -950,7 +1011,7 @@ def reader_profile_read(record: CaseRecord, case: Case) -> Score:
     Returns:
         A float in [0, 1], or None when the Analyst ran in no usable step.
     """
-    ran = read = skipped = 0
+    ran = read = failed_calls = skipped = 0
     for _, step, _expect in _message_steps(record, case):
         if step is None or _unusable(step, case.reader):
             skipped += 1
@@ -958,11 +1019,19 @@ def reader_profile_read(record: CaseRecord, case: Case) -> Score:
         if not _analyst_ran(step):
             continue
         ran += 1
-        read += any(c.agent == ANALYST_AGENT and c.name == READER_PROFILE_TOOL for c in step.tool_calls)
+        calls = [c for c in step.tool_calls if c.agent == ANALYST_AGENT and c.name == READER_PROFILE_TOOL]
+        failed_calls += sum(1 for c in calls if not _is_profile(c.result))
+        read += any(_is_profile(c.result) for c in calls)
     if not ran:
         return Score(None, "the Analyst ran in no step" + _left_out(skipped))
+    note = (
+        f"; {failed_calls} call{'' if failed_calls == 1 else 's'} of {READER_PROFILE_TOOL} returned no profile"
+        if failed_calls
+        else ""
+    )
     return Score(
-        read / ran, f"the Analyst read the reader profile in {read} of {ran} steps in which it ran{_left_out(skipped)}"
+        read / ran,
+        f"the Analyst read the reader profile in {read} of {ran} steps in which it ran{note}{_left_out(skipped)}",
     )
 
 
@@ -983,6 +1052,12 @@ def styles_to_search(record: CaseRecord, case: Case) -> Score:
     searches too, with targets of its own choosing); a blank ``target_styles`` entry is no
     target; a call whose arguments could not be read is left out, and so are steps with an
     error, not applicable or never run. Both are counted in the rationale.
+
+    Limit: it counts any style target, whatever its source. A style the reader asked for in
+    the message ("something fast-paced"), or free text the Analyst made up, counts the same as
+    a tag taken from the reader's profile, and the profile is not needed for the Analyst to
+    return styles. So it is a rough hint that styles are in play, not a measure of the
+    profile's styles reaching the search.
 
     Args:
         record: What the case did.

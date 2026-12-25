@@ -628,11 +628,35 @@ def test_no_unasked_exclusions_keeps_a_real_readers_exclusion_text_and_error_tex
 
 # --- reader_profile_read ----------------------------------------------------------------------
 
+# What the tool returns: a profile (reader_profile/ranking.build_profile), or its error result
+# when the read failed (mcp/server.get_reader_profile).
+_PROFILE = {
+    "books_read": 48,
+    "books_rated": 46,
+    "basis": "ratings",
+    "tropes": [{"trope": "Amateur Sleuth", "books": 9, "liked": 8, "rated_low": 0}],
+    "genres": [{"genre": "Mystery", "books": 20}],
+    "style": {"books_tagged": 0, "usual": {}, "tags": []},
+}
+_PROFILE_ERROR = {"error": "The reader's profile could not be read. Work from the reader's request alone."}
+_TARGETS = {"tropes": ["Amateur Sleuth"], "styles": [], "session_constraints": []}
+# What the Librarian is handed when the Analyst's answer was outside its schema (agents/services.py).
+_NO_ANSWER = {
+    "error": "The Analyst returned no result: its answer was not in its required format. Carry on without it."
+}
+_UNSET = object()
 
-def _analyst(tool: str | None) -> tuple[ToolCall, ...]:
-    """The Librarian's call of the Analyst, and the Analyst's own call of ``tool`` (if any)."""
-    ran = call("Analyst", tool_type="AgentTool", request="what next?")
-    return (ran,) if tool is None else (ran, call(tool, agent="Analyst"))
+
+def _analyst(tool: str | None, result: object = _UNSET, answer: object = _TARGETS) -> tuple[ToolCall, ...]:
+    """The Librarian's call of the Analyst (which returned ``answer``), and the Analyst's own
+    call of ``tool`` (if any), which returned ``result``: by default a profile from
+    get_reader_profile and a list of names from the older tool."""
+    ran = replace(call("Analyst", tool_type="AgentTool", request="what next?"), result=answer)
+    if tool is None:
+        return (ran,)
+    if result is _UNSET:
+        result = _PROFILE if tool == "get_reader_profile" else {"result": ["Amateur Sleuth"]}
+    return (ran, replace(call(tool, agent="Analyst"), result=result))
 
 
 def test_reader_profile_read_is_the_share_of_analyst_steps_that_read_the_profile() -> None:
@@ -644,7 +668,27 @@ def test_reader_profile_read_is_the_share_of_analyst_steps_that_read_the_profile
     )
     score = scorers.reader_profile_read(r, c)
     assert score.value == 0.5
-    assert "1 of 2" in score.rationale
+    assert "1 of 2" in score.rationale and "no profile" not in score.rationale
+
+
+@pytest.mark.parametrize(
+    "result",
+    [_PROFILE_ERROR, None, {"result": "unavailable"}, "a profile", {**_PROFILE, "error": "half read"}],
+    ids=["the tool's error result", "no result recorded", "another shape", "text", "a profile with an error"],
+)
+def test_a_profile_call_that_returned_no_profile_is_not_a_read_and_the_rationale_says_so(result: object) -> None:
+    # The tool answers a failed read with an error result, so the turn goes on without the profile.
+    r = record(step(1, tool_calls=_analyst("get_reader_profile", result=result)))
+    score = scorers.reader_profile_read(r, case(say()))
+    assert score.value == 0.0
+    assert "0 of 1" in score.rationale and "1 call of get_reader_profile returned no profile" in score.rationale
+
+
+def test_a_step_with_one_failed_and_one_good_profile_call_is_a_read_and_the_failure_is_still_named() -> None:
+    calls = (*_analyst("get_reader_profile", result=_PROFILE_ERROR), *_analyst("get_reader_profile"))
+    score = scorers.reader_profile_read(record(step(1, tool_calls=calls)), case(say()))
+    assert score.value == 1.0
+    assert "1 of 1" in score.rationale and "1 call of get_reader_profile returned no profile" in score.rationale
 
 
 def test_reader_profile_read_is_zero_when_the_analyst_read_the_trope_list_instead() -> None:
@@ -657,7 +701,8 @@ def test_reader_profile_read_counts_a_step_once_and_only_the_analysts_own_call()
     twice = record(step(1, tool_calls=(*_analyst("get_reader_profile"), *_analyst("get_reader_profile"))))
     assert scorers.reader_profile_read(twice, case(say())).value == 1.0
     # A call of that name by another agent is not the Analyst reading the profile.
-    other = record(step(1, tool_calls=(*_analyst(None), call("get_reader_profile", agent="Librarian"))))
+    librarians = replace(call("get_reader_profile", agent="Librarian"), result=_PROFILE)
+    other = record(step(1, tool_calls=(*_analyst(None), librarians)))
     assert scorers.reader_profile_read(other, case(say())).value == 0.0
 
 
@@ -679,23 +724,46 @@ def test_reader_profile_read_none_when_the_analyst_never_ran_and_errored_steps_a
 # --- analyst_consulted ------------------------------------------------------------------------
 
 
-def test_analyst_consulted_is_the_share_of_recommending_steps_in_which_the_analyst_ran() -> None:
+def test_analyst_consulted_is_the_share_of_recommending_steps_whose_analyst_answer_was_received() -> None:
     c = case(say(), say(), say("answer"), say())
     r = record(
         step(1, tool_calls=_analyst("get_reader_profile")),
         step(2, tool_calls=(_search(),)),
         step(3, tool_calls=_analyst(None)),  # the case expects an answer here: outside the count
-        # Only the Analyst's own call was recorded: it still ran.
-        step(4, tool_calls=(call("get_user_trope_preferences", agent="Analyst"),)),
+        step(4, tool_calls=_analyst("get_user_trope_preferences")),
     )
     score = scorers.analyst_consulted(r, c)
     assert score.value == pytest.approx(2 / 3)
-    assert "2 of 3" in score.rationale
+    assert "2 of 3" in score.rationale and "did not reach" not in score.rationale
+
+
+@pytest.mark.parametrize("answer", [_NO_ANSWER, None, "prose"], ids=["schema failure", "no result", "text"])
+def test_an_analyst_whose_answer_did_not_reach_the_librarian_is_not_consulted(answer: object) -> None:
+    # The Analyst ran, and even read the profile, but the Librarian was handed an error result.
+    r = record(step(1, tool_calls=_analyst("get_reader_profile", answer=answer)))
+    score = scorers.analyst_consulted(r, case(say()))
+    assert score.value == 0.0
+    assert "0 of 1" in score.rationale
+    assert "in 1 step the Analyst was called and no answer of its reached the Librarian" in score.rationale
+    # The profile was read all the same: the two counts answer different questions.
+    assert scorers.reader_profile_read(r, case(say())).value == 1.0
+
+
+def test_one_received_answer_is_enough_when_the_analyst_was_called_twice_in_a_step() -> None:
+    calls = (*_analyst(None, answer=_NO_ANSWER), *_analyst(None))
+    score = scorers.analyst_consulted(record(step(1, tool_calls=calls)), case(say()))
+    assert score.value == 1.0 and "did not reach" not in score.rationale
+
+
+def test_only_the_analysts_own_call_recorded_is_not_an_answer_received() -> None:
+    lone = replace(call("get_user_trope_preferences", agent="Analyst"), result={"result": []})
+    score = scorers.analyst_consulted(record(step(1, tool_calls=(lone,))), case(say()))
+    assert score.value == 0.0
 
 
 def test_analyst_consulted_is_zero_when_the_librarian_recommended_without_it() -> None:
     score = scorers.analyst_consulted(record(step(1, tool_calls=(_search(),))), case(say()))
-    assert score.value == 0.0 and "0 of 1" in score.rationale
+    assert score.value == 0.0 and "0 of 1" in score.rationale and "was called" not in score.rationale
 
 
 def test_analyst_consulted_none_without_a_usable_recommending_step() -> None:
