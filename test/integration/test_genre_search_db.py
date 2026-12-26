@@ -19,7 +19,7 @@ import pytest
 from sqlalchemy import func, select
 
 from agentic_librarian.agents import genre_list
-from agentic_librarian.core.user_context import DEFAULT_USER_ID
+from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user
 from agentic_librarian.db.models import (
     TROPE_PROPOSED,
     Author,
@@ -27,12 +27,14 @@ from agentic_librarian.db.models import (
     ReadingHistory,
     ToRead,
     Trope,
+    User,
     Work,
     WorkContributor,
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl.genre_match import genre_key
+from agentic_librarian.etl.tag_cleaning import clean_genres
 from agentic_librarian.mcp import server
 from agentic_librarian.style_vocab.vocabulary import Entity
 from test.integration.tag_seed import tag
@@ -83,9 +85,11 @@ class Catalog:
         genres: Sequence[str] | None = None,
         style: dict[str, list[str]] | None = None,
         finished: date | None = None,
+        reader: UUID = DEFAULT_USER_ID,
         on_list: bool = False,
     ) -> UUID:
-        """A work with its trope links ``(name, relevance)``, genres, style tags and read."""
+        """A work with its trope links ``(name, relevance)``, genres, style tags, and the date
+        ``reader`` finished it."""
         with self.manager.get_session() as session:
             author = Author(name=f"{title} Author")
             work = Work(title=title, genres=None if genres is None else list(genres))
@@ -99,7 +103,7 @@ class Catalog:
                 edition = Edition(work_id=work.id, format="ebook")
                 session.add(edition)
                 session.flush()
-                session.add(ReadingHistory(edition_id=edition.id, user_id=DEFAULT_USER_ID, date_completed=finished))
+                session.add(ReadingHistory(edition_id=edition.id, user_id=reader, date_completed=finished))
             if on_list:
                 session.add(ToRead(work_id=work.id, user_id=DEFAULT_USER_ID, source="reader", state="saved"))
             self.ids[title] = work.id
@@ -308,6 +312,23 @@ def test_the_places_recent_reads_leave_in_the_style_cut_do_not_save_a_trope_cand
     assert _titles(["History"], **arguments, **_avoid(catalog, _angle(0.80) - _angle(0.75))) == []
 
 
+def test_wanted_books_that_are_all_dropped_leave_the_others_their_places(catalog: Catalog) -> None:
+    """35 books of the genre carry the excluded trope and fill the lifted pool of 30; 25 others do
+    not carry it."""
+    catalog.trope("Excluded", _angle(0.22))
+    catalog.trope("Clean", -_angle(0.20))
+    for n in range(35):
+        catalog.work(f"History {n}", [("Excluded", 1.0)], genres=["History"])
+    for n in range(25):
+        catalog.work(f"Other {n}", [("Clean", 1.0)], genres=["Fantasy"])
+    stated = _avoid(catalog, _angle(0.22))
+
+    assert all(title.startswith("History") for title in _titles(["History"]))
+    found = _titles(["History"], **stated)
+    assert len(found) == len(set(found)) == 10 and all(title.startswith("Other") for title in found)
+    assert set(_titles(**stated)) == set(found)
+
+
 def test_on_a_generated_catalog_what_today_drops_for_an_exclusion_is_absent_with_genres(
     catalog: Catalog, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -321,6 +342,9 @@ def test_on_a_generated_catalog_what_today_drops_for_an_exclusion_is_absent_with
             style=rng.choice([None, {"humor_style": ["Dry"]}, {"humor_style": ["Dry"], "pacing": ["Fast-Paced"]}]),
             finished=rng.choice([None, None, YESTERDAY, LONG_AGO]),
         )
+    with catalog.manager.get_session() as session:
+        finished = select(Edition.work_id).join(ReadingHistory).where(ReadingHistory.date_completed == YESTERDAY)
+        recent = set(session.execute(finished).scalars())
     judged = _spy(monkeypatch)
     dropped = 0
     for limit in (1, 3, 8):
@@ -333,6 +357,9 @@ def test_on_a_generated_catalog_what_today_drops_for_an_exclusion_is_absent_with
             assert not today.dropped & set(genres.kept), (limit, angle)
             shared = today.scores.keys() & genres.scores.keys()
             assert {w: genres.scores[w] for w in shared} == {w: today.scores[w] for w in shared}
+            survivors = set(today.kept) - recent
+            assert len(genres.kept[:limit]) >= min(limit, len(survivors)), (limit, angle)
+            assert survivors <= set(genres.kept) and not recent & set(genres.kept)
             dropped += len(today.dropped)
     assert dropped > 50
 
@@ -375,6 +402,18 @@ def test_held_back_and_recently_read_books_never_appear(catalog: Catalog) -> Non
     assert set(_titles()) == allowed | {"Read Yesterday"}
 
 
+def test_another_readers_recent_read_is_not_held_back(catalog: Catalog) -> None:
+    other = UUID("00000000-0000-4000-8000-0000000000f2")
+    with catalog.manager.get_session() as session:
+        session.add(User(id=other, email="other-reader@example.invalid"))
+    catalog.trope("Shared", _angle(0.1))
+    catalog.work("Read By Them", [("Shared", 1.0)], genres=["History"], finished=YESTERDAY, reader=other)
+    catalog.work("Read By Me", [("Shared", 1.0)], genres=["History"], finished=YESTERDAY)
+    assert _titles(["History"]) == ["Read By Them"]
+    with as_user(other):
+        assert _titles(["History"]) == ["Read By Me"]
+
+
 def test_a_second_read_of_a_book_counts_from_the_latest(catalog: Catalog) -> None:
     catalog.trope("Shared", _angle(0.1))
     work = catalog.work("Read Twice", [("Shared", 1.0)], genres=["History"], finished=LONG_AGO)
@@ -402,6 +441,15 @@ def test_the_candidates_tool_marks_wanted_books_and_names_unknown_genres(catalog
     plain = server.get_recommendation_candidates([TARGET])
     assert "unknown_genres" not in plain and all("in_wanted_genres" not in c for c in plain["candidates"])
     assert server.get_recommendation_candidates_with_genres([TARGET]) == plain
+
+
+def test_a_genre_is_found_under_the_tag_the_cleaner_stored(catalog: Catalog) -> None:
+    catalog.trope("Shared", _angle(0.1))
+    catalog.work("A Novel", [("Shared", 1.0)], genres=clean_genres(["historical fiction"]))
+    catalog.work("For Teenagers", [("Shared", 1.0)], genres=clean_genres(["young adult fiction"]))
+    found = server.search_catalog([TARGET], target_genres="Historical Fiction, Young Adult Fiction")
+    assert {row["title"]: row["in_wanted_genres"] for row in found.rows} == {"A Novel": True, "For Teenagers": False}
+    assert found.unknown_genres == ["Young Adult Fiction"]
 
 
 def test_the_genre_list_is_read_from_the_catalog(catalog: Catalog) -> None:

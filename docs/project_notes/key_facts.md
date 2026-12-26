@@ -964,8 +964,11 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 47 cases 
   `mcp.server._genre_key_sql`), `style_vocab.reads.rank_tagged_works_for_genres`,
   `agents/genre_list.py` (the Analyst's list and its seed), `agents/loaded_cache.py` (the cache it
   shares with the style tags).
-- **Rules to keep**: a genre never removes a book; what the search without genres drops for an
-  exclusion stays dropped (`test_genre_search.py`, on generated catalogs).
+- **Rules to keep** (`test_genre_search.py`, on generated catalogs): a genre never removes a book;
+  what the search without genres drops for an exclusion stays dropped; and genres never leave fewer
+  books than that search returns, up to the limit and not counting recent reads.
+- **A new spelling in `tag_maps`** needs nothing here: asked genres go through the same cleaner.
+  `test_genre_key.py` names the spellings that are not followed on purpose.
 - **Tests**: `test_genre_*.py`, `test_style_reads_genres.py`, `test_reader_profile_genres.py`
   (unit), `test/integration/test_genre_search_db.py` (CI). `test/unit/search_harness.py` runs the
   real search without a database. Snapshots: `test/data/chat/adk_mesh_declarations_genre_search.json`

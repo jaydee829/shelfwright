@@ -341,13 +341,13 @@ class _GenreScope:
 
 def _genre_scope(session, target_genres: object, user_id: UUID) -> _GenreScope:
     asked = asked_genres(target_genres)
-    carriers = session.execute(_genre_carriers_select(list(asked.by_key))).all() if asked.by_key else []
+    keys = list(dict.fromkeys(key for genre in asked for key in genre.keys))
+    carriers = session.execute(_genre_carriers_select(keys)).all() if keys else []
     known = {key for _work_id, key in carriers}
-    unknown = [spelled for key, spelled in asked.by_key.items() if key not in known] + list(asked.without_key)
+    unknown = [genre.spelled for genre in asked if known.isdisjoint(genre.keys)]
     if unknown:
         # A count only: a genre can be in the reader's own words.
-        total = len(asked.by_key) + len(asked.without_key)
-        logger.info("catalog search: %d of %d genres asked for are on no book", len(unknown), total)
+        logger.info("catalog search: %d of %d genres asked for are on no book", len(unknown), len(asked))
     if not carriers:
         return _GenreScope(frozenset(), frozenset(), unknown)
     last_read = session.execute(_latest_reads_select(user_id)).all()
@@ -373,9 +373,10 @@ def search_catalog(
     genre named, or none that any book carries, every ranking statement is the one
     `search_internal_database` issues.
 
-    A book that the same search without genres drops for an exclusion is dropped here too: a
-    candidate of that search is judged on the score that search gives it, which takes that
-    search's trope statement and style cut beside this one's.
+    With an exclusion, the same search without genres is worked out too (its trope statement and
+    its style cut). Its candidates are candidates here, judged on the score they have there, so
+    a book it drops stays dropped and a book it returns is not lost because the exclusion fell on
+    the books the genres brought in. Only the reader's recent reads are left out.
 
     Args:
         target_tropes: What the book should have, as free text.
@@ -383,7 +384,7 @@ def search_catalog(
         limit: How many books to return at most.
         exclude_tropes: What the book must not have.
         exclude_styles: Styles the book must not have.
-        target_genres: Genre tags, compared by `etl.genre_match.genre_key`.
+        target_genres: Genre tags, matched as `etl.genre_match.asked_genres` reads them.
 
     Returns:
         The rows, and the genres that matched nothing.
@@ -408,8 +409,8 @@ def search_catalog(
         genres = _genre_scope(session, target_genres, user_id)
 
         # `plain_scores` is the pool of the search without genres. With genres it is needed only
-        # to judge exclusions, and it keeps the recent reads: held back there too, the places
-        # they leave would let in books, and scores, that search does not have.
+        # when an exclusion is given, and it keeps the recent reads: held back there too, the
+        # places they leave would let in books, and scores, that search does not have.
         plain_scores: dict[UUID, float] = {}
         plain_needed = not genres.wanted or bool(exclude_tropes or exclude_styles)
         lifted_scores: dict[UUID, float] = {}
@@ -457,14 +458,23 @@ def search_catalog(
                 )
                 lifted_scores = _merge_min(lifted_scores, {wid: score for wid, _raw, score in ranked.lifted})
                 raw_scores = _merge_min(raw_scores, {wid: raw for wid, raw, _score in ranked.lifted})
-                plain_scores = _merge_min(plain_scores, dict(ranked.today))
+                if plain_needed:
+                    plain_scores = _merge_min(plain_scores, dict(ranked.today))
             else:
                 ranked = style_reads.rank_tagged_works(session, tag_requests[0], pool_limit, suggested)
                 plain_scores = _merge_min(plain_scores, dict(ranked))
 
         if genres.wanted:
-            order_scores = lifted_scores
-            pos_scores = {wid: plain_scores.get(wid, raw) for wid, raw in raw_scores.items()}
+            # The books that search would offer are candidates here as well. An exclusion can fall
+            # on the whole lifted pool (a genre whose books share a trope), and genres may not
+            # leave the reader with fewer books than it returns.
+            offered = {wid: score for wid, score in plain_scores.items() if wid not in genres.recent}
+            order_scores = _merge_min(
+                lifted_scores,
+                {wid: score * GENRE_FACTOR if wid in genres.wanted else score for wid, score in offered.items()},
+            )
+            # A book that search ranks is judged on the score it has there.
+            pos_scores = raw_scores | offered
         else:
             order_scores = pos_scores = plain_scores
 

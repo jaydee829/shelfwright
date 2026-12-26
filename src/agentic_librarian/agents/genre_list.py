@@ -4,8 +4,8 @@ With genre search on, the Analyst names the kinds of book to look for as genre t
 list in its prompt. The list is what the catalog holds on enough works to be worth asking for:
 each genre on ``GENRE_MIN_WORKS`` works or more, counted over its spellings
 (``etl.genre_match.genre_key``) and written in the commonest one, without the tags that sit on
-every kind of book. It guides the Analyst and limits nothing: a search matches any genre that
-any work carries.
+every kind of book, and at most ``MAX_GENRES`` of them. It guides the Analyst and limits
+nothing: a search matches any genre that any work carries.
 
 It is loaded and cached as the style tags are (``loaded_cache``), and only with the switch on.
 """
@@ -13,6 +13,7 @@ It is loaded and cached as the style tags are (``loaded_cache``), and only with 
 from __future__ import annotations
 
 import logging
+import re
 from collections import Counter
 from collections.abc import Iterable
 
@@ -22,7 +23,7 @@ from sqlalchemy.orm import Session
 from agentic_librarian.agents import loaded_cache, switches
 from agentic_librarian.agents.loaded_cache import WARM_WAIT_SECONDS, LoadedCache, bound_load, database_manager
 from agentic_librarian.db.models import Work
-from agentic_librarian.etl.genre_match import genre_key
+from agentic_librarian.etl.genre_match import NOT_A_KIND_KEYS, genre_key
 
 logger = logging.getLogger(__name__)
 
@@ -31,16 +32,17 @@ logger = logging.getLogger(__name__)
 # copy of the catalog, 2026-12-26).
 GENRE_MIN_WORKS = 5
 
-# An audience, or no kind at all: each sits on histories and romances alike, so asking for one
-# would lift books of every kind.
-NOT_A_KIND = ("Fiction", "Young Adult", "Adult", "Juvenile Fiction", "Juvenile Nonfiction")
-_NOT_A_KIND_KEYS = frozenset(genre_key(name) for name in NOT_A_KIND)
+# The most names the list holds: the genres on the most works. The instruction must not grow with
+# the catalog.
+MAX_GENRES = 100
 
-# The list goes into an instruction as one comma-separated line, and genre tags come from
-# outside sources. ADK fills "{name}" in an instruction from the session and fails the turn when
-# it cannot.
-_NOT_IN_A_NAME = frozenset("{},")
+# Genre tags come from outside sources, and the list goes into an instruction as one
+# comma-separated line. A tag is listed only when it reads as a genre name: letters (of any
+# alphabet), digits, spaces and & ' - / . in at most five words. That leaves out sentences,
+# markup, and "{name}", which ADK fills from the session, failing the turn when it cannot.
 MAX_GENRE_NAME_CHARS = 60
+MAX_GENRE_NAME_WORDS = 5
+_NAME = re.compile(r"(?:[^\W_]|[ &'\-/.])+")
 
 # Stands in when the database has not answered: the list the rule gives on the eval's copy of
 # the catalog of 2026-12-15.
@@ -121,31 +123,45 @@ SEED_GENRES: tuple[str, ...] = (
 _WHAT = "genres"
 
 
+def _reads_as_a_name(tag: str) -> bool:
+    return (
+        len(tag) <= MAX_GENRE_NAME_CHARS
+        and len(tag.split()) <= MAX_GENRE_NAME_WORDS
+        and _NAME.fullmatch(tag) is not None
+    )
+
+
 def closed_list(genres_per_work: Iterable[Iterable[object] | None]) -> tuple[str, ...]:
-    """The genres worth offering, in name order.
+    """The genres worth offering: the ``MAX_GENRES`` on the most works, in name order.
 
     Args:
         genres_per_work: The genre tags of each work.
 
     Returns:
         One name per genre: the spelling on the most works, and of equally common ones the
-        first in text order ("Dark Academia" before "Darkacademia"). A spelling that could not
-        be written in the prompt's list is passed over.
+        first in text order ("Dark Academia" before "Darkacademia"). A spelling that does not
+        read as a genre name is passed over. Where the last places are tied, the first by name
+        are kept.
     """
+
+    def by_name(name: str) -> tuple[str, str]:
+        return name.casefold(), name
+
     works: Counter[str] = Counter()
     spellings: dict[str, Counter[str]] = {}
     for genres in genres_per_work:
         tags = {tag for tag in genres or () if isinstance(tag, str)}
         works.update({key for tag in tags if (key := genre_key(tag))})
         for tag in tags:
-            if len(tag) <= MAX_GENRE_NAME_CHARS and tag.isprintable() and not _NOT_IN_A_NAME & set(tag):
+            if _reads_as_a_name(tag):
                 spellings.setdefault(genre_key(tag), Counter())[tag] += 1
-    names = [
-        min(spellings[key], key=lambda tag: (-spellings[key][tag], tag))
+    names = {
+        min(spellings[key], key=lambda tag: (-spellings[key][tag], tag)): count
         for key, count in works.items()
-        if count >= GENRE_MIN_WORKS and key in spellings and key not in _NOT_A_KIND_KEYS
-    ]
-    return tuple(sorted(names, key=lambda name: (name.casefold(), name)))
+        if count >= GENRE_MIN_WORKS and key in spellings and key not in NOT_A_KIND_KEYS
+    }
+    kept = sorted(names, key=lambda name: (-names[name], *by_name(name)))[:MAX_GENRES]
+    return tuple(sorted(kept, key=by_name))
 
 
 def read_genres(session: Session) -> tuple[str, ...]:

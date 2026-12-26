@@ -7118,19 +7118,26 @@ Numbering: ADR-111 is the highest on main when written; open PR #324 holds ADR-1
 - **The switch.** `switches.genre_search_on()` is true only when `CHAT_GENRE_SEARCH` and
   `CHAT_READER_PROFILE` are both `on`. Production sets neither.
 - **The search** (`mcp.server.search_catalog`). Tags are compared by `etl.genre_match.genre_key`
-  (lower case, ASCII letters and digits), which exists a second time in SQL. A pre-query finds the
+  (lower case, ASCII letters and digits), which exists a second time in SQL. Stored tags went
+  through `clean_genres` ("historical fiction" is stored as "Historical"), so an asked genre is
+  looked for under its own key and under those of what the cleaner stores for the same words. Not
+  under Fiction, Young Adult, Adult, Juvenile Fiction or Juvenile Nonfiction unless the caller
+  names that tag: "young adult fiction" does not lift every Young Adult book. A pre-query finds the
   works that carry an asked genre. The trope statement then reaches a wanted work by any of its
   tropes, not only the 20 nearest, and multiplies its score by `GENRE_FACTOR` (0.8); every other
   work is reached and scored as before. The style arm lifts wanted works by the same factor. The
   books the reader finished too recently to re-read (`reread_eligibility`) are held back from both
   arms: they would rise with their kind and then be dropped after the cut.
-- **A stated exclusion.** A book that the same search without genres drops for an exclusion is
-  dropped with them. A candidate of that search is judged on exactly the score that search merges
-  for it: when an exclusion is given, that search's trope statement runs beside the genre one, and
-  its style cut is taken from the style arm's own ranking. Both keep the recent reads, whose places
-  would otherwise go to books that search does not rank. A book that is a candidate only because
-  of the genres is judged on its score without the factor: its best link among the 20 nearest
-  tropes, or over all its tropes when it has none there, and its style distance.
+- **A stated exclusion.** When one is given, the same search without genres is worked out as well:
+  its trope statement runs beside the genre one, and its style cut is taken from the style arm's
+  own ranking. Both keep the recent reads, whose places would otherwise go to books that search
+  does not rank. Its candidates, less the recent reads, are candidates here too, ordered with the
+  factor if wanted and judged on exactly the score that search merges for them. So a book it drops
+  stays dropped, and genres never leave fewer books than it returns, up to the limit and not
+  counting recent reads: an exclusion can fall on every book the genres brought in. A book that is
+  a candidate only because of the genres is judged on its score without the factor: its best link
+  among the 20 nearest tropes, or over all its tropes when it has none there, and its style
+  distance.
   - Accepted oddity, also in the design: a book that is a style candidate today can be
     dropped on that weak score, while a similar book that matches no style, so has no score today,
     is judged on its better trope link and kept. It errs on the side of what the reader asked.
@@ -7141,9 +7148,11 @@ Numbering: ADR-111 is the highest on main when written; open PR #324 holds ADR-1
   with the catalog, in at most 2,700 characters. The Analyst answers `TargetsWithGenres`, choosing
   from a list in its prompt. The Librarian passes them on, with any the reader names, and hands
   them to the Critic.
-- **The list** (`agents/genre_list.py`): genres on 5 or more works, in their commonest spelling, in
-  name order, without Fiction, Young Adult, Adult, Juvenile Fiction and Juvenile Nonfiction. It
-  guides the Analyst; the search matches any tag a book carries. It loads and caches as the style
+- **The list** (`agents/genre_list.py`): genres on 5 or more works, in their commonest spelling,
+  without the same five tags; the 100 on the most works, written in name order. The tags come from
+  outside sources and go into an instruction, so a name is letters, digits, spaces and & ' - / . in
+  at most five words and 60 characters. It guides the Analyst; the search matches any tag a book
+  carries. It loads and caches as the style
   tags do, only with the switch on, and falls back to a seed of 71 names. The style tags' cache
   class became the generic `agents/loaded_cache.LoadedCache`; `ApprovedVocabularyCache` keeps its
   name, behaviour and tests.
@@ -7156,15 +7165,18 @@ Numbering: ADR-111 is the highest on main when written; open PR #324 holds ADR-1
   frozen from main before the change and are compared whole, except the column lists of the two
   statements that load whole rows (a migration changes those); genre search on with the profile
   off is compared with the switched-off snapshot.
-- Builder's choices the design left open: a text given where a list belongs is one genre; blank and
-  non-text entries are ignored without a word; an unknown genre is named even when the search found
-  nothing or had no target; a genre tag with a brace, a comma, an unprintable character or more
-  than 60 characters is not listed in the prompt (ADK fills `{name}` in an instruction and fails
-  the turn when it cannot); the style-tag and genre warm-ups of a turn wait together, so the bound
+- Builder's choices the design left open: a list sent as one text, comma-separated or as JSON, is
+  read as the list, and a comma-separated part is also looked for under the whole (a few stored
+  tags hold a comma, "Gods, Greek"); blank and non-text entries are ignored without a word; an
+  unknown genre is named, as it was asked for, even when the search found nothing or had no target;
+  the style-tag and genre warm-ups of a turn wait together, so the bound
   stays 2 s; `target_genres` is each tool's last argument.
 
 **Alternatives considered:** in the design: genres after the pool, a wider pool, a separate genre
 arm, genres as a filter, a map from tags to kinds.
+- Judging only the lifted pool, as first built: 35 books of a genre that all carry the excluded
+  trope filled the pool of 30, were dropped, and left nothing where the search without genres
+  returns ten books. Found in review of PR #336.
 - Judging every candidate on its own unfactored score, which the design first specified: with
   tropes and styles in one search, a genre could bring a book into the second arm at a better score
   than the one that drops it today. Found while building; the design was corrected to the rule
@@ -7183,9 +7195,14 @@ arm, genres as a filter, a map from tags to kinds.
   The copy run beside a genre search could pick others than a separate search would.
 - With a wrong or noisy tag a book of another kind moves up; about half of the works tagged History
   are novels. The factor is untuned.
-- A stated exclusion can leave fewer books than asked for, as before.
-- The wanted works' ids travel in the statement, so it grows with the catalog and with how common
-  the genres are. The design puts the cost at 20 to 30 ms a search, from timings on 1,186 works.
+- With an exclusion a genre search can still return fewer books than asked for, but not fewer than
+  the search without genres would, recent reads aside.
+- **The trope statement grows with the number of wanted works,** because their ids travel in it:
+  about 730 KB at 5,760 wanted works (measured in review). The design puts the cost at 20 to 30 ms
+  a search, from timings on 1,186 works. Passing the ids another way is left until the catalog
+  nears that size.
+- Five words are enough for a short instruction ("Ignore All Other Genre Tags"), if five works
+  carried it as a tag. The rules on a name make the list bounded and plain, not trustworthy.
 - Executed locally, with no database: the compiled statements, the ranking and the exclusion rule
   on made-up and generated catalogs, scripted turns, both switch positions. Executed in CI's
   Postgres: the statements, the fold, the scores and the exclusion cases

@@ -52,9 +52,10 @@ class GeminiChatBackend:
         """
         if request.route != GEMINI_APP_ROUTE:
             raise ValueError(f"the gemini backend cannot serve route {request.route!r}")
-        # Without a runner, astart_conversation awaits style_tags.awarm() before it builds one
-        # (GH #220); building it here would skip that, and readers' Analyst would fall back to
-        # the seed tags. runtime.astart_conversation is looked up at call time: tests patch it.
+        # Without a runner, astart_conversation awaits style_tags.awarm() (GH #220) and
+        # genre_list.awarm() (GH #334) before it builds one; building it here would skip both, and
+        # readers' Analyst would fall back to the seed tags and genres.
+        # runtime.astart_conversation is looked up at call time: tests patch it.
         runner = self._build_runner() if self._build_runner is not None else None
         # Passed only when set, so the web chat's call stays exactly what it was.
         chain = (

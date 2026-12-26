@@ -107,6 +107,22 @@ def test_unknown_genres_are_named_as_they_were_asked_for_and_logged_as_a_count(
     assert "2 of 3" in line and "Cryptozoology" not in line
 
 
+def test_a_genre_is_found_under_the_tag_the_cleaner_stores_for_the_same_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    catalog = LinkedCatalog(
+        carries=[(B, "historical"), (C, "youngadult")],
+        links={A: [(1, 1.0)], B: [(1, 1.0)], C: [(1, 1.0)]},
+        to_target={1: 0.2},
+    )
+    install(monkeypatch, catalog)
+
+    found = _search(target_genres=["Historical Fiction", "Young Adult Fiction"])
+
+    assert {UUID(row["id"]): row["in_wanted_genres"] for row in found.rows} == {A: False, B: True, C: False}
+    # Not widened to every Young Adult book; named as it was asked for.
+    assert found.unknown_genres == ["Young Adult Fiction"]
+    assert _search(target_genres="Historical Fiction, Cryptozoology").unknown_genres == ["Cryptozoology"]
+
+
 def test_genres_alone_do_not_search_and_unknown_ones_are_still_named(monkeypatch: pytest.MonkeyPatch) -> None:
     install(monkeypatch, FakeCatalog(genre_scores=[(A, 0.2, 0.2)], carries=[(A, "history")]))
     found = _search(target_tropes=[], target_genres=["History", "Cryptozoology"])
@@ -304,6 +320,65 @@ def test_a_trope_candidate_of_today_is_not_saved_by_the_places_recent_reads_leav
     assert judged[-1].scores[F] == pytest.approx(0.80) and F not in judged[-1].kept
 
 
+# --- an exclusion that falls on the wanted books does not empty the result ---------------------------------
+
+
+def _reviewers_shape() -> LinkedCatalog:
+    """35 books of the genre that all carry the excluded trope, and 25 others that do not."""
+    wanted, others = [work_id(n) for n in range(1, 36)], [work_id(n) for n in range(101, 126)]
+    return LinkedCatalog(
+        carries=[(w, "history") for w in wanted],
+        links={w: [(1, 1.0)] for w in wanted} | {w: [(2, 1.0)] for w in others},
+        to_target={1: 0.22, 2: 0.20},
+        to_exclusion={"gore": {1: 0.0, 2: 0.9}},
+    )
+
+
+def test_wanted_books_that_are_all_dropped_leave_the_others_their_places(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Lifted, the 35 fill the pool of 30 and the exclusion drops them all; the search without
+    genres still returns ten books."""
+    install(monkeypatch, _reviewers_shape())
+    others = {work_id(n) for n in range(101, 126)}
+
+    without = _ids(_search(exclude_tropes=["gore"]))
+    with_genres = _ids(_search(exclude_tropes=["gore"], target_genres=["History"]))
+
+    assert len(without) == len(with_genres) == 10
+    assert set(with_genres) <= others and with_genres == without
+
+
+def test_a_book_brought_back_by_an_exclusion_takes_its_place_by_its_lifted_score(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """limit 1 makes each cut 3. Three wanted books on a trope outside the nearest, the excluded
+    one, fill the lifted pool. D, wanted, and E, not wanted, are candidates only of the search
+    without genres."""
+    catalog = LinkedCatalog(
+        carries=[(w, "history") for w in (A, B, C, D)],
+        links={A: [(4, 1.0)], B: [(4, 1.0)], C: [(4, 1.0)], D: [(1, 0.9)], E: [(2, 1.0)]},
+        to_target={1: 0.22, 2: 0.20, 4: 0.23},
+        to_exclusion={"gore": {1: 0.9, 2: 0.9, 4: 0.0}},
+        near_count=2,
+    )
+    install(monkeypatch, catalog)
+    judged = _spy(monkeypatch)
+
+    found = _search(limit=1, exclude_tropes=["gore"], target_genres=["History"])
+
+    # 0.22 x 1.1 x 0.8 = 0.1936, ahead of 0.20; without genres E is first.
+    assert _ids(found) == [D] and found.rows[0]["in_wanted_genres"] is True
+    assert (judged[-1].order[D], judged[-1].order[E]) == (pytest.approx(0.1936), 0.20)
+    assert _ids(_search(limit=1, exclude_tropes=["gore"])) == [E]
+
+
+def test_a_recent_read_is_not_brought_back_by_an_exclusion(monkeypatch: pytest.MonkeyPatch) -> None:
+    catalog = _reviewers_shape()
+    catalog.last_read = [(work_id(n), YESTERDAY) for n in range(101, 106)]
+    install(monkeypatch, catalog)
+    found = _ids(_search(exclude_tropes=["gore"], target_genres=["History"]))
+    assert found == [work_id(n) for n in range(106, 116)]
+
+
 class _Judged:
     """One call of `_apply_exclusions`: what it was given and what it kept."""
 
@@ -347,7 +422,16 @@ def _generated(seed: int) -> LinkedCatalog:
     )
 
 
+def _give_the_genre_the_excluded_trope(catalog: LinkedCatalog) -> None:
+    """Every wanted book then carries trope 1, which the exclusion names and the target is near."""
+    wanted = {w for w, _ in catalog.carries}
+    catalog.links = {**catalog.links, **{w: [*catalog.links.get(w, ()), (1, 1.0)] for w in wanted}}
+    catalog.to_target = {**catalog.to_target, 1: 0.10}
+    catalog.to_exclusion = {"gore": {**catalog.to_exclusion["gore"], 1: 0.0}}
+
+
 STATED = {"exclude_tropes": ["gore"], "exclude_styles": ["Wry"]}
+TARGETS = ({}, {"target_styles": ["Dry", "Fast-Paced"]}, {"target_tropes": [], "target_styles": ["Dry"]})
 
 
 def test_on_generated_catalogs_everything_today_drops_for_an_exclusion_is_absent_with_genres(
@@ -360,7 +444,7 @@ def test_on_generated_catalogs_everything_today_drops_for_an_exclusion_is_absent
         install(monkeypatch, catalog)
         recent = {w for w, finished in catalog.last_read if finished == YESTERDAY}
         wanted = {w for w, _ in catalog.carries}
-        for targets in ({}, {"target_styles": ["Dry", "Fast-Paced"]}, {"target_tropes": [], "target_styles": ["Dry"]}):
+        for targets in TARGETS:
             judged.clear()
             _search(limit=2, **STATED, **targets)
             _search(limit=2, **STATED, **targets, target_genres=["History"])
@@ -375,6 +459,34 @@ def test_on_generated_catalogs_everything_today_drops_for_an_exclusion_is_absent
             wanted_dropped += len(today.dropped & wanted & genres.scores.keys())
     # Not a vacuous pass: the sample is full of the books the rule is about.
     assert dropped_in_all > 300 and wanted_dropped > 100
+
+
+@pytest.mark.parametrize("stated", [STATED, {"exclude_tropes": ["gore"]}, {}], ids=["both", "trope", "none"])
+def test_on_generated_catalogs_genres_leave_no_fewer_books_than_the_search_without_them(
+    monkeypatch: pytest.MonkeyPatch, stated: dict
+) -> None:
+    """At least the books that search returns, up to the limit and not counting recent reads. No
+    book it drops comes back, and no recent read does."""
+    judged = _spy(monkeypatch)
+    compared = 0
+    for seed in range(60):
+        catalog = _generated(seed)
+        if seed % 2:
+            _give_the_genre_the_excluded_trope(catalog)
+        install(monkeypatch, catalog)
+        recent = {w for w, finished in catalog.last_read if finished == YESTERDAY}
+        for targets in TARGETS:
+            for limit in (1, 2, 4):
+                judged.clear()
+                _search(limit=limit, **stated, **targets)
+                if not judged:
+                    continue
+                survivors, dropped = set(judged[0].kept) - recent, judged[0].dropped
+                found = _ids(_search(limit=limit, **stated, **targets, target_genres=["History"]))
+                assert len(found) >= min(limit, len(survivors)), (seed, targets, limit)
+                assert not set(found) & (dropped | recent), (seed, targets, limit)
+                compared += 1
+    assert compared > 400
 
 
 def test_on_generated_catalogs_no_book_is_removed_and_the_others_keep_their_order(
