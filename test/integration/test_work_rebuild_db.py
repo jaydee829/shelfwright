@@ -693,14 +693,16 @@ def test_a_record_of_another_edition_is_left_alone_unless_the_works_file_accepts
     record = dict(HARDCOVER_ANSWERS[(GALE, "Mara Ellison")])
     record["contributors"] = [
         {"name": "Mara Ellison", "role": "Author"},
-        {"name": "Kit Inkwell", "role": "Illustrator"},
+        # Not "Illustrator": the seeded work already credits one, and a role the repaired
+        # contributor links already carry is trusted, not a sign of another edition.
+        {"name": "Kit Inkwell", "role": "Adapter"},
     ]
     hardcover.answers = {(GALE, "Mara Ellison"): record}
     before = _snapshot(manager.engine)
     _report, payload, _sha = _dry_run(tmp_path, ids)
     gale = _section(payload, ids["gale"])
     assert gale["class"] == wr.POSSIBLE_OTHER_EDITION
-    assert "Illustrator" in gale["other_edition_because"][0]
+    assert "Adapter" in gale["other_edition_because"][0]
     assert payload["summary"]["by_class"][wr.POSSIBLE_OTHER_EDITION] == 1
     assert all(token[0] == wr.LEAVE for token in payload["operations"])
 
