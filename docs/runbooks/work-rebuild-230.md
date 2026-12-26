@@ -21,7 +21,8 @@ shares.
 > by an operator, against any database, any live source or any queue.
 >
 > Executed by the author, on a Windows host with no database and no network source:
-> - the unit tests (`test/unit/test_work_rebuild.py`, 87 tests): planning, the safeguard,
+> - the unit tests (`test/unit/test_work_rebuild.py`, 108 tests): planning, the safeguard (a thin
+>   record, a twin, a work waiting for a merge, a format-less edition),
 >   drift in every reviewed field, the report's hash and its refusals, the input file, the
 >   checkpoint, the asking with fake sources (pacing, budget, a failure never read as "no
 >   record"), the scout list (three catalog sources, no model client built), the apply's
@@ -30,8 +31,10 @@ shares.
 >   its SHA-256 and to its database) with the database read replaced.
 >
 > Executed only in CI (the PR's checks), never locally: `test/integration/test_work_rebuild_db.py`
-> (`db_integration`), the real dry run, apply, drift refusals and queue against Postgres with
-> fake sources.
+> (`db_integration`, 14 tests), the real dry run, apply, drift refusals (a field, a contributor,
+> an edition, a trope, a style re-scout, a narrator link, a deep-pass stamp), the refusal of an
+> edited report (unhashed edit, display-only edit, answer edit with its hash recomputed), a twin
+> and a pending merge, and the queue, against Postgres with fake sources.
 >
 > NOT executed, anywhere: every command below; the tool against live Hardcover, Google Books
 > or Open Library; the apply's locks and timings on a real catalog; the queue step against
@@ -44,7 +47,10 @@ Every named work gets exactly one class. The report repeats these (`classes`).
 
 | Class | Meaning | Apply |
 | --- | --- | --- |
-| `rebuild` | A source the wrong-book guard accepts lists the work's Author credit; every source answered; the fresh record has at least one of year, description, genres, moods, and differs from what is stored. | Replaces the four fields, deletes the trope links and the style rows of the work and its editions, clears each edition's ISBN, page count, length, date and narrator links, resets the deep-pass stamp. |
+| `rebuild` | A source the wrong-book guard accepts lists the work's Author credit, and Hardcover is one of them; every source answered; the fresh record has a description and at least one genre, and differs from what is stored. `probably_same_book: true` marks one with the same year whose description overlaps strongly (see section 3). | Replaces the four fields, deletes the trope links and the style rows of the work and its editions, clears each edition's ISBN, page count, length, date and narrator links (not an edition with no format), resets the deep-pass stamp. |
+| `thin_record` | Found, but Hardcover is not among the sources behind the credit, or the fresh record has no description, or no genre (`thin_because`). | Nothing: one thin source must not wipe a work. |
+| `twin` | Another work has exactly this title and a contributor named exactly as one of its Author credits (`twins`). The deep pass finds its work that way and could land on the twin. | Nothing. Settle the pair with the works merge first. |
+| `pending_merge` | `detected_duplicates` names the work (`pending_merge_with`). | Nothing. |
 | `already_matches` | Found, and the stored details equal the fresh record. | Nothing. |
 | `not_found` | No source the guard accepts lists any of the work's credits. | Nothing ("not found, left as it is"). |
 | `ambiguous` | Two credits lead to two different Hardcover books. | Nothing. |
@@ -81,9 +87,10 @@ Arithmetic from the code, not measured.
   refuses the book query and the scout asks thinner ones), Google Books 1, Open Library 2.
   A work with one credit: 5 requests, at worst 7. Free: the catalog sources are not billed,
   and no model is asked. The Hardcover key allows 60 requests a minute and 5,000 a day, both
-  shared with production; at the default pace (`--request-interval 1.2`) the dry run takes
-  about 50 a minute while it asks. Seventeen works with one credit each: 34 Hardcover requests
-  (at worst 68), well under a minute of asking.
+  shared with production; at the default pace (`--request-interval 3`, at least 2) the dry
+  run takes 20 a minute while it asks (30 at the floor), leaving production 40. Seventeen
+  works with one credit each: 34 Hardcover requests (at worst 68), about 2 minutes of
+  asking (at worst 4).
 - **Apply**: no request, no model. One transaction of a few statements per work.
 - **Queue**, what the tasks then cost:
   - each edition fill: Hardcover 2 requests (at worst 18), and for an audiobook one grounded
@@ -95,8 +102,18 @@ Arithmetic from the code, not measured.
     records), usually not the authors or narrators (they keep theirs). Up to eight model calls
     a subject; `style-rescout.md` §3 puts a subject at roughly 1 to 6 cents and about 3
     grounded search queries (5,000 a month are free across the account).
-  - Seventeen works with two editions each, one an audiobook: about $0.35 of deep passes,
-    $0.35 to $2 of style scouts, a few cents of audiobook calls; about 100 grounded queries.
+  - **Expected**, 17 works with two editions each, one an audiobook (arithmetic): about $0.35
+    of deep passes, $0.35 to $2 of style scouts, a few cents of audiobook calls; about 100
+    grounded queries. **About $0.70 to $2.40.**
+  - **Worst case** (arithmetic): a deep pass that finds nothing is answered 503 and
+    delivered again, up to nine runs, each paid (about 18 cents a work). It reads
+    `work.editions[0]`, in no fixed order, so a work with an audiobook edition can add the
+    audiobook model call to every run. A pass that does succeed requests the style scout for
+    the work, its audiobook edition and any narrator row the fill created (up to about 6 cents
+    each, 3 subjects: about 18 cents). So a work costs at most about 20 to 25 cents either way,
+    and 17 works **about $3 to $6**. A second `--queue` before the first one's tasks have run
+    queues everything again and doubles it.
+  - Over the daily budget a pass is deferred to the next UTC day, not paid twice.
 - **Time without tropes** (the residual, ADR-109): from the apply until each work's deep
   pass has run. With the queue step run straight after the apply and the defaults, fills
   start at once, one every 30 s; the first deep pass starts 10 minutes after the last fill,
@@ -211,14 +228,28 @@ For each work, in `works[]`:
 - **`details`**: `now` and `new` side by side for year, genres, moods and description, and
   `cleared` (fields the fresh record does not have, which the apply clears). **This is the
   check that matters**: the `new` column must describe the book the reader meant. If it
-  describes yet another book, take the work out of the works file and plan again.
+  describes yet another book, take the work out of the works file and plan again. The dry
+  run also prints `Planned works with a field cleared: N` and lists each with the fields.
+- **`probably_same_book`**: true when the stored year equals the fresh one and at least 80%
+  of the shorter description's distinct words are in the other (one blurb with a sentence
+  added or removed). Such a work is still planned, and its tropes and style would be deleted
+  and bought again for a book that was already right. The dry run prints these on their own
+  (`PROBABLY THE SAME BOOK`), and `report_only.probably_same_book` lists them: drop their
+  lines unless the tropes are known to be the other book's. The test misses one book
+  described in other words, and can join two blurbs that share stock phrases.
+- **`thin_because`** (class `thin_record`): which condition failed. Such a work is left
+  alone; if the fresh record is still right, it needs a richer source, not this tool.
+- **`twins`** / **`pending_merge_with`** (classes `twin`, `pending_merge`): run the works
+  merge (`works-merge.md`) on the pair first, then plan again.
 - **`chosen_credit`, `sources_behind_it`, `sources`**: which credit it was found under, which
   sources stand behind it, and for every source and credit what it answered and why it was or
   was not accepted (the guard's reason, or `the guard accepts it, but the record lists no
   contributor ...`).
 - **`contributors`**: stored, by role, beside the fresh record's. The apply does not change
   them (`changed_by_the_apply: false`).
-- **`editions`**: what each edition holds now. All of it is cleared and refilled by the fill.
+- **`editions`**: what each edition holds now. All of it is cleared and refilled by the fill,
+  except an edition with no format, which no fill can refill: it is left as it is and listed
+  in `editions_not_cleared`.
 - **`deleted`** and **`kept`**: counts. `kept.reading_history` and the others must be what
   you expect the work to have.
 
@@ -253,8 +284,19 @@ It refuses (`REFUSED: the database has drifted from the report ...`, nothing cha
 anything the report reviewed changed since the dry run: a field of a work, a contributor
 link, an edition added or changed, a trope or narrator linked, a style re-scout, a deep pass
 that ran, a work deleted, or a named work whose class changed. Run step 2 again; with the
-same checkpoint it asks nothing for works that did not change. It also refuses a report
-whose bytes are not the approved SHA-256, an edited report, or one made against another
+same checkpoint it asks nothing for works that did not change.
+
+It also checks that **what you read is what it applies**: it renders the report's sections
+(every work's section, the report-only lists, the summary and the archive) from its own plan
+and refuses (`the report's sections differ from what was reviewed ...`) unless the file holds
+exactly them. So an edited `details.new`, a changed count, or a recorded answer edited with its
+hash and tokens recomputed, is refused; and so is a dry run whose `kept` counts changed since
+(a reader logged a read): run the dry run again. The limit: the recorded answers are the
+trusted input, and the SHA-256 the dry run printed pins them. A report edited consistently
+throughout is a different report, which only that pin refuses: always pass
+`--expect-report-sha256` with the value printed by the dry run you reviewed.
+
+It also refuses a report whose bytes are not the approved SHA-256, or one made against another
 database (`--accept-report-database '<its database>'` when that is this database under
 another address).
 
@@ -314,15 +356,18 @@ them**), reads the rebuilt works and their editions, and queues:
 - one edition fill per cleared edition that is still empty on the same work, the first at
   once and then one every 30 s (`--interval-seconds`, at least 10: the edition sweep's pace for
   the shared Hardcover key);
-- then one deep pass per rebuilt work that still has the reviewed details, no deep-pass stamp
-  and no trope link, the first 600 s after the last fill (`--deep-delay-seconds`, at least
+- then one deep pass per rebuilt work with no deep-pass stamp and no real trope link (by the
+  shared fallback predicate), the first 600 s after the last fill (`--deep-delay-seconds`, at least
   300), then one every 60 s (`--deep-interval-seconds`).
 
 Fills first on purpose: for an audiobook the fill stores the catalog's narrators, and the
 deep pass then adds a model's narrators only to an edition that has none. Each completed deep
-pass requests the style scout itself. A work or edition not in that state is listed as `NOT
-QUEUED` with the reason (`not rebuilt by this report` means the apply has not run, or the work
-changed since). It prints each task with the time it runs and the last time. **Do not run it
+pass requests the style scout itself. A work or edition that does not need its task is listed
+as `NOT QUEUED` with the reason (a deep-pass stamp, real trope links, an edition that has
+details again, moved, or has no format). A work whose details are no longer the ones the
+report wrote (an import's persist can change them) gets a `NOTE:` line and still gets its
+tasks: it needs its tropes either way. Before the apply has run, the works have their stamp
+and tropes and the editions their details, so nothing is queued. It prints each task with the time it runs and the last time. **Do not run it
 again before that last time plus about 15 minutes**: each task would be queued twice. A
 failed enqueue stops the run (`STOPPED at work ...`); the task it stopped at may or may not be
 queued; check the queue before running it again (`gcloud tasks list --queue=librarian-enrich
@@ -353,6 +398,22 @@ links and `deep_pass_due` false, and its editions their details back. Then:
 
 Until a work's deep pass has run, a reader's profile and the Librarian's picks see it without
 tropes (ADR-109's residual).
+
+## Residuals (what this tool does not make right)
+
+- Pitches keep their words: `suggestions.justification` and `because_tropes` were written
+  about the other book and are not touched.
+- The deep pass derives tropes from the title and author only, not from the fresh
+  description.
+- A style scout already running when the apply commits may have read the old details and
+  store after it; that subject then has a record again, and the style scout the deep pass
+  requests skips it. Check `style_scout_records.scouted_at` for the rebuilt works after the
+  queue step; the re-scout tool (`style-rescout.md`) can redo one.
+- The queue settings' audience is printed but not checked against the service's (GH #313).
+- A Google Books reply with HTTP 200 whose body is not JSON reads as "no record" (the record
+  is then thinner; with Hardcover required for a rebuild it cannot make one on its own).
+- The twin test is the deep pass's write's (exact title, exact name); the fast pass's looser
+  lookup (`find_existing_work`) can match works this test does not.
 
 ## Undo
 

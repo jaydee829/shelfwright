@@ -24,8 +24,9 @@ edition fill, so the format asked changes nothing that is kept). Each answer is 
 local `--checkpoint` file before the next request, as the series links backfill does, so a
 stopped run continues where it stopped; an answer is reused only while the work's title and
 Author credits are what was asked, and never when a source failed. Hardcover's requests are
-spaced `--request-interval` seconds apart (default 1.2: about 50 of the 60 a minute the key,
-shared with production, allows) and the run stops before it could pass `--max-requests`.
+spaced `--request-interval` seconds apart (default 3: 20 of the 60 a minute the key, shared
+with production, allows; at least 2, 30 a minute) and the run stops before it could pass
+`--max-requests`.
 Google Books is one request a credit; Open Library paces itself (its process-wide gate), and
 after a work with a failed request the run waits out Open Library's own pause. With no
 Hardcover key the dry run refuses before asking: the scout would answer "nothing" for every
@@ -42,9 +43,18 @@ records behind the chosen credit; its genres and moods are cleaned as persist cl
 
 CLASSES (structural only; the report repeats them, `CLASSES`):
 
-    rebuild             PLANNED. Found under its credit; every source answered; the fresh
-                        record has at least one of year, description, genres, moods; and it
-                        differs from what is stored in at least one of them.
+    rebuild             PLANNED. Found under its credit, with Hardcover among the sources
+                        behind it; every source answered; the fresh record has a description
+                        and at least one genre; and it differs from what is stored in at
+                        least one of year, description, genres, moods. One whose year is the
+                        same and whose description overlaps strongly is marked
+                        `probably_same_book` and listed, and still planned.
+    thin_record         Found, but Hardcover is not behind the credit, or there is no
+                        description, or no genre (`thin_because` says which). Left alone: one
+                        thin source must not replace a work's details and delete its tropes.
+    twin                Another work has exactly this title and a contributor named as one of
+                        its Author credits: the deep pass's write could land on it. Left alone.
+    pending_merge       Named in detected_duplicates. Left alone.
     already_matches     Found, and the stored details equal the fresh record. Left alone.
     not_found           No source the guard accepts lists any of its credits. Left alone.
     ambiguous           Two credits lead to two different Hardcover books. Left alone.
@@ -69,7 +79,8 @@ ways, and then, in one transaction, for each `rebuild` work:
   service (their only writer), and recomputes the blended profile of the work's authors
   (it was blended from this work's tags);
 * clears each edition's ISBN, page count, length and publication date and deletes its
-  narrator links. The edition rows stay, with their ids: reading history points at them.
+  narrator links. The edition rows stay, with their ids: reading history points at them. An
+  edition with no format is left as it is: no fill can refill it.
 
 Contributors are NOT changed (ADR-109): the Author credits are the owner's repair's, and a
 contributor link is added or removed only through the reviewed author-credit repair, which
@@ -82,7 +93,15 @@ details, the contributor links, the trope links, each edition (its details and n
 links), each style holding and the deep-pass stamp. So a field changed, a contributor added,
 an edition added, a trope linked, a narrator linked, a style re-scout or a deep pass that ran
 since the report all make the apply refuse. Everything deleted is copied in full into the
-report's `archive` (not hashed), as the author-credit repair keeps its `style_archive`.
+report's `archive`, as the author-credit repair keeps its `style_archive`.
+
+WHAT WAS READ IS WHAT IS APPLIED. The hash covers the recorded answers and the operations. The
+apply also renders the sections a human reads (every work's section, the report-only lists,
+the summary and the archive) from its own plan and refuses unless the file holds exactly them
+(`check_reviewed`): an edited `details.new`, or an edited recorded answer whose hash and tokens
+were recomputed, is refused. The limit: the recorded answers are the trusted input, and the
+SHA-256 the dry run printed is what pins them; a report edited consistently throughout is a
+different report, which only that pin refuses.
 
 What survives, by construction (nothing here writes them): the work id, its editions' ids,
 reading history, To Read rows, suggestions, import rows and series links. Series links are
@@ -98,9 +117,11 @@ first one edition fill every `--interval-seconds` (default 30, the edition sweep
 the shared Hardcover key), then, `--deep-delay-seconds` after the last fill (default 600), one
 deep pass every `--deep-interval-seconds` (default 60). Fills go first so that an audiobook's
 narrators come from the catalog before the deep pass's model is asked (a model's narrators are
-added only to an edition that has none). A work is queued only while it is in the state the
-apply leaves (the reviewed details, no deep-pass stamp, no trope link); an edition only while
-it is empty on the same work. A completed deep pass requests the style scout itself.
+added only to an edition that has none). Each task is judged on what it needs: a deep pass
+while the work has no deep-pass stamp and no real trope link (the shared fallback predicate),
+a fill while the edition is still empty, has a format and is on the same work. Details changed
+since the apply (an import's persist can) are noted and do not hold the tasks back. A
+completed deep pass requests the style scout itself.
 
 SCHEMA. Runs against the schema at head. It is not a migration gate, so there is no earlier
 schema to tolerate (CLAUDE.md rule 11). Every statement names its columns; style rows are
@@ -126,7 +147,23 @@ Residuals, named so nobody assumes otherwise:
   when its model gives one (`persist.merge_edition_and_narrators`). Both are the app's.
 - Narrator rows whose only link is deleted are kept, with their style rows; the fill links
   the same person again by name when the catalog credits them.
-- A `--queue` run twice before its tasks run queues each task twice (as the edition sweep).
+- A `--queue` run twice before its tasks run queues each task twice (as the edition sweep),
+  and so pays twice.
+- A deep pass that finds nothing is answered 503 and delivered again: up to nine runs, each
+  paid. It reads `work.editions[0]`, in no fixed order, so a work with an audiobook edition can
+  add the audiobook model call to each run. Narrator rows the fills create become more
+  subjects for the style scout. The runbook gives the expected and the worst-case cost.
+- The deep pass derives tropes from the title and author only, not from the fresh description.
+- `suggestions.justification` and `because_tropes` keep pitch text written about the other
+  book; nothing here touches them.
+- A style scout already in flight that read the old details can store after the apply; the
+  next style scout then skips that subject, which has a record again.
+- The queue settings' audience is not checked against the service's own (GH #313).
+- A Google Books reply with HTTP 200 whose body is not JSON is read as "no record".
+- The twin test is the deep pass's write's (exact title, exact name); the fast pass's looser
+  lookup (`find_existing_work`) can match works this test does not.
+- "Probably the same book" compares the year and the descriptions' words: it misses one book
+  described in other words and can join two blurbs that share stock phrases. It only marks.
 """
 
 from __future__ import annotations
@@ -135,6 +172,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from collections import Counter, defaultdict
@@ -145,13 +183,14 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, func, or_, select, text, update
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
 from agentic_librarian.core.publication_dates import plausible_publication_year
 from agentic_librarian.db.models import (
     Author,
+    DetectedDuplicate,
     Edition,
     EditionStyleTag,
     ImportRow,
@@ -194,6 +233,7 @@ from agentic_librarian.etl.series_backfill import SEARCH_REQUEST, _Paced
 from agentic_librarian.etl.style_rescout import APPLY_LOCK_NAMESPACE as RESCOUT_LOCK_NAMESPACE
 from agentic_librarian.etl.style_rescout import database_label
 from agentic_librarian.etl.tag_cleaning import clean_genres, clean_moods
+from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.scouts.metadata_scout import BaseScout, GoogleBooksScout, HardcoverScout, ScoutManager
 from agentic_librarian.scouts.open_library import FAILURE_PAUSE_SECONDS, OpenLibraryScout
 from agentic_librarian.scouts.record_guard import author_listed, contributor_names, judge_record, record_title
@@ -220,8 +260,10 @@ HARDCOVER_REQUESTS_PER_CREDIT = 2
 WORST_HARDCOVER_REQUESTS_PER_CREDIT = 4
 GOOGLE_BOOKS_REQUESTS_PER_CREDIT = 1
 OPEN_LIBRARY_REQUESTS_PER_CREDIT = 2
-DEFAULT_REQUEST_INTERVAL = 1.2
-MIN_REQUEST_INTERVAL = 1.0
+# 3 s is 20 Hardcover requests a minute of the key's 60, which production shares; 2 s (30 a
+# minute) is the least this tool takes.
+DEFAULT_REQUEST_INTERVAL = 3.0
+MIN_REQUEST_INTERVAL = 2.0
 DEFAULT_MAX_REQUESTS = 600
 DEFAULT_STOP_AFTER_FAILURES = 3
 
@@ -255,14 +297,29 @@ NO_AUTHOR_CREDIT = "no_author_credit"
 STALE_ANSWER = "stale_answer"
 NOT_ASKED = "not_asked"
 WORK_GONE = "work_gone"
+THIN_RECORD = "thin_record"
+TWIN = "twin"
+PENDING_MERGE = "pending_merge"
 CLASSES = {
     REBUILD: (
-        "PLANNED. A source the wrong-book guard accepts lists the work's Author credit; every source answered; the "
-        "fresh record has at least one of year, description, genres and moods, and differs from what is stored in "
-        "at least one of them. The apply replaces the four fields, deletes the trope links and the work's and its "
-        "editions' style rows, clears each edition's ISBN, page count, length, date and narrator links, and resets "
-        "the deep-pass stamp. Contributors are not changed."
+        "PLANNED. A source the wrong-book guard accepts lists the work's Author credit and Hardcover is among those "
+        "sources; every source answered; the fresh record has a description and at least one genre, and differs "
+        "from what is stored in at least one of year, description, genres and moods. The apply replaces the four "
+        "fields, deletes the trope links and the work's and its editions' style rows, clears each edition's ISBN, "
+        "page count, length, date and narrator links (not an edition with no format), and resets the deep-pass "
+        "stamp. Contributors are not changed. 'probably_same_book' marks one whose year is the same and whose "
+        "description overlaps strongly: still planned, listed so the operator can drop it."
     ),
+    THIN_RECORD: (
+        "Found, but the fresh record is too thin to replace what is stored: Hardcover is not among the sources "
+        "behind the credit, or it has no description, or no genre. 'thin_because' says which. Left as it is."
+    ),
+    TWIN: (
+        "Another work has exactly this title and a contributor named exactly as one of its Author credits. The "
+        "deep pass finds its work that way (persist, an unordered first match), so it could land on the twin and "
+        "leave this one without tropes. Left as it is; the works merge decides first."
+    ),
+    PENDING_MERGE: "The work is named in detected_duplicates, waiting for the works merge. Left as it is.",
     ALREADY_MATCHES: "Found, and the stored details equal the fresh record. Left as it is.",
     NOT_FOUND: (
         "Not found, left as it is: no source the guard accepts lists any of the work's Author credits (or no "
@@ -287,6 +344,7 @@ DELETE_TROPE_LINKS = "delete_trope_links"
 DELETE_WORK_STYLE = "delete_work_style"
 RESET_DEEP_PASS = "reset_deep_pass"
 CLEAR_EDITION = "clear_edition"
+KEEP_EDITION = "keep_edition"
 DELETE_EDITION_STYLE = "delete_edition_style"
 RECOMPUTE_AUTHOR_PROFILE = "recompute_author_profile"
 LEAVE = "leave"
@@ -297,6 +355,7 @@ OPERATIONS = (
     DELETE_WORK_STYLE,
     RESET_DEEP_PASS,
     CLEAR_EDITION,
+    KEEP_EDITION,
     DELETE_EDITION_STYLE,
     RECOMPUTE_AUTHOR_PROFILE,
     LEAVE,
@@ -398,6 +457,8 @@ class WorkRow:
     style_record: str | None = None
     style_fingerprint: str = ""
     survivors: Mapping[str, int] = field(default_factory=dict)
+    twins: tuple[tuple[str, str], ...] = ()  # (work id, title) of each twin (`twins_of`)
+    pending_merges: tuple[str, ...] = ()  # the other work of each detected_duplicates row naming it
 
     @property
     def authors(self) -> list[str]:
@@ -409,12 +470,67 @@ class WorkRow:
     def has_style(self) -> bool:
         return bool(self.style_links) or self.style_record is not None
 
+    @property
+    def cleared_editions(self) -> tuple[EditionRow, ...]:
+        """The editions a rebuild clears: not one with no format, which no fill can refill."""
+        return tuple(e for e in self.editions if e.format is not None)
+
 
 @dataclass(frozen=True)
 class Catalog:
     """The named works that exist, by id."""
 
     works: Mapping[str, WorkRow]
+
+
+def twins_of(work_id: str, title: str, authors: Sequence[str], candidates: Iterable[tuple[str, str, str]]) -> list[str]:
+    """The other works the deep pass's write could land on instead of this one.
+
+    The deep pass stores its tropes through `persist.persist_enriched_work`, which finds the
+    work with `Work.title == <the work's title>` joined to any contributor (any role) with
+    `Author.name == <its first Author credit as the database returns it>`, and takes an
+    unordered first match. So a twin is another work with exactly this title (Postgres `=`:
+    case and spacing count) and a contributor named exactly as ANY of this work's Author
+    credits, since which credit is "first" is not fixed. The fast pass's looser lookup
+    (`two_phase.find_existing_work`: title match and folded author) is not what the deep pass
+    uses, and is not checked.
+
+    Args:
+        work_id: The work.
+        title: Its title as stored.
+        authors: Its Author credits.
+        candidates: (work id, title, contributor name) rows of works with that title.
+
+    Returns:
+        The twins' ids, sorted.
+    """
+    names = set(authors)
+    return sorted(
+        {
+            other
+            for other, other_title, name in candidates
+            if other != work_id and other_title == title and name in names
+        }
+    )
+
+
+_WORDS = re.compile(r"\w+")
+# The share of the shorter description's words that must also be in the longer one.
+SAME_BOOK_OVERLAP = 0.8
+
+
+def descriptions_overlap(a: str | None, b: str | None) -> bool:
+    """Whether two descriptions read as one blurb with something added or removed: at least
+    `SAME_BOOK_OVERLAP` of the shorter one's distinct words (case folded) are in the longer one.
+    It misses one book described in other words, and can join two blurbs that share stock
+    phrases; it only marks a work for the reviewer, it decides nothing."""
+    if not a or not b:
+        return False
+    first, second = set(_WORDS.findall(a.casefold())), set(_WORDS.findall(b.casefold()))
+    if not first or not second:
+        return False
+    shorter = min(first, second, key=len)
+    return len(first & second) / len(shorter) >= SAME_BOOK_OVERLAP
 
 
 # --- answers ------------------------------------------------------------------------------------------
@@ -795,6 +911,7 @@ def plan_rebuild(catalog: Catalog, inputs: PlanInputs) -> Plan:
     plan = Plan(inputs=inputs)
     differences: list[dict[str, Any]] = []
     series_kept: list[dict[str, Any]] = []
+    same_book: list[dict[str, Any]] = []
 
     for work_id in inputs.work_ids:
         row = catalog.works.get(work_id)
@@ -805,6 +922,26 @@ def plan_rebuild(catalog: Catalog, inputs: PlanInputs) -> Plan:
         credits = tuple(row.authors[:MAX_CREDITS])
         if not credits:
             _leave(plan, work_id, row, NO_AUTHOR_CREDIT, "the work has no Author credit")
+            continue
+        if row.twins:
+            _leave(
+                plan,
+                work_id,
+                row,
+                TWIN,
+                "another work has exactly this title and a contributor named as one of its Author credits",
+                {"twins": [{"work_id": other, "title": title} for other, title in row.twins]},
+            )
+            continue
+        if row.pending_merges:
+            _leave(
+                plan,
+                work_id,
+                row,
+                PENDING_MERGE,
+                "detected_duplicates names this work; the works merge decides first",
+                {"pending_merge_with": list(row.pending_merges)},
+            )
             continue
         answer = answers.get(work_id)
         if answer is None:
@@ -874,6 +1011,25 @@ def plan_rebuild(catalog: Catalog, inputs: PlanInputs) -> Plan:
                 found,
             )
             continue
+        thin = [
+            why
+            for why, failed in (
+                ("Hardcover is not behind the credit", HARDCOVER not in behind),
+                ("no description", new.description is None),
+                ("no genre", not new.genres),
+            )
+            if failed
+        ]
+        if thin:
+            _leave(
+                plan,
+                work_id,
+                row,
+                THIN_RECORD,
+                f"the fresh record is too thin to replace what is stored: {'; '.join(thin)}",
+                {**found, "thin_because": thin, "details": _details_side_by_side(row.details, new)},
+            )
+            continue
         if new.normalized() == row.details.normalized():
             _leave(
                 plan,
@@ -884,7 +1040,11 @@ def plan_rebuild(catalog: Catalog, inputs: PlanInputs) -> Plan:
                 {**found, "details": _details_side_by_side(row.details, new)},
             )
             continue
-        _plan_rebuild_of(plan, row, new, found)
+        same = row.details.year is not None and row.details.year == new.year
+        same = same and descriptions_overlap(row.details.description, new.description)
+        _plan_rebuild_of(plan, row, new, {**found, "probably_same_book": same})
+        if same:
+            same_book.append({"work_id": work_id, "title": row.title})
         diff = _contributor_differences(row, merged)
         if diff is not None:
             differences.append(diff)
@@ -892,7 +1052,11 @@ def plan_rebuild(catalog: Catalog, inputs: PlanInputs) -> Plan:
             series_kept.append({"work_id": work_id, "title": row.title, "series_links": row.survivors["series_links"]})
     for author_id in plan.recompute:
         plan.tokens.add((RECOMPUTE_AUTHOR_PROFILE, author_id))
-    plan.report_only = {"contributor_differences": differences, "series_links_kept": series_kept}
+    plan.report_only = {
+        "contributor_differences": differences,
+        "series_links_kept": series_kept,
+        "probably_same_book": same_book,
+    }
     return plan
 
 
@@ -911,6 +1075,9 @@ def _plan_rebuild_of(plan: Plan, row: WorkRow, new: Details, found: Mapping[str,
         plan.recompute.update(author_id for author_id, _n, role in row.contributors if role == AUTHOR_ROLE)
     plan.tokens.add((RESET_DEEP_PASS, work_id, row.deep_enriched_at or ""))
     for edition in row.editions:
+        if edition.format is None:
+            plan.tokens.add((KEEP_EDITION, edition.edition_id, work_id, edition.fingerprint()))
+            continue
         plan.tokens.add((CLEAR_EDITION, edition.edition_id, work_id, edition.fingerprint()))
         if edition.has_style:
             plan.tokens.add(
@@ -936,16 +1103,26 @@ def _plan_rebuild_of(plan: Plan, row: WorkRow, new: Details, found: Mapping[str,
                 "changed_by_the_apply": False,
             },
             "editions": [
-                {**_edition_json(e), "after_apply": "ISBN, page count, length, date and narrator links cleared"}
+                {
+                    **_edition_json(e),
+                    "after_apply": "ISBN, page count, length, date and narrator links cleared"
+                    if e.format is not None
+                    else "left as it is (no format)",
+                }
                 for e in row.editions
+            ],
+            "editions_not_cleared": [
+                {"edition_id": e.edition_id, "reason": "it has no format, so the fill could never refill it"}
+                for e in row.editions
+                if e.format is None
             ],
             "deleted": {
                 "trope_links": len(row.tropes),
                 "work_style_tag_links": row.style_links,
                 "work_scout_record": row.style_record is not None,
-                "edition_style_tag_links": sum(e.style_links for e in row.editions),
-                "edition_scout_records": sum(1 for e in row.editions if e.style_record is not None),
-                "narrator_links": sum(len(e.narrators) for e in row.editions),
+                "edition_style_tag_links": sum(e.style_links for e in row.cleared_editions),
+                "edition_scout_records": sum(1 for e in row.cleared_editions if e.style_record is not None),
+                "narrator_links": sum(len(e.narrators) for e in row.cleared_editions),
             },
             "kept": {
                 "editions": len(row.editions),
@@ -998,6 +1175,40 @@ class Report:
     database: str
     inputs: PlanInputs
     operations: tuple[Token, ...]
+    # What the reviewer read (`reviewed_sections`), as it is in the file.
+    reviewed: Mapping[str, Any] = field(default_factory=dict)
+
+
+def reviewed_sections(plan: Plan) -> dict[str, Any]:
+    """The parts of a report a human reads, as plain JSON: every work's section, the report-only
+    lists, the summary (without the run's own figures) and the archive. The apply renders these
+    from its own plan and refuses unless the file holds exactly them (`check_reviewed`)."""
+    summary = summarize(plan)
+    payload = {"works": plan.sections, "report_only": plan.report_only, "summary": summary, "archive": plan.archive}
+    return json.loads(json.dumps(payload, default=str))
+
+
+def check_reviewed(report: Report, plan: Plan) -> None:
+    """Refuse unless the report's reviewed sections are what this plan renders.
+
+    The hash covers only the recorded answers and the operations. Without this, a section shown
+    to the reviewer (a `details.new`, a count) could be edited and still be applied, and an edit
+    of a recorded answer with its hash recomputed would apply something the sections do not
+    show. What remains: the recorded answers are the trusted input, and the SHA-256 the dry run
+    printed is what pins them; an edit that changes the answers AND every section to match is a
+    different report, which only that pin refuses.
+
+    Raises:
+        RepairRefusedError: The file's sections differ from the plan's.
+    """
+    rendered = reviewed_sections(plan)
+    differing = [name for name in rendered if report.reviewed.get(name) != rendered[name]]
+    if differing:
+        raise RepairRefusedError(
+            "the report's sections differ from what was reviewed against what the apply would do "
+            f"({', '.join(differing)}): the report was edited, or the database changed something it shows; nothing "
+            "was changed. Run a new dry run and review that report."
+        )
 
 
 def plan_sha256(inputs: PlanInputs, operations: Sequence[Token]) -> str:
@@ -1021,7 +1232,10 @@ def summarize(plan: Plan, run: Mapping[str, Any] | None = None) -> dict[str, Any
         "edition_style_tag_links_deleted": deleted["edition_style_tag_links"],
         "edition_scout_records_deleted": deleted["edition_scout_records"],
         "narrator_links_deleted": deleted["narrator_links"],
-        "editions_cleared": sum(entry["kept"]["editions"] for entry in rebuilt),
+        "editions_cleared": sum(entry["kept"]["editions"] - len(entry["editions_not_cleared"]) for entry in rebuilt),
+        "editions_not_cleared": sum(len(entry["editions_not_cleared"]) for entry in rebuilt),
+        "probably_same_book": sum(1 for entry in rebuilt if entry.get("probably_same_book")),
+        "planned_with_a_field_cleared": sum(1 for entry in rebuilt if entry["details"]["cleared"]),
         "author_profiles_recomputed": len(plan.recompute),
         "operations": len(plan.tokens),
         "by_operation": plan.counts(),
@@ -1053,8 +1267,13 @@ def serialize_report(plan: Plan, *, generated_at: str, database: str, run: Mappi
     return json.dumps(payload, indent=2, ensure_ascii=False, default=str) + "\n"
 
 
-def parse_report(report_text: str) -> Report:
+def parse_report(report_text: str, *, verify_hash: bool = True) -> Report:
     """Read back a report written by `serialize_report`.
+
+    Args:
+        report_text: The report.
+        verify_hash: Check the recorded answers and operations against the report's own hash
+            (always, except for a test that builds an edited report).
 
     Raises:
         ReportError: Not this tool's report, malformed, or edited after it was written.
@@ -1099,14 +1318,21 @@ def parse_report(report_text: str) -> Report:
         operations.append(tuple(token))
     if len(set(operations)) != len(operations):
         raise ReportError("an operation is listed more than once")
-    if payload.get("plan_sha256") != plan_sha256(inputs, operations):
+    if verify_hash and payload.get("plan_sha256") != plan_sha256(inputs, operations):
         raise ReportError(
             "the inputs and operations do not match the report's own hash: the report was edited after it was "
             "written. Run a new dry run and review that report."
         )
-    if payload["summary"].get("operations") != len(operations):
+    if verify_hash and payload["summary"].get("operations") != len(operations):
         raise ReportError("the summary's operation count does not match the operations listed")
-    return Report(payload["generated_at"], payload["database"], inputs, tuple(sorted(operations)))
+    summary = {k: v for k, v in payload["summary"].items() if k != "run"}
+    reviewed = {
+        "works": payload.get("works"),
+        "report_only": payload.get("report_only"),
+        "summary": summary,
+        "archive": payload.get("archive"),
+    }
+    return Report(payload["generated_at"], payload["database"], inputs, tuple(sorted(operations)), reviewed)
 
 
 # --- the input file ---------------------------------------------------------------------------------
@@ -1474,6 +1700,15 @@ def catalog_statements(work_ids: Sequence[str | UUID]) -> dict[str, Any]:
         "import_rows": select(ImportRow.work_id, func.count(ImportRow.id))
         .where(ImportRow.work_id.in_(ids))
         .group_by(ImportRow.work_id),
+        # Every contributor (any role) of every work whose title is one of the named works': the
+        # deep pass's write matches on exactly these (`twins_of`).
+        "same_titles": select(Work.id, Work.title, Author.name)
+        .join(WorkContributor, WorkContributor.work_id == Work.id)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(Work.title.in_(select(Work.title).where(Work.id.in_(ids)))),
+        "detected_duplicates": select(DetectedDuplicate.work_id_a, DetectedDuplicate.work_id_b).where(
+            or_(DetectedDuplicate.work_id_a.in_(ids), DetectedDuplicate.work_id_b.in_(ids))
+        ),
         "series_links": select(WorkSeries.work_id, func.count(WorkSeries.series_id))
         .where(WorkSeries.work_id.in_(ids))
         .group_by(WorkSeries.work_id),
@@ -1536,6 +1771,11 @@ def load_catalog(session: Session, work_ids: Sequence[str]) -> Catalog:
             (str(row.trope_id), row.name, row.status, float(row.relevance_score), row.justification)
         )
     survivors: dict[str, dict[str, int]] = defaultdict(dict)
+    same_titles = [(str(row.id), row.title, row.name) for row in session.execute(statements["same_titles"])]
+    pending: dict[str, set[str]] = defaultdict(set)
+    for a, b in session.execute(statements["detected_duplicates"]):
+        pending[str(a)].add(str(b))
+        pending[str(b)].add(str(a))
     for key in ("reading_history", "to_read", "suggestions", "import_rows", "series_links"):
         for work_id, count in session.execute(statements[key]):
             survivors[str(work_id)][key] = int(count)
@@ -1566,6 +1806,7 @@ def load_catalog(session: Session, work_ids: Sequence[str]) -> Catalog:
     for row in session.execute(statements["works"]):
         work_id = str(row.id)
         links, record, fingerprint = work_style.get(work_id, (0, None, ""))
+        authors = [name for _id, name, role in contributors.get(work_id, []) if role == AUTHOR_ROLE]
         works[work_id] = WorkRow(
             work_id=work_id,
             title=row.title,
@@ -1583,6 +1824,8 @@ def load_catalog(session: Session, work_ids: Sequence[str]) -> Catalog:
             style_record=record,
             style_fingerprint=fingerprint,
             survivors=dict(survivors.get(work_id, {})),
+            twins=tuple((other, row.title) for other in twins_of(work_id, row.title, authors, same_titles)),
+            pending_merges=tuple(sorted(pending.get(work_id, ()))),
         )
     return Catalog(works=works)
 
@@ -1675,18 +1918,18 @@ def load_archive(session: Session, plan: Plan) -> dict[str, Any]:
             for row in rows
             for trope_id, name, status, score, why in row.tropes
         ],
-        "editions": [{"work_id": row.work_id, **_edition_json(e)} for row in rows for e in row.editions],
+        "editions": [{"work_id": row.work_id, **_edition_json(e)} for row in rows for e in row.cleared_editions],
         "narrator_links": [
             {"edition_id": e.edition_id, "narrator_id": narrator_id, "narrator_name": name}
             for row in rows
-            for e in row.editions
+            for e in row.cleared_editions
             for narrator_id, name in e.narrators
         ],
     }
     for name in ("work_style_tags", "work_scout_records", "edition_style_tags", "edition_scout_records"):
         archive[name] = []
     work_ids = [UUID(row.work_id) for row in rows if row.has_style]
-    edition_ids = [UUID(e.edition_id) for row in rows for e in row.editions if e.has_style]
+    edition_ids = [UUID(e.edition_id) for row in rows for e in row.cleared_editions if e.has_style]
     if (work_ids or edition_ids) and style_tag_merge.has_style_tables(session):
         for name, statement in archive_statements(work_ids, edition_ids).items():
             items = [{key: plain(value) for key, value in row.items()} for row in session.execute(statement).mappings()]
@@ -1755,7 +1998,7 @@ def execute_plan(session: Session, plan: Plan) -> dict[str, int]:
         )
         if styled:
             counts["work_style_rows_deleted"] += _delete_style(session, Entity.WORK, work_id, row.has_style)
-        for edition in row.editions:
+        for edition in row.cleared_editions:
             counts["editions_cleared"] += _changed(
                 session, edition_clear(edition.edition_id, work_id), 1, f"edition {edition.edition_id}"
             )
@@ -1810,6 +2053,9 @@ def apply_report(session: Session, report: Report) -> tuple[Plan, dict[str, int]
     fresh, reviewed = set(plan.operations()), set(report.operations)
     if fresh != reviewed:
         raise DriftError(sorted(fresh - reviewed), sorted(reviewed - fresh))
+    plan.archive = load_archive(session, plan)
+    # What the human read is what is applied (the hash covers only the answers and the operations).
+    check_reviewed(report, plan)
     return plan, execute_plan(session, plan)
 
 
@@ -1847,7 +2093,7 @@ class QueueState:
 
     details: Mapping[str, str]  # work id -> fingerprint of its details now
     deep_enriched_at: Mapping[str, str | None]
-    trope_links: Mapping[str, int]
+    real_trope_links: Mapping[str, int]  # links to a trope the shared predicate does not call a fallback
     editions: Mapping[str, EditionNow]
 
 
@@ -1856,13 +2102,21 @@ class QueuePlan:
     fills: list[DueFill] = field(default_factory=list)
     deep_passes: list[DueDeepPass] = field(default_factory=list)
     skipped: list[tuple[str, str]] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+def count_real_tropes(names: Iterable[str], genres: Sequence[str], moods: Sequence[str]) -> int:
+    """How many trope names are real ones: not a re-encoding of the work's own genres or moods,
+    by the shared predicate the deep pass's retry and the requeue sweep use."""
+    return sum(1 for name in names if is_fallback_trope_name(name, list(genres), list(moods)) is False)
 
 
 def plan_queue(operations: Sequence[Token], state: QueueState) -> QueuePlan:
-    """What to queue for a reviewed report: a fill for each edition its apply cleared that is
-    still empty on the same work, and a deep pass for each work still in the state the apply
-    leaves (the reviewed details, no deep-pass stamp, no trope link). Nothing for a work whose
-    details are not the ones the report wrote (the apply was not run, or the work changed)."""
+    """What to queue for a reviewed report, judged on what each task needs, not on the details:
+    a fill for each edition its apply cleared that is still empty, has a format and is on the
+    same work; a deep pass for each rebuilt work with no deep-pass stamp and no real trope link.
+    A work whose details are no longer the ones the report wrote (an import's persist can
+    change them) is noted, and still gets its tasks: it needs its tropes either way."""
     new = {token[1]: token[3] for token in operations if token[0] == SET_DETAILS}
     editions_of: dict[str, list[str]] = defaultdict(list)
     for token in operations:
@@ -1871,14 +2125,10 @@ def plan_queue(operations: Sequence[Token], state: QueueState) -> QueuePlan:
     out = QueuePlan()
     for work_id in sorted(new):
         if state.details.get(work_id) != new[work_id]:
-            out.skipped.append(
-                (
-                    f"work {work_id}",
-                    "its details are not the ones this report writes: not rebuilt by this report (the apply was "
-                    "not run, or the work changed since); nothing is queued for it or its editions",
-                )
+            out.notes.append(
+                f"work {work_id}: its details are not the ones this report wrote (the apply was not run, or "
+                "something changed them since); its tasks are judged on their own"
             )
-            continue
         for edition_id in sorted(editions_of[work_id]):
             now = state.editions.get(edition_id)
             what = f"edition {edition_id}"
@@ -1893,9 +2143,9 @@ def plan_queue(operations: Sequence[Token], state: QueueState) -> QueuePlan:
             else:
                 out.fills.append(DueFill(work_id, edition_id, now.format))
         if state.deep_enriched_at.get(work_id) is not None:
-            out.skipped.append((f"work {work_id}", "a deep pass has completed since the apply"))
-        elif state.trope_links.get(work_id, 0):
-            out.skipped.append((f"work {work_id}", "has trope links again"))
+            out.skipped.append((f"work {work_id}", "a deep pass has completed (it has a deep-pass stamp)"))
+        elif state.real_trope_links.get(work_id, 0):
+            out.skipped.append((f"work {work_id}", "has real trope links already"))
         else:
             out.deep_passes.append(DueDeepPass(work_id))
     return out
@@ -1930,6 +2180,7 @@ def read_queue_state(session: Session, operations: Sequence[Token]) -> QueueStat
     edition_ids = [UUID(t[1]) for t in operations if t[0] == CLEAR_EDITION]
     details: dict[str, str] = {}
     stamps: dict[str, str | None] = {}
+    tags: dict[str, tuple] = {}
     for row in session.execute(
         select(
             Work.id, Work.original_publication_year, Work.description, Work.genres, Work.moods, Work.deep_enriched_at
@@ -1940,14 +2191,15 @@ def read_queue_state(session: Session, operations: Sequence[Token]) -> QueueStat
             row.original_publication_year, row.description, tuple(row.genres or ()), tuple(row.moods or ())
         ).fingerprint()
         stamps[work_id] = row.deep_enriched_at.isoformat() if row.deep_enriched_at else None
-    tropes = {
-        str(work_id): int(count)
-        for work_id, count in session.execute(
-            select(WorkTrope.work_id, func.count(WorkTrope.trope_id))
-            .where(WorkTrope.work_id.in_(work_ids))
-            .group_by(WorkTrope.work_id)
-        )
-    }
+        tags[work_id] = (tuple(row.genres or ()), tuple(row.moods or ()))
+    names: dict[str, list[str]] = defaultdict(list)
+    for work_id, name in session.execute(
+        select(WorkTrope.work_id, Trope.name)
+        .join(Trope, Trope.id == WorkTrope.trope_id)
+        .where(WorkTrope.work_id.in_(work_ids))
+    ):
+        names[str(work_id)].append(name)
+    real = {work_id: count_real_tropes(names[work_id], *tags.get(work_id, ((), ()))) for work_id in names}
     editions = {
         str(row.id): EditionNow(
             str(row.work_id), row.format, row.isbn_13 is None and row.page_count is None and row.audio_minutes is None
@@ -1958,7 +2210,7 @@ def read_queue_state(session: Session, operations: Sequence[Token]) -> QueueStat
             ).where(Edition.id.in_(edition_ids))
         )
     }
-    return QueueState(details=details, deep_enriched_at=stamps, trope_links=tropes, editions=editions)
+    return QueueState(details=details, deep_enriched_at=stamps, real_trope_links=real, editions=editions)
 
 
 def _stamp(moment: datetime) -> str:
@@ -2044,6 +2296,18 @@ def format_summary(plan: Plan, database: str, run: Mapping[str, Any]) -> str:
         f"{run['requests'].get(GOOGLE_BOOKS, 0)}, Open Library {run['requests'].get(OPEN_LIBRARY, 0)} "
         f"({run['asked']} works asked, {run['kept']} answers kept from the checkpoint)",
     ]
+    if summary["probably_same_book"]:
+        lines.append(
+            f"Planned works that are PROBABLY THE SAME BOOK already (same year, the descriptions overlap): "
+            f"{summary['probably_same_book']}; drop their lines to keep their tropes and style:"
+        )
+        lines += [f"  {item['work_id']} {item['title']!r}" for item in plan.report_only["probably_same_book"]]
+    lines.append(f"Planned works with a field cleared: {summary['planned_with_a_field_cleared']}")
+    lines += [
+        f"  {entry['work_id']} {entry['title']!r}: {', '.join(entry['details']['cleared'])}"
+        for entry in plan.sections
+        if entry["class"] == REBUILD and entry["details"]["cleared"]
+    ]
     if run.get("stopped"):
         lines.append(f"STOPPED EARLY: {run['stopped']}. Run the same command again to ask the rest.")
     lines.append("Report only (never applied):")
@@ -2068,8 +2332,10 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     missing = sorted(set(work_ids) - set(first.works))
     if missing:
         raise PlanError(f"these work ids are not in the catalog: {', '.join(missing)}; nothing was asked")
-    to_ask = {work_id: row for work_id, row in first.works.items() if row.authors and checkpoint.reusable(row) is None}
-    kept = sum(1 for row in first.works.values() if row.authors) - len(to_ask)
+    # A twin or a work waiting for the works merge is left alone whatever the sources say.
+    askable = {w: r for w, r in first.works.items() if r.authors and not r.twins and not r.pending_merges}
+    to_ask = {work_id: row for work_id, row in askable.items() if checkpoint.reusable(row) is None}
+    kept = len(askable) - len(to_ask)
     print(f"Asking about {len(to_ask)} works ({kept} answers kept from the checkpoint {checkpoint.path}).")
     if to_ask:
         worst = sum(WORST_HARDCOVER_REQUESTS_PER_CREDIT * len(r.authors[:MAX_CREDITS]) for r in to_ask.values())
@@ -2165,6 +2431,8 @@ def _queue(db_manager: DatabaseManager, args: argparse.Namespace) -> int:
         deep_delay=args.deep_delay_seconds,
         deep_interval=args.deep_interval_seconds,
     )
+    for note in queue.notes:
+        print(f"NOTE: {note}")
     for what, reason in queue.skipped:
         print(f"NOT QUEUED: {what}: {reason}")
     if not times:

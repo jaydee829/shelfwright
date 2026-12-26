@@ -415,7 +415,9 @@ This file tracks important project configuration, constants, and environment det
   under each Author credit as stored, keeps answers in a local `--checkpoint`; apply replaces
   year, description, genres and moods, deletes trope links and the work's and editions' style
   rows, clears edition details and narrator links (rows kept), resets `deep_enriched_at`;
-  never changes contributors. `--queue` sends fills (every 30 s) then deep passes (10 min
+  never changes contributors. Plans only with Hardcover behind the credit, a description and a
+  genre; leaves twins and pending merges alone. Hardcover paced at 3 s (floor 2).
+  `--queue` sends fills (every 30 s) then deep passes (10 min
   later, every 60 s). Apply lock: advisory namespace 230; refuses while lock 173 is held.
   Costs: dry run 5 requests a one-credit work (Hardcover 2, at worst 4); a deep pass about
   2 cents plus the style scout it requests.

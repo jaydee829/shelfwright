@@ -471,29 +471,29 @@ def test_dry_run_then_apply_rebuilds_the_named_work_and_changes_nothing_else(man
     assert all(token[0] == wr.LEAVE for token in payload2["operations"])
 
 
-def _change_year(engine, ids):
-    with engine.begin() as connection:
+def _change_year(manager, ids):
+    with manager.engine.begin() as connection:
         connection.execute(text("UPDATE works SET original_publication_year = 1990 WHERE id = :w"), {"w": ids["gale"]})
 
 
-def _add_contributor(engine, ids):
-    with engine.begin() as connection:
+def _add_contributor(manager, ids):
+    with manager.engine.begin() as connection:
         connection.execute(
             text("INSERT INTO work_contributors (work_id, author_id, role) VALUES (:w, :a, 'Editor')"),
             {"w": ids["gale"], "a": ids["lund"]},
         )
 
 
-def _add_edition(engine, ids):
-    with engine.begin() as connection:
+def _add_edition(manager, ids):
+    with manager.engine.begin() as connection:
         connection.execute(
             text("INSERT INTO editions (id, work_id, format) VALUES (gen_random_uuid(), :w, 'paperback')"),
             {"w": ids["gale"]},
         )
 
 
-def _add_trope(engine, ids):
-    with engine.begin() as connection:
+def _add_trope(manager, ids):
+    with manager.engine.begin() as connection:
         trope = connection.execute(
             text(
                 "INSERT INTO tropes (id, name, status) VALUES (gen_random_uuid(), 'Winter Siege', 'approved') RETURNING id"
@@ -505,6 +505,24 @@ def _add_trope(engine, ids):
         )
 
 
+def _rescout_style(manager, ids):
+    with manager.get_session() as session:
+        _tag(session, Entity.WORK, ids["gale"], SLOW)
+
+
+def _link_narrator(manager, ids):
+    with manager.engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO edition_narrators (edition_id, narrator_id) VALUES (:e, :n)"),
+            {"e": ids["gale_ebook"], "n": ids["reeve"]},
+        )
+
+
+def _stamp_deep_pass(manager, ids):
+    with manager.engine.begin() as connection:
+        connection.execute(text("UPDATE works SET deep_enriched_at = now() WHERE id = :w"), {"w": ids["gale"]})
+
+
 @pytest.mark.parametrize(
     "drift, named",
     [
@@ -512,15 +530,26 @@ def _add_trope(engine, ids):
         (_add_contributor, wr.KEEP_CONTRIBUTORS),
         (_add_edition, wr.CLEAR_EDITION),
         (_add_trope, wr.DELETE_TROPE_LINKS),
+        (_rescout_style, wr.DELETE_WORK_STYLE),
+        (_link_narrator, wr.CLEAR_EDITION),
+        (_stamp_deep_pass, wr.RESET_DEEP_PASS),
     ],
-    ids=["a field changed", "a contributor added", "an edition added", "a trope added"],
+    ids=[
+        "a field changed",
+        "a contributor added",
+        "an edition added",
+        "a trope added",
+        "a style re-scout",
+        "a narrator linked",
+        "a deep pass stamp",
+    ],
 )
 def test_the_apply_refuses_when_anything_reviewed_changed_since_the_report(
     manager, sources, tmp_path, capsys, drift, named
 ):
     ids = _seed(manager)
     report, _payload, sha = _dry_run(tmp_path, ids)
-    drift(manager.engine, ids)
+    drift(manager, ids)
     before = _snapshot(manager.engine)
     capsys.readouterr()
     assert _apply(report, sha) == 1
@@ -540,7 +569,7 @@ def test_the_apply_refuses_a_report_whose_sha256_is_not_the_approved_one(manager
     assert _snapshot(manager.engine) == before
 
 
-def test_the_apply_refuses_an_edited_report_even_with_its_own_sha256(manager, sources, tmp_path, capsys):
+def test_the_apply_refuses_a_recorded_answer_edited_without_recomputing_the_hash(manager, sources, tmp_path, capsys):
     ids = _seed(manager)
     report, payload, _sha = _dry_run(tmp_path, ids)
     [answer] = [a for a in payload["inputs"]["answers"] if a["work_id"] == str(ids["gale"])]
@@ -554,6 +583,73 @@ def test_the_apply_refuses_an_edited_report_even_with_its_own_sha256(manager, so
     assert _snapshot(manager.engine) == before
 
 
+def _write(tmp_path: Path, payload: dict, name: str) -> tuple[Path, str]:
+    path = tmp_path / name
+    path.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    return path, report_store.sha256(path.read_bytes())
+
+
+def test_the_apply_refuses_a_recorded_answer_edited_with_its_hash_and_tokens_recomputed(
+    manager, sources, tmp_path, capsys
+):
+    """The hash is recomputed with the tool's own functions, so only the reviewed sections can
+    show the edit: they still say what the human read, and the apply's plan says otherwise."""
+    ids = _seed(manager)
+    _report, payload, _sha = _dry_run(tmp_path, ids)
+    [answer] = [a for a in payload["inputs"]["answers"] if a["work_id"] == str(ids["gale"])]
+    answer["by_credit"][0]["sources"][wr.HARDCOVER]["record"]["description"] = "A description nobody reviewed."
+    inputs = wr.parse_report(json.dumps(payload), verify_hash=False).inputs
+    with manager.get_session() as session:
+        operations = wr.build_plan(session, inputs).operations()
+    payload["operations"] = [list(token) for token in operations]
+    payload["plan_sha256"] = wr.plan_sha256(inputs, operations)
+    payload["summary"]["operations"] = len(operations)
+    edited, sha = _write(tmp_path, payload, "recomputed.json")
+    wr.parse_report(edited.read_text(encoding="utf-8"))  # the hash check alone passes it
+    before = _snapshot(manager.engine)
+    capsys.readouterr()
+    assert _apply(edited, sha) == 1
+    assert "differ from what was reviewed" in capsys.readouterr().out
+    assert _snapshot(manager.engine) == before
+
+
+def test_the_apply_refuses_a_report_whose_shown_details_were_edited(manager, sources, tmp_path, capsys):
+    ids = _seed(manager)
+    _report, payload, _sha = _dry_run(tmp_path, ids)
+    [gale] = [w for w in payload["works"] if w["work_id"] == str(ids["gale"])]
+    gale["details"]["description"]["new"] = "A gentler blurb the reviewer liked."
+    edited, sha = _write(tmp_path, payload, "display.json")
+    before = _snapshot(manager.engine)
+    capsys.readouterr()
+    assert _apply(edited, sha) == 1
+    assert "differ from what was reviewed" in capsys.readouterr().out
+    assert _snapshot(manager.engine) == before
+
+
+def test_a_twin_and_a_work_waiting_for_a_merge_are_left_alone_and_not_asked_about(manager, sources, tmp_path):
+    ids = _seed(manager)
+    with manager.get_session() as session:
+        twin = Work(title=GALE, original_publication_year=2004)
+        session.add(twin)
+        session.flush()
+        session.add(WorkContributor(work_id=twin.id, author_id=ids["ellison"], role="Author"))
+        twin_id = twin.id
+    with manager.engine.begin() as connection:
+        connection.execute(
+            text("INSERT INTO detected_duplicates (work_id_a, work_id_b, source) VALUES (:a, :b, 'test')"),
+            {"a": ids["harbor"], "b": ids["almanac"]},
+        )
+    before = _snapshot(manager.engine)
+    _report, payload, _sha = _dry_run(tmp_path, ids)
+    gale, harbor = _section(payload, ids["gale"]), _section(payload, ids["harbor"])
+    assert gale["class"] == wr.TWIN
+    assert gale["twins"] == [{"work_id": str(twin_id), "title": GALE}]
+    assert harbor["class"] == wr.PENDING_MERGE and harbor["pending_merge_with"] == [str(ids["almanac"])]
+    assert all(token[0] == wr.LEAVE for token in payload["operations"])
+    assert sources[0].asked == []
+    assert _snapshot(manager.engine) == before
+
+
 def test_the_queue_sends_nothing_before_the_apply_then_the_fills_and_after_them_the_deep_pass(
     manager, sources, queue, tmp_path, capsys
 ):
@@ -563,7 +659,8 @@ def test_the_queue_sends_nothing_before_the_apply_then_the_fills_and_after_them_
 
     assert wr.main(argv) == 0
     assert queue.created == []
-    assert "not rebuilt by this report" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "NOT QUEUED" in out and "already has an ISBN" in out and "deep-pass stamp" in out
 
     assert _apply(report, sha) == 0
     before = _snapshot(manager.engine)

@@ -6518,16 +6518,24 @@ PR lands first.
   series links backfill's shape (ADR-105): the operator names works by id; the dry run asks
   Hardcover, Google Books and Open Library (the fast pass's catalog sources, never a model)
   one at a time under each Author credit as stored (at most three, name order), keeps each
-  answer in a local checkpoint, paces Hardcover at 1.2 s, and writes a JSON report whose
+  answer in a local checkpoint, paces Hardcover at 3 s (at least 2: 20 to 30 of the key's
+  60 a minute, which production shares), and writes a JSON report whose
   recorded answers and tagged tokens are hashed together. `--apply --report <r>
   --expect-report-sha256 <sha>` re-plans from the recorded answers, makes no request, and
   refuses on any drift (advisory lock namespace 230; `work_contributors`, `work_tropes`,
   `editions`, `edition_narrators` locked against writers).
 - **The safeguard**: a work is planned only when a source's record passes the wrong-book
-  guard AND lists the credit it was asked under (`ScoutManager.supporting`), every source
-  answered, and the fresh record (the app's own `ScoutManager.merge` of only the records
-  behind the chosen credit, run offline on the recorded answers) has at least one of year,
-  description, genres, moods. Otherwise "left as it is", by class.
+  guard AND lists the credit it was asked under (`ScoutManager.supporting`), Hardcover is
+  among those sources, every source answered, and the fresh record (the app's own
+  `ScoutManager.merge` of only the records behind the chosen credit, run offline on the
+  recorded answers) has a description and at least one genre (else `thin_record`, saying
+  which failed). A work with a twin (another work with exactly its title and a contributor
+  named exactly as one of its Author credits, which is how the deep pass's write finds its
+  work) or named in `detected_duplicates` is left alone in a class of its own. Otherwise
+  "left as it is", by class.
+- **What was read is what is applied**: the apply renders the report's reviewed sections from
+  its own plan and refuses unless the file holds exactly them; the recorded answers stay the
+  trusted input, pinned by the SHA-256 the dry run printed.
 - **The apply**, per rebuilt work: year, description, genres and moods become the fresh
   record's; `deep_enriched_at` NULL; trope links deleted; the work's and its editions'
   style rows deleted through the style service and its authors' blends recomputed; each
@@ -6535,8 +6543,9 @@ PR lands first.
   rows kept. Everything deleted or overwritten is archived in the report.
 - **`--queue`**, a third step with the same report and SHA-256: one edition fill per cleared
   edition still empty (every 30 s), then from 10 minutes after the last fill one deep pass
-  per work still in the state the apply left (every 60 s), through the app's enqueue and
-  Cloud Tasks settings. Fills first, so an audiobook's narrators come from the catalog
+  per work with no deep-pass stamp and no real trope link (every 60 s), through the app's
+  enqueue and Cloud Tasks settings. A change to the details after the apply is noted, not a
+  reason to hold the tasks back. Fills first, so an audiobook's narrators come from the catalog
   before the deep pass's model is asked.
 
 **Decisions taken for the owner (the conservative option; alternatives named):**
@@ -6562,6 +6571,14 @@ PR lands first.
 - **Only the fresh record's records behind the chosen credit are merged**, stricter than the
   app's merge (which also takes a record that lists nobody). Alternative: the app's merge
   unchanged.
+- **A rebuild needs Hardcover behind the credit, a description and a genre** (review of PR
+  #328: Open Library alone with a year would have wiped a work). Alternative: any found record
+  with one field.
+- **A work that is probably already the right book is still rebuilt, but marked and listed**
+  (same year; 80% of the shorter description's words in the other). Alternative: skip it
+  silently. The operator drops its line.
+- **An edition with no format is not cleared** (no fill can refill it). Alternative: clear it
+  and leave it empty.
 
 **Alternatives considered:**
 - Re-running `enrich_fast` for the work -> it returns at the lookup; changing it would change
@@ -6578,6 +6595,15 @@ PR lands first.
   each at the defaults (arithmetic); a deep pass that finds nothing is retried for hours,
   then given up and left to `--requeue-unenriched`; one over budget waits for the next UTC
   day.
+- Cost (arithmetic): expected about $0.70 to $2.40 for 17 works; worst about $3 to $6 (an
+  empty deep pass runs up to nine times, each paid; `work.editions[0]` is unordered, so an
+  audiobook edition can add a model call each run; narrator rows the fills create become
+  style-scout subjects). A second `--queue` before the tasks ran doubles it.
+- Not made right: pitch text (`suggestions.justification`, `because_tropes`) about the other
+  book; tropes derive from title and author only; a style scout in flight that read the old
+  details can store after the apply and is then skipped by the re-scout; the queue audience
+  is not checked against the service's (GH #313); a Google Books 200 reply that is not JSON
+  reads as "no record".
 - The guard's own residual: two books with one title by authors of the same name pass it.
   The report's side-by-side is the check.
 - A source that answers "no record" for a book it has makes the fresh record thinner; a

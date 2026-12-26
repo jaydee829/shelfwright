@@ -796,7 +796,7 @@ def _state(**overrides) -> wr.QueueState:
     values = {
         "details": {W_GALE: new.fingerprint()},
         "deep_enriched_at": {W_GALE: None},
-        "trope_links": {W_GALE: 0},
+        "real_trope_links": {W_GALE: 0},
         "editions": {
             E_EBOOK: wr.EditionNow(W_GALE, "ebook", True),
             E_AUDIO: wr.EditionNow(W_GALE, "audiobook", True),
@@ -814,33 +814,42 @@ def test_after_an_apply_every_cleared_edition_gets_a_fill_and_the_work_a_deep_pa
     queue = wr.plan_queue(_rebuilt_tokens(), _state())
     assert queue.fills == [wr.DueFill(W_GALE, E_EBOOK, "ebook"), wr.DueFill(W_GALE, E_AUDIO, "audiobook")]
     assert queue.deep_passes == [wr.DueDeepPass(W_GALE)]
-    assert queue.skipped == []
+    assert queue.skipped == [] and queue.notes == []
 
 
 @pytest.mark.parametrize(
     "overrides, skipped_part",
     [
-        ({"details": {W_GALE: "something-else"}}, "not rebuilt by this report"),
         ({"deep_enriched_at": {W_GALE: "2026-12-26T00:00:00+00:00"}}, "deep pass has completed"),
-        ({"trope_links": {W_GALE: 3}}, "has trope links"),
+        ({"real_trope_links": {W_GALE: 3}}, "has real trope links"),
     ],
 )
-def test_a_work_not_in_the_state_the_apply_leaves_gets_no_deep_pass(overrides, skipped_part):
+def test_a_work_with_a_deep_pass_stamp_or_a_real_trope_gets_no_deep_pass(overrides, skipped_part):
     queue = wr.plan_queue(_rebuilt_tokens(), _state(**overrides))
     assert queue.deep_passes == []
     assert any(skipped_part in reason for _what, reason in queue.skipped)
+
+
+def test_details_changed_after_the_apply_are_noted_but_the_fills_and_deep_pass_still_go():
+    # An import's persist can change a rebuilt work's details; the work still needs its tropes.
+    queue = wr.plan_queue(_rebuilt_tokens(), _state(details={W_GALE: "something-else"}))
+    assert len(queue.fills) == 2 and queue.deep_passes == [wr.DueDeepPass(W_GALE)]
+    assert any("not the ones this report wrote" in note for note in queue.notes)
 
 
 def test_an_edition_already_refilled_or_moved_gets_no_fill():
     editions = {E_EBOOK: wr.EditionNow(W_GALE, "ebook", False), E_AUDIO: wr.EditionNow(W_HARBOR, "audiobook", True)}
     queue = wr.plan_queue(_rebuilt_tokens(), _state(editions=editions))
     assert queue.fills == []
-    assert len(queue.skipped) == 2
+    assert [reason for _what, reason in queue.skipped] == [
+        "already has an ISBN, page count or length again",
+        "is on another work now",
+    ]
 
 
-def test_a_work_not_rebuilt_by_the_apply_queues_nothing_for_its_editions_either():
-    queue = wr.plan_queue(_rebuilt_tokens(), _state(details={W_GALE: "something-else"}))
-    assert queue.fills == [] and queue.deep_passes == []
+def test_a_real_trope_is_one_the_shared_predicate_does_not_call_a_fallback():
+    genres, moods = ("history",), ("informative",)
+    assert wr.count_real_tropes(["History", "Informative", "The Long Retreat"], genres, moods) == 1
 
 
 # --- the command line -------------------------------------------------------------------------------
@@ -858,7 +867,7 @@ def test_a_work_not_rebuilt_by_the_apply_queues_nothing_for_its_editions_either(
             ["--report", "r.json", "--works", "w.txt", "--checkpoint", "c", "--expect-report-sha256", "a" * 64],
             "for --apply",
         ),
-        (["--report", "r.json", "--works", "w.txt", "--checkpoint", "c", "--request-interval", "0.5"], "at least"),
+        (["--report", "r.json", "--works", "w.txt", "--checkpoint", "c", "--request-interval", "1.5"], "at least"),
         (["--queue", "--report", "r", "--expect-report-sha256", "a" * 64, "--interval-seconds", "5"], "at least"),
         (["--queue", "--report", "r", "--expect-report-sha256", "a" * 64, "--deep-delay-seconds", "60"], "at least"),
     ],
@@ -993,3 +1002,151 @@ def test_after_a_work_with_a_failed_source_the_asking_waits_out_open_library_s_p
     wr.ask_all(works, scouts, on_answer=lambda a: None, sleep=clock.sleep, clock=clock, progress=lambda line: None)
     # Once, between the two works: not after the last one.
     assert clock.slept.count(wr.FAILURE_PAUSE_SECONDS + 1) == 1
+
+
+# --- review fixes (PR #328): a thin record, the same book, twins, format-less editions, the report ---
+
+
+@pytest.mark.parametrize(
+    "sources, failed",
+    [
+        # Hardcover and Google Books have no record; Open Library alone gives a year.
+        (
+            {wr.OPEN_LIBRARY: google_record(genres=[], description="", original_publication_date="2004")},
+            ["Hardcover is not behind the credit", "no description", "no genre"],
+        ),
+        # Google Books alone, with a description and one broad category.
+        ({wr.GOOGLE_BOOKS: google_record(genres=["Fiction"])}, ["Hardcover is not behind the credit"]),
+        ({wr.HARDCOVER: hardcover_record(description="")}, ["no description"]),
+        ({wr.HARDCOVER: hardcover_record(genres=[])}, ["no genre"]),
+    ],
+)
+def test_a_thin_fresh_record_is_left_alone_and_says_which_condition_failed(sources, failed):
+    target = work()
+    plan = plan_of(target, answer_for(target, {"Mara Ellison": sources}))
+    entry = section(plan, W_GALE)
+    assert entry["class"] == wr.THIN_RECORD
+    assert entry["thin_because"] == failed
+    assert plan.operations() == [(wr.LEAVE, W_GALE, wr.THIN_RECORD)]
+
+
+def test_the_summary_lists_the_planned_works_that_lose_a_field(cli, tmp_path, capsys):
+    record = hardcover_record(moods=[], original_publication_date=None)
+    cli.sources.hardcover.answers = {"Mara Ellison": record}
+    _cli_dry_run(tmp_path)
+    out = capsys.readouterr().out
+    assert "Planned works with a field cleared: 1" in out
+    assert f"{W_GALE} 'The Invented Gale': year, moods" in out
+
+
+def test_a_work_that_looks_like_the_same_book_is_still_planned_but_marked_and_listed():
+    first = plan_of(work(), answer_for(work()))
+    fresh = first.rebuilds[W_GALE]
+    close = replace(fresh, description=f"{fresh.description} It was reissued in 2010.", genres=("history",))
+    target = work(details=close)
+    plan = plan_of(target, answer_for(target))
+    entry = section(plan, W_GALE)
+    assert entry["class"] == wr.REBUILD and entry["probably_same_book"] is True
+    assert plan.report_only["probably_same_book"] == [{"work_id": W_GALE, "title": target.title}]
+    assert wr.summarize(plan)["probably_same_book"] == 1
+
+
+def test_another_book_is_not_marked_as_probably_the_same():
+    plan = plan_of(work(), answer_for(work()))
+    assert section(plan, W_GALE)["probably_same_book"] is False
+    assert plan.report_only["probably_same_book"] == []
+
+
+@pytest.mark.parametrize(
+    "a, b, same",
+    [
+        ("A history of the winter storm of 1777.", "A history of the winter storm of 1777. Reissued with maps.", True),
+        ("A history of the winter storm of 1777.", "A sweeping saga of a merchant prince in the Far East.", False),
+        (None, "Anything at all.", False),
+    ],
+)
+def test_the_description_overlap_test(a, b, same):
+    assert wr.descriptions_overlap(a, b) is same
+
+
+@pytest.mark.parametrize(
+    "candidates, expected",
+    [
+        # Exactly the title, a contributor (any role) named exactly as an Author credit.
+        ([(W_HARBOR, "The Invented Gale", "Mara Ellison")], [W_HARBOR]),
+        ([(W_HARBOR, "The Invented Gale", "Corin Vale")], []),
+        # The deep pass's lookup compares with `=`: another case is another title.
+        ([(W_HARBOR, "the invented gale", "Mara Ellison")], []),
+        ([(W_GALE, "The Invented Gale", "Mara Ellison")], []),
+    ],
+)
+def test_a_twin_is_found_as_the_deep_pass_s_write_finds_a_work(candidates, expected):
+    assert wr.twins_of(W_GALE, "The Invented Gale", ["Mara Ellison"], candidates) == expected
+
+
+def test_a_work_with_a_twin_is_left_alone_in_its_own_class():
+    target = work(twins=((W_HARBOR, "The Invented Gale"),))
+    plan = plan_of(target, answer_for(target))
+    entry = section(plan, W_GALE)
+    assert entry["class"] == wr.TWIN
+    assert entry["twins"] == [{"work_id": W_HARBOR, "title": "The Invented Gale"}]
+    assert plan.operations() == [(wr.LEAVE, W_GALE, wr.TWIN)]
+
+
+def test_a_work_named_in_detected_duplicates_is_left_alone_as_pending_a_merge():
+    target = work(pending_merges=(W_HARBOR,))
+    plan = plan_of(target, answer_for(target))
+    assert section(plan, W_GALE)["class"] == wr.PENDING_MERGE
+    assert plan.operations() == [(wr.LEAVE, W_GALE, wr.PENDING_MERGE)]
+
+
+def test_an_edition_with_no_format_is_not_cleared_and_the_report_says_why():
+    formatless = edition(E_NEW, None, isbn_13="9780000000009", page_count=10)
+    target = work(editions=(edition(E_EBOOK, "ebook"), formatless))
+    plan = plan_of(target, answer_for(target))
+    assert [token[1] for token in ops(plan, wr.CLEAR_EDITION)] == [E_EBOOK]
+    assert ops(plan, wr.KEEP_EDITION) == [(wr.KEEP_EDITION, E_NEW, W_GALE, formatless.fingerprint())]
+    entry = section(plan, W_GALE)
+    assert entry["editions_not_cleared"] == [
+        {"edition_id": E_NEW, "reason": "it has no format, so the fill could never refill it"}
+    ]
+    assert entry["kept"]["editions"] == 2
+
+
+def test_the_default_hardcover_pace_is_three_seconds_and_never_under_two():
+    args = wr.build_parser().parse_args(["--report", "r", "--works", "w", "--checkpoint", "c"])
+    assert args.request_interval == 3.0 and wr.MIN_REQUEST_INTERVAL == 2.0
+
+
+def _reviewed(plan: wr.Plan) -> dict:
+    return json.loads(_report(plan))
+
+
+def test_a_display_only_edit_is_refused_although_it_is_not_hashed():
+    target = work()
+    plan = plan_of(target, answer_for(target))
+    payload = _reviewed(plan)
+    payload["works"][0]["details"]["description"]["new"] = "A gentler blurb the reviewer liked."
+    report = wr.parse_report(json.dumps(payload))  # the hash covers only inputs and operations
+    with pytest.raises(RepairRefusedError, match="what was reviewed"):
+        wr.check_reviewed(report, plan)
+
+
+def test_a_recorded_answer_edited_with_a_recomputed_hash_is_refused():
+    target = work()
+    plan = plan_of(target, answer_for(target))
+    payload = _reviewed(plan)
+    payload["inputs"]["answers"][0]["by_credit"][0]["sources"][wr.HARDCOVER]["record"]["description"] = "Edited."
+    inputs = wr.parse_report(json.dumps({**payload, "plan_sha256": "x"}), verify_hash=False).inputs
+    edited = wr.plan_rebuild(catalog(target), inputs)
+    payload["operations"] = [list(t) for t in edited.operations()]
+    payload["plan_sha256"] = wr.plan_sha256(inputs, edited.operations())
+    report = wr.parse_report(json.dumps(payload))  # passes: the hash was recomputed
+    with pytest.raises(RepairRefusedError, match="what was reviewed"):
+        wr.check_reviewed(report, edited)
+
+
+def test_an_unedited_report_matches_its_plan():
+    target = work()
+    plan = plan_of(target, answer_for(target))
+    wr.check_reviewed(wr.parse_report(_report(plan)), plan)
