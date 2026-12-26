@@ -1227,6 +1227,7 @@ def test_the_dry_run_asks_open_library_only_about_the_work_that_disagrees_and_wr
         "open_library_requests": 1,
         "works_asked_this_run": 4,
         "answers_reused": 0,
+        "answers_asked_again_older_lookup": 0,
         "checkpoint": str(tmp_path / "answers.jsonl"),
         "checkpoint_database": "localhost:5432/catalog",
         "request_interval": 0.0,
@@ -1556,3 +1557,75 @@ def test_the_apply_needs_the_reviewed_reports_exact_bytes_and_its_database(cli, 
     monkeypatch.setattr(sb, "DatabaseManager", lambda: elsewhere)
     assert cli["run"]("--apply", "--report", str(report), "--expect-report-sha256", sha) == 1
     assert "was generated against localhost:5432/catalog, not localhost:5432/another" in capsys.readouterr().out
+
+
+# --- answers from an older Hardcover lookup (GH #230, review of PR #331) ----------------------------
+
+
+def _old_line(path, work_id: str, work: sb.WorkRow, answer: sb.HardcoverAnswer, **stamp) -> None:
+    """A Hardcover line as a checkpoint written before the lookup was versioned holds it."""
+    entry = {"source": "hardcover", "work_id": work_id, "title": work.title, "authors": list(work.authors)}
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({**entry, **stamp, "answer": answer.to_json()}) + "\n")
+
+
+def test_a_hardcover_answer_from_an_older_lookup_loads_and_is_asked_again(tmp_path):
+    """An answer the scout gave before GH #230 (a refused same-titled book, an accepted
+    comic) must not stand: it is asked again and overwritten. The file still opens, and Open
+    Library's answers, whose lookup did not change, are still used."""
+    path = tmp_path / "answers.jsonl"
+    work = WORKS[uid(1)]
+    old = _found(_link(2001, "Cradle", 1), author="Will Wight")
+    sb.Checkpoint.open(str(path), DATABASE)  # writes the header
+    _old_line(path, uid(1), work, old)
+    _old_line(path, uid(2), WORKS[uid(2)], old, lookup_version=1)
+
+    reopened = sb.Checkpoint.open(str(path), DATABASE)
+
+    assert reopened.hardcover(uid(1), work) is None
+    assert reopened.hardcover(uid(2), WORKS[uid(2)]) is None
+    assert reopened.older_lookup(uid(1), work) and reopened.older_lookup(uid(2), WORKS[uid(2)])
+    second = sb.OpenLibraryAnswer(sb.NO_RECORD, asked_author="Will Wight", asked_at=NOW)
+    reopened.add_open_library(uid(1), work, second)
+    assert reopened.open_library(uid(1), work, old) == second
+
+    fresh = _found(_link(2001, "Cradle", 1), author="Will Wight")
+    reopened.add_hardcover(uid(1), work, fresh)
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["lookup_version"] == (
+        md_scout.HARDCOVER_LOOKUP_VERSION
+    )
+    again = sb.Checkpoint.open(str(path), DATABASE)
+    assert again.hardcover(uid(1), work) == fresh
+    assert not again.older_lookup(uid(1), work)
+    assert not again.older_lookup(uid(3), WORKS[uid(3)])  # nothing kept is not "older"
+
+
+def test_the_lookup_version_is_bumped_by_the_same_title_fix():
+    assert md_scout.HARDCOVER_LOOKUP_VERSION == 2
+
+
+def test_the_dry_run_asks_again_every_answer_of_an_older_lookup_and_says_how_many(cli, tmp_path, capsys):
+    """A checkpoint written before GH #230 holds no lookup stamp. The next run opens it, asks
+    Hardcover again about every work in it, and the summary says how many."""
+    code, _report = _dry_run(cli, tmp_path, "first.json")
+    assert code == 0
+    checkpoint = tmp_path / "answers.jsonl"
+    lines = checkpoint.read_text(encoding="utf-8").splitlines()
+    unstamped = [lines[0]]
+    for line in lines[1:]:
+        entry = json.loads(line)
+        entry.pop("lookup_version", None)
+        unstamped.append(json.dumps(entry))
+    checkpoint.write_text("\n".join(unstamped) + "\n", encoding="utf-8")
+    cli["hardcover"].asked.clear()
+    capsys.readouterr()
+
+    code, report = _dry_run(cli, tmp_path, "second.json")
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(cli["hardcover"].asked) == 4
+    run = json.loads(report.read_text(encoding="utf-8"))["summary"]["run"]
+    assert (run["answers_reused"], run["answers_asked_again_older_lookup"], run["works_asked_this_run"]) == (0, 4, 4)
+    assert "4 kept answers predate the current Hardcover lookup and are asked again" in out
+    assert "asked again because they predate the current Hardcover lookup: 4" in out

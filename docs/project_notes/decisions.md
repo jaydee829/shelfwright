@@ -572,6 +572,53 @@ author's, another title, a study guide or set) is never picked: the lookup answe
 A lookup costs 2 requests as before when the first page holds the book, 3 when it does not,
 1 when no hit is acceptable after one search, 2 after two. See bugs.md 2026-12-25.
 
+*Amended in review (PR #331):*
+- *Empty duplicates.* A hit by the asked author with no reader and no ISBN ranks below any hit
+  by that author the guard can accept that has readers or ISBNs, and is not counted as a
+  direct match among the results (the review's "Sorcerer's Stone" and "Sapiens" shapes). A
+  new release with ISBNs and no reader yet is not empty, and an empty record is still taken
+  when the author has nothing better. Such a record on page 1 does not end the search either.
+  **It does not change Whirlwind:** John Ferling's "Whirlwind" (book 933297) has 0 readers but
+  its search-index entry holds ISBNs (the final live run kept it), so by these signals it
+  cannot be told from a new release, and it still beats his "Whirlwind: The American
+  Revolution and the War That Won It" (880331). Both are his record of the same book; 933297
+  gave no English ISBN.
+- *Kept order.* A direct match by the book's own title still outranks one by an alternative
+  title, readers only between equals. Reordering by readers first was considered and not
+  adopted: readers-first would change every alias match, and the cases it would add (Whirlwind:
+  880331 has 3 readers to 933297's 0) are a duplicate record of the right book by the right
+  author, not a wrong book. Named as a residual instead.
+- *The second search is kept for a page-1 match by alternative title or subtitle.* Skipping
+  it would save a request on those lookups, but "The Eye of the World" shows why it stays:
+  page 1 holds only the comic adaptation, which lists Robert Jordan and matches by an
+  alternative title, and the novel is reachable only through the second search.
+- *A second search that gets no answer* keeps page 1's pick, marked `lookup_incomplete`; a
+  caller that names Hardcover in `must_answer` (the edition fill) gets
+  `RequiredSourceUnavailableError` as for any Hardcover failure. With nothing usable on page 1
+  it raises, as before. In the fast pass a reader's add goes on with page 1's record and the
+  other sources.
+- *Residual, named:* selection reads the search index's `author_names`, the guard the book's
+  `contributions`. Live they list the same people (illustrators and colourists included), so a
+  hit declined as another author's would have been refused by the guard; a record whose
+  index entry lacks a credit the book has is declined where it used to be fetched and
+  accepted.
+- *Kept answers are stamped* with `HARDCOVER_LOOKUP_VERSION` (now 2) in the series backfill's
+  and the work rebuild's checkpoints; an answer without the current stamp is asked again.
+
+*Time window (CLAUDE.md rule 8; arithmetic from the code, not measured).* A reader's add runs
+the fast pass inside the request. Cloud Run's request timeout is not set in deploy.yml, so it is
+the platform default (documented as 5 minutes; not read from the live service). One Hardcover
+request on the search session can take four tries of 10 s each plus 0 + 2 + 4 s of backoff,
+about 46 s (up to about 86 s if every try spends both its connect and read timeouts). Before
+this change the Hardcover part was the search and the book request, about 92 s at that worst,
+more when a refused book query was asked again thinner. The second search adds up to one such
+request, about 46 s. The corroboration's lookup by ISBN is bounded: every request is sent once
+with the light timeout (3.05 s to connect, 5 s to read; at most about 8 s), so its ISBN search
+and up to five book requests add at most about 48 s, about 16 s when the book query is not
+refused. The theoretical worst of a whole add could pass 5 minutes before this change and still
+can; the new paths add at most about 94 s to it, and a failure in either keeps or drops per the
+rules above without raising (outside `must_answer`).
+
 ### ADR-044: GroundedLLM Seam — Enrichment Scouts Follow AGENT_BACKEND (2026-06-02)
 **Context:**
 - ADR-041 made the recommendation mesh backend-selectable, but the enrichment LLM scouts stayed on
@@ -2625,16 +2672,26 @@ A lookup costs 2 requests as before when the first page holds the book, 3 when i
   "The Beginning" by Kate DiCamillo; "Mistborn: The Final Empire" for "The Final Empire"),
   under every condition of the subtitle tier (the record lists the author, no direct match
   among the source's results, the same numbers). Only Hardcover gives series data, so Google
-  Books' and Open Library's records of that shape are refused as before. Nothing accepted
+  Books' and Open Library's records of that shape are refused as before, as another book's
+  (the ISBN cross-check still refutes "Saga 2: Origins" asked as "Origins"). Nothing accepted
   before is refused now.
 - *Another source can contradict Hardcover's record* (`record_guard.contradiction`,
   `ScoutManager.corroborate`, run at the end of `collect`): another catalog record the guard
   accepts and that lists the author, which shares no ISBN with Hardcover's, has genres none
-  of which names comics, a graphic novel or manga while Hardcover's do, and lists fewer
-  people (Hardcover's names someone it does not). Then Hardcover is asked for the book that
-  holds the other record's ISBN; that record is used when the guard accepts it, it lists the
-  author and nothing contradicts it, otherwise Hardcover's record is left out. The edition
-  fill does not make that extra request (`bounce=False`): it only leaves the record out.
+  of which is comics, a graphic novel or manga (whole genres, as slugs: "comic-fantasy",
+  "Comic Novel" and "comical" are not) while Hardcover's has one, and Hardcover's record lists
+  someone the other does not. **In practice the genre test decides:** two sources rarely share
+  an ISBN (each picks its own edition), and Hardcover usually lists more people (illustrators,
+  narrators' co-credits) than Google Books. Then Hardcover is asked for the book that holds
+  the other record's ISBN (each request sent once, with the light timeout). A record found
+  that way holds the other source's edition, so it is corroborated by that ISBN and is used
+  when the guard accepts it and it lists the author, whichever edition it then picks for the
+  format; it is not compared again. If the lookup finds the same book, it is kept. Otherwise
+  Hardcover's record is kept when it names the asked title by its own title (a real graphic
+  novel the reader asked for: "Twins" by Varian Johnson, whose Google Books record says
+  "Juvenile Fiction" and lists the writer only), and left out when it matched only by an
+  alternative title or a subtitle (the adaptation's shape). The edition fill does not make
+  the extra request (`bounce=False`): it keeps or leaves out by the same title rule.
   Residuals: Hardcover alone, or with sources that give no genres (Open Library), is not
   checked; an adaptation not tagged as comics, or one whose other source lists the adapter
   too, passes; the series backfill and the work rebuild ask each source on their own and do

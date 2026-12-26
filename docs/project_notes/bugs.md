@@ -43,16 +43,32 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   contradicts Hardcover's (comics genres on Hardcover's side only, a contributor only
   Hardcover lists, no shared ISBN), Hardcover is asked for the book holding the other
   record's ISBN (`lookup_by_isbn`: an exact match in the hit's own `isbns`, because the search
-  answers an ISBN it lacks with its nearest match); otherwise its record is left out. The
-  edition fill only leaves it out (`bounce=False`). Live after the fix: all five found as the
-  asked author's book, three requests each; the novel's ISBN 9780812511819 leads to the
-  novel's own record (book 77104) in two requests.
+  answers an ISBN it lacks with its nearest match; each request sent once with the light
+  timeout). A record found that way is kept (it holds that ISBN). Otherwise Hardcover's record
+  is kept when it names the asked title by its own title and left out when it matched only by
+  an alternative title or a subtitle. The edition fill makes no extra request
+  (`bounce=False`). (5) Review of PR #331: an empty duplicate by the author (no reader, no
+  ISBN) ranks below the author's real record; a failed second search keeps page 1's pick
+  (marked `lookup_incomplete`, which a `must_answer` caller is told of); the series-in-front
+  tier needs a listed series even in the guard, so the ISBN cross-check refutes "Saga 2:
+  Origins" for "Origins" as before; genres are matched whole ("comic-fantasy" is not comics);
+  kept checkpoint answers are stamped with `HARDCOVER_LOOKUP_VERSION` (2) and older ones are
+  asked again. Live after the review fixes (15 requests, three a book): all five found as the
+  asked author's book; Whirlwind is still Ferling's 0-reader record 933297 "Whirlwind" (no
+  English ISBN), not his fuller 880331 "Whirlwind: The American Revolution and the War That
+  Won It": 933297's index entry holds ISBNs, so the empty-duplicate rule, which must keep a
+  new release with ISBNs selectable, does not demote it. The novel's ISBN 9780812511819 leads
+  to the novel's own record (book 77104) in two requests.
 - **Prevention**: a search page is a sample, not the catalog: when the asked author is not on
   it, ask again with the author rather than settle for what is there. A selector should never
   return what the gate after it is certain to refuse. Record the live answers that went wrong
-  as fixtures (`test/data/hardcover_same_title.json`). Residuals: the Whirlwind pick is
-  Ferling's 0-reader duplicate record titled "Whirlwind" (a direct title match outranks the
-  fuller subtitled record, as designed); an author spelled differently from Hardcover can
+  as fixtures (`test/data/hardcover_same_title.json`). An answer kept between runs must say
+  which version of the lookup gave it, or a fix never reaches the works already asked about.
+  Residuals: selection judges the search index's `author_names`, the guard the book's
+  `contributions` (the same people live; a record whose index lacks a credit is declined);
+  a 0-reader record with no ISBN is the pick only when the author has nothing better, but a
+  0-reader duplicate whose index holds ISBNs (Whirlwind 933297) still beats the author's
+  fuller record of the same book; an author spelled differently from Hardcover can
   make the second search find nothing; more than 25 of the author's books matching the title
   words can push an obscure one off the sorted page; a Hardcover record with no other source
   to compare, or compared only with Open Library (no genres), is not checked; the series

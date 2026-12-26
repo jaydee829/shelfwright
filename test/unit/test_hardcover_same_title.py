@@ -61,8 +61,22 @@ class Replayed:
         return [body["variables"]["id"] for body in self.sent if "search(" not in body["query"]]
 
 
+# Not recorded in the fixture (its hits were trimmed of `isbns`); an invented ISBN stands in
+# for what the live run showed the index holds (see the Whirlwind case above).
+WHIRLWIND_INDEX_ISBNS = {"933297": ["9780000009332"]}
+
+
+def _with_index_isbns(case: dict) -> dict:
+    case = json.loads(json.dumps(case))
+    for search in (case["title_search"], case["author_search"] or {"hits": []}):
+        for hit in search["hits"]:
+            if (isbns := WHIRLWIND_INDEX_ISBNS.get(hit["document"]["id"])) is not None:
+                hit["document"]["isbns"] = isbns
+    return case
+
+
 def _look_up(name: str, **replay) -> tuple[dict, Replayed]:
-    case = CASES[name]
+    case = _with_index_isbns(CASES[name])
     scout = md_scout.HardcoverScout(api_key="replayed")
     endpoint = Replayed(case, **replay)
     scout._make_request = endpoint
@@ -81,6 +95,9 @@ def _other_authors_ids(case: dict) -> set[int]:
 # (case, the Hardcover book chosen, its title)
 FOUND = [
     pytest.param("relentless", 794820, "Relentless: A Drizzt Novel", id="relentless_salvatore_not_jack_campbell"),
+    # Ferling's own record titled "Whirlwind" (0 readers). The fixture did not record the
+    # hits' `isbns`; the final live run (PR #331 review) kept this book under the
+    # empty-duplicate rule, so its index entry holds ISBNs, and `_look_up` gives it one.
     pytest.param("whirlwind", 933297, "Whirlwind", id="whirlwind_ferling_not_clavell"),
     # Hardcover files it under its US title and lists "Instinct" among its alternative titles.
     pytest.param("instinct", 1654146, "Murder Games", id="instinct_by_its_us_title_not_killer_instinct"),
@@ -223,3 +240,159 @@ def test_a_second_search_when_hardcover_found_more_than_the_page_holds():
 
     assert scout.search(case["title"], case["author"], format="ebook")["hardcover_book_id"] == 794820
     assert len(endpoint.sent) == 3
+
+
+# --- an empty duplicate by the author does not beat the book (PR #331 review) ------------------------
+
+
+def _doc(book_id: int, title: str, authors: list[str], reads: int, **extra) -> dict:
+    return {
+        "document": {"id": str(book_id), "title": title, "author_names": authors, "users_read_count": reads, **extra}
+    }
+
+
+def _pick(title: str, author: str, first: list, found: int, second: list = ()) -> tuple[dict, list]:
+    by_id = {int(h["document"]["id"]): h["document"] for h in [*first, *second]}
+    sent: list[dict] = []
+    scout = md_scout.HardcoverScout(api_key="replayed")
+
+    def answer(method, url, **kwargs):
+        body = kwargs["json"]
+        sent.append(body)
+        if "search(" in body["query"]:
+            if "users_count:desc" in body["query"]:
+                return {"data": {"search": {"results": {"hits": list(second), "found": len(second)}}}}
+            return {"data": {"search": {"results": {"hits": list(first), "found": found}}}}
+        doc = by_id[body["variables"]["id"]]
+        contributions = [{"author": {"name": n}, "contribution": "Author"} for n in doc["author_names"]]
+        return {"data": {"books": [{"title": doc["title"], "contributions": contributions, "editions": []}]}}
+
+    scout._make_request = answer
+    return scout.search(title, author, format="ebook"), sent
+
+
+def test_the_book_by_its_alternative_title_beats_an_empty_record_of_the_asked_title():
+    """The Sorcerer's Stone shape: the book (18,000 readers) carries the asked title as an
+    alternative title; a record of the asked title by the author has no reader and no ISBN."""
+    book = _doc(
+        1,
+        "Harry Potter and the Philosopher's Stone",
+        ["J.K. Rowling"],
+        18000,
+        alternative_titles=["Harry Potter and the Sorcerer's Stone"],
+        series_names=["Harry Potter"],
+        featured_series_position=1,
+    )
+    empty = _doc(4, "Harry Potter and the Sorcerer's Stone", ["J.K. Rowling"], 0)
+
+    record, _sent = _pick("Harry Potter and the Sorcerer's Stone", "J.K. Rowling", [book], 30, [empty])
+
+    assert record["hardcover_book_id"] == 1
+    assert (
+        record_guard.judge_record(record, title="Harry Potter and the Sorcerer's Stone", author="J.K. Rowling") is None
+    )
+
+
+def test_the_book_with_a_subtitle_beats_an_empty_record_of_the_bare_title_and_the_guard_accepts_it():
+    """The Sapiens shape. The empty record is also left out of `direct_candidate`: counted,
+    the guard would refuse the subtitled book because "the source had a direct title match"."""
+    book = _doc(1, "Sapiens: A Brief History of Humankind", ["Yuval Noah Harari"], 9000)
+    other = _doc(2, "Sapiens", ["Other Person"], 3)
+    empty = _doc(3, "Sapiens", ["Yuval Noah Harari"], 0)
+
+    record, _sent = _pick("Sapiens", "Yuval Noah Harari", [book, other], 40, [book, empty])
+
+    assert record["hardcover_book_id"] == 1
+    assert record["direct_candidate"] is False
+    assert record_guard.judge_record(record, title="Sapiens", author="Yuval Noah Harari") is None
+
+
+@pytest.mark.parametrize(
+    "isbns",
+    [pytest.param(["9781250000002"], id="with_an_isbn"), pytest.param(None, id="alone_without_one")],
+)
+def test_a_new_release_with_no_reader_yet_is_still_selected(isbns):
+    """No reader yet is not "empty" when the record holds ISBNs; and an empty record is still
+    taken when the author has nothing better."""
+    extra = {"isbns": isbns} if isbns else {}
+    new = _doc(9, "First Light", ["Ann Author"], 0, **extra)
+    subtitled = _doc(8, "First Light: A Prequel Story", ["Ann Author"], 40)
+    hits = [new, subtitled] if isbns else [new]
+
+    record, _sent = _pick("First Light", "Ann Author", hits, len(hits))
+
+    assert record["hardcover_book_id"] == 9
+
+
+def test_the_fuller_record_wins_when_the_short_one_is_empty():
+    """Whirlwind as the fixture recorded it, without the index's ISBNs: had 933297 no ISBN, it
+    would be an empty duplicate and Ferling's fuller record would be chosen."""
+    case = CASES["whirlwind"]
+    scout = md_scout.HardcoverScout(api_key="replayed")
+    endpoint = Replayed(case)
+    scout._make_request = endpoint
+
+    record = scout.search(case["title"], case["author"], format="ebook")
+
+    assert record["hardcover_book_id"] == 880331
+    assert record["title"] == "Whirlwind: The American Revolution and the War That Won It"
+    assert record_guard.judge_record(record, title="Whirlwind", author="John Ferling") is None
+
+
+def test_an_empty_record_on_the_first_page_does_not_end_the_search():
+    """Whirlwind's shape with the empty duplicate on page 1: it is no reason to stop looking."""
+    empty = _doc(933297, "Whirlwind", ["John Ferling"], 0)
+    clavell = _doc(470859, "Whirlwind", ["James Clavell"], 37)
+    fuller = _doc(880331, "Whirlwind: The American Revolution and the War That Won It", ["John Ferling"], 3)
+
+    record, sent = _pick("Whirlwind", "John Ferling", [clavell, empty], 193, [fuller, empty])
+
+    assert record["hardcover_book_id"] == 880331
+    assert sum("search(" in body["query"] for body in sent) == 2
+
+
+# --- a second search that gets no answer (PR #331 review, item 6) ---------------------------------
+
+
+def _second_search_fails(name: str) -> md_scout.HardcoverScout:
+    case = CASES[name]
+    scout = md_scout.HardcoverScout(api_key="replayed")
+    endpoint = Replayed(case)
+
+    def answer(method, url, **kwargs):
+        if "users_count:desc" in kwargs["json"]["query"]:
+            return {}  # what `_make_request` answers for a timeout, a refused key or a spent retry
+        return endpoint(method, url, **kwargs)
+
+    scout._make_request = answer
+    return scout
+
+
+def test_a_failed_second_search_keeps_the_usable_record_page_one_already_had():
+    """In the fast pass a reader's add must not lose a record it had for a transient failure.
+    The record says the lookup did not finish, so a caller that cannot do without Hardcover
+    (the edition fill) is told."""
+    record = _second_search_fails("the_eye_of_the_world").search(TITLE_EYE, "Robert Jordan", format="ebook")
+
+    assert record["hardcover_book_id"] == 706485  # the best page 1 had: the comic, as before #230
+    assert record["lookup_incomplete"] is True
+
+
+def test_a_complete_lookup_says_nothing_about_being_incomplete():
+    record, _endpoint = _look_up("relentless")
+    assert "lookup_incomplete" not in record
+
+
+def test_collect_raises_for_a_caller_that_must_have_hardcover_when_its_lookup_did_not_finish():
+    from agentic_librarian.scouts.errors import RequiredSourceUnavailableError
+
+    manager = md_scout.ScoutManager()
+    manager.register_scout(_second_search_fails("the_eye_of_the_world"), priority=1)
+
+    with pytest.raises(RequiredSourceUnavailableError):
+        manager.collect(TITLE_EYE, "Robert Jordan", "ebook", must_answer=("HardcoverScout",))
+    (found,) = manager.collect(TITLE_EYE, "Robert Jordan", "ebook")
+    assert found[1]["hardcover_book_id"] == 706485
+
+
+TITLE_EYE = "The Eye of the World"

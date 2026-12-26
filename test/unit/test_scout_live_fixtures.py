@@ -285,8 +285,16 @@ class _AudiobookModel(md_scout.BaseScout):
         return {"narrator_names": ["Rebecca Soler"], "audio_minutes": 606}
 
 
-def _cinder_audiobook(author: str) -> dict:
+def _cinder_audiobook(author: str, sent: list | None = None) -> dict:
     hardcover, _google = _scouts(_fixture("cinder_the_lunar_chronicles_1"))
+    if sent is not None:
+        inner = hardcover._make_request
+
+        def recorded(method, url, **kwargs):
+            sent.append(kwargs["json"])
+            return inner(method, url, **kwargs)
+
+        hardcover._make_request = recorded
     manager = md_scout.ScoutManager()
     manager.register_scout(hardcover, priority=1)
     manager.register_scout(_AudiobookModel(), priority=4)
@@ -302,8 +310,11 @@ def test_asked_under_a_credit_hardcover_does_not_list_its_whole_record_is_refuse
     fetched."""
     caplog.set_level("WARNING", logger=md_scout.__name__)
 
-    merged = _cinder_audiobook("Perfection Learning Corporation")
+    sent: list[dict] = []
+    merged = _cinder_audiobook("Perfection Learning Corporation", sent)
 
+    # Hardcover was asked (the title, then the title and the credit) and fetched no book.
+    assert [body["variables"] for body in sent] == [{"q": "Cinder"}, {"q": "Cinder Perfection Learning Corporation"}]
     assert merged["source_priority"] == ["_AudiobookModel"]
     assert "isbn_13" not in merged and "publication_date" not in merged and "page_count" not in merged
     assert (merged["audio_minutes"], merged["narrator_names"]) == (606, ["Rebecca Soler"])

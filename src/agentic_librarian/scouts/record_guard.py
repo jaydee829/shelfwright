@@ -445,11 +445,6 @@ def _subtitle_refusal(record: dict, *, full_title: str, title: str, longer: str 
     if _numbers(strip_labels(full_title, series_label=True)) != _numbers(strip_labels(title)):
         return "the two titles hold different numbers"
     if longer == SERIES_IN_FRONT:
-        if not _series_in_front(full_title, title, record.get("series_names")):
-            return (
-                "the record's title puts a name in front of the title asked for, and the source does not "
-                "list that name as the record's series"
-            )
         return None
     series = _folded_series(record)
     if longer == "asked":
@@ -493,7 +488,10 @@ def judge_record(record: dict, *, title: str, author: str) -> str | None:
         series_position=record.get("series_position"),
     ):
         tier, longer = DIRECT, None
-    if tier == NO_MATCH and _series_in_front(full_title, title, record.get("series_names")) is not None:
+    # Only a lead the source lists as the record's series makes it this shape (as in
+    # `candidate_rank`); without that proof it stays another book's, which the ISBN
+    # cross-check reads as a refutation (PR #331 review).
+    if tier == NO_MATCH and _series_in_front(full_title, title, record.get("series_names")):
         tier, longer = SUBTITLE, SERIES_IN_FRONT
     if tier == NO_MATCH:
         return "title: it is another book's"
@@ -659,7 +657,31 @@ def names_another_language(title: object) -> bool:
 # contributor when both list the artist). Publication years are not compared: Google Books
 # dates are often a reprint's. Open Library's records carry no genres, so in practice the
 # other source is Google Books.
-_GRAPHIC = re.compile(r"comic|graphic[\s_-]*novel|manga", re.IGNORECASE)
+# Whole genres only, as slugs: Hardcover's tags come as slugs ("science-fiction", sometimes
+# with an id appended), its search documents and Google Books as names ("Comics", "Comics &
+# Graphic Novels"), and both fold to the same slug. A word inside another genre does not count:
+# "comic-fantasy", "Comic Novel" and "comical" are not comics (PR #331 review).
+_GRAPHIC_GENRES = frozenset(
+    {
+        "comic",
+        "comics",
+        "comic-book",
+        "comic-books",
+        "graphic-novel",
+        "graphic-novels",
+        "manga",
+        "comics-graphic-novels",
+        "graphic-novels-comics",
+        "comics-and-graphic-novels",
+        "graphic-novels-and-comics",
+    }
+)
+_SLUG_ID = re.compile(r"-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_GRAPHIC_TITLE = re.compile(r"\b(?:comics?|graphic\s+novels?|manga)\b", re.IGNORECASE)
+
+
+def _genre_slug(genre: str) -> str:
+    return _SLUG_ID.sub("", re.sub(r"[^a-z0-9]+", "-", genre.casefold().replace("&", " ")).strip("-"))
 
 
 def _graphic_genres(genres: object) -> bool | None:
@@ -669,7 +691,7 @@ def _graphic_genres(genres: object) -> bool | None:
     names = [genre for genre in genres if isinstance(genre, str) and genre.strip()]
     if not names:
         return None
-    return any(_GRAPHIC.search(genre) for genre in names)
+    return any(_genre_slug(genre) in _GRAPHIC_GENRES for genre in names)
 
 
 def contradiction(record: dict, other: dict, *, title: str) -> str | None:
@@ -685,7 +707,7 @@ def contradiction(record: dict, other: dict, *, title: str) -> str | None:
     own_isbn, other_isbn = english_isbn(record.get("isbn_13")), english_isbn(other.get("isbn_13"))
     if own_isbn and own_isbn == other_isbn:
         return None
-    if isinstance(title, str) and _GRAPHIC.search(title):
+    if isinstance(title, str) and _GRAPHIC_TITLE.search(title):
         return None
     if _graphic_genres(record.get("genres")) is not True or _graphic_genres(other.get("genres")) is not False:
         return None

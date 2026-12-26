@@ -248,7 +248,13 @@ from agentic_librarian.etl.style_rescout import database_label
 from agentic_librarian.etl.tag_cleaning import clean_genres, clean_moods
 from agentic_librarian.etl.tag_maps import CONDITIONAL_DROP
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
-from agentic_librarian.scouts.metadata_scout import BaseScout, GoogleBooksScout, HardcoverScout, ScoutManager
+from agentic_librarian.scouts.metadata_scout import (
+    HARDCOVER_LOOKUP_VERSION,
+    BaseScout,
+    GoogleBooksScout,
+    HardcoverScout,
+    ScoutManager,
+)
 from agentic_librarian.scouts.open_library import FAILURE_PAUSE_SECONDS, OpenLibraryScout
 from agentic_librarian.scouts.record_guard import author_listed, contributor_names, judge_record, record_title
 from agentic_librarian.style_vocab import service
@@ -1572,6 +1578,8 @@ class Checkpoint:
         self.path = path
         self.database = database
         self._answers: dict[str, Answer] = {}
+        # The Hardcover lookup version each kept answer was given by (None: before versions).
+        self._lookup: dict[str, int | None] = {}
 
     @classmethod
     def open(cls, where: str, database: str, *, accept_database: str | None = None) -> Checkpoint:
@@ -1624,6 +1632,7 @@ class Checkpoint:
                     "damaged. Move it away and start a new one, or remove that line"
                 ) from error
             checkpoint._answers[answer.work_id] = answer
+            checkpoint._lookup[answer.work_id] = entry.get("hardcover_lookup_version")
         if tail:
             # A run that died mid-write left an incomplete last line: cut it off, so the next
             # answer starts a line of its own. That work is asked about again.
@@ -1635,12 +1644,20 @@ class Checkpoint:
         return checkpoint
 
     def add(self, answer: Answer) -> None:
-        line = json.dumps({"work_id": answer.work_id, "answer": answer.to_json()}, ensure_ascii=False)
+        line = json.dumps(
+            {
+                "work_id": answer.work_id,
+                "hardcover_lookup_version": HARDCOVER_LOOKUP_VERSION,
+                "answer": answer.to_json(),
+            },
+            ensure_ascii=False,
+        )
         with self.path.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(line + "\n")
             handle.flush()
             os.fsync(handle.fileno())
         self._answers[answer.work_id] = answer
+        self._lookup[answer.work_id] = HARDCOVER_LOOKUP_VERSION
 
     def latest(self, work_id: str) -> Answer | None:
         """The last answer kept for the work, whatever its state (the report shows it)."""
@@ -1653,7 +1670,19 @@ class Checkpoint:
             return None
         if (answer.title, answer.credits) != (row.title, tuple(row.authors[:MAX_CREDITS])):
             return None
+        # GH #230: an answer from an older Hardcover lookup is asked again. The whole work is
+        # (one answer a work, all three sources); Google Books' and Open Library's lookups did
+        # not change, so for them that is a repeat of the same question.
+        if self._lookup.get(row.work_id) != HARDCOVER_LOOKUP_VERSION:
+            return None
         return answer
+
+    def older_lookup(self, row: WorkRow) -> bool:
+        """Whether the kept answer to this question was given by an older Hardcover lookup."""
+        answer = self._answers.get(row.work_id)
+        if answer is None or answer.failed or self._lookup.get(row.work_id) == HARDCOVER_LOOKUP_VERSION:
+            return False
+        return (answer.title, answer.credits) == (row.title, tuple(row.authors[:MAX_CREDITS]))
 
 
 # --- asking -----------------------------------------------------------------------------------------
@@ -2518,7 +2547,8 @@ def format_summary(plan: Plan, database: str, run: Mapping[str, Any]) -> str:
         f"{summary['narrator_links_deleted']}",
         f"Requests this run: Hardcover {run['requests'].get(HARDCOVER, 0)}, Google Books "
         f"{run['requests'].get(GOOGLE_BOOKS, 0)}, Open Library {run['requests'].get(OPEN_LIBRARY, 0)} "
-        f"({run['asked']} works asked, {run['kept']} answers kept from the checkpoint)",
+        f"({run['asked']} works asked, {run['kept']} answers kept from the checkpoint, "
+        f"{run.get('asked_again_older_lookup', 0)} asked again because they predate the current Hardcover lookup)",
     ]
     if summary["probably_same_book"]:
         lines.append(
@@ -2558,9 +2588,13 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         raise PlanError(f"these work ids are not in the catalog: {', '.join(missing)}; nothing was asked")
     # A twin or a work waiting for the works merge is left alone whatever the sources say.
     askable = {w: r for w, r in first.works.items() if r.authors and not r.twins and not r.pending_merges}
+    older = sum(checkpoint.older_lookup(row) for row in askable.values())
     to_ask = {work_id: row for work_id, row in askable.items() if checkpoint.reusable(row) is None}
     kept = len(askable) - len(to_ask)
-    print(f"Asking about {len(to_ask)} works ({kept} answers kept from the checkpoint {checkpoint.path}).")
+    print(
+        f"Asking about {len(to_ask)} works ({kept} answers kept from the checkpoint {checkpoint.path}; {older} kept "
+        "answers predate the current Hardcover lookup and are asked again)."
+    )
     if to_ask:
         worst = sum(WORST_HARDCOVER_REQUESTS_PER_CREDIT * len(r.authors[:MAX_CREDITS]) for r in to_ask.values())
         print(f"Hardcover requests at most {worst}, one every {args.request_interval} s.")
@@ -2583,6 +2617,7 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     run = {
         "asked": outcome.asked,
         "kept": kept,
+        "asked_again_older_lookup": older,
         "requests": dict(outcome.by_source),
         "stopped": outcome.stopped,
         "request_interval_seconds": args.request_interval,

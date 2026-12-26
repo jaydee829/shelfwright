@@ -1354,3 +1354,28 @@ def test_the_hardcover_worst_case_is_the_scouts_own_chain():
     from agentic_librarian.etl import series_backfill
 
     assert wr.WORST_HARDCOVER_REQUESTS_PER_CREDIT == series_backfill.WORST_REQUESTS_PER_CREDIT == 5
+
+
+def test_an_answer_from_an_older_hardcover_lookup_loads_and_is_asked_again(tmp_path):
+    """GH #230, review of PR #331: the rehearsal's checkpoint holds answers the scout gave
+    before the same-title fix. They load (the report shows them) but are not reused."""
+    from agentic_librarian.scouts.metadata_scout import HARDCOVER_LOOKUP_VERSION
+
+    path = tmp_path / "answers.jsonl"
+    target = work()
+    wr.Checkpoint.open(str(path), "db-a")  # writes the header
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({"work_id": W_GALE, "answer": answer_for(target).to_json()}) + "\n")
+
+    again = wr.Checkpoint.open(str(path), "db-a")
+
+    assert again.reusable(target) is None
+    assert again.older_lookup(target)
+    assert again.latest(W_GALE) == answer_for(target)
+    again.add(answer_for(target))
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["hardcover_lookup_version"] == (
+        HARDCOVER_LOOKUP_VERSION
+    )
+    fresh = wr.Checkpoint.open(str(path), "db-a")
+    assert fresh.reusable(target) == answer_for(target)
+    assert not fresh.older_lookup(target)

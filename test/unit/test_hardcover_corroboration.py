@@ -123,7 +123,6 @@ def test_a_contradicted_record_is_replaced_by_the_book_holding_the_other_sources
     [
         pytest.param(None, id="hardcover_holds_no_book_with_that_isbn"),
         pytest.param({**NOVEL_HARDCOVER, "contributors": _people("Someone Else")}, id="the_guard_refuses_it"),
-        pytest.param(COMIC, id="the_book_found_is_contradicted_too"),
     ],
 )
 def test_without_a_corroborated_hardcover_record_the_other_sources_record_is_used(by_isbn):
@@ -363,3 +362,192 @@ def test_the_lookup_by_isbn_works_when_the_caller_names_the_edition_it_holds():
     assert found[0][1]["hardcover_book_id"] == 77104
     assert found[0][1]["found_by_isbn"] == NOVEL_ISBN
     assert sent[0]["variables"] == {"q": NOVEL_ISBN}
+
+
+# --- PR #331 review ------------------------------------------------------------------------------
+
+
+def test_the_same_book_found_again_by_the_other_sources_isbn_is_kept_whatever_edition_it_picks():
+    """The record found by Google Books' ISBN is corroborated by that ISBN, even though the
+    scout then picks the edition by the format asked (here an ebook with its own ISBN)."""
+    refound = {**NOVEL_HARDCOVER, "isbn_13": "9781429959810"}
+    hardcover = Hardcover(COMIC, by_isbn=refound)
+
+    found = _manager(hardcover, NOVEL_GOOGLE).collect(TITLE, AUTHOR, "ebook")
+
+    assert [(scout.source_name, record.get("hardcover_book_id")) for scout, record in found] == [
+        ("HardcoverScout", 77104),
+        ("GoogleBooksScout", None),
+    ]
+    assert found[0][1]["isbn_13"] == "9781429959810"
+
+
+def test_the_real_lookup_refinds_the_book_with_another_edition_picked_and_keeps_it():
+    """The real `lookup_by_isbn`: found by Google Books' ISBN, the book's ebook edition (another
+    ISBN) is the one picked for an ebook. The record is kept."""
+    scout, sent = _isbn_scout([NOVEL_HIT])
+    inner = scout._make_request
+
+    def answer(method, url, **kwargs):
+        reply = inner(method, url, **kwargs)
+        if "books" in reply.get("data", {}):
+            reply["data"]["books"][0]["genres"] = [{"tagSlug": "fantasy"}]
+            reply["data"]["books"][0]["editions"] = [
+                {
+                    "title": "The Eye of the World",
+                    "isbn_13": "9781429959810",
+                    "edition_format": "ebook",
+                    "users_count": 900,
+                    "language": {"code2": "en"},
+                    "reading_format": {"format": "Ebook"},
+                }
+            ]
+        return reply
+
+    scout._make_request = answer
+    scout.search = lambda title, author, **kwargs: dict(COMIC)
+    manager = md_scout.ScoutManager()
+    manager.register_scout(scout, priority=1)
+    manager.register_scout(GoogleBooks(NOVEL_GOOGLE), priority=2)
+
+    found = manager.collect(TITLE, AUTHOR, "ebook")
+
+    assert found[0][1]["hardcover_book_id"] == 77104
+    assert found[0][1]["isbn_13"] == "9781429959810" != NOVEL_ISBN
+    assert found[0][1]["found_by_isbn"] == NOVEL_ISBN
+    assert len(sent) == 2
+
+
+@pytest.mark.parametrize(
+    ("genres", "graphic"),
+    [
+        pytest.param(["comic-fantasy"], False, id="comic_fantasy"),
+        pytest.param(["Comic Novel"], False, id="comic_novel"),
+        pytest.param(["comical"], False, id="comical"),
+        pytest.param(["humor", "comedy"], False, id="humor"),
+        pytest.param(["comics"], True, id="comics"),
+        pytest.param(["Comics & Graphic Novels"], True, id="google_books_category"),
+        pytest.param({"graphic-novels"}, True, id="slug"),
+        pytest.param(["manga"], True, id="manga"),
+        pytest.param(["comic-books-1b2c3d4e-0000-4000-8000-000000000000"], True, id="slug_with_id"),
+        pytest.param([], None, id="none"),
+    ],
+)
+def test_only_whole_comics_genres_count(genres, graphic):
+    assert record_guard._graphic_genres(genres) is graphic
+
+
+TWINS = {
+    "title": "Twins",
+    "contributors": _people("Varian Johnson", "Shannon Wright"),
+    "genres": {"graphic-novels", "middle-grade"},
+    "isbn_13": "9781338236132",
+    "direct_candidate": True,
+    "hardcover_book_id": 2,
+}
+TWINS_GOOGLE = {
+    "title": "Twins",
+    "contributors": _people("Varian Johnson"),
+    "genres": ["Juvenile Fiction"],
+    "isbn_13": "9781338236125",
+    "direct_candidate": True,
+}
+
+
+@pytest.mark.parametrize(
+    ("by_isbn", "bounce"),
+    [
+        pytest.param(None, True, id="hardcover_lacks_the_other_isbn"),
+        pytest.param(SourceUnavailableError("no answer"), True, id="the_lookup_gets_no_answer"),
+        pytest.param(None, False, id="no_bounce"),
+    ],
+)
+def test_a_graphic_novel_the_reader_asked_for_by_its_own_title_is_kept(by_isbn, bounce):
+    """The reviewer's case: a real graphic novel, its writer and artist on Hardcover, Google
+    Books filing it as "Juvenile Fiction" with the writer only. The contradiction fires, but a
+    record that matched the asked title by its own title is not dropped for it."""
+    hardcover = Hardcover(TWINS, by_isbn=by_isbn)
+
+    found = _manager(hardcover, TWINS_GOOGLE).collect("Twins", "Varian Johnson", "ebook", bounce=bounce)
+
+    assert [(scout.source_name, record.get("hardcover_book_id")) for scout, record in found] == [
+        ("HardcoverScout", 2),
+        ("GoogleBooksScout", None),
+    ]
+
+
+def test_a_discworld_novel_tagged_comic_fantasy_is_not_contradicted():
+    hardcover_record = {
+        "title": "Guards! Guards!",
+        "contributors": _people("Terry Pratchett", "Paul Kidby"),
+        "genres": {"fantasy", "comic-fantasy", "humor"},
+        "isbn_13": "9780062225757",
+        "direct_candidate": True,
+        "hardcover_book_id": 1,
+    }
+    google = {
+        "title": "Guards! Guards!",
+        "contributors": _people("Terry Pratchett"),
+        "genres": ["Fiction"],
+        "isbn_13": "9780552166676",
+        "direct_candidate": True,
+    }
+    hardcover = Hardcover(hardcover_record, by_isbn=None)
+
+    found = _manager(hardcover, google).collect("Guards! Guards!", "Terry Pratchett", "ebook")
+
+    assert hardcover.isbns_asked == []
+    assert found[0][1]["hardcover_book_id"] == 1
+
+
+def test_a_record_found_by_the_other_sources_isbn_is_not_judged_again_on_the_same_evidence():
+    """Found through Google Books' ISBN, the record holds Google Books' edition: it shares that
+    ISBN, which is what `contradiction` treats as one book. It is kept even when its genres and
+    credits would trip the comparison again (PR #331 review, 2a)."""
+    refound = {**COMIC, "hardcover_book_id": 999, "isbn_13": "9781613770016", "found_by_isbn": NOVEL_ISBN}
+    hardcover = Hardcover(COMIC, by_isbn=refound)
+
+    found = _manager(hardcover, NOVEL_GOOGLE).collect(TITLE, AUTHOR, "ebook")
+
+    assert [(scout.source_name, record.get("hardcover_book_id")) for scout, record in found] == [
+        ("HardcoverScout", 999),
+        ("GoogleBooksScout", None),
+    ]
+
+
+def test_the_lookup_by_isbn_sends_every_request_once_with_the_short_timeout():
+    """PR #331 review, item 6: the fast pass is a reader waiting. The added lookup sends each
+    request once, with the light timeout, not with the search session's four tries."""
+    scout, _sent = _isbn_scout([NOVEL_HIT])
+    inner = scout._make_request
+    light = []
+
+    def answer(method, url, **kwargs):
+        light.append(kwargs.pop("light", False))
+        return inner(method, url, **kwargs)
+
+    scout._make_request = answer
+
+    scout.lookup_by_isbn(NOVEL_ISBN, TITLE, author=AUTHOR, format="ebook")
+
+    assert light == [True, True]
+
+
+def test_a_light_request_is_one_try_with_the_light_timeout(monkeypatch):
+    scout = md_scout.HardcoverScout(api_key="k")
+    seen = {}
+
+    class Session:
+        def request(self, method, url, timeout=None, **kwargs):
+            seen["timeout"] = timeout
+            raise md_scout.requests.ConnectionError("refused")
+
+    monkeypatch.setattr(scout, "_single_try_session", lambda: Session())
+
+    assert scout._make_request("POST", "https://api.hardcover.app/v1/graphql", light=True, json={}) == {}
+    assert seen["timeout"] == md_scout.LIGHT_TIMEOUT
+
+
+def test_the_single_try_session_retries_nothing():
+    session = md_scout.HardcoverScout(api_key="k")._single_try_session()
+    assert session.get_adapter("https://api.hardcover.app").max_retries.total == 0

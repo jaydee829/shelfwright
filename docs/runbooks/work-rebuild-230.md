@@ -217,6 +217,17 @@ the same works under the same ids, so the prod dry run reuses them with
 `--accept-checkpoint-database "$REHEARSAL_DB"`. An answer is used only for a work with the
 same id, title and Author credits. Without a rehearsal, leave that flag out.
 
+**Answers from before the Hardcover same-title fix (PR #331) are asked again.** Each kept
+answer carries the version of the Hardcover lookup that gave it
+(`HARDCOVER_LOOKUP_VERSION`, now 2); an answer without it, or with another one, still opens
+(the report shows it until it is replaced) but is not reused. The tool keeps one answer per
+work for all three sources, so such a work is asked again whole, although only the Hardcover
+lookup changed. For the 2026-12-26 rehearsal checkpoint that is all 17 works once: about 17 x
+3 Hardcover requests (two searches and the book, more for works asked under several
+credits), 17 Google Books and about 34 Open Library requests, about 3 minutes at the default
+3 seconds per Hardcover request. The dry run prints how many answers it asked again for this
+reason (`asked again because they predate the current Hardcover lookup`).
+
 ## 2. Dry run on prod (read-only)
 
 ```bash

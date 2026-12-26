@@ -331,6 +331,16 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/pla
   past `--max-requests` (3000), so the run stops with its answers kept and the same command
   continues it, and close to the 5,000 a day the app's key shares. The worst case of one
   credit is 5 requests (`WORST_REQUESTS_PER_CREDIT`).
+- **The existing checkpoint is asked again for Hardcover, once (PR #331).** Every Hardcover
+  answer is now kept with the version of the lookup that gave it (`HARDCOVER_LOOKUP_VERSION`,
+  now 2). The checkpoint written before (about 2,600 answers) still opens, but none of its
+  Hardcover answers is reused: the next dry run asks Hardcover again about every work in
+  scope and overwrites them, and its summary says how many (`asked again because they
+  predate the current Hardcover lookup`). Open Library's kept answers are reused (its lookup
+  did not change), except where the new Hardcover answer is found under another credit. At
+  2.24 to 3.36 requests a work, the 1,175 works are about 2,630 to 3,950 requests, 53 to 79
+  minutes at 1.2 seconds: past `--max-requests` 3000 at the upper end, so plan for two
+  invocations of the same command, and for the day's 5,000 shared with production.
 - **No database session is open while a source is asked.** One read-only `REPEATABLE READ`
   session reads the catalog and is closed before the first request; a second one reads it
   again after the last, and the plan is made from that, so the report describes the

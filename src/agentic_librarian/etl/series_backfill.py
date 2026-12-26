@@ -217,7 +217,7 @@ from agentic_librarian.etl.merge_repair import (
 from agentic_librarian.etl.style_rescout import database_label
 from agentic_librarian.scouts import open_library
 from agentic_librarian.scouts.errors import SourceUnavailableError
-from agentic_librarian.scouts.metadata_scout import ScoutManager
+from agentic_librarian.scouts.metadata_scout import HARDCOVER_LOOKUP_VERSION, ScoutManager
 from agentic_librarian.scouts.record_guard import contributor_names, judge_record
 from agentic_librarian.series import compare, names, service
 from agentic_librarian.series.names import OPERATOR, TITLE_LABEL, SeriesLink
@@ -2313,12 +2313,13 @@ class Checkpoint:
                 raise RepairRefusedError(f"cannot repair the checkpoint {parsed}: {error}") from error
         return checkpoint
 
-    def _append(self, source: str, work_id: str, work: WorkRow, answer: dict[str, Any]) -> None:
+    def _append(self, source: str, work_id: str, work: WorkRow, answer: dict[str, Any], **stamp: Any) -> None:
         entry = {
             "source": source,
             "work_id": work_id,
             "title": work.title,
             "authors": list(work.authors),
+            **stamp,
             "answer": answer,
         }
         with self.path.open("a", encoding="utf-8", newline="\n") as handle:
@@ -2328,7 +2329,7 @@ class Checkpoint:
         self._lines[(source, work_id)] = entry
 
     def add_hardcover(self, work_id: str, work: WorkRow, answer: HardcoverAnswer) -> None:
-        self._append(HARDCOVER_SOURCE, work_id, work, answer.to_json())
+        self._append(HARDCOVER_SOURCE, work_id, work, answer.to_json(), lookup_version=HARDCOVER_LOOKUP_VERSION)
 
     def add_open_library(self, work_id: str, work: WorkRow, answer: OpenLibraryAnswer) -> None:
         self._append(OPEN_LIBRARY_SOURCE, work_id, work, answer.to_json())
@@ -2343,10 +2344,19 @@ class Checkpoint:
         """The kept answer for the work as it is now, or None: none kept, kept for another
         title or other credits, or a failure (never final)."""
         entry = self._entry(HARDCOVER_SOURCE, work_id, work)
-        if entry is None:
+        if entry is None or entry.get("lookup_version") != HARDCOVER_LOOKUP_VERSION:
             return None
         answer = HardcoverAnswer.from_json(entry["answer"])
         return None if answer.status == FAILED else answer
+
+    def older_lookup(self, work_id: str, work: WorkRow) -> bool:
+        """Whether a kept Hardcover answer to this question was given by an older version of the
+        scout's lookup (GH #230; no stamp, or another one): it is asked again. Open Library's
+        answers carry no stamp: its lookup did not change with the Hardcover one."""
+        entry = self._entry(HARDCOVER_SOURCE, work_id, work)
+        if entry is None or entry.get("lookup_version") == HARDCOVER_LOOKUP_VERSION:
+            return False
+        return HardcoverAnswer.from_json(entry["answer"]).status != FAILED
 
     def open_library(self, work_id: str, work: WorkRow, hardcover: HardcoverAnswer) -> OpenLibraryAnswer | None:
         """The kept answer, or None: none kept, kept for another title, other credits or
@@ -2806,7 +2816,8 @@ def format_summary(plan: Plan, database: str, run: Mapping[str, Any] | None) -> 
         lines.append(f"Corrections file: {run['corrections_file'] or 'none (--no-corrections)'}")
         lines.append(
             f"Requests this run: Hardcover {run['hardcover_requests']}, Open Library {run['open_library_requests']}; "
-            f"answers reused from the checkpoint: {run['answers_reused']}"
+            f"answers reused from the checkpoint: {run['answers_reused']}; asked again because they predate the "
+            f"current Hardcover lookup: {run.get('answers_asked_again_older_lookup', 0)}"
         )
     lines.append(f"Works asked about: {summary['works_asked']}; Hardcover answers {summary['hardcover_answers']}")
     lines.append("Works by class:")
@@ -2844,9 +2855,13 @@ def _collect_answers(catalog: Catalog, args: argparse.Namespace, database: str) 
     in_scope = sorted(work_id for work_id, work in catalog.works.items() if work.authors)
     if args.limit:
         in_scope = in_scope[: args.limit]
+    older = sum(checkpoint.older_lookup(w, catalog.works[w]) for w in in_scope)
     todo = {w: catalog.works[w] for w in in_scope if checkpoint.hardcover(w, catalog.works[w]) is None}
     reused = len(in_scope) - len(todo)
-    print(f"Hardcover: {len(todo)} works to ask about ({reused} answers kept in {checkpoint.path})")
+    print(
+        f"Hardcover: {len(todo)} works to ask about ({reused} answers kept in {checkpoint.path}; {older} kept "
+        "answers predate the current Hardcover lookup and are asked again)"
+    )
     asked = ask_hardcover(
         todo,
         hardcover_scout,
@@ -2893,6 +2908,7 @@ def _collect_answers(catalog: Catalog, args: argparse.Namespace, database: str) 
         "open_library_requests": second.requests,
         "works_asked_this_run": asked.asked,
         "answers_reused": reused,
+        "answers_asked_again_older_lookup": older,
         "checkpoint": str(checkpoint.path),
         "checkpoint_database": checkpoint.database,
         "request_interval": args.request_interval,

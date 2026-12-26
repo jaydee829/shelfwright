@@ -838,13 +838,13 @@ ORRIS_SERIES = ["Orris and Timble"]
         pytest.param(
             _record(ORRIS),
             "The Beginning",
-            "subtitle match: the record's title puts a name in front of the title asked for, and the source",
+            "title: it is another book's",
             id="google_books_gives_no_series_so_still_refused",
         ),
         pytest.param(
             _record(ORRIS, series_names=["Something Else"]),
             "The Beginning",
-            "subtitle match: the record's title puts a name in front of the title asked for, and the source",
+            "title: it is another book's",
             id="the_name_in_front_is_not_its_series",
         ),
         pytest.param(
@@ -874,7 +874,7 @@ ORRIS_SERIES = ["Orris and Timble"]
         pytest.param(
             _record("The Beginning: Orris and Timble", series_names=ORRIS_SERIES),
             "Orris and Timble",
-            "subtitle match: the record's title puts a name in front of the title asked for, and the source",
+            "title: it is another book's",
             id="a_lead_that_is_not_a_series_of_the_record",
         ),
     ],
