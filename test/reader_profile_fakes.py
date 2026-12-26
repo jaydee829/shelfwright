@@ -13,13 +13,19 @@ Dana is the design's worked example. Its numbers, restated:
   the tool's add-one smoothing the catalog shares are exactly 3%, 10%, 30% and 0.5%.
 * 60 books are rated and 34 are style-tagged: 16 "Fast-Paced" (fourteen 2s, two unrated),
   14 "Measured" (ten 5s, four unrated) and 4 "Brisk" (unrated).
+
+`rare_kind()` is the made-up reader of the eval's three `rare_kind` cases (GH #334): 28 science
+fiction and fantasy novels, 24 rated one or two stars, and 20 narrative histories, 19 rated
+four or five. The file holds each book's age, rating and catalog tags, with no title.
 """
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, timedelta
+from pathlib import Path
 
 from agentic_librarian.reader_profile.ranking import Catalog, ProfileInputs
 
@@ -200,6 +206,26 @@ def dana() -> FakeReader:
         catalog_counts={"Amateur Sleuth": 29, "Enemies to Lovers": 99, "Found Family": 299, "Heist": 4},
         catalog_books=999,
     )
+
+
+_RARE_KIND = Path(__file__).parent / "data" / "reader_profile" / "rare_kind.json"
+
+
+def rare_kind() -> FakeReader:
+    """The made-up reader whose liked kind is rare in the catalog (see the module docstring)."""
+    data = json.loads(_RARE_KIND.read_text(encoding="utf-8"))
+    books = tuple(
+        FakeBook(
+            key=f"book-{number}",
+            finished=days_ago(book["days_ago"]),
+            rating=book["rating"],
+            tropes=tuple(book["tropes"]),
+            genres=tuple(book["genres"]),
+            style=None if book["style"] is None else {name: tuple(tags) for name, tags in book["style"].items()},
+        )
+        for number, book in enumerate(data["books"], start=1)
+    )
+    return FakeReader(books=books, catalog_counts=data["catalog_counts"], catalog_books=data["catalog_books"])
 
 
 # Appendix A of the design, with the style tags in the order the ranking gives them (the
