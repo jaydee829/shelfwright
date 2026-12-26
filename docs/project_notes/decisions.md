@@ -6496,3 +6496,140 @@ again the same day. The table is the second measurement; the first is given belo
   here.
 - Two more metric conditions when alert policies start to be billed (2027-09-01 at the
   earliest): fourteen in all, about $4.90 a month.
+
+### ADR-109: A work holding another book's details is rebuilt from a fresh scout under its own Author credits, through a reviewed report; contributors are never changed by it (2026-12-25)
+
+Numbering: ADR-107 is the highest on main; open PR #324 holds ADR-108. Renumber if another
+PR lands first.
+
+**Context:**
+- GH #230 (wider fault: works whose stored details came from the wrong record). Seventeen
+  works were found to be two books under one title: the right title, a reader's author, and
+  the year, description, genres, moods, ISBN and page count of a same-titled book by
+  someone else, and so presumably its tropes and style tags. The author-credit repair
+  (ADR-082) removes the wrong Author link from each; the details stay.
+- Nothing refreshes an existing work: `two_phase.enrich_fast` returns when the lookup finds
+  the work; tropes are only added; a deep pass is queued only for a work the app just
+  created (and `--requeue-unenriched` sweeps every unenriched work, unpaced); the edition
+  fill only fills, and never replaces a stored date.
+
+**Decision:**
+- `etl/work_rebuild.py` (`scripts/rebuild_work_details.py`), plan, report, apply, in the
+  series links backfill's shape (ADR-105): the operator names works by id; the dry run asks
+  Hardcover, Google Books and Open Library (the fast pass's catalog sources, never a model)
+  one at a time under each Author credit as stored (at most three, name order), keeps each
+  answer in a local checkpoint, paces Hardcover at 3 s (at least 2: 20 to 30 of the key's
+  60 a minute, which production shares), and writes a JSON report whose
+  recorded answers and tagged tokens are hashed together. `--apply --report <r>
+  --expect-report-sha256 <sha>` re-plans from the recorded answers, makes no request, and
+  refuses on any drift (advisory lock namespace 230; `work_contributors`, `work_tropes`,
+  `editions`, `edition_narrators` locked against writers).
+- **The safeguard**: a work is planned only when a source's record passes the wrong-book
+  guard AND lists the credit it was asked under (`ScoutManager.supporting`), Hardcover is
+  among those sources, every source answered, and the fresh record (the app's own
+  `ScoutManager.merge` of only the records behind the chosen credit, run offline on the
+  recorded answers) has a description and at least one genre (else `thin_record`, saying
+  which failed). A work with a twin (another work with exactly its title and a contributor
+  named exactly as one of its Author credits, which is how the deep pass's write finds its
+  work) or named in `detected_duplicates` is left alone in a class of its own. Otherwise
+  "left as it is", by class.
+- **What was read is what is applied**: the apply renders the report's reviewed sections from
+  its own plan and refuses unless the file holds exactly them; the recorded answers stay the
+  trusted input, pinned by the SHA-256 the dry run printed.
+- **The apply**, per rebuilt work: year, description, genres and moods become the fresh
+  record's; `deep_enriched_at` NULL; trope links deleted; the work's and its editions'
+  style rows deleted through the style service and its authors' blends recomputed; each
+  edition's ISBN, page count, length and date cleared and its narrator links deleted, the
+  rows kept. Everything deleted or overwritten is archived in the report.
+- **`--queue`**, a third step with the same report and SHA-256: one edition fill per cleared
+  edition still empty (every 30 s), then from 10 minutes after the last fill one deep pass
+  per work with no deep-pass stamp and no real trope link (every 60 s), through the app's
+  enqueue and Cloud Tasks settings. A change to the details after the apply is noted, not a
+  reason to hold the tasks back. Fills first, so an audiobook's narrators come from the catalog
+  before the deep pass's model is asked.
+
+**Decisions taken for the owner (the conservative option; alternatives named):**
+- **Contributors are never changed by the apply**; differences are report-only, with the
+  author-credit repair's `--remove-links` line. Alternative: remove stored non-Author links
+  the fresh record does not list and add the record's missing contributors. Rejected here:
+  a contributor change also touches author rows, their style rows and blends, which that
+  repair already handles under its own review.
+- **A line of the works file names no author.** Alternative: `<work_id> <author>` to scout
+  under. Rejected: it would judge "the right book" against the operator's string rather than
+  the catalog's credit; a wrong credit is corrected first, visibly.
+- **A field the fresh record lacks is cleared**, and listed under `cleared`. Alternative:
+  keep the stored value. Rejected: the stored value is the other book's.
+- **A work whose stored details already equal the fresh record is left alone**
+  (`already_matches`); any difference in the four fields is a rebuild. Alternative: rebuild
+  every found work (tropes and style re-scouted anyway), or require a large difference.
+  The operator drops a line to skip a work that differs only slightly.
+- **Series links are kept** and listed (`series_links_kept`) for the series links
+  backfill's corrections. Alternative: delete them with the details.
+- **Work and edition style notes are deleted and re-scouted**, never kept, even where one
+  may already describe the right book. Alternative: keep a style note the operator marks as
+  right. A deleted note is in the archive.
+- **Only the fresh record's records behind the chosen credit are merged**, stricter than the
+  app's merge (which also takes a record that lists nobody). Alternative: the app's merge
+  unchanged.
+- **A rebuild needs Hardcover behind the credit, a description and a genre** (review of PR
+  #328: Open Library alone with a year would have wiped a work). Alternative: any found record
+  with one field.
+- **A work that is probably already the right book is still rebuilt, but marked and listed**
+  (same year; 80% of the shorter description's words in the other). Alternative: skip it
+  silently. The operator drops its line.
+- **An edition with no format is not cleared** (no fill can refill it). Alternative: clear it
+  and leave it empty.
+- **A record that looks like another edition is left alone** (`possible_other_edition`;
+  second review of PR #328, after another tool matched a novel to its graphic-novel
+  adaptation): a creative role the work lacks (adapter, illustrator, artist, penciller, inker,
+  colourist, letterer; not translator, editor, narrator or cover artist, which the novel's
+  own editions carry; not a role the work already has, since the owner repaired those links),
+  a comics genre on the fresh record whatever the stored genres say (they are the suspect
+  details: a novel stored with its adaptation's details already carries "Comics"), or Hardcover's and Open Library's
+  first-publication years more than 2 apart (Google Books' date is a volume's). A works-file
+  flag, `accept-other-edition`, states that the work is that edition; it is hashed with the
+  inputs. Alternative: plan it and rely on the reviewer. It cannot see an abridgement or a
+  foreign edition with the same roles and genres.
+- **The thin gate reads Hardcover's own record**: it must supply a real description (40
+  characters and 6 words, no placeholder phrase), and one genre must be more than a broad
+  label (`tag_maps.CONDITIONAL_DROP` plus this tool's short list). Alternative: judge the
+  merged record, which Google Books alone could fill.
+- **A refusal of the reviewed sections names the work and field paths**, and the runbook lists
+  the harmless database changes that cause one; a new dry run from the checkpoint is free.
+- **`--queue` re-checks twins and `detected_duplicates` before each deep pass** and skips a
+  rebuilt work that is gone. A twin made after the queue step is still not seen.
+
+**Alternatives considered:**
+- Re-running `enrich_fast` for the work -> it returns at the lookup; changing it would change
+  every reader's add path.
+- Leaving the queueing to `--requeue-unenriched` and the edition sweep -> the first queues
+  the whole catalog's unenriched works at once with no report; the second plans only
+  reader-chosen editions. Kept as backstops in the runbook.
+- Deleting and re-creating the works -> reading history, To Read, suggestions and import rows
+  point at the work and edition ids.
+
+**Consequences / residuals:**
+- Between the apply and the deep pass a rebuilt work has no tropes; a reader's profile and
+  the Librarian's picks see it without them. About 45 minutes for 17 works with two editions
+  each at the defaults (arithmetic); a deep pass that finds nothing is retried for hours,
+  then given up and left to `--requeue-unenriched`; one over budget waits for the next UTC
+  day.
+- Cost (arithmetic): expected about $0.70 to $2.40 for 17 works; worst about $3 to $6 (an
+  empty deep pass runs up to nine times, each paid; `work.editions[0]` is unordered, so an
+  audiobook edition can add a model call each run; narrator rows the fills create become
+  style-scout subjects). A second `--queue` before the tasks ran doubles it.
+- Not made right: pitch text (`suggestions.justification`, `because_tropes`) about the other
+  book; tropes derive from title and author only; a style scout in flight that read the old
+  details can store after the apply and is then skipped by the re-scout; the queue audience
+  is not checked against the service's (GH #313); a Google Books 200 reply that is not JSON
+  reads as "no record".
+- The guard's own residual: two books with one title by authors of the same name pass it.
+  The report's side-by-side is the check.
+- A source that answers "no record" for a book it has makes the fresh record thinner; a
+  failed request is never read as "no record" (the work is `source_failed`).
+- The deep pass asks under the first Author credit the database returns, and for an
+  audiobook replaces the fill's length with its model's when it gives one (the app's
+  behaviour, GH #304).
+- **Not rehearsed**: unit tests executed; the Postgres round trip runs only in CI; nothing
+  has been run against a live source, a catalog copy, prod or the queue
+  (`docs/runbooks/work-rebuild-230.md`).
