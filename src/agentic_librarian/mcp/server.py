@@ -249,7 +249,7 @@ def _apply_exclusions(
 
     A search with genres (GH #334) orders by ``order_scores`` instead, in which the works in
     ``wanted`` are lifted, a wanted work first on a tie. Drop and demote stay on
-    ``pos_scores``, so a genre earns a book no protection from an exclusion."""
+    ``pos_scores``, so the lift protects no book from an exclusion."""
     order = pos_scores if order_scores is None else order_scores
     kept, demoted = [], []
     # Equal scores order by id: works sharing a tag score identically (GH #72), and the

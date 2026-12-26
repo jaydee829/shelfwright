@@ -13,7 +13,6 @@ It is loaded and cached as the style tags are (``loaded_cache``), and only with 
 from __future__ import annotations
 
 import logging
-import re
 from collections import Counter
 from collections.abc import Iterable
 
@@ -38,7 +37,7 @@ _NOT_A_KIND_KEYS = frozenset(genre_key(name) for name in NOT_A_KIND)
 # The list goes into an instruction as one comma-separated line, and genre tags come from
 # outside sources. ADK fills "{name}" in an instruction from the session and fails the turn when
 # it cannot.
-_UNLISTABLE = re.compile(r"[{},\x00-\x1f]")
+_NOT_IN_A_NAME = frozenset("{},")
 MAX_GENRE_NAME_CHARS = 60
 
 # Stands in when the database has not answered: the list the rule gives on the eval's copy of
@@ -137,7 +136,7 @@ def closed_list(genres_per_work: Iterable[Iterable[object] | None]) -> tuple[str
         tags = {tag for tag in genres or () if isinstance(tag, str)}
         works.update({key for tag in tags if (key := genre_key(tag))})
         for tag in tags:
-            if len(tag) <= MAX_GENRE_NAME_CHARS and not _UNLISTABLE.search(tag):
+            if len(tag) <= MAX_GENRE_NAME_CHARS and tag.isprintable() and not _NOT_IN_A_NAME & set(tag):
                 spellings.setdefault(genre_key(tag), Counter())[tag] += 1
     names = [
         min(spellings[key], key=lambda tag: (-spellings[key][tag], tag))

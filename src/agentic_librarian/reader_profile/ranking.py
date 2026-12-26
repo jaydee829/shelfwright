@@ -6,7 +6,7 @@ trope, or a style tag) on the reader's books gets a score from two numbers:
 * **How unusual it is for a reader.** The share of the reader's books that carry it, divided
   by the share of catalog books that carry it. This is the ranking the Analyst has had since
   #125 (``mcp.server._lift_ranked``), add-one smoothing included. When no catalog is given
-  (style tags), it is the reader's share alone.
+  (style tags, and genres where they are rated), it is the reader's share alone.
 * **How they rated those books.** The average, over the item's books, of each book's rating
   divided by the reader's baseline. An unrated book counts 1.
 

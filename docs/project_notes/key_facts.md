@@ -688,13 +688,16 @@ This file tracks important project configuration, constants, and environment det
      A change to `LIBRARIAN_TERMS` or the Analyst's style list changes the rendered text
      without touching the file: bump `librarian` / `analyst` too.
 - **Recording**: `prompts.chat_prompt_versions()` gives `{name: PromptVersion(name, version,
-  sha256 of the rendered text, text)}` for the six prompts as the web chat sends them; the
+  sha256 of the rendered text, text)}` for the nine prompts as the web chat sends them; the
   eval runner records it. Chat turns themselves record no prompt version.
 - **`analyst_profile.md`** (ADR-103, GH #258) is the Analyst's text when `CHAT_READER_PROFILE`
   is on: `analyst.md` with its tool line replaced. `test_chat_prompt_files.py` fails if the two
   drift apart anywhere else, so change both together. Adding a prompt file also means the count
   in `.github/workflows/images.yml` and the name lists in `test_chat_prompt_files.py`,
   `test_evals_suite.py` and `test_evals_report.py`.
+- **`analyst_profile_genres.md`, `librarian_genres.md`, `critic_genres.md`** (ADR-112, GH #334) are
+  copies used when `CHAT_GENRE_SEARCH` is on. `test_chat_prompt_files.py` holds the only changes
+  allowed between each and its original: a change to an original goes into its copy too.
 - **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
   (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
   `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
@@ -950,6 +953,24 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 47 cases 
   `test/reader_profile_fakes.py`. Switched-on Analyst snapshot:
   `test/data/chat/adk_mesh_declarations_reader_profile.json`.
 - **Not built yet**: the eval's side of the switch (after PR #290).
+
+## Genre search (ADR-112, GH #334)
+- **Switch**: `CHAT_GENRE_SEARCH=on`, which counts only with `CHAT_READER_PROFILE=on`
+  (`switches.genre_search_on()`). Off by default; production sets neither. On: the search tools take
+  `target_genres`, the profile rates its genres, and the Analyst answers `TargetsWithGenres`. The
+  command-line Claude backend ignores it.
+- **Code**: `mcp.server.search_catalog` (the one search; `GENRE_FACTOR`), the `*_with_genres` tools
+  in `mcp/server.py`, `etl/genre_match.py` (how tags are compared; the SQL twin is
+  `mcp.server._genre_key_sql`), `style_vocab.reads.rank_tagged_works_for_genres`,
+  `agents/genre_list.py` (the Analyst's list and its seed), `agents/loaded_cache.py` (the cache it
+  shares with the style tags).
+- **Rules to keep**: a genre never removes a book; what the search without genres drops for an
+  exclusion stays dropped (`test_genre_search.py`, on generated catalogs).
+- **Tests**: `test_genre_*.py`, `test_style_reads_genres.py`, `test_reader_profile_genres.py`
+  (unit), `test/integration/test_genre_search_db.py` (CI). `test/unit/search_harness.py` runs the
+  real search without a database. Snapshots: `test/data/chat/adk_mesh_declarations_genre_search.json`
+  and, frozen from before the change, `search_statements_before_genres.json`.
+- **Not built yet**: the eval's side of the switch (after PR #324).
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
