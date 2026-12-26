@@ -55,6 +55,9 @@ def _replaying_hardcover(responses: list) -> tuple[md_scout.HardcoverScout, list
     return scout, queue
 
 
+NO_HITS = {"data": {"search": {"results": {"hits": []}}}}
+
+
 def _about(work: sb.WorkRow, scout) -> sb.HardcoverAnswer:
     watch = sb._Paced(scout, 0.0, lambda seconds: None, lambda: 0.0)
     return sb.ask_hardcover_about(work, scout, watch, now=lambda: NOW)
@@ -88,11 +91,14 @@ def test_a_recorded_book_in_two_series_is_found_with_hardcovers_own_id_and_both_
 
 
 def test_a_wrong_first_credit_does_not_starve_the_lookup_and_the_guard_still_judges_every_record():
-    """GH #304: a publisher credited as Author. Asked under it alone, Hardcover still finds
-    the book by its title and the guard refuses the record, because that credit is not among
-    its contributors. Under the real author the same record is accepted."""
+    """GH #304: a publisher credited as Author. Asked under it alone, Hardcover's title
+    search finds the book, which does not list that credit: since GH #230 the scout declines
+    the hit (the guard would refuse it whole) and asks again with the credit's name, which
+    no book of that title carries (answered here with no hits). Under the real author the
+    first search holds the book and it is accepted."""
     fixture = _fixture("hardcover_the_perfect_marriage")
-    scout, queue = _replaying_hardcover(fixture["hardcover_responses"] * 2)
+    search, book = fixture["hardcover_responses"]
+    scout, queue = _replaying_hardcover([search, NO_HITS, search, book])
     work = sb.WorkRow("The Perfect Marriage", ("A Publishing Corporation", "Jeneva Rose"))
 
     answer = _about(work, scout)
@@ -100,14 +106,13 @@ def test_a_wrong_first_credit_does_not_starve_the_lookup_and_the_guard_still_jud
     assert queue == []
     assert (answer.status, answer.asked_author, answer.book_id) == (sb.FOUND, "Jeneva Rose", 526732)
     assert answer.credits_asked == ("A Publishing Corporation", "Jeneva Rose")
-    assert answer.detail == (
-        "A Publishing Corporation: author: the title matches but none of the record's contributors is the author"
-    )
+    assert answer.detail == "A Publishing Corporation: no record"
 
-    # With the wrong credit only, the work is refused, never linked.
-    scout, _queue = _replaying_hardcover(fixture["hardcover_responses"])
+    # With the wrong credit only, the work is not found, never linked.
+    scout, queue = _replaying_hardcover([search, NO_HITS])
     alone = _about(sb.WorkRow("The Perfect Marriage", ("A Publishing Corporation",)), scout)
-    assert (alone.status, alone.series_links, alone.book_id) == (sb.REFUSED, None, None)
+    assert queue == []
+    assert (alone.status, alone.series_links, alone.book_id) == (sb.NO_RECORD, None, None)
 
 
 def test_two_credits_that_lead_to_two_accepted_books_are_ambiguous_and_nothing_is_linked():
@@ -202,7 +207,8 @@ def test_a_same_titled_record_that_lists_no_contributor_is_refused_and_nothing_i
         _hit(12, "Legacy", [], 3),
         _hit(13, "Legacy", ["James Kerr"], 500),
     ]
-    search = {"data": {"search": {"results": {"hits": hits}}}}
+    # `found`: the page holds every match, so the scout asks no second search (GH #230).
+    search = {"data": {"search": {"results": {"hits": hits, "found": len(hits)}}}}
     scout, queue = _replaying_hardcover([search, _series_book("Legacy", [], 900, "Someone Else's Saga", 4)])
     work = sb.WorkRow("Legacy", ("An Indie Author",))
 
@@ -364,11 +370,18 @@ def test_an_error_under_a_later_credit_fails_the_whole_answer():
     assert (answer.status, answer.asked_author, answer.series_links) == (sb.FAILED, "", None)
 
 
-def _refusing(part: str | None) -> tuple[md_scout.HardcoverScout, list[str]]:
+def _refusing(part: str | None, *, title_only_as_alias: bool = False) -> tuple[md_scout.HardcoverScout, list[str]]:
     """The real scout against a Hardcover that refuses every book request whose query asks
     for `part` (None: refuses none; "": refuses all) and answers the rest from the recording
-    of "Guards! Guards!". Returns the scout and the queries it sent."""
+    of "Guards! Guards!". `title_only_as_alias`: the hit carries that title only among its
+    alternative titles. Returns the scout and the queries it sent."""
     search, book = _fixture("hardcover_guards_guards")["hardcover_responses"]
+    if title_only_as_alias:
+        search = copy.deepcopy(search)
+        for hit in search["data"]["search"]["results"]["hits"]:
+            if hit["document"]["title"] == "Guards! Guards!":
+                hit["document"]["title"] = "Guards! Guards! The Play"
+                hit["document"]["alternative_titles"] = ["Guards! Guards!"]
     scout = md_scout.HardcoverScout(api_key="replayed")
     sent: list[str] = []
 
@@ -421,10 +434,13 @@ def test_a_refusal_the_scout_cannot_recover_the_series_links_from_is_still_a_fai
 
 def test_the_request_budget_counts_a_credit_at_the_scouts_real_worst_case():
     """The budget stops BEFORE a work whose worst case would pass it. The worst case is the
-    scout's own retry chain; this fails when that chain grows and the constant does not."""
-    scout, sent = _refusing("")
+    scout's own chain: two searches (GH #230: the first page does not hold the book by its
+    own title, here only by an alternative title) and the book request with its two retries.
+    This fails when that chain grows and the constant does not."""
+    scout, sent = _refusing("", title_only_as_alias=True)
     _about(sb.WorkRow("Guards! Guards!", ("Terry Pratchett",)), scout)
-    assert len(sent) == sb.WORST_REQUESTS_PER_CREDIT == 4
+    assert sum("search(" in query for query in sent) == 2
+    assert len(sent) == sb.WORST_REQUESTS_PER_CREDIT == 5
 
 
 def test_a_source_stands_behind_a_credit_by_the_write_paths_own_rule():
@@ -630,12 +646,13 @@ def test_the_run_stops_before_a_work_whose_worst_case_would_pass_the_request_bud
     askable = {work_id: work for work_id, work in WORKS.items() if work.authors}
     scout = FakeHardcover(HARDCOVER)
 
-    # Two works cost four requests; a third could cost three more (search, book, the retry).
-    outcome, answers, _clock = _ask(askable, scout, interval=0, max_requests=6)
+    # Two works cost four requests; a third could cost five more (two searches, the book
+    # request and its two retries): 9 would pass 7.
+    outcome, answers, _clock = _ask(askable, scout, interval=0, max_requests=7)
 
     assert sorted(answers) == [uid(1), uid(2)]
     assert (outcome.asked, outcome.requests) == (2, 4)
-    assert outcome.stopped == "the request budget (--max-requests 6) is used up"
+    assert outcome.stopped == "the request budget (--max-requests 7) is used up"
     assert scout.requests == 4  # nothing was sent past the stop
 
 
@@ -1211,6 +1228,7 @@ def test_the_dry_run_asks_open_library_only_about_the_work_that_disagrees_and_wr
         "open_library_requests": 1,
         "works_asked_this_run": 4,
         "answers_reused": 0,
+        "answers_asked_again_older_lookup": 0,
         "checkpoint": str(tmp_path / "answers.jsonl"),
         "checkpoint_database": "localhost:5432/catalog",
         "request_interval": 0.0,
@@ -1540,3 +1558,94 @@ def test_the_apply_needs_the_reviewed_reports_exact_bytes_and_its_database(cli, 
     monkeypatch.setattr(sb, "DatabaseManager", lambda: elsewhere)
     assert cli["run"]("--apply", "--report", str(report), "--expect-report-sha256", sha) == 1
     assert "was generated against localhost:5432/catalog, not localhost:5432/another" in capsys.readouterr().out
+
+
+# --- answers from an older Hardcover lookup (GH #230, review of PR #331) ----------------------------
+
+
+def _old_line(path, work_id: str, work: sb.WorkRow, answer: sb.HardcoverAnswer, **stamp) -> None:
+    """A Hardcover line as a checkpoint written before the lookup was versioned holds it."""
+    entry = {"source": "hardcover", "work_id": work_id, "title": work.title, "authors": list(work.authors)}
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({**entry, **stamp, "answer": answer.to_json()}) + "\n")
+
+
+def test_a_hardcover_answer_from_an_older_lookup_loads_and_is_asked_again(tmp_path):
+    """An answer the scout gave before GH #230 (a refused same-titled book, an accepted
+    comic) must not stand: it is asked again and overwritten. The file still opens, and Open
+    Library's answers, whose lookup did not change, are still used."""
+    path = tmp_path / "answers.jsonl"
+    work = WORKS[uid(1)]
+    old = _found(_link(2001, "Cradle", 1), author="Will Wight")
+    sb.Checkpoint.open(str(path), DATABASE)  # writes the header
+    _old_line(path, uid(1), work, old)
+    _old_line(path, uid(2), WORKS[uid(2)], old, lookup_version=1)
+
+    reopened = sb.Checkpoint.open(str(path), DATABASE)
+
+    assert reopened.hardcover(uid(1), work) is None
+    assert reopened.hardcover(uid(2), WORKS[uid(2)]) is None
+    assert reopened.older_lookup(uid(1), work) and reopened.older_lookup(uid(2), WORKS[uid(2)])
+    second = sb.OpenLibraryAnswer(sb.NO_RECORD, asked_author="Will Wight", asked_at=NOW)
+    reopened.add_open_library(uid(1), work, second)
+    assert reopened.open_library(uid(1), work, old) == second
+
+    fresh = _found(_link(2001, "Cradle", 1), author="Will Wight")
+    reopened.add_hardcover(uid(1), work, fresh)
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["lookup_version"] == (
+        md_scout.HARDCOVER_LOOKUP_VERSION
+    )
+    again = sb.Checkpoint.open(str(path), DATABASE)
+    assert again.hardcover(uid(1), work) == fresh
+    assert not again.older_lookup(uid(1), work)
+    assert not again.older_lookup(uid(3), WORKS[uid(3)])  # nothing kept is not "older"
+
+
+def test_the_lookup_version_is_bumped_by_the_same_title_fix():
+    assert md_scout.HARDCOVER_LOOKUP_VERSION == 2
+
+
+def test_the_dry_run_asks_again_every_answer_of_an_older_lookup_and_says_how_many(cli, tmp_path, capsys):
+    """A checkpoint written before GH #230 holds no lookup stamp. The next run opens it, asks
+    Hardcover again about every work in it, and the summary says how many."""
+    code, _report = _dry_run(cli, tmp_path, "first.json")
+    assert code == 0
+    checkpoint = tmp_path / "answers.jsonl"
+    lines = checkpoint.read_text(encoding="utf-8").splitlines()
+    unstamped = [lines[0]]
+    for line in lines[1:]:
+        entry = json.loads(line)
+        entry.pop("lookup_version", None)
+        unstamped.append(json.dumps(entry))
+    checkpoint.write_text("\n".join(unstamped) + "\n", encoding="utf-8")
+    cli["hardcover"].asked.clear()
+    capsys.readouterr()
+
+    code, report = _dry_run(cli, tmp_path, "second.json")
+
+    out = capsys.readouterr().out
+    assert code == 0
+    assert len(cli["hardcover"].asked) == 4
+    run = json.loads(report.read_text(encoding="utf-8"))["summary"]["run"]
+    assert (run["answers_reused"], run["answers_asked_again_older_lookup"], run["works_asked_this_run"]) == (0, 4, 4)
+    assert "4 kept answers predate the current Hardcover lookup and are asked again" in out
+    assert "asked again because they predate the current Hardcover lookup: 4" in out
+
+
+def test_a_hardcover_record_whose_lookup_did_not_finish_fails_the_work():
+    """PR #331 review (Codex): the scout keeps page 1's pick when its second search gets no
+    answer (`lookup_incomplete`). The backfill must not keep that as the work's answer."""
+    fixture = _fixture("hardcover_guards_guards")
+    search, book = fixture["hardcover_responses"]
+    scout, _queue = _replaying_hardcover([search, book])
+    real_search = scout.search
+
+    def partial(title, author, **kwargs):
+        return {**real_search(title, author, **kwargs), "lookup_incomplete": True}
+
+    scout.search = partial
+
+    answer = _about(sb.WorkRow("Guards! Guards!", ("Terry Pratchett",)), scout)
+
+    assert (answer.status, answer.series_links, answer.book_id) == (sb.FAILED, None, None)
+    assert "did not finish" in answer.detail

@@ -258,9 +258,17 @@ def test_a_work_with_one_author_credit_is_one_full_pass_and_no_choosing(monkeypa
     assert two_phase.complete_edition(work_id, "ebook") == "done"
 
     # Exactly the call the pass made before it knew about several credits, plus the keyword
-    # that keeps another edition's page count out and the source the fill cannot do without.
+    # that keeps another edition's page count out, the source the fill cannot do without, and
+    # no Hardcover lookup by another source's ISBN (GH #230: the sweep's paced arithmetic).
     assert scout_mgr.method_calls == [
-        call.enrich(title=BOOK, author=REAL_AUTHOR, format="ebook", edition_only=True, must_answer=("HardcoverScout",))
+        call.enrich(
+            title=BOOK,
+            author=REAL_AUTHOR,
+            format="ebook",
+            edition_only=True,
+            must_answer=("HardcoverScout",),
+            bounce=False,
+        )
     ]
     assert [kwargs["isbn_13"] for kwargs in merged] == ["9780000000001"]
 
@@ -274,7 +282,14 @@ def test_only_author_credits_count_and_each_name_once(monkeypatch, merged):
 
     # One name: the one-credit path, under that name.
     assert scout_mgr.method_calls == [
-        call.enrich(title=BOOK, author=REAL_AUTHOR, format="ebook", edition_only=True, must_answer=("HardcoverScout",))
+        call.enrich(
+            title=BOOK,
+            author=REAL_AUTHOR,
+            format="ebook",
+            edition_only=True,
+            must_answer=("HardcoverScout",),
+            bounce=False,
+        )
     ]
     assert merged == []
 

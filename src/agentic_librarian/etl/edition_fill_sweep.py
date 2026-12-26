@@ -747,16 +747,18 @@ def _enqueue(row: PlannedRow, schedule_time: datetime | None) -> None:
 #
 # The default interval, by arithmetic from the code (requests as the scout sends them,
 # scouts/metadata_scout.py after PR #318; not measured):
-# - a fill as usual: 2 Hardcover requests (the search, the book);
+# - a fill as usual: 2 Hardcover requests (the search, the book); 3 when the first search
+#   page does not hold the book by its own title and the author (GH #230, the second search);
 # - a fill at the worst: under each of up to 3 Author credits
-#   (two_phase.MAX_AUTHOR_CREDITS_ASKED), 1 search and up to 5 book requests (a book query
+#   (two_phase.MAX_AUTHOR_CREDITS_ASKED), 2 searches and up to 5 book requests (a book query
 #   Hardcover refuses is asked again with fewer parts; five for an audiobook: every part,
 #   without the unlabelled editions, without series, without audio, plain; three for another
-#   format). 3 x 6 = 18;
-# - at 30 s two fills start a minute: 4 requests a minute as usual and 36 at the worst, of
-#   the 60. Even in a minute when every fill is the worst case the app keeps 24 (a reader
-#   adding a book costs 2). At 10 s, the hand-run of 2026-12-25 that went through, it is 12
-#   as usual and 108 at the worst.
+#   format). 3 x 7 = 21. The fill asks for no book by another source's ISBN (`collect(...,
+#   bounce=False)`): a Hardcover record another source contradicts is left out;
+# - at 30 s two fills start a minute: 4 requests a minute as usual and 42 at the worst, of
+#   the 60. Even in a minute when every fill is the worst case the app keeps 18 (a reader
+#   adding a book costs 2 or 3). At 10 s, the hand-run of 2026-12-25 that went through, it is
+#   12 as usual and 126 at the worst.
 # The queue's concurrency no longer sets the rate: with one fill due every 30 s, four run
 # together only when fills take longer than a minute and a half each.
 #
@@ -771,12 +773,13 @@ def _enqueue(row: PlannedRow, schedule_time: datetime | None) -> None:
 #   2026-12-25. Those are the fills the rule above is for: rate-limited, they store nothing
 #   and are delivered again.
 #   While Hardcover refuses everything, that is 6 deliveries x 4 sends = 24 sends a fill,
-#   48 a minute at two fills a minute: more than the 36 above, still under the 60. Whether
+#   48 a minute at two fills a minute: more than the 42 above, still under the 60. Whether
 #   Hardcover counts a refused request toward its limit is not known.
 #
 # The shortest interval the tool accepts is 10 s. The interval is not in the reviewed report,
 # so nothing else checks it; 10 s is the shortest a sweep has gone through at (by hand, on
-# 2026-12-25: 12 requests a minute as usual, 108 at the worst), and it is the longest one
+# 2026-12-25: 12 requests a minute as usual, 108 at the worst then and 126 since GH #230),
+# and it is the longest one
 # enqueue can take (a 5 s deadline and one more try), so a fill's start time is never
 # already past because the enqueues before it were slow.
 #
@@ -790,7 +793,7 @@ def _enqueue(row: PlannedRow, schedule_time: datetime | None) -> None:
 # machine), and a start time that is past all the same is, as far as is known, run at once.
 HARDCOVER_REQUESTS_PER_MINUTE = 60
 FILL_USUAL_HARDCOVER_REQUESTS = 2
-FILL_WORST_HARDCOVER_REQUESTS = 18
+FILL_WORST_HARDCOVER_REQUESTS = 21
 DEFAULT_INTERVAL_SECONDS = 30
 MIN_INTERVAL_SECONDS = 10
 CLOCK_NOTE_SECONDS = 10
