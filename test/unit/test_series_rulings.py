@@ -1,0 +1,1147 @@
+"""GH #300: the owner's rulings on series, planned by the links backfill (ADR-110), without a
+database or a network.
+
+The rulings share the corrections file and its gate (`--corrections`, the dry run, the
+reviewed report, the SHA-256-pinned apply). Each case here is one way a ruling could change
+the wrong row, be undone by the next run, or be applied after the database moved under it.
+The four kinds are the owner's own cases from the backfill's review, told here with invented
+books:
+
+1. a book whose sources did not agree, with no series row yet (`link`);
+2. the owner's name for a series whose sources name it differently (`name`);
+3. two rows that are one series (`merge`);
+4. a row that is not a series for this catalog's purposes (`not_a_series`).
+
+CI executes the dry-run -> apply round trip against Postgres in test_series_rulings_db.py."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from datetime import UTC, datetime
+from decimal import Decimal
+from uuid import UUID, uuid5
+
+import pytest
+
+from agentic_librarian.etl import series_backfill as sb
+from agentic_librarian.etl.merge_repair import PlanError, RepairRefusedError, ReportError
+from agentic_librarian.series import service
+from agentic_librarian.series.names import HARDCOVER, OPERATOR, TITLE_LABEL
+from agentic_librarian.series.service import SeriesRow
+
+WRITER, OTHER_WRITER = "Rhea Calloway", "Tomas Brandvold"
+EARLY = datetime(2026, 1, 1, tzinfo=UTC)
+
+
+def uid(n: int) -> str:
+    return str(UUID(int=n))
+
+
+def sid(n: int) -> str:
+    """A stored series row's id (kept apart from the works' ids)."""
+    return str(UUID(int=1000 + n))
+
+
+def ruled_id(work_id: str, key: str, n: int = 0) -> str:
+    """The id the plan gives the series row a `link` ruling creates."""
+    return str(uuid5(sb._NEW_SERIES_NAMESPACE, f"ruling:{work_id}:{key}:{n}"))
+
+
+def work(title: str, *authors: str) -> sb.WorkRow:
+    return sb.WorkRow(title, tuple(sorted(authors or (WRITER,))))
+
+
+def row(
+    n: int,
+    name: str,
+    key: str,
+    hardcover_id: int | None = None,
+    *,
+    aliases=(),
+    alias_hc=(),
+    owner_named=False,
+    not_a_series=False,
+) -> SeriesRow:
+    return SeriesRow(
+        UUID(sid(n)),
+        name,
+        key,
+        tuple(aliases),
+        hardcover_id,
+        frozenset(),
+        EARLY,
+        tuple(alias_hc),
+        owner_named,
+        not_a_series,
+    )
+
+
+def stored(n: int, position, *, source=HARDCOVER, agreed_with=None, end=None) -> sb.LinkRow:
+    place = None if position is None else Decimal(str(position))
+    return sb.LinkRow(
+        UUID(sid(n)),
+        place,
+        None if end is None else Decimal(str(end)),
+        None if position is None else (f"{position}-{end}" if end is not None else str(position)),
+        end is not None,
+        source,
+        agreed_with,
+    )
+
+
+def raw(series_id: int, name: str, position) -> dict:
+    return {
+        "series_id": series_id,
+        "name": name,
+        "position": position,
+        "details": None if position is None else str(position),
+        "compilation": False,
+        "featured": False,
+        "books_count": None,
+        "primary_books_count": None,
+        "is_completed": None,
+    }
+
+
+def found(*links: dict, author: str = WRITER, book_id: int = 9000) -> sb.HardcoverAnswer:
+    return sb.HardcoverAnswer(
+        sb.FOUND,
+        asked_author=author,
+        credits_asked=(author,),
+        book_id=book_id,
+        record_title="",
+        series_links=tuple(links),
+        asked_at="2026-12-25T12:00:00+00:00",
+        contributors=(author,),
+    )
+
+
+def no_record(author: str = WRITER) -> sb.HardcoverAnswer:
+    return sb.HardcoverAnswer(sb.NO_RECORD, credits_asked=(author,), asked_at="2026-12-25T12:00:00+00:00")
+
+
+def no_series_at_open_library(author: str = WRITER) -> sb.OpenLibraryAnswer:
+    return sb.OpenLibraryAnswer(
+        sb.FOUND,
+        asked_author=author,
+        record={"work_key": "/works/OL1W", "work": [], "editions": []},
+        subjects=("Fiction",),
+        asked_at="2026-12-25T12:05:00+00:00",
+    )
+
+
+def answer(work_id: str, row_: sb.WorkRow, hardcover: sb.HardcoverAnswer, second=None) -> sb.Answer:
+    return sb.Answer(work_id, row_.title, row_.authors, hardcover, second)
+
+
+def link_ruling(work_id: str, hardcover: int | None, place: str, name: str) -> sb.Ruling:
+    return sb.Ruling(sb.LINK_RULING, "-" if hardcover is None else f"hardcover:{hardcover}", work_id, place, name)
+
+
+def name_ruling(ref: str, name: str) -> sb.Ruling:
+    return sb.Ruling(sb.NAME_RULING, ref, name=name)
+
+
+def merge_ruling(ref: str, into: str) -> sb.Ruling:
+    return sb.Ruling(sb.MERGE_RULING, ref, into=into)
+
+
+def not_a_series(ref: str) -> sb.Ruling:
+    return sb.Ruling(sb.NOT_A_SERIES_RULING, ref)
+
+
+def rulings_only(works, series=(), links=None, *rulings, corrections=()) -> sb.Plan:
+    """A `--corrections-only` plan: no source is asked."""
+    return sb.plan_backfill(
+        sb.Catalog(works, tuple(series), links or {}),
+        sb.PlanInputs((), tuple(corrections), sb.CORRECTIONS_ONLY, tuple(rulings)),
+    )
+
+
+def with_answers(works, answers: dict, series=(), links=None, rulings=(), corrections=()) -> sb.Plan:
+    recorded = tuple(
+        answer(work_id, works[work_id], *(given if isinstance(given, tuple) else (given,)))
+        for work_id, given in answers.items()
+    )
+    return sb.plan_backfill(
+        sb.Catalog(works, tuple(series), links or {}), sb.PlanInputs(recorded, tuple(corrections), sb.LINKS, rulings)
+    )
+
+
+def again(plan: sb.Plan) -> sb.Plan:
+    """The same inputs planned against the catalog the plan leaves: what the next run sees."""
+    return sb.plan_backfill(plan.after, plan.inputs)
+
+
+def rows_after(plan: sb.Plan) -> dict[str, SeriesRow]:
+    return {str(r.id): r for r in plan.after.series}
+
+
+def kinds(plan: sb.Plan) -> list[str]:
+    return [token[0] for token in plan.operations()]
+
+
+def ops(plan: sb.Plan, name: str) -> list[tuple]:
+    return [token for token in plan.operations() if token[0] == name]
+
+
+def entries(plan: sb.Plan) -> list[str]:
+    return [entry["operation"] for entry in plan.sections["rulings"]]
+
+
+# --- reading the file ------------------------------------------------------------------------------
+
+
+def test_the_operator_file_holds_rulings_beside_corrections_and_prints_each_line_back():
+    content = f"""
+    # Oath of Ash and Crown of Ash: the owner read both covers (2026-12-25)
+    link {uid(1).upper()} hardcover:04521 1 Ember Vow Duet
+    link {uid(2)} hardcover:4521 2   Ember   Vow Duet
+    link {uid(3)} - 1-3 Tide Tales
+    name hardcover:8800 The Glass Coast
+    merge {sid(1)} into hardcover:7001
+    MERGE hardcover:4199 INTO {sid(2).upper()}
+    not_a_series hardcover:6100
+    set {uid(4)} {sid(2)} 2
+    remove {uid(5)} {sid(2)}
+    """
+
+    corrections, rulings = sb.parse_operator_file(content)
+
+    assert corrections == (sb.Correction(sb.SET, uid(4), sid(2), "2"), sb.Correction(sb.REMOVE, uid(5), sid(2)))
+    assert rulings == (
+        sb.Ruling(sb.LINK_RULING, "hardcover:4521", uid(1), "1", "Ember Vow Duet"),
+        sb.Ruling(sb.LINK_RULING, "hardcover:4521", uid(2), "2", "Ember Vow Duet"),
+        sb.Ruling(sb.LINK_RULING, "-", uid(3), "1-3", "Tide Tales"),
+        sb.Ruling(sb.NAME_RULING, "hardcover:8800", name="The Glass Coast"),
+        sb.Ruling(sb.MERGE_RULING, sid(1), into="hardcover:7001"),
+        sb.Ruling(sb.MERGE_RULING, "hardcover:4199", into=sid(2)),
+        sb.Ruling(sb.NOT_A_SERIES_RULING, "hardcover:6100"),
+    )
+    assert [ruling.line() for ruling in rulings] == [
+        f"link {uid(1)} hardcover:4521 1 Ember Vow Duet",
+        f"link {uid(2)} hardcover:4521 2 Ember Vow Duet",
+        f"link {uid(3)} - 1-3 Tide Tales",
+        "name hardcover:8800 The Glass Coast",
+        f"merge {sid(1)} into hardcover:7001",
+        f"merge hardcover:4199 into {sid(2)}",
+        "not_a_series hardcover:6100",
+    ]
+    # Every line it prints is a line it reads as the same ruling.
+    assert sb.parse_operator_file("\n".join(r.line() for r in rulings))[1] == rulings
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"link {uid(1)} 4521 1 Ember Vow Duet",  # a bare number could be a position: say hardcover:
+        f"link {uid(1)} hardcover:x 1 Ember Vow Duet",
+        f"link {uid(1)} hardcover:0 1 Ember Vow Duet",
+        f"link {uid(1)} - 1",  # no name
+        f"link {uid(1)} - two Ember Vow Duet",
+        f"link {uid(1)} - 3-1 Ember Vow Duet",
+        "link not-a-uuid - 1 Ember Vow Duet",
+        "name hardcover:8800",
+        f"name {sid(1)}",
+        "name 8800 The Glass Coast",
+        f"merge {sid(1)} {sid(2)}",
+        f"merge {sid(1)} into",
+        f"merge {sid(1)} onto {sid(2)}",
+        f"merge {sid(1)} into {sid(1)}",
+        "merge hardcover:4199 into hardcover:4199",
+        "not_a_series",
+        "not_a_series hardcover:6100 BookShots",
+        f"rename {sid(1)} The Glass Coast",
+        f"link {uid(1)} - 1 Ember Vow Duet\nlink {uid(1)} - 1 Ember Vow Duet",
+    ],
+)
+def test_a_rulings_line_the_parser_does_not_read_refuses(line):
+    with pytest.raises(PlanError):
+        sb.parse_operator_file(line)
+
+
+def test_the_corrections_reader_refuses_a_file_with_rulings_rather_than_drop_them():
+    with pytest.raises(PlanError, match="ruling"):
+        sb.parse_corrections_file("not_a_series hardcover:6100")
+
+
+# --- 1. a book whose sources did not agree, and no series row exists yet --------------------------
+
+
+def _ember_vow():
+    return {uid(1): work("Oath of Ash (Ember Vow, #1)"), uid(2): work("Crown of Ash (Ember Vow, #2)")}
+
+
+def test_a_link_ruling_creates_the_series_row_under_hardcovers_id_and_links_both_books():
+    works = _ember_vow()
+    rulings = (link_ruling(uid(1), 4521, "1", "Ember Vow Duet"), link_ruling(uid(2), 4521, "2", "Ember Vow Duet"))
+
+    plan = rulings_only(works, (), None, *rulings)
+
+    created = ruled_id(uid(1), "ember vow duet")
+    assert plan.operations() == sorted(
+        [
+            ("create_ruled_series", created, "4521|ember vow duet|Ember Vow Duet"),
+            (
+                "add_operator_link",
+                uid(1),
+                created,
+                "4521|ember vow duet|Ember Vow Duet",
+                "1|-|1|single|operator|-",
+                f"Oath of Ash (Ember Vow, #1)|{WRITER}",
+            ),
+            (
+                "add_operator_link",
+                uid(2),
+                created,
+                "4521|ember vow duet|Ember Vow Duet",
+                "2|-|2|single|operator|-",
+                f"Crown of Ash (Ember Vow, #2)|{WRITER}",
+            ),
+        ]
+    )
+    (new,) = plan.after.series
+    # The owner's name, Hardcover's id: a later Hardcover answer for 4521 joins this row.
+    assert (str(new.id), new.name, new.match_key, new.hardcover_series_id, new.owner_named, new.not_a_series) == (
+        created,
+        "Ember Vow Duet",
+        "ember vow duet",
+        4521,
+        True,
+        False,
+    )
+    assert plan.after.links == {
+        uid(1): (sb.LinkRow(UUID(created), Decimal(1), None, "1", False, OPERATOR, None),),
+        uid(2): (sb.LinkRow(UUID(created), Decimal(2), None, "2", False, OPERATOR, None),),
+    }
+    first, second = plan.sections["rulings"]
+    assert first == {
+        "line": f"link {uid(1)} hardcover:4521 1 Ember Vow Duet",
+        "kind": "link",
+        "work_id": uid(1),
+        "title": "Oath of Ash (Ember Vow, #1)",
+        "authors": [WRITER],
+        "series_id": created,
+        "series": "Ember Vow Duet",
+        "hardcover_series_id": 4521,
+        "name_in_file": "Ember Vow Duet",
+        "new_series": True,
+        "before": None,
+        "after": sb.LinkRow(UUID(created), Decimal(1), None, "1", False, OPERATOR, None).to_json(),
+        "operation": "add_operator_link",
+    }
+    assert (second["new_series"], second["operation"]) == (False, "add_operator_link")
+
+    # The next run, with the same file: everything is in force and nothing is planned.
+    later = again(plan)
+    assert later.operations() == []
+    assert entries(later) == ["already_in_force", "already_in_force"]
+
+
+def test_a_later_dry_run_never_undoes_the_ruling_whatever_the_sources_now_say():
+    """The vote left the books with nothing (`no_two_agree`): the label says "Ember Vow",
+    Hardcover "Ember Vow Duet", Open Library neither. The owner ruled. Planned again with the
+    same answers, and with answers in which Hardcover now wins outright, nothing changes:
+    an operator's link outranks every source (`service.link_rank`)."""
+    works = _ember_vow()
+    hardcover = {
+        uid(1): (found(raw(4521, "Ember Vow Duet", 1)), no_series_at_open_library()),
+        uid(2): (found(raw(4521, "Ember Vow Duet", 3), book_id=9001), no_series_at_open_library()),
+    }
+    rulings = (link_ruling(uid(1), 4521, "1", "Ember Vow Duet"), link_ruling(uid(2), 4521, "2", "Ember Vow Duet"))
+
+    plan = with_answers(works, hardcover, rulings=rulings)
+
+    assert sorted(kinds(plan)) == ["add_operator_link", "add_operator_link", "create_ruled_series"]
+    assert [entry["outcome"] for entry in plan.report_only["no_two_agree"]] == ["no_two_agree", "no_two_agree"]
+    assert again(plan).operations() == []
+
+    # Hardcover alone now (no label to dispute it): its #3 for the second book is shown as a
+    # difference and never written over the owner's #2.
+    bare = {uid(1): work("Oath of Ash"), uid(2): work("Crown of Ash")}
+    after = sb.Catalog(bare, plan.after.series, plan.after.links)
+    recorded = tuple(answer(w, bare[w], hardcover[w][0]) for w in bare)
+    later = sb.plan_backfill(after, sb.PlanInputs(recorded, (), sb.LINKS, rulings))
+    assert later.operations() == []
+    assert [(e["work_id"], e["stored"]["position"], e["sources_say"]["position"]) for e in later.report_only[
+        "stored_link_differs"
+    ]] == [(uid(2), "2", "3")]  # fmt: skip
+
+
+def test_an_id_less_link_ruling_makes_a_row_the_authors_later_labels_join():
+    """A web serial Hardcover does not know. The ruled row has no Hardcover id; the next book
+    of the author whose title carries the label joins it by name (R2) instead of making a
+    second row."""
+    works = {uid(1): work("The Lantern Road"), uid(2): work("The Ferryman's Coin (Tide Tales, #3)")}
+
+    plan = with_answers(
+        works,
+        {uid(1): no_record(), uid(2): no_record()},
+        rulings=(link_ruling(uid(1), None, "2", "Tide Tales"),),
+    )
+
+    created = ruled_id(uid(1), "tide tales")
+    assert sorted(kinds(plan)) == ["add_operator_link", "create_ruled_series", "link"]
+    assert ops(plan, "link") == [("link", uid(2), created, "-|tide tales|Tide Tales", "3|-|3|single|title_label|-")]
+    assert [(str(r.id), r.hardcover_series_id, r.owner_named) for r in plan.after.series] == [(created, None, True)]
+    assert again(plan).operations() == []
+
+
+def test_a_link_ruling_to_a_row_that_exists_links_to_it_and_corrects_a_link_the_work_has():
+    works = {uid(1): work("Oath of Ash"), uid(2): work("Crown of Ash")}
+    series = [row(1, "Ember Vow Duet", "ember vow duet", 4521)]
+    links = {uid(2): (stored(1, 3),)}
+
+    plan = rulings_only(
+        works,
+        series,
+        links,
+        link_ruling(uid(1), 4521, "1", "Ember Vow Duet"),
+        link_ruling(uid(2), 4521, "2", "Ember Vow"),
+    )
+
+    assert kinds(plan) == ["add_operator_link", "correct_link"]
+    assert ops(plan, "correct_link")[0][4:6] == ("3|-|3|single|hardcover|-", "2|-|2|single|operator|-")
+    # The row's name is not changed by a link ruling (that is the name ruling's job); the
+    # report shows both, so a mistyped id is visible.
+    second = plan.sections["rulings"][1]
+    assert (second["series"], second["name_in_file"], second["new_series"]) == ("Ember Vow Duet", "Ember Vow", False)
+    assert rows_after(plan)[sid(1)].name == "Ember Vow Duet"
+
+
+@pytest.mark.parametrize(
+    ("ruling", "message"),
+    [
+        (link_ruling(uid(9), 4521, "1", "Ember Vow Duet"), "no such work"),
+        (link_ruling(uid(3), 4521, "1", "Ember Vow Duet"), "no Author credit"),
+        (link_ruling(uid(1), 4521, "999999", "Ember Vow Duet"), "out of range"),
+        (link_ruling(uid(1), 4521, "1", "!!!"), "no letter or digit"),
+        (link_ruling(uid(1), 6100, "1", "QuickReads"), "ruled not a series"),
+        (link_ruling(uid(1), None, "1", "QuickReads"), "ruled not a series"),
+    ],
+)
+def test_a_link_ruling_that_cannot_be_planned_refuses_the_whole_plan(ruling, message):
+    works = {uid(1): work("Oath of Ash"), uid(3): sb.WorkRow("An Anthology", ())}
+    series = [row(6, "QuickReads", "quickreads", 6100, not_a_series=True)]
+    with pytest.raises(PlanError, match=message):
+        rulings_only(works, series, None, ruling)
+
+
+# --- 2. the owner's name for a series the sources name differently ----------------------------------
+
+
+def _glass_coast():
+    works = {uid(1): work("Salt and Silver (The Glass Coast, #1)"), uid(2): work("Iron and Ink (The Glass Coast, #2)")}
+    series = [row(1, "A Tide of Lies", "tide of lies", 8800)]
+    links = {uid(1): (stored(1, 1),)}
+    return works, series, links
+
+
+def test_a_name_ruling_gives_hardcovers_row_the_owners_name_and_keeps_hardcovers_as_an_alias():
+    works, series, links = _glass_coast()
+
+    plan = rulings_only(works, series, links, name_ruling("hardcover:8800", "The Glass Coast"))
+
+    assert plan.operations() == [
+        (
+            "name_series",
+            sid(1),
+            "8800|tide of lies|A Tide of Lies|-|-|-|-",
+            "8800|glass coast|The Glass Coast|tide of lies|-|owner_named|-",
+        )
+    ]
+    named = rows_after(plan)[sid(1)]
+    # Still Hardcover's series (its id), under the owner's name, answering to both names.
+    assert (named.name, named.match_key, named.alias_keys, named.hardcover_series_id, named.owner_named) == (
+        "The Glass Coast",
+        "glass coast",
+        ("tide of lies",),
+        8800,
+        True,
+    )
+    assert plan.after.links == links  # no link is touched
+    assert plan.sections["rulings"] == [
+        {
+            "line": "name hardcover:8800 The Glass Coast",
+            "kind": "name",
+            "series_id": sid(1),
+            "before": {"name": "A Tide of Lies", "match_key": "tide of lies", "alias_keys": [], "owner_named": False},
+            "after": {
+                "name": "The Glass Coast",
+                "match_key": "glass coast",
+                "alias_keys": ["tide of lies"],
+                "owner_named": True,
+            },
+            "operation": "name_series",
+        }
+    ]
+    assert entries(again(plan)) == ["already_in_force"] and again(plan).operations() == []
+
+
+def test_after_a_name_ruling_hardcover_and_the_label_both_find_the_row_and_neither_renames_it():
+    works, series, links = _glass_coast()
+    plan = rulings_only(works, series, links, name_ruling("hardcover:8800", "The Glass Coast"))
+
+    # The next full dry run: Hardcover still calls it "A Tide of Lies"; the second book is
+    # one Hardcover does not know, so its label decides alone.
+    later = sb.plan_backfill(
+        plan.after,
+        sb.PlanInputs(
+            (
+                answer(uid(1), works[uid(1)], found(raw(8800, "A Tide of Lies", 1))),
+                answer(uid(2), works[uid(2)], no_record()),
+            ),
+            (),
+            sb.LINKS,
+            plan.inputs.rulings,
+        ),
+    )
+
+    assert later.operations() == [
+        ("link", uid(2), sid(1), "8800|glass coast|The Glass Coast", "2|-|2|single|title_label|-")
+    ]
+    assert rows_after(later)[sid(1)].name == "The Glass Coast"
+    assert len(later.after.series) == 1
+
+
+def test_when_no_row_exists_a_link_and_a_name_ruling_in_one_file_create_and_name_it():
+    """Case 2 when nothing was stored: the row is created under Hardcover's id and name, then
+    takes the owner's name, with Hardcover's as an alias. Kinds are planned in a fixed order
+    (link, name, merge, not a series), whatever the order of the lines."""
+    works = {uid(1): work("Salt and Silver (The Glass Coast, #1)")}
+    rulings = (name_ruling("hardcover:8800", "The Glass Coast"), link_ruling(uid(1), 8800, "1", "A Tide of Lies"))
+
+    plan = rulings_only(works, (), None, *rulings)
+
+    created = ruled_id(uid(1), "tide of lies")
+    assert sorted(kinds(plan)) == ["add_operator_link", "create_ruled_series", "name_series"]
+    named = rows_after(plan)[created]
+    assert (named.name, named.alias_keys, named.hardcover_series_id) == ("The Glass Coast", ("tide of lies",), 8800)
+    assert again(plan).operations() == []
+
+
+# --- 3. two rows that are one series ------------------------------------------------------------------
+
+
+def _hollow_kings():
+    """A label's own id-less row beside Hardcover's row of the duet."""
+    works = {
+        uid(1): work("Ashen Throne (Hollow Kings, #1)"),
+        uid(2): work("Ashen Crown"),
+        uid(3): work("Ashen Oath (Hollow Kings, #3)"),
+        uid(4): work("A Different Book", OTHER_WRITER),
+    }
+    series = [
+        row(1, "Hollow Kings", "hollow kings"),
+        row(2, "Hollow Kings Duet", "hollow kings duet", 7001),
+        row(3, "Lighthouse Keepers", "lighthouse keepers", 7300),
+    ]
+    links = {
+        uid(1): (stored(1, 1, source=TITLE_LABEL),),
+        uid(2): (stored(2, 2),),
+        uid(3): (stored(1, 3, source=TITLE_LABEL), stored(2, 3)),
+        uid(4): (stored(3, 1),),
+    }
+    return works, series, links
+
+
+def test_a_merge_moves_every_link_keeps_one_where_both_agree_and_removes_the_merged_row():
+    works, series, links = _hollow_kings()
+
+    plan = rulings_only(works, series, links, merge_ruling(sid(1), sid(2)))
+
+    assert plan.operations() == sorted(
+        [
+            ("merge_move_link", uid(1), sid(1), sid(2), "1|-|1|single|title_label|-"),
+            ("merge_drop_link", uid(3), sid(1), sid(2), "3|-|3|single|title_label|-", "3|-|3|single|hardcover|-"),
+            (
+                "merge_series",
+                sid(1),
+                "-|hollow kings|Hollow Kings|-|-|-|-",
+                sid(2),
+                "7001|hollow kings duet|Hollow Kings Duet|-|-|-|-",
+                "7001|hollow kings duet|Hollow Kings Duet|hollow kings|-|-|-",
+            ),
+        ]
+    )
+    after = rows_after(plan)
+    assert set(after) == {sid(2), sid(3)}  # the merged row is gone; nothing else is
+    assert after[sid(2)].alias_keys == ("hollow kings",)
+    assert after[sid(3)] == replace(series[2], author_keys=frozenset())
+    assert plan.after.links == {
+        uid(1): (replace(stored(1, 1, source=TITLE_LABEL), series_id=UUID(sid(2))),),
+        uid(2): (stored(2, 2),),
+        uid(3): (stored(2, 3),),
+        uid(4): (stored(3, 1),),  # another author's series: untouched
+    }
+    (entry,) = plan.sections["rulings"]
+    assert entry["operation"] == "merge_series"
+    assert entry["merged"] == {
+        "series_id": sid(1),
+        "name": "Hollow Kings",
+        "match_key": "hollow kings",
+        "alias_keys": [],
+        "hardcover_series_id": None,
+        "alias_hardcover_ids": [],
+    }
+    assert entry["survivor_after"]["alias_keys"] == ["hollow kings"]
+    assert [(e["work_id"], e["operation"]) for e in entry["links"]] == [(uid(1), "move"), (uid(3), "drop")]
+    assert entry["links"][1]["merged_link"]["source"] == TITLE_LABEL
+    assert entry["links"][1]["surviving_link"]["source"] == HARDCOVER
+
+
+def test_after_a_merge_the_merged_rows_name_joins_the_survivor_and_no_row_comes_back():
+    works, series, links = _hollow_kings()
+    plan = rulings_only(works, series, links, merge_ruling(sid(1), sid(2)))
+    works = {**works, uid(5): work("Ashen Ghosts (Hollow Kings, #4)")}
+
+    later = sb.plan_backfill(
+        sb.Catalog(works, plan.after.series, plan.after.links),
+        sb.PlanInputs((answer(uid(5), works[uid(5)], no_record()),), (), sb.LINKS, ()),
+    )
+
+    # A label of the merged row's name now finds the survivor (its alias), not a new row.
+    assert later.operations() == [
+        ("link", uid(5), sid(2), "7001|hollow kings duet|Hollow Kings Duet", "4|-|4|single|title_label|-")
+    ]
+
+
+def test_a_merge_line_naming_a_row_by_its_id_refuses_once_the_row_is_gone_and_says_why():
+    works, series, links = _hollow_kings()
+    plan = rulings_only(works, series, links, merge_ruling(sid(1), sid(2)))
+
+    with pytest.raises(PlanError, match="no such series row.*delete the line"):
+        again(plan)
+
+
+def test_two_hardcover_rows_of_one_series_merge_and_the_merged_id_finds_the_survivor_from_then_on():
+    """Hardcover keeps two rows named "The Falcon Trilogy" (ids 4100 and 4199)."""
+    works = {uid(1): work("The Falcon's Flight"), uid(2): work("The Falcon's Fall"), uid(3): work("The Falcon's End")}
+    series = [row(1, "The Falcon Trilogy", "falcon", 4100), row(2, "The Falcon Trilogy", "falcon", 4199)]
+    links = {uid(1): (stored(1, 1),), uid(2): (stored(2, 2),)}
+    ruling = merge_ruling("hardcover:4199", "hardcover:4100")
+
+    plan = rulings_only(works, series, links, ruling)
+
+    assert kinds(plan) == ["merge_move_link", "merge_series"]
+    survivor = rows_after(plan)[sid(1)]
+    assert (survivor.hardcover_series_id, survivor.alias_hardcover_ids, survivor.alias_keys) == (4100, (4199,), ())
+    # In force from then on (the merged row is named by its Hardcover id).
+    assert again(plan).operations() == [] and entries(again(plan)) == ["merge_in_force"]
+
+    # The next dry run: Hardcover files the third book under the merged id.
+    later = sb.plan_backfill(
+        plan.after,
+        sb.PlanInputs(
+            (answer(uid(3), works[uid(3)], found(raw(4199, "The Falcon Trilogy", 3), book_id=9003)),),
+            (),
+            sb.LINKS,
+            (ruling,),
+        ),
+    )
+    assert later.operations() == [
+        ("link", uid(3), sid(1), "4100|falcon|The Falcon Trilogy", "3|-|3|single|hardcover|-")
+    ]
+    assert len(later.after.series) == 1
+
+
+def test_three_rows_merge_into_one_and_a_survivor_without_an_id_takes_the_merged_rows():
+    """ "Iron Star Saga", "Iron Star" and "Copper Moon" are one series stored three times; the
+    owner keeps the label's id-less row "Iron Star" and folds both Hardcover rows into it."""
+    works = {uid(n): work(f"Iron Star Book {n}") for n in (1, 2, 3)}
+    series = [
+        row(1, "Iron Star", "iron star"),
+        row(2, "Iron Star Saga", "iron star", 5001, aliases=("iron star saga",)),
+        row(3, "Copper Moon", "copper moon", 5003),
+    ]
+    links = {uid(1): (stored(1, 1, source=TITLE_LABEL),), uid(2): (stored(2, 2),), uid(3): (stored(3, 4),)}
+    rulings = (merge_ruling("hardcover:5001", sid(1)), merge_ruling("hardcover:5003", sid(1)))
+
+    plan = rulings_only(works, series, links, *rulings)
+
+    survivor = rows_after(plan)[sid(1)]
+    assert set(rows_after(plan)) == {sid(1)}
+    # It had no Hardcover id: it takes the first merged row's as its own, the next as an alias.
+    assert (survivor.hardcover_series_id, survivor.alias_hardcover_ids) == (5001, (5003,))
+    assert survivor.alias_keys == ("iron star saga", "copper moon")
+    assert {link.series_id for links_ in plan.after.links.values() for link in links_} == {UUID(sid(1))}
+    assert entries(again(plan)) == ["merge_in_force", "merge_in_force"]
+
+
+def test_a_merged_link_that_outranks_the_survivors_replaces_it():
+    works = {uid(1): work("Ashen Throne")}
+    series = [row(1, "Hollow Kings", "hollow kings"), row(2, "Hollow Kings Duet", "hollow kings duet", 7001)]
+    links = {uid(1): (stored(1, 1, source=OPERATOR), stored(2, 1))}
+
+    plan = rulings_only(works, series, links, merge_ruling(sid(1), sid(2)))
+
+    assert ops(plan, "merge_replace_link") == [
+        ("merge_replace_link", uid(1), sid(1), sid(2), "1|-|1|single|operator|-", "1|-|1|single|hardcover|-")
+    ]
+    assert plan.after.links[uid(1)] == (replace(stored(1, 1, source=OPERATOR), series_id=UUID(sid(2))),)
+
+
+def test_a_work_at_different_positions_of_the_two_rows_blocks_that_merge_and_nothing_of_it_is_planned():
+    works, series, links = _hollow_kings()
+    links = {**links, uid(3): (stored(1, 3, source=TITLE_LABEL), stored(2, 2))}
+    rulings = (merge_ruling(sid(1), sid(2)), name_ruling(sid(3), "The Lighthouse Keepers"))
+
+    plan = rulings_only(works, series, links, *rulings)
+
+    # The other ruling in the file is planned; the merge is not, and is listed.
+    assert kinds(plan) == ["name_series"]
+    assert entries(plan) == ["name_series", "merge_blocked"]
+    (blocked,) = plan.report_only["merges_blocked"]
+    assert blocked["line"] == f"merge {sid(1)} into {sid(2)}"
+    assert blocked["conflicts"] == [
+        {
+            "work_id": uid(3),
+            "title": "Ashen Oath (Hollow Kings, #3)",
+            "merged_link": stored(1, 3, source=TITLE_LABEL).to_json(),
+            "surviving_link": stored(2, 2).to_json(),
+        }
+    ]
+    assert "different positions" in blocked["reason"]
+    assert set(rows_after(plan)) == {sid(1), sid(2), sid(3)}
+
+
+@pytest.mark.parametrize(
+    ("ruling", "message"),
+    [
+        (merge_ruling(sid(9), sid(2)), "no such series row"),
+        (merge_ruling("hardcover:9999", sid(2)), "no series row holds Hardcover id 9999"),
+        (merge_ruling(sid(2), "hardcover:7001"), "into itself"),
+    ],
+)
+def test_a_merge_that_cannot_be_planned_refuses(ruling, message):
+    works, series, links = _hollow_kings()
+    with pytest.raises(PlanError, match=message):
+        rulings_only(works, series, links, ruling)
+
+
+def test_a_merge_with_a_row_ruled_not_a_series_is_blocked():
+    works, series, links = _hollow_kings()
+    series = [*series[:2], replace(series[2], not_a_series=True)]
+    links = {key: value for key, value in links.items() if key != uid(4)}
+
+    plan = rulings_only(works, series, links, merge_ruling(sid(3), sid(2)))
+
+    assert plan.operations() == []
+    assert "ruled not a series" in plan.report_only["merges_blocked"][0]["reason"]
+
+
+# --- 4. a row that is not a series for this catalog ---------------------------------------------------
+
+
+def _quickreads():
+    works = {
+        uid(1): work("A Short Thriller"),
+        uid(2): work("Another Short Thriller (QuickReads, #4)"),
+        uid(3): work("Night Harbour"),
+    }
+    series = [row(6, "QuickReads", "quickreads", 6100), row(7, "Harbour Nights", "harbour nights", 6200)]
+    links = {uid(1): (stored(6, 12),), uid(2): (stored(6, 4, source=TITLE_LABEL),), uid(3): (stored(7, 1),)}
+    return works, series, links
+
+
+def test_not_a_series_removes_every_link_to_the_row_and_marks_it_and_nothing_else():
+    works, series, links = _quickreads()
+
+    plan = rulings_only(works, series, links, not_a_series("hardcover:6100"))
+
+    assert plan.operations() == sorted(
+        [
+            ("unlink_not_a_series", uid(1), sid(6), "6100|quickreads|QuickReads", "12|-|12|single|hardcover|-"),
+            ("unlink_not_a_series", uid(2), sid(6), "6100|quickreads|QuickReads", "4|-|4|single|title_label|-"),
+            ("not_a_series", sid(6), "6100|quickreads|QuickReads|-|-|-|-"),
+        ]
+    )
+    after = rows_after(plan)
+    # The row stays, so its Hardcover id and names are still recognised.
+    assert after[sid(6)].not_a_series is True and after[sid(6)].hardcover_series_id == 6100
+    assert after[sid(7)] == replace(series[1], author_keys=frozenset())
+    assert plan.after.links == {uid(3): (stored(7, 1),)}
+    (entry,) = plan.sections["rulings"]
+    # Every removed link in full: what an undo puts back.
+    assert entry["links_removed"] == [
+        {"work_id": uid(1), "title": "A Short Thriller", **stored(6, 12).to_json()},
+        {"work_id": uid(2), "title": "Another Short Thriller (QuickReads, #4)", **stored(6, 4, source=TITLE_LABEL).to_json()},
+    ]  # fmt: skip
+    assert entries(again(plan)) == ["already_in_force"] and again(plan).operations() == []
+
+
+def test_after_not_a_series_neither_hardcover_nor_a_label_brings_a_link_back_and_both_are_listed():
+    works, series, links = _quickreads()
+    plan = rulings_only(works, series, links, not_a_series(sid(6)))
+    works = {**works, uid(4): work("A Third Short Thriller (QuickReads, #9)")}
+
+    later = sb.plan_backfill(
+        sb.Catalog(works, plan.after.series, plan.after.links),
+        sb.PlanInputs(
+            (
+                answer(uid(1), works[uid(1)], found(raw(6100, "QuickReads", 12), raw(6300, "Detective Mara", 2))),
+                answer(uid(2), works[uid(2)], no_record()),
+                answer(uid(4), works[uid(4)], no_record()),
+            ),
+            (),
+            sb.LINKS,
+            plan.inputs.rulings,
+        ),
+    )
+
+    # Only the book's other series is written; no second QuickReads row is made.
+    assert kinds(later) == ["create_series", "link"]
+    assert ops(later, "link")[0][1] == uid(1)
+    assert {(e["work_id"], e["series"]) for e in later.report_only["held_back_not_a_series"]} == {
+        (uid(1), "QuickReads"),
+        (uid(2), "QuickReads"),
+        (uid(4), "QuickReads"),
+    }
+    assert sum(1 for r in later.after.series if r.match_key == "quickreads") == 1
+
+
+def test_a_file_that_links_a_work_to_a_series_and_rules_it_not_a_series_refuses():
+    works, series, links = _quickreads()
+    with pytest.raises(PlanError, match="not a series"):
+        rulings_only(
+            works,
+            series,
+            links,
+            not_a_series(sid(6)),
+            corrections=(sb.Correction(sb.SET, uid(3), sid(6), "1"),),
+        )
+    with pytest.raises(PlanError, match="not a series"):
+        rulings_only(works, series, links, link_ruling(uid(3), 6100, "1", "QuickReads"), not_a_series(sid(6)))
+
+
+def test_a_correction_to_a_row_already_ruled_not_a_series_refuses():
+    works, series, links = _quickreads()
+    series = [replace(series[0], not_a_series=True), series[1]]
+    links = {uid(3): links[uid(3)]}
+    with pytest.raises(PlanError, match="ruled not a series"):
+        rulings_only(works, series, links, corrections=(sb.Correction(sb.SET, uid(1), sid(6), "1"),))
+
+
+# --- the report and the gate --------------------------------------------------------------------------
+
+
+EVERY_KIND = (
+    link_ruling(uid(6), 4521, "1", "Ember Vow Duet"),
+    name_ruling("hardcover:7300", "The Lighthouse Keepers"),
+    merge_ruling(sid(1), "hardcover:7001"),
+    not_a_series("hardcover:6100"),
+)
+
+
+def _catalog_of_every_kind() -> sb.Catalog:
+    works, series, links = _hollow_kings()
+    works = {**works, uid(6): work("Oath of Ash (Ember Vow, #1)")}
+    series = [*series, row(6, "QuickReads", "quickreads", 6100)]
+    links = {**links, uid(2): (stored(2, 2), stored(6, 3))}
+    return sb.Catalog(works, tuple(series), links)
+
+
+def _every_kind() -> sb.Plan:
+    return sb.plan_backfill(_catalog_of_every_kind(), sb.PlanInputs((), (), sb.CORRECTIONS_ONLY, EVERY_KIND))
+
+
+def test_the_report_round_trips_with_the_rulings_and_its_hash_covers_them():
+    plan = _every_kind()
+    text = sb.serialize_report(plan, generated_at="2026-12-25T12:00:00+00:00", database="db:5432/x")
+    payload = json.loads(text)
+
+    report = sb.parse_report(text)
+
+    assert report.inputs == plan.inputs
+    assert list(report.operations) == plan.operations()
+    assert payload["format_version"] == 2
+    assert payload["inputs"]["rulings"] == [ruling.to_json() for ruling in plan.inputs.rulings]
+    assert payload["summary"]["by_operation"] == {
+        **dict.fromkeys(sb.OPERATIONS, 0),
+        "create_ruled_series": 1,
+        "add_operator_link": 1,
+        "name_series": 1,
+        "merge_move_link": 1,
+        "merge_drop_link": 1,
+        "merge_series": 1,
+        "unlink_not_a_series": 1,
+        "not_a_series": 1,
+    }
+    assert payload["summary"]["rulings"] == 4
+    assert set(payload["report_only"]) == set(payload["classes"]["report_only"])
+    assert [entry["kind"] for entry in payload["rulings"]] == ["link", "name", "merge", "not_a_series"]
+
+    # A ruling edited after the report was written is refused, like an answer or a correction.
+    edited = json.loads(text)
+    edited["inputs"]["rulings"][1][4] = "The Lightkeepers"
+    with pytest.raises(ReportError, match="hash"):
+        sb.parse_report(json.dumps(edited))
+    older = json.loads(text)
+    older["format_version"] = 1
+    with pytest.raises(ReportError, match="version"):
+        sb.parse_report(json.dumps(older))
+
+
+def _with_link(catalog: sb.Catalog, work_id: str, link: sb.LinkRow) -> sb.Catalog:
+    return replace(catalog, links={**catalog.links, work_id: (*catalog.links.get(work_id, ()), link)})
+
+
+def _renamed(catalog: sb.Catalog, n: int, name: str) -> sb.Catalog:
+    return replace(catalog, series=tuple(replace(r, name=name) if str(r.id) == sid(n) else r for r in catalog.series))
+
+
+@pytest.mark.parametrize(
+    ("change", "gone", "added"),
+    [
+        (lambda c: _with_link(c, uid(6), stored(1, 5, source=TITLE_LABEL)), None, "merge_move_link"),
+        (lambda c: _renamed(c, 2, "The Hollow Kings Duet"), "merge_series", "merge_series"),
+        (lambda c: _renamed(c, 3, "Lighthouse Keepers (UK)"), "name_series", "name_series"),
+        (lambda c: _with_link(c, uid(6), stored(6, 1)), None, "unlink_not_a_series"),
+        (
+            lambda c: replace(c, series=(*c.series, row(8, "Ember Vow Duet", "ember vow duet", 4521))),
+            "create_ruled_series",
+            None,
+        ),
+    ],
+    ids=[
+        "a_link_to_the_merged_row_was_written",
+        "the_survivor_was_renamed",
+        "the_named_row_was_renamed",
+        "a_link_to_the_ruled_out_row_was_written",
+        "a_book_added_since_stored_the_ruled_series",
+    ],
+)
+def test_anything_a_ruling_names_that_changed_after_the_review_changes_its_tokens(change, gone, added):
+    """The apply re-plans from the database as it is and refuses unless the tokens are the
+    reviewed ones in both directions (`apply_report`); so each change must change a token."""
+    reviewed = set(_every_kind().operations())
+
+    fresh = set(sb.plan_backfill(change(_catalog_of_every_kind()), _every_kind().inputs).operations())
+
+    assert fresh != reviewed
+    if gone:
+        assert gone in {token[0] for token in reviewed - fresh}
+    if added:
+        assert added in {token[0] for token in fresh - reviewed}
+
+
+class _Session:
+    def get_bind(self):
+        return type("Bind", (), {"dialect": type("Dialect", (), {"name": "postgresql"})()})()
+
+    def execute(self, statement, params=None):
+        return type("Result", (), {"scalar": lambda self: True})()
+
+
+def test_the_rulings_are_executed_through_the_writer_in_the_plans_order_one_row_each(monkeypatch):
+    plan = _every_kind()
+    calls: list[tuple] = []
+    for name in (
+        "delete_link",
+        "correct_link",
+        "add_link",
+        "create_ruled_series",
+        "rename_series",
+        "repoint_link",
+        "delete_series",
+        "absorb_series",
+        "mark_not_a_series",
+    ):
+        monkeypatch.setattr(service, name, lambda *a, _name=name, **k: calls.append((_name, a[1:], k)) or 1)
+
+    counts = sb.execute_plan(_Session(), plan)
+
+    assert [call[0] for call in calls] == [
+        "create_ruled_series",
+        "add_link",
+        "rename_series",
+        "repoint_link",  # Ashen Throne's label link moves to the duet's row
+        "delete_link",  # Ashen Oath's label link is dropped: the duet's row holds the same place
+        "delete_series",
+        "absorb_series",
+        "delete_link",  # the QuickReads link of Ashen Crown
+        "mark_not_a_series",
+    ]
+    created = calls[0][1]
+    assert (created[1], created[2], created[3]) == ("Ember Vow Duet", "ember vow duet", 4521)
+    assert calls[2][2]["was"] == ("Lighthouse Keepers", "lighthouse keepers")
+    assert calls[3][2] == {"work_id": UUID(uid(1)), "from_series": UUID(sid(1)), "to_series": UUID(sid(2))}
+    assert calls[5][1] == (UUID(sid(1)),)
+    assert calls[6][2] == {
+        "was_hardcover_series_id": 7001,
+        "hardcover_series_id": 7001,
+        "alias_keys": ("hollow kings",),
+        "alias_hardcover_ids": (),
+    }
+    assert calls[8][1] == (UUID(sid(6)),)
+    assert counts["merge_series"] == 1 and counts["not_a_series"] == 1
+
+
+def test_a_ruling_statement_that_changes_no_row_refuses(monkeypatch):
+    plan = rulings_only(*_quickreads(), not_a_series(sid(6)))
+    monkeypatch.setattr(service, "delete_link", lambda *a, **k: 1)
+    monkeypatch.setattr(service, "mark_not_a_series", lambda *a, **k: 0)
+    with pytest.raises(RepairRefusedError, match="changed 0 rows, not 1"):
+        sb.execute_plan(_Session(), plan)
+
+
+# --- an umbrella and its arc are never merged (the owner's review, 2026-12-25) ------------------------
+
+
+def _ash_kingdom():
+    """An umbrella series and one of its arcs, as Hardcover models them: "Ash Kingdom Saga"
+    holds books 1 to 5, its arc "Ash Kingdom" books 1 to 3, under two Hardcover ids. Both keys
+    fold to "ash kingdom"."""
+    works = {uid(n): work(f"Ash Kingdom Book {n}") for n in range(1, 6)}
+    series = [row(1, "Ash Kingdom Saga", "ash kingdom", 5001), row(2, "Ash Kingdom", "ash kingdom", 5002)]
+    links = {uid(n): (stored(1, n), *((stored(2, n),) if n <= 3 else ())) for n in range(1, 6)}
+    return works, series, links
+
+
+def test_a_merge_of_two_hardcover_rows_that_share_a_book_is_blocked_as_an_umbrella_and_its_arc():
+    works, series, links = _ash_kingdom()
+
+    plan = rulings_only(works, series, links, merge_ruling("hardcover:5002", "hardcover:5001"))
+
+    assert plan.operations() == []
+    (blocked,) = plan.report_only["merges_blocked"]
+    assert "umbrella" in blocked["reason"]
+    assert set(rows_after(plan)) == {sid(1), sid(2)}
+
+
+# --- undoing a dismissal ------------------------------------------------------------------------------
+
+
+def test_restore_undoes_not_a_series_and_the_next_dry_run_plans_the_sources_links_again():
+    works, series, links = _quickreads()
+    dismissed = rulings_only(works, series, links, not_a_series(sid(6)))
+
+    restored = sb.plan_backfill(
+        dismissed.after, sb.PlanInputs((), (), sb.CORRECTIONS_ONLY, (sb.Ruling(sb.RESTORE_RULING, sid(6)),))
+    )
+
+    assert restored.operations() == [("restore_series", sid(6), "6100|quickreads|QuickReads|-|-|-|not_a_series")]
+    assert rows_after(restored)[sid(6)].not_a_series is False
+    # The removed links are not put back by the ruling; Hardcover's answer plans them again.
+    later = sb.plan_backfill(
+        restored.after,
+        sb.PlanInputs((answer(uid(1), works[uid(1)], found(raw(6100, "QuickReads", 12))),), (), sb.LINKS, ()),
+    )
+    assert later.operations() == [("link", uid(1), sid(6), "6100|quickreads|QuickReads", "12|-|12|single|hardcover|-")]
+    assert entries(again(restored)) == ["already_in_force"]
+
+
+def test_restore_and_not_a_series_of_one_row_in_one_file_refuse():
+    works, series, links = _quickreads()
+    with pytest.raises(PlanError, match="restores"):
+        rulings_only(works, series, links, not_a_series(sid(6)), sb.Ruling(sb.RESTORE_RULING, "hardcover:6100"))
+
+
+def test_restore_is_read_from_the_file():
+    assert sb.parse_operator_file("restore hardcover:6100")[1] == (sb.Ruling(sb.RESTORE_RULING, "hardcover:6100"),)
+
+
+# --- report-only lists for the owner's rulings (nothing is planned from them) ----------------------------
+
+
+def _candidates_catalog():
+    works = {
+        uid(1): work("The Fallen Gate"),
+        uid(2): work("The Fallen Crown"),
+        uid(3): work("Sinners (Sinners, #1)"),
+        uid(4): work("Saints"),
+        uid(5): work("The Shadow Road", OTHER_WRITER),
+        uid(6): work("Night Shadow"),
+        uid(7): work("Bright Duet One"),
+        uid(8): work("Bright Two"),
+    }
+    series = [
+        row(1, "The Fallen", "fallen", 3101),
+        row(2, "The Fallen", "fallen", 3102),
+        row(3, "Sinners", "sinners"),
+        row(4, "Sinners Duet", "sinners duet", 3200),
+        row(5, "The Shadow Series", "shadow", 3300),
+        row(6, "The Shadow", "shadow"),
+        row(7, "Bright Duet", "bright duet", 3401),
+        row(8, "Bright", "bright", 3402),
+    ]
+    links = {
+        uid(1): (stored(1, 1),),
+        uid(2): (stored(2, 3),),
+        uid(3): (stored(3, 1, source=TITLE_LABEL),),
+        uid(4): (stored(4, 2),),
+        uid(5): (stored(5, 1),),
+        uid(6): (stored(6, 1, source=TITLE_LABEL),),
+        uid(7): (stored(7, 1),),
+        uid(8): (stored(8, 2),),
+    }
+    return works, series, links
+
+
+def test_rows_that_look_like_one_series_are_listed_for_the_owner_and_nothing_is_planned():
+    works, series, links = _candidates_catalog()
+    ash_works, ash_series, ash_links = _ash_kingdom()
+
+    plan = rulings_only(works, series, links)
+    umbrella = rulings_only(ash_works, ash_series, ash_links)
+
+    assert plan.operations() == []
+    found_pairs = {
+        (entry["rule"], tuple(sorted(r["name"] for r in entry["rows"])))
+        for entry in plan.report_only["merge_candidates"]
+    }
+    assert found_pairs == {
+        ("same_name", ("The Fallen", "The Fallen")),  # one author, two Hardcover ids, no book in common
+        ("name_with_kind_word", ("Sinners", "Sinners Duet")),  # a label's own row beside Hardcover's
+    }
+    # Not listed: "The Shadow" and "The Shadow Series" are two authors' series; "Bright" and
+    # "Bright Duet" are two Hardcover rows (the kind-word rule is for a row Hardcover does not
+    # know); and an umbrella beside its arc shares books under two Hardcover ids.
+    assert umbrella.report_only["merge_candidates"] == []
+
+
+def test_rows_that_may_not_be_series_are_listed_in_groups_for_the_owner_and_nothing_is_planned():
+    works = {
+        uid(1): work("A Short Thriller"),
+        uid(2): work("Another Short Thriller"),
+        uid(3): work("Cold Harbour"),
+        uid(4): work("Warm Harbour"),
+        uid(5): work("Lost Harbour"),
+        uid(6): work("Some Book"),
+    }
+    series = [
+        row(1, "QuickReads", "quickreads", 6100),
+        row(2, "Harbour Mysteries", "harbour mysteries", 6200),
+        row(3, "Harbour Mysteries (Chronological)", "harbour mysteries chronological", 6201),
+        row(4, "Reading Order of Nothing", "reading order of nothing", 6300),
+        row(5, "An Emptied Row", "an emptied row"),
+        row(6, "Mixed Places", "mixed places", 6400),
+    ]
+    links = {
+        uid(1): (stored(1, None), stored(6, 1)),
+        uid(2): (stored(1, None), stored(6, None)),
+        uid(3): (stored(2, 1), stored(3, 2)),
+        uid(4): (stored(2, 2), stored(3, 1)),
+        uid(5): (stored(2, 3),),
+        uid(6): (stored(4, 1),),
+    }
+
+    plan = rulings_only(works, series, links)
+
+    assert plan.operations() == []
+    listed = {(entry["series"], entry["reason"]) for entry in plan.report_only["dismissal_candidates"]}
+    assert listed == {
+        ("QuickReads", "no_position"),
+        ("Harbour Mysteries (Chronological)", "alternate_order"),
+        ("An Emptied Row", "no_work"),
+    }
+    chronological = next(e for e in plan.report_only["dismissal_candidates"] if e["reason"] == "alternate_order")
+    assert (chronological["other_series"], chronological["shared_works"], chronological["works"]) == (
+        "Harbour Mysteries",
+        2,
+        2,
+    )
+    # A dismissed row is not listed again.
+    dismissed = rulings_only(works, series, links, not_a_series(sid(1)))
+    assert "QuickReads" not in {e["series"] for e in dismissed.report_only["dismissal_candidates"]}

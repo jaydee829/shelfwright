@@ -28,6 +28,17 @@ WHICH ROW A LINK BELONGS TO (the design's rules R1 to R8):
   the second sees the first's row. The UNIQUE constraint on `hardcover_series_id` is the
   backstop: the insert does nothing on a conflict and the winner's row is read again.
 
+THE OWNER'S RULINGS (ADR-110; written only by the links backfill's reviewed apply, read by
+every write):
+- A Hardcover id a series merge folded into a row (`alias_hardcover_ids`) is that row's for
+  R1, so a book filed under the merged row's id joins the survivor.
+- A link is HELD BACK, and nothing is created, adopted or linked for it, when the row holding
+  its Hardcover id is ruled not a series, or (with no other row holding its id) when a
+  ruled-out row answers to its key, for ANY author (`ruled_out_row`; the one exception to R6:
+  the ruling removed the row's links, so R2 could never match it again).
+- An adoption (R4) keeps a name the owner chose (`owner_named_at`) and its key, and records
+  Hardcover's key as an alias.
+
 WHAT A LATER WRITE CHANGES. It adds links the work does not have. It upgrades the work's own
 label link to a Hardcover one when the two give the same place (the same position and end,
 both a single volume or both a compilation), or the label link has no position.
@@ -297,17 +308,13 @@ def plan_writes(
     stored = {link.series_id: link for link in catalog.links}
     done: set[UUID] = set()
     for link in links:
-        if not link.key:
+        if not link.key or ruled_out_row(rows, link) is not None:
             continue
         named = _by_name(rows, link.key, catalog.work_author_keys)
         if link.hardcover_series_id is not None:
             row = next((r for r in rows if r.holds(link.hardcover_series_id)), None)
             if row is None:
                 adoptable = [r for r in named if r.hardcover_series_id is None]
-                if any(r.not_a_series for r in adoptable):
-                    # The owner ruled the author's row of this name out: neither adopted
-                    # (it would come back) nor beside a new row (a second one).
-                    continue
                 if adoptable:
                     old = adoptable[0]
                     if old.owner_named:
@@ -324,11 +331,7 @@ def plan_writes(
                         AdoptSeries(row.id, link.hardcover_series_id, name, key, aliases, link.main_books_count)
                     )
         else:
-            if any(r.not_a_series for r in named):
-                continue
             row = next(iter(named), None)
-        if row is not None and row.not_a_series:
-            continue
         if row is None:
             row = SeriesRow(new_id(), link.name, link.key, (), link.hardcover_series_id, catalog.work_author_keys)
             rows.append(row)
@@ -344,6 +347,24 @@ def plan_writes(
         elif _upgradable(held, link):
             operations.append(UpgradeLink(row.id, link))
     return operations
+
+
+def ruled_out_row(rows: Iterable[SeriesRow], link: SeriesLink) -> SeriesRow | None:
+    """The row the owner ruled is not a series that holds this link back, or None.
+
+    A link that carries a Hardcover id belongs to the row holding that id (R1): it is held
+    back when that row is ruled out, and never when another row holds it. Otherwise it is held
+    back when a ruled-out row answers to its key, WHATEVER THE AUTHOR: the exception to R6,
+    on purpose. The ruling removed the row's links, so the row holds no author's book and R2
+    could never match it again; and the owner's cases are names that span authors (imprints,
+    lists). A ruling therefore holds back every label of its name in the catalog."""
+    rows = tuple(rows)
+    if link.hardcover_series_id is not None:
+        holder = next((row for row in rows if row.holds(link.hardcover_series_id)), None)
+        if holder is not None:
+            return holder if holder.not_a_series else None
+    out = sorted((row for row in rows if row.not_a_series and row.answers_to(link.key)), key=lambda row: str(row.id))
+    return out[0] if out else None
 
 
 def row_of(rows: Sequence[SeriesRow], link: SeriesLink, work_author_keys: frozenset[str]) -> SeriesRow | None:
@@ -646,6 +667,15 @@ def not_a_series_statement(series_id: UUID):
         update(SERIES)
         .where(SERIES.c.id == series_id, SERIES.c.not_a_series_at.is_(None))
         .values(not_a_series_at=func.now())
+    )
+
+
+def restore_series_statement(series_id: UUID):
+    """The undo of `not_a_series_statement`."""
+    return (
+        update(SERIES)
+        .where(SERIES.c.id == series_id, SERIES.c.not_a_series_at.is_not(None))
+        .values(not_a_series_at=None)
     )
 
 
@@ -1067,3 +1097,7 @@ def absorb_series(
 
 def mark_not_a_series(session: Session, series_id: UUID) -> int:
     return session.execute(not_a_series_statement(series_id)).rowcount
+
+
+def restore_series(session: Session, series_id: UUID) -> int:
+    return session.execute(restore_series_statement(series_id)).rowcount

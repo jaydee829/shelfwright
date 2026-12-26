@@ -834,15 +834,24 @@ def test_a_hardcover_series_of_the_name_of_an_id_less_row_ruled_not_a_series_is_
     assert service.plan_writes(catalog(nutshell), [hc("In a Nutshell", 3, 7300)], new_id=_ids()) == []
 
 
-def test_a_ruled_out_row_of_another_authors_books_does_not_hold_back_a_series_of_the_same_name():
-    """R6: names never match across authors, a ruling included."""
-    elsewhere = ruled(7, "Legacy", not_a_series=True, authors=OTHER_AUTHOR)
-    link = label("Legacy", 1)
+@pytest.mark.parametrize(
+    "link",
+    [label("QuickReads", 4), hc("QuickReads", 9, 6150)],
+    ids=["a_label", "hardcover_under_another_id"],
+)
+def test_a_not_a_series_ruling_is_on_the_name_for_every_authors_books(link):
+    """The exception to R6, and on purpose: the ruling deletes the row's links, so the row
+    holds no author's book any more and R2 could never match it again; a label of that name
+    would make a second row. The owner's cases are imprints and lists that span authors
+    ("BookShots", "In a Nutshell"), so the ruling holds back every link of that name. A
+    Hardcover id another row holds is still that row's (R1 first)."""
+    ruled_out = ruled(7, "QuickReads", hardcover_id=6100, not_a_series=True, authors=OTHER_AUTHOR)
+    other = ruled(8, "Quick Reads", hardcover_id=6200)
 
-    assert service.plan_writes(catalog(elsewhere), [link], new_id=_ids()) == [
-        CreateSeries(UUID(int=100), "Legacy", "legacy", None, None),
-        AddLink(UUID(int=100), link),
-    ]
+    assert service.plan_writes(catalog(ruled_out), [link], new_id=_ids()) == []
+    assert service.ruled_out_row([ruled_out], link) == ruled_out
+    kept = hc("QuickReads", 1, 6200)
+    assert service.plan_writes(catalog(ruled_out, other), [kept], new_id=_ids()) == [AddLink(other.id, kept)]
 
 
 def test_adoption_keeps_a_name_the_owner_gave_and_adds_hardcovers_as_an_alias():
@@ -930,4 +939,8 @@ def test_the_rulings_statements_touch_only_the_row_they_name_as_it_was_reviewed(
     )
     assert _sql(service.not_a_series_statement(UUID(int=7))) == (
         "UPDATE series SET not_a_series_at=now() WHERE series.id = %(id_1)s::UUID AND series.not_a_series_at IS NULL"
+    )
+    assert _sql(service.restore_series_statement(UUID(int=7))) == (
+        "UPDATE series SET not_a_series_at=%(not_a_series_at)s WHERE series.id = %(id_1)s::UUID "
+        "AND series.not_a_series_at IS NOT NULL"
     )
