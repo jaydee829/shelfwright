@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 
 from agentic_librarian.agents import loaded_cache, prompts
 from agentic_librarian.agents.loaded_cache import (
@@ -141,14 +141,16 @@ def load_strict() -> Vocabulary:
     return vocabulary
 
 
-def analyst_instruction(*, reader_profile: bool = False) -> str:
+def analyst_instruction(*, reader_profile: bool = False, genre_tags: Sequence[str] | None = None) -> str:
     """The Analyst's instruction with the cached approved book tags. Never loads.
 
     Args:
         reader_profile: The text for an Analyst that holds ``get_reader_profile``
             (``CHAT_READER_PROFILE`` on, GH #258) instead of today's.
+        genre_tags: With ``reader_profile``, the genres an Analyst that names genres may
+            choose from (``CHAT_GENRE_SEARCH`` on, GH #334).
     """
-    return prompts.analyst_instruction(current(), reader_profile=reader_profile)
+    return prompts.analyst_instruction(current(), reader_profile=reader_profile, genre_tags=genre_tags)
 
 
 def refresh() -> Vocabulary:

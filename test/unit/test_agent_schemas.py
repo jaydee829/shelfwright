@@ -1,4 +1,4 @@
-from agentic_librarian.agents.schemas import Discoveries, Targets
+from agentic_librarian.agents.schemas import Discoveries, Targets, TargetsWithGenres
 
 
 def test_targets_schema_validates():
@@ -6,6 +6,24 @@ def test_targets_schema_validates():
     assert t.tropes == ["heist"]
     assert t.styles == ["fast paced"]
     assert t.session_constraints == ["no gore"]
+
+
+def test_targets_with_genres_adds_one_described_field_and_nothing_else():
+    """GH #334: the Analyst's answer with genre search on."""
+    assert TargetsWithGenres(tropes=["heist"], genres=["History"]).model_dump() == {
+        "tropes": ["heist"],
+        "styles": [],
+        "session_constraints": [],
+        "genres": ["History"],
+    }
+    assert TargetsWithGenres().genres == []
+    plain, with_genres = Targets.model_json_schema(), TargetsWithGenres.model_json_schema()
+    genres = with_genres["properties"].pop("genres")
+    assert genres["description"] == (
+        "Kinds of book the user wants, as exact genre tags from the list. Never a genre to avoid."
+    )
+    assert genres["items"] == {"type": "string"}
+    assert with_genres == {**plain, "title": "TargetsWithGenres"}
 
 
 def test_discoveries_schema_validates():

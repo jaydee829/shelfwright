@@ -8,6 +8,11 @@ The Analyst has a second file, ``analyst_profile``: the text it is given when
 ``CHAT_READER_PROFILE`` is on (GH #258, ADR-103). It is ``analyst`` with the line about its
 tool replaced, and it lists the same style tags.
 
+Three more files are the texts with ``CHAT_GENRE_SEARCH`` on as well (GH #334, ADR-112):
+``analyst_profile_genres`` (which also lists the genre tags), ``librarian_genres`` and
+``critic_genres``. Each is a copy of its original with the genre lines changed, so a change to
+an original is made in its copy too (``test_chat_prompt_files.py``).
+
 The Librarian is ONE file for both backends. Its text is the ADK (web chat) instruction; the
 few words that name the specialists are placeholders, filled with ``LIBRARIAN_TERMS[backend]``:
 the ADK Librarian calls AgentTools ("Call the 'Analyst'"), the Claude backend's delegates to
@@ -19,9 +24,11 @@ This module must not import ``google.adk``: the Claude backend and the eval runn
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from agentic_librarian.agents.genre_list import SEED_GENRES
 from agentic_librarian.style_vocab.prompt_store import PromptStore
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
 
@@ -29,10 +36,11 @@ Backend = Literal["adk", "claude"]
 
 CHAT_PROMPTS = PromptStore("agentic_librarian.agents")
 
-# The Analyst's style list sits under "Approved style tags:" at the prompt's indent.
+# The Analyst's style list sits under "Approved style tags:" at the prompt's indent, and the
+# genre list under "Genre tags:".
 _STYLE_TAG_INDENT = "              "
-# Both Analyst files end with that list.
 _ANALYST_PROMPTS = ("analyst", "analyst_profile")
+_ANALYST_GENRES_PROMPT = "analyst_profile_genres"
 
 LIBRARIAN_TERMS: dict[Backend, dict[str, str]] = {
     "adk": {
@@ -77,27 +85,50 @@ def style_tag_list(vocabulary: Vocabulary = SEED_VOCABULARY, indent: str = "") -
     )
 
 
+def genre_tag_list(genre_tags: Sequence[str], indent: str = "") -> str:
+    """The genres the Analyst may name, on one line ("History, Science Fiction, ...")."""
+    return indent + ", ".join(genre_tags)
+
+
 def render_chat_prompt(
-    name: Literal["analyst", "analyst_profile", "explorer", "critic", "critic_verdict"],
+    name: Literal[
+        "analyst",
+        "analyst_profile",
+        "analyst_profile_genres",
+        "explorer",
+        "critic",
+        "critic_genres",
+        "critic_verdict",
+    ],
     version: int | None = None,
     vocabulary: Vocabulary = SEED_VOCABULARY,
+    genre_tags: Sequence[str] = SEED_GENRES,
 ) -> str:
     """A specialist's instruction, rendered from its file.
 
     Args:
         name: The prompt file's name.
         version: A specific version (a retired one is read from ``history/``); None is current.
-        vocabulary: Where the style-tag list of the two Analyst prompts comes from; ignored
+        vocabulary: Where the style-tag list of the Analyst prompts comes from; ignored
             by the other prompts. The chat agents pass the database's (agents/style_tags,
             GH #220); the seed gives ``ANALYST_INSTRUCTION``.
+        genre_tags: The genre list of ``analyst_profile_genres``; ignored by the other
+            prompts. The chat agents pass the catalog's (agents/genre_list, GH #334).
     """
     prompt = CHAT_PROMPTS.load(name, version)
+    if name == _ANALYST_GENRES_PROMPT:
+        return prompt.render(
+            style_tags=style_tag_list(vocabulary, indent=_STYLE_TAG_INDENT),
+            genre_tags=genre_tag_list(genre_tags, indent=_STYLE_TAG_INDENT),
+        )
     if name in _ANALYST_PROMPTS:
         return prompt.render(style_tags=style_tag_list(vocabulary, indent=_STYLE_TAG_INDENT))
     return prompt.render()
 
 
-def analyst_instruction(vocabulary: Vocabulary = SEED_VOCABULARY, *, reader_profile: bool = False) -> str:
+def analyst_instruction(
+    vocabulary: Vocabulary = SEED_VOCABULARY, *, reader_profile: bool = False, genre_tags: Sequence[str] | None = None
+) -> str:
     """The current Analyst prompt file rendered with ``vocabulary``'s approved book tags.
 
     Args:
@@ -105,27 +136,38 @@ def analyst_instruction(vocabulary: Vocabulary = SEED_VOCABULARY, *, reader_prof
             (agents/style_tags.analyst_instruction); the seed gives ``ANALYST_INSTRUCTION``.
         reader_profile: Render ``analyst_profile``, the text for an Analyst that holds
             ``get_reader_profile`` (``CHAT_READER_PROFILE`` on), instead of ``analyst``.
+        genre_tags: With ``reader_profile``, render ``analyst_profile_genres`` with this genre
+            list: the text for an Analyst that also names genres (``CHAT_GENRE_SEARCH`` on).
 
     Returns:
         The instruction text; byte-for-byte ``ANALYST_INSTRUCTION`` (or
         ``ANALYST_PROFILE_INSTRUCTION``) when ``vocabulary``'s book tags are the seed's.
+
+    Raises:
+        ValueError: Genres without the reader profile, which no switch position builds.
     """
+    if genre_tags is not None:
+        if not reader_profile:
+            raise ValueError("the Analyst names genres only with the reader profile")
+        return render_chat_prompt(_ANALYST_GENRES_PROMPT, vocabulary=vocabulary, genre_tags=genre_tags)
     return render_chat_prompt("analyst_profile" if reader_profile else "analyst", vocabulary=vocabulary)
 
 
-def render_librarian(backend: Backend, version: int | None = None) -> str:
+def render_librarian(backend: Backend, version: int | None = None, *, genre_search: bool = False) -> str:
     """The Librarian's instruction in one backend's terms.
 
     Args:
         backend: ``"adk"`` for the web chat, ``"claude"`` for the Claude command-line backend.
-        version: A specific version of ``librarian.md``; None is current.
+        version: A specific version of the file; None is current.
+        genre_search: Render ``librarian_genres`` (``CHAT_GENRE_SEARCH`` on), not ``librarian``.
 
     Raises:
         ValueError: An unknown backend.
     """
     if backend not in LIBRARIAN_TERMS:
         raise ValueError(f"no Librarian terms for backend {backend!r}; known: {sorted(LIBRARIAN_TERMS)}")
-    return CHAT_PROMPTS.load("librarian", version).render(**LIBRARIAN_TERMS[backend])
+    name = "librarian_genres" if genre_search else "librarian"
+    return CHAT_PROMPTS.load(name, version).render(**LIBRARIAN_TERMS[backend])
 
 
 @dataclass(frozen=True)
@@ -145,16 +187,22 @@ class PromptVersion:
     text: str
 
 
-def chat_prompt_versions(vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, PromptVersion]:
+def chat_prompt_versions(
+    vocabulary: Vocabulary = SEED_VOCABULARY, genre_tags: Sequence[str] = SEED_GENRES
+) -> dict[str, PromptVersion]:
     """The current chat prompts as the web chat renders them, for a tool to record.
 
     Args:
         vocabulary: The style tags the Analyst's text lists. The web chat renders the
             database's (agents/style_tags), so a tool recording a run passes the vocabulary of
             the database the run reads; the seed is right only while the database holds it.
+        genre_tags: The genres the text of an Analyst that names genres lists. The same holds:
+            the web chat renders the database's (agents/genre_list).
 
     Keys: ``analyst``, ``analyst_profile``, ``explorer``, ``critic``, ``critic_verdict`` and
-    ``librarian`` (the ADK rendering). The one-shot pipeline's Critic sends ``critic`` followed
+    ``librarian`` (the ADK rendering); then ``analyst_profile_genres``, ``critic_genres`` and
+    ``librarian_genres``, which take the places of ``analyst_profile``, ``critic`` and
+    ``librarian`` when ``CHAT_GENRE_SEARCH`` is on as well. The one-shot pipeline's Critic sends ``critic`` followed
     by ``critic_verdict``. Both Analyst texts are always listed, whichever the Analyst is
     given: ``analyst_profile`` when ``CHAT_READER_PROFILE`` is on, ``analyst`` otherwise. This
     record does not say which. An eval run records the switch only when its configuration's
@@ -168,6 +216,9 @@ def chat_prompt_versions(vocabulary: Vocabulary = SEED_VOCABULARY) -> dict[str, 
         "critic": render_chat_prompt("critic"),
         "critic_verdict": render_chat_prompt("critic_verdict"),
         "librarian": render_librarian("adk"),
+        "analyst_profile_genres": analyst_instruction(vocabulary, reader_profile=True, genre_tags=genre_tags),
+        "critic_genres": render_chat_prompt("critic_genres"),
+        "librarian_genres": render_librarian("adk", genre_search=True),
     }
     return {
         name: PromptVersion(
@@ -196,3 +247,8 @@ CRITIC_VERDICT_INSTRUCTION = render_chat_prompt("critic_verdict")
 # The Claude backend's conversational Librarian (ADR-045); the web chat's is ADK_LIBRARIAN_INSTRUCTION.
 LIBRARIAN_INSTRUCTION = render_librarian("claude")
 ADK_LIBRARIAN_INSTRUCTION = render_librarian("adk")
+# What the Analyst, the Critic and the Librarian are given with CHAT_GENRE_SEARCH on as well
+# (GH #334); the Analyst's is the seeds' rendering, as above.
+ANALYST_PROFILE_GENRES_INSTRUCTION = analyst_instruction(reader_profile=True, genre_tags=SEED_GENRES)
+CRITIC_GENRES_INSTRUCTION = render_chat_prompt("critic_genres")
+ADK_LIBRARIAN_GENRES_INSTRUCTION = render_librarian("adk", genre_search=True)

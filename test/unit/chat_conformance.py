@@ -32,6 +32,7 @@ __all__ = [
     "MESSAGE",
     "NOTE",
     "RENDERED",
+    "RENDERED_GENRE_SEARCH",
     "RENDERED_READER_PROFILE",
     "REPLY",
     "BackendHarness",
@@ -99,6 +100,14 @@ RENDERED: dict[str, str] = {
 
 # What each agent is given with CHAT_READER_PROFILE on (GH #258): only the Analyst's text differs.
 RENDERED_READER_PROFILE: dict[str, str] = {**RENDERED, "Analyst": prompts.ANALYST_PROFILE_INSTRUCTION}
+
+# What each agent is given with CHAT_GENRE_SEARCH on as well (GH #334).
+RENDERED_GENRE_SEARCH: dict[str, str] = {
+    **RENDERED,
+    "Librarian": prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION,
+    "Analyst": prompts.ANALYST_PROFILE_GENRES_INSTRUCTION,
+    "Critic": prompts.CRITIC_GENRES_INSTRUCTION,
+}
 
 ANALYST_ANSWER = '{"tropes": ["found family"], "styles": [], "session_constraints": []}'
 

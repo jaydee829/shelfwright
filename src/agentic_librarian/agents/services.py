@@ -13,8 +13,8 @@ from google.adk.utils import _schema_utils as _adk_schema_utils
 from google.genai import types as genai_types
 from pydantic import BaseModel, ValidationError
 
-from agentic_librarian.agents import prompts, style_tags, switches
-from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets
+from agentic_librarian.agents import genre_list, prompts, style_tags, switches
+from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets, TargetsWithGenres
 from agentic_librarian.chat.interactions import INTERACTIONS_API_SETTING, interactions_api_allowed
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
@@ -24,7 +24,9 @@ from agentic_librarian.mcp.server import (
     check_reading_history,
     enrich_and_persist_work,
     get_reader_profile,
+    get_reader_profile_with_genres,
     get_recommendation_candidates,
+    get_recommendation_candidates_with_genres,
     get_to_read_list,
     get_user_trope_preferences,
     get_work_details,
@@ -32,6 +34,7 @@ from agentic_librarian.mcp.server import (
     recall_pitches,
     save_to_read,
     search_internal_database,
+    search_internal_database_with_genres,
     update_reading_status,
     update_suggestion_status,
 )
@@ -169,11 +172,17 @@ class AnalystAgent(LlmAgent):
     With ``CHAT_READER_PROFILE`` on (GH #258, ADR-103) its one tool is ``get_reader_profile``
     and its instruction is ``analyst_profile``; off, which is what production runs, both are
     as before. Read here, when the agent is built, so the eval can set it per configuration.
+
+    With ``CHAT_GENRE_SEARCH`` on as well (GH #334, ADR-112) the profile rates its genres, and
+    the Analyst also names the genres to look for, from the catalog's list.
     """
 
     def __init__(self):
         reader_profile = switches.reader_profile_on()
-        if reader_profile:
+        genre_search = switches.genre_search_on()
+        if genre_search:
+            taste_tool = FunctionTool(make_async_tool(get_reader_profile_with_genres))
+        elif reader_profile:
             taste_tool = FunctionTool(make_async_tool(get_reader_profile))
         else:
             taste_tool = FunctionTool(make_async_tool(get_user_trope_preferences))
@@ -181,9 +190,11 @@ class AnalystAgent(LlmAgent):
             model=_gemini(model_for("analyst")),
             name="Analyst",
             description="Specializes in extracting structured book attributes and analyzing user taste.",
-            instruction=style_tags.analyst_instruction(reader_profile=reader_profile),
+            instruction=style_tags.analyst_instruction(
+                reader_profile=reader_profile, genre_tags=genre_list.current() if genre_search else None
+            ),
             tools=[taste_tool],
-            output_schema=Targets,
+            output_schema=TargetsWithGenres if genre_search else Targets,
             output_key="targets",
         )
 
@@ -228,10 +239,19 @@ class CriticAgent(LlmAgent):
 
     output_schema: the one-shot pipeline passes CriticVerdict so each pick arrives with its own
     work id and rationale (GH #128). Function tools and output_schema combine (ADR-040, as on the
-    Analyst). The conversational mesh leaves it unset: there the Librarian reads prose."""
+    Analyst). The conversational mesh leaves it unset: there the Librarian reads prose.
+
+    With ``CHAT_GENRE_SEARCH`` on (GH #334) both of its search tools take genres."""
 
     def __init__(self, output_key: str | None = None, output_schema: type[BaseModel] | None = None):
-        instruction = prompts.CRITIC_INSTRUCTION
+        if switches.genre_search_on():
+            instruction = prompts.CRITIC_GENRES_INSTRUCTION
+            search_tool = FunctionTool(make_async_tool(search_internal_database_with_genres))
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_genres))
+        else:
+            instruction = prompts.CRITIC_INSTRUCTION
+            search_tool = FunctionTool(make_async_tool(search_internal_database))
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         if output_schema is not None:
             instruction += prompts.CRITIC_VERDICT_INSTRUCTION
         super().__init__(
@@ -242,10 +262,10 @@ class CriticAgent(LlmAgent):
             output_key=output_key,
             output_schema=output_schema,
             tools=[
-                FunctionTool(make_async_tool(search_internal_database)),
+                search_tool,
                 FunctionTool(make_async_tool(get_work_details)),
                 FunctionTool(make_async_tool(check_reading_history)),
-                FunctionTool(make_async_tool(get_recommendation_candidates)),
+                candidates_tool,
             ],
         )
 
@@ -304,9 +324,17 @@ ADK_LIBRARIAN_INSTRUCTION = prompts.ADK_LIBRARIAN_INSTRUCTION
 
 
 class LibrarianAgent(LlmAgent):
-    """The Orchestrator. Manages delegation and conversational feedback."""
+    """The Orchestrator. Manages delegation and conversational feedback.
+
+    With ``CHAT_GENRE_SEARCH`` on (GH #334) its candidate search takes genres."""
 
     def __init__(self, analyst, explorer, critic):
+        if switches.genre_search_on():
+            instruction = prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_genres))
+        else:
+            instruction = ADK_LIBRARIAN_INSTRUCTION
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         super().__init__(
             model=(
                 _interactions_gemini(model_for("librarian"))
@@ -315,13 +343,13 @@ class LibrarianAgent(LlmAgent):
             ),
             name="Librarian",
             description="The entry point for users. Orchestrates the recommendation process.",
-            instruction=ADK_LIBRARIAN_INSTRUCTION,
+            instruction=instruction,
             on_tool_error_callback=_specialist_schema_failure,
             tools=[
                 AgentTool(analyst),
                 AgentTool(explorer),
                 AgentTool(critic),
-                FunctionTool(make_async_tool(get_recommendation_candidates)),
+                candidates_tool,
                 FunctionTool(make_async_tool(check_reading_history)),
                 FunctionTool(make_async_tool(add_book_to_history)),
                 FunctionTool(make_async_tool(enrich_and_persist_work)),

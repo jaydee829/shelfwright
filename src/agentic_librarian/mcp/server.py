@@ -569,7 +569,7 @@ def search_internal_database_with_genres(
     limit: int = 10,
     exclude_tropes: list[str] = None,
     exclude_styles: list[str] = None,
-    target_genres: list[str] = None,
+    target_genres: list[str] | None = None,
 ) -> list[dict]:
     return search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles, target_genres).rows
 

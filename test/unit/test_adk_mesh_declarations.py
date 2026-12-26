@@ -6,7 +6,9 @@ is told about its tools fails here. The snapshot is frozen; regenerate it only w
 to the mesh is the point of the work.
 
 `CHAT_READER_PROFILE` (GH #258) is off in that snapshot, as in production. Switched on, only
-the Analyst changes; its entry is pinned by a second file beside the first.
+the Analyst changes; its entry is pinned by a second file beside the first. `CHAT_GENRE_SEARCH`
+(GH #334) switched on as well changes the Librarian, the Analyst and the Critic, pinned by a
+third; without the reader profile it changes nothing.
 """
 
 from __future__ import annotations
@@ -21,11 +23,13 @@ from google.adk.tools import AgentTool, FunctionTool
 from google.adk.tools.google_search_tool import GoogleSearchTool
 
 from agentic_librarian.agents import prompts, services
-from agentic_librarian.agents.switches import READER_PROFILE_SETTING
+from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING
 
 SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "chat" / "adk_mesh_declarations.json"
 # The Analyst's entry with CHAT_READER_PROFILE on; every other agent is as in SNAPSHOT.
 SNAPSHOT_READER_PROFILE = SNAPSHOT.with_name("adk_mesh_declarations_reader_profile.json")
+# The Librarian, Analyst and Critic with CHAT_GENRE_SEARCH on too; the Explorer is as in SNAPSHOT.
+SNAPSHOT_GENRE_SEARCH = SNAPSHOT.with_name("adk_mesh_declarations_genre_search.json")
 
 # Settings that change the mesh: the per-agent models, and ADK's API variant and feature
 # flags, which change how function declarations are rendered.
@@ -39,7 +43,7 @@ _MODEL_SETTINGS = (
 )
 _SETTING_PREFIXES = ("ADK_", "GOOGLE_GENAI_")
 # Off-by-default switches that change which tools and prompt an agent is built with.
-_MESH_SWITCHES = (READER_PROFILE_SETTING,)
+_MESH_SWITCHES = (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING)
 
 
 @pytest.fixture
@@ -105,6 +109,18 @@ def write_reader_profile_snapshot() -> None:
     )
 
 
+def write_genre_search_snapshot() -> None:
+    """Write the three entries genre search changes (run with `mesh_env`'s environment and both
+    switches on)."""
+    captured = capture_mesh_declarations()
+    SNAPSHOT_GENRE_SEARCH.write_text(
+        json.dumps({name: captured[name] for name in ("Librarian", "Analyst", "Critic")}, indent=2, sort_keys=True)
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
 def test_every_agent_and_tool_declaration_matches_the_snapshot_taken_on_main(mesh_env: None) -> None:
     expected = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
     assert capture_mesh_declarations() == expected
@@ -140,3 +156,63 @@ def test_with_the_reader_profile_on_only_the_analysts_tool_and_instruction_chang
     # No parameter at all: the model can name no reader and lift no cap.
     assert set(tool["declaration"]) == {"name", "description"}
     assert "rated_low" in tool["declaration"]["description"]
+
+
+@pytest.mark.parametrize("profile", [None, "off", "true"])
+def test_genre_search_without_the_reader_profile_changes_nothing(
+    mesh_env: None, monkeypatch: pytest.MonkeyPatch, profile: str | None
+) -> None:
+    monkeypatch.setenv(GENRE_SEARCH_SETTING, "on")
+    if profile is not None:
+        monkeypatch.setenv(READER_PROFILE_SETTING, profile)
+    assert capture_mesh_declarations() == json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+
+
+def test_with_genre_search_on_the_mesh_is_the_pinned_one(mesh_env: None, monkeypatch: pytest.MonkeyPatch) -> None:
+    off = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    pinned = json.loads(SNAPSHOT_GENRE_SEARCH.read_text(encoding="utf-8"))
+    assert sorted(pinned) == ["Analyst", "Critic", "Librarian"]
+    monkeypatch.setenv(READER_PROFILE_SETTING, "on")
+    monkeypatch.setenv(GENRE_SEARCH_SETTING, "on")
+
+    assert capture_mesh_declarations() == {**off, **pinned}
+
+
+def _changed(before: dict, after: dict) -> set[str]:
+    return {key for key in after if after[key] != before[key]}
+
+
+def test_genre_search_changes_only_the_instructions_the_search_tools_and_the_analysts_answer() -> None:
+    off = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+    profile = json.loads(SNAPSHOT_READER_PROFILE.read_text(encoding="utf-8"))
+    on = json.loads(SNAPSHOT_GENRE_SEARCH.read_text(encoding="utf-8"))
+
+    # The Analyst, against the one the reader profile already changed.
+    assert _changed(profile["Analyst"], on["Analyst"]) == {"instruction_sha256", "output_schema", "tools"}
+    assert set(on["Analyst"]["output_schema"]["properties"]) == {"tropes", "styles", "session_constraints", "genres"}
+    (tool,) = on["Analyst"]["tools"]
+    assert tool["name"] == "get_reader_profile" and set(tool["declaration"]) == {"name", "description"}
+
+    for agent, searches in (
+        ("Librarian", ["get_recommendation_candidates"]),
+        ("Critic", ["search_internal_database", "get_recommendation_candidates"]),
+    ):
+        assert _changed(off[agent], on[agent]) == {"instruction_sha256", "tools"}
+        before, after = off[agent]["tools"], on[agent]["tools"]
+        assert [t["name"] for t in after] == [t["name"] for t in before]
+        assert [new["name"] for old, new in zip(before, after, strict=True) if new != old] == searches
+        for old, new in zip(before, after, strict=True):
+            if new == old:
+                continue
+            given = new["declaration"]["parameters_json_schema"]["properties"]
+            assert given.pop("target_genres")
+            assert given == old["declaration"]["parameters_json_schema"]["properties"]
+            assert new["declaration"]["description"].startswith(old["declaration"]["description"])
+
+    assert {
+        agent: prompt
+        for agent in on
+        for prompt in ("ANALYST_PROFILE_GENRES", "ADK_LIBRARIAN_GENRES", "CRITIC_GENRES")
+        if on[agent]["instruction_sha256"]
+        == hashlib.sha256(getattr(prompts, f"{prompt}_INSTRUCTION").encode()).hexdigest()
+    } == {"Analyst": "ANALYST_PROFILE_GENRES", "Librarian": "ADK_LIBRARIAN_GENRES", "Critic": "CRITIC_GENRES"}
