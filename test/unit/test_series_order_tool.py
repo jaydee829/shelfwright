@@ -697,3 +697,18 @@ def test_a_recorded_answer_whose_hardcover_id_and_answer_disagree_is_refused():
     with pytest.raises(ValueError, match="disagree"):
         so.SeriesAnswers.from_json({**good, "hardcover_series_id": None})
     assert so.SeriesAnswers.from_json(good) == _answers(DISCWORLD_ROW, _found("discworld"), _scout(MATTERS))
+
+
+@pytest.mark.parametrize(
+    ("scout_said", "value", "reversed_"),
+    [(DOES_NOT_MATTER, "on", 1), (MATTERS, "off", 1), (MATTERS, "on", 0), (UNSURE, "on", 0), (UNSURE, "off", 0)],
+)
+def test_an_owner_reversal_is_counted_only_against_a_definite_scout_answer(scout_said, value, reversed_):
+    kept = _state(
+        DISCWORLD, "Discworld", 1018, evidence={"data": {"verdict": UNIVERSE_LIST}, "scout": {"answer": scout_said}}
+    )
+
+    plan = _plan(_catalog(kept), rulings=[so.OwnerRuling(str(DISCWORLD), value, "Mine.")])
+
+    assert plan.measures["owner_reversals_planned"] == reversed_
+    assert plan.measures["owner_reversals_in_force"] == reversed_

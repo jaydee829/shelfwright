@@ -557,16 +557,12 @@ def _plan_rulings(catalog: Catalog, rulings: Sequence[OwnerRuling], plan: Plan) 
 
 
 def _reverses(evidence: object, value: bool) -> bool:
-    """Whether an owner's value contradicts what a model decider said in `evidence`."""
-    if not isinstance(evidence, dict):
-        return False
-    scout = evidence.get("scout") if isinstance(evidence.get("scout"), dict) else {}
-    data = evidence.get("data") if isinstance(evidence.get("data"), dict) else {}
-    said_off = scout.get("answer") == order.DOES_NOT_MATTER or (
-        data.get("verdict") == order.UNIVERSE_LIST and scout.get("answer") != order.MATTERS
-    )
-    said_on = scout.get("answer") == order.MATTERS
-    return (value and said_off) or (not value and said_on)
+    """Whether an owner's value reverses the scout's answer in `evidence` (the design's "how many
+    of its answers the owner reversed"). An unsure answer is not reversed by any ruling; a
+    `data` decision is always the scout's "does not matter" too (the table), so it is counted."""
+    scout = evidence.get("scout") if isinstance(evidence, dict) and isinstance(evidence.get("scout"), dict) else {}
+    answer = scout.get("answer")
+    return (value and answer == order.DOES_NOT_MATTER) or (not value and answer == order.MATTERS)
 
 
 def _sample_key(series_id: str) -> str:
