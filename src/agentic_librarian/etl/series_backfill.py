@@ -3011,11 +3011,26 @@ def _graphql_refusal(answer: object, kind: str = BOOK_REQUEST) -> str | None:
     return None
 
 
+def _links_judge(answer: object, kwargs: Mapping[str, Any]) -> tuple[str, str | None]:
+    kind = _request_kind(kwargs)
+    return kind, _graphql_refusal(answer, kind)
+
+
 class _Paced:
     """Wraps a scout's request seam: spaces requests, counts them, and notes every answer
     that was not one (`refusals`: which request, and why)."""
 
-    def __init__(self, scout, interval: float, sleep: Callable[[float], None], clock: Callable[[], float]):
+    def __init__(
+        self,
+        scout,
+        interval: float,
+        sleep: Callable[[float], None],
+        clock: Callable[[], float],
+        *,
+        judge: Callable[[object, Mapping[str, Any]], tuple[str, str | None]] | None = None,
+    ):
+        """`judge(answer, request kwargs)` names the request and why its answer is not one
+        (None when it is); by default the links lookup's two requests (`_graphql_refusal`)."""
         self.requests = 0
         self.refusals: list[tuple[str, str]] = []
         self._last: float | None = None
@@ -3029,8 +3044,8 @@ class _Paced:
             self._last = clock()
             self.requests += 1
             answer = inner(method, url, **kwargs)
-            kind = _request_kind(kwargs)
-            if (refusal := _graphql_refusal(answer, kind)) is not None:
+            kind, refusal = judge(answer, kwargs) if judge is not None else _links_judge(answer, kwargs)
+            if refusal is not None:
                 self.refusals.append((kind, refusal))
             return answer
 
@@ -3319,12 +3334,41 @@ OPEN_LIBRARY_SOURCE = "open_library"
 class Checkpoint:
     """The answers fetched so far, in a local JSON-lines file: a header line, then one line
     per answer, each flushed to disk before the next request. A later line for the same
-    source and work replaces an earlier one. Catalog data only."""
+    source and work replaces an earlier one. Catalog data only.
+
+    The file handling (the header check, the torn last line, the flush before the next
+    request) is shared: the series order report's checkpoint (etl/series_order.py) is a
+    subclass with its own `tool`, `version` and `_key_of`."""
+
+    tool = TOOL_NAME
+    version = CHECKPOINT_VERSION
 
     def __init__(self, path: Path, database: str):
         self.path = path
         self.database = database
         self._lines: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _key_of(self, entry: dict[str, Any]) -> tuple[str, str]:
+        """The key of a line read back, or an error when it is not one of this tool's answers.
+
+        Raises:
+            ValueError, KeyError, TypeError, RepairRefusedError: Not an answer.
+        """
+        key = (entry["source"], canonical(entry["work_id"], "a checkpoint line's work"))
+        if entry["source"] not in (HARDCOVER_SOURCE, OPEN_LIBRARY_SOURCE):
+            raise ValueError(entry["source"])
+        if not isinstance(entry["title"], str) or not isinstance(entry["answer"], dict):
+            raise ValueError("shape")
+        _strings(entry["authors"], "authors")
+        return key
+
+    def _write(self, key: tuple[str, str], entry: dict[str, Any]) -> None:
+        """Append one line and flush it to disk before returning."""
+        with self.path.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        self._lines[key] = entry
 
     @classmethod
     def open(cls, where: str, database: str, *, accept_database: str | None = None) -> Checkpoint:
@@ -3349,7 +3393,7 @@ class Checkpoint:
         if not isinstance(parsed, Path):
             raise RepairRefusedError("--checkpoint is a local file: it is appended to after every answer")
         checkpoint = cls(parsed, database)
-        header = {"tool": TOOL_NAME, "checkpoint_version": CHECKPOINT_VERSION, "database": database}
+        header = {"tool": cls.tool, "checkpoint_version": cls.version, "database": database}
         try:
             if not parsed.exists():
                 parsed.parent.mkdir(parents=True, exist_ok=True)
@@ -3382,12 +3426,7 @@ class Checkpoint:
         for number, line in enumerate(lines[1:], start=2):
             try:
                 entry = json.loads(line)
-                key = (entry["source"], canonical(entry["work_id"], "a checkpoint line's work"))
-                if entry["source"] not in (HARDCOVER_SOURCE, OPEN_LIBRARY_SOURCE):
-                    raise ValueError(entry["source"])
-                if not isinstance(entry["title"], str) or not isinstance(entry["answer"], dict):
-                    raise ValueError("shape")
-                _strings(entry["authors"], "authors")
+                key = checkpoint._key_of(entry)
             except (ValueError, KeyError, TypeError, RepairRefusedError) as error:
                 raise RepairRefusedError(
                     f"line {number} of the checkpoint {parsed} is not an answer ({type(error).__name__}); the file "
@@ -3413,11 +3452,7 @@ class Checkpoint:
             **stamp,
             "answer": answer,
         }
-        with self.path.open("a", encoding="utf-8", newline="\n") as handle:
-            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        self._lines[(source, work_id)] = entry
+        self._write((source, work_id), entry)
 
     def add_hardcover(self, work_id: str, work: WorkRow, answer: HardcoverAnswer) -> None:
         self._append(HARDCOVER_SOURCE, work_id, work, answer.to_json(), lookup_version=HARDCOVER_LOOKUP_VERSION)

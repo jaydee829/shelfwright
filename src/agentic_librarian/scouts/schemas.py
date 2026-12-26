@@ -6,6 +6,8 @@ model. A fact that may be unknown is required but nullable (``int | None``), so 
 "unknown" rather than omitting the key.
 """
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -48,3 +50,11 @@ class WebBookRecord(BaseModel):
     first_published_year: int | None = None
     genres: list[str] = Field(default_factory=list)
     description: str = ""
+
+
+class SeriesOrderAnswer(BaseModel):
+    """Whether a series' books must be read in order (GH #300). Both fields are required: an
+    answer without a reason is no answer (`SeriesOrderScout.ask`)."""
+
+    answer: Literal["matters", "does_not_matter", "unsure"]
+    reason: str

@@ -455,8 +455,9 @@ This file tracks important project configuration, constants, and environment det
 
 ## Series and positions (ADR-104, GH #300; first PR of slice 1, 2026-12-24)
 - **Tables** (migration `e1f2a3b4c5d6`, additive): `series` (identity `hardcover_series_id`
-  when set, else `match_key` inside one author's books; `alias_keys`; `order_*` columns not
-  written yet, so every series counts as "order matters") and `work_series` (one row per
+  when set, else `match_key` inside one author's books; `alias_keys`; `order_*` columns, see
+  "Whether a series' order matters" below; a row with no decision counts as "order matters")
+  and `work_series` (one row per
   work and series: `position` / `position_end` as `numeric(7,2)`, `position_text`,
   `is_compilation`, `source` in hardcover / open_library / title_label / operator,
   `agreed_with`). No ON DELETE action on either foreign key; no relationship from `Work`.
@@ -514,6 +515,26 @@ This file tracks important project configuration, constants, and environment det
   statements (bulk inserts, 500 rows each). The live write path's series writes wait at most
   3 s for a lock (`series.service.SERIES_LOCK_WAIT`), then the book is stored without links
   and logs `series links not stored for work <id>: the series tables were locked ...`.
+- **Whether a series' order matters** (ADR-111, GH #300): `scripts/decide_series_order.py`
+  (`etl/series_order.py`), runbook `docs/runbooks/series-order.md`. Only writer of the five
+  `order_*` columns: `series/order.py` (a model decision, `data` or `scout`, only on a row
+  nobody decided and not ruled out; the owner on any row, naming the decision he replaces).
+  Data rule: Hardcover's series-side request (`series(where: {id})` with `book_series`
+  `distinct_on: position`, no compilation, no merged or partial book; checked live
+  2026-12-26): a universe list has >= 4 main volumes (whole position >= 1, not a compilation,
+  one a position) and more than half of them are main volumes of a series with a smaller
+  `primary_books_count`. The scout: `scouts/series_order_scout.py`, prompt
+  `scouts/prompt_files/series_order.md`, answer shape `SeriesOrderAnswer` (matters /
+  does_not_matter / unsure + one line), never shown the rule's verdict. Disagreements and
+  unsure answers keep both answers in `order_evidence` and wait for the owner
+  (`--set-order <series> on|off|clear "<reason>"`, through the same report and apply).
+  Apply: advisory lock class 302, `series` ROW EXCLUSIVE, named rows FOR NO KEY UPDATE in id
+  order, calls nothing; `--settle-check --report <r>` is the free re-check. `--limit 20` is the
+  paid trial (a question can cost two billed calls); its `summary.run.usage_pricing_these_answers`
+  is what its answers cost, reused ones included (no usage rows: an operator run has no user).
+  `clear` asks afresh (kept answers from before it are not reused). Gemini enforces the answer
+  shape; another backend needs `--allow-prompt-json-scout`. Series with no work are not asked.
+  The live path (a new series decided after the pass that stored it) is not built yet.
 - **Hardcover limits** (its docs, read 2026-12-24, not measured): 60 requests a minute,
   5,000 a day on the free plan, shared by the app and every operator tool on the same key.
   The backfill paces at 1.2 s (about 50 of the 60 a minute while it runs) and stops at

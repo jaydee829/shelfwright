@@ -1056,8 +1056,9 @@ class Series(Base):
     name (`series/names.py`) and `alias_keys` the other folded names that mean this series.
 
     The `order_*` columns say whether the series' order matters and who decided ('data',
-    'scout' or 'owner'). Nothing writes them yet; a row with no decision counts as "order
-    matters". `order_evidence` will hold what each decider said: catalog and web data only.
+    'scout' or 'owner'); a row with no decision counts as "order matters". Their only writer
+    is `series/order.py` (ADR-111); `order_evidence` keeps what each decider said, also when
+    nothing was decided: catalog and web data only.
 
     There is no author column on purpose: a series is tied to an author through its books,
     so merging two author rows touches nothing here.

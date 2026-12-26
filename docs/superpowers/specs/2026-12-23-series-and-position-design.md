@@ -1510,11 +1510,20 @@ Verified on 2026-12-24 [L]:
 - That "featured" cannot be used to choose a book's series.
 - That Open Library holds series, in three shapes, for some works.
 
+Verified on 2026-12-26 [L], while building the order report (ADR-111; 13 requests, eight
+answers recorded in `test/data/series_order_live/`):
+- Hardcover's series-side request with the guide's filters, each book's own series links
+  with `primary_books_count` and `canonical`, an empty list for an id that does not exist,
+  and `state: duplicate` with `canonical_id` for a duplicate row. The data rule runs on it.
+- Discworld (40 of 41 main volumes in smaller series) and both Enderverse lists (15 of 15,
+  15 of 17) come out as universe lists; Hercule Poirot (13 of 45) does not; "The Realm of
+  the Elderlings" (16 of 16) does, the blind spot named above.
+
 Still not verified:
 - Whether Google Books exposes series data, and in what form. To be checked with the app's
   key as a first build step. The author's memory of it [A] is in the table above.
-- Hardcover's series-side request, and the `compilation` and `canonical_id` fields, live.
-  They are in the documentation [D].
+- The `compilation` and `canonical_id` fields inside the scout's own book request, live.
+  They are in the documentation [D]; the series-side request returns both (above).
 - The `book_series` block inside the scout's own request, which filters by id.
 - Whether Hardcover ever gives a half position (the type allows it; no recorded response has
   one), and what its `featured_series` object holds (no longer needed).
