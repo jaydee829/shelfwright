@@ -1060,7 +1060,11 @@ class Series(Base):
     matters". `order_evidence` will hold what each decider said: catalog and web data only.
 
     There is no author column on purpose: a series is tied to an author through its books,
-    so merging two author rows touches nothing here."""
+    so merging two author rows touches nothing here.
+
+    `alias_hardcover_ids`, `owner_named_at` and `not_a_series_at` hold what the owner's rulings
+    left (a merge, a chosen name, "not a series"); only the links backfill's reviewed apply
+    writes them (ADR-110), and every writer reads them (`series/service.py`)."""
 
     __tablename__ = "series"
 
@@ -1078,6 +1082,15 @@ class Series(Base):
     order_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
     order_evidence: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    # The owner's rulings (migration f2a3b4c5d6e7, ADR-110). Hardcover ids of rows a series
+    # merge folded into this one: a book filed under one of them joins this row.
+    alias_hardcover_ids: Mapped[list[int]] = mapped_column(
+        PG_ARRAY(Integer), nullable=False, server_default=text("'{}'")
+    )
+    # Set when the owner chose the name: an adoption by Hardcover keeps it.
+    owner_named_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Set when the owner ruled the row is not a series: no writer links a book to it.
+    not_a_series_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("hardcover_series_id", name="uq_series_hardcover_series_id"),

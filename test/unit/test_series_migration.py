@@ -38,11 +38,13 @@ def _body(part: str) -> str:
     return {"upgrade": upgrade, "downgrade": downgrade}[part]
 
 
-def test_it_is_the_single_head_on_top_of_the_trope_review_status(migration):
+def test_it_sits_on_top_of_the_trope_review_status_and_only_the_rulings_follow_it(migration):
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["e1f2a3b4c5d6"]
+    script = ScriptDirectory.from_config(config)
     assert (migration.revision, migration.down_revision) == ("e1f2a3b4c5d6", "a4ff97e8b8da")
+    # The series rulings (f2a3b4c5d6e7, ADR-110) add three columns to `series` on top of it.
+    assert [revision.revision for revision in script.walk_revisions("e1f2a3b4c5d6", "heads")][:-1] == ["f2a3b4c5d6e7"]
     # The code needs the tables to store a series, so this is migrate-then-deploy (ADR-058).
     assert getattr(migration, "POST_DEPLOY", False) is False
 
@@ -92,7 +94,11 @@ def test_the_downgrade_drops_exactly_what_the_upgrade_created():
 @pytest.mark.parametrize("table", sorted(NEW_TABLES))
 def test_the_migration_names_every_column_of_the_model(table):
     created = _body("upgrade").split(f'op.create_table(\n        "{table}"')[1].split("op.create_index")[0]
-    assert re.findall(r"sa\.Column\(\"(\w+)\"", created) == [c.name for c in models.Base.metadata.tables[table].columns]
+    # Less the three columns the rulings migration adds to `series` (f2a3b4c5d6e7).
+    later = {"alias_hardcover_ids", "owner_named_at", "not_a_series_at"}
+    assert re.findall(r"sa\.Column\(\"(\w+)\"", created) == [
+        c.name for c in models.Base.metadata.tables[table].columns if c.name not in later
+    ]
 
 
 def test_a_series_is_one_row_per_hardcover_id_and_a_link_is_one_row_per_work_and_series():

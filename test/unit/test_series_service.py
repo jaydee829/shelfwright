@@ -401,9 +401,12 @@ def test_an_upgrade_only_touches_an_unsettled_label_link():
 def test_the_candidate_series_are_read_by_id_key_or_alias_with_explicit_columns():
     sql = _sql(service.candidate_series_statement(hardcover_ids=[1018], keys=["discworld"]))
 
+    # A Hardcover id a series merge kept as an alias finds its row too (ADR-110).
     assert sql == (
         "SELECT series.id, series.name, series.match_key, series.alias_keys, series.hardcover_series_id, "
-        "series.created_at FROM series WHERE series.hardcover_series_id IN (__[POSTCOMPILE_hardcover_series_id_1]) "
+        "series.alias_hardcover_ids, series.owner_named_at, series.not_a_series_at, series.created_at "
+        "FROM series WHERE series.hardcover_series_id IN (__[POSTCOMPILE_hardcover_series_id_1]) "
+        "OR series.alias_hardcover_ids && %(alias_hardcover_ids_1)s::INTEGER[] "
         "OR series.match_key IN (__[POSTCOMPILE_match_key_1]) OR series.alias_keys && %(alias_keys_1)s::TEXT[]"
     )
 
@@ -457,6 +460,7 @@ def test_the_writer_locks_every_series_key_in_one_order_before_it_reads_anything
     session = _Session()
     order: list[str] = []
     monkeypatch.setattr(service, "tables_exist", lambda s: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda s: True)
     monkeypatch.setattr(service, "load_catalog", lambda s, work_id, links: order.append("load") or catalog())
     monkeypatch.setattr(service, "apply_writes", lambda s, work_id, ops: order.append("apply") or service.WriteResult())
     links = [hc("Discworld - Ankh-Morpork City Watch", 1, 11094), hc("Discworld", 8, 1018)]
@@ -633,6 +637,7 @@ def test_the_writes_wait_a_bounded_time_for_a_lock_and_the_callers_setting_is_pu
     )[1]
     order: list[str] = []
     monkeypatch.setattr(service, "tables_exist", lambda s: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda s: True)
     monkeypatch.setattr(service, "load_catalog", lambda s, work_id, links: order.append("load") or catalog())
     monkeypatch.setattr(
         service,
@@ -658,6 +663,7 @@ def test_a_failed_write_leaves_the_setting_to_the_callers_savepoint(monkeypatch)
     statement may follow; rolling the savepoint back undoes the setting with the writes."""
     session = _Session()
     monkeypatch.setattr(service, "tables_exist", lambda s: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda s: True)
     monkeypatch.setattr(service, "load_catalog", lambda s, work_id, links: catalog())
 
     def refused(s, work_id, ops):
@@ -774,3 +780,154 @@ def test_a_planned_row_that_did_not_go_in_shows_in_the_result(monkeypatch):
     writes = [(WORK, [AddLink(UUID(int=100), hc("Cradle", 1, 2001)), AddLink(UUID(int=101), hc("Discworld", 8, 1018))])]
     result = service.apply_planned_writes(_BulkSession(lost=1), writes)
     assert result == service.WriteResult(links_added=1, links_lost_to_a_race=1)
+
+
+# --- the owner's rulings: what the writer must never undo (GH #300, ADR-110) -----------------------------
+
+
+def ruled(number: int, name: str, **more) -> SeriesRow:
+    """A row as the rulings leave it: `alias_hardcover_ids` (a merge), `owner_named`, `not_a_series`."""
+    flags = {key: more.pop(key) for key in ("alias_hardcover_ids", "owner_named", "not_a_series") if key in more}
+    return replace(row(number, name, **more), **flags)
+
+
+def test_a_hardcover_id_a_merge_kept_as_an_alias_finds_the_surviving_row():
+    """Two rows Hardcover keeps for one series ("The Condor Trilogy" twice) were merged; the
+    next book Hardcover files under the merged row's id must join the survivor, not bring
+    the merged row back."""
+    survivor = ruled(7, "The Condor Trilogy", hardcover_id=4100, alias_hardcover_ids=(4199,))
+    link = hc("The Condor Trilogy", 2, 4199)
+
+    assert service.plan_writes(catalog(survivor), [link], new_id=_ids()) == [AddLink(survivor.id, link)]
+
+
+def test_row_of_finds_the_survivor_by_a_merged_hardcover_id_too():
+    survivor = ruled(7, "Red Rising Saga", hardcover_id=5001, alias_hardcover_ids=(5002, 5003))
+    assert service.row_of([survivor], hc("Iron Gold", 1, 5003), WIGHT) == survivor
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        hc("BookShots", 12, 6100),  # by its own Hardcover id
+        hc("BookShots Thrillers", 3, 6199),  # by a Hardcover id a merge folded into it
+        label("BookShots", 4),  # a label of its name, by an author whose books it held
+    ],
+    ids=["its_hardcover_id", "a_merged_hardcover_id", "a_label_of_its_name"],
+)
+def test_a_link_to_a_series_the_owner_ruled_is_not_a_series_writes_nothing(link):
+    bookshots = ruled(7, "BookShots", hardcover_id=6100, alias_hardcover_ids=(6199,), not_a_series=True)
+    cradle = hc("Cradle", 1, 2001)
+
+    ops = service.plan_writes(catalog(bookshots), [link, cradle], new_id=_ids())
+
+    # No link to it, no second row for it; the book's other series is stored as always.
+    assert ops == [CreateSeries(UUID(int=100), "Cradle", "cradle", 2001, None), AddLink(UUID(int=100), cradle)]
+
+
+def test_a_hardcover_series_of_the_name_of_an_id_less_row_ruled_not_a_series_is_not_adopted_or_created():
+    """The owner ruled an id-less "In a Nutshell" row out. Hardcover later lists a series of
+    that name for the same author: adopting it would bring the row back, creating one would
+    make a second; neither happens."""
+    nutshell = ruled(7, "In a Nutshell", not_a_series=True)
+
+    assert service.plan_writes(catalog(nutshell), [hc("In a Nutshell", 3, 7300)], new_id=_ids()) == []
+
+
+def test_a_ruled_out_row_of_another_authors_books_does_not_hold_back_a_series_of_the_same_name():
+    """R6: names never match across authors, a ruling included."""
+    elsewhere = ruled(7, "Legacy", not_a_series=True, authors=OTHER_AUTHOR)
+    link = label("Legacy", 1)
+
+    assert service.plan_writes(catalog(elsewhere), [link], new_id=_ids()) == [
+        CreateSeries(UUID(int=100), "Legacy", "legacy", None, None),
+        AddLink(UUID(int=100), link),
+    ]
+
+
+def test_adoption_keeps_a_name_the_owner_gave_and_adds_hardcovers_as_an_alias():
+    """An id-less row the owner named ("The Edge of Glass") is met by Hardcover's series of
+    the same key: the row takes the Hardcover id, keeps the owner's name and key, and
+    Hardcover's other spelling becomes an alias."""
+    mine = ruled(7, "The Edge of Glass", aliases=("dance of lies",), owner_named=True)
+    link = hc("Edge of Glass Series", 1, 8800, main_books_count=3)
+
+    ops = service.plan_writes(catalog(mine), [link], new_id=_ids())
+
+    assert ops == [
+        AdoptSeries(mine.id, 8800, "The Edge of Glass", "edge of glass", ("dance of lies",), 3),
+        AddLink(mine.id, link),
+    ]
+
+
+def test_adoption_of_an_owner_named_row_through_an_alias_records_hardcovers_key():
+    mine = ruled(7, "The Edge of Glass", aliases=("dance of lies",), owner_named=True)
+    link = hc("A Dance of Lies", 1, 8800)
+
+    (adopt, _add) = service.plan_writes(catalog(mine), [link], new_id=_ids())
+
+    assert (adopt.name, adopt.match_key, adopt.alias_keys) == ("The Edge of Glass", "edge of glass", ("dance of lies",))
+
+
+def test_with_series_tables_but_not_the_rulings_columns_nothing_is_locked_read_or_written(monkeypatch, caplog):
+    """A deploy ahead of migration f2a3b4c5d6e7 (CLAUDE.md rule 11): the book is added, without
+    its series, and the warning names the migration."""
+    session = _Session()
+    monkeypatch.setattr(service, "tables_exist", lambda s: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda s: False)
+    monkeypatch.setattr(service, "load_catalog", lambda *a: pytest.fail("read the catalog"))
+    caplog.set_level("WARNING", logger=service.__name__)
+
+    result = service.write_work_links(session, WORK, [hc("Discworld", 8, 1018)])
+
+    assert result == service.WriteResult(skipped=service.COLUMNS_MISSING)
+    assert session.calls == []
+    assert "f2a3b4c5d6e7" in caplog.text
+
+
+def test_the_rulings_statements_touch_only_the_row_they_name_as_it_was_reviewed():
+    """Each is executed under the backfill's table lock and must change exactly one row; the
+    WHERE holds the row as the plan saw it, so a row changed since changes nothing."""
+    rename = service.rename_series_statement(
+        UUID(int=7),
+        was=("A Dance of Lies", "dance of lies"),
+        name="The Edge of Glass",
+        match_key="edge of glass",
+        alias_keys=("dance of lies",),
+    )
+    assert _sql(rename) == (
+        "UPDATE series SET name=%(name)s, match_key=%(match_key)s, alias_keys=%(alias_keys)s::TEXT[], "
+        "owner_named_at=now() WHERE series.id = %(id_1)s::UUID AND series.name = %(name_1)s "
+        "AND series.match_key = %(match_key_1)s"
+    )
+    created = service.create_ruled_series_statement(UUID(int=8), "Deadly Divine Duet", "deadly divine duet", 4521)
+    assert _sql(created) == (
+        "INSERT INTO series (id, name, match_key, alias_keys, hardcover_series_id, owner_named_at) "
+        "VALUES (%(id)s::UUID, %(name)s, %(match_key)s, %(alias_keys)s::TEXT[], %(hardcover_series_id)s, now())"
+    )
+    assert _sql(service.repoint_link_statement(work_id=WORK, from_series=UUID(int=8), to_series=UUID(int=7))) == (
+        "UPDATE work_series SET series_id=%(series_id)s::UUID "
+        "WHERE work_series.work_id = %(work_id_1)s::UUID AND work_series.series_id = %(series_id_1)s::UUID"
+    )
+    assert _sql(service.delete_series_statement(UUID(int=8))) == ("DELETE FROM series WHERE series.id = %(id_1)s::UUID")
+    merged = service.absorb_series_statement(
+        UUID(int=7),
+        was_hardcover_series_id=None,
+        hardcover_series_id=4199,
+        alias_keys=("condor",),
+        alias_hardcover_ids=(),
+    )
+    assert _sql(merged) == (
+        "UPDATE series SET alias_keys=%(alias_keys)s::TEXT[], hardcover_series_id=%(hardcover_series_id)s, "
+        "alias_hardcover_ids=%(alias_hardcover_ids)s::INTEGER[] WHERE series.id = %(id_1)s::UUID "
+        "AND series.hardcover_series_id IS NULL"
+    )
+    kept = service.absorb_series_statement(
+        UUID(int=7), was_hardcover_series_id=4100, hardcover_series_id=4100, alias_keys=(), alias_hardcover_ids=(4199,)
+    )
+    assert _sql(kept).endswith(
+        "WHERE series.id = %(id_1)s::UUID AND series.hardcover_series_id = %(hardcover_series_id_1)s"
+    )
+    assert _sql(service.not_a_series_statement(UUID(int=7))) == (
+        "UPDATE series SET not_a_series_at=now() WHERE series.id = %(id_1)s::UUID AND series.not_a_series_at IS NULL"
+    )

@@ -78,7 +78,7 @@ from datetime import datetime
 from decimal import Decimal
 from uuid import UUID, uuid4
 
-from sqlalchemy import delete, or_, select, text, update
+from sqlalchemy import delete, func, insert, or_, select, text, update
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError
@@ -94,12 +94,16 @@ logger = logging.getLogger(__name__)
 SERIES = Base.metadata.tables["series"]
 WORK_SERIES = Base.metadata.tables["work_series"]
 MIGRATION = "e1f2a3b4c5d6"
+# The columns the owner's rulings write (ADR-110), and the migration that adds them.
+RULINGS_MIGRATION = "f2a3b4c5d6e7"
+RULING_COLUMNS = ("alias_hardcover_ids", "owner_named_at", "not_a_series_at")
 
 # pg_advisory_xact_lock(namespace, hashtext(key)); see db/get_or_create.py for the other classes.
 SERIES_LOCK_NAMESPACE = 300
 AUTHOR_ROLE = "Author"
 
 TABLES_MISSING = "tables_missing"
+COLUMNS_MISSING = "ruling_columns_missing"
 
 # How long a book's series WRITES wait for a lock on the two tables. The links backfill's
 # apply (etl/series_backfill.py) locks both against writers while it runs; a book added in
@@ -143,6 +147,9 @@ class SeriesRow:
     Attributes:
         author_keys: The folded names of every Author-credited author of the works it holds.
         created_at: None for a row planned in this call and not stored yet.
+        alias_hardcover_ids: Hardcover ids of rows a series merge folded into this one.
+        owner_named: The owner chose the name; an adoption keeps it.
+        not_a_series: The owner ruled it is not a series; no link is written to it.
     """
 
     id: UUID
@@ -152,9 +159,16 @@ class SeriesRow:
     hardcover_series_id: int | None
     author_keys: frozenset[str]
     created_at: datetime | None = None
+    alias_hardcover_ids: tuple[int, ...] = ()
+    owner_named: bool = False
+    not_a_series: bool = False
 
     def answers_to(self, key: str) -> bool:
         return key == self.match_key or key in self.alias_keys
+
+    def holds(self, hardcover_series_id: int) -> bool:
+        """Whether a Hardcover series id is this row's: its own, or one a merge folded in."""
+        return hardcover_series_id == self.hardcover_series_id or hardcover_series_id in self.alias_hardcover_ids
 
 
 @dataclass(frozen=True)
@@ -285,30 +299,36 @@ def plan_writes(
     for link in links:
         if not link.key:
             continue
+        named = _by_name(rows, link.key, catalog.work_author_keys)
         if link.hardcover_series_id is not None:
-            row = next((r for r in rows if r.hardcover_series_id == link.hardcover_series_id), None)
+            row = next((r for r in rows if r.holds(link.hardcover_series_id)), None)
             if row is None:
-                adoptable = [
-                    r for r in _by_name(rows, link.key, catalog.work_author_keys) if r.hardcover_series_id is None
-                ]
+                adoptable = [r for r in named if r.hardcover_series_id is None]
+                if any(r.not_a_series for r in adoptable):
+                    # The owner ruled the author's row of this name out: neither adopted
+                    # (it would come back) nor beside a new row (a second one).
+                    continue
                 if adoptable:
                     old = adoptable[0]
-                    aliases = tuple(dict.fromkeys(k for k in (*old.alias_keys, old.match_key) if k != link.key))
+                    if old.owner_named:
+                        name, key = old.name, old.match_key
+                        aliases = tuple(dict.fromkeys(k for k in (*old.alias_keys, link.key) if k != key))
+                    else:
+                        name, key = link.name, link.key
+                        aliases = tuple(dict.fromkeys(k for k in (*old.alias_keys, old.match_key) if k != key))
                     row = replace(
-                        old,
-                        hardcover_series_id=link.hardcover_series_id,
-                        name=link.name,
-                        match_key=link.key,
-                        alias_keys=aliases,
+                        old, hardcover_series_id=link.hardcover_series_id, name=name, match_key=key, alias_keys=aliases
                     )
                     rows[rows.index(old)] = row
                     operations.append(
-                        AdoptSeries(
-                            row.id, link.hardcover_series_id, link.name, link.key, aliases, link.main_books_count
-                        )
+                        AdoptSeries(row.id, link.hardcover_series_id, name, key, aliases, link.main_books_count)
                     )
         else:
-            row = next(iter(_by_name(rows, link.key, catalog.work_author_keys)), None)
+            if any(r.not_a_series for r in named):
+                continue
+            row = next(iter(named), None)
+        if row is not None and row.not_a_series:
+            continue
         if row is None:
             row = SeriesRow(new_id(), link.name, link.key, (), link.hardcover_series_id, catalog.work_author_keys)
             rows.append(row)
@@ -332,7 +352,7 @@ def row_of(rows: Sequence[SeriesRow], link: SeriesLink, work_author_keys: frozen
     left by `plan_writes`' operations it names the row each link was written to (or already
     had), which the backfill's report prints beside every link."""
     if link.hardcover_series_id is not None:
-        return next((row for row in rows if row.hardcover_series_id == link.hardcover_series_id), None)
+        return next((row for row in rows if row.holds(link.hardcover_series_id)), None)
     return next(iter(_by_name(rows, link.key, work_author_keys)), None)
 
 
@@ -340,17 +360,22 @@ def row_of(rows: Sequence[SeriesRow], link: SeriesLink, work_author_keys: frozen
 
 
 def candidate_series_statement(*, hardcover_ids: Sequence[int], keys: Sequence[str]):
-    """The series rows a set of links could belong to: by Hardcover id, by key, or by alias."""
+    """The series rows a set of links could belong to: by Hardcover id (its own, or one a merge
+    folded in), by key, or by alias."""
     return select(
         SERIES.c.id,
         SERIES.c.name,
         SERIES.c.match_key,
         SERIES.c.alias_keys,
         SERIES.c.hardcover_series_id,
+        SERIES.c.alias_hardcover_ids,
+        SERIES.c.owner_named_at,
+        SERIES.c.not_a_series_at,
         SERIES.c.created_at,
     ).where(
         or_(
             SERIES.c.hardcover_series_id.in_(list(hardcover_ids)),
+            SERIES.c.alias_hardcover_ids.overlap(list(hardcover_ids)),
             SERIES.c.match_key.in_(list(keys)),
             SERIES.c.alias_keys.overlap(list(keys)),
         )
@@ -545,6 +570,85 @@ def delete_link_statement(*, work_id: UUID, series_id: UUID):
     return delete(WORK_SERIES).where(WORK_SERIES.c.work_id == work_id, WORK_SERIES.c.series_id == series_id)
 
 
+# The statements of the owner's rulings (ADR-110), executed one row each by the links
+# backfill's reviewed apply under its lock of both tables. Each WHERE holds the row as the
+# plan saw it, so a row that changed since is not touched (and the apply refuses on the count).
+
+
+def create_ruled_series_statement(series_id: UUID, name: str, match_key: str, hardcover_series_id: int | None):
+    """A series row a ruling creates, under the owner's name. No ON CONFLICT: under the apply's
+    lock a row holding the Hardcover id can only be one the plan saw, so a conflict is drift
+    and the database's refusal rolls the whole apply back."""
+    return insert(SERIES).values(
+        id=series_id,
+        name=name,
+        match_key=match_key,
+        alias_keys=[],
+        hardcover_series_id=hardcover_series_id,
+        owner_named_at=func.now(),
+    )
+
+
+def rename_series_statement(
+    series_id: UUID, *, was: tuple[str, str], name: str, match_key: str, alias_keys: Sequence[str]
+):
+    """The owner's name for a row: name, key and aliases (the old key among them), marked as
+    the owner's. `was` is the (name, key) the plan saw."""
+    return (
+        update(SERIES)
+        .where(SERIES.c.id == series_id, SERIES.c.name == was[0], SERIES.c.match_key == was[1])
+        .values(name=name, match_key=match_key, alias_keys=list(alias_keys), owner_named_at=func.now())
+    )
+
+
+def repoint_link_statement(*, work_id: UUID, from_series: UUID, to_series: UUID):
+    """One link moved from a series row that is merged away to the row that stays."""
+    return (
+        update(WORK_SERIES)
+        .where(WORK_SERIES.c.work_id == work_id, WORK_SERIES.c.series_id == from_series)
+        .values(series_id=to_series)
+    )
+
+
+def delete_series_statement(series_id: UUID):
+    """A merged-away row. Its links must be gone first: the foreign key refuses otherwise."""
+    return delete(SERIES).where(SERIES.c.id == series_id)
+
+
+def absorb_series_statement(
+    series_id: UUID,
+    *,
+    was_hardcover_series_id: int | None,
+    hardcover_series_id: int | None,
+    alias_keys: Sequence[str],
+    alias_hardcover_ids: Sequence[int],
+):
+    """The surviving row of a merge takes the merged row's names and Hardcover ids as aliases
+    (and its Hardcover id as its own when it had none). Name and order decision stay its own."""
+    held = (
+        SERIES.c.hardcover_series_id.is_(None)
+        if was_hardcover_series_id is None
+        else SERIES.c.hardcover_series_id == was_hardcover_series_id
+    )
+    return (
+        update(SERIES)
+        .where(SERIES.c.id == series_id, held)
+        .values(
+            alias_keys=list(alias_keys),
+            hardcover_series_id=hardcover_series_id,
+            alias_hardcover_ids=list(alias_hardcover_ids),
+        )
+    )
+
+
+def not_a_series_statement(series_id: UUID):
+    return (
+        update(SERIES)
+        .where(SERIES.c.id == series_id, SERIES.c.not_a_series_at.is_(None))
+        .values(not_a_series_at=func.now())
+    )
+
+
 # --- reading and writing ------------------------------------------------------------------------
 
 
@@ -554,6 +658,13 @@ def tables_exist(session: Session) -> bool:
     belongs to the transaction the write runs in."""
     inspector = sa_inspect(session.connection())
     return inspector.has_table(SERIES.name) and inspector.has_table(WORK_SERIES.name)
+
+
+def ruling_columns_exist(session: Session) -> bool:
+    """Whether `series` has the columns the owner's rulings write (migration f2a3b4c5d6e7).
+    Asked only once `tables_exist` said yes."""
+    columns = {column["name"] for column in sa_inspect(session.connection()).get_columns(SERIES.name)}
+    return set(RULING_COLUMNS) <= columns
 
 
 def _author_keys(names: Iterable[str]) -> frozenset[str]:
@@ -591,6 +702,9 @@ def load_catalog(session: Session, work_id: UUID, links: Sequence[SeriesLink]) -
                 hardcover_series_id=row.hardcover_series_id,
                 author_keys=_author_keys(authors[row.id]),
                 created_at=row.created_at,
+                alias_hardcover_ids=tuple(row.alias_hardcover_ids or ()),
+                owner_named=row.owner_named_at is not None,
+                not_a_series=row.not_a_series_at is not None,
             )
             for row in found
         ),
@@ -743,6 +857,16 @@ def write_work_links(session: Session, work_id: UUID, links: Sequence[SeriesLink
             MIGRATION,
         )
         return WriteResult(skipped=TABLES_MISSING)
+    if not ruling_columns_exist(session):
+        # Without them a merged Hardcover id or a "not a series" ruling cannot be seen, and a
+        # write could undo it.
+        logger.warning(
+            "series links not stored for work %s: the series rulings columns do not exist (migration %s is not "
+            "applied)",
+            work_id,
+            RULINGS_MIGRATION,
+        )
+        return WriteResult(skipped=COLUMNS_MISSING)
     for key in sorted({link.key for link in links}):
         advisory_xact_lock(session, SERIES_LOCK_NAMESPACE, key)
     planned = plan_writes(load_catalog(session, work_id, links), links)
@@ -894,3 +1018,52 @@ def correct_link(session: Session, work_id: UUID, series_id: UUID, link: SeriesL
         1, or 0 when the link is gone.
     """
     return session.execute(correct_link_statement(work_id, series_id, link)).rowcount
+
+
+# Each returns the number of rows it changed: 1, or 0 when the row is not as the plan saw it.
+
+
+def create_ruled_series(
+    session: Session, series_id: UUID, name: str, match_key: str, hardcover_series_id: int | None
+) -> int:
+    return session.execute(create_ruled_series_statement(series_id, name, match_key, hardcover_series_id)).rowcount
+
+
+def rename_series(
+    session: Session, series_id: UUID, *, was: tuple[str, str], name: str, match_key: str, alias_keys: Sequence[str]
+) -> int:
+    statement = rename_series_statement(series_id, was=was, name=name, match_key=match_key, alias_keys=alias_keys)
+    return session.execute(statement).rowcount
+
+
+def repoint_link(session: Session, *, work_id: UUID, from_series: UUID, to_series: UUID) -> int:
+    return session.execute(
+        repoint_link_statement(work_id=work_id, from_series=from_series, to_series=to_series)
+    ).rowcount
+
+
+def delete_series(session: Session, series_id: UUID) -> int:
+    return session.execute(delete_series_statement(series_id)).rowcount
+
+
+def absorb_series(
+    session: Session,
+    series_id: UUID,
+    *,
+    was_hardcover_series_id: int | None,
+    hardcover_series_id: int | None,
+    alias_keys: Sequence[str],
+    alias_hardcover_ids: Sequence[int],
+) -> int:
+    statement = absorb_series_statement(
+        series_id,
+        was_hardcover_series_id=was_hardcover_series_id,
+        hardcover_series_id=hardcover_series_id,
+        alias_keys=alias_keys,
+        alias_hardcover_ids=alias_hardcover_ids,
+    )
+    return session.execute(statement).rowcount
+
+
+def mark_not_a_series(session: Session, series_id: UUID) -> int:
+    return session.execute(not_a_series_statement(series_id)).rowcount

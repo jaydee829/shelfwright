@@ -1120,6 +1120,7 @@ def cli(monkeypatch):
     monkeypatch.setattr(sb, "load_catalog", lambda session: state["catalog"])
     monkeypatch.setattr(sb, "load_notes", lambda session: {})
     monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda session: True)
     monkeypatch.setattr(sb.time, "sleep", lambda seconds: None)
     state["run"] = lambda *args: sb.main([*args])
     return state

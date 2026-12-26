@@ -1969,6 +1969,7 @@ class _Session:
 def _apply_with(monkeypatch, now: sb.Catalog, report: sb.Report, session=None):
     calls: list[tuple] = []
     monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda session: True)
     monkeypatch.setattr(sb, "load_catalog", lambda session: now)
     monkeypatch.setattr(
         service,
@@ -1998,6 +1999,7 @@ def test_apply_takes_its_locks_before_it_plans_and_executes_the_reviewed_operati
         ),
     )
     monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda session: True)
     order: list[str] = []
     monkeypatch.setattr(sb, "load_catalog", lambda s: order.append("plan") or before)
     session.execute = lambda statement, params=None, _inner=session.execute: (
@@ -2043,6 +2045,7 @@ def test_apply_refuses_when_a_write_did_not_do_exactly_what_was_planned(monkeypa
 
     before, report = _reviewed_report()
     monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda session: True)
     monkeypatch.setattr(sb, "load_catalog", lambda session: before)
     # The writer met a link another transaction stored first and kept that one.
     monkeypatch.setattr(
