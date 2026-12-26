@@ -78,6 +78,17 @@ def _dedup(items: list[str]) -> list[str]:
     return out
 
 
+def mapped_genres(tag: str) -> list[str]:
+    """The genres the maps give for a spelling they hold; empty for any other text.
+
+    `clean_genres` also guesses at messy source tags (a BISAC path's last part, a leading
+    "fiction"). A caller that reads a person's words wants only what is certain."""
+    n = _normalize(tag)
+    if n in tag_maps.COMBO_MAP:
+        return list(tag_maps.COMBO_MAP[n])
+    return [tag_maps.ALIAS_MAP[n]] if n in tag_maps.ALIAS_MAP else []
+
+
 def clean_genres(raw: list[str] | None) -> list[str]:
     out: list[str] = []
     for tag in raw or []:

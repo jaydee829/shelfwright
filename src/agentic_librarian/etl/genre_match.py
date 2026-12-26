@@ -5,9 +5,8 @@ several spellings ("Fantasy Romance" and "Fantasyromance"). Search and the genre
 tags by `genre_key` instead of by text: lower case, ASCII letters and digits only. The stored
 tags are never changed.
 
-The cleaner also turns the spellings it does know into one genre before a tag is stored
-("historical fiction" into "Historical"). So what a search is asked for goes through the cleaner
-too (`asked_genres`); compared by key alone it would miss what was stored for the same words.
+The cleaner also stores the spellings its maps hold as another genre ("historical fiction" as
+"Historical"), so a search looks for what it is asked under those too (`asked_genres`).
 
 `mcp.server._genre_key_sql` is the same fold in SQL; change both together.
 """
@@ -15,17 +14,26 @@ too (`asked_genres`); compared by key alone it would miss what was stored for th
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
-from agentic_librarian.etl.tag_cleaning import clean_genres
+from agentic_librarian.etl.tag_cleaning import mapped_genres
+
+logger = logging.getLogger(__name__)
 
 _DROPPED = re.compile("[^0-9a-z]")
 
 # An audience, or no kind at all: each sits on histories and romances alike, so asking for one
-# lifts books of every kind. A search takes one only from a reader who names it.
+# lifts books of every kind. A search takes one only when it is all an entry says.
 NOT_A_KIND = ("Fiction", "Young Adult", "Adult", "Juvenile Fiction", "Juvenile Nonfiction")
+
+# A search names a few genres; the Analyst is told at most three. More than this is a mistake.
+MAX_ASKED_GENRES = 20
+# The longest genre tag of the design's catalog has 73 characters. A longer text is no genre, and
+# is not worth folding and sending to the database.
+MAX_ASKED_CHARS = 200
 
 
 def genre_key(text: str) -> str:
@@ -41,64 +49,95 @@ class AskedGenre:
     """One genre a search was asked for.
 
     Attributes:
-        spelled: As the caller wrote it.
+        spelled: As the caller wrote it, cut at `MAX_ASKED_CHARS`.
         keys: What it may be stored as, its own key first. A book carrying any of them carries
-            the genre. Empty for a text that folds to nothing (a non-Latin script): that can
-            match no tag, and as a key it would match every other such tag.
+            the genre. Empty for a text that can match no tag: one that folds to nothing (a
+            non-Latin script), whose empty key would match every other such tag, or one longer
+            than any genre.
+        passed_over: The text is one of `NOT_A_KIND`, or is stored only as one, in an entry that
+            names other genres too. It is not looked for, and it is not an unknown genre.
     """
 
     spelled: str
     keys: tuple[str, ...]
+    passed_over: bool = False
 
 
-def _texts(value: object) -> Iterator[tuple[str, str]]:
-    """Each genre in a model-supplied argument, with the text it was part of ("" for none)."""
-    if isinstance(value, (list, tuple)):
-        for entry in value:
-            if isinstance(entry, str):
-                yield from _texts(entry)
-        return
-    if not isinstance(value, str):
-        return
-    try:
-        parsed = json.loads(value)
-    except (ValueError, RecursionError):
-        parsed = None
-    if isinstance(parsed, (list, str)):
-        yield from _texts(parsed)
-        return
-    parts = [part.strip(" []\"'") for part in value.split(",")]
+def _entries(value: object) -> Iterator[str]:
+    """The texts of a model-supplied argument, lists in lists and JSON texts read through.
+
+    With a stack, not by recursion: how deep the argument is nested is the model's doing."""
+    waiting = [value]
+    while waiting:
+        item = waiting.pop()
+        if isinstance(item, (list, tuple)):
+            waiting.extend(reversed(item))
+        elif isinstance(item, str):
+            try:
+                parsed = json.loads(item)
+            except (ValueError, RecursionError):
+                parsed = None
+            if isinstance(parsed, (list, str)):
+                waiting.append(parsed)
+            else:
+                yield item
+
+
+def _key(text: str) -> str:
+    return genre_key(text) if len(text) <= MAX_ASKED_CHARS else ""
+
+
+def _genres_of(entry: str) -> Iterator[tuple[str, str | None]]:
+    """Each genre an entry names, with the key of the whole entry when it names several."""
+    parts = [part.strip(" []\"'") for part in re.split("[,/]", entry)]
+    whole = _key(entry) if len(parts) > 1 else None
     for part in parts:
-        yield part, value if len(parts) > 1 else ""
+        if part:
+            yield part, whole
+
+
+def _asked(spelled: str, whole: str | None) -> AskedGenre:
+    own = _key(spelled)
+    stored = [genre_key(genre) for genre in mapped_genres(spelled)]
+    named = [own, *stored]
+    says_only_this = whole is None and len(stored) <= 1
+    kept = named if says_only_this else [key for key in named if key not in NOT_A_KIND_KEYS]
+    passed_over = len(kept) < len(named) and NOT_A_KIND_KEYS.issuperset(stored or [own])
+    keys = dict.fromkeys(key for key in [*kept, whole] if key)
+    return AskedGenre(spelled[:MAX_ASKED_CHARS], tuple(keys), passed_over)
 
 
 def asked_genres(value: object) -> tuple[AskedGenre, ...]:
     """Read a model-supplied list of genres.
 
-    A genre is looked for under its own key and under those of the tags the cleaner stores for
-    the same words, but for `NOT_A_KIND`: "young adult fiction" does not become a request for
-    every Young Adult book unless the caller names that tag too.
+    Each entry is looked for under its own key and under what the maps store for that spelling. An
+    entry with commas or slashes is split, and each part is also looked for under the whole:
+    a stored tag can hold a comma ("Gods, Greek") or run the words together.
+
+    A tag of `NOT_A_KIND` is looked for only when it is all the entry says: "Young Adult", or
+    "young adult fiction", which is stored as that. "Fiction, Historical" does not ask for every
+    book tagged Fiction.
 
     Args:
-        value: Meant to be a list of texts. A list sent as one text, comma-separated or as JSON,
-            is read as the list; a part of a comma-separated one is also looked for under the
-            whole, since a few stored tags hold a comma ("Gods, Greek"). Blank and non-text
-            entries are skipped, and any other value asks for nothing: a wrong argument may not
-            fail the search.
+        value: Meant to be a list of texts. One text, a JSON text and lists in lists are read as
+            the list they stand for. Blank and non-text entries are skipped, and any other value
+            asks for nothing: a wrong argument may not fail the search.
 
     Returns:
-        Each genre once, in the order given.
+        The first `MAX_ASKED_GENRES` genres, each once, in the order given.
     """
-    entries: dict[str, tuple[str, str]] = {}
-    for text, whole in _texts(value):
-        spelled = text.strip()
-        if spelled:
-            entries.setdefault(genre_key(spelled) or spelled, (spelled, whole))
-    named = {genre_key(spelled) for spelled, _whole in entries.values()}
-    asked = []
-    for spelled, whole in entries.values():
-        cleaned = [genre_key(tag) for tag in clean_genres([spelled])]
-        allowed = [key for key in cleaned if key not in NOT_A_KIND_KEYS or key in named]
-        keys = dict.fromkeys([genre_key(spelled), *allowed, genre_key(whole)])
-        asked.append(AskedGenre(spelled, tuple(key for key in keys if key)))
-    return tuple(asked)
+    read: list[tuple[str, str | None]] = []
+    given = 0
+    for entry in _entries(value):
+        for genre in _genres_of(entry):
+            given += 1
+            if given <= MAX_ASKED_GENRES:
+                read.append(genre)
+    if given > MAX_ASKED_GENRES:
+        # A count only: a genre can be in the reader's own words.
+        logger.info("catalog search: %d genres asked for, only the first %d read", given, MAX_ASKED_GENRES)
+    asked: dict[object, AskedGenre] = {}
+    for spelled, whole in read:
+        genre = _asked(spelled, whole)
+        asked.setdefault((genre.keys or genre.spelled, genre.passed_over), genre)
+    return tuple(asked.values())

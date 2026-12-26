@@ -107,20 +107,54 @@ def test_unknown_genres_are_named_as_they_were_asked_for_and_logged_as_a_count(
     assert "2 of 3" in line and "Cryptozoology" not in line
 
 
-def test_a_genre_is_found_under_the_tag_the_cleaner_stores_for_the_same_words(monkeypatch: pytest.MonkeyPatch) -> None:
+def _one_book_each(monkeypatch: pytest.MonkeyPatch, **carried: str) -> None:
+    """Books A, B, C, ... on one trope, each carrying the genre key given for its letter."""
+    books = {"a": A, "b": B, "c": C, "d": D}
     catalog = LinkedCatalog(
-        carries=[(B, "historical"), (C, "youngadult")],
-        links={A: [(1, 1.0)], B: [(1, 1.0)], C: [(1, 1.0)]},
+        carries=[(books[letter], key) for letter, key in carried.items()],
+        links={book: [(1, 1.0)] for book in books.values()},
         to_target={1: 0.2},
     )
     install(monkeypatch, catalog)
 
-    found = _search(target_genres=["Historical Fiction", "Young Adult Fiction"])
 
-    assert {UUID(row["id"]): row["in_wanted_genres"] for row in found.rows} == {A: False, B: True, C: False}
-    # Not widened to every Young Adult book; named as it was asked for.
-    assert found.unknown_genres == ["Young Adult Fiction"]
-    assert _search(target_genres="Historical Fiction, Cryptozoology").unknown_genres == ["Cryptozoology"]
+def _wanted(found: server.CatalogSearch) -> set[UUID]:
+    return {UUID(row["id"]) for row in found.rows if row.get("in_wanted_genres")}
+
+
+@pytest.mark.parametrize(
+    ("genres", "wanted", "unknown"),
+    [
+        (["Historical Fiction"], {A}, []),
+        (["Young Adult Fiction"], {B}, []),
+        (["Young Adult"], {B}, []),
+        (["Fiction"], {C}, []),
+        (["Sci-Fi/Fantasy"], {D}, ["Fantasy"]),
+        # The Fiction in it is not looked for, and not called a genre no book carries.
+        (["Fiction, Historical"], {A}, []),
+        (["Fiction, Cryptids"], set(), ["Cryptids"]),
+        (["Fiction without romance"], set(), ["Fiction without romance"]),
+        ([["Historical"], "Cryptids"], {A}, ["Cryptids"]),
+    ],
+)
+def test_a_genre_is_found_under_what_the_maps_store_for_it(
+    monkeypatch: pytest.MonkeyPatch, genres: list, wanted: set, unknown: list[str]
+) -> None:
+    _one_book_each(monkeypatch, a="historical", b="youngadult", c="fiction", d="sciencefiction")
+    found = _search(target_genres=genres)
+    assert (_wanted(found), found.unknown_genres) == (wanted, unknown)
+
+
+def test_genres_are_read_before_the_session_opens(monkeypatch: pytest.MonkeyPatch) -> None:
+    """However long the argument, no connection waits for it."""
+    harness = install(monkeypatch, FakeCatalog(carries=[(A, "history")]))
+    open_while_reading: list[int] = []
+    real = server.asked_genres
+    monkeypatch.setattr(
+        server, "asked_genres", lambda value: open_while_reading.append(harness.open_sessions) or real(value)
+    )
+    _search(target_genres=["History"])
+    assert open_while_reading == [0]
 
 
 def test_genres_alone_do_not_search_and_unknown_ones_are_still_named(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -320,7 +354,7 @@ def test_a_trope_candidate_of_today_is_not_saved_by_the_places_recent_reads_leav
     assert judged[-1].scores[F] == pytest.approx(0.80) and F not in judged[-1].kept
 
 
-# --- an exclusion that falls on the wanted books does not empty the result ---------------------------------
+# --- an exclusion that falls on the wanted books: the others fill the places left ---------------------------------
 
 
 def _reviewers_shape() -> LinkedCatalog:
@@ -345,6 +379,42 @@ def test_wanted_books_that_are_all_dropped_leave_the_others_their_places(monkeyp
 
     assert len(without) == len(with_genres) == 10
     assert set(with_genres) <= others and with_genres == without
+
+
+def _near_misses(count: int) -> LinkedCatalog:
+    """`count` books of the genre, each a near miss of the exclusion (0.30), and 25 others clear of it."""
+    catalog = _reviewers_shape()
+    wanted = [work_id(n) for n in range(1, count + 1)]
+    catalog.carries = [(w, "history") for w in wanted]
+    catalog.links = {w: links for w, links in catalog.links.items() if w in wanted or w >= work_id(101)}
+    catalog.to_exclusion = {"gore": {1: 0.30, 2: 0.9}}
+    return catalog
+
+
+def test_wanted_books_that_survive_keep_their_places_though_others_are_clear_of_the_exclusion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install(monkeypatch, _near_misses(35))
+    assert _ids(_search(exclude_tropes=["gore"], target_genres=["History"])) == [work_id(n) for n in range(1, 11)]
+
+
+def test_others_fill_only_the_places_left_and_near_misses_stay_last(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The lifted pool of 30 holds 26 books that are dropped and four near misses. Six of the 25
+    others join the four."""
+    near_misses, dropped = [work_id(n) for n in range(1, 5)], [work_id(n) for n in range(5, 31)]
+    others = [work_id(n) for n in range(101, 126)]
+    catalog = LinkedCatalog(
+        carries=[(w, "history") for w in [*near_misses, *dropped]],
+        links={w: [(1, 1.0)] for w in near_misses} | {w: [(4, 1.0)] for w in dropped} | {w: [(2, 1.0)] for w in others},
+        to_target={1: 0.22, 2: 0.20, 4: 0.21},
+        to_exclusion={"gore": {1: 0.30, 2: 0.9, 4: 0.0}},
+    )
+    install(monkeypatch, catalog)
+
+    found = _ids(_search(exclude_tropes=["gore"], target_genres=["History"]))
+
+    # Clean before near misses, as the tool tells the model.
+    assert found == others[:6] + near_misses
 
 
 def test_a_book_brought_back_by_an_exclusion_takes_its_place_by_its_lifted_score(
@@ -487,6 +557,31 @@ def test_on_generated_catalogs_genres_leave_no_fewer_books_than_the_search_witho
                 assert not set(found) & (dropped | recent), (seed, targets, limit)
                 compared += 1
     assert compared > 400
+
+
+def test_on_generated_catalogs_the_others_join_only_when_the_lifted_pool_falls_short(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    filled = untouched = 0
+    for seed in range(60):
+        catalog = _generated(seed)
+        if seed % 2:
+            _give_the_genre_the_excluded_trope(catalog)
+        install(monkeypatch, catalog)
+        for targets in TARGETS:
+            for limit in (1, 2, 4):
+                arguments = {"limit": limit, **STATED, **targets, "target_genres": ["History"]}
+                found = _ids(_search(**arguments))
+                with monkeypatch.context() as patch:
+                    patch.setattr(server, "_fill_up", lambda ranked, lifted, _limit: [w for w in ranked if w in lifted])
+                    survivors = _ids(_search(**arguments))
+                if len(survivors) == limit:
+                    assert found == survivors, (seed, targets, limit)
+                    untouched += 1
+                else:
+                    assert set(survivors) <= set(found) and len(found) <= limit, (seed, targets, limit)
+                    filled += len(found) > len(survivors)
+    assert untouched > 100 and filled > 10
 
 
 def test_on_generated_catalogs_no_book_is_removed_and_the_others_keep_their_order(

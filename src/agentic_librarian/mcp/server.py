@@ -38,7 +38,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
-from agentic_librarian.etl.genre_match import asked_genres
+from agentic_librarian.etl.genre_match import AskedGenre, asked_genres
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength, names_title
@@ -267,6 +267,24 @@ def _apply_exclusions(
     return kept + demoted
 
 
+def _fill_up(ranked: list, lifted: Collection, limit: int) -> list:
+    """The books of a genre search with an exclusion (GH #334): every survivor of the lifted pool,
+    and the best of the others only where those are fewer than ``limit``.
+
+    The others are what the search without genres would return. Ranked against the lifted books
+    outright, those clear of the exclusion would push out every wanted book that is a near miss.
+
+    Args:
+        ranked: The surviving books of both, in the final order, which is kept.
+        lifted: The works of the lifted pool.
+        limit: How many books the search may return.
+    """
+    others = [wid for wid in ranked if wid not in lifted]
+    short = max(limit - (len(ranked) - len(others)), 0)
+    taken = set(others[:short])
+    return [wid for wid in ranked if wid in lifted or wid in taken]
+
+
 def _warm_embeddings(texts: list[str]) -> None:
     """GH #123: warm the embedding LRU before the session opens so in-session
     _get_embedding calls are cache hits, not network round-trips held under a pooled
@@ -339,12 +357,11 @@ class _GenreScope:
     unknown: list[str]
 
 
-def _genre_scope(session, target_genres: object, user_id: UUID) -> _GenreScope:
-    asked = asked_genres(target_genres)
+def _genre_scope(session, asked: Sequence[AskedGenre], user_id: UUID) -> _GenreScope:
     keys = list(dict.fromkeys(key for genre in asked for key in genre.keys))
     carriers = session.execute(_genre_carriers_select(keys)).all() if keys else []
     known = {key for _work_id, key in carriers}
-    unknown = [genre.spelled for genre in asked if known.isdisjoint(genre.keys)]
+    unknown = [genre.spelled for genre in asked if known.isdisjoint(genre.keys) and not genre.passed_over]
     if unknown:
         # A count only: a genre can be in the reader's own words.
         logger.info("catalog search: %d of %d genres asked for are on no book", len(unknown), len(asked))
@@ -374,9 +391,9 @@ def search_catalog(
     `search_internal_database` issues.
 
     With an exclusion, the same search without genres is worked out too (its trope statement and
-    its style cut). Its candidates are candidates here, judged on the score they have there, so
-    a book it drops stays dropped and a book it returns is not lost because the exclusion fell on
-    the books the genres brought in. Only the reader's recent reads are left out.
+    its style cut). A book it ranks is judged on the score it has there, so a book it drops stays
+    dropped. Where fewer than ``limit`` of the books the genres lifted survive, the books it
+    returns fill the places left, but for the reader's recent reads.
 
     Args:
         target_tropes: What the book should have, as free text.
@@ -395,6 +412,7 @@ def search_catalog(
     _warm_embeddings([*(target_tropes or []), *(target_styles or []), *(exclude_tropes or []), *(exclude_styles or [])])
     if target_styles or exclude_styles:
         _warm_tag_embeddings()
+    asked = asked_genres(target_genres)
 
     with db_manager.get_session() as session:
         tm = TropeManager(session=session)
@@ -406,7 +424,7 @@ def search_catalog(
         # retrievable by Critic-direct search, and it must not consume a result slot ahead
         # of the limit (#125 follow-up).
         suggested = list(pitches.excluded_work_ids(session, user_id=user_id))
-        genres = _genre_scope(session, target_genres, user_id)
+        genres = _genre_scope(session, asked, user_id)
 
         # `plain_scores` is the pool of the search without genres. With genres it is needed only
         # when an exclusion is given, and it keeps the recent reads: held back there too, the
@@ -465,16 +483,14 @@ def search_catalog(
                 plain_scores = _merge_min(plain_scores, dict(ranked))
 
         if genres.wanted:
-            # The books that search would offer are candidates here as well. An exclusion can fall
-            # on the whole lifted pool (a genre whose books share a trope), and genres may not
-            # leave the reader with fewer books than it returns.
-            offered = {wid: score for wid, score in plain_scores.items() if wid not in genres.recent}
-            order_scores = _merge_min(
-                lifted_scores,
-                {wid: score * GENRE_FACTOR if wid in genres.wanted else score for wid, score in offered.items()},
-            )
+            # The books that search would return are ranked as well, to fill places the lifted pool
+            # leaves empty: an exclusion can fall on all of it (a genre whose books share a trope).
+            others = {wid: score for wid, score in plain_scores.items() if wid not in genres.recent}
+            order_scores = {
+                wid: score * GENRE_FACTOR if wid in genres.wanted else score for wid, score in others.items()
+            } | lifted_scores
             # A book that search ranks is judged on the score it has there.
-            pos_scores = raw_scores | offered
+            pos_scores = raw_scores | others
         else:
             order_scores = pos_scores = plain_scores
 
@@ -496,7 +512,10 @@ def search_catalog(
                 neg_scores, style_reads.exclusion_distances(session, tag_requests[1], candidate_ids)
             )
 
-        ordered_ids = _apply_exclusions(pos_scores, neg_scores, order_scores, genres.wanted)[:limit]
+        ranked_ids = _apply_exclusions(pos_scores, neg_scores, order_scores, genres.wanted)
+        if genres.wanted:
+            ranked_ids = _fill_up(ranked_ids, raw_scores, limit)
+        ordered_ids = ranked_ids[:limit]
         if not ordered_ids:
             return CatalogSearch(rows=[], unknown_genres=genres.unknown)
 

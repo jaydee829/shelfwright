@@ -965,10 +965,12 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 47 cases 
   `agents/genre_list.py` (the Analyst's list and its seed), `agents/loaded_cache.py` (the cache it
   shares with the style tags).
 - **Rules to keep** (`test_genre_search.py`, on generated catalogs): a genre never removes a book;
-  what the search without genres drops for an exclusion stays dropped; and genres never leave fewer
-  books than that search returns, up to the limit and not counting recent reads.
-- **A new spelling in `tag_maps`** needs nothing here: asked genres go through the same cleaner.
-  `test_genre_key.py` names the spellings that are not followed on purpose.
+  what the search without genres drops for an exclusion stays dropped; genres never leave fewer
+  books than that search returns, up to the limit and not counting recent reads; and that search's
+  books only fill places the lifted pool leaves empty.
+- **What an asked genre finds** (`etl/genre_match.asked_genres`): its own key and what `tag_maps`
+  stores for that spelling, nothing else the cleaner does. Entries are split on commas and
+  slashes. A new spelling in `tag_maps` needs no change here or in `test_genre_key.py`.
 - **Tests**: `test_genre_*.py`, `test_style_reads_genres.py`, `test_reader_profile_genres.py`
   (unit), `test/integration/test_genre_search_db.py` (CI). `test/unit/search_harness.py` runs the
   real search without a database. Snapshots: `test/data/chat/adk_mesh_declarations_genre_search.json`

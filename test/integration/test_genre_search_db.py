@@ -312,21 +312,31 @@ def test_the_places_recent_reads_leave_in_the_style_cut_do_not_save_a_trope_cand
     assert _titles(["History"], **arguments, **_avoid(catalog, _angle(0.80) - _angle(0.75))) == []
 
 
-def test_wanted_books_that_are_all_dropped_leave_the_others_their_places(catalog: Catalog) -> None:
-    """35 books of the genre carry the excluded trope and fill the lifted pool of 30; 25 others do
-    not carry it."""
-    catalog.trope("Excluded", _angle(0.22))
-    catalog.trope("Clean", -_angle(0.20))
+def _thirty_five_and_twenty_five(catalog: Catalog) -> None:
+    """35 books of the genre, which fill the lifted pool of 30, and 25 others a little nearer the target."""
+    catalog.trope("Of The Genre", _angle(0.22))
+    catalog.trope("Of The Others", -_angle(0.20))
     for n in range(35):
-        catalog.work(f"History {n}", [("Excluded", 1.0)], genres=["History"])
+        catalog.work(f"History {n}", [("Of The Genre", 1.0)], genres=["History"])
     for n in range(25):
-        catalog.work(f"Other {n}", [("Clean", 1.0)], genres=["Fantasy"])
+        catalog.work(f"Other {n}", [("Of The Others", 1.0)], genres=["Fantasy"])
+
+
+def test_others_fill_the_places_when_every_wanted_book_is_dropped(catalog: Catalog) -> None:
+    _thirty_five_and_twenty_five(catalog)
     stated = _avoid(catalog, _angle(0.22))
 
     assert all(title.startswith("History") for title in _titles(["History"]))
     found = _titles(["History"], **stated)
     assert len(found) == len(set(found)) == 10 and all(title.startswith("Other") for title in found)
     assert set(_titles(**stated)) == set(found)
+
+
+def test_wanted_books_near_the_exclusion_keep_their_places_beside_books_clear_of_it(catalog: Catalog) -> None:
+    _thirty_five_and_twenty_five(catalog)
+    # 0.30 from the genre's trope: farther than its 0.22 to the target, and still a near miss.
+    found = _titles(["History"], **_avoid(catalog, _angle(0.22) + _angle(0.30)))
+    assert len(found) == 10 and all(title.startswith("History") for title in found)
 
 
 def test_on_a_generated_catalog_what_today_drops_for_an_exclusion_is_absent_with_genres(
@@ -352,14 +362,14 @@ def test_on_a_generated_catalog_what_today_drops_for_an_exclusion_is_absent_with
             arguments = {"target_styles": ["Dry", "Fast-Paced"], "limit": limit, **_avoid(catalog, angle)}
             judged.clear()
             _titles(**arguments)
-            _titles(["History"], **arguments)
+            found = {catalog.ids[title] for title in _titles(["History"], **arguments)}
             today, genres = judged
             assert not today.dropped & set(genres.kept), (limit, angle)
             shared = today.scores.keys() & genres.scores.keys()
             assert {w: genres.scores[w] for w in shared} == {w: today.scores[w] for w in shared}
             survivors = set(today.kept) - recent
-            assert len(genres.kept[:limit]) >= min(limit, len(survivors)), (limit, angle)
-            assert survivors <= set(genres.kept) and not recent & set(genres.kept)
+            assert len(found) >= min(limit, len(survivors)), (limit, angle)
+            assert not found & (today.dropped | recent), (limit, angle)
             dropped += len(today.dropped)
     assert dropped > 50
 
@@ -447,9 +457,17 @@ def test_a_genre_is_found_under_the_tag_the_cleaner_stored(catalog: Catalog) -> 
     catalog.trope("Shared", _angle(0.1))
     catalog.work("A Novel", [("Shared", 1.0)], genres=clean_genres(["historical fiction"]))
     catalog.work("For Teenagers", [("Shared", 1.0)], genres=clean_genres(["young adult fiction"]))
-    found = server.search_catalog([TARGET], target_genres="Historical Fiction, Young Adult Fiction")
-    assert {row["title"]: row["in_wanted_genres"] for row in found.rows} == {"A Novel": True, "For Teenagers": False}
-    assert found.unknown_genres == ["Young Adult Fiction"]
+    catalog.work("Any Fiction", [("Shared", 1.0)], genres=clean_genres(["fiction"]))
+
+    def wanted(*genres: str) -> set[str]:
+        found = server.search_catalog([TARGET], target_genres=list(genres))
+        assert found.unknown_genres == []
+        return {row["title"] for row in found.rows if row["in_wanted_genres"]}
+
+    assert wanted("Historical Fiction") == {"A Novel"}
+    assert wanted("Young Adult Fiction") == {"For Teenagers"}
+    assert wanted("Fiction, Historical") == {"A Novel"}
+    assert wanted("Fiction", "Historical") == {"A Novel", "Any Fiction"}
 
 
 def test_the_genre_list_is_read_from_the_catalog(catalog: Catalog) -> None:
