@@ -593,24 +593,30 @@ profile is today's for a fixture reader.
 and the candidate rows. Rule **(call)**: an adopted switch is folded into the default before the next
 one touches the same file; until then a later switch requires the earlier one, in code.
 
-### As built (PR #336, after its review)
+### As built (PR #336, after its reviews)
 
 Three points of slice 1 differ from the text above. ADR-112 describes the result.
 
-1. **Matching.** Folding alone is not enough. A stored tag went through `clean_genres`, so
-   "historical fiction" is stored as "Historical", and 39 of the cleaner's 51 known spellings could
-   never match. An asked genre is now looked for under its own key and under the keys of what the
-   cleaner stores for the same words. It is unknown only when none of them is on a book.
-   - It is not widened to Fiction, Young Adult, Adult, Juvenile Fiction or Juvenile Nonfiction unless
-     the caller names that tag.
-   - A list sent as one text, comma-separated or as JSON, is read as the list.
-2. **Exclusions.** An exclusion can fall on every book the genres brought in. In the review's case, 35
-   wanted books that all carry the excluded trope filled the pool of 30 and were dropped, and
-   nothing was left where today's search returns ten books. When an exclusion is given, today's
-   candidates, less the recent reads, are now candidates too: ordered with the factor if wanted,
-   judged on today's score. So "One limit behind exclusions" under "Residual risks" no longer holds
-   as written. The result can still be shorter than `limit`, but never shorter than today's, recent
-   reads aside.
+1. **Matching.** Folding alone is not enough. The cleaner stores the spellings its maps hold as
+   another genre ("historical fiction" as "Historical"), and 39 of those 51 could never match. An
+   asked genre is now looked for under its own key and under what the maps store for that spelling.
+   The cleaner's other guesses are not applied: they would read "Fiction without romance" as Romance.
+   - **The split rule.** An entry with commas or slashes is split. Each part is looked for the same way,
+     and also under the whole entry. A part that finds nothing is named as unknown.
+   - Fiction, Young Adult, Adult, Juvenile Fiction and Juvenile Nonfiction are looked for only when they
+     are all an entry says, or all the maps store for it. In "Fiction, Historical" the Fiction is
+     passed over, and is not called unknown.
+   - Lists in lists and JSON texts are read as the list they stand for. At most 20 genres are read,
+     before the session opens.
+2. **Exclusions: the fill rule.** An exclusion can fall on every book the genres brought in. In the
+   review's case, 35 wanted books that all carry the excluded trope filled the pool of 30 and were
+   dropped, and nothing was left where today's search returns ten books.
+   - The survivors of the pool with genres now come first. Only where they are fewer than `limit` do
+     today's surviving books, less the recent reads, fill the places left, best first.
+   - So a wanted book that is a near miss of the exclusion keeps its place beside books clear of it.
+     The final order is unchanged: clean books before near misses, then by score.
+   - "One limit behind exclusions" under "Residual risks" no longer holds as written. The result can
+     still be shorter than `limit`, but never shorter than today's, recent reads aside.
 3. **The closed list.** It holds at most 100 names, the genres on the most works, still written in name
    order. A name is letters, digits, spaces and & ' - / . in at most five words and 60 characters,
    because the tags come from outside sources and the list goes into an instruction. All 71 names
