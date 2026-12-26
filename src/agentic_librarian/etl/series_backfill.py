@@ -397,7 +397,7 @@ CLASSES = {
         "two titles, or a wrong match.",
         "same_key_rows": "Series rows of one name (key), at least one of them unknown to Hardcover, that "
         "hold books of one author: one series stored twice. A work linked to one is not linked to the "
-        "other. For the series merge (a later PR).",
+        "other. For a merge ruling (ADR-110).",
         "label_between_series": "Works Hardcover does not know (or lists no series for) whose label names a "
         "series the author has TWO Hardcover series for (names that fold to one key). Nothing says which is "
         "meant: not linked (linked_to is null). A correction can link it once the owner has decided. A work "
@@ -407,7 +407,8 @@ CLASSES = {
         '(", Dowser #1", "(Lunar Chronicles Book 3)"). No link is planned from them.',
         "style_note_says_otherwise": "Works with planned links whose stored style-scout note names another "
         "series, another position or none. Model text: a cross-check only.",
-        "suppressed_by_correction": "Links not planned because the corrections file removes them.",
+        "suppressed_by_correction": "Links not planned because the corrections file removes them, or because a "
+        "link ruling for the work stands in for its title's label (a link without a Hardcover series id).",
         "held_back_not_a_series": "Links the sources give to a series the owner ruled is not a series (by its "
         "Hardcover id, or by its name for any author's book). Never written.",
         "merges_blocked": "Merge rulings not planned: a work sits at different places in the two rows (two "
@@ -1046,6 +1047,9 @@ class Plan:
     measures: dict[str, Any] = field(default_factory=dict)
     after: Catalog | None = None
     id_less_links: int = 0
+    # Work id to the row its `link` ruling put it on: that work's id-less (label) links are
+    # held back, the ruling being the owner's word on its label.
+    ruled_works: dict[str, UUID] = field(default_factory=dict)
 
     def operations(self) -> list[Token]:
         """Every operation as a tagged token, sorted: the reviewed set."""
@@ -1454,6 +1458,7 @@ def _plan_link_ruling(
         "after": wanted.to_json(),
     }
     operator_rows.add(row.id)
+    plan.ruled_works.setdefault(work_id, row.id)
     if held == wanted:
         return {**entry, "operation": "already_in_force"}
     signature, reviewed_work = series_signature(row), work_signature(work)
@@ -2142,6 +2147,9 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
             for row in removed_rows:
                 if _is_series(link, row):
                     suppressed.setdefault(link, row)
+            if work_id in plan.ruled_works and link.hardcover_series_id is None:
+                # A `link` ruling stands in for the work's own label (ADR-110).
+                suppressed.setdefault(link, state.rows[plan.ruled_works[work_id]])
         pending.append(_WorkPlan(work_id, work, answer, klass, decided, dict(state.links_of(work_id)), suppressed))
 
     # The writer's plan, in TWO rounds over every work: first the links that carry a Hardcover
@@ -2306,8 +2314,8 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
         )
     report_only["same_position_candidates"] = _same_position_candidates(state, catalog)
     report_only["same_key_rows"] = _same_key_rows(state)
-    report_only["merge_candidates"] = _merge_candidates(state)
-    report_only["dismissal_candidates"] = _dismissal_candidates(state)
+    report_only["merge_candidates"] = _merge_candidates(state, catalog)
+    report_only["dismissal_candidates"] = _dismissal_candidates(state, catalog)
 
     plan.sections = {
         **sections,
@@ -2405,29 +2413,41 @@ def _same_key_rows(state: _State) -> list[dict[str, Any]]:
     return out
 
 
-# The trailing words the merge-candidate list drops from a key Hardcover does not know. "duet"
-# is the one the key itself keeps (`names.KIND_WORDS`). Report only: no key and no row is ever
-# changed by this list (the owner's review of 2026-12-25: dropping these globally would join
-# an umbrella with its arc and two authors' series).
-CANDIDATE_KIND_WORDS = frozenset({"duet", "duology", "trilogy", "quartet", "saga", "series"})
+# Report only: no key and no row is ever changed by these lists (the owner's review of
+# 2026-12-25: dropping kind words globally would join an umbrella with its arc and two
+# authors' series). The kind words are `names.AGREEING_KIND_WORDS`.
 _ALTERNATE_ORDER = re.compile(r"chronolog|publication order|reading order|release order|story order", re.IGNORECASE)
 
 
-def _without_kind_word(key: str) -> str:
-    words = key.split()
-    return " ".join(words[:-1]) if len(words) > 1 and words[-1] in CANDIDATE_KIND_WORDS else key
+def _row_ref(row: SeriesRow) -> str:
+    """How a ruling line names the row: by its Hardcover id when it has one (that survives a
+    merge), else by its row id."""
+    return f"{HARDCOVER_REF}{row.hardcover_series_id}" if row.hardcover_series_id is not None else str(row.id)
 
 
-def _candidate_row(state: _State, row: SeriesRow) -> dict[str, Any]:
+def _listed_row(state: _State, catalog: Catalog, row: SeriesRow) -> dict[str, Any]:
+    """A row as a ruling list shows it: id, name, Hardcover id, the Author credits of its
+    works, how many works it holds, and every other row it shares a work with."""
+    members = state.members.get(row.id, set())
+    authors = sorted(
+        {name for work_id in members if work_id in catalog.works for name in catalog.works[work_id].authors}
+    )
+    shares = []
+    for other in sorted(state.rows.values(), key=lambda other: str(other.id)):
+        shared = len(members & state.members.get(other.id, set())) if other.id != row.id else 0
+        if shared:
+            shares.append({"series_id": str(other.id), "name": other.name, "shared_works": shared})
     return {
         "series_id": str(row.id),
         "name": row.name,
         "hardcover_series_id": row.hardcover_series_id,
-        "works": len(state.members.get(row.id, ())),
+        "authors": authors,
+        "works": len(members),
+        "shares_works_with": shares,
     }
 
 
-def _merge_candidates(state: _State) -> list[dict[str, Any]]:
+def _merge_candidates(state: _State, catalog: Catalog) -> list[dict[str, Any]]:
     """Pairs of rows that look like one series, for the owner's merge rulings. Two rules:
 
     * `same_name`: one key and an Author credit in common, UNLESS both carry Hardcover ids
@@ -2437,7 +2457,10 @@ def _merge_candidates(state: _State) -> list[dict[str, Any]]:
       the same author once one trailing duet, duology, trilogy, quartet, saga or series is
       dropped (a label's own "Sinners" beside Hardcover's "Sinners Duet").
 
-    Never across authors; rows ruled not a series are left out. Nothing is planned."""
+    Never across authors; rows ruled not a series are left out. Each pair carries the merge
+    line that would join it: the row Hardcover does not know into the one it knows, else the
+    row with fewer works into the one with more (the lower id stays on a tie). Nothing is
+    planned."""
     rows = sorted((row for row in state.rows.values() if not row.not_a_series), key=lambda row: str(row.id))
     out: list[dict[str, Any]] = []
     for index, first in enumerate(rows):
@@ -2450,39 +2473,49 @@ def _merge_candidates(state: _State) -> list[dict[str, Any]]:
                 if both_known and state.members.get(first.id, set()) & state.members.get(second.id, set()):
                     continue
                 rule = "same_name"
-            elif (first.hardcover_series_id is None or second.hardcover_series_id is None) and _without_kind_word(
+            elif (first.hardcover_series_id is None or second.hardcover_series_id is None) and names.without_kind_word(
                 first.match_key
-            ) == _without_kind_word(second.match_key):
+            ) == names.without_kind_word(second.match_key):
                 rule = "name_with_kind_word"
             else:
                 continue
+            survivor, merged = first, second
+            if (first.hardcover_series_id is None) != (second.hardcover_series_id is None):
+                survivor, merged = (second, first) if first.hardcover_series_id is None else (first, second)
+            elif len(state.members.get(second.id, ())) > len(state.members.get(first.id, ())):
+                survivor, merged = second, first
             out.append(
                 {
                     "rule": rule,
                     "shared_authors": sorted(shared_authors),
-                    "rows": [_candidate_row(state, first), _candidate_row(state, second)],
+                    "rows": [_listed_row(state, catalog, first), _listed_row(state, catalog, second)],
+                    "ruling": f"{MERGE_RULING} {_row_ref(merged)} {INTO} {_row_ref(survivor)}",
                 }
             )
     return out
 
 
-def _dismissal_candidates(state: _State) -> list[dict[str, Any]]:
+def _dismissal_candidates(state: _State, catalog: Catalog) -> list[dict[str, Any]]:
     """Rows that may not be series for this catalog, in groups, for the owner's not_a_series
     rulings: `no_work` (nothing is linked: a removed link leaves its row behind, and this tool
     never deletes a row it did not merge away), `no_position` (no link has a position: an
     imprint, a universe, a typo row), and `alternate_order` (the name marks another ordering,
     and another row holds more than half of its works). Rows already ruled out are left out.
-    Whether an alternate order is dismissed or kept is the owner's call; nothing is planned."""
+    Each entry carries the line that would dismiss it; nothing is planned."""
     out: list[dict[str, Any]] = []
     rows = sorted((row for row in state.rows.values() if not row.not_a_series), key=lambda row: str(row.id))
     for row in rows:
         members = state.members.get(row.id, set())
-        entry = {"series_id": str(row.id), "series": row.name, "hardcover_series_id": row.hardcover_series_id}
+        entry = {
+            **_listed_row(state, catalog, row),
+            "series": row.name,
+            "ruling": f"{NOT_A_SERIES_RULING} {_row_ref(row)}",
+        }
         if not members:
-            out.append({**entry, "reason": "no_work", "works": 0})
+            out.append({**entry, "reason": "no_work"})
             continue
         if all(state.held[work_id][row.id].position is None for work_id in members):
-            out.append({**entry, "reason": "no_position", "works": len(members)})
+            out.append({**entry, "reason": "no_position"})
             continue
         if _ALTERNATE_ORDER.search(row.name):
             best = max(
@@ -2498,7 +2531,6 @@ def _dismissal_candidates(state: _State) -> list[dict[str, Any]]:
                     {
                         **entry,
                         "reason": "alternate_order",
-                        "works": len(members),
                         "other_series_id": str(best[2].id),
                         "other_series": best[2].name,
                         "shared_works": best[0],

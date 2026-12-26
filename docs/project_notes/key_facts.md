@@ -505,6 +505,19 @@ This file tracks important project configuration, constants, and environment det
   5,000 a day on the free plan, shared by the app and every operator tool on the same key.
   The backfill paces at 1.2 s (about 50 of the 60 a minute while it runs) and stops at
   3,000 requests a RUN by default; two runs on one day can pass the daily limit.
+- **The owner's rulings** (ADR-110, 2026-12-25; runbook `docs/runbooks/series-rulings.md`):
+  lines of the same corrections file, same gate. `link <work> <hardcover:ID|-> <place>
+  <name>` (creates the row if none), `name <series> <name>`, `merge <series> into <series>`,
+  `not_a_series <series>`, `restore <series>`; a series is its row id or `hardcover:<id>`
+  (prefer that: it survives a merge). Report format 2. Migration `f2a3b4c5d6e7` (migrate
+  before merge): `series.alias_hardcover_ids`, `owner_named_at`, `not_a_series_at`. Every
+  writer holds back a link to a row ruled not a series (its Hardcover ids, or its name for
+  ANY author). A merge is never planned for an umbrella and its arc (both Hardcover rows,
+  sharing a work). Report-only, ruling-ready: `merge_candidates`, `dismissal_candidates`
+  (each entry carries the exact line). Rows with no work are never deleted (only a merge
+  deletes a row). A book's label and Hardcover's series for it that differ only by a
+  trailing Duet/Duology/Trilogy/Quartet/Saga/Series at an EQUAL position agree
+  (`compare.find_disputes`); nothing else uses that rule.
 
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml

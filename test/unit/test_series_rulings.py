@@ -354,7 +354,9 @@ def test_a_later_dry_run_never_undoes_the_ruling_whatever_the_sources_now_say():
     plan = with_answers(works, hardcover, rulings=rulings)
 
     assert sorted(kinds(plan)) == ["add_operator_link", "add_operator_link", "create_ruled_series"]
-    assert [entry["outcome"] for entry in plan.report_only["no_two_agree"]] == ["no_two_agree", "no_two_agree"]
+    # Book 1 ("Ember Vow" #1 against "Ember Vow Duet" #1) now agrees by the kind-word rule and
+    # needs no ruling; book 2 (#2 against #3) is still a dispute nobody settled.
+    assert [entry["work_id"] for entry in plan.report_only["no_two_agree"]] == [uid(2)]
     assert again(plan).operations() == []
 
     # Hardcover alone now (no label to dispute it): its #3 for the second book is shown as a
@@ -1095,6 +1097,20 @@ def test_rows_that_look_like_one_series_are_listed_for_the_owner_and_nothing_is_
         ("same_name", ("The Fallen", "The Fallen")),  # one author, two Hardcover ids, no book in common
         ("name_with_kind_word", ("Sinners", "Sinners Duet")),  # a label's own row beside Hardcover's
     }
+    # Each pair carries the line that would merge it, ready for the file.
+    assert {entry["ruling"] for entry in plan.report_only["merge_candidates"]} == {
+        "merge hardcover:3102 into hardcover:3101",  # a tie in works: the lower row id stays
+        f"merge {sid(3)} into hardcover:3200",  # the row Hardcover does not know goes into its row
+    }
+    fallen = next(e for e in plan.report_only["merge_candidates"] if e["rule"] == "same_name")
+    assert fallen["rows"][0] == {
+        "series_id": sid(1),
+        "name": "The Fallen",
+        "hardcover_series_id": 3101,
+        "authors": [WRITER],
+        "works": 1,
+        "shares_works_with": [],
+    }
     # Not listed: "The Shadow" and "The Shadow Series" are two authors' series; "Bright" and
     # "Bright Duet" are two Hardcover rows (the kind-word rule is for a row Hardcover does not
     # know); and an umbrella beside its arc shares books under two Hardcover ids.
@@ -1142,6 +1158,72 @@ def test_rows_that_may_not_be_series_are_listed_in_groups_for_the_owner_and_noth
         2,
         2,
     )
+    assert chronological["shares_works_with"] == [{"series_id": sid(2), "name": "Harbour Mysteries", "shared_works": 2}]
+    assert chronological["authors"] == [WRITER]
+    # Each entry carries the line that would dismiss it, ready for the file.
+    assert {e["series"]: e["ruling"] for e in plan.report_only["dismissal_candidates"]} == {
+        "QuickReads": "not_a_series hardcover:6100",
+        "Harbour Mysteries (Chronological)": "not_a_series hardcover:6201",
+        "An Emptied Row": f"not_a_series {sid(5)}",
+    }
     # A dismissed row is not listed again.
     dismissed = rulings_only(works, series, links, not_a_series(sid(1)))
     assert "QuickReads" not in {e["series"] for e in dismissed.report_only["dismissal_candidates"]}
+
+
+def test_a_link_ruling_stands_in_for_the_works_own_label_so_no_second_row_is_made():
+    """The owner ruled "Ember Vow Duet" for a book labelled "(Ember Vow, #1)". If Hardcover
+    later has no record of it, the label alone would be planned as a row of its own beside
+    the ruled one. The ruling is the owner's word on that book's label: it is held back."""
+    works = _ember_vow()
+    rulings = (link_ruling(uid(1), 4521, "1", "Ember Vow Duet"), link_ruling(uid(2), 4521, "2", "Ember Vow Duet"))
+    applied = rulings_only(works, (), None, *rulings)
+
+    later = sb.plan_backfill(
+        applied.after,
+        sb.PlanInputs(tuple(answer(w, works[w], no_record()) for w in works), (), sb.LINKS, rulings),
+    )
+
+    assert later.operations() == []
+    assert len(later.after.series) == 1
+    assert {e["work_id"] for e in later.report_only["suppressed_by_correction"]} == {uid(1), uid(2)}
+
+
+# --- the narrow kind-word rule, through the backfill: no row is renamed or joined by it ------------------
+
+
+def test_a_label_differing_from_hardcover_by_a_kind_word_stores_hardcovers_link_and_joins_no_rows():
+    """Two existing rows of one author ("Sinners", a label's own; "Sinners Duet", Hardcover's)
+    and another author's "Sinners". A new book labelled "(Sinners, #3)" that Hardcover files
+    under "Sinners Duet" #3: no dispute, Hardcover's link only; the rows stay as they were
+    (merging them is the owner's ruling, and the pair stays listed for it)."""
+    works = {
+        uid(1): work("First Sin (Sinners, #1)"),
+        uid(2): work("Second Sin"),
+        uid(3): work("Third Sin (Sinners, #3)"),
+        uid(4): work("A Stranger's Sins (Sinners, #1)", OTHER_WRITER),
+    }
+    series = [
+        row(1, "Sinners", "sinners"),
+        row(2, "Sinners Duet", "sinners duet", 3200),
+        row(3, "Sinners", "sinners"),
+    ]
+    links = {
+        uid(1): (stored(1, 1, source=TITLE_LABEL),),
+        uid(2): (stored(2, 2),),
+        uid(4): (stored(3, 1, source=TITLE_LABEL),),
+    }
+
+    plan = with_answers(works, {uid(3): found(raw(3200, "Sinners Duet", 3))}, series, links)
+
+    assert plan.operations() == [("link", uid(3), sid(2), "3200|sinners duet|Sinners Duet", "3|-|3|single|hardcover|-")]
+    assert plan.sections["disputes"] == []
+    assert {str(r.id): (r.name, r.match_key, r.alias_keys) for r in plan.after.series} == {
+        sid(1): ("Sinners", "sinners", ()),
+        sid(2): ("Sinners Duet", "sinners duet", ()),
+        sid(3): ("Sinners", "sinners", ()),
+    }
+    # The other author's row is never offered with this author's.
+    assert [entry["ruling"] for entry in plan.report_only["merge_candidates"]] == [
+        f"merge {sid(1)} into hardcover:3200"
+    ]

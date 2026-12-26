@@ -6496,3 +6496,105 @@ again the same day. The table is the second measurement; the first is given belo
   here.
 - Two more metric conditions when alert policies start to be billed (2027-09-01 at the
   earliest): fourteen in all, about $4.90 a month.
+
+### ADR-110: The owner's series rulings and series merges go in the backfill's corrections file and through its gate; three columns on `series` keep them (2026-12-25)
+
+Numbering: ADR-107 is the highest on main when written; open PRs hold ADR-108 and ADR-109.
+
+**Context:**
+- GH #300, slice 1. Design: `docs/superpowers/specs/2026-12-23-series-and-position-design.md`
+  ("What merging two series costs", "The operator's file"). The links backfill ran on prod on
+  2026-12-25 (441 series rows, 1,014 links). Its corrections file could set or remove one
+  link, never create, name, merge or dismiss a series row.
+- The owner's cases from the backfill's review: books whose sources did not agree and have no
+  row ("no_two_agree"); a series the label and Hardcover name differently; one series stored
+  twice (a label's own "Sinners" beside Hardcover's "Sinners Duet"; Hardcover's two "The Condor
+  Trilogy" rows and two "The Fallen" rows); rows that are not series for this catalog
+  (imprints such as "BookShots", lists, adaptations, typo rows, alternate orderings).
+- The owner's review (2026-12-25) also ruled out joining names that differ by a trailing Duet,
+  Duology, Trilogy, Saga or Series globally: of four groups it would join, one was wanted,
+  one an exact duplicate, one an umbrella and its arc ("Red Rising Saga" / "Red Rising"), one
+  two authors' series. Umbrellas and arcs are common in Hardcover (140 prod works in more than
+  one series) and must never be merged or offered for merging.
+
+**Decision:**
+- **One file, one gate.** The rulings are lines of the existing corrections file
+  (`etl/series_backfill.py`; `--corrections`, `--corrections-only`), recorded in the report's
+  hashed inputs (report format 2) and applied by the same SHA-256-pinned apply under the
+  tool's lock and the table lock, one statement a row, each refused unless it changes exactly
+  that row; the tokens carry every row and link as reviewed, so drift refuses. A series is
+  named by row id or `hardcover:<id>` (survives a merge). Kinds, planned in this order after
+  the corrections and before any source's link: `restore`, `link`, `name`, `merge`,
+  `not_a_series`. A line in force plans nothing; the file is kept and passed every time.
+- **`link <work> <hardcover:ID|-> <place> <name>`** writes an operator's link, creating the row
+  (marked as the owner's name, id a UUIDv5 of work and key) when none exists. It stands in for
+  the work's own title label: that work's id-less links plan nothing afterwards.
+- **`name <series> <name>`**: name and key become the owner's, the old key an alias, the
+  Hardcover id stays; `owner_named_at` makes a later adoption keep the name.
+- **`merge <A> into <B>`**: every link moves (one kept where a work is in both at one place,
+  by `series_link_merge.merge_operation`); A's keys and Hardcover ids become B's aliases
+  (A's id B's own when B has none); A is deleted. Not planned (`merges_blocked`) when a work is
+  at different places in the two, when both rows carry Hardcover ids and share a work (an
+  umbrella and its arc), or when a row is ruled out. No override.
+- **`not_a_series <series>`** deletes every link to the row (listed in full for an undo) and
+  keeps the row, marked, so its ids and names are recognised. `restore` clears the mark; the
+  links come back from the sources at the next dry run.
+- **Every writer reads them** (`series/service.py`): a Hardcover id in `alias_hardcover_ids`
+  is the row's for R1; a link is held back when the row holding its Hardcover id is ruled out,
+  or (no other row holding its id) when a ruled-out row answers to its key, for ANY author
+  (`ruled_out_row`): the one exception to R6, because the ruling leaves the row with no book to
+  tie it to an author, and the owner's cases span authors.
+- **Migration `f2a3b4c5d6e7`** (additive): `series.alias_hardcover_ids integer[] NOT NULL
+  DEFAULT '{}'`, `owner_named_at`, `not_a_series_at` (timestamptz, NULL = no ruling). Migrate
+  before merge (ADR-058). Rule 11: the works merge reads none of them (runs before and after);
+  the write path stores a book without its series, with a warning, without them; the backfill
+  refuses without them. Tested by downgrading to `e1f2a3b4c5d6`.
+- **Report-only lists** for the rulings, nothing planned from them: `merge_candidates`
+  (`same_name`: one key and an author in common, unless both rows carry Hardcover ids and
+  share a work; `name_with_kind_word`: a row Hardcover does not know whose key equals another
+  row's of the same author once a trailing duet/duology/trilogy/quartet/saga/series is
+  dropped; never across authors) and `dismissal_candidates` (`no_position`, `alternate_order`
+  when the name says so and another row holds more than half of its works, `no_work`).
+- Rows with no work are never deleted by the tool (only a merge deletes a row); they are listed.
+- **The narrow kind-word rule (the owner, 2026-12-25).** In `series/compare.find_disputes`, so
+  the live write path and the backfill share it: a book's own label entry and one of
+  Hardcover's links for THAT book agree when their keys differ only by one trailing Duet,
+  Duology, Trilogy, Quartet, Saga or Series (`names.AGREEING_KIND_WORDS`) AND the place is
+  EQUAL, not merely compatible: a label's "#0" against Hardcover's 0.5 stays a dispute (the
+  owner ruled that book 0.5), and so does a Hardcover link with no position. Hardcover's link
+  is stored under Hardcover's name. Nothing else uses it: no row is renamed, no two rows are
+  joined, no rows of different authors are compared by it.
+- **Report lists are ruling-ready.** Each listed row carries its id, name, Hardcover id,
+  Author credits, number of works and the rows it shares works with, and each entry the exact
+  `merge ... into ...` or `not_a_series ...` line (a Hardcover id where the row has one). The
+  owner's rulings of 2026-12-25 that these serve: duplicates are merged; edition, adaptation
+  and alternate-order rows ("Cotton Malone (chronological)" beside "Cotton Malone") are
+  dismissed, keeping the plain row; an alternate-order row with no plain counterpart is kept
+  and renamed (`name`); umbrellas and their arcs stay.
+
+**Alternatives considered:**
+- A second tool for rulings: rejected; the corrections file and gate already do exactly this
+  review, and one file keeps one record of the owner's word.
+- Keeping merged Hardcover ids by leaving the merged row as a pointer: rejected; it needs a
+  column all the same and leaves a row that is not a series.
+- "Not a series" scoped to the row's authors: needs storing the authors (the row loses its
+  links); can be added if a cross-author case shows up.
+- Keeping a dismissed row's links and filtering every reader: rejected; the works merge and
+  every later slice would each need the filter.
+- A `take hardcover` / `take label` ruling (the design's wording): not built; a `link` line
+  gives the links themselves.
+
+**Residuals:**
+- A merge carries no order decision (nothing writes one yet) and not the merged row's
+  `main_books_count`.
+- `compare.find_disputes` compares a label with Hardcover by key, not a row's aliases: after a
+  `name`, a label of the owner's name beside Hardcover's other name is still a dispute (stored
+  nothing or settled as before); the label then finds the row by alias only when Hardcover has
+  no record.
+- A ruled-out name holds back that name for every author's book, a legitimate other series of
+  the same folded name included (listed under `held_back_not_a_series`).
+- A live write that read the catalog just before a merge apply committed links to the deleted
+  row and fails on the foreign key inside its savepoint: the book is stored without its series
+  (logged) and the next dry run links it.
+- The merge line a candidate list proposes picks a survivor by a fixed rule (Hardcover's row,
+  else more works, else the lower id); the owner may write the line the other way round.

@@ -605,3 +605,48 @@ def test_subjects_are_never_wanted_for_a_disputed_position_or_without_a_dispute(
     assert compare.subjects_wanted([label("Cradle", 3)], None, _record()) is None
     # No record, or one that gave no answer: the source is not asked again.
     assert compare.subjects_wanted([label("Rivers of London", 1)], [PETER_GRANT], None) is None
+
+
+# --- a trailing kind word, for one book's own label against Hardcover (the owner, 2026-12-25) ------------
+
+
+def test_a_label_and_hardcover_that_differ_only_by_a_trailing_kind_word_at_one_position_agree():
+    """ "Sinners, #1" on the book, "Sinners Duet" #1 at Hardcover: no dispute, no Open Library
+    request, and Hardcover's link under Hardcover's name is what is stored."""
+    duet = hc("Sinners Duet", 1, 3200)
+
+    assert compare.find_disputes([label("Sinners", 1)], [duet]) == []
+    assert compare.plan_links([label("Sinners", 1)], [duet]) == compare.SeriesPlan((duet,))
+
+
+@pytest.mark.parametrize("word", ["Duet", "Duology", "Trilogy", "Quartet", "Saga", "Series"])
+def test_each_trailing_kind_word_counts_either_way_round(word):
+    assert compare.find_disputes([label("Ember Vow", 2)], [hc(f"Ember Vow {word}", 2, 4521)]) == []
+    assert compare.find_disputes([label(f"Ember Vow {word}", 2)], [hc("Ember Vow", 2, 4521)]) == []
+
+
+@pytest.mark.parametrize(
+    ("entry", "link"),
+    [
+        (label("Sinners", 2), hc("Sinners Duet", 1, 3200)),  # another position
+        (label("Sinners", 0), hc("Sinners Duet", "0.5", 3200)),  # compatible is not equal: the owner ruled 0.5
+        (label("Sinners", 1, 2), hc("Sinners Duet", 1, 3200)),  # a compilation beside a single volume
+        (label("Sinners", 1), hc("Sinners Duet", None, 3200)),  # no position to agree on
+        (label("Saints", 1), hc("Sinners Duet", 1, 3200)),  # another name altogether
+        (label("Sinners Club", 1), hc("Sinners Duet", 1, 3200)),  # "club" is not a kind word
+    ],
+)
+def test_the_kind_word_rule_needs_the_same_position_and_nothing_but_the_word(entry, link):
+    (dispute,) = compare.find_disputes([entry], [link])
+    assert dispute.kind == ANOTHER_SERIES
+
+
+def test_the_kind_word_rule_never_reaches_past_the_books_own_label():
+    """Hardcover lists an umbrella and its arc for the book; the label names the arc with a
+    word less. The arc's link agrees; both of Hardcover's links are stored as Hardcover gives
+    them; nothing is renamed and nothing is joined."""
+    arc, umbrella = hc("Ember Vow Duet", 1, 4521), hc("Ember Universe", 4, 4600)
+
+    plan = compare.plan_links([label("Ember Vow", 1)], [arc, umbrella])
+
+    assert plan == compare.SeriesPlan((arc, umbrella))
