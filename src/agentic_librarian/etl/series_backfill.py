@@ -2008,6 +2008,10 @@ def ask_hardcover_about(work: WorkRow, scout, watch: _Paced, *, now: Callable[[]
             # The scout raises SourceUnavailableError when Hardcover did not answer (an outage,
             # a timeout, a bad key, the daily limit): a failure, never "no record".
             return failed(f"{type(error).__name__}: {error}"[:300])
+        if isinstance(record, dict) and record.get("lookup_incomplete") is True:
+            # GH #230: the scout's second search got no answer and it kept page 1's pick. A
+            # request that failed is not a GraphQL refusal, so `watch` does not see it here.
+            return failed(f"{credit}: Hardcover's lookup did not finish (its second search failed)")
         new = watch.refusals[refusals_before:]
         said = "; ".join(dict.fromkeys(message for _kind, message in new))
         whole = bool(record) and _recorded_links(record.get("series_links")) is not None

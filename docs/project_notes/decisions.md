@@ -596,7 +596,10 @@ A lookup costs 2 requests as before when the first page holds the book, 3 when i
   caller that names Hardcover in `must_answer` (the edition fill) gets
   `RequiredSourceUnavailableError` as for any Hardcover failure. With nothing usable on page 1
   it raises, as before. In the fast pass a reader's add goes on with page 1's record and the
-  other sources.
+  other sources. The tools that call the scout directly and keep or report its answer (the
+  series backfill, the work rebuild, the narrator repair) treat such a record as a failure,
+  asked again next run. The work rebuild also plans nothing from an answer of an older
+  lookup that a stopped run did not ask again.
 - *Residual, named:* selection reads the search index's `author_names`, the guard the book's
   `contributions`. Live they list the same people (illustrators and colourists included), so a
   hit declined as another author's would have been refused by the guard; a record whose

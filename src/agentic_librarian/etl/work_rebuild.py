@@ -1660,7 +1660,11 @@ class Checkpoint:
         self._lookup[answer.work_id] = HARDCOVER_LOOKUP_VERSION
 
     def latest(self, work_id: str) -> Answer | None:
-        """The last answer kept for the work, whatever its state (the report shows it)."""
+        """The last answer kept for the work, whatever its state (the report shows it). None for
+        an answer from an older Hardcover lookup (GH #230): a run that stopped before asking
+        again leaves that work unplanned rather than plan from the old scout's record."""
+        if self._lookup.get(work_id) != HARDCOVER_LOOKUP_VERSION:
+            return None
         return self._answers.get(work_id)
 
     def reusable(self, row: WorkRow) -> Answer | None:
@@ -1781,6 +1785,12 @@ def ask_about(row: WorkRow, scouts: Sequence, watch: _Watch, *, now: Callable[[]
             said = "; ".join(dict.fromkeys(message for _kind, message in refused))
             if watch.failures(name) > failures_before:
                 sources[name] = SourceAnswer(FAILED, detail="a request failed or was not sent")
+            elif isinstance(record, dict) and record.get("lookup_incomplete") is True:
+                # GH #230: Hardcover's second search got no answer and the scout kept page 1's
+                # pick. Not an answer to keep: what the full lookup finds is not known.
+                sources[name] = SourceAnswer(
+                    FAILED, detail="Hardcover's lookup did not finish (its second search failed)"
+                )
             elif any(kind == SEARCH_REQUEST for kind, _m in refused) or (refused and not record):
                 sources[name] = SourceAnswer(FAILED, detail=f"Hardcover refused a request ({said})"[:300])
             elif record:

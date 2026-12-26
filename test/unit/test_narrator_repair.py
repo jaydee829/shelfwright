@@ -804,3 +804,17 @@ def test_hardcover_answers_another_book_refused_nothing_no_record_a_failure_fail
 def test_the_approve_help_names_the_line_the_parser_reads():
     help_text = " ".join(nr.build_parser().format_help().split())
     assert "<edition_id> <fill_unverified|add|replace> <digest>" in help_text
+
+
+def test_a_hardcover_record_whose_lookup_did_not_finish_is_a_failure():
+    """GH #230 / PR #331 review: the scout keeps page 1's pick when its second search gets no
+    answer (`lookup_incomplete`). The repair reports that as a failure, never as found."""
+    scout, _sent = _scout(_replies("Good Omens", "Neil Gaiman", [_hc_edition("9781481525497", 16, "Martin Jarvis")]))
+    real_search = scout.search
+    scout.search = lambda *args, **kwargs: {**real_search(*args, **kwargs), "lookup_incomplete": True}
+    editions = {E4: AudioEdition(uid(1), "Good Omens", "Neil Gaiman", "", None)}
+
+    [answer], _n = nr.ask_hardcover(editions, scout, interval=0)
+
+    assert answer.status == nr.FAILED and answer.narrators == ()
+    assert "did not finish" in answer.detail

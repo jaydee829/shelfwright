@@ -1629,3 +1629,22 @@ def test_the_dry_run_asks_again_every_answer_of_an_older_lookup_and_says_how_man
     assert (run["answers_reused"], run["answers_asked_again_older_lookup"], run["works_asked_this_run"]) == (0, 4, 4)
     assert "4 kept answers predate the current Hardcover lookup and are asked again" in out
     assert "asked again because they predate the current Hardcover lookup: 4" in out
+
+
+def test_a_hardcover_record_whose_lookup_did_not_finish_fails_the_work():
+    """PR #331 review (Codex): the scout keeps page 1's pick when its second search gets no
+    answer (`lookup_incomplete`). The backfill must not keep that as the work's answer."""
+    fixture = _fixture("hardcover_guards_guards")
+    search, book = fixture["hardcover_responses"]
+    scout, _queue = _replaying_hardcover([search, book])
+    real_search = scout.search
+
+    def partial(title, author, **kwargs):
+        return {**real_search(title, author, **kwargs), "lookup_incomplete": True}
+
+    scout.search = partial
+
+    answer = _about(sb.WorkRow("Guards! Guards!", ("Terry Pratchett",)), scout)
+
+    assert (answer.status, answer.series_links, answer.book_id) == (sb.FAILED, None, None)
+    assert "did not finish" in answer.detail

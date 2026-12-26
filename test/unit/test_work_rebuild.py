@@ -1371,7 +1371,7 @@ def test_an_answer_from_an_older_hardcover_lookup_loads_and_is_asked_again(tmp_p
 
     assert again.reusable(target) is None
     assert again.older_lookup(target)
-    assert again.latest(W_GALE) == answer_for(target)
+    assert again.latest(W_GALE) is None  # not planned from until asked again
     again.add(answer_for(target))
     assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["hardcover_lookup_version"] == (
         HARDCOVER_LOOKUP_VERSION
@@ -1379,3 +1379,29 @@ def test_an_answer_from_an_older_hardcover_lookup_loads_and_is_asked_again(tmp_p
     fresh = wr.Checkpoint.open(str(path), "db-a")
     assert fresh.reusable(target) == answer_for(target)
     assert not fresh.older_lookup(target)
+
+
+def test_a_hardcover_record_whose_lookup_did_not_finish_is_a_failure_not_an_answer():
+    """PR #331 review (Codex): when Hardcover's second search gets no answer the scout keeps
+    page 1's pick, marked `lookup_incomplete`. Kept as an answer, a transient failure would
+    store the comic adaptation for good; it is a failed source, asked again next run."""
+    record = {**hardcover_record(), "lookup_incomplete": True}
+    scouts = [FakeHardcover({"Mara Ellison": record}), FakeGoogle({}), FakeOpenLibrary({})]
+
+    [answer], _outcome = _ask(work(), scouts)
+
+    assert answer.failed
+    assert answer.by_credit[0].sources[wr.HARDCOVER].status == wr.FAILED
+    assert "did not finish" in answer.by_credit[0].sources[wr.HARDCOVER].detail
+
+
+def test_an_answer_from_an_older_lookup_is_not_in_the_report_when_it_was_not_asked_again(tmp_path):
+    """PR #331 review (Codex): a run that stops early (budget, failures) must not plan from
+    the answers it did not get to ask again."""
+    path = tmp_path / "answers.jsonl"
+    target = work()
+    wr.Checkpoint.open(str(path), "db-a")
+    with path.open("a", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps({"work_id": W_GALE, "answer": answer_for(target).to_json()}) + "\n")
+
+    assert wr.Checkpoint.open(str(path), "db-a").latest(W_GALE) is None
