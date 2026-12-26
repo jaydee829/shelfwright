@@ -8,9 +8,14 @@ and that has not been put to both deciders, the dry run asks:
   in and that series' main-book count. The data rule (`series/order.py`) reads it: "is it a
   universe list?". A series with no Hardcover id gets no data verdict.
 * **The scout's one-time question** (`scouts/series_order_scout.py`): the grounded model,
-  through the enforced answer shape, shown the series' name, its Author credits and the
-  titles and positions known (Hardcover's list when it answered, else the catalog's links),
-  and NOT the data rule's verdict. It answers matters / does not matter / unsure.
+  shown the series' name, its Author credits and the titles and positions known (Hardcover's
+  list when it answered, else the catalog's links), and NOT the data rule's verdict. It
+  answers matters / does not matter / unsure. The provider enforces the answer shape on Gemini
+  only; under a backend that asks for JSON in the prompt (`AGENT_BACKEND=claude`) the dry run
+  refuses unless `--allow-prompt-json-scout` is given.
+
+A series that holds no work in the catalog is not asked (`no_works_not_asked`): its decision
+would change nothing a reader sees, and a later run asks it once a work is linked.
 
 The design's table ("How the flag is set") turns the two answers into one operation a series:
 `set_order` (the flag, who decided, the reason, the evidence) where it gives a decision, and
@@ -20,29 +25,46 @@ answer, or a failed request, plans nothing: the series is asked again by the nex
 
 THE OWNER'S RULINGS (`--set-order <series> on|off|clear "<reason>"`, repeatable, or the
 same lines in `--rulings <file>`): a series is its row id or `hardcover:<id>`. `on`/`off` set
-the flag as the owner's (the deciders' answers stay in the evidence); `clear` puts the row
-back as a new row starts, so the next run asks both deciders again (the undo). Planned first;
-a series ruled on is not decided from its answers in the same plan. A ruling already in force
-plans nothing. `--rulings-only` asks no source.
+the flag as the owner's (the deciders' answers stay in the evidence). `clear` means "undo
+this decision and decide it afresh": the row goes back as a new row starts, stamped with the
+time of the clear (`order.CLEARED_AT`), and the next run asks both deciders again, paying for
+the question again: no answer kept from before the clear is reused (every checkpoint line and
+recorded answer carries the clear stamp it was asked under). Planned first; a series ruled on
+is not decided from its answers in the same plan. A ruling already in force plans nothing.
+`--rulings-only` asks no source.
 
 WHO MAY DECIDE (series/order.py, the only writer): a model decision (`data`, `scout`) only on
 a row nobody decided and not ruled out; the owner on any row. The plan skips every row someone
-decided, every row ruled not a series and every row whose answers are already kept.
+decided and every row ruled not a series. A row whose answers are kept is not asked again,
+except when they were kept while it had no Hardcover id and it has one now.
 
 BOUNDED AND RESUMABLE. Every answer is appended to `--checkpoint` (a local JSON-lines file,
 `series_backfill.Checkpoint`'s file handling) and flushed before the next request, so a run
 that stops keeps what it fetched and paid for: the same command asks only what is missing. A
 kept Hardcover answer is used while the row's Hardcover id is the one asked about; a kept
-scout answer while the question is the same text (`question_sha256`: name, credits, titles,
-positions and the prompt's version). A failure, and a scout reply with no valid answer, are
-never final. Hardcover requests are spaced `--request-interval` seconds apart (default 1.2),
-at most `--max-requests` in one run; model calls at most `--max-model-calls`; the run stops
-after `--stop-after-failures` failures in a row of either source. Before asking it prints how
-many Hardcover requests and model calls it will make. `--limit N` asks about the first N
-series in id order (the trial). The report's `run.usage` is the run's model usage as the
-usage rows would have counted it (calls and tokens per model, `capture_usage`: an operator
-run has no signed-in user to write rows for), with the searches the model ran; prices are not
-assumed.
+scout answer while the question key is the same (`SeriesOrderScout.question_key`: the backend,
+the prompt's version and the text: name, credits, titles, positions); both only for the same
+clear stamp. A failure, and a scout reply with no valid answer, are never final. Hardcover
+requests are spaced `--request-interval` seconds apart (default 1.2), at most `--max-requests`
+in one run; BILLED model calls at most `--max-model-calls` (as the usage rows count them: a
+question can cost two calls, because the grounded call asks once more after an empty or
+invalid reply, so each question is budgeted at two); the run stops after
+`--stop-after-failures` failures in a row of either source.
+
+THE SCOPE. Every series that needs asking and holds a work, in id order; `--only` /
+`--only-file` keep the named ones; `--limit N` keeps the first N (the trial). Deterministic for
+one catalog, but after an apply the first N are decided and the same `--limit` names the NEXT
+N: re-checking a report is `--settle-check --report <it>`, which re-plans the report's recorded
+inputs against the database, asks nothing and writes nothing. Before asking, a run prints the
+series it will ask (up to `LIST_SCOPE_UP_TO`), the Hardcover requests, the questions and the
+worst-case billed calls.
+
+WHAT IT COST. Each scout reply keeps the usage it was paid with (calls and tokens per model, as
+the usage rows would have counted them: `capture_usage`, since an operator run has no signed-in
+user to write rows for). The report states `usage_this_run`, `usage_reused_paid_earlier` (the
+usage recorded with answers reused from the checkpoint, paid by an earlier run) and
+`usage_pricing_these_answers` (both), so a report built from kept answers still says what its
+answers cost. Prices are not assumed.
 
 THE GATE (CLAUDE.md rules 6 and 7). The dry run reads in a REPEATABLE READ, READ ONLY
 transaction, closes it before the first request (no session is open during any request or
@@ -50,12 +72,12 @@ model call), and reads again once the sources have answered. Its report (local o
 never overwritten) records every answer and ruling as inputs, hashed together with the tagged
 tokens. A token names its series by id and carries the row as reviewed (name, Hardcover ids,
 dismissal, the order columns and a hash of the evidence), the value, the decider, the reason
-and a hash of the evidence to write: a row renamed, decided or answered in between is a
-different token. ``--apply --report <r> --expect-report-sha256 <sha>``, in one transaction:
-this tool's advisory lock, the named rows locked FOR UPDATE, a re-plan from the recorded
-answers against the rows as they now are, and a refusal unless the operations equal the
-reviewed ones in both directions. Each write must change exactly its one row. THE APPLY CALLS
-NOTHING: no Hardcover request, no model, no scout is built.
+and a hash of the evidence to write: a row renamed, decided, cleared or answered in between is
+a different token. ``--apply --report <r> --expect-report-sha256 <sha>``, in one transaction:
+this tool's advisory lock, the table and row locks in the order `LOCK_SERIES` describes, a
+re-plan from the recorded answers against the rows as they now are, and a refusal unless the
+operations equal the reviewed ones in both directions. Each write must change exactly its one
+row. THE APPLY CALLS NOTHING: no Hardcover request, no model, no scout is built.
 
 SCHEMA. Runs at head: it needs the series tables (`e1f2a3b4c5d6`, which carry the order
 columns) and the rulings columns (`f2a3b4c5d6e7`), and refuses without either. It is no
@@ -66,17 +88,22 @@ Residuals, named so nobody assumes otherwise:
   matter" list and the sample of 20 marked "order matters".
 - The data rule's four blind spots (series/order.py). An umbrella read in order is caught only
   when the scout says "matters" (then the two disagree and the owner rules).
-- `run.usage` counts what the grounded-model call reports through the metering hook; a
-  provider that reports no tokens counts zero. Search charges are not in it; the searches the
-  model ran are counted beside it (`run.searches`), as the call reports them.
-- A series merged by the links backfill keeps the surviving row's decision; the merged row's
-  is lost with the row.
+- Usage counts what the grounded-model call reports through the metering hook; a provider that
+  reports no tokens counts zero tokens (a call that raised before reporting is budgeted as one
+  billed call). Search charges are not in it; the searches the model ran are counted beside it
+  (`run.searches`), as the call reports them. Answers kept by a checkpoint written before
+  usage was recorded per answer carry none.
+- A series merged by the links backfill keeps the surviving row's decision (and its kept
+  answers); the merged row's is lost with the row. A survivor whose decision was made while it
+  had no Hardcover id is not asked again when a merge gives it one (only a row whose answers
+  are KEPT undecided is); `clear` asks it afresh.
 - Hardcover's main-book counts and lists are as of the dry run; nothing refreshes a decision
   when Hardcover changes. `clear` and a new run ask again.
 - A new series stored by a lookup after this tool runs has no decision ("order matters")
   until the next run of this tool (the live path, PR 2 of #300, is not built here).
-- The evidence's `model` is the configured grounding model name (`LLMScout.model_name`). With
-  `AGENT_BACKEND=claude` the call goes to Claude and that name is not the model that answered.
+- Under `AGENT_BACKEND=claude` (only with `--allow-prompt-json-scout`) the answer is validated
+  against the shape after the fact, not enforced by the provider; the evidence and the
+  question key say which backend answered.
 - The question includes the series' Author credits in the catalog, so a book added to an
   undecided series between two runs changes the question and the next run asks (and pays)
   again for that series.
@@ -138,6 +165,21 @@ AUTHOR_ROLE = "Author"
 # links backfill's apply; see that module for the others).
 LOCK_NAMESPACE = 302
 TOOL_LOCK = text("SELECT pg_try_advisory_xact_lock(:namespace, hashtext('series-order-apply'))")
+# THE LOCK ORDER, and why it cannot deadlock with the other writers of `series`:
+# - this apply: its advisory lock (302), then `LOCK_SERIES` (ROW EXCLUSIVE on `series`), then
+#   the named rows FOR NO KEY UPDATE in id order (`order.lock_rows_statement`), then its UPDATEs;
+# - the links backfill's apply, rulings included (etl/series_backfill.py): its advisory lock
+#   (301), then SHARE ROW EXCLUSIVE on `series` and `work_series` as its first lock on either.
+#   ROW EXCLUSIVE and SHARE ROW EXCLUSIVE conflict, and each apply takes its table lock before
+#   any row lock, so one waits for the other (at most `LOCK_TIMEOUT`, 10 s) and neither holds
+#   anything the other needs while it waits;
+# - the live writer (series/service.write_work_links): ROW EXCLUSIVE on both tables, which
+#   does not conflict with ours. A `work_series` insert's foreign-key check takes FOR KEY SHARE
+#   on its series row, which FOR NO KEY UPDATE does not block. An adoption (an UPDATE of a
+#   row's unique Hardcover id) takes FOR UPDATE and DOES wait for a named row until this apply
+#   commits; the live writer gives up after `service.SERIES_LOCK_WAIT` (3 s) and stores that
+#   book without its series links (logged), and the next links backfill links it.
+LOCK_SERIES = text("LOCK TABLE series IN ROW EXCLUSIVE MODE")
 
 DEFAULT_REQUEST_INTERVAL = 1.2
 DEFAULT_MAX_REQUESTS = 1000
@@ -232,13 +274,16 @@ class HardcoverSeriesAnswer:
 
 @dataclass(frozen=True)
 class ScoutRecord:
-    """The scout's reply to one question, valid or not."""
+    """The scout's reply to one question, valid or not, and what asking it cost: the usage
+    rows the call would have written (`usage`: vendor, model, calls, tokens), kept with the
+    reply so an answer reused later still says what it cost when it was paid for."""
 
     status: str
     answer: ScoutAnswer | None
     question_sha256: str
     detail: str
     asked_at: str
+    usage: tuple[dict[str, Any], ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -247,6 +292,7 @@ class ScoutRecord:
             "question_sha256": self.question_sha256,
             "detail": self.detail,
             "asked_at": self.asked_at,
+            "usage": [dict(row) for row in self.usage],
         }
 
     @classmethod
@@ -262,7 +308,30 @@ class ScoutRecord:
             str(raw.get("question_sha256") or ""),
             str(raw.get("detail") or ""),
             str(raw.get("asked_at") or ""),
+            _usage_rows(raw.get("usage") or []),
         )
+
+
+_USAGE_KEYS = ("vendor", "model", "calls", "input_tokens", "output_tokens")
+
+
+def _usage_rows(raw: object) -> tuple[dict[str, Any], ...]:
+    if not isinstance(raw, list) or not all(isinstance(row, dict) and set(row) == set(_USAGE_KEYS) for row in raw):
+        raise ValueError(f"recorded usage is malformed: {str(raw)[:200]}")
+    return tuple({key: row[key] for key in _USAGE_KEYS} for row in raw)
+
+
+def usage_total(rows: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Usage rows summed per vendor and model, sorted."""
+    totals: dict[tuple[str, str], dict[str, Any]] = {}
+    for row in rows:
+        key = (str(row["vendor"]), str(row["model"]))
+        total = totals.setdefault(
+            key, {"vendor": key[0], "model": key[1], "calls": 0, "input_tokens": 0, "output_tokens": 0}
+        )
+        for name in ("calls", "input_tokens", "output_tokens"):
+            total[name] += int(row[name] or 0)
+    return [totals[key] for key in sorted(totals)]
 
 
 @dataclass(frozen=True)
@@ -274,6 +343,9 @@ class SeriesAnswers:
     name: str
     hardcover: HardcoverSeriesAnswer | None
     scout: ScoutRecord
+    # The owner's last clear of the row when it was asked about (None: never cleared). An
+    # answer is for the row as it stood after that clear, and for no later one.
+    cleared_at: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -282,6 +354,7 @@ class SeriesAnswers:
             "name": self.name,
             "hardcover": None if self.hardcover is None else self.hardcover.to_json(),
             "scout": self.scout.to_json(),
+            "cleared_at": self.cleared_at,
         }
 
     @classmethod
@@ -300,6 +373,7 @@ class SeriesAnswers:
             raw["name"],
             HardcoverSeriesAnswer.from_json(raw["hardcover"]) if raw.get("hardcover") is not None else None,
             ScoutRecord.from_json(raw.get("scout")),
+            raw["cleared_at"] if isinstance(raw.get("cleared_at"), str) else None,
         )
 
 
@@ -360,9 +434,24 @@ class SeriesState:
     works: tuple[WorkInSeries, ...] = ()
     authors: tuple[str, ...] = ()
 
+    @property
+    def cleared_at(self) -> str | None:
+        """When the owner last cleared the row (`order.CLEARED_AT`), or None."""
+        stamp = self.evidence.get(order.CLEARED_AT) if isinstance(self.evidence, dict) else None
+        return stamp if isinstance(stamp, str) else None
+
     def needs_asking(self) -> bool:
-        """Nobody decided it, it is not ruled out, and its answers are not kept yet."""
-        return not self.not_a_series and self.decided_by is None and not order.put_to_both(self.evidence)
+        """Nobody decided it, it is not ruled out, and its answers are not kept yet, or they
+        were kept while the row had no Hardcover id and it has one now (a merge or an adoption
+        gave it one), so the data rule can now say something."""
+        if self.not_a_series or self.decided_by is not None:
+            return False
+        if not order.put_to_both(self.evidence):
+            return True
+        asked_without_id = "hardcover_series_id" in self.evidence["data"] and (
+            self.evidence["data"]["hardcover_series_id"] is None
+        )
+        return asked_without_id and self.hardcover_series_id is not None
 
     def row_state(self) -> str:
         """The row as a token carries it: any change to it between review and apply is drift."""
@@ -537,7 +626,7 @@ def _plan_rulings(catalog: Catalog, rulings: Sequence[OwnerRuling], plan: Plan) 
             "was_decided_by": state.decided_by,
         }
         if ruling.value == CLEAR:
-            if state.decided_by is None and state.evidence is None and state.order_matters:
+            if state.decided_by is None and state.order_matters and not order.put_to_both(state.evidence):
                 plan.sections["rulings_in_force"].append(entry)
                 continue
             token = (CLEAR_ORDER, key, state.row_state(), CLEAR, OWNER, ruling.reason)
@@ -587,6 +676,7 @@ def plan_order(catalog: Catalog, inputs: PlanInputs) -> Plan:
         "stale",
         "not_planned_now",
         "gone",
+        "no_works_not_asked",
     ):
         plan.sections[name] = []
     plan.measures["owner_reversals_planned"] = 0
@@ -621,6 +711,9 @@ def plan_order(catalog: Catalog, inputs: PlanInputs) -> Plan:
             plan.sections["stale"].append(
                 {**entry, "asked_about": answers.hardcover_series_id, "why": "the row's Hardcover id changed"}
             )
+            continue
+        if state.cleared_at != answers.cleared_at:
+            plan.sections["stale"].append({**entry, "why": "asked before the owner's last clear of the row"})
             continue
         if answers.hardcover is not None and answers.hardcover.status == FAILED:
             plan.sections["hardcover_failed"].append({**entry, "detail": answers.hardcover.detail})
@@ -695,6 +788,12 @@ def plan_order(catalog: Catalog, inputs: PlanInputs) -> Plan:
         if s.decided_by is None and order.put_to_both(s.evidence) and not s.not_a_series
     ]
     plan.sections["shared_books"] = shared_books_pairs(catalog)
+    answered = {answers.series_id for answers in inputs.answers}
+    plan.sections["no_works_not_asked"] = [
+        _summary_of(s)
+        for key, s in sorted(catalog.series.items())
+        if s.needs_asking() and not s.works and key not in answered
+    ]
     return plan
 
 
@@ -704,7 +803,11 @@ def catalog_after(catalog: Catalog, plan: Plan) -> Catalog:
     for token, step in plan.steps:
         state = series[token[1]]
         if token[0] == CLEAR_ORDER:
-            series[token[1]] = replace(state, order_matters=True, decided_by=None, reason=None, evidence=None)
+            # In memory the clear's database time is not known; any new stamp says "cleared".
+            stamp = f"planned:{_digest(list(token))}"
+            series[token[1]] = replace(
+                state, order_matters=True, decided_by=None, reason=None, evidence={order.CLEARED_AT: stamp}
+            )
         elif token[0] == KEEP_ANSWERS:
             series[token[1]] = replace(state, evidence=step.evidence)
         else:
@@ -825,7 +928,9 @@ SCOUT_SOURCE = "scout"
 class OrderCheckpoint(Checkpoint):
     """This tool's answers so far (`series_backfill.Checkpoint`'s file handling): one line a
     Hardcover answer (keyed by series row, stamped with the Hardcover id asked about) and one
-    a scout reply (stamped with the question's SHA-256)."""
+    a scout reply (stamped with the question key: backend, prompt version and text). Both are
+    stamped with the owner's last clear of the row as it was when asked (`cleared_at`): after a
+    new clear, nothing kept from before it is reused."""
 
     tool = TOOL_NAME
     version = CHECKPOINT_VERSION
@@ -834,6 +939,8 @@ class OrderCheckpoint(Checkpoint):
         if entry["source"] not in (HARDCOVER_SOURCE, SCOUT_SOURCE) or not isinstance(entry["answer"], dict):
             raise ValueError("shape")
         key = (entry["source"], canonical(entry["series_id"], "a checkpoint line's series"))
+        if entry.get("cleared_at") is not None and not isinstance(entry["cleared_at"], str):
+            raise ValueError("cleared_at")
         if entry["source"] == HARDCOVER_SOURCE:
             HardcoverSeriesAnswer.from_json(entry["answer"])
             if not isinstance(entry["hardcover_series_id"], int):
@@ -842,46 +949,83 @@ class OrderCheckpoint(Checkpoint):
             ScoutRecord.from_json(entry["answer"])
         return key
 
-    def add_hardcover(self, series_id: str, hardcover_id: int, answer: HardcoverSeriesAnswer) -> None:
+    def add_hardcover(
+        self, series_id: str, hardcover_id: int, answer: HardcoverSeriesAnswer, *, cleared_at: str | None = None
+    ) -> None:
         entry = {
             "source": HARDCOVER_SOURCE,
             "series_id": series_id,
             "hardcover_series_id": hardcover_id,
+            "cleared_at": cleared_at,
             "answer": answer.to_json(),
         }
         self._write((HARDCOVER_SOURCE, series_id), entry)
 
-    def add_scout(self, series_id: str, record: ScoutRecord) -> None:
-        self._write(
-            (SCOUT_SOURCE, series_id), {"source": SCOUT_SOURCE, "series_id": series_id, "answer": record.to_json()}
-        )
+    def add_scout(self, series_id: str, record: ScoutRecord, *, cleared_at: str | None = None) -> None:
+        entry = {"source": SCOUT_SOURCE, "series_id": series_id, "cleared_at": cleared_at, "answer": record.to_json()}
+        self._write((SCOUT_SOURCE, series_id), entry)
 
-    def hardcover_as_kept(self, series_id: str, hardcover_id: int) -> HardcoverSeriesAnswer | None:
-        entry = self._lines.get((HARDCOVER_SOURCE, series_id))
+    def _entry(self, source: str, series_id: str, cleared_at: str | None) -> dict[str, Any] | None:
+        entry = self._lines.get((source, series_id))
+        return entry if entry is not None and entry.get("cleared_at") == cleared_at else None
+
+    def hardcover_as_kept(
+        self, series_id: str, hardcover_id: int, cleared_at: str | None = None
+    ) -> HardcoverSeriesAnswer | None:
+        entry = self._entry(HARDCOVER_SOURCE, series_id, cleared_at)
         if entry is None or entry["hardcover_series_id"] != hardcover_id:
             return None
         return HardcoverSeriesAnswer.from_json(entry["answer"])
 
-    def hardcover(self, series_id: str, hardcover_id: int) -> HardcoverSeriesAnswer | None:
+    def hardcover(
+        self, series_id: str, hardcover_id: int, cleared_at: str | None = None
+    ) -> HardcoverSeriesAnswer | None:
         """The kept FINAL answer (a failure is asked again)."""
-        kept = self.hardcover_as_kept(series_id, hardcover_id)
+        kept = self.hardcover_as_kept(series_id, hardcover_id, cleared_at)
         return None if kept is None or kept.status == FAILED else kept
 
-    def scout_as_kept(self, series_id: str, question_sha256: str) -> ScoutRecord | None:
-        entry = self._lines.get((SCOUT_SOURCE, series_id))
+    def scout_as_kept(self, series_id: str, question_key: str, cleared_at: str | None = None) -> ScoutRecord | None:
+        entry = self._entry(SCOUT_SOURCE, series_id, cleared_at)
         if entry is None:
             return None
         record = ScoutRecord.from_json(entry["answer"])
-        return record if record.question_sha256 == question_sha256 else None
+        return record if record.question_sha256 == question_key else None
 
-    def scout(self, series_id: str, question_sha256: str) -> ScoutRecord | None:
+    def scout(self, series_id: str, question_key: str, cleared_at: str | None = None) -> ScoutRecord | None:
         """The kept VALID answer to this question (no valid answer and a failure are asked again)."""
-        kept = self.scout_as_kept(series_id, question_sha256)
+        kept = self.scout_as_kept(series_id, question_key, cleared_at)
         return kept if kept is not None and kept.status == VALID else None
 
 
-def _question_sha256(order_scout, state: SeriesState, volumes: Sequence[Volume]) -> str:
-    return hashlib.sha256(order_scout.question(state.name, state.authors, volumes).encode("utf-8")).hexdigest()
+# generate_json retries once on an empty or invalid reply, and every try is billed.
+WORST_CALLS_PER_QUESTION = 2
+LIST_SCOPE_UP_TO = 50
+
+
+def choose_scope(
+    catalog: Catalog, *, ruled: Iterable[str] = (), limit: int | None = None, only: Sequence[str] | None = None
+) -> tuple[list[str], list[str]]:
+    """The series a dry run asks about, in id order, and the ones it skips for holding no work.
+
+    A series with no work in the catalog is not asked (a model call that decides nothing a
+    reader can see); a later run asks it once a work is linked. `only` keeps the named series
+    (each still has to need asking); `limit` then keeps the first N. Deterministic for one
+    catalog: the same command against the same rows names the same series.
+    """
+    skip = set(ruled)
+    wanted = None if only is None else set(only)
+    candidates = sorted(
+        key
+        for key, state in catalog.series.items()
+        if state.needs_asking() and key not in skip and (wanted is None or key in wanted)
+    )
+    scope = [key for key in candidates if catalog.series[key].works]
+    no_works = [key for key in candidates if not catalog.series[key].works]
+    return (scope[:limit] if limit else scope), no_works
+
+
+def _usage_of(totals) -> list[dict[str, Any]]:
+    return usage_total({key: row[key] for key in _USAGE_KEYS} for row in totals.to_list())
 
 
 def collect_answers(
@@ -900,104 +1044,137 @@ def collect_answers(
     progress: Callable[[str], None] = print,
 ) -> tuple[tuple[SeriesAnswers, ...], dict[str, Any]]:
     """Ask both deciders about each series in scope that has no kept answer. Call with NO
-    database session open. Prints the requests and model calls it will make before the first.
+    database session open. Before the first request it prints the series it will ask (up to
+    `LIST_SCOPE_UP_TO` of them), the Hardcover requests, the questions and the worst-case
+    billed model calls.
+
+    `max_model_calls` bounds BILLED calls, as the usage rows count them: a question is asked
+    only while the calls billed so far plus its worst case (`WORST_CALLS_PER_QUESTION`) fit.
 
     Returns:
-        The answers as kept (a failure included) for every series in scope that has both
-        a Hardcover answer (or no Hardcover id) and a scout reply, and the run's record:
-        requests, model calls, reuse, the model usage, and why it stopped early (None when
-        it did not).
+        The answers as kept (a failure included) for every series in scope that has both a
+        Hardcover answer (or no Hardcover id) and a scout reply, and the run's record:
+        requests, questions, billed calls, reuse, the usage of this run, the usage recorded
+        with the reused answers ("reused, paid earlier") and the two together (what priced
+        these answers), and why it stopped early (None when it did not).
     """
     from agentic_librarian.style_vocab.trial import capture_usage
 
     states = [catalog.series[key] for key in in_scope]
+
+    def kept_hardcover(s: SeriesState) -> HardcoverSeriesAnswer | None:
+        if s.hardcover_series_id is None:
+            return None
+        return checkpoint.hardcover_as_kept(str(s.id), s.hardcover_series_id, s.cleared_at)
+
     hardcover_todo = sum(
         1
         for s in states
-        if s.hardcover_series_id is not None and checkpoint.hardcover(str(s.id), s.hardcover_series_id) is None
+        if s.hardcover_series_id is not None
+        and checkpoint.hardcover(str(s.id), s.hardcover_series_id, s.cleared_at) is None
     )
     reused_hardcover = sum(1 for s in states if s.hardcover_series_id is not None) - hardcover_todo
     # A kept scout answer counts only for the question it was given, which can depend on
     # Hardcover's list: an upper bound when some Hardcover answers are still to come.
-    reused_scout_now = 0
-    for s in states:
-        kept = checkpoint.hardcover_as_kept(str(s.id), s.hardcover_series_id) if s.hardcover_series_id else None
-        if checkpoint.scout(str(s.id), _question_sha256(order_scout, s, scout_volumes(s, kept))) is not None:
-            reused_scout_now += 1
+    reused_scout_now = sum(
+        1
+        for s in states
+        if checkpoint.scout(
+            str(s.id), order_scout.question_key(s.name, s.authors, scout_volumes(s, kept_hardcover(s))), s.cleared_at
+        )
+        is not None
+    )
+    questions = len(states) - reused_scout_now
     progress(
         f"Before asking: {len(states)} series in scope. Hardcover requests: {hardcover_todo} (one a series with a "
-        f"Hardcover id; {reused_hardcover} answers kept in {checkpoint.path}); model calls: "
-        f"{len(states) - reused_scout_now} (one a series; {reused_scout_now} valid answers kept)"
+        f"Hardcover id; {reused_hardcover} answers kept in {checkpoint.path}); questions to the scout: {questions} "
+        f"(one a series; {reused_scout_now} valid answers kept), up to {WORST_CALLS_PER_QUESTION * questions} billed "
+        "model calls (an empty or invalid reply is asked once more, and a series with no valid answer costs up to "
+        "two calls on every run)"
     )
+    if len(states) <= LIST_SCOPE_UP_TO:
+        for s in states:
+            progress(f"  {s.id} {s.name}")
     watch = series_watch(hardcover_scout, interval=interval, sleep=sleep, clock=clock)
-    model_calls = hardcover_failures = scout_failures = reused_scout = 0
-    searches = 0
+    questions_asked = billed = hardcover_failures = scout_failures = reused_scout = searches = 0
+    this_run: list[dict[str, Any]] = []
+    paid_earlier: list[dict[str, Any]] = []
     stopped: str | None = None
     answers: list[SeriesAnswers] = []
-    with capture_usage() as usage:
-        for done, state in enumerate(states, start=1):
-            key = str(state.id)
-            hardcover = None
-            if state.hardcover_series_id is not None:
-                hardcover = checkpoint.hardcover(key, state.hardcover_series_id)
-                if hardcover is None:
-                    if watch.requests + 1 > max_requests:
-                        stopped = f"the request budget (--max-requests {max_requests}) is used up"
-                        break
-                    hardcover = ask_hardcover_series(state.hardcover_series_id, hardcover_scout, watch)
-                    checkpoint.add_hardcover(key, state.hardcover_series_id, hardcover)
-                    hardcover_failures = hardcover_failures + 1 if hardcover.status == FAILED else 0
-                    if hardcover_failures >= stop_after_failures:
-                        stopped = (
-                            f"Hardcover failed for {hardcover_failures} series in a row (last: {hardcover.detail})"
-                        )
-                        break
-                if hardcover.status == FAILED:
-                    # Nothing is decided without the data rule's answer: the scout is not paid for.
-                    record = ScoutRecord(FAILED, None, "", "not asked: the Hardcover request failed", "")
-                    answers.append(SeriesAnswers(key, state.hardcover_series_id, state.name, hardcover, record))
-                    continue
-            volumes = scout_volumes(state, hardcover)
-            question = _question_sha256(order_scout, state, volumes)
-            record = checkpoint.scout(key, question)
-            if record is None:
-                if model_calls + 1 > max_model_calls:
-                    stopped = f"the model call budget (--max-model-calls {max_model_calls}) is used up"
+    for done, state in enumerate(states, start=1):
+        key, cleared = str(state.id), state.cleared_at
+        hardcover = None
+        if state.hardcover_series_id is not None:
+            hardcover = checkpoint.hardcover(key, state.hardcover_series_id, cleared)
+            if hardcover is None:
+                if watch.requests + 1 > max_requests:
+                    stopped = f"the request budget (--max-requests {max_requests}) is used up"
                     break
-                model_calls += 1
+                hardcover = ask_hardcover_series(state.hardcover_series_id, hardcover_scout, watch)
+                checkpoint.add_hardcover(key, state.hardcover_series_id, hardcover, cleared_at=cleared)
+                hardcover_failures = hardcover_failures + 1 if hardcover.status == FAILED else 0
+                if hardcover_failures >= stop_after_failures:
+                    stopped = f"Hardcover failed for {hardcover_failures} series in a row (last: {hardcover.detail})"
+                    break
+            if hardcover.status == FAILED:
+                # Nothing is decided without the data rule's answer: the scout is not paid for.
+                record = ScoutRecord(FAILED, None, "", "not asked: the Hardcover request failed", "")
+                answers.append(SeriesAnswers(key, state.hardcover_series_id, state.name, hardcover, record, cleared))
+                continue
+        volumes = scout_volumes(state, hardcover)
+        question = order_scout.question_key(state.name, state.authors, volumes)
+        record = checkpoint.scout(key, question, cleared)
+        if record is None:
+            if billed + WORST_CALLS_PER_QUESTION > max_model_calls:
+                stopped = (
+                    f"the model call budget (--max-model-calls {max_model_calls}, billed calls) is used up: "
+                    f"{billed} billed, and one more question can cost {WORST_CALLS_PER_QUESTION}"
+                )
+                break
+            questions_asked += 1
+            with capture_usage() as per_question:
                 try:
                     answer = order_scout.ask(state.name, state.authors, volumes)
                 except Exception as error:  # noqa: BLE001 - one series' failure is recorded, not fatal
-                    record = ScoutRecord(FAILED, None, question, f"{type(error).__name__}: {error}"[:300], _now())
+                    answer, failure = None, f"{type(error).__name__}: {error}"[:300]
                 else:
-                    if answer is None:
-                        record = ScoutRecord(NO_VALID_ANSWER, None, question, "no answer in the enforced shape", _now())
-                    else:
-                        asked_at = _now()
-                        answer = ScoutAnswer(
-                            answer.answer, answer.reason, {**dict(answer.evidence), "asked_at": asked_at}
-                        )
-                        searches += len(answer.evidence.get("search_queries") or [])
-                        record = ScoutRecord(VALID, answer, question, "", asked_at)
-                checkpoint.add_scout(key, record)
-                scout_failures = scout_failures + 1 if record.status == FAILED else 0
+                    failure = None
+            cost = tuple(_usage_of(per_question))
+            # A call that failed before reporting usage may still have been billed.
+            billed += max(1, sum(row["calls"] for row in cost))
+            this_run.extend(cost)
+            if failure is not None:
+                record = ScoutRecord(FAILED, None, question, failure, _now(), cost)
+            elif answer is None:
+                record = ScoutRecord(NO_VALID_ANSWER, None, question, "no valid answer", _now(), cost)
             else:
-                reused_scout += 1
-            answers.append(SeriesAnswers(key, state.hardcover_series_id, state.name, hardcover, record))
-            if scout_failures >= stop_after_failures:
-                stopped = f"the scout failed for {scout_failures} series in a row (last: {record.detail})"
-                break
-            if done % PROGRESS_EVERY == 0:
-                progress(
-                    f"  {done} of {len(states)} series asked ({watch.requests} requests, {model_calls} model calls)"
-                )
+                asked_at = _now()
+                answer = ScoutAnswer(answer.answer, answer.reason, {**dict(answer.evidence), "asked_at": asked_at})
+                searches += len(answer.evidence.get("search_queries") or [])
+                record = ScoutRecord(VALID, answer, question, "", asked_at, cost)
+            checkpoint.add_scout(key, record, cleared_at=cleared)
+            scout_failures = scout_failures + 1 if record.status == FAILED else 0
+        else:
+            reused_scout += 1
+            paid_earlier.extend(record.usage)
+        answers.append(SeriesAnswers(key, state.hardcover_series_id, state.name, hardcover, record, cleared))
+        if scout_failures >= stop_after_failures:
+            stopped = f"the scout failed for {scout_failures} series in a row (last: {record.detail})"
+            break
+        if done % PROGRESS_EVERY == 0:
+            progress(f"  {done} of {len(states)} series asked ({watch.requests} requests, {billed} billed model calls)")
     run = {
         "series_in_scope": len(states),
         "hardcover_requests": watch.requests,
-        "model_calls": model_calls,
+        "questions_asked": questions_asked,
+        "billed_model_calls": billed,
         "answers_reused": {"hardcover": reused_hardcover, "scout": reused_scout},
-        "usage": usage.to_list(),
+        "usage_this_run": usage_total(this_run),
+        "usage_reused_paid_earlier": usage_total(paid_earlier),
+        "usage_pricing_these_answers": usage_total(this_run + paid_earlier),
         "searches": searches,
+        "scout_backend": getattr(order_scout, "backend", None),
+        "scout_shape_enforced": getattr(order_scout, "shape_enforced", None),
         "checkpoint": str(checkpoint.path),
         "checkpoint_database": checkpoint.database,
         "stopped": stopped,
@@ -1212,6 +1389,7 @@ def apply_report(session: Session, report: Report) -> tuple[Plan, dict[str, int]
     named = sorted({UUID(token[1]) for token in report.operations})
     try:
         # Lock, then plan, then write: a decision committed while this waits is seen by the plan.
+        session.execute(LOCK_SERIES)
         if named:
             session.execute(order.lock_rows_statement(named)).all()
     except OperationalError as error:
@@ -1249,13 +1427,55 @@ def _hardcover_scout():
     return scout
 
 
-def _order_scout():
+def _order_scout(*, allow_prompt_json: bool = False):
     from agentic_librarian.scouts.series_order_scout import SeriesOrderScout
 
     try:
-        return SeriesOrderScout()
+        scout = SeriesOrderScout()
     except ValueError as error:
         raise RepairRefusedError(f"the scout cannot be built: {error}") from error
+    if not scout.shape_enforced and not allow_prompt_json:
+        raise RepairRefusedError(
+            f"the scout's backend ({scout.backend}) does not enforce the answer shape: it asks for JSON in the prompt. "
+            "Run with the default backend, or pass --allow-prompt-json-scout to accept prompt-requested answers"
+        )
+    return scout
+
+
+def _only(args: argparse.Namespace) -> list[str] | None:
+    """The series --only and --only-file name, as canonical ids; None when neither is given."""
+    if not args.only and not args.only_file:
+        return None
+    named = list(args.only or ())
+    if args.only_file:
+        named += input_lines(read_text(args.only_file, "--only-file"))
+    return sorted({canonical(value, "--only") for value in named})
+
+
+def settle_check(catalog: Catalog, report: Report) -> list[Token]:
+    """The operations a report's recorded inputs plan against the catalog as it is now: none
+    once it is applied (and nothing else changed its rows). Asks nothing, writes nothing."""
+    return plan_order(catalog, report.inputs).operations()
+
+
+def _read_report(where: str) -> tuple[Report, str]:
+    try:
+        data = report_store.read(where)
+    except report_store.ReportStoreError as error:
+        raise ReportError(f"cannot read the report at {where}: {error}") from error
+    try:
+        return parse_report(data.decode("utf-8")), report_store.sha256(data)
+    except UnicodeDecodeError as error:
+        raise ReportError(f"the report is not UTF-8 text ({error})") from error
+
+
+def _settle(db_manager: DatabaseManager, args: argparse.Namespace) -> bool:
+    report, sha = _read_report(location(args.report))
+    left = settle_check(_read(db_manager), report)
+    print(f"Settle check of {args.report} (SHA-256 {sha}): {len(left)} operation(s) still planned; nothing was asked")
+    for token in left:
+        print(f"  {list(token[:2])} {token[0]}")
+    return not left
 
 
 def _rulings(args: argparse.Namespace) -> tuple[OwnerRuling, ...]:
@@ -1271,10 +1491,13 @@ def format_summary(plan: Plan, database: str, run: Mapping[str, Any] | None) -> 
     lines = ["Series order report (GH #300) - dry run (nothing was changed)", f"Database: {database}"]
     if run is not None:
         lines.append(
-            f"This run: {run['hardcover_requests']} Hardcover requests, {run['model_calls']} model calls, "
-            f"{run['searches']} searches reported; answers reused {run['answers_reused']}"
+            f"This run: {run['hardcover_requests']} Hardcover requests, {run['questions_asked']} questions, "
+            f"{run['billed_model_calls']} billed model calls, {run['searches']} searches reported; answers reused "
+            f"{run['answers_reused']}; scout backend {run['scout_backend']}"
         )
-        lines += [f"  model usage: {row}" for row in run["usage"]] or ["  model usage: none recorded"]
+        lines += [f"  usage this run: {row}" for row in run["usage_this_run"]] or ["  usage this run: none"]
+        lines += [f"  usage of reused answers (paid earlier): {row}" for row in run["usage_reused_paid_earlier"]]
+        lines += [f"  usage that priced these answers: {row}" for row in run["usage_pricing_these_answers"]]
     lines.append(f"Operations: {summary['by_operation']}")
     lines.append(f"Lists: {summary['lists']}")
     measures = plan.measures
@@ -1298,9 +1521,9 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     run = None
     if not args.rulings_only:
         ruled = {str(_resolve(catalog, r.series).id) for r in rulings}
-        in_scope = sorted(key for key, s in catalog.series.items() if s.needs_asking() and key not in ruled)
-        if args.limit:
-            in_scope = in_scope[: args.limit]
+        in_scope, no_works = choose_scope(catalog, ruled=ruled, limit=args.limit, only=_only(args))
+        if no_works:
+            print(f"{len(no_works)} series hold no work and are not asked (listed as no_works_not_asked)")
         checkpoint = OrderCheckpoint.open(args.checkpoint, database, accept_database=args.accept_checkpoint_database)
         if checkpoint.database != database:
             print(f"NOTE: using answers kept for {checkpoint.database} (--accept-checkpoint-database).")
@@ -1309,7 +1532,7 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
             catalog,
             in_scope,
             _hardcover_scout(),
-            _order_scout(),
+            _order_scout(allow_prompt_json=args.allow_prompt_json_scout),
             checkpoint,
             interval=args.request_interval,
             max_requests=args.max_requests,
@@ -1317,10 +1540,11 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
             stop_after_failures=args.stop_after_failures,
         )
         run["limit"] = args.limit
+        run["only"] = _only(args)
         if run["stopped"]:
             raise RepairRefusedError(
-                f"the dry run stopped: {run['stopped']}. {run['hardcover_requests']} requests and {run['model_calls']} "
-                f"model calls were made in this run and every answer is kept in {checkpoint.path}; run the same command "
+                f"the dry run stopped: {run['stopped']}. {run['hardcover_requests']} requests and {run['billed_model_calls']} "
+                f"billed model calls were made in this run and every answer is kept in {checkpoint.path}; run the same command "
                 "again to continue from there. No report was written."
             )
         failed = [a for a in answers if a.hardcover is not None and a.hardcover.status == FAILED]
@@ -1387,6 +1611,12 @@ def build_parser() -> argparse.ArgumentParser:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--dry-run", action="store_true", help="Write the report; change nothing (the default).")
     mode.add_argument("--apply", action="store_true", help="Apply exactly the operations in --report.")
+    mode.add_argument(
+        "--settle-check",
+        action="store_true",
+        help="Re-plan --report's recorded inputs against the database as it is now and print what is still planned "
+        "(nothing, once it is applied). Asks nothing, writes nothing; exits 1 if anything is still planned.",
+    )
     parser.add_argument("--report", required=True, help="A local path or gs://bucket/object (never overwritten).")
     parser.add_argument("--checkpoint", help="Dry run: the local JSON-lines file the answers are appended to.")
     parser.add_argument(
@@ -1403,7 +1633,20 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--rulings", help="Dry run: a file of '<series> on|off|clear <reason>' lines.")
     parser.add_argument("--rulings-only", action="store_true", help="Dry run: plan only the rulings; ask nothing.")
-    parser.add_argument("--limit", type=int, help="Dry run: only the first N series in id order (the trial).")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        help="Dry run: only the first N series in id order among those that still need asking (the trial). After "
+        "an apply those are decided, so the same command names the NEXT N: use --settle-check to re-check a report.",
+    )
+    parser.add_argument("--only", nargs="+", metavar="SERIES_ID", help="Dry run: ask only these series row ids.")
+    parser.add_argument("--only-file", help="Dry run: a file of series row ids to ask, one a line.")
+    parser.add_argument(
+        "--allow-prompt-json-scout",
+        action="store_true",
+        help="Dry run: accept a scout backend that asks for JSON in the prompt instead of enforcing the answer shape "
+        "(AGENT_BACKEND=claude).",
+    )
     parser.add_argument("--request-interval", type=float, default=DEFAULT_REQUEST_INTERVAL)
     parser.add_argument("--max-requests", type=int, default=DEFAULT_MAX_REQUESTS)
     parser.add_argument("--max-model-calls", type=int, default=DEFAULT_MAX_MODEL_CALLS)
@@ -1422,19 +1665,30 @@ def check_arguments(args: argparse.Namespace) -> None:
     """
     for item in args.set_order or ():
         ruling_of(*item)
+    for value in args.only or ():
+        canonical(value, "--only")
+    dry_run_inputs = (
+        args.checkpoint
+        or args.accept_checkpoint_database
+        or args.set_order
+        or args.rulings
+        or args.rulings_only
+        or args.limit is not None
+        or args.only
+        or args.only_file
+        or args.allow_failed
+        or args.allow_prompt_json_scout
+    )
+    if args.settle_check:
+        if dry_run_inputs or args.expect_report_sha256 or args.accept_report_database:
+            raise RepairRefusedError("--settle-check takes only --report: it re-plans what the report recorded")
+        return
     if args.apply:
-        if (
-            args.checkpoint
-            or args.accept_checkpoint_database
-            or args.set_order
-            or args.rulings
-            or args.rulings_only
-            or args.limit is not None
-            or args.allow_failed
-        ):
+        if dry_run_inputs:
             raise RepairRefusedError(
-                "--checkpoint, --accept-checkpoint-database, --set-order, --rulings, --rulings-only, --limit and "
-                "--allow-failed are dry-run inputs; an apply uses what is recorded in the report"
+                "--checkpoint, --accept-checkpoint-database, --set-order, --rulings, --rulings-only, --limit, --only, "
+                "--only-file, --allow-failed and --allow-prompt-json-scout are dry-run inputs; an apply uses what is "
+                "recorded in the report"
             )
         if not args.expect_report_sha256:
             raise RepairRefusedError("--apply needs --expect-report-sha256 <the approved report's SHA-256>")
@@ -1444,9 +1698,9 @@ def check_arguments(args: argparse.Namespace) -> None:
     if args.rulings_only:
         if not (args.set_order or args.rulings):
             raise RepairRefusedError("--rulings-only needs --set-order or --rulings")
-        if args.checkpoint or args.limit is not None or args.allow_failed:
+        if args.checkpoint or args.limit is not None or args.only or args.only_file or args.allow_failed:
             raise RepairRefusedError(
-                "--rulings-only asks nothing: --checkpoint, --limit and --allow-failed do not apply"
+                "--rulings-only asks nothing: --checkpoint, --limit, --only and --allow-failed do not apply"
             )
         return
     if not args.checkpoint:
@@ -1479,6 +1733,8 @@ def main(argv: list[str] | None = None) -> int:
         if db_manager.engine.dialect.name != "postgresql":
             raise RepairRefusedError("this tool only runs against PostgreSQL")
         check_arguments(args)
+        if args.settle_check:
+            return 0 if _settle(db_manager, args) else 1
         if args.apply:
             _apply(db_manager, args)
         else:

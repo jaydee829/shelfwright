@@ -6977,8 +6977,11 @@ Numbering: ADR-110 is the highest on main when written (PR #329); open PR #324 h
 **Decision:**
 - **The data rule** (`series/order.py`): a series' main volumes are its whole positions >= 1,
   not compilations, one book a position; a main volume sits in a smaller series when it is
-  also a main volume of another series whose `primary_books_count` is known and smaller than
-  this series' own; a **universe list** has at least 4 main volumes and more than half of them
+  also a main volume of another series whose `primary_books_count` is known, above 0 and
+  smaller than this series' own, and that holds at most half of this series' main volumes (one
+  that holds more is the same list under another row: a near duplicate, or a duplicate
+  Hardcover has not marked; added after review, it changes none of the live verdicts); a
+  **universe list** has at least 4 main volumes and more than half of them
   in a smaller series. Otherwise it says nothing, and it says nothing for a series with no
   Hardcover id, one Hardcover marks a duplicate, or one without a main-book count. Live:
   Discworld 40 of 41, The Enderverse 15 of 15, Enderverse: Publication Order 15 of 17 (both
@@ -6992,41 +6995,62 @@ Numbering: ADR-110 is the highest on main when written (PR #329); open PR #324 h
   version 1 (golden digests pinned). It is shown the series' name, its Author credits and the
   titles and positions known (Hardcover's list when it answered, else the catalog's links), and
   never the rule's verdict: `ask` takes none and a test asserts the prompt's words. An answer
-  outside the shape, an empty or multi-line reason, or a refused schema is no valid answer;
-  unlike the trope scout there is no prompt-JSON fallback, because the answer can become a
-  stored decision.
+  outside the shape, an empty or multi-line reason, or a refused schema is no valid answer.
+  The provider ENFORCES the shape only on Gemini: `ClaudeGroundedLLM.generate_json` asks for
+  JSON in the prompt and validates afterwards. So the tool refuses to ask under a backend that
+  does not enforce it unless `--allow-prompt-json-scout` is given; every answer records the
+  backend and the model that answered; and the checkpoint's question key includes the backend
+  and the prompt's version, so no answer is reused across backends or prompt versions. Names
+  and titles go into the prompt on one line each (whitespace collapsed).
 - **The table** (`order.decide`), exactly the design's: universe + does not matter → off by
   `data`; universe + matters → both answers kept, nobody decides, listed (`data_and_scout_disagree`);
   nothing + does not matter → off by `scout`; nothing + matters → on by `scout`; unsure → kept,
   listed (`scout_unsure`); no valid answer → nothing stored, asked again.
 - **One writer** (`series/order.py`, the trope vocabulary's pattern): a model decision (`data`,
   `scout`) only on a row nobody decided and not ruled out, enforced in the UPDATE's WHERE; the
-  owner on any row, naming the decider he replaces; `clear` (the owner's undo) puts a row back
-  as a new row starts. `order_evidence` keeps what each decider last said (`data`, `scout`,
+  owner on any row, naming the decider he replaces; `clear` ("undo this decision and decide it
+  afresh") puts a row back as a new row starts and stamps `order_evidence` with the time of the
+  clear. Every checkpoint line and recorded answer carries the clear stamp it was asked under,
+  and answers kept from before a clear are neither reused nor planned (they are `stale`), so the
+  next run asks both deciders again and pays for it. `order_evidence` keeps what each decider last said (`data`, `scout`,
   `owner`), also when nothing was decided, so a series is not asked twice and an owner's ruling
   does not erase the scout's answer. A unit test greps `src/` for any other writer.
 - **The order report** (`etl/series_order.py`, `scripts/decide_series_order.py`), the house
   gate: a READ ONLY dry run with no session open while it asks; one Hardcover request and one
-  model call a series nobody decided (not ruled out, answers not kept); every answer appended
-  to a local checkpoint (the links backfill's `Checkpoint` file handling, subclassed; its
-  `_Paced` wrapper with a judge for the series answer), reused while the Hardcover id and the
-  question text are the same, so a stopped run or the full run after the trial pays only for
-  what is missing; the operations `set_order` and `keep_answers` (and `clear_order` for the
+  question (up to two billed calls) a series nobody decided that holds a work (not ruled out,
+  answers not kept; a series with no work is listed, `no_works_not_asked`, and not asked);
+  every answer appended to a local checkpoint (the links backfill's `Checkpoint` file
+  handling, subclassed; its `_Paced` wrapper with a judge for the series answer), reused while
+  the Hardcover id, the question key and the clear stamp are the same, so a stopped run or the
+  full run after the trial pays only for what is missing; the operations `set_order` and `keep_answers` (and `clear_order` for the
   owner), one tagged token a series carrying the row as reviewed and a hash of the evidence;
-  the apply under advisory lock class 302 with the named rows `FOR UPDATE`, a re-plan from the
-  recorded answers, refusal on any difference, every write changing exactly its row, and no
-  outside call. The owner's rulings (`--set-order <series> on|off|clear "<reason>"`, or
+  the apply under advisory lock class 302, then `series` in ROW EXCLUSIVE mode, then the named
+  rows in id order FOR NO KEY UPDATE (FOR UPDATE, as first built, blocked the foreign-key check
+  of every live link insert into a named series, so a book added during the apply lost its
+  links after 3 s; the table lock first makes the links and rulings apply, which takes SHARE ROW
+  EXCLUSIVE as its first lock, wait rather than deadlock), a re-plan from the recorded answers,
+  refusal on any difference, every write changing exactly its row, and no outside call.
+  `--settle-check --report <r>` re-plans a report's recorded inputs against the database, asks
+  nothing and writes nothing: 0 operations once it is applied. The owner's rulings (`--set-order <series> on|off|clear "<reason>"`, or
   `--rulings <file>`) go through the same plan and apply; `--rulings-only` asks nothing.
 - **The lists** the design names: for the owner's ruling (both answers, the line to rule
   with), every series planned "order does not matter" with who and why, a sample of 20 the
   scout marked "order matters" (by a hash of the id, so the same 20 for the same answers),
   no valid answer, pairs of series where more than half of each one's catalog works are in
   both, and the measures (each way, disagreements, unsure, owner reversals in force).
-- **Trial and cost.** `--limit N` asks the first N series in id order; before its first
-  request a run prints the Hardcover requests and model calls it will make; the report states
-  the run's model usage (`capture_usage`: calls and tokens a model; an operator run has no
-  signed-in user to write usage rows for) and the searches the model reported. No price is
-  assumed: the owner approves the full run on the trial's numbers.
+- **Trial and cost.** `--limit N` asks the first N series in id order among those that still
+  need asking (`--only`/`--only-file` name series); after an apply the same `--limit` names the
+  next N, so the free re-check is `--settle-check`, never a second `--limit` dry run (the first
+  runbook said otherwise; it was wrong and paid). Before its first request a run prints the
+  series it will ask, the Hardcover requests, the questions and the worst-case billed calls.
+  `--max-model-calls` bounds BILLED calls as the usage rows count them (`generate_json` asks
+  once more after an empty or invalid reply), budgeting two a question. Each scout reply keeps
+  the usage it was paid with (`capture_usage` per question: calls and tokens a model; an
+  operator run has no signed-in user to write usage rows for), so the report states
+  `usage_this_run`, `usage_reused_paid_earlier` and `usage_pricing_these_answers`, and a report
+  built from kept answers still says what they cost. No price is assumed: the owner approves
+  the full run on the trial's `usage_pricing_these_answers` scaled to the series left, with the
+  two-calls-a-question worst case beside it.
 - **No migration.** The columns and `ck_series_order_decided_by` already exist. A CHECK tying
   the columns together (no decider ⇒ order matters and no time) was considered and not added:
   it would need a migration and a pre-migration fixture for a rule the only writer already
@@ -7051,7 +7075,13 @@ Numbering: ADR-110 is the highest on main when written (PR #329); open PR #324 h
 - `run.usage` is what the call reports through the metering hook; search charges are not in
   it (`run.searches` counts the searches reported).
 - A series merge (ADR-110) keeps the surviving row's decision and loses the merged row's.
-- Nothing refreshes a decision when Hardcover changes a list; `clear` and a new run ask again.
+- Nothing refreshes a decision when Hardcover changes a list; `clear` and a new run ask again
+  (and pay again).
+- A merged survivor keeps its own decision. One decided while it had no Hardcover id is not
+  asked again when a merge gives it one (only a row whose answers are kept undecided is).
+- An adoption by the live writer of a row the apply has locked waits for the apply, at most
+  3 s, then stores that book without its series links.
+- Under `--allow-prompt-json-scout` the shape is validated after the fact, not enforced.
 - Executed: unit tests on the host; the CLI round trip and the writer's statements in CI's
   Postgres only. Not executed: any run against prod or a copy, any real model call for this
   question.

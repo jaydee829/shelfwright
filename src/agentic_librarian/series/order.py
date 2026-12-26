@@ -27,7 +27,10 @@ THE DATA RULE ("is it a universe list?", the design's (a)), on Hardcover's serie
 1. the series' main volumes: a whole-number position of 1 or more, not a compilation, one book
    per position (the first one Hardcover lists there; the request orders by readers);
 2. a main volume SITS IN A SMALLER SERIES when it is also a main volume of another series
-   whose main-book count (`primary_books_count`) is known and smaller than this series' own;
+   whose main-book count (`primary_books_count`) is known, above 0 and smaller than this
+   series' own, and that holds at most half of this series' main volumes (one that holds more
+   is the same list under another row or numbering: a near duplicate, or a duplicate Hardcover
+   has not marked);
 3. a universe list has at least `MIN_MAIN_VOLUMES` main volumes and MORE than half of them sit
    in a smaller series. Otherwise the rule says nothing.
 It says nothing, too, for a series with no Hardcover id, one Hardcover now marks a duplicate,
@@ -40,6 +43,7 @@ that share most of their books for the fourth.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -69,6 +73,9 @@ DISAGREE = "data_and_scout_disagree"
 SCOUT_UNSURE = "scout_unsure"
 
 REASON_MAX = 300
+MAX_POSITION = Decimal(1_000_000)
+# The key of `order_evidence` an owner's clear writes (`clear_statement`).
+CLEARED_AT = "cleared_at"
 
 
 class OrderWriteError(ValueError):
@@ -85,7 +92,8 @@ def _place(value: object) -> Decimal | None:
         place = Decimal(str(value))
     except InvalidOperation:
         return None
-    return place if place.is_finite() else None
+    # No series has a millionth volume; a larger number is junk, and its text would be huge.
+    return place if place.is_finite() and abs(place) < MAX_POSITION else None
 
 
 def _count(value: object) -> int | None:
@@ -301,13 +309,27 @@ def universe_verdict(books: SeriesBooks) -> DataVerdict:
     if size is None:
         return DataVerdict(None, 0, 0, "Hardcover gives no main-book count for this series")
     mains = main_volumes(books)
+    # How many of this list's main volumes each other series holds as main volumes. A series
+    # that holds more than half of them is this list under another row or numbering (a near
+    # duplicate, or a duplicate Hardcover has not marked), not a smaller series inside it.
+    held: Counter[int] = Counter(
+        series_id
+        for volume in mains
+        for series_id in {
+            link.series_id
+            for link in volume.others
+            if link.series_id != books.series_id and _main(link.position, link.compilation)
+        }
+    )
+    same_list = {series_id for series_id, count in held.items() if 2 * count > len(mains)}
 
     def in_smaller(volume: Volume) -> bool:
         return any(
             link.series_id != books.series_id
+            and link.series_id not in same_list
             and _main(link.position, link.compilation)
             and link.primary_books_count is not None
-            and link.primary_books_count < size
+            and 0 < link.primary_books_count < size
             for link in volume.others
         )
 
@@ -462,8 +484,9 @@ def answers_statement(series_id: UUID, evidence: Mapping[str, Any]):
 
 
 def clear_statement(series_id: UUID, *, was_decided_by: str | None):
-    """The owner's undo: the row as a new row starts (order matters, no decision, no
-    evidence), so the next order report asks both deciders again."""
+    """The owner's undo: the row as a new row starts (order matters, no decision, no answers
+    kept), with the time of the clear in `order_evidence[CLEARED_AT]`, so the next order report
+    asks both deciders afresh and does not replay answers kept from before."""
     return (
         update(SERIES)
         .where(SERIES.c.id == series_id, _decided_by_is(was_decided_by))
@@ -472,7 +495,9 @@ def clear_statement(series_id: UUID, *, was_decided_by: str | None):
             order_decided_by=null(),
             order_decided_at=null(),
             order_reason=null(),
-            order_evidence=null(),
+            # Stamped, not emptied: the order report replays no answer kept from before this
+            # clear (a checkpoint line records the stamp it was asked under).
+            order_evidence=func.jsonb_build_object(CLEARED_AT, func.now()),
         )
     )
 
@@ -488,8 +513,15 @@ ORDER_COLUMNS = (
 
 
 def lock_rows_statement(series_ids: Sequence[UUID]):
-    """The rows an apply writes, locked until it commits: a decision made meanwhile waits."""
-    return select(*ORDER_COLUMNS).where(SERIES.c.id.in_(list(series_ids))).order_by(SERIES.c.id).with_for_update()
+    """The rows an apply writes, locked in id order until it commits: a decision made meanwhile
+    waits. FOR NO KEY UPDATE, so a `work_series` insert's foreign-key check (FOR KEY SHARE) on
+    one of these rows does not wait; an UPDATE of a row's unique Hardcover id (an adoption) does."""
+    return (
+        select(*ORDER_COLUMNS)
+        .where(SERIES.c.id.in_(list(series_ids)))
+        .order_by(SERIES.c.id)
+        .with_for_update(key_share=True)
+    )
 
 
 def record_decision(session, series_id: UUID, **values: Any) -> int:

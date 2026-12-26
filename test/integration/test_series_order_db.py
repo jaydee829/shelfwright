@@ -76,13 +76,14 @@ class FakeHardcover:
 
 class FakeOrderScout:
     model_name = "fake-model"
+    backend = "gemini"
+    shape_enforced = True
 
     def __init__(self) -> None:
         self.asked: list[str] = []
 
-    @staticmethod
-    def question(name, authors, volumes):
-        return f"{name}|{','.join(authors)}|{[(v.position, v.title) for v in volumes]}"
+    def question_key(self, name, authors, volumes):
+        return f"{self.backend}|{name}|{','.join(authors)}|{[(v.position, v.title) for v in volumes]}"
 
     def ask(self, name, authors, volumes):
         self.asked.append(name)
@@ -106,7 +107,7 @@ def _operator_env(monkeypatch, db_url):
 def sources(monkeypatch) -> tuple[FakeHardcover, FakeOrderScout]:
     hardcover, scout = FakeHardcover(), FakeOrderScout()
     monkeypatch.setattr(so, "_hardcover_scout", lambda: hardcover)
-    monkeypatch.setattr(so, "_order_scout", lambda: scout)
+    monkeypatch.setattr(so, "_order_scout", lambda **_kwargs: scout)
     return hardcover, scout
 
 
@@ -232,23 +233,19 @@ def test_dry_run_then_apply_writes_exactly_the_reviewed_flags_and_settles(manage
 
     assert _snapshot(manager) == before, "a dry run must change nothing"
     printed = capsys.readouterr().out
-    assert "Before asking: 5 series in scope. Hardcover requests: 4" in printed and "model calls: 5" in printed
+    assert "Before asking: 5 series in scope. Hardcover requests: 4" in printed
+    assert "questions to the scout: 5" in printed and "up to 10 billed model calls" in printed
     # Never the dismissed row nor the owner's; one request a series with a Hardcover id.
     assert sorted(hardcover.asked) == sorted(RECORDED)
     assert sorted(scout.asked) == sorted(SCOUT_SAYS)
     summary = report["summary"]
     assert summary["by_operation"] == {so.SET_ORDER: 3, so.KEEP_ANSWERS: 2, so.CLEAR_ORDER: 0}
-    assert summary["run"]["hardcover_requests"] == 4 and summary["run"]["model_calls"] == 5
-    assert summary["run"]["usage"] == [
-        {
-            "phase": "other",
-            "vendor": "gemini",
-            "model": "fake-model",
-            "calls": 5,
-            "input_tokens": 500,
-            "output_tokens": 100,
-        }
-    ]
+    assert summary["run"]["hardcover_requests"] == 4 and summary["run"]["questions_asked"] == 5
+    assert summary["run"]["billed_model_calls"] == 5
+    five = {"vendor": "gemini", "model": "fake-model", "calls": 5, "input_tokens": 500, "output_tokens": 100}
+    assert summary["run"]["usage_this_run"] == [five] and summary["run"]["usage_pricing_these_answers"] == [five]
+    assert summary["run"]["usage_reused_paid_earlier"] == []
+    assert so.main(["--settle-check", "--report", str(report_path)]) == 1  # not applied yet
     assert {e["series_id"] for e in report["for_owner_ruling"]} == {str(ids["poirot"]), str(ids["elderlings"])}
     assert {(e["series_id"], e["decided_by"]) for e in report["order_does_not_matter"]} == {
         (str(ids["discworld"]), DATA),
@@ -276,7 +273,8 @@ def test_dry_run_then_apply_writes_exactly_the_reviewed_flags_and_settles(manage
     for key in ("bookshots", "owned"):
         assert flags[ids[key]] == flags_before[ids[key]]
 
-    # Settle: a new dry run with the same checkpoint asks nothing and plans nothing.
+    # Settle: the report re-planned now plans nothing, and a new dry run asks nothing and plans nothing.
+    assert so.main(["--settle-check", "--report", str(report_path)]) == 0
     hardcover.asked.clear()
     scout.asked.clear()
     _again_path, again = _dry_run(tmp_path, "again.json")
@@ -290,8 +288,8 @@ def test_a_trial_states_its_usage_and_the_full_run_does_not_pay_again(manager, t
     _seed(manager)
 
     _trial_path, trial = _dry_run(tmp_path, "trial.json", "--limit", "2")
-    assert trial["summary"]["run"]["model_calls"] == 2 and trial["summary"]["run"]["limit"] == 2
-    assert trial["summary"]["run"]["usage"][0]["calls"] == 2
+    assert trial["summary"]["run"]["questions_asked"] == 2 and trial["summary"]["run"]["limit"] == 2
+    assert trial["summary"]["run"]["usage_this_run"][0]["calls"] == 2
     first_two = list(scout.asked)
     scout.asked.clear()
 
@@ -299,6 +297,9 @@ def test_a_trial_states_its_usage_and_the_full_run_does_not_pay_again(manager, t
 
     assert len(scout.asked) == 3 and not set(scout.asked) & set(first_two)
     assert full["summary"]["run"]["answers_reused"]["scout"] == 2
+    # The full report still states what priced every answer it holds, the trial's included.
+    assert full["summary"]["run"]["usage_reused_paid_earlier"][0]["calls"] == 2
+    assert full["summary"]["run"]["usage_pricing_these_answers"][0]["calls"] == 5
     assert len(full["operations"]) == 5
 
 
@@ -359,22 +360,55 @@ def test_an_owner_ruling_made_in_between_refuses_the_older_report_and_survives_l
     assert _order(manager)[ids["elderlings"]] == ruled
 
 
-def test_the_owners_clear_puts_a_row_back_and_the_next_run_asks_again(manager, tmp_path, sources, monkeypatch):
-    hardcover, _scout = sources
+def test_the_owners_clear_asks_afresh_even_with_the_same_checkpoint(manager, tmp_path, sources):
+    hardcover, scout = sources
     ids = _seed(manager)
+    first_path, _first = _dry_run(tmp_path, "first.json")
+    assert _apply(first_path) == 0
+    assert _order(manager)[ids["discworld"]][:2] == (False, DATA)
     clear_path, _clear = _dry_run(
-        tmp_path, "clear.json", "--rulings-only", "--set-order", "hardcover:888", "clear", "Ask the deciders."
+        tmp_path, "clear.json", "--rulings-only", "--set-order", "hardcover:1018", "clear", "Ask the deciders again."
     )
     assert _apply(clear_path) == 0
-    assert _order(manager)[ids["owned"]] == (True, None, None, None, False)
+    matters, decided_by, reason, evidence, decided = _order(manager)[ids["discworld"]]
+    assert (matters, decided_by, reason, decided) == (True, None, None, False)
+    assert set(evidence) == {order.CLEARED_AT}
+    hardcover.asked.clear()
+    scout.asked.clear()
 
-    # Hardcover answers 888 with another series (a failure: nothing is planned for it).
-    monkeypatch.setitem(RECORDED, 888, "city_watch")
-    _next_path, following = _dry_run(tmp_path, "next.json", "--allow-failed", "1")
+    # The checkpoint still holds Discworld's answers from before the clear: they are not replayed.
+    next_path, following = _dry_run(tmp_path, "next.json")
 
-    assert 888 in hardcover.asked
-    assert [e["series_id"] for e in following["hardcover_failed"]] == [str(ids["owned"])]
-    assert all(token[1] != str(ids["owned"]) for token in following["operations"])
+    assert hardcover.asked == [1018] and scout.asked == ["Discworld"]
+    assert [(token[0], token[1]) for token in following["operations"]] == [(so.SET_ORDER, str(ids["discworld"]))]
+    assert _apply(next_path) == 0
+    assert _order(manager)[ids["discworld"]][:2] == (False, DATA)
+
+
+def test_the_apply_refuses_when_a_row_was_ruled_not_a_series_in_between(manager, tmp_path, sources):
+    ids = _seed(manager)
+    report_path, _report = _dry_run(tmp_path, "report.json")
+    with manager.get_session() as session:
+        assert service.mark_not_a_series(session, ids["tide"]) == 1
+    ruled = _snapshot(manager)
+
+    assert _apply(report_path) == 1
+
+    assert _snapshot(manager) == ruled
+
+
+def test_the_apply_refuses_when_a_row_was_merged_away_in_between(manager, tmp_path, sources):
+    ids = _seed(manager)
+    report_path, _report = _dry_run(tmp_path, "report.json")
+    with manager.engine.begin() as connection:
+        # What a series merge leaves of the merged row: its links moved, the row deleted.
+        connection.execute(text("DELETE FROM work_series WHERE series_id = :id"), {"id": ids["tide"]})
+        connection.execute(text("DELETE FROM series WHERE id = :id"), {"id": ids["tide"]})
+    merged = _snapshot(manager)
+
+    assert _apply(report_path) == 1
+
+    assert _snapshot(manager) == merged
 
 
 def test_the_apply_calls_nothing(manager, tmp_path, sources, monkeypatch):

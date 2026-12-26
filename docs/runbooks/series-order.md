@@ -23,9 +23,11 @@ go-ahead with the trial's numbers in front of him (section 2).
 >   `test_series_order_tool.py`, `test_scout_prompt_files.py`) on the developer's host, with a
 >   fake model; no model was called;
 > - `test_series_order_db.py` (the dry run then apply round trip through the command line;
->   refusals on a flag decided in between, on an owner's ruling in between, on a report name
->   already used; the apply with every outside source patched to raise; the owner's `clear`;
->   the writer's statements): in CI only, on an empty test database;
+>   `--settle-check` before and after the apply; the trial then the full run, with the
+>   usage of reused answers stated; refusals on a flag decided, a ruling, a dismissal and a
+>   merge in between, and on a report name already used; the apply with every outside source
+>   patched to raise; the owner's `clear` asking afresh with the same checkpoint; the writer's
+>   statements): in CI only, on an empty test database;
 > - 13 read-only Hardcover requests on 2026-12-26 from the developer's host, with the app's
 >   key, to check the series-side request (ADR-111 lists them).
 >
@@ -36,16 +38,18 @@ go-ahead with the trial's numbers in front of him (section 2).
 
 ## What it decides, and what it only lists
 
-Every series row nobody has decided, that is not ruled not a series and whose answers are not
-kept yet, is put to two deciders, once:
+Every series row nobody has decided, that is not ruled not a series, whose answers are not
+kept yet and that holds at least one work, is put to two deciders, once:
 
 1. **The data rule** (Hardcover's series-side request, one request a series with a Hardcover
    id): a **universe list** has at least 4 main volumes and more than half of them are also
-   main volumes of a smaller series. Otherwise it says nothing. A series with no Hardcover
-   id, one Hardcover marks as a duplicate, or one without a main-book count gets no verdict.
-2. **The scout** (one model call a series): shown the series' name, its Author credits and the
-   titles and positions known; never the rule's verdict. It answers `matters`,
-   `does_not_matter` or `unsure`, with one line of reason.
+   main volumes of a smaller series (a series with a main-book count above 0 and below this
+   one's, holding at most half of this one's main volumes: one that holds more is the same
+   list under another row). Otherwise it says nothing. A series with no Hardcover id, one
+   Hardcover marks as a duplicate, or one without a main-book count gets no verdict.
+2. **The scout** (one question a series, at most two billed calls: see section 0): shown the
+   series' name, its Author credits and the titles and positions known; never the rule's
+   verdict. It answers `matters`, `does_not_matter` or `unsure`, with one line of reason.
 
 | Data rule | Scout | Operation | Flag in force | Decided by | Listed for the owner |
 | --- | --- | --- | --- | --- | --- |
@@ -57,7 +61,9 @@ kept yet, is put to two deciders, once:
 | either | no valid answer, or a failed request | nothing | order matters | nobody | no; asked again next run |
 
 A `keep_answers` row is not asked again: both answers stay in `order_evidence` until the owner
-rules. A row decided by anyone, or ruled not a series, is never planned.
+rules (unless it had no Hardcover id when asked and has one now: then it is asked again). A
+row decided by anyone, or ruled not a series, is never planned. A row with no work is listed
+(`no_works_not_asked`) and not asked; a later run asks it once a work is linked.
 
 ## 0. Before you start
 
@@ -76,92 +82,112 @@ CHECKPOINT=data/reports/series-order-answers.jsonl
 
   Never echo a URL or a key. The `RUN` line is the links backfill's with one more key; it has
   not been run as written. The checkpoint is always a local file (it is appended to after
-  every answer); it holds catalog data and the model's one-line answers only.
+  every answer); it holds catalog data, the model's one-line answers and what each cost.
+- **The backend.** Run with the default (Gemini): it enforces the answer shape. Under
+  `AGENT_BACKEND=claude` the dry run refuses unless `--allow-prompt-json-scout` is given (the
+  shape is then only checked after the fact). Every answer records the backend and the model
+  that answered, and an answer from one backend is never reused under another.
 - **Hardcover:** one request a series that has a Hardcover id, at one every 1.2 seconds by
   default, on the app's own key (60 a minute and 5,000 a day, shared with production). Prod had
   441 series rows after the links backfill (ADR-110): at most about 441 requests, under ten
   minutes.
-- **The model:** one call a series asked, at most `--max-model-calls` (default 600) in one
-  run. Searches are offered, not required; the report counts the ones the model ran
-  (`summary.run.searches`), and Gemini 3+ grounded searches past the free monthly allowance
-  are charged (`key_facts.md`). The price per call is not assumed anywhere: section 2 measures
-  it.
+- **The model:** one QUESTION a series asked, but up to two BILLED calls a question: the
+  grounded call asks once more when the reply is empty or does not fit the shape. A series
+  with no valid answer is asked again by every run, so it can cost up to two calls on every
+  run. `--max-model-calls` (default 600) bounds billed calls in one run: a question is asked
+  only while the calls billed so far plus two fit. Searches are offered, not required; the
+  report counts the ones the model ran (`summary.run.searches`), and Gemini 3+ grounded
+  searches past the free monthly allowance are charged (`key_facts.md`). The price per call
+  is not assumed anywhere: section 2 measures it.
 - Take an on-demand backup before the APPLY:
   `gcloud sql backups create --instance=librarian-sql --description="pre series order (#300)"`.
 
-## 1. Rehearsal on a local copy (first; no prod write)
+## 1. Rehearsal on a local copy (first; no prod write; paid)
 
 As the links backfill's section 1: a throwaway database made from a catalog snapshot taken
 AFTER the links backfill was applied on prod (so the series rows are there), never a database
-a reader's data is used from. The rehearsal asks the real sources, so it costs: run it with
-`--limit 20`, which is section 2's trial on the copy.
+a reader's data is used from. The rehearsal asks the real sources, so it costs what a trial of
+the same size costs.
+
+**Use a checkpoint of its own** (`REHEARSAL_CHECKPOINT`, not `$CHECKPOINT`): prod's trial must
+pay for its own answers, or its report has no price of this run in it (its
+`usage_reused_paid_earlier` would still show what the rehearsal paid, but section 2 wants a
+measurement on prod's own rows and backend).
 
 ```bash
+REHEARSAL_CHECKPOINT=data/reports/series-order-rehearsal-answers.jsonl
 createdb -T eval_base_<date> series_order_rehearsal
 export DATABASE_URL=postgresql://<local user>@localhost:5432/series_order_rehearsal
 uv run python scripts/decide_series_order.py --report data/reports/order-rehearsal-$STAMP.json \
-    --checkpoint "$CHECKPOINT" --limit 20
+    --checkpoint "$REHEARSAL_CHECKPOINT" --limit 20
+# Before asking, it prints the 20 series it will ask (id and name), the Hardcover requests, the
+# questions and the worst-case billed calls (2 a question).
 uv run python scripts/decide_series_order.py --apply --report data/reports/order-rehearsal-$STAMP.json \
     --expect-report-sha256 <the SHA-256 it printed>
-uv run python scripts/decide_series_order.py --report data/reports/order-rehearsal-again-$STAMP.json \
-    --checkpoint "$CHECKPOINT" --limit 20      # expect: 0 requests, 0 model calls, operations []
+uv run python scripts/decide_series_order.py --settle-check --report data/reports/order-rehearsal-$STAMP.json
+# expect: "0 operation(s) still planned; nothing was asked", exit code 0. FREE: it asks nothing.
 dropdb series_order_rehearsal
-REHEARSAL_DB="$(head -1 "$CHECKPOINT" | python -c 'import json,sys; print(json.load(sys.stdin)["database"])')"
 ```
 
+Do NOT re-check with the same `--limit 20` dry run: the 20 just applied are decided, so it asks
+the NEXT 20 (20 more questions, up to 40 billed calls). `--settle-check` is the free check: it
+re-plans the report's recorded answers against the database and asks nothing.
+
 Drop the new `eval_base_<date>` template afterwards too, as the links runbook says (the eval
-suite would otherwise use it). The copy holds the same series under the same ids, so the
-prod runs reuse these answers with `--accept-checkpoint-database "$REHEARSAL_DB"`: a kept
-answer is used only for the same series id, the same Hardcover id and the same question text.
+suite would otherwise use it).
 
 ## 2. Trial on prod: the first 20 series (read-only; the price of the full run)
 
 ```bash
 $RUN python scripts/decide_series_order.py --report "$B/series-order/plans/trial-$STAMP.json" \
-    --checkpoint "$CHECKPOINT" --limit 20 ${REHEARSAL_DB:+--accept-checkpoint-database "$REHEARSAL_DB"}
+    --checkpoint "$CHECKPOINT" --limit 20
 ```
 
 Before its first request it prints:
-`Before asking: 20 series in scope. Hardcover requests: H (...); model calls: M (...)`.
-At most 20 and 20 (fewer when the rehearsal's answers are reused). Then the report's
-`summary.run`:
+`Before asking: 20 series in scope. Hardcover requests: H (...); questions to the scout: Q (...), up to 2Q billed model calls (...)`,
+then the 20 series by id and name. With a fresh checkpoint H is at most 20 and Q is 20.
 
-- `model_calls`, `hardcover_requests`, `searches`;
-- `usage`: per model, `calls`, `input_tokens`, `output_tokens`, as the usage rows would have
-  counted them (an operator run has no signed-in user, so the run tallies them instead of
-  writing rows);
-- `answers_reused`.
+**Where the owner's go-ahead number comes from:** the trial report's `summary.run`:
 
-**The owner's go-ahead for the full run** is given on these numbers: the full run makes at most
-one model call per series still undecided (the trial's answers are kept and not paid for
-again), so its tokens are about `usage` × (series in scope ÷ 20). The series in scope is
-`summary.measures.after_apply.decided_by.nobody` minus `waiting_for_owner` in the trial's
-report. Convert to money with the provider's current price list, not a number from memory.
+- `questions_asked`, `billed_model_calls`, `hardcover_requests`, `searches`, `scout_backend`;
+- `usage_this_run`: per model, `calls`, `input_tokens`, `output_tokens` billed by this run;
+- `usage_reused_paid_earlier`: the same for answers reused from the checkpoint, as recorded when
+  they were asked (empty with a fresh checkpoint);
+- `usage_pricing_these_answers`: the two together, what the report's answers cost.
+
+The full run asks one question per series still to be asked. The number of such series is the
+trial report's `summary.measures.after_apply.decided_by.nobody` minus `waiting_for_owner`,
+minus the `no_works_not_asked` count, minus the 20 the trial asked (their answers are kept and
+not paid for again). Its cost is about `usage_pricing_these_answers` ÷ 20 × that number, and at
+worst two billed calls a question. Convert tokens to money with the provider's current price
+list, not a number from memory, and give the owner that figure with the worst case beside it.
 
 Read the trial's lists too (section 4): a scout that is often `unsure`, or that disagrees with
 the rule on series you know, is worth a look before paying for the rest.
 
 A trial's report may be applied on its own: each series' decision depends only on its own
-answers, so applying 20 first and the rest later ends where one run would. (There is no
-cross-series dependency here, unlike the links backfill.)
+answers, so applying 20 first and the rest later ends where one run would (no cross-series
+dependency, unlike the links backfill). After it is applied, `--settle-check --report <trial>`
+must say 0.
 
 ## 3. Full dry run on prod (read-only; the paid run, on the owner's go-ahead)
 
 ```bash
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 $RUN python scripts/decide_series_order.py --report "$B/series-order/plans/plan-$STAMP.json" \
-    --checkpoint "$CHECKPOINT" ${REHEARSAL_DB:+--accept-checkpoint-database "$REHEARSAL_DB"}
+    --checkpoint "$CHECKPOINT"
 ```
 
-If it stops (`the dry run stopped: ...`; the budget, three failures in a row of either source,
-or a key that does not work), nothing is lost: every answer is in the checkpoint, and the same
-command asks only what is missing. No report is written by a stopped run. A Hardcover failure
-for some series refuses the report unless `--allow-failed N`; those series are then listed
-under `hardcover_failed`, nothing is planned for them, and the next run asks them again.
+If it stops (`the dry run stopped: ...`; the billed-call budget, three failures in a row of
+either source, or a key that does not work), nothing is lost: every answer is in the
+checkpoint, and the same command asks only what is missing. No report is written by a stopped
+run. A Hardcover failure for some series refuses the report unless `--allow-failed N`; those
+series are then listed under `hardcover_failed`, nothing is planned for them, and the next run
+asks them again. To ask a few named series only: `--only <series id> ...` or `--only-file`.
 
 ## 4. Read the report (the owner)
 
-`gcloud storage cat <uri> | jq .` — the lists, in the order to read them:
+`gcloud storage cat <uri> | jq .`, the lists in the order to read them:
 
 - `for_owner_ruling`: **the owner's rulings.** Each series where the rule and the scout
   disagree, or the scout is unsure, with both answers and reasons and the line to rule with.
@@ -177,12 +203,12 @@ under `hardcover_failed`, nothing is planned for them, and the next run asks the
 - `shared_books`: pairs of series where more than half of EACH one's catalog works are in both
   (two numberings of one series, or a duplicate). Both refuse each other's first book while
   both are on: switch one off with a ruling if so. An umbrella and its arc are not listed.
-- `no_valid_answer`, `hardcover_failed`, `stale` (the row's Hardcover id changed since it was
-  asked), `not_planned_now` (decided or ruled out since), `gone` (deleted since): nothing is
-  planned for them.
+- `no_valid_answer`, `hardcover_failed`, `stale` (the row's Hardcover id changed, or the owner
+  cleared it, since it was asked), `not_planned_now` (decided or ruled out since), `gone`
+  (deleted since), `no_works_not_asked`: nothing is planned for them.
 - `summary.measures`: how many the scout marked each way, the rule's verdicts, how often they
   disagreed, how many wait for the owner, `owner_reversals_in_force` (the owner's rulings that
-  contradict a model's answer), and `after_apply` (where every row ends).
+  reverse a definite scout answer), and `after_apply` (where every row ends).
 
 The owner approves the report by its SHA-256. Do not edit the file.
 
@@ -191,18 +217,31 @@ The owner approves the report by its SHA-256. Do not edit the file.
 ```bash
 $RUN python scripts/decide_series_order.py --apply \
     --report "$B/series-order/plans/plan-$STAMP.json" --expect-report-sha256 <the SHA-256>
+$RUN python scripts/decide_series_order.py --settle-check --report "$B/series-order/plans/plan-$STAMP.json"
 ```
 
-One transaction: the tool's advisory lock (class 302), the rows the report names locked
-`FOR UPDATE` (a live write waiting on one of them waits for the apply; at prod's size, a few
-hundred single-row updates, arithmetic not measured), a re-plan from the recorded answers, and
-the writes only if the operations equal the reviewed ones in both directions. Each write must
-change exactly its row: a model decision is written only to a row nobody decided and not ruled
-out, the owner's only over the decision he replaced.
+One transaction, its locks in this order (`etl/series_order.py`, `LOCK_SERIES`): the tool's
+advisory lock (class 302), `series` in ROW EXCLUSIVE mode, then the rows the report names, in id
+order, FOR NO KEY UPDATE; then a re-plan from the recorded answers, and the writes only if the
+operations equal the reviewed ones in both directions. Each write must change exactly its row: a
+model decision is written only to a row nobody decided and not ruled out, the owner's only over
+the decision he replaced.
+
+**What a book add sees meanwhile** (arithmetic from the settings, not measured): the apply holds
+its locks for a few hundred single-row updates at prod's size, well under a second of
+statements. A book whose links go to a named series is stored with its links: the link insert's
+foreign-key check (FOR KEY SHARE) does not wait for FOR NO KEY UPDATE. A book whose write would
+ADOPT a named row (an id-less row taking a Hardcover id: an UPDATE of a unique column) waits for
+the apply to commit, at most 3 seconds (`SERIES_LOCK_WAIT`); past that it is stored without its
+series links, logs `series links not stored for work`, and the next links backfill links it. A
+links or rulings apply (class 301, SHARE ROW EXCLUSIVE on `series`) and this apply wait for each
+other, at most 10 seconds, and never deadlock: each takes its table lock before any row lock.
+Do not run the two at once all the same.
 
 It refuses (`REFUSED: the database has drifted from the report ...`, nothing changed) when a
-named row was renamed, decided, ruled not a series, given other answers, or deleted since the
-dry run. Then run section 3 again: with the same checkpoint it asks only the rows that changed.
+named row was renamed, decided, cleared, ruled not a series, given other answers, or merged away
+since the dry run. Then run section 3 again: with the same checkpoint it asks only the rows that
+changed.
 
 ## 6. Verify (read-only)
 
@@ -221,7 +260,8 @@ c.close()'
 ```
 
 Pass: each number equals the report's `summary.measures.after_apply` (series added since can
-only add to `nobody` and `order matters in force`). Not run anywhere yet.
+only add to `nobody` and `order matters in force`), and `--settle-check` says 0. Not run
+anywhere yet.
 
 ## 7. The owner's rulings
 
@@ -238,27 +278,32 @@ $RUN python scripts/decide_series_order.py --apply \
   another ruling changes it (the deciders never plan a row the owner decided, and the writer
   refuses a model decision on it). What the deciders said stays in `order_evidence` beside the
   owner's word.
-- `clear`: the row as a new row starts (order matters, no decider, no evidence); the next full
-  dry run asks both deciders again (one Hardcover request and one model call).
+- `clear`: "undo this decision and decide it afresh". The row goes back as a new row starts
+  (order matters, no decider), stamped with the time of the clear. The next dry run asks both
+  deciders AGAIN, even with the same checkpoint: answers kept from before the clear are not
+  reused, so it costs one Hardcover request and one question (up to two billed calls), and
+  its "Before asking" line counts it.
 - A ruling already in force plans nothing; a series ruled twice in one run, a row that does
-  not exist, or a row ruled not a series refuses before anything is asked.
+  not exist, or a row ruled not a series refuses before anything is asked (restore the row
+  first, through the links backfill's rulings).
 - `--rulings-only` asks nothing and takes seconds. Rulings can also ride along with a full
   dry run: the series ruled on is then not asked.
 
 ## 8. Later runs
 
 Run section 3 again (same checkpoint) to ask the series added since, the ones whose answer was
-not valid, and the ones whose request failed. A series is never asked twice once both answers
-are stored, whatever they were; `clear` is how to ask again.
+not valid, the ones whose request failed, and the ones the owner cleared. A series is never
+asked twice once both answers are stored, whatever they were, except after a `clear` or when it
+was kept with no Hardcover id and has one now.
 
 ## Undo
 
-The report names every row an apply changed, with the row as it was (`row_state` in each
-token: the decider, the flag, the reason, a hash of the evidence) and what it became. Undo is
-the owner's ruling, through the same gate: `clear` puts a row back as new (the next run asks
-again), `on`/`off` sets it. No hand-written statement is needed, and none touches anything but
-the five order columns. Restoring the backup from section 0 undoes everything since, readers'
-changes included.
+The report names every row an apply changed, with the row as it was (`row_state` in each token:
+the decider, the flag, the reason, a hash of the evidence) and what it became. Undo is the
+owner's ruling, through the same gate: `on`/`off` sets a row, free; `clear` sends it back to be
+decided afresh, and the next run pays for the question again. No hand-written statement is
+needed, and none touches anything but the five order columns. Restoring the backup from section
+0 undoes everything since, readers' changes included.
 
 ## Not in this tool
 

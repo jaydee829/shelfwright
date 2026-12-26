@@ -335,15 +335,19 @@ def test_the_owners_clear_puts_the_row_back_as_a_new_row_starts():
     sql = _sql(order.clear_statement(SERIES, was_decided_by=DATA))
 
     assert "order_matters=true" in sql
-    for column in ("order_decided_by=NULL", "order_decided_at=NULL", "order_reason=NULL", "order_evidence=NULL"):
+    for column in ("order_decided_by=NULL", "order_decided_at=NULL", "order_reason=NULL"):
         assert column in sql
+    # The clear is stamped, so answers kept from before it are not replayed (etl/series_order.py).
+    assert "order_evidence=jsonb_build_object(%(jsonb_build_object_1)s, now())" in sql
     assert "series.order_decided_by = %(order_decided_by_1)s" in sql
 
 
 def test_the_rows_an_apply_writes_are_locked_and_read_with_explicit_columns():
     sql = _sql(order.lock_rows_statement([SERIES]))
 
-    assert "FOR UPDATE" in sql
+    # FOR NO KEY UPDATE, not FOR UPDATE: a live book add's foreign-key check on the series row
+    # (FOR KEY SHARE) must not wait behind the apply.
+    assert sql.endswith("ORDER BY series.id FOR NO KEY UPDATE")
     assert "series.order_evidence" in sql and "series.*" not in sql
 
 
@@ -374,3 +378,60 @@ def test_no_other_module_writes_the_order_columns():
     )
 
     assert found == ["series/order.py"]
+
+
+# --- the data rule's guards on what counts as a smaller series ---------------------------------------
+
+
+def _entry(place, book_id, links):
+    return {
+        "position": place,
+        "compilation": False,
+        "book": {"id": book_id, "title": f"B{book_id}", "book_series": links},
+    }
+
+
+def _link(series_id, place, count):
+    return {"position": place, "compilation": False, "series": {"id": series_id, "primary_books_count": count}}
+
+
+def test_a_series_with_no_main_books_is_not_a_smaller_series():
+    raw = {
+        "id": 1,
+        "name": "S",
+        "primary_books_count": 5,
+        "book_series": [_entry(i, 100 + i, [_link(1, i, 5), _link(50 + i, 1, 0)]) for i in range(1, 6)],
+    }
+
+    assert order.universe_verdict(order.series_books_of(raw)).in_smaller == 0
+
+
+def test_the_same_books_under_another_row_are_not_a_smaller_series():
+    # A near-duplicate row holding 9 of the 10 books, and a duplicate row not marked canonical.
+    near = {
+        "id": 1,
+        "name": "S",
+        "primary_books_count": 10,
+        "book_series": [
+            _entry(i, 100 + i, [_link(1, i, 10)] + ([_link(2, i, 9)] if i <= 9 else [])) for i in range(1, 11)
+        ],
+    }
+    twin = {
+        "id": 1,
+        "name": "S",
+        "primary_books_count": 6,
+        "book_series": [_entry(i, 100 + i, [_link(1, i, 6), _link(77, i, 5)]) for i in range(1, 7)],
+    }
+
+    for raw in (near, twin):
+        found = order.universe_verdict(order.series_books_of(raw))
+        assert (found.verdict, found.in_smaller) == (None, 0)
+
+
+def test_a_position_of_absurd_size_is_no_position():
+    raw = {"id": 1, "name": "S", "primary_books_count": 6, "book_series": [_entry("1e999999", 1, []), _entry(3, 2, [])]}
+
+    books = order.series_books_of(raw)
+
+    # Read as a number it would be a "main volume" whose text runs to a million digits.
+    assert [v.position for v in books.volumes] == [None, Decimal(3)]

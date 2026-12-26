@@ -74,7 +74,8 @@ GOLDEN_SHA256 = {
     # GH #300: a new prompt, captured from version 1 of its file when it was added.
     "series_order/braces": "a83edc6fff91adc9890188e061f3951bd2575d2c2d932e55bbdd2010ebc72601",
     "series_order/empty": "798aa678185eb9c11b4e0d64e9f6357e1cb93b0e8f3b76e60f3b91ff2664d5b4",
-    "series_order/non_ascii": "d760ca26650abeec1701b6a5a65988bbebefcbc2440e88c58b87bc1da7527549",
+    # Re-captured when names and titles went onto one line each (its title holds a newline).
+    "series_order/non_ascii": "2cd51aff4f356b4ea3833d91594aa99fbca171988cff37ad40ddaf3c60504081",
     "series_order/plain": "2bc910aec390868694679844df3a486ae6d832a73682eb279da6d31d984125ed",
 }
 

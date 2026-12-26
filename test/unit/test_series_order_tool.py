@@ -528,18 +528,22 @@ class FakeHardcover:
 
 class FakeOrderScout:
     model_name = "fake-model"
+    backend = "gemini"
+    shape_enforced = True
 
-    def __init__(self, answers: dict[str, ScoutAnswer | None | Exception]):
+    def __init__(self, answers: dict[str, ScoutAnswer | None | Exception], *, calls_per_question: int = 1):
         self.answers = answers
         self.asked: list[tuple] = []
+        self.calls_per_question = calls_per_question
 
-    @staticmethod
-    def question(name, authors, volumes):
-        return f"{name}|{','.join(authors)}|{[(v.position, v.title) for v in volumes]}"
+    def question_key(self, name, authors, volumes):
+        return f"{self.backend}|{name}|{','.join(authors)}|{[(v.position, v.title) for v in volumes]}"
 
     def ask(self, name, authors, volumes):
         self.asked.append((name, tuple(authors), tuple(volumes)))
-        grounded_llm.record_llm_call("gemini", "fake-model", 120, 30)
+        # generate_json retries once on an empty or invalid reply: each try is a billed call.
+        for _ in range(self.calls_per_question):
+            grounded_llm.record_llm_call("gemini", "fake-model", 120, 30)
         given = self.answers[name]
         if isinstance(given, Exception):
             raise given
@@ -579,7 +583,8 @@ def test_a_stopped_run_resumes_without_asking_or_paying_again(tmp_path, capsys):
 
     assert run["stopped"] and "quota" in run["stopped"]
     printed = capsys.readouterr().out
-    assert "Hardcover requests: 2" in printed and "model calls: 3" in printed
+    assert "Hardcover requests: 2" in printed and "questions to the scout: 3" in printed
+    assert "up to 6 billed model calls" in printed
     scout.answers["Discworld - Ankh-Morpork City Watch"] = _answer(MATTERS)
     hardcover.asked.clear()
     scout.asked.clear()
@@ -589,21 +594,20 @@ def test_a_stopped_run_resumes_without_asking_or_paying_again(tmp_path, capsys):
     # Only what was not kept as final: the failed question, and the work never reached.
     assert hardcover.asked == []
     assert [name for name, _a, _v in scout.asked] == ["Discworld - Ankh-Morpork City Watch", "Tide Tales"]
-    assert run["hardcover_requests"] == 0 and run["model_calls"] == 2
+    assert run["hardcover_requests"] == 0 and run["questions_asked"] == 2 and run["billed_model_calls"] == 2
     assert run["answers_reused"] == {"hardcover": 2, "scout": 1}
     assert {a.series_id: a.scout.status for a in answers} == dict.fromkeys(
         map(str, (DISCWORLD, CITY_WATCH, LABEL_ONLY)), so.VALID
     )
-    assert run["usage"] == [
-        {
-            "phase": "other",
-            "vendor": "gemini",
-            "model": "fake-model",
-            "calls": 2,
-            "input_tokens": 240,
-            "output_tokens": 60,
-        }
+    this_run = {"vendor": "gemini", "model": "fake-model", "calls": 2, "input_tokens": 240, "output_tokens": 60}
+    paid_earlier = {"vendor": "gemini", "model": "fake-model", "calls": 1, "input_tokens": 120, "output_tokens": 30}
+    assert run["usage_this_run"] == [this_run]
+    # The reused Discworld answer still states what it cost when it was asked.
+    assert run["usage_reused_paid_earlier"] == [paid_earlier]
+    assert run["usage_pricing_these_answers"] == [
+        {"vendor": "gemini", "model": "fake-model", "calls": 3, "input_tokens": 360, "output_tokens": 90}
     ]
+    assert {a.series_id: a.scout.usage for a in answers}[str(DISCWORLD)] == (paid_earlier,)
 
 
 def test_no_valid_answer_is_asked_again_and_a_changed_question_too(tmp_path):
@@ -646,7 +650,17 @@ def test_the_model_call_budget_stops_the_run_before_it_is_passed(tmp_path):
 
     _answers_, run = _collect(_catalog(*rows), FakeHardcover({}), scout, tmp_path / "a", max_model_calls=3)
 
-    assert len(scout.asked) == 3 and "--max-model-calls 3" in run["stopped"]
+    # Each question is budgeted at its worst case, two billed calls: 0+2 and 1+2 fit, 2+2 does not.
+    assert len(scout.asked) == 2 and "--max-model-calls 3" in run["stopped"]
+
+
+def test_the_budget_counts_billed_calls_not_questions(tmp_path):
+    rows = [_state(UUID(int=1000 + n), f"Series {n}", None) for n in range(5)]
+    scout = FakeOrderScout({row.name: _answer(MATTERS) for row in rows}, calls_per_question=2)
+
+    _answers_, run = _collect(_catalog(*rows), FakeHardcover({}), scout, tmp_path / "a", max_model_calls=3)
+
+    assert len(scout.asked) == 1 and run["billed_model_calls"] == 2
 
 
 def test_a_checkpoint_of_another_tool_is_never_used(tmp_path):
@@ -669,6 +683,9 @@ def test_a_checkpoint_of_another_tool_is_never_used(tmp_path):
         (["--report", "r.json", "--checkpoint", "c", "--limit", "0"], ">= 1"),
         (["--report", "r.json", "--set-order", str(DISCWORLD), "maybe", "r", "--rulings-only"], "on, off or clear"),
         (["--report", "r.json", "--checkpoint", "c", "--expect-report-sha256", "a" * 64], "--apply only"),
+        (["--settle-check", "--report", "r.json", "--checkpoint", "c"], "--settle-check"),
+        (["--apply", "--report", "r.json", "--expect-report-sha256", "a" * 64, "--allow-prompt-json-scout"], "dry-run"),
+        (["--report", "r.json", "--checkpoint", "c", "--only", "not-a-uuid"], "not a UUID"),
     ],
 )
 def test_the_command_line_refuses_arguments_that_do_not_fit(argv, message):
@@ -712,3 +729,139 @@ def test_an_owner_reversal_is_counted_only_against_a_definite_scout_answer(scout
 
     assert plan.measures["owner_reversals_planned"] == reversed_
     assert plan.measures["owner_reversals_in_force"] == reversed_
+
+
+# --- the owner's clear asks afresh ------------------------------------------------------------------
+
+
+def test_after_the_owners_clear_the_kept_answers_are_not_replayed(tmp_path, capsys):
+    catalog = _catalog(DISCWORLD_ROW)
+    hardcover = FakeHardcover({1018: _recorded_response("discworld")})
+    scout = FakeOrderScout({"Discworld": _answer(DOES_NOT_MATTER)})
+    answers, _run = _collect(catalog, hardcover, scout, tmp_path / "c.jsonl")
+    after = so.catalog_after(catalog, so.plan_order(catalog, so.PlanInputs(answers, ())))
+    cleared = so.catalog_after(after, _plan(after, rulings=[so.OwnerRuling(str(DISCWORLD), "clear", "Ask again.")]))
+    assert cleared.series[str(DISCWORLD)].needs_asking() and cleared.series[str(DISCWORLD)].cleared_at
+    hardcover.asked.clear()
+    scout.asked.clear()
+    capsys.readouterr()
+
+    again, run = _collect(cleared, hardcover, scout, tmp_path / "c.jsonl")
+
+    assert hardcover.asked == [1018] and len(scout.asked) == 1
+    assert "Hardcover requests: 1" in capsys.readouterr().out
+    assert run["answers_reused"] == {"hardcover": 0, "scout": 0}
+    assert [token[0] for token in _plan(cleared, *again).operations()] == [so.SET_ORDER]
+    # Answers recorded before the clear are stale against the cleared row.
+    stale = _plan(cleared, *answers)
+    assert stale.operations() == [] and [e["series_id"] for e in stale.sections["stale"]] == [str(DISCWORLD)]
+
+
+# --- the scope: deterministic, named, and never a series with no works -------------------------------
+
+
+def test_the_scope_is_the_first_n_by_id_or_the_named_series_and_skips_rows_with_no_works():
+    rows = [_state(UUID(int=1000 + n), f"Series {n}", None) for n in range(5)]
+    empty = _state(UUID(int=999), "No Works", None, works=())
+    catalog = _catalog(*rows, empty)
+
+    scope, no_works = so.choose_scope(catalog, limit=2)
+    named, _ = so.choose_scope(catalog, only=[str(rows[3].id), str(empty.id)])
+
+    assert scope == [str(rows[0].id), str(rows[1].id)] and no_works == [str(empty.id)]
+    assert named == [str(rows[3].id)]
+    plan = _plan(catalog)
+    assert [e["series_id"] for e in plan.sections["no_works_not_asked"]] == [str(empty.id)]
+
+
+def test_before_asking_the_run_names_the_series_it_will_ask(tmp_path, capsys):
+    scout = FakeOrderScout({"Tide Tales": _answer(MATTERS)})
+
+    _collect(_catalog(LABEL_ROW), FakeHardcover({}), scout, tmp_path / "a")
+
+    assert f"  {LABEL_ONLY} Tide Tales" in capsys.readouterr().out
+
+
+def test_a_change_to_the_kept_evidence_alone_changes_the_rows_token():
+    kept = {"data": {"verdict": None}, "scout": {"answer": UNSURE}}
+    first = _state(DISCWORLD, "Discworld", 1018, evidence=kept)
+    other = _state(DISCWORLD, "Discworld", 1018, evidence={**kept, "scout": {"answer": MATTERS}})
+
+    assert first.row_state() != other.row_state()
+
+
+def test_a_kept_row_asked_without_a_hardcover_id_is_asked_again_once_it_has_one():
+    kept = {"data": {"verdict": None, "hardcover_series_id": None}, "scout": {"answer": UNSURE}}
+
+    assert not _state(LABEL_ONLY, "Tide Tales", None, evidence=kept).needs_asking()
+    assert _state(LABEL_ONLY, "Tide Tales", 4242, evidence=kept).needs_asking()
+    decided = _state(LABEL_ONLY, "Tide Tales", 4242, evidence=kept, decided_by=SCOUT)
+    assert not decided.needs_asking()
+
+
+def test_the_settle_check_replans_a_report_and_finds_nothing_once_it_is_applied():
+    catalog = _catalog(DISCWORLD_ROW, POIROT_ROW)
+    plan = _plan(
+        catalog,
+        _answers(DISCWORLD_ROW, _found("discworld"), _scout(DOES_NOT_MATTER)),
+        _answers(POIROT_ROW, _found("hercule_poirot"), _scout(UNSURE)),
+    )
+    report = so.parse_report(so.serialize_report(plan, generated_at=ASKED_AT, database="db"))
+
+    assert len(so.settle_check(catalog, report)) == 2
+    assert so.settle_check(so.catalog_after(catalog, plan), report) == []
+
+
+# --- the scout's backend -----------------------------------------------------------------------------
+
+
+def test_a_scout_whose_backend_does_not_enforce_the_shape_is_refused_unless_allowed(monkeypatch):
+    monkeypatch.setenv("AGENT_BACKEND", "claude")
+    monkeypatch.setenv("GEMINI_API_KEY", "fake")
+
+    with pytest.raises(RepairRefusedError, match="--allow-prompt-json-scout"):
+        so._order_scout(allow_prompt_json=False)
+    assert so._order_scout(allow_prompt_json=True).backend == "claude"
+
+
+# --- the apply's locks -------------------------------------------------------------------------------
+
+
+class _RecordingSession:
+    class _Result:
+        def scalar(self):
+            return True
+
+        def all(self):
+            return []
+
+        def __iter__(self):
+            return iter(())
+
+    def __init__(self):
+        self.sql: list[str] = []
+
+    def get_bind(self):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+    def execute(self, statement, *args):
+        from sqlalchemy.dialects import postgresql
+
+        self.sql.append(str(statement.compile(dialect=postgresql.dialect())))
+        return self._Result()
+
+
+def test_the_apply_takes_its_locks_in_the_one_order(monkeypatch):
+    monkeypatch.setattr(so, "_require_schema", lambda session, outcome: None)
+    session = _RecordingSession()
+    report = so.Report(ASKED_AT, "db", so.PlanInputs(), ((so.SET_ORDER, str(DISCWORLD), "x"),))
+
+    with pytest.raises(RepairRefusedError):
+        so.apply_report(session, report)
+
+    advisory = next(i for i, sql in enumerate(session.sql) if "pg_try_advisory_xact_lock" in sql)
+    table = session.sql.index("LOCK TABLE series IN ROW EXCLUSIVE MODE")
+    rows = next(i for i, sql in enumerate(session.sql) if "FOR NO KEY UPDATE" in sql)
+    assert advisory < table < rows

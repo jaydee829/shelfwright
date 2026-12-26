@@ -528,10 +528,13 @@ This file tracks important project configuration, constants, and environment det
   does_not_matter / unsure + one line), never shown the rule's verdict. Disagreements and
   unsure answers keep both answers in `order_evidence` and wait for the owner
   (`--set-order <series> on|off|clear "<reason>"`, through the same report and apply).
-  Apply: advisory lock class 302, named rows `FOR UPDATE`, calls nothing. `--limit 20` is
-  the paid trial; its `summary.run.usage` is the model usage (no usage rows: an operator run
-  has no user). The live path (a new series decided after the pass that stored it) is not
-  built yet.
+  Apply: advisory lock class 302, `series` ROW EXCLUSIVE, named rows FOR NO KEY UPDATE in id
+  order, calls nothing; `--settle-check --report <r>` is the free re-check. `--limit 20` is the
+  paid trial (a question can cost two billed calls); its `summary.run.usage_pricing_these_answers`
+  is what its answers cost, reused ones included (no usage rows: an operator run has no user).
+  `clear` asks afresh (kept answers from before it are not reused). Gemini enforces the answer
+  shape; another backend needs `--allow-prompt-json-scout`. Series with no work are not asked.
+  The live path (a new series decided after the pass that stored it) is not built yet.
 - **Hardcover limits** (its docs, read 2026-12-24, not measured): 60 requests a minute,
   5,000 a day on the free plan, shared by the app and every operator tool on the same key.
   The backfill paces at 1.2 s (about 50 of the 60 a minute while it runs) and stops at
