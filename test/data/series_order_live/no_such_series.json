@@ -1,0 +1,12 @@
+{
+ "recorded": "2026-12-26",
+ "asked": {
+  "id": 2000000000
+ },
+ "purpose": "a series id that does not exist: empty list expected",
+ "hardcover_response": {
+  "data": {
+   "series": []
+  }
+ }
+}

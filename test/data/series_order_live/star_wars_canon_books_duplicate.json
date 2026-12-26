@@ -1,0 +1,73 @@
+{
+ "recorded": "2026-12-26",
+ "asked": {
+  "id": 9148
+ },
+ "purpose": "a duplicate series row (canonical_id 6706): what comes back",
+ "hardcover_response": {
+  "data": {
+   "series": [
+    {
+     "id": 9148,
+     "name": "Star Wars Canon Books",
+     "books_count": 2,
+     "primary_books_count": 3,
+     "is_completed": null,
+     "canonical_id": 6706,
+     "state": "duplicate",
+     "book_series": [
+      {
+       "position": null,
+       "details": null,
+       "compilation": false,
+       "book": {
+        "id": 600207,
+        "title": "Queen's Peril",
+        "users_count": 149,
+        "book_series": [
+         {
+          "position": null,
+          "compilation": false,
+          "series": {
+           "id": 6706,
+           "name": "Star Wars Disney Canon Novel",
+           "primary_books_count": 1,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": null,
+          "compilation": false,
+          "series": {
+           "id": 9148,
+           "name": "Star Wars Canon Books",
+           "primary_books_count": 3,
+           "canonical_id": 6706,
+           "canonical": {
+            "id": 6706,
+            "name": "Star Wars Disney Canon Novel",
+            "primary_books_count": 1
+           }
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 31065,
+           "name": "Star Wars: The Padmé Trilogy",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -100,7 +100,7 @@ jobs:
           docker run --rm librarian-api:pr python -c "
           from agentic_librarian.scouts import scout_prompts, web_identify
           scout_files = scout_prompts.SCOUT_PROMPTS.load_all()
-          assert len(scout_files) == 7, [f.name for f in scout_files]
+          assert len(scout_files) == 8, [f.name for f in scout_files]
           assert not scout_prompts.SCOUT_PROMPTS.problems()
           print(web_identify.research_prompt('Title', 'Author')[:60])
           "

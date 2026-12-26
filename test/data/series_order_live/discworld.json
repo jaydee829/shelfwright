@@ -1,0 +1,1702 @@
+{
+ "recorded": "2026-12-26",
+ "asked": {
+  "id": 1018
+ },
+ "purpose": "universe list expected: Discworld",
+ "hardcover_response": {
+  "data": {
+   "series": [
+    {
+     "id": 1018,
+     "name": "Discworld",
+     "books_count": 51,
+     "primary_books_count": 41,
+     "is_completed": true,
+     "canonical_id": null,
+     "state": "active",
+     "book_series": [
+      {
+       "position": 1,
+       "details": "1",
+       "compilation": false,
+       "book": {
+        "id": 34693,
+        "title": "The Colour Of Magic",
+        "users_count": 5668,
+        "book_series": [
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 10256,
+           "name": "Discworld - Rincewind",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 2,
+       "details": "2",
+       "compilation": false,
+       "book": {
+        "id": 427416,
+        "title": "The Light Fantastic",
+        "users_count": 2637,
+        "book_series": [
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10256,
+           "name": "Discworld - Rincewind",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 3,
+       "details": "3",
+       "compilation": false,
+       "book": {
+        "id": 434155,
+        "title": "Equal Rites",
+        "users_count": 2672,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 10808,
+           "name": "Discworld - Witches",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 4,
+       "details": "4",
+       "compilation": false,
+       "book": {
+        "id": 55176,
+        "title": "Mort",
+        "users_count": 3550,
+        "book_series": [
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 5677,
+           "name": "Discworld - Death",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 5,
+       "details": "5",
+       "compilation": false,
+       "book": {
+        "id": 325229,
+        "title": "Sourcery",
+        "users_count": 1891,
+        "book_series": [
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10256,
+           "name": "Discworld - Rincewind",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 6,
+       "details": "6",
+       "compilation": false,
+       "book": {
+        "id": 133650,
+        "title": "Wyrd Sisters",
+        "users_count": 1988,
+        "book_series": [
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10808,
+           "name": "Discworld - Witches",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 7,
+       "details": "7",
+       "compilation": false,
+       "book": {
+        "id": 206170,
+        "title": "Pyramids",
+        "users_count": 1612,
+        "book_series": [
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 324795,
+           "name": "Discworld - Ancient Civilisations",
+           "primary_books_count": 2,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 8,
+       "details": "8",
+       "compilation": false,
+       "book": {
+        "id": 446212,
+        "title": "Guards! Guards!",
+        "users_count": 3391,
+        "book_series": [
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 9,
+       "details": "9",
+       "compilation": false,
+       "book": {
+        "id": 245192,
+        "title": "Eric",
+        "users_count": 1423,
+        "book_series": [
+         {
+          "position": 9,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 10256,
+           "name": "Discworld - Rincewind",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 10,
+       "details": "10",
+       "compilation": false,
+       "book": {
+        "id": 446076,
+        "title": "Moving Pictures",
+        "users_count": 1434,
+        "book_series": [
+         {
+          "position": 10,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 10605,
+           "name": "Discworld - Industrial Revolution",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 10.5,
+       "details": "10.5",
+       "compilation": false,
+       "book": {
+        "id": 479621,
+        "title": "Death and What Comes Next",
+        "users_count": 299,
+        "book_series": [
+         {
+          "position": 10.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1.5,
+          "compilation": false,
+          "series": {
+           "id": 5677,
+           "name": "Discworld - Death",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1.5,
+          "compilation": false,
+          "series": {
+           "id": 324795,
+           "name": "Discworld - Ancient Civilisations",
+           "primary_books_count": 2,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 11,
+       "details": "11",
+       "compilation": false,
+       "book": {
+        "id": 446078,
+        "title": "Reaper Man",
+        "users_count": 1770,
+        "book_series": [
+         {
+          "position": 11,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 5677,
+           "name": "Discworld - Death",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 12,
+       "details": "12",
+       "compilation": false,
+       "book": {
+        "id": 232184,
+        "title": "Witches Abroad",
+        "users_count": 1476,
+        "book_series": [
+         {
+          "position": 12,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10808,
+           "name": "Discworld - Witches",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 13,
+       "details": "13",
+       "compilation": false,
+       "book": {
+        "id": 239373,
+        "title": "Small Gods",
+        "users_count": 2173,
+        "book_series": [
+         {
+          "position": 13,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 324795,
+           "name": "Discworld - Ancient Civilisations",
+           "primary_books_count": 2,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 14,
+       "details": "14",
+       "compilation": false,
+       "book": {
+        "id": 339869,
+        "title": "Lords and Ladies",
+        "users_count": 1299,
+        "book_series": [
+         {
+          "position": 14,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 10808,
+           "name": "Discworld - Witches",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 14.5,
+       "details": "14.5",
+       "compilation": false,
+       "book": {
+        "id": 479620,
+        "title": "Theatre of Cruelty",
+        "users_count": 279,
+        "book_series": [
+         {
+          "position": 14.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1.5,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 15,
+       "details": "15",
+       "compilation": false,
+       "book": {
+        "id": 446110,
+        "title": "Men at Arms",
+        "users_count": 1706,
+        "book_series": [
+         {
+          "position": 15,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 16,
+       "details": "16",
+       "compilation": false,
+       "book": {
+        "id": 446075,
+        "title": "Soul Music",
+        "users_count": 1400,
+        "book_series": [
+         {
+          "position": 16,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 5677,
+           "name": "Discworld - Death",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 16.5,
+       "details": "16.5",
+       "compilation": false,
+       "book": {
+        "id": 479619,
+        "title": "Troll Bridge",
+        "users_count": 264,
+        "book_series": [
+         {
+          "position": 16.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 17,
+       "details": "17",
+       "compilation": false,
+       "book": {
+        "id": 37594,
+        "title": "Interesting Times",
+        "users_count": 1225,
+        "book_series": [
+         {
+          "position": 17,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 10256,
+           "name": "Discworld - Rincewind",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 18,
+       "details": "18",
+       "compilation": false,
+       "book": {
+        "id": 374210,
+        "title": "Maskerade",
+        "users_count": 1150,
+        "book_series": [
+         {
+          "position": 18,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 10808,
+           "name": "Discworld - Witches",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 19,
+       "details": "19",
+       "compilation": false,
+       "book": {
+        "id": 446079,
+        "title": "Feet of Clay",
+        "users_count": 1465,
+        "book_series": [
+         {
+          "position": 19,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 20,
+       "details": "20",
+       "compilation": false,
+       "book": {
+        "id": 100157,
+        "title": "Hogfather",
+        "users_count": 1653,
+        "book_series": [
+         {
+          "position": 20,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 5677,
+           "name": "Discworld - Death",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 21,
+       "details": "21",
+       "compilation": false,
+       "book": {
+        "id": 192933,
+        "title": "Jingo",
+        "users_count": 1253,
+        "book_series": [
+         {
+          "position": 21,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 22,
+       "details": "22",
+       "compilation": false,
+       "book": {
+        "id": 446148,
+        "title": "The Last Continent",
+        "users_count": 1070,
+        "book_series": [
+         {
+          "position": 22,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 10256,
+           "name": "Discworld - Rincewind",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 22.5,
+       "details": "22.5",
+       "compilation": false,
+       "book": {
+        "id": 479618,
+        "title": "The Sea and Little Fishes",
+        "users_count": 240,
+        "book_series": [
+         {
+          "position": 22.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5.5,
+          "compilation": false,
+          "series": {
+           "id": 10808,
+           "name": "Discworld - Witches",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 23,
+       "details": "23",
+       "compilation": false,
+       "book": {
+        "id": 345699,
+        "title": "Carpe Jugulum",
+        "users_count": 1102,
+        "book_series": [
+         {
+          "position": 23,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 10808,
+           "name": "Discworld - Witches",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 24,
+       "details": "24",
+       "compilation": false,
+       "book": {
+        "id": 152389,
+        "title": "The Fifth Elephant",
+        "users_count": 1255,
+        "book_series": [
+         {
+          "position": 24,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 25,
+       "details": "25",
+       "compilation": false,
+       "book": {
+        "id": 337035,
+        "title": "The Truth",
+        "users_count": 1093,
+        "book_series": [
+         {
+          "position": 25,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10605,
+           "name": "Discworld - Industrial Revolution",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 26,
+       "details": "26",
+       "compilation": false,
+       "book": {
+        "id": 65185,
+        "title": "Thief Of Time",
+        "users_count": 1212,
+        "book_series": [
+         {
+          "position": 26,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 5677,
+           "name": "Discworld - Death",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 27,
+       "details": "27",
+       "compilation": false,
+       "book": {
+        "id": 108853,
+        "title": "The Last Hero",
+        "users_count": 841,
+        "book_series": [
+         {
+          "position": 27,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 10256,
+           "name": "Discworld - Rincewind",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 28,
+       "details": "28",
+       "compilation": false,
+       "book": {
+        "id": 123382,
+        "title": "The Amazing Maurice and His Educated Rodents",
+        "users_count": 899,
+        "book_series": [
+         {
+          "position": 28,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 29,
+       "details": "29",
+       "compilation": false,
+       "book": {
+        "id": 197349,
+        "title": "Night Watch",
+        "users_count": 1567,
+        "book_series": [
+         {
+          "position": 29,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 30,
+       "details": "30",
+       "compilation": false,
+       "book": {
+        "id": 326042,
+        "title": "The Wee Free Men",
+        "users_count": 1432,
+        "book_series": [
+         {
+          "position": 30,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 10465,
+           "name": "Discworld - Tiffany Aching",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 31,
+       "details": "31",
+       "compilation": false,
+       "book": {
+        "id": 446077,
+        "title": "Monstrous Regiment",
+        "users_count": 1194,
+        "book_series": [
+         {
+          "position": 31,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10605,
+           "name": "Discworld - Industrial Revolution",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 32,
+       "details": "32",
+       "compilation": false,
+       "book": {
+        "id": 446322,
+        "title": "A Hat Full of Sky",
+        "users_count": 1071,
+        "book_series": [
+         {
+          "position": 32,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10465,
+           "name": "Discworld - Tiffany Aching",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 33,
+       "details": "33",
+       "compilation": false,
+       "book": {
+        "id": 94361,
+        "title": "Going Postal",
+        "users_count": 1882,
+        "book_series": [
+         {
+          "position": 33,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 10604,
+           "name": "Discworld - Moist von Lipwig",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 10605,
+           "name": "Discworld - Industrial Revolution",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 34,
+       "details": "34",
+       "compilation": false,
+       "book": {
+        "id": 301959,
+        "title": "Thud!",
+        "users_count": 1203,
+        "book_series": [
+         {
+          "position": 34,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 34.5,
+       "details": "34.5",
+       "compilation": false,
+       "book": {
+        "id": 364853,
+        "title": "Where's My Cow?",
+        "users_count": 298,
+        "book_series": [
+         {
+          "position": 34.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7.5,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 35,
+       "details": "35",
+       "compilation": false,
+       "book": {
+        "id": 129258,
+        "title": "Wintersmith",
+        "users_count": 978,
+        "book_series": [
+         {
+          "position": 35,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10465,
+           "name": "Discworld - Tiffany Aching",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 36,
+       "details": "36",
+       "compilation": false,
+       "book": {
+        "id": 377256,
+        "title": "Making Money",
+        "users_count": 1182,
+        "book_series": [
+         {
+          "position": 36,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10604,
+           "name": "Discworld - Moist von Lipwig",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 10605,
+           "name": "Discworld - Industrial Revolution",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 37,
+       "details": "37",
+       "compilation": false,
+       "book": {
+        "id": 384969,
+        "title": "Unseen Academicals",
+        "users_count": 1006,
+        "book_series": [
+         {
+          "position": 37,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 10256,
+           "name": "Discworld - Rincewind",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 37.5,
+       "details": "37.5",
+       "compilation": false,
+       "book": {
+        "id": 479617,
+        "title": "A Collegiate Casting-Out of Devilish Devices",
+        "users_count": 162,
+        "book_series": [
+         {
+          "position": 37.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 38,
+       "details": "38",
+       "compilation": false,
+       "book": {
+        "id": 446288,
+        "title": "I Shall Wear Midnight",
+        "users_count": 933,
+        "book_series": [
+         {
+          "position": 38,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 10465,
+           "name": "Discworld - Tiffany Aching",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 39,
+       "details": "39",
+       "compilation": false,
+       "book": {
+        "id": 446319,
+        "title": "Snuff",
+        "users_count": 1086,
+        "book_series": [
+         {
+          "position": 39,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 39.5,
+       "details": "39.5",
+       "compilation": false,
+       "book": {
+        "id": 468465,
+        "title": "The World of Poo",
+        "users_count": 229,
+        "book_series": [
+         {
+          "position": 39.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 40,
+       "details": "40",
+       "compilation": false,
+       "book": {
+        "id": 463511,
+        "title": "Raising Steam",
+        "users_count": 944,
+        "book_series": [
+         {
+          "position": 40,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10604,
+           "name": "Discworld - Moist von Lipwig",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 10605,
+           "name": "Discworld - Industrial Revolution",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 40.5,
+       "details": "40.5",
+       "compilation": false,
+       "book": {
+        "id": 479616,
+        "title": "Mrs Bradshaw's Handbook",
+        "users_count": 175,
+        "book_series": [
+         {
+          "position": 40.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 41,
+       "details": "41",
+       "compilation": false,
+       "book": {
+        "id": 6111,
+        "title": "The Shepherd's Crown",
+        "users_count": 749,
+        "book_series": [
+         {
+          "position": 41,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 10465,
+           "name": "Discworld - Tiffany Aching",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": null,
+       "details": null,
+       "compilation": false,
+       "book": {
+        "id": 485062,
+        "title": "Terry Pratchett: The BBC Radio Drama Collection",
+        "users_count": 32,
+        "book_series": [
+         {
+          "position": null,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

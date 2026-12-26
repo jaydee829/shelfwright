@@ -1,0 +1,2702 @@
+{
+ "recorded": "2026-12-26",
+ "asked": {
+  "n": "Hercule Poirot"
+ },
+ "purpose": "loose series with no sub-series (blind spot)",
+ "hardcover_response": {
+  "data": {
+   "series": [
+    {
+     "id": 1157,
+     "name": "Hercule Poirot",
+     "books_count": 102,
+     "primary_books_count": 47,
+     "is_completed": true,
+     "canonical_id": null,
+     "state": "active",
+     "book_series": [
+      {
+       "position": 0,
+       "details": "ss-15",
+       "compilation": false,
+       "book": {
+        "id": 463266,
+        "title": "The Adventure of Johnnie Waverly: A Short Story",
+        "users_count": 15,
+        "book_series": [
+         {
+          "position": 0,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.001,
+       "details": "0.001",
+       "compilation": false,
+       "book": {
+        "id": 1883318,
+        "title": "The Chess Problem: a Hercule Poirot Short Story",
+        "users_count": 7,
+        "book_series": [
+         {
+          "position": 0.001,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.002,
+       "details": "0.002",
+       "compilation": false,
+       "book": {
+        "id": 961966,
+        "title": "Christmas Adventure: A Hercule Poirot Short Story",
+        "users_count": 7,
+        "book_series": [
+         {
+          "position": 0.002,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.003,
+       "details": "0.003",
+       "compilation": false,
+       "book": {
+        "id": 1883319,
+        "title": "The Mystery of the Baghdad Chest: a Hercule Poirot Short Story",
+        "users_count": 9,
+        "book_series": [
+         {
+          "position": 0.003,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.004,
+       "details": "0.004",
+       "compilation": false,
+       "book": {
+        "id": 1370209,
+        "title": "The Second Gong: A Hercule Poirot Short Story",
+        "users_count": 10,
+        "book_series": [
+         {
+          "position": 0.004,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.005,
+       "details": "0.005",
+       "compilation": false,
+       "book": {
+        "id": 1082305,
+        "title": "Poirot and the Regatta Mystery",
+        "users_count": 10,
+        "book_series": [
+         {
+          "position": 0.005,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.01,
+       "details": "0.01",
+       "compilation": false,
+       "book": {
+        "id": 964993,
+        "title": "The Chocolate Box",
+        "users_count": 29,
+        "book_series": [
+         {
+          "position": 0.01,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.02,
+       "details": "0.02",
+       "compilation": false,
+       "book": {
+        "id": 504745,
+        "title": "The Kidnapped Prime Minister",
+        "users_count": 29,
+        "book_series": [
+         {
+          "position": 0.02,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.03,
+       "details": "0.03",
+       "compilation": false,
+       "book": {
+        "id": 1819374,
+        "title": "The Lemesurier Inheritance",
+        "users_count": 8,
+        "book_series": [
+         {
+          "position": 0.03,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.04,
+       "details": "0.04",
+       "compilation": false,
+       "book": {
+        "id": 1125315,
+        "title": "The Affair at the Victory Ball",
+        "users_count": 18,
+        "book_series": [
+         {
+          "position": 0.04,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.05,
+       "details": "0.05",
+       "compilation": false,
+       "book": {
+        "id": 1163461,
+        "title": "The Disappearance of Mr. Davenheim",
+        "users_count": 27,
+        "book_series": [
+         {
+          "position": 0.05,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.06,
+       "details": "0.06",
+       "compilation": false,
+       "book": {
+        "id": 982424,
+        "title": "The Plymouth Express - a Hercule Poirot Short Story",
+        "users_count": 22,
+        "book_series": [
+         {
+          "position": 0.06,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.07,
+       "details": "0.07",
+       "compilation": false,
+       "book": {
+        "id": 504744,
+        "title": "The Adventure of the Cheap Flat: a Hercule Poirot Short Story",
+        "users_count": 24,
+        "book_series": [
+         {
+          "position": 0.07,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.08,
+       "details": "0.08",
+       "compilation": false,
+       "book": {
+        "id": 764463,
+        "title": "The Submarine Plans: a Hercule Poirot Short Story",
+        "users_count": 14,
+        "book_series": [
+         {
+          "position": 0.08,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.09,
+       "details": "0.09",
+       "compilation": false,
+       "book": {
+        "id": 1360191,
+        "title": "The Adventure of the Clapham Cook",
+        "users_count": 10,
+        "book_series": [
+         {
+          "position": 0.09,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.1,
+       "details": "0.1-0.51",
+       "compilation": false,
+       "book": {
+        "id": 749072,
+        "title": "Hercule Poirot: The Complete Short Stories",
+        "users_count": 95,
+        "book_series": [
+         {
+          "position": 0.1,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.11,
+       "details": "0.11",
+       "compilation": false,
+       "book": {
+        "id": 2137179,
+        "title": "The Tragedy of Marsdon Manor: Hercule Poirot",
+        "users_count": 8,
+        "book_series": [
+         {
+          "position": 0.11,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.12,
+       "details": "0.12",
+       "compilation": false,
+       "book": {
+        "id": 1819372,
+        "title": "The Mystery of Hunter's Lodge: A Short Story",
+        "users_count": 12,
+        "book_series": [
+         {
+          "position": 0.12,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.13,
+       "details": "0.13",
+       "compilation": false,
+       "book": {
+        "id": 764465,
+        "title": "The Adventure of the Egyptian Tomb: a Hercule Poirot Short Story",
+        "users_count": 32,
+        "book_series": [
+         {
+          "position": 0.13,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 13,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.14,
+       "details": "0.14",
+       "compilation": false,
+       "book": {
+        "id": 2457161,
+        "title": "The Jewel Robbery at the Grand Metropolitan",
+        "users_count": 8,
+        "book_series": [
+         {
+          "position": 0.14,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.15,
+       "details": "0.15",
+       "compilation": false,
+       "book": {
+        "id": 1883305,
+        "title": "The Market Basing Mystery: a Hercule Poirot Short Story",
+        "users_count": 16,
+        "book_series": [
+         {
+          "position": 0.15,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.16,
+       "details": "0.16",
+       "compilation": false,
+       "book": {
+        "id": 1370212,
+        "title": "The King of Clubs: A Short Story",
+        "users_count": 15,
+        "book_series": [
+         {
+          "position": 0.16,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.17,
+       "details": "0.17",
+       "compilation": false,
+       "book": {
+        "id": 982654,
+        "title": "The Adventure of the Italian Nobleman: A Short Story",
+        "users_count": 12,
+        "book_series": [
+         {
+          "position": 0.17,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.18,
+       "details": "0.18",
+       "compilation": false,
+       "book": {
+        "id": 764466,
+        "title": "The Double Clue: And Other Hercule Poirot Stories",
+        "users_count": 17,
+        "book_series": [
+         {
+          "position": 0.18,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 0.18,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.19,
+       "details": "0.19",
+       "compilation": false,
+       "book": {
+        "id": 1493950,
+        "title": "The Kidnapping of Johnny Waverly",
+        "users_count": 3,
+        "book_series": [
+         {
+          "position": 0.19,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.2,
+       "details": "0.20",
+       "compilation": false,
+       "book": {
+        "id": 1883307,
+        "title": "The Case of the Missing Will",
+        "users_count": 15,
+        "book_series": [
+         {
+          "position": 0.2,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.21,
+       "details": "0.21",
+       "compilation": false,
+       "book": {
+        "id": 1883308,
+        "title": "The Lost Mine: A Short Story",
+        "users_count": 10,
+        "book_series": [
+         {
+          "position": 0.21,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.22,
+       "details": "0.22",
+       "compilation": false,
+       "book": {
+        "id": 291736,
+        "title": "The Million Dollar Bond Robbery: Hercule Poirot",
+        "users_count": 30,
+        "book_series": [
+         {
+          "position": 0.22,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.23,
+       "details": "0.23",
+       "compilation": false,
+       "book": {
+        "id": 706025,
+        "title": "The Veiled Lady: a Hercule Poirot Short Story",
+        "users_count": 19,
+        "book_series": [
+         {
+          "position": 0.23,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 23,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.24,
+       "details": "0.24",
+       "compilation": false,
+       "book": {
+        "id": 982447,
+        "title": "The Adventure of the ‘Western Star': A Short Story",
+        "users_count": 14,
+        "book_series": [
+         {
+          "position": 0.24,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.25,
+       "details": "0.25",
+       "compilation": false,
+       "book": {
+        "id": 1440713,
+        "title": "Double Sin: A Short Story",
+        "users_count": 11,
+        "book_series": [
+         {
+          "position": 0.25,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.27,
+       "details": "0.27",
+       "compilation": false,
+       "book": {
+        "id": 463267,
+        "title": "شقة الطابق الثالث",
+        "users_count": 13,
+        "book_series": [
+         {
+          "position": 0.27,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.28,
+       "details": "0.28",
+       "compilation": false,
+       "book": {
+        "id": 1405575,
+        "title": "The Under Dog",
+        "users_count": 14,
+        "book_series": [
+         {
+          "position": 0.28,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.29,
+       "details": "0.29",
+       "compilation": false,
+       "book": {
+        "id": 764464,
+        "title": "The Mystery of Hunter's Lodge: a Hercule Poirot Short Story",
+        "users_count": 33,
+        "book_series": [
+         {
+          "position": 0.29,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 29,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.3,
+       "details": "0.30",
+       "compilation": false,
+       "book": {
+        "id": 982664,
+        "title": "The Mystery of the Spanish Chest - a Hercule Poirot Short Story",
+        "users_count": 19,
+        "book_series": [
+         {
+          "position": 0.3,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.31,
+       "details": "0.31",
+       "compilation": false,
+       "book": {
+        "id": 1238042,
+        "title": "How Does Your Garden Grow?: a Hercule Poirot Short Story",
+        "users_count": 7,
+        "book_series": [
+         {
+          "position": 0.31,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.33,
+       "details": "0.33",
+       "compilation": false,
+       "book": {
+        "id": 764468,
+        "title": "Problem at Sea: a Hercule Poirot Short Story",
+        "users_count": 14,
+        "book_series": [
+         {
+          "position": 0.33,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 33,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.34,
+       "details": "0.34",
+       "compilation": false,
+       "book": {
+        "id": 2484219,
+        "title": "Triangle at Rhodes: A Short Story",
+        "users_count": 8,
+        "book_series": [
+         {
+          "position": 0.34,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.35,
+       "details": "0.35",
+       "compilation": false,
+       "book": {
+        "id": 1436780,
+        "title": "The Incredible Theft - a Hercule Poirot Short Story",
+        "users_count": 5,
+        "book_series": [
+         {
+          "position": 0.35,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.36,
+       "details": "0.36",
+       "compilation": false,
+       "book": {
+        "id": 1436766,
+        "title": "Poirot riecht den Braten",
+        "users_count": 3,
+        "book_series": [
+         {
+          "position": 0.36,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.37,
+       "details": "0.37",
+       "compilation": false,
+       "book": {
+        "id": 1529700,
+        "title": "Yellow Iris",
+        "users_count": 14,
+        "book_series": [
+         {
+          "position": 0.37,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.38,
+       "details": "0.38",
+       "compilation": false,
+       "book": {
+        "id": 982641,
+        "title": "The Dream: a Hercule Poirot Short Story",
+        "users_count": 23,
+        "book_series": [
+         {
+          "position": 0.38,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.39,
+       "details": "0.39",
+       "compilation": false,
+       "book": {
+        "id": 1883309,
+        "title": "The Nemean Lion",
+        "users_count": 4,
+        "book_series": [
+         {
+          "position": 0.39,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.4,
+       "details": "0.40",
+       "compilation": false,
+       "book": {
+        "id": 1883310,
+        "title": "The Lernean Hydra: a Hercule Poirot Short Story",
+        "users_count": 4,
+        "book_series": [
+         {
+          "position": 0.4,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.41,
+       "details": "0.41",
+       "compilation": false,
+       "book": {
+        "id": 1883311,
+        "title": "The Arcadian Deer: a Hercule Poirot Short Story",
+        "users_count": 4,
+        "book_series": [
+         {
+          "position": 0.41,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.42,
+       "details": "0.42",
+       "compilation": false,
+       "book": {
+        "id": 1883312,
+        "title": "The Erymanthian Boar: a Hercule Poirot Short Story",
+        "users_count": 4,
+        "book_series": [
+         {
+          "position": 0.42,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.43,
+       "details": "0.43",
+       "compilation": false,
+       "book": {
+        "id": 1883313,
+        "title": "The Augean Stables: a Hercule Poirot Short Story",
+        "users_count": 4,
+        "book_series": [
+         {
+          "position": 0.43,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.44,
+       "details": "0.44",
+       "compilation": false,
+       "book": {
+        "id": 1883314,
+        "title": "The Stymphalean Birds: a Hercule Poirot Short Story",
+        "users_count": 3,
+        "book_series": [
+         {
+          "position": 0.44,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.45,
+       "details": "0.45",
+       "compilation": false,
+       "book": {
+        "id": 2175850,
+        "title": "The Cretan Bull",
+        "users_count": 4,
+        "book_series": [
+         {
+          "position": 0.45,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.46,
+       "details": "0.46",
+       "compilation": false,
+       "book": {
+        "id": 1883316,
+        "title": "The Horses of Diomedes: a Hercule Poirot Short Story",
+        "users_count": 5,
+        "book_series": [
+         {
+          "position": 0.46,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.47,
+       "details": "0.47",
+       "compilation": false,
+       "book": {
+        "id": 1279488,
+        "title": "The Girdle of Hyppolita - a Hercule Poirot Short Story",
+        "users_count": 5,
+        "book_series": [
+         {
+          "position": 0.47,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.48,
+       "details": "0.48",
+       "compilation": false,
+       "book": {
+        "id": 1279625,
+        "title": "The Flock of Geryon - a Hercule Poirot Short Story",
+        "users_count": 4,
+        "book_series": [
+         {
+          "position": 0.48,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.49,
+       "details": "0.49",
+       "compilation": false,
+       "book": {
+        "id": 1883317,
+        "title": "The Apples of Hesperides: A Short Story",
+        "users_count": 5,
+        "book_series": [
+         {
+          "position": 0.49,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.5,
+       "details": "0.50",
+       "compilation": false,
+       "book": {
+        "id": 1800567,
+        "title": "La Captura de Cerbero",
+        "users_count": 5,
+        "book_series": [
+         {
+          "position": 0.5,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.51,
+       "details": "0.51",
+       "compilation": false,
+       "book": {
+        "id": 982626,
+        "title": "Four-and-Twenty Blackbirds: a Hercule Poirot Short Story",
+        "users_count": 24,
+        "book_series": [
+         {
+          "position": 0.51,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.52,
+       "details": "0.52",
+       "compilation": false,
+       "book": {
+        "id": 934533,
+        "title": "Hercule Poirot and the Greenshore Folly",
+        "users_count": 51,
+        "book_series": [
+         {
+          "position": 0.52,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 1,
+       "details": "1",
+       "compilation": false,
+       "book": {
+        "id": 385180,
+        "title": "The Mysterious Affair at Styles",
+        "users_count": 2185,
+        "book_series": [
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 2,
+       "details": "2",
+       "compilation": false,
+       "book": {
+        "id": 229307,
+        "title": "The Murder on the Links",
+        "users_count": 908,
+        "book_series": [
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 3,
+       "details": "3",
+       "compilation": false,
+       "book": {
+        "id": 58006,
+        "title": "Poirot Investigates",
+        "users_count": 535,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 4,
+       "details": "4",
+       "compilation": false,
+       "book": {
+        "id": 380920,
+        "title": "The Murder of Roger Ackroyd",
+        "users_count": 2341,
+        "book_series": [
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 5,
+       "details": "5",
+       "compilation": false,
+       "book": {
+        "id": 66711,
+        "title": "The Big Four",
+        "users_count": 514,
+        "book_series": [
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 6,
+       "details": "6",
+       "compilation": false,
+       "book": {
+        "id": 65199,
+        "title": "The Mystery of the Blue Train",
+        "users_count": 623,
+        "book_series": [
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 7,
+       "details": "7",
+       "compilation": false,
+       "book": {
+        "id": 320939,
+        "title": "Peril at End House",
+        "users_count": 561,
+        "book_series": [
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 7.5,
+       "details": "7.5",
+       "compilation": false,
+       "book": {
+        "id": 214939,
+        "title": "Black Coffee",
+        "users_count": 252,
+        "book_series": [
+         {
+          "position": 7.5,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 8,
+       "details": "8",
+       "compilation": false,
+       "book": {
+        "id": 478224,
+        "title": "Lord Edgware Dies",
+        "users_count": 466,
+        "book_series": [
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 9,
+       "details": "9",
+       "compilation": false,
+       "book": {
+        "id": 375534,
+        "title": "Murder on the Orient Express",
+        "users_count": 3876,
+        "book_series": [
+         {
+          "position": 9,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 10,
+       "details": "10",
+       "compilation": false,
+       "book": {
+        "id": 274322,
+        "title": "Three Act Tragedy",
+        "users_count": 368,
+        "book_series": [
+         {
+          "position": 10,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 11,
+       "details": "11",
+       "compilation": false,
+       "book": {
+        "id": 213506,
+        "title": "Death in the Clouds",
+        "users_count": 471,
+        "book_series": [
+         {
+          "position": 11,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 12,
+       "details": "13",
+       "compilation": false,
+       "book": {
+        "id": 380314,
+        "title": "The ABC Murders",
+        "users_count": 1163,
+        "book_series": [
+         {
+          "position": 12,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 13,
+       "details": "15",
+       "compilation": false,
+       "book": {
+        "id": 18508,
+        "title": "Cards on the Table",
+        "users_count": 524,
+        "book_series": [
+         {
+          "position": 13,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10030,
+           "name": "Ariadne Oliver",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10162,
+           "name": "Superintendent Battle",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10164,
+           "name": "Colonel Race",
+           "primary_books_count": 4,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 14,
+       "details": "14",
+       "compilation": false,
+       "book": {
+        "id": 381444,
+        "title": "Murder in Mesopotamia",
+        "users_count": 468,
+        "book_series": [
+         {
+          "position": 14,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 15,
+       "details": "18",
+       "compilation": false,
+       "book": {
+        "id": 91205,
+        "title": "Death on the Nile",
+        "users_count": 1627,
+        "book_series": [
+         {
+          "position": 15,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10164,
+           "name": "Colonel Race",
+           "primary_books_count": 4,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 16,
+       "details": "17",
+       "compilation": false,
+       "book": {
+        "id": 249553,
+        "title": "Dumb Witness",
+        "users_count": 386,
+        "book_series": [
+         {
+          "position": 16,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 17,
+       "details": "0.32",
+       "compilation": false,
+       "book": {
+        "id": 547507,
+        "title": "Dead Man's Mirror",
+        "users_count": 42,
+        "book_series": [
+         {
+          "position": 17,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 32,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 18,
+       "details": "19",
+       "compilation": false,
+       "book": {
+        "id": 296090,
+        "title": "Appointment with Death",
+        "users_count": 445,
+        "book_series": [
+         {
+          "position": 18,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 19,
+       "details": "20",
+       "compilation": false,
+       "book": {
+        "id": 197369,
+        "title": "Hercule Poirot's Christmas",
+        "users_count": 684,
+        "book_series": [
+         {
+          "position": 19,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 20,
+       "details": "22",
+       "compilation": false,
+       "book": {
+        "id": 274776,
+        "title": "Sad Cypress",
+        "users_count": 395,
+        "book_series": [
+         {
+          "position": 20,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 21,
+       "details": "23",
+       "compilation": false,
+       "book": {
+        "id": 204805,
+        "title": "One, Two, Buckle My Shoe",
+        "users_count": 319,
+        "book_series": [
+         {
+          "position": 21,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 22,
+       "details": "24",
+       "compilation": false,
+       "book": {
+        "id": 212105,
+        "title": "Evil Under the Sun",
+        "users_count": 552,
+        "book_series": [
+         {
+          "position": 22,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 23,
+       "details": "25",
+       "compilation": false,
+       "book": {
+        "id": 66710,
+        "title": "Five Little Pigs",
+        "users_count": 645,
+        "book_series": [
+         {
+          "position": 23,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 24,
+       "details": "26",
+       "compilation": false,
+       "book": {
+        "id": 108866,
+        "title": "The Hollow",
+        "users_count": 326,
+        "book_series": [
+         {
+          "position": 24,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 25,
+       "details": "27",
+       "compilation": false,
+       "book": {
+        "id": 62255,
+        "title": "The Labours of Hercules",
+        "users_count": 282,
+        "book_series": [
+         {
+          "position": 25,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 39,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 26,
+       "details": "29",
+       "compilation": false,
+       "book": {
+        "id": 214938,
+        "title": "Taken at the Flood",
+        "users_count": 254,
+        "book_series": [
+         {
+          "position": 26,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 27,
+       "details": "32",
+       "compilation": false,
+       "book": {
+        "id": 203278,
+        "title": "Mrs. McGinty's Dead",
+        "users_count": 296,
+        "book_series": [
+         {
+          "position": 27,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10030,
+           "name": "Ariadne Oliver",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 28,
+       "details": "33",
+       "compilation": false,
+       "book": {
+        "id": 651360,
+        "title": "After the Funeral",
+        "users_count": 315,
+        "book_series": [
+         {
+          "position": 28,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 29,
+       "details": "34",
+       "compilation": false,
+       "book": {
+        "id": 5476,
+        "title": "Hickory Dickory Dock",
+        "users_count": 302,
+        "book_series": [
+         {
+          "position": 29,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 30,
+       "details": "35",
+       "compilation": false,
+       "book": {
+        "id": 184329,
+        "title": "Dead Man's Folly",
+        "users_count": 304,
+        "book_series": [
+         {
+          "position": 30,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 10030,
+           "name": "Ariadne Oliver",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 31,
+       "details": "36",
+       "compilation": false,
+       "book": {
+        "id": 377033,
+        "title": "Cat Among the Pigeons",
+        "users_count": 343,
+        "book_series": [
+         {
+          "position": 31,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 32,
+       "details": "37",
+       "compilation": false,
+       "book": {
+        "id": 335548,
+        "title": "The Adventure of the Christmas Pudding",
+        "users_count": 234,
+        "book_series": [
+         {
+          "position": 32,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7.1,
+          "compilation": false,
+          "series": {
+           "id": 7967,
+           "name": "Miss Marple",
+           "primary_books_count": 13,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 26,
+          "compilation": false,
+          "series": {
+           "id": 35315,
+           "name": "Hercule Poirot Short Story",
+           "primary_books_count": 36,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 33,
+       "details": "39",
+       "compilation": false,
+       "book": {
+        "id": 378625,
+        "title": "The Clocks",
+        "users_count": 307,
+        "book_series": [
+         {
+          "position": 33,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 34,
+       "details": "40",
+       "compilation": false,
+       "book": {
+        "id": 39052,
+        "title": "Third Girl",
+        "users_count": 270,
+        "book_series": [
+         {
+          "position": 34,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 10030,
+           "name": "Ariadne Oliver",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 35,
+       "details": "41",
+       "compilation": false,
+       "book": {
+        "id": 331100,
+        "title": "Hallowe'en Party",
+        "users_count": 674,
+        "book_series": [
+         {
+          "position": 35,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 10030,
+           "name": "Ariadne Oliver",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 36,
+       "details": "36",
+       "compilation": false,
+       "book": {
+        "id": 2474655,
+        "title": "Cadılar Bayramı Cinayeti",
+        "users_count": 1,
+        "book_series": [
+         {
+          "position": 36,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 10030,
+           "name": "Ariadne Oliver",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 38,
+       "details": "42",
+       "compilation": false,
+       "book": {
+        "id": 356,
+        "title": "Elephants Can Remember",
+        "users_count": 330,
+        "book_series": [
+         {
+          "position": 38,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 10030,
+           "name": "Ariadne Oliver",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 39,
+       "details": "43",
+       "compilation": false,
+       "book": {
+        "id": 584836,
+        "title": "Poirot's Early Cases",
+        "users_count": 173,
+        "book_series": [
+         {
+          "position": 39,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 40,
+       "details": "44",
+       "compilation": false,
+       "book": {
+        "id": 82746,
+        "title": "Curtain",
+        "users_count": 311,
+        "book_series": [
+         {
+          "position": 40,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 10030,
+           "name": "Ariadne Oliver",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 41,
+       "details": "41",
+       "compilation": false,
+       "book": {
+        "id": 3014070,
+        "title": "Пригоди різдвяного пудингу",
+        "users_count": 0,
+        "book_series": [
+         {
+          "position": 41,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": null,
+          "compilation": false,
+          "series": {
+           "id": 161795,
+           "name": "BBC Radio 4 Poirot",
+           "primary_books_count": 2,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 42,
+       "details": "42",
+       "compilation": false,
+       "book": {
+        "id": 360546,
+        "title": "Hercule Poirot's Casebook",
+        "users_count": 68,
+        "book_series": [
+         {
+          "position": 42,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 43,
+       "details": "43",
+       "compilation": false,
+       "book": {
+        "id": 1484306,
+        "title": "The Early Cases of Hercule Poirot",
+        "users_count": 19,
+        "book_series": [
+         {
+          "position": 43,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 45,
+       "details": "45",
+       "compilation": false,
+       "book": {
+        "id": 22843,
+        "title": "Problem at Pollensa Bay",
+        "users_count": 88,
+        "book_series": [
+         {
+          "position": 45,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 46,
+       "details": "46",
+       "compilation": false,
+       "book": {
+        "id": 1347534,
+        "title": "The Harlequin Tea Set",
+        "users_count": 96,
+        "book_series": [
+         {
+          "position": 46,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 14,
+          "compilation": false,
+          "series": {
+           "id": 97163,
+           "name": "Mr. Harley Quin",
+           "primary_books_count": 14,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 47,
+       "details": "47",
+       "compilation": false,
+       "book": {
+        "id": 764471,
+        "title": "While the Light Lasts",
+        "users_count": 95,
+        "book_series": [
+         {
+          "position": 47,
+          "compilation": false,
+          "series": {
+           "id": 1157,
+           "name": "Hercule Poirot",
+           "primary_books_count": 47,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "id": 238007,
+     "name": "Hercule Poirot",
+     "books_count": 1,
+     "primary_books_count": 28,
+     "is_completed": null,
+     "canonical_id": null,
+     "state": "active",
+     "book_series": [
+      {
+       "position": 28,
+       "details": "28",
+       "compilation": false,
+       "book": {
+        "id": 2322549,
+        "title": "Svedok Optužbe",
+        "users_count": 1,
+        "book_series": [
+         {
+          "position": 28,
+          "compilation": false,
+          "series": {
+           "id": 238007,
+           "name": "Hercule Poirot",
+           "primary_books_count": 28,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      }
+     ]
+    },
+    {
+     "id": 268781,
+     "name": "Hercule Poirot",
+     "books_count": 1,
+     "primary_books_count": 3,
+     "is_completed": null,
+     "canonical_id": null,
+     "state": "active",
+     "book_series": [
+      {
+       "position": 3,
+       "details": "3",
+       "compilation": false,
+       "book": {
+        "id": 2578801,
+        "title": "Poirot rechnet ab",
+        "users_count": 1,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 268781,
+           "name": "Hercule Poirot",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
