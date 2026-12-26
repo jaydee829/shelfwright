@@ -940,7 +940,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   four scorers (`no_unasked_exclusions`, `analyst_consulted`, `reader_profile_read`,
   `styles_to_search`; what each cannot tell is in `evals/cases/README.md`); and the free look
   `librarian-eval readers preflight` (`evals/preflight.py`). The case set is 59 cases, 73
-  message steps, hash `c14366e1e65a`. Both comparison configurations cap a run at $9 (the
+  message steps, hash `84bdc819bd8b`. Both comparison configurations cap a run at $9 (the
   owner's approval of 2026-12-26; ADR-108).
 - **The comparison has not been run.** Each step below needs the owner's go-ahead. Steps 1 to 6
   are free and use the LOCAL eval template only (never production: the runs use the template,
@@ -949,7 +949,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   loaded before the check for a stray switch.
   1. `uv run librarian-eval readers seed` (adds the seven personas and prints each one's resolved
      and missing books; a persona with more than 5% missing is refused).
-  2. `uv run librarian-eval readers holdout --readers book_club_romantasy book_club_sff` (prints
+  2. `uv run librarian-eval readers holdout --readers book_club_romantasy,book_club_sff` (prints
      counts).
   3. `uv run librarian-eval readers preflight --reader book_club_romantasy`, then the same with
      `--reader book_club_sff` (it takes one reader). No model call; the tools run on read-only

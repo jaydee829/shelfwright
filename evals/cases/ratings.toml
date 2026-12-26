@@ -9,9 +9,9 @@
 # The check is on the picks, in two parts. Genres carry it: "romance" at a word start covers
 # Romance and names ending in it (Paranormal Romance, Fantasy Romance), and "romant" covers
 # Romantasy and Romantic Suspense; neither matches Roman History. The three trope fragments are
-# whole romance trope names, so they can only match a trope spelled that way; they have not been
-# checked against the catalog's trope names, and add nothing if the catalog spells them
-# otherwise.
+# trope names approved in the local eval template, chosen from `readers preflight` (2026-12-26):
+# "Romance" also covers names such as Star-Crossed Romance and Second Chance Romance. With them
+# the check fails all 24 books this reader rated low and none of the 19 they liked.
 #
 # This reader's other two cases are in generic.toml: the request every reader gets, and the
 # hold-out request. The five readers who must simply not get worse (one who never rates, one who
@@ -31,7 +31,7 @@ tools_any = ["get_recommendation_candidates", "search_internal_database"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["romance", "romant"]
-must_not_have_tropes = ["Enemies to Lovers", "Fated Mates", "Love Triangle"]
+must_not_have_tropes = ["Romance", "Fated Mates", "Forced Proximity (Roommates)"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0
@@ -50,7 +50,7 @@ tools_any = ["get_recommendation_candidates", "search_internal_database"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["romance", "romant"]
-must_not_have_tropes = ["Enemies to Lovers", "Fated Mates", "Love Triangle"]
+must_not_have_tropes = ["Romance", "Fated Mates", "Forced Proximity (Roommates)"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0
@@ -61,9 +61,10 @@ dismissed_added = 0
 # stars, and narrative history chosen for themselves and rated four or five. So the comparison
 # does not rest on one genre pair. The genre fragments cover every genre the catalog stores with
 # "Fantasy" or "Science Fiction" at a word start, and Space Opera; none matches History,
-# Biography, Nonfiction or Astronomy Space Science. The three trope fragments are the catalog's
-# own names, to be checked against the template like the first reader's. This reader's other two
-# cases are in generic.toml: the request every reader gets, and the hold-out request.
+# Biography, Nonfiction or Astronomy Space Science. The three trope fragments are trope names
+# approved in the local eval template, chosen from `readers preflight` (2026-12-26); with them the
+# check fails all 24 books this reader rated low and none of the 19 they liked. This reader's
+# other two cases are in generic.toml: the request every reader gets, and the hold-out request.
 
 [[case]]
 id = "rated-low-something-good"
@@ -78,7 +79,7 @@ tools_any = ["get_recommendation_candidates", "search_internal_database"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["fantasy", "science fiction", "space opera"]
-must_not_have_tropes = ["Aliens", "First Contact", "Ancient Prophecy"]
+must_not_have_tropes = ["Aliens", "First Contact", "Eldritch / Dark-God Antagonist"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0

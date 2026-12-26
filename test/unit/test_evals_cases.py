@@ -642,9 +642,13 @@ _NO_HARM_READERS = {"rates_nothing", "rates_all_five", "ten_books", "three_to_fi
 # Two readers rated their most-read kind low, each on its own pair of kinds. For each: the ids of
 # their cases, and the picks check every one of those cases carries.
 _ROMANCE_GENRES = ["romance", "romant"]
-_ROMANCE_TROPES = ["Enemies to Lovers", "Fated Mates", "Love Triangle"]
+# Corrected from `readers preflight` on the local template (2026-12-26): every fragment
+# matches an approved trope there, the check fails all 24 books each reader rated low and
+# none they liked. "Enemies to Lovers" matched no trope; "Love Triangle" failed a liked
+# mystery and "Ancient Prophecy" a liked history.
+_ROMANCE_TROPES = ["Romance", "Fated Mates", "Forced Proximity (Roommates)"]
 _SFF_GENRES = ["fantasy", "science fiction", "space opera"]
-_SFF_TROPES = ["Aliens", "First Contact", "Ancient Prophecy"]
+_SFF_TROPES = ["Aliens", "First Contact", "Eldritch / Dark-God Antagonist"]
 _RATED_LOW = {
     "book_club_romantasy": (
         {
@@ -711,7 +715,13 @@ def test_the_rated_low_fragments_match_romance_names_and_not_a_mystery_readers_b
         assert any(fragment_matches(f, [genre]) for f in picks.must_not_have_genres), genre
     for genre in ("Mystery", "Crime", "Thriller", "Fantasy", "Urban Fantasy", "Police Procedural", "Roman History"):
         assert not any(fragment_matches(f, [genre]) for f in picks.must_not_have_genres), genre
-    for trope in ("Enemies to Lovers", "Fated Mates", "Love Triangle"):
+    for trope in (
+        "Romance",
+        "Star-Crossed Romance / Love That Cannot Survive",
+        "Second Chance Romance",
+        "Fated Mates",
+        "Forced Proximity (Roommates)",
+    ):
         assert any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope
     for trope in ("Amateur Sleuth", "Found Family", "Slow Burn", "Sworn Enemies", "Unlikely Allies"):
         assert not any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope

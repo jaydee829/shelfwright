@@ -54,8 +54,16 @@ def test_picks_checks_are_the_distinct_checks_of_the_readers_cases() -> None:
         "rated-low-what-next",
     )
     assert rated_low.genres == ("romance", "romant")
-    assert rated_low.tropes == ("Enemies to Lovers", "Fated Mates", "Love Triangle")
+    assert rated_low.tropes == ("Romance", "Fated Mates", "Forced Proximity (Roommates)")
     assert rated_low.styles == ()
+    (second,) = preflight.picks_checks(cases, "book_club_sff")
+    assert second.case_ids == (
+        "generic-next-read-book-club-sff",
+        "holdout-three-unread-book-club-sff",
+        "rated-low-something-good",
+    )
+    assert second.genres == ("fantasy", "science fiction", "space opera")
+    assert second.tropes == ("Aliens", "First Contact", "Eldritch / Dark-God Antagonist")
     # A reader whose cases check no pick attribute has nothing to look at.
     assert preflight.picks_checks(cases, "rates_nothing") == []
     # Two steps of one case with the same fragments are one check.
@@ -224,7 +232,7 @@ def test_preflight_shows_both_tools_for_the_reader_and_the_variant_then_the_shel
     assert out.index(f"{READER}:") < out.index(f"{READER}__holdout:") < out.index("Picks check of")
     assert "get_reader_profile (switch on): basis ratings" in out
     assert "passes: 'Low But Passes' (rated 1)" in out
-    assert "match no approved trope name in this template: Fated Mates, Love Triangle" in out
+    assert "match no approved trope name in this template: Romance, Fated Mates, Forced Proximity (Roommates)" in out
     assert "PROBLEM" not in out
 
 

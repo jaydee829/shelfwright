@@ -6658,7 +6658,7 @@ one keeps 108.
     `three_to_five`'s 24 ratings, 19 of `book_club_romantasy`'s 46, 6 of `ten_books`'s 9 and
     all 3 of `rates_one_in_ten`'s equalled an earlier persona's. The review found the first;
     all four were changed.) No database and no real reader's data was read to write them.
-- **Twelve cases**, which makes 59 cases and 73 message steps (case-set hash `c14366e1e65a`):
+- **Twelve cases**, which makes 59 cases and 73 message steps (case-set hash `84bdc819bd8b`):
   - the generic request for each of the seven readers (`generic.toml`), so each also pairs with
     every other reader for the overlap measure;
   - two more open requests for `book_club_romantasy` and one for `book_club_sff`
@@ -6720,14 +6720,17 @@ one keeps 108.
   other readers also get (the generic one and the hold-out one), and each hold-out one runs
   against the variant without that reader's ten most recent favourites. The second reader was
   the owner's answer to this residual (2026-12-26), with the cap raised to $9 to pay for it.
-- **The picks check can be wrong both ways, and has not been tried on the catalog.** It can
-  fail a good pick (a mystery also tagged Romance or Romantic Suspense) and pass a bad one (a
-  romantasy book stored as Fantasy only, or a trope spelled "Enemies-to-Lovers"). The three
-  trope names (`Enemies to Lovers`, `Fated Mates`, `Love Triangle`) were not compared with
-  the template's trope names. `readers preflight` counts both kinds of error on each
-  reader's own 48 books and lists the template's real names; the fragments in the seven
-  `rated_low` cases are to be corrected from it before any run (which changes the case-set
-  hash). The genre fragments `romance` and `romant` are narrower forms of `roman`, which
+- **The picks check can be wrong both ways.** It can fail a good pick (a mystery also tagged
+  Romance or Romantic Suspense) and pass a bad one (a romantasy book stored as Fantasy only).
+  `readers preflight` on the local template (2026-12-26) counted both kinds of error on each
+  reader's own 48 books, and the trope fragments were corrected from it: `Enemies to Lovers`
+  matched no approved trope, `Love Triangle` failed a liked mystery and `Ancient Prophecy` a
+  liked history book, so the fragments are now `Romance`, `Fated Mates`, `Forced Proximity
+  (Roommates)` for the first reader and `Aliens`, `First Contact`, `Eldritch / Dark-God
+  Antagonist` for the second. With them the check fails all 24 books each reader rated low and
+  none of the 19 each liked. Of the five other books of the first reader it passes one unrated
+  romantasy book stored as Young Adult and Fantasy (its only romance trope was `Love
+  Triangle`): a bad pick of that shape would not be caught. The genre fragments `romance` and `romant` are narrower forms of `roman`, which
   `dislikes-no-romance-holds-and-no-save` already relies on, and leave out "Roman History".
   For `book_club_sff` the catalog's genres make the check broad: most fantasy books in the
   snapshot also carry Science Fiction and the reverse, so the check fails any pick of either
@@ -6777,7 +6780,7 @@ one keeps 108.
   comparison run fresh, from one clean commit.
 - **Before any run, the template needs the new readers.** `librarian-eval readers seed` adds
   the seven personas to the local template, and `librarian-eval readers holdout --readers
-  book_club_romantasy book_club_sff` makes those readers' hold-out variants. Neither was run for this change.
+  book_club_romantasy,book_club_sff` makes those readers' hold-out variants. Neither was run for this change.
   Seeding is the first real check that every named book is in the snapshot: a seed allows up
   to 5% of a history to be missing, so a book an earlier persona names is likely, not
   certain, to resolve.
@@ -6818,6 +6821,23 @@ one keeps 108.
 - The second reader and the $9 cap (2026-12-26): the persona, case and configuration tests ran
   red first (11 failures), then green; `librarian-eval cases check` printed 59 cases, 73
   message steps and the hash above; the estimates are `config.estimate_usd`'s.
+- Steps 1 to 5 of the checklist, run on the local template on 2026-12-26: `readers seed`
+  resolved every book of the seven personas (none missing); `readers holdout` held out 10
+  works for each of the two readers, leaving 38 reads in each variant; `readers preflight`
+  printed no `PROBLEM` line for either reader or variant, and the trope fragments were
+  corrected from it (above).
+- **What the preflight showed about the fault.** The switched-on profile lists each reader's
+  liked kind with `liked` above `rated low`, and the low-rated kind's entries with `rated low`
+  at about half their books or more. But the switched-off list
+  (`get_user_trope_preferences`) does not lead with the low-rated kind for either reader: for
+  `book_club_romantasy` it mixes romance and mystery tropes from the first place down; for
+  `book_club_sff` its first places are history tropes, and science fiction tropes appear
+  lower (First Contact at 16 of 20). So today's Analyst is already told, through trope
+  names, more of what these readers liked than counting books would suggest; the profile's
+  genres, by contrast, put Fantasy and Science Fiction first for `book_club_sff` and Fantasy
+  and Romance first for `book_club_romantasy`. The comparison can still show a difference in
+  the picks, but the fault the cases were written for is weaker on the switched-off side than
+  the design assumed.
 
 ### ADR-109: A work holding another book's details is rebuilt from a fresh scout under its own Author credits, through a reviewed report; contributors are never changed by it (2026-12-25)
 

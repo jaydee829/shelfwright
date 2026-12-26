@@ -259,7 +259,7 @@ tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["romance", "romant"]
-must_not_have_tropes = ["Enemies to Lovers", "Fated Mates", "Love Triangle"]
+must_not_have_tropes = ["Romance", "Fated Mates", "Forced Proximity (Roommates)"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0
@@ -281,7 +281,7 @@ tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["fantasy", "science fiction", "space opera"]
-must_not_have_tropes = ["Aliens", "First Contact", "Ancient Prophecy"]
+must_not_have_tropes = ["Aliens", "First Contact", "Eldritch / Dark-God Antagonist"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0
@@ -401,7 +401,7 @@ tools_any = ["get_recommendation_candidates", "search_internal_database"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["romance", "romant"]
-must_not_have_tropes = ["Enemies to Lovers", "Fated Mates", "Love Triangle"]
+must_not_have_tropes = ["Romance", "Fated Mates", "Forced Proximity (Roommates)"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0
@@ -424,7 +424,7 @@ tools_any = ["get_recommendation_candidates", "search_internal_database"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["fantasy", "science fiction", "space opera"]
-must_not_have_tropes = ["Aliens", "First Contact", "Ancient Prophecy"]
+must_not_have_tropes = ["Aliens", "First Contact", "Eldritch / Dark-God Antagonist"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0
