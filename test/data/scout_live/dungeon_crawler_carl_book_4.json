@@ -519,5 +519,43 @@
     }
    ]
   }
- ]
+ ],
+ "hardcover_author_search": {
+  "recorded": "2026-12-25",
+  "query": "Dungeon Crawler Carl Book 4 Matt Dinniman",
+  "answer": {
+   "data": {
+    "search": {
+     "results": {
+      "found": 1,
+      "hits": [
+       {
+        "document": {
+         "id": "446722",
+         "title": "The Gate of the Feral Gods",
+         "author_names": [
+          "Matt Dinniman"
+         ],
+         "users_read_count": 5667,
+         "series_names": [
+          "Dungeon Crawler Carl"
+         ],
+         "featured_series_position": 4.0,
+         "alternative_titles": [
+          "Dungeon Crawler Carl Book 4 - The Gate of the Feral Gods",
+          "Il varco degli dei selvaggi",
+          "The Gate of the Feral Gods",
+          "Врата Диких Богов",
+          "#4/10 The Gate of the Feral Gods",
+          "Il varco degli dèi selvaggi: Dungeon Crawler Carl, Vol. 4"
+         ],
+         "compilation": false
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
 }

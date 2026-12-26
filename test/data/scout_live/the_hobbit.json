@@ -1141,5 +1141,481 @@
     }
    ]
   }
- ]
+ ],
+ "hardcover_author_search": {
+  "recorded": "2026-12-25",
+  "query": "The Hobbit J.R.R. Tolkien",
+  "answer": {
+   "data": {
+    "search": {
+     "results": {
+      "found": 33,
+      "hits": [
+       {
+        "document": {
+         "id": "2459845",
+         "title": "The Hobbit, or There and Back Again",
+         "author_names": [
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 11865,
+         "series_names": [
+          "Middle Earth"
+         ],
+         "featured_series_position": 1.0,
+         "alternative_titles": [
+          "The Hobbit",
+          "Hobbit, The",
+          "Hobbit Illustrated Folio Society",
+          "The hobbit, or, There and back again",
+          "The Hobbit, or There and Back Again",
+          "Lo Hobbit"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "139773",
+         "title": "The Fellowship of the Ring",
+         "author_names": [
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 9303,
+         "series_names": [
+          "The Lord of the Rings",
+          "Middle Earth"
+         ],
+         "featured_series_position": 1.0,
+         "alternative_titles": [
+          "O Hobbit: ou lá e volta outra vez",
+          "The Fellowship of the Ring",
+          "The Lord of the Rings: The Fellowship of the King",
+          "Through My Eyes: A Quarterback's Journey, Young Reader's Edition",
+          "Die Gefährten",
+          "Drużyna Pierścienia"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "377938",
+         "title": "The Lord of the Rings",
+         "author_names": [
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 4015,
+         "series_names": [
+          "The Lord of the Rings",
+          "Middle Earth"
+         ],
+         "featured_series_position": 1.0,
+         "alternative_titles": [
+          "The Lord of the Rings",
+          "The Lord of the Rings Box Set",
+          "The lord of the rings",
+          "The Lord of the Rings ",
+          "Władca pierścieni",
+          "The Lord of the Rings Boxed Set"
+         ],
+         "compilation": true
+        }
+       },
+       {
+        "document": {
+         "id": "477792",
+         "title": "The Hobbit & The Lord of the Rings",
+         "author_names": [
+          "J.R.R. Tolkien",
+          "Alan Lee"
+         ],
+         "users_read_count": 592,
+         "series_names": [
+          "The Lord of the Rings",
+          "Middle Earth"
+         ],
+         "featured_series_position": 0.0,
+         "alternative_titles": [
+          "The Hobbit and The Lord of the Rings",
+          "The Hobbit & The Lord of the Rings",
+          "The Hobbit And The Lord Of The Rings: Deluxe Pocket Boxed Set",
+          "De hobbit & In de ban van de ring + De aanhangsels",
+          "The Hobbit & The Lord of the Rings Illustrated by Alan Lee Box Set: Illustrated by Alan Lee",
+          "The Hobbit and The Lord of the Rings: Boxed Set"
+         ],
+         "compilation": true
+        }
+       },
+       {
+        "document": {
+         "id": "1683808",
+         "title": "The Hobbit: A Graphic Novel",
+         "author_names": [
+          "Chuck Dixon",
+          "J.R.R. Tolkien",
+          "David Wenzel"
+         ],
+         "users_read_count": 500,
+         "series_names": [],
+         "alternative_titles": [
+          "A hobbit",
+          "The Hobbit: A Graphic Novel",
+          "The Hobbit: Graphic Novel",
+          "The Hobbit"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "189932",
+         "title": "Bilbo's Last Song",
+         "author_names": [
+          "J.R.R. Tolkien",
+          "Pauline Baynes"
+         ],
+         "users_read_count": 70,
+         "series_names": [
+          "Middle Earth"
+         ],
+         "featured_series_position": 4.5,
+         "alternative_titles": [
+          "Bilbo's Last Song",
+          "Bilbo's Last Song: At the Grey Havens",
+          "L'ultima canzone di Bilbo",
+          "L'Album de Bilbo le Hobbit : adieu à la Terre du Milieu",
+          "La última canción de Bilbo",
+          "A Última Canção de Bilbo"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "485045",
+         "title": "The History of the Hobbit, Part One: Mr. Baggins",
+         "author_names": [
+          "John D. Rateliff",
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 45,
+         "series_names": [
+          "The History of the Hobbit"
+         ],
+         "featured_series_position": 1.0,
+         "alternative_titles": [
+          "The History of the Hobbit, Part One: Mr. Baggins"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "710182",
+         "title": "A Hobbit, a Wardrobe, and a Great War: How J.R.R. Tolkien and C.S. Lewis Rediscovered Faith, Friendship, and Heroism in the Cataclysm of 1914-18",
+         "author_names": [
+          "Joseph Loconte"
+         ],
+         "users_read_count": 22,
+         "series_names": [],
+         "alternative_titles": [
+          "A Hobbit, a Wardrobe, and a Great War: How J.R.R. Tolkien and C.S. Lewis Rediscovered Faith, Friendship, and Heroism in the Cataclysm of 1914-18"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "492009",
+         "title": "The Art of The Hobbit by J.R.R. Tolkien",
+         "author_names": [
+          "Wayne G. Hammond",
+          "Christina Scull",
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 25,
+         "series_names": [],
+         "alternative_titles": [
+          "The Art Of The Hobbit By J.R.R. Tolkien",
+          "The Art of The Hobbit by J.R.R. Tolkien",
+          "El arte de El Hobbit de J. R. R. Tolkien"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "503281",
+         "title": "The History of the Hobbit, One-Volume Edition",
+         "author_names": [
+          "John D. Rateliff",
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 8,
+         "series_names": [
+          "The History of the Hobbit"
+         ],
+         "alternative_titles": [
+          "The History of the Hobbit",
+          "History of the Hobbit, The",
+          "The History of the Hobbit: One Volume Edition",
+          "The History of the Hobbit, One-Volume Edition"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "124077",
+         "title": "Exploring J.R.R. Tolkien's \"The Hobbit\"",
+         "author_names": [
+          "Corey Olsen"
+         ],
+         "users_read_count": 13,
+         "series_names": [],
+         "alternative_titles": [
+          "Exploring J.R.R. Tolkien's The hobbit",
+          "Exploring J.R.R. Tolkien's \"The Hobbit\""
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "213209",
+         "title": "The Hobbit: An Unexpected Journey - The Movie Storybook",
+         "author_names": [
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 13,
+         "series_names": [],
+         "alternative_titles": [
+          "The Hobbit: An Unexpected Journey - The Movie Storybook",
+          "The Hobbit"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "491273",
+         "title": "The Hobbit, Part 2 of 2",
+         "author_names": [
+          "J.R.R. Tolkien",
+          "Rob Inglis"
+         ],
+         "users_read_count": 6,
+         "series_names": [],
+         "alternative_titles": [
+          "The Hobbit, Part 2 of 2",
+          "ホビットの冒険 下"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "485044",
+         "title": "The History of the Hobbit, Part Two: Return to Bag-End",
+         "author_names": [
+          "John D. Rateliff",
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 4,
+         "series_names": [
+          "The History of the Hobbit"
+         ],
+         "featured_series_position": 2.0,
+         "alternative_titles": [
+          "The History of the Hobbit, Part Two: Return to Bag-End"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "2728703",
+         "title": "J. R. R. Tolkien Illustrated Editions Set: Illustrated by the Author (3 Books): The Hobbit, The Silmarillion, The Lord of the Rings",
+         "author_names": [
+          "J.R.R. Tolkien",
+          "Christopher Tolkien"
+         ],
+         "users_read_count": 4,
+         "series_names": [],
+         "alternative_titles": [
+          "J. R. R. Tolkien Illustrated Editions Set: Illustrated by the Author (3 Books): The Hobbit, The Silmarillion, The Lord of the Rings"
+         ],
+         "compilation": true
+        }
+       },
+       {
+        "document": {
+         "id": "1442491",
+         "title": "Poems from the Hobbit",
+         "author_names": [
+          "J.R.R. Tolkien",
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 1,
+         "series_names": [],
+         "alternative_titles": [
+          "Poems from the Hobbit"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "2636317",
+         "title": "The Hobbit: A Graphic Novel: A Graphic Novel Edition of Tolkien's Masterful Fantasy Novel",
+         "author_names": [
+          "Chuck Dixon",
+          "J.R.R. Tolkien"
+         ],
+         "users_read_count": 2,
+         "series_names": [],
+         "alternative_titles": [
+          "The Hobbit: A Graphic Novel: A Graphic Novel Edition of Tolkien's Masterful Fantasy Novel"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "1728736",
+         "title": "The Hero’s Journey in JRR Tolkien’s The Hobbit, or, There and Back Again",
+         "author_names": [
+          "Christoffer Levin"
+         ],
+         "users_read_count": 3,
+         "series_names": [],
+         "alternative_titles": [
+          "The Hero’s Journey in JRR Tolkien’s  The Hobbit, or, There and Back Again"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "1278895",
+         "title": "Mythmaker: The Life of J.R.R. Tolkien, Creator of The Hobbit and The Lord of the Rings",
+         "author_names": [
+          "Anne E. Neimark",
+          "Brad Weinman"
+         ],
+         "users_read_count": 0,
+         "series_names": [],
+         "alternative_titles": [
+          "Mythmaker: The Life of J.R.R. Tolkien, Creator of The Hobbit and The Lord of the Rings"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "1638272",
+         "title": "The Hobbit, Mr Baggins and the Return to Bag-End: Boxed Set",
+         "author_names": [
+          "J.R.R. Tolkien",
+          "John D. Rateliff"
+         ],
+         "users_read_count": 2,
+         "series_names": [],
+         "alternative_titles": [
+          "The Hobbit, Mr Baggins and the Return to Bag-End: Boxed Set"
+         ],
+         "compilation": true
+        }
+       },
+       {
+        "document": {
+         "id": "1421238",
+         "title": "J.R.R. Tolkien's The Hobbit",
+         "author_names": [
+          "Patricia Gray"
+         ],
+         "users_read_count": 2,
+         "series_names": [],
+         "alternative_titles": [
+          "J.R.R. Tolkien's The Hobbit"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "3060678",
+         "title": "The Hobbit: The Classic BBC TV Jackanory Reading",
+         "author_names": [
+          "J.R.R. Tolkien",
+          "Bernard Cribbins",
+          "Maurice Denham",
+          "Jan Francis",
+          "David Wood"
+         ],
+         "users_read_count": 1,
+         "series_names": [],
+         "alternative_titles": [
+          "The Hobbit: The Classic BBC TV Jackanory Reading"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "2259933",
+         "title": "There and Back Again: The Map of the Hobbit",
+         "author_names": [
+          "Brian Sibley",
+          "J.R.R. Tolkien",
+          "John  Howe"
+         ],
+         "users_read_count": 1,
+         "series_names": [],
+         "alternative_titles": [
+          "There and Back Again: The Map of the Hobbit"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "1533268",
+         "title": "The Rankin/Bass Production of the Hobbit",
+         "author_names": [
+          "Romero Muller",
+          "J.R.R. Tolkien",
+          "Bob Holt"
+         ],
+         "users_read_count": 1,
+         "series_names": [],
+         "alternative_titles": [
+          "The Rankin/Bass Production of the Hobbit"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "1536197",
+         "title": "The Hobbit by J.R.R. Tolkien: A Story Grid Masterworks Analysis Guide",
+         "author_names": [
+          "Shawn Coyne",
+          "Leslie Watts"
+         ],
+         "users_read_count": 1,
+         "series_names": [],
+         "alternative_titles": [
+          "The Hobbit by J.R.R. Tolkien: A Story Grid Masterworks Analysis Guide"
+         ],
+         "compilation": false
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
 }

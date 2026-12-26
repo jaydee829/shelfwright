@@ -562,6 +562,66 @@ This file documents key architectural decisions, their context, and trade-offs.
   priority-1 short-circuits the other scouts; Hardcover quota is generous). Companion/workbook hits are
   filtered heuristically; a future refinement could weight series/edition signals.
 
+**Amendment (GH #230, 2026-12-25):** the title-only search is no longer the whole lookup. When
+its page (10 hits) does not hold the book by its own title and the asked author, and Hardcover
+found more matches than the page holds, the scout searches again for the title AND the author,
+most-read first (`sort: "users_count:desc"`, 25 hits), and ranks both pages together. The
+workbook the author was once left out for is still returned and still ranked below the book by
+`candidate_rank` (live, "The Spanish Love Deception"). A hit the guard would refuse (another
+author's, another title, a study guide or set) is never picked: the lookup answers "no record".
+A lookup costs 2 requests as before when the first page holds the book, 3 when it does not,
+1 when no hit is acceptable after one search, 2 after two. See bugs.md 2026-12-25.
+
+*Amended in review (PR #331):*
+- *Empty duplicates.* A hit by the asked author with no reader and no ISBN ranks below any hit
+  by that author the guard can accept that has readers or ISBNs, and is not counted as a
+  direct match among the results (the review's "Sorcerer's Stone" and "Sapiens" shapes). A
+  new release with ISBNs and no reader yet is not empty, and an empty record is still taken
+  when the author has nothing better. Such a record on page 1 does not end the search either.
+  **It does not change Whirlwind:** John Ferling's "Whirlwind" (book 933297) has 0 readers but
+  its search-index entry holds ISBNs (the final live run kept it), so by these signals it
+  cannot be told from a new release, and it still beats his "Whirlwind: The American
+  Revolution and the War That Won It" (880331). Both are his record of the same book; 933297
+  gave no English ISBN.
+- *Kept order.* A direct match by the book's own title still outranks one by an alternative
+  title, readers only between equals. Reordering by readers first was considered and not
+  adopted: readers-first would change every alias match, and the cases it would add (Whirlwind:
+  880331 has 3 readers to 933297's 0) are a duplicate record of the right book by the right
+  author, not a wrong book. Named as a residual instead.
+- *The second search is kept for a page-1 match by alternative title or subtitle.* Skipping
+  it would save a request on those lookups, but "The Eye of the World" shows why it stays:
+  page 1 holds only the comic adaptation, which lists Robert Jordan and matches by an
+  alternative title, and the novel is reachable only through the second search.
+- *A second search that gets no answer* keeps page 1's pick, marked `lookup_incomplete`; a
+  caller that names Hardcover in `must_answer` (the edition fill) gets
+  `RequiredSourceUnavailableError` as for any Hardcover failure. With nothing usable on page 1
+  it raises, as before. In the fast pass a reader's add goes on with page 1's record and the
+  other sources. The tools that call the scout directly and keep or report its answer (the
+  series backfill, the work rebuild, the narrator repair) treat such a record as a failure,
+  asked again next run. The work rebuild also plans nothing from an answer of an older
+  lookup that a stopped run did not ask again.
+- *Residual, named:* selection reads the search index's `author_names`, the guard the book's
+  `contributions`. Live they list the same people (illustrators and colourists included), so a
+  hit declined as another author's would have been refused by the guard; a record whose
+  index entry lacks a credit the book has is declined where it used to be fetched and
+  accepted.
+- *Kept answers are stamped* with `HARDCOVER_LOOKUP_VERSION` (now 2) in the series backfill's
+  and the work rebuild's checkpoints; an answer without the current stamp is asked again.
+
+*Time window (CLAUDE.md rule 8; arithmetic from the code, not measured).* A reader's add runs
+the fast pass inside the request. Cloud Run's request timeout is not set in deploy.yml, so it is
+the platform default (documented as 5 minutes; not read from the live service). One Hardcover
+request on the search session can take four tries of 10 s each plus 0 + 2 + 4 s of backoff,
+about 46 s (up to about 86 s if every try spends both its connect and read timeouts). Before
+this change the Hardcover part was the search and the book request, about 92 s at that worst,
+more when a refused book query was asked again thinner. The second search adds up to one such
+request, about 46 s. The corroboration's lookup by ISBN is bounded: every request is sent once
+with the light timeout (3.05 s to connect, 5 s to read; at most about 8 s), so its ISBN search
+and up to five book requests add at most about 48 s, about 16 s when the book query is not
+refused. The theoretical worst of a whole add could pass 5 minutes before this change and still
+can; the new paths add at most about 94 s to it, and a failure in either keeps or drops per the
+rules above without raising (outside `must_answer`).
+
 ### ADR-044: GroundedLLM Seam — Enrichment Scouts Follow AGENT_BACKEND (2026-06-02)
 **Context:**
 - ADR-041 made the recommendation mesh backend-selectable, but the enrichment LLM scouts stayed on
@@ -2607,6 +2667,49 @@ This file documents key architectural decisions, their context, and trade-offs.
 - The repair's lock makes writers of `editions` wait for the length of the apply
   transaction (two reads and one UPDATE), and the apply gives up after 10 seconds behind a
   writer.
+
+**Amendment (GH #230, 2026-12-25).**
+- *A record titled "<its series>: <the title asked for>" is a subtitle match.* Newly accepted:
+  a record whose part after its first colon is the title asked for, when the source lists the
+  part before the colon as one of the record's series ("Orris and Timble: The Beginning" for
+  "The Beginning" by Kate DiCamillo; "Mistborn: The Final Empire" for "The Final Empire"),
+  under every condition of the subtitle tier (the record lists the author, no direct match
+  among the source's results, the same numbers). Only Hardcover gives series data, so Google
+  Books' and Open Library's records of that shape are refused as before, as another book's
+  (the ISBN cross-check still refutes "Saga 2: Origins" asked as "Origins"). Nothing accepted
+  before is refused now.
+- *Another source can contradict Hardcover's record* (`record_guard.contradiction`,
+  `ScoutManager.corroborate`, run at the end of `collect`): another catalog record the guard
+  accepts and that lists the author, which shares no ISBN with Hardcover's, has genres none
+  of which is comics, a graphic novel or manga (whole genres, as slugs: "comic-fantasy",
+  "Comic Novel" and "comical" are not) while Hardcover's has one, and Hardcover's record lists
+  someone the other does not. **In practice the genre test decides:** two sources rarely share
+  an ISBN (each picks its own edition), and Hardcover usually lists more people (illustrators,
+  narrators' co-credits) than Google Books. Then Hardcover is asked for the book that holds
+  the other record's ISBN (each request sent once, with the light timeout). A record found
+  that way holds the other source's edition, so it is corroborated by that ISBN and is used
+  when the guard accepts it and it lists the author, whichever edition it then picks for the
+  format; it is not compared again. If the lookup finds the same book, it is kept. Otherwise
+  Hardcover's record is kept when it names the asked title by its own title (a real graphic
+  novel the reader asked for; the review's constructed example, not observed data, is "Twins"
+  by Varian Johnson with a Google Books record that says "Juvenile Fiction" and lists the
+  writer only), and left out when it matched only by an
+  alternative title or a subtitle (the adaptation's shape). The edition fill does not make
+  the extra request (`bounce=False`): it keeps or leaves out by the same title rule.
+  Residuals: Hardcover alone, or with sources that give no genres (Open Library), is not
+  checked; an adaptation not tagged as comics, or one whose other source lists the adapter
+  too, passes; the series backfill and the work rebuild ask each source on their own and do
+  not run this step. Found by the second review's probes, not by live data: a real graphic
+  novel Hardcover holds under "<title>: <subtitle>", asked by its short title, is left out
+  when Hardcover lacks the other source's ISBN (a thinner record, not a wrong one); an
+  adaptation titled exactly like the novel is kept when the ISBN lookup finds nothing (it
+  needs the novel absent from both search pages); a Google Books category written as a path
+  ("Juvenile Fiction / Comics & Graphic Novels / General") is not read as comics, so it can
+  contradict a correct record, which the own-title rule then usually keeps. The
+  empty-duplicate rule has its own cost: a real book with no readers and no ISBNs (an
+  ASIN-only release) loses to the same author's "<title>: <subtitle>" record with readers,
+  and a search entry without an `isbns` key counts as having none; no captured fixture
+  carries that key, so the live shape is not pinned by a test.
 
 ### ADR-076: Style tags are rows of a vocabulary; the database refuses free text and misfiled tags; one service writes them (2026-12-12)
 
@@ -6382,10 +6485,128 @@ again the same day. The table is the second measurement; the first is given belo
   `label --comparison` rewrites the shared `owner.preference` instruction to the newest
   comparison name.
 
+### ADR-107: A refused Hardcover key and an edition fill given up on Hardcover each send an alert, from one countable log line per failed Hardcover request (2026-12-25)
+
+**Context:**
+- GH #322. Hardcover is the first source for every book's details, on one API key shared by
+  chat, imports, edition fills and the operator tools. The key expired on 2026-12-20 and was
+  replaced on 2026-12-23; every request in between was answered 401, the app stored what the
+  other sources gave, and nothing alerted.
+- The prod log for the 30 days to 2026-12-25 (read-only) holds the whole signal: three 401
+  lines (2026-12-20 21:27 and 21:28 UTC, 2026-12-22 01:28 UTC) and nine 429 lines in one
+  minute (2026-12-25 02:09 UTC, the edition sweep that ran its fills at once). The service
+  is near idle, so an outage is a handful of lines and one busy hour is many more.
+- A failed request was one text line, `Warning: HardcoverScout request failed: <the error>`.
+  A filter can match it, but only by the wording of two libraries' error messages, and for
+  Google Books the same text holds the request URL with the key in it.
+- Since PR #321 an edition fill whose Hardcover did not answer stores nothing, answers 503,
+  and on its sixth run is given up with an `edition_completion` line (`gave_up`,
+  `reason: hardcover_unavailable`). One such fill is five 503s: under `run-5xx-ratio`'s
+  floor of 10 and `tasks-attempt-failures`' floor of 20.
+
+**Decision:**
+- **One JSON line per failed request.** `APIScout._make_request` writes
+  `scout_request_failed` (WARNING; `core/search_log`) beside the text line: `source` (the
+  scout's class name), `kind`, and `status` when the source answered. Kinds:
+  `auth_refused` (401, 403), `rate_limited` (429), `server_error` (5xx), `http_error`,
+  `timeout`, `connection`, `bad_body`, `other`; `HardcoverScout._graphql` adds
+  `not_graphql` for a 2xx JSON body with neither `data` nor `errors`, the one failure the
+  request layer cannot see. The kind comes from the response's status, or, when the
+  session's retries were spent on a 429 or 5xx, from the status in urllib3's
+  `too many <status> error responses` (the RetryError carries no response). A read timeout
+  is also retried, and after the last one `requests` raises a plain ConnectionError around
+  urllib3's MaxRetryError, never a ReadTimeout; the kind is `timeout` when that error's
+  reason is a timeout (review of PR #325: the first version called it `connection`). Never
+  the URL, a header, the error's text or the book asked for. Writing the line never changes
+  what the request answers.
+- **Which requests write it.** Those made through `_make_request`: every Hardcover request
+  and the Google Books search. Open Library and the ISBN cross-check go through
+  `_fetch_json`, which raises to its caller, and write no line.
+- **Two log-based metrics** (`infra/monitoring/log-metrics/`): `hardcover_request_failed`
+  (the lines whose `source` is `HardcoverScout`, label `kind`) and `edition_fill_gave_up`
+  (`edition_completion` lines with `status: gave_up`, label `reason`).
+- **Two PromQL policies**, each "more than 0 in the last hour", evaluated every 5 minutes,
+  on both resources, as `gemini-model-rerouted` is:
+  `hardcover-key-refused` (ERROR) on `kind="auth_refused"`, and `hardcover-fill-gave-up`
+  (WARNING) on `reason="hardcover_unavailable"`.
+- **Why a floor of one line.** For the key: a refused key is never expected, and December's
+  outage was three lines in three days. For the fill: the line is written on a fill's sixth
+  and last run, at least 310 s after its first (10 + 20 + 40 + 80 + 160 s between the runs),
+  when Hardcover does not answer that run. One line always says a reader's edition was left
+  empty, and as a rule that Hardcover did not answer for five minutes (the exception is
+  under the residuals).
+- **Why a rate limit does not page.** It is another `kind`, so the key alert cannot see it
+  however many requests are refused. It reaches the fill alert only by being there on a
+  fill's last run, which as a rule means it outlasted all 6. The burst of 2026-12-25 (one
+  minute) would not have; a paced sweep (about 4 requests a minute) does not cause one; an
+  import that keeps Hardcover over its 60 requests a minute for more than 5 minutes while a
+  fill waits can, and then an edition really is empty.
+
+**Alternatives considered:**
+- A metric or log-match policy on the existing text line -> rejected: it matches library
+  wording that an upgrade can change without a test failing, and cannot be filtered by kind
+  without more of the same.
+- One alert on any failed Hardcover request above a count -> rejected: on this service no
+  count separates a three-day outage (3 lines) from one large import (hundreds of
+  rate-limited lines in minutes).
+- The fill alert alone (the line PR #321 added) -> rejected as the only signal: it sees edition
+  fills, not the fast pass, imports or chat lookups, and a dead key would be noticed only when
+  a reader next chose a new format. Kept as the second alert because it is the one signal of
+  an outage that is not the key.
+- A log-match (`conditionMatchedLog`) policy on the new line -> rejected: it would work, but
+  the metric also gives a count by kind to chart (GH #322's rate-limit questions), and the
+  PromQL form is the one the Gemini alerts already use and the tests already check.
+- A scheduled probe that asks Hardcover something every hour, so an expired key is noticed
+  before anyone uses it -> not built: a new scheduled job or a second copy of the key in an
+  uptime check, for a gap that costs nothing until the first request is refused.
+- Raising the fill alert's floor so an import can never fire it -> rejected: one given-up
+  fill on a quiet day is exactly the case GH #322 records as unnoticed.
+
+**Consequences / residuals:**
+- **Nothing here has been applied.** The definitions are validated offline
+  (`test_monitoring_wiring.py`, `test_scout_request_log.py`); the Monitoring API is the only
+  validator of the metrics and queries. The alerts count nothing until both the code is
+  deployed and `infra/10-monitoring.sh` is applied (owner's go-ahead), and nothing before
+  that moment.
+- An expired key is noticed at the first refused request, not at the expiry. The email
+  follows that request by about 10 minutes (reasoned from the 5-minute evaluation, not
+  measured). A calendar reminder for the key's expiry date is the only thing that speaks
+  earlier (runbook).
+- **A given-up fill proves Hardcover failed its last run, not all six.** The endpoint writes
+  `gave_up` / `hardcover_unavailable` when the Cloud Tasks retry count is 5 and Hardcover
+  did not answer that run. The count includes redeliveries for any cause (a database error,
+  a run cut off at 300 s, and as far as is known an instance that was not up:
+  `api/internal.py`). So in the rare case that the five earlier deliveries failed on
+  something else, one rate-limited request on the sixth (four tries in about 6 s) fires the
+  alert. The fill's `source_unavailable` lines, one per run Hardcover failed, tell the two
+  apart; the runbook's first step lists them. The 5 minutes also stand on the queue's 10 s
+  minimum backoff (`infra/08-cloud-tasks.sh`).
+- Not seen by either alert: a failure Hardcover reports inside a GraphQL answer (HTTP 200
+  with `errors`, or `data: null`; still read as "no record", no line); a deployment with no
+  `HARDCOVER_API_KEY` (the scout asks nothing); a rate limit, timeout or outage that only
+  meets the fast pass (counted by kind, never paged); a fill given up for another cause
+  (counted under an empty `reason`); requests the operator tools make from a shell (their
+  lines go to that terminal); a 2xx body of exactly `{}` (not counted a second time).
+- An import that rate-limits Hardcover for more than five minutes can page through the fill
+  alert (above). GH #322's other items (pacing the import, honouring `Retry-After`, telling
+  the fast pass about an outage) are not part of this change.
+- The lines share stdout with `print`, which writes its text and its newline separately: a
+  line written by another thread between the two is glued to that text and is not parsed
+  as JSON, so it is not counted. This holds for every `core/search_log` line. It needs two
+  threads writing in the same instant, and each alert needs only one line counted.
+- A 403 is counted as `auth_refused`. Whether Hardcover ever answers 403 for something other
+  than the key is not known; the runbook's first step tests the key before replacing it.
+- The text line is unchanged, so for Google Books it still prints the request URL, which
+  carries that key, when a request fails (none in the 30 days read). Found here, not fixed
+  here.
+- Two more metric conditions when alert policies start to be billed (2027-09-01 at the
+  earliest): fourteen in all, about $4.90 a month.
+
 ### ADR-108: The eval can measure the reader profile: the switch is a setting it knows, with a candidate configuration, six made-up readers, nine cases, four counts and a free look before any paid run (2026-12-25)
 
-Numbering: ADR-106 (PR #290) is the highest on main when written, and ADR-107 is taken by
-open PR #325; renumber if the order changes.
+Numbering: written when ADR-106 was the highest on main and ADR-107 was taken by PR #325.
+ADR-107, ADR-109 and ADR-110 have since merged to main and open PR work uses ADR-111; this
+one keeps 108.
 
 **Context:**
 - GH #258, second PR (#324). ADR-103 put the rating-aware reader profile behind
@@ -6575,3 +6796,353 @@ open PR #325; renumber if the order changes.
   Executed in CI only: the statements `readers preflight` runs and its read-only sessions
   (`test_reader_profile_db.py`). Not executed anywhere: `readers preflight` as a command on a
   template, seeding, the hold-out variant, any run, any judge pass.
+
+### ADR-109: A work holding another book's details is rebuilt from a fresh scout under its own Author credits, through a reviewed report; contributors are never changed by it (2026-12-25)
+
+Numbering: ADR-107 is the highest on main; open PR #324 holds ADR-108. Renumber if another
+PR lands first.
+
+**Context:**
+- GH #230 (wider fault: works whose stored details came from the wrong record). Seventeen
+  works were found to be two books under one title: the right title, a reader's author, and
+  the year, description, genres, moods, ISBN and page count of a same-titled book by
+  someone else, and so presumably its tropes and style tags. The author-credit repair
+  (ADR-082) removes the wrong Author link from each; the details stay.
+- Nothing refreshes an existing work: `two_phase.enrich_fast` returns when the lookup finds
+  the work; tropes are only added; a deep pass is queued only for a work the app just
+  created (and `--requeue-unenriched` sweeps every unenriched work, unpaced); the edition
+  fill only fills, and never replaces a stored date.
+
+**Decision:**
+- `etl/work_rebuild.py` (`scripts/rebuild_work_details.py`), plan, report, apply, in the
+  series links backfill's shape (ADR-105): the operator names works by id; the dry run asks
+  Hardcover, Google Books and Open Library (the fast pass's catalog sources, never a model)
+  one at a time under each Author credit as stored (at most three, name order), keeps each
+  answer in a local checkpoint, paces Hardcover at 3 s (at least 2: 20 to 30 of the key's
+  60 a minute, which production shares), and writes a JSON report whose
+  recorded answers and tagged tokens are hashed together. `--apply --report <r>
+  --expect-report-sha256 <sha>` re-plans from the recorded answers, makes no request, and
+  refuses on any drift (advisory lock namespace 230; `work_contributors`, `work_tropes`,
+  `editions`, `edition_narrators` locked against writers).
+- **The safeguard**: a work is planned only when a source's record passes the wrong-book
+  guard AND lists the credit it was asked under (`ScoutManager.supporting`), Hardcover is
+  among those sources, every source answered, and the fresh record (the app's own
+  `ScoutManager.merge` of only the records behind the chosen credit, run offline on the
+  recorded answers) has a description and at least one genre (else `thin_record`, saying
+  which failed). A work with a twin (another work with exactly its title and a contributor
+  named exactly as one of its Author credits, which is how the deep pass's write finds its
+  work) or named in `detected_duplicates` is left alone in a class of its own. Otherwise
+  "left as it is", by class.
+- **What was read is what is applied**: the apply renders the report's reviewed sections from
+  its own plan and refuses unless the file holds exactly them; the recorded answers stay the
+  trusted input, pinned by the SHA-256 the dry run printed.
+- **The apply**, per rebuilt work: year, description, genres and moods become the fresh
+  record's; `deep_enriched_at` NULL; trope links deleted; the work's and its editions'
+  style rows deleted through the style service and its authors' blends recomputed; each
+  edition's ISBN, page count, length and date cleared and its narrator links deleted, the
+  rows kept. Everything deleted or overwritten is archived in the report.
+- **`--queue`**, a third step with the same report and SHA-256: one edition fill per cleared
+  edition still empty (every 30 s), then from 10 minutes after the last fill one deep pass
+  per work with no deep-pass stamp and no real trope link (every 60 s), through the app's
+  enqueue and Cloud Tasks settings. A change to the details after the apply is noted, not a
+  reason to hold the tasks back. Fills first, so an audiobook's narrators come from the catalog
+  before the deep pass's model is asked.
+
+**Decisions taken for the owner (the conservative option; alternatives named):**
+- **Contributors are never changed by the apply**; differences are report-only, with the
+  author-credit repair's `--remove-links` line. Alternative: remove stored non-Author links
+  the fresh record does not list and add the record's missing contributors. Rejected here:
+  a contributor change also touches author rows, their style rows and blends, which that
+  repair already handles under its own review.
+- **A line of the works file names no author.** Alternative: `<work_id> <author>` to scout
+  under. Rejected: it would judge "the right book" against the operator's string rather than
+  the catalog's credit; a wrong credit is corrected first, visibly.
+- **A field the fresh record lacks is cleared**, and listed under `cleared`. Alternative:
+  keep the stored value. Rejected: the stored value is the other book's.
+- **A work whose stored details already equal the fresh record is left alone**
+  (`already_matches`); any difference in the four fields is a rebuild. Alternative: rebuild
+  every found work (tropes and style re-scouted anyway), or require a large difference.
+  The operator drops a line to skip a work that differs only slightly.
+- **Series links are kept** and listed (`series_links_kept`) for the series links
+  backfill's corrections. Alternative: delete them with the details.
+- **Work and edition style notes are deleted and re-scouted**, never kept, even where one
+  may already describe the right book. Alternative: keep a style note the operator marks as
+  right. A deleted note is in the archive.
+- **Only the fresh record's records behind the chosen credit are merged**, stricter than the
+  app's merge (which also takes a record that lists nobody). Alternative: the app's merge
+  unchanged.
+- **A rebuild needs Hardcover behind the credit, a description and a genre** (review of PR
+  #328: Open Library alone with a year would have wiped a work). Alternative: any found record
+  with one field.
+- **A work that is probably already the right book is still rebuilt, but marked and listed**
+  (same year; 80% of the shorter description's words in the other). Alternative: skip it
+  silently. The operator drops its line.
+- **An edition with no format is not cleared** (no fill can refill it). Alternative: clear it
+  and leave it empty.
+- **A record that looks like another edition is left alone** (`possible_other_edition`;
+  second review of PR #328, after another tool matched a novel to its graphic-novel
+  adaptation): a creative role the work lacks (adapter, illustrator, artist, penciller, inker,
+  colourist, letterer; not translator, editor, narrator or cover artist, which the novel's
+  own editions carry; not a role the work already has, since the owner repaired those links),
+  a comics genre on the fresh record whatever the stored genres say (they are the suspect
+  details: a novel stored with its adaptation's details already carries "Comics"), or Hardcover's and Open Library's
+  first-publication years more than 2 apart (Google Books' date is a volume's). A works-file
+  flag, `accept-other-edition`, states that the work is that edition; it is hashed with the
+  inputs. Alternative: plan it and rely on the reviewer. It cannot see an abridgement or a
+  foreign edition with the same roles and genres.
+- **The thin gate reads Hardcover's own record**: it must supply a real description (40
+  characters and 6 words, no placeholder phrase), and one genre must be more than a broad
+  label (`tag_maps.CONDITIONAL_DROP` plus this tool's short list). Alternative: judge the
+  merged record, which Google Books alone could fill.
+- **A refusal of the reviewed sections names the work and field paths**, and the runbook lists
+  the harmless database changes that cause one; a new dry run from the checkpoint is free.
+- **`--queue` re-checks twins and `detected_duplicates` before each deep pass** and skips a
+  rebuilt work that is gone. A twin made after the queue step is still not seen.
+
+**Alternatives considered:**
+- Re-running `enrich_fast` for the work -> it returns at the lookup; changing it would change
+  every reader's add path.
+- Leaving the queueing to `--requeue-unenriched` and the edition sweep -> the first queues
+  the whole catalog's unenriched works at once with no report; the second plans only
+  reader-chosen editions. Kept as backstops in the runbook.
+- Deleting and re-creating the works -> reading history, To Read, suggestions and import rows
+  point at the work and edition ids.
+
+**Consequences / residuals:**
+- Between the apply and the deep pass a rebuilt work has no tropes; a reader's profile and
+  the Librarian's picks see it without them. About 45 minutes for 17 works with two editions
+  each at the defaults (arithmetic); a deep pass that finds nothing is retried for hours,
+  then given up and left to `--requeue-unenriched`; one over budget waits for the next UTC
+  day.
+- Cost (arithmetic): expected about $0.70 to $2.40 for 17 works; worst about $3 to $6 (an
+  empty deep pass runs up to nine times, each paid; `work.editions[0]` is unordered, so an
+  audiobook edition can add a model call each run; narrator rows the fills create become
+  style-scout subjects). A second `--queue` before the tasks ran doubles it.
+- Not made right: pitch text (`suggestions.justification`, `because_tropes`) about the other
+  book; tropes derive from title and author only; a style scout in flight that read the old
+  details can store after the apply and is then skipped by the re-scout; the queue audience
+  is not checked against the service's (GH #313); a Google Books 200 reply that is not JSON
+  reads as "no record".
+- The guard's own residual: two books with one title by authors of the same name pass it.
+  The report's side-by-side is the check.
+- A source that answers "no record" for a book it has makes the fresh record thinner; a
+  failed request is never read as "no record" (the work is `source_failed`).
+- The deep pass asks under the first Author credit the database returns, and for an
+  audiobook replaces the fill's length with its model's when it gives one (the app's
+  behaviour, GH #304).
+- **Not rehearsed**: unit tests executed; the Postgres round trip runs only in CI; nothing
+  has been run against a live source, a catalog copy, prod or the queue
+  (`docs/runbooks/work-rebuild-230.md`).
+
+### ADR-110: The owner's series rulings and series merges go in the backfill's corrections file and through its gate; four columns on `series` keep them (2026-12-25)
+
+Numbering: ADR-109 is the highest on main when written (PR #328); open PRs hold ADR-108.
+
+**Context:**
+- GH #300, slice 1. Design: `docs/superpowers/specs/2026-12-23-series-and-position-design.md`
+  ("What merging two series costs", "The operator's file"). The links backfill ran on prod on
+  2026-12-25 (441 series rows, 1,014 links). Its corrections file could set or remove one
+  link, never create, name, merge or dismiss a series row.
+- The owner's cases from the backfill's review: books whose sources did not agree and have no
+  row ("no_two_agree"); a series the label and Hardcover name differently; one series stored
+  twice (a label's own "Sinners" beside Hardcover's "Sinners Duet"; Hardcover's two "The Condor
+  Trilogy" rows and two "The Fallen" rows); rows that are not series for this catalog
+  (imprints such as "BookShots", lists, adaptations, typo rows, alternate orderings).
+- The owner's review (2026-12-25) also ruled out joining names that differ by a trailing Duet,
+  Duology, Trilogy, Saga or Series globally: of four groups it would join, one was wanted,
+  one an exact duplicate, one an umbrella and its arc ("Red Rising Saga" / "Red Rising"), one
+  two authors' series. Umbrellas and arcs are common in Hardcover (140 prod works in more than
+  one series) and must never be merged or offered for merging.
+- An independent review of PR #329 found the combinations wrong (a report that said "held
+  back" where the apply wrote; a crash on `link` + `merge` of one row; standing lines that
+  moved to a merge's survivor; a merge line that refused once applied) and a dismissal that
+  reached too far (by folded key, across authors, over Hardcover rows and over the owner's own
+  `link`). The decisions below are as fixed.
+- A second independent review found: a held-back answer that depended on the order of a
+  book's series (the writer asked about rows it had planned a moment earlier); two lines for
+  one link, one through a merged row, that never settled; a `name hardcover:X` that changed
+  meaning once an id-less survivor took X as its own; a `link` + `merge` + `not_a_series`
+  file that applied and then refused forever; a token that missed a row's merged ids; a live
+  read that never loaded the operator's row, so its stand-in could not fire. Fixed as below.
+
+**Decision:**
+- **One file, one gate.** The rulings are lines of the existing corrections file
+  (`etl/series_backfill.py`; `--corrections`, `--corrections-only`), recorded in the report's
+  hashed inputs (report format 2) and applied by the same SHA-256-pinned apply under the
+  tool's lock and the table lock, one statement a row, each refused unless it changes exactly
+  that row; the tokens carry every row and link as reviewed (a ruling's row in full,
+  `row_state`: names, keys, merged Hardcover ids and row ids, the owner's marks), so drift
+  refuses. A series is
+  named by row id or `hardcover:<id>`. Kinds, planned in this order after the corrections and
+  before any source's link: `restore`, `link`, `name`, `merge`, `not_a_series`. The file is
+  checked before any source is asked by planning it as the run will (`check_operator_file`).
+- **The file is kept and passed every time.** Once applied, the same file is never refused,
+  plans zero operations and changes nothing on every later run, FOR THE SHAPES
+  `test_series_rulings_settle.py` GENERATES (1,009 scenarios; CI also checks that the real
+  apply on Postgres leaves exactly the catalog the plan's in-memory `after` promises,
+  `test_series_rulings_db.py`). The shapes: each line kind (`set` on the book in the merge or
+  on another book, `remove`, `link`, `name`, `not_a_series`, `restore`) naming the row merged
+  away OR the row kept, by row id and by Hardcover id; either row with or without a Hardcover
+  id; the book in the kept row at the same place, another place or not at all, and in a third
+  row besides; with and without a recorded Hardcover answer filing it under the merged id;
+  the other book by the same or another author; the merge line added with the other line, after
+  it, or before it. Also: `remove W A` + `remove W B` + `merge A into B` (one file, or after the
+  first removal); chains of two and three merges, in order or in reverse, in one file or one
+  run each, with a `link` through the first merged id; remove + merge + name, and link + merge
+  + set on another book. Not generated: more than one merge into one row at once beside other
+  kinds, merges across authors' books, and the residuals below. A merge records the merged row's id (`merged_series_ids`)
+  beside its Hardcover ids (`alias_hardcover_ids`, which keeps the id a survivor with none took
+  as its own), and "through a merged id" is read from that record, never from which id the row
+  carries now. **The one rule for a line that names a merged-away row**, per kind:
+  - `merge`: when both its rows already were one live row before this run, it is in force
+    (`merge_in_force`; so are both lines of a chain "A into B", "B into C" once applied); a new
+    line naming the row to keep through a merged id while the other row is still its own is
+    refused, and so are two lines of one file that fold rows into each other. Merge lines are
+    planned in the order a chain needs (`_merge_order`), whatever their order in the file.
+  - `link`: goes to the surviving row (`via_merged_id`, and a note in the report).
+  - `set`: acts on the surviving row (`via_merged_row`).
+  - `remove`: plans nothing and holds nothing back (`superseded_by_merge`): "not in A" says
+    nothing about the survivor, and followed there it deleted the book's right link to the
+    survivor on the run after the merge and kept the sources from writing it again (the third
+    review). In the run that applies the merge, a removal of the merged row holds nothing back
+    from the links plan either, so that run plans what the next one will. Because it holds
+    nothing back, a links run may put the book back in the kept row through the merged
+    Hardcover id or name: the dry run says so on that link, under
+    `report_only.relinked_after_merge` and on the removal's own entry, naming the `remove` line
+    and the id the link arrived by, and the superseded entry says how to keep the book out
+    (`remove <work> <kept row>`, which may stand in the same file as the merge: a removal of a
+    row the file merges away is no second word in the duplicate check).
+  - A line naming the row KEPT is planned as on any live row; a `remove` of a work from the
+    kept row wins over the same file's merge: the merged row's link of that work is dropped,
+    not moved in (`merge_drop_link` with `removed_by_file`, `dropped_by` in the report).
+  - `name`, `not_a_series`, `restore`: plan nothing (`superseded_by_merge`: they were about
+    another row; the owner names the survivor by its own id if he means it).
+  Two lines about one work's link to one row (`set`, `remove`, `link`) refuse the file, even
+  when they agree, compared by the row each reaches once the file's merges are planned
+  (`_one_line_per_link`); the error names both lines. Merge lines that lead back to where they
+  started refuse the file.
+- **`link <work> <hardcover:ID|-> <place> <name>`** writes an operator's link, creating the row
+  (marked as the owner's name, id a UUIDv5 of work and key) when none exists. Refused only
+  when the row it resolves to is dismissed. The STORED operator's link stands in for the
+  work's label of the same series (the same key, or the same but for a trailing kind word):
+  that label writes nothing, in the backfill and in the live writer
+  (`service.stood_in_by_operator`); a label of another series is linked as always. The live
+  writer's read (`service.load_catalog`) loads, beside the rows found by Hardcover id, key or
+  alias, the rows of the work's own operator links: a label "Ember Vow" has another key than
+  "Ember Vow Duet" (the key keeps "Duet"), and without that row the stand-in could not fire.
+- **`name <series> <name>`**: name and key become the owner's, the old key an alias, the
+  Hardcover id stays; `owner_named_at` makes a later adoption keep the name. Refused when
+  another row of the same author already answers to the new key (merge instead).
+- **`merge <A> into <B>`**: every link moves (one kept where a work is in both at one place,
+  by `series_link_merge.merge_operation`); A's keys, Hardcover ids and row ids become B's
+  (A's Hardcover id B's own when B has none, still listed in B's `alias_hardcover_ids`); A
+  is deleted. Not planned (`merges_blocked`) when
+  a work is at different places in the two, when both rows carry Hardcover ids and share a
+  work (an umbrella and its arc), or when a row is dismissed. No override.
+- **`not_a_series <series>`** deletes every link to the row (listed in full for an undo) and
+  keeps the row, marked. What it holds back from then on, exactly (`service.ruled_out_row`):
+  a link carrying a Hardcover id the row holds (its own or merged); a dismissed row WITH a
+  Hardcover id holds back nothing by name; a dismissed row with NO Hardcover id holds back a
+  link whose name is its name, compared as written with case and spacing ignored
+  (`service.same_plain_name`, never the folded key), from any author's book, unless the link
+  would be written to a live row of that book's author answering to its key: for a label link
+  any such row (R2), for a Hardcover link only one with no Hardcover id, which it adopts (R4).
+  A live row with a Hardcover id of its own is not where a link of another id goes, so it
+  lets nothing through (else storing "The Foo" (556) let "Foo" (555) past a dismissed "Foo" on
+  the next run). Asked of the rows as loaded, never of rows the same call planned, so the
+  backfill's report and its operations agree (one order-dependence is left; see residuals). It never blocks a `link` ruling to another row nor Hardcover adopting a live row. The report says it per row in one sentence
+  (`holds_back`) and lists the rows sharing its key or name (`related_rows`). `restore` clears
+  the mark; the links come back from the sources at the next dry run. A file that links a work
+  to a row and dismisses it refuses, also when it links to a row the same file merges into
+  the dismissed one.
+- **The live writer** finds a row by a merged Hardcover id, applies the same `ruled_out_row`
+  and stand-in rules, keeps an owner's name on adoption, and, once its writes hold the tables
+  (`LOCK TABLE series, work_series IN ROW EXCLUSIVE MODE`, within its 3-second bound), asks
+  again which target rows are dismissed and drops their links: a dismissal applied while it
+  waited (the review's race). A write that plans nothing takes no table lock and waits for
+  nothing. The fast pass never re-writes series for a work it finds
+  existing; persist can, when its own duplicate re-check resolves an existing work, and then
+  the same rules apply.
+- **Migration `f2a3b4c5d6e7`** (additive, four columns on `series`):
+  `alias_hardcover_ids integer[] NOT NULL DEFAULT '{}'`, `owner_named_at`, `not_a_series_at`
+  (timestamptz, NULL = no ruling), `merged_series_ids uuid[] NOT NULL DEFAULT '{}'`. Migrate
+  before merge (ADR-058). Rule 11: the works merge reads none of them (runs before and after);
+  the write path stores a book without its series, with a warning, without them; the backfill
+  refuses without them. Tested by downgrading to `e1f2a3b4c5d6`. `etl/work_rebuild.py` (PR
+  #328) counts `work_series` rows with explicit columns and is unaffected.
+- **Report-only lists** for the rulings, nothing planned from them: `merge_candidates`
+  (`same_name`: one key and an author in common, unless both rows carry Hardcover ids and
+  share a work; `name_with_kind_word`: a row Hardcover does not know whose key equals another
+  row's of the same author once a trailing duet/duology/trilogy/quartet/saga/series is
+  dropped; never across authors) and `dismissal_candidates` (`no_position`, `alternate_order`
+  when the name says so and another row holds more than half of its works, `no_work`). Each
+  listed row carries its id, name, Hardcover id, Author credits, number of works and the rows it
+  shares works with, and each entry the exact line to rule it. The owner's rulings of
+  2026-12-25 these serve: duplicates are merged; edition, adaptation and alternate-order rows
+  are dismissed, keeping the plain row; an alternate-order row with no plain counterpart is
+  kept and renamed; umbrellas and their arcs stay.
+- Rows with no work are never deleted by the tool (only a merge deletes a row); they are listed.
+- **The narrow kind-word rule (the owner, 2026-12-25).** In `series/compare.find_disputes`, so
+  the live write path and the backfill share it: a book's own label entry and one of
+  Hardcover's links for THAT book agree when their keys differ only by one trailing Duet,
+  Duology, Trilogy, Quartet, Saga or Series (`names.AGREEING_KIND_WORDS`) AND the place is
+  EQUAL. What it changes: it is asked only when the keys differ, and the key already drops a
+  trailing Series, Saga, Trilogy, Duology or Quartet, so in practice it adds "Duet" and stacked
+  words ("Saga Series"), at equal positions only (a label's "#0" against Hardcover's 0.5 stays
+  a dispute; so does a Hardcover link with no position). Pairs whose keys match keep the old
+  rule, so no pair that agreed before now disagrees. Hardcover's link is stored under
+  Hardcover's name; nothing else uses the rule.
+
+**Alternatives considered:**
+- A second tool for rulings: rejected; the corrections file and gate already do exactly this
+  review, and one file keeps one record of the owner's word.
+- Keeping merged ids by leaving the merged row as a pointer: rejected; it needs columns all
+  the same and leaves a row that is not a series.
+- A dismissal by folded key or for every name of a Hardcover row (the first version): too far
+  reaching (the review's probes held back a live "Condor" and another author's "Condor Series").
+- Keeping a dismissed row's links and filtering every reader: rejected; the works merge and
+  every later slice would each need the filter.
+- A `take hardcover` / `take label` ruling (the design's wording): not built; a `link` line
+  gives the links themselves.
+
+**Residuals:**
+- After a dismissal of a Hardcover row, a label of its name makes an id-less row of its own
+  (listed as `series_created` and, if it holds no position, as a dismissal candidate); the
+  owner dismisses that row by name if he wants the label held back too.
+- A dismissal of an id-less row holds back its exact name for every author without a live row
+  of that name, a legitimate other series of that exact name included (listed under
+  `held_back_not_a_series`).
+- A merge carries no order decision (nothing writes one yet) and not the merged row's
+  `main_books_count`.
+- `compare.find_disputes` compares a label with Hardcover by key, not a row's aliases: after a
+  `name`, a label of the owner's name beside Hardcover's other name is still a dispute.
+- The file's early check runs without the sources' answers; a line that could only fail
+  against an answer would refuse after the asking (none is known).
+- Two Hardcover links of one book whose keys are equal, neither id held by a row, beside one
+  live id-less row of the author and a dismissed id-less row of their name: both pass the
+  dismissal (the live row lets a Hardcover link through when it would adopt it); the first in
+  order adopts the live row and the second creates a row of the dismissed name. Which id the
+  live row takes depends on the order. Not fixed: a fix belongs in the adoption rule (R4),
+  whose first-come order predates the rulings. The new row is listed under `series_created`.
+- An id-less `link` line (`-`) whose row has no Hardcover id does not stand in for a Hardcover
+  link of ANOTHER name for the same book ("Deadly Divine Duet" beside Hardcover's "Deadly
+  Divine", 900): a links run makes a second row. A run with answers warns
+  (`report_only.ruled_series_hardcover_knows`, with the `hardcover:<id>` line to write); a
+  corrections-only run asks no source and cannot.
+- A database merged by the code before this review's change (an adopted Hardcover id not kept
+  in the survivor's `alias_hardcover_ids`) would refuse a later `merge ... hardcover:<that id>`
+  line. None exists: prod has no ruling applied (`rulings in force: 0` at A3).
+- A live write that read the catalog just before a merge apply committed links to the deleted
+  row and fails on the foreign key inside its savepoint: the book is stored without ANY of its
+  series links for that add, not only the one to the merged row (logged), and the next dry run
+  links it.
+- The live writer's re-check under the lock asks about the EXISTING rows it writes to. A new
+  row it creates for a name that an id-less dismissal committed while it waited is created and
+  linked: a live row of the dismissed name, which the owner dismisses in turn (or removes the
+  link).
+- A ROLLBACK of the code after rulings were applied erodes them: the old writer re-creates a
+  merged row for a merged Hardcover id (two rows can then hold one Hardcover id: one as its own,
+  one as an alias) and links books to dismissed rows. The runbook's rollback section says how to
+  find both.
+- The merge line a candidate list proposes picks a survivor by a fixed rule (Hardcover's row,
+  else more works, else the lower id); the owner may write the line the other way round.

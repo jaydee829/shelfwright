@@ -59,7 +59,8 @@ plan (read 2026-12-24; not measured). The dry run spaces its requests `--request
 seconds apart (default 1.2), stops before it would pass `--max-requests` (default 3000, for
 ONE run: two runs on a day can pass the day's limit, and the key is the app's own, so both
 limits are shared with production), and stops after `--stop-after-failures` works in a row
-fail. A credit costs two requests and at worst four (`WORST_REQUESTS_PER_CREDIT`). Every answer is appended to `--checkpoint`, a
+fail. A credit costs two requests, three when Hardcover's first search page lacks the book
+(GH #230), and at worst five (`WORST_REQUESTS_PER_CREDIT`). Every answer is appended to `--checkpoint`, a
 local JSON-lines file, and flushed to disk before the next request, so a run that dies or
 stops keeps what it fetched: the same command with the same checkpoint asks only what is
 missing. A failed answer is not kept as final and is asked again. A kept answer is used only
@@ -103,6 +104,52 @@ alone, and a link the operator removed is not planned again while the file names
 database cannot record "not in this series", so the file is the record: pass it to every
 later dry run (the runbook says where it is kept).
 
+THE OWNER'S RULINGS (ADR-110), in the same file and through the same gate. A series is named
+by its row id or as ``hardcover:<id>`` (the row holding that id, its own or one a merge folded
+in, so the line still names it after a merge):
+
+    link <work_id> <hardcover:ID | -> <place> <name>   the work is in this series at this place;
+        the row is found as the writer finds it, and CREATED under the owner's name when none
+        exists (a book whose sources did not agree, a work Hardcover does not know). The stored
+        operator's link then stands in for the work's label OF THAT SERIES (the same key, or
+        the same but for a trailing kind word): `service.stood_in_by_operator`, read from the
+        database, so a run without the file does the same. Through a merged Hardcover id the
+        link goes to the surviving row, and the report says so
+    name <series> <name>                 the owner's name; the old key becomes an alias, the
+        Hardcover id stays, and no adoption renames it back
+    merge <series> into <series>         every link moves; one link is kept where a work is in
+        both at one place (the works merge's rule); the merged row's keys and Hardcover ids
+        become the survivor's aliases, and the row is deleted. NOT planned (listed under
+        `merges_blocked`) when a work is at different places in the two, when both rows
+        carry Hardcover ids and share a work (an umbrella and its arc), or when a row is
+        ruled not a series
+    not_a_series <series>                every link to the row is deleted and the row is kept,
+        marked. What it holds back from then on (`service.ruled_out_row`): a row with a
+        Hardcover id, links by those ids only; a row with none, links of its exact name (case
+        and spacing aside) unless the link would be written to a live row of the book's
+        author of that key (a Hardcover link: only one with no Hardcover id). It never
+        blocks a `link` ruling to another row. A file that links a work to the row, directly
+        or through a row the same file merges into it, refuses. The report says it in a sentence per row
+        (`holds_back`) and lists the rows that share its key or name (`related_rows`)
+    restore <series>                     the undo of not_a_series; the links come back from the
+        sources at the next dry run
+
+Kinds are planned in that order (restore first), after the corrections and before any source's
+link. A line already in force plans nothing, and a merge records the merged row's id
+(`merged_series_ids`) as well as its Hardcover id, so the file is kept and passed every time:
+a line that names a merged row by either id reaches the survivor. A `merge` line is then in
+force (as is every line of an applied chain), a `link` and a `set` act on the survivor (the
+report says so), and a `remove`, `name`, `not_a_series` or `restore` line through a merged
+id plans NOTHING (`superseded_by_merge`: it was about another row; a `remove` followed to the
+survivor deleted the book's right link there); "through a merged id" is read from `alias_hardcover_ids`, which
+keeps the id a survivor with none took as its own, so a line never changes meaning after the
+merge. Merge lines that lead back to where they started refuse the file, and so do two lines
+about one work's link to one row, compared by the row each reaches once the file's merges are
+planned (`_one_line_per_link`).
+Two report-only lists serve the rulings and plan nothing: `merge_candidates` and
+`dismissal_candidates`. Rows with no work are listed there and never deleted (only a merge
+deletes a row).
+
 THE GATE (CLAUDE.md rules 6 and 7). The dry run reads in a REPEATABLE READ, READ ONLY
 transaction and closes it before the first request: no session is open during any request
 (ADR-059). When the sources have answered it reads the catalog again, the same way, and
@@ -125,7 +172,7 @@ after 60 seconds; and the live write path waits at most `service.SERIES_LOCK_WAI
 lock, then stores its book without links and says so in one warning.
 
 SCHEMA. Runs against the schema at head: it needs the tables of migration `e1f2a3b4c5d6`
-and refuses without them. It is not a migration gate, so there is no earlier schema it must
+and the rulings columns of `f2a3b4c5d6e7`, and refuses without either. It is not a migration gate, so there is no earlier schema it must
 tolerate (CLAUDE.md rule 11). Every statement names its columns; both series tables are
 read as Core tables and written only through `series/service.py`, their only writer.
 
@@ -170,8 +217,15 @@ Residuals, named so nobody assumes otherwise:
   the same checkpoint it costs no request.
 - The checkpoint is a plain local file. Its answers are copied into the report, where they
   are hashed and reviewed; an answer kept for weeks is as old as its `asked_at` says.
-- Pairs of series that share most of their books, the "does order matter" flag, the series
-  merge, the owner's rulings on `no_two_agree` books and the retitle are not in this tool.
+- Pairs of series that share most of their books (beyond the alternate-order list), the
+  "does order matter" flag and the retitle are not in this tool.
+- Rulings: a merge does not carry an order decision (nothing writes one yet) nor the merged
+  row's `main_books_count`; a `name` does not change how `compare.find_disputes` compares a
+  label with Hardcover (by key, not by a row's aliases), so a label of the owner's name beside
+  Hardcover's other name is still a dispute, settled or listed as before; the corrections
+  file is checked before any source is asked by planning it as the run will
+  (`check_operator_file`), but without the sources' answers, so a line that only fails
+  against an answer (none is known today) would still refuse after the asking.
 """
 
 from __future__ import annotations
@@ -197,7 +251,7 @@ from sqlalchemy.orm import Session
 
 from agentic_librarian.db.models import Author, StyleScoutRecord, Work, WorkContributor
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.etl import merge_repair, report_store
+from agentic_librarian.etl import merge_repair, report_store, series_link_merge
 from agentic_librarian.etl.merge_repair import (
     LOCK_TIMEOUT,
     READ_ONLY_SNAPSHOT,
@@ -216,14 +270,15 @@ from agentic_librarian.etl.merge_repair import (
 from agentic_librarian.etl.style_rescout import database_label
 from agentic_librarian.scouts import open_library
 from agentic_librarian.scouts.errors import SourceUnavailableError
-from agentic_librarian.scouts.metadata_scout import ScoutManager
+from agentic_librarian.scouts.metadata_scout import HARDCOVER_LOOKUP_VERSION, ScoutManager
 from agentic_librarian.scouts.record_guard import contributor_names, judge_record
 from agentic_librarian.series import compare, names, service
 from agentic_librarian.series.names import OPERATOR, TITLE_LABEL, SeriesLink
 from agentic_librarian.series.service import SERIES, WORK_SERIES, AddLink, AdoptSeries, CreateSeries, SeriesRow
 
 TOOL_NAME = "series-links-backfill-300"
-FORMAT_VERSION = 1
+# 2: the inputs carry the owner's rulings (ADR-110). A version 1 report is refused: plan again.
+FORMAT_VERSION = 2
 CHECKPOINT_VERSION = 1
 AUTHOR_ROLE = "Author"
 
@@ -242,10 +297,11 @@ IDLE_TIMEOUT = text("SET LOCAL idle_in_transaction_session_timeout = '60s'")
 
 ASK_FORMAT = "ebook"
 MAX_CREDITS = 3
-# One credit costs the search and the book request, and at worst two more book requests:
-# the scout asks again without the editions that have no language (GH #304), and again
-# without the series part. test_series_backfill_run.py pins this to the scout's own chain.
-WORST_REQUESTS_PER_CREDIT = 4
+# One credit costs the search and the book request; a second search when the first page does
+# not hold the book by its own title and the author (GH #230); and at worst two more book
+# requests: the scout asks again without the editions that have no language (GH #304), and
+# again without the series part. test_series_backfill_run.py pins this to the scout's own chain.
+WORST_REQUESTS_PER_CREDIT = 5
 DEFAULT_REQUEST_INTERVAL = 1.2
 DEFAULT_MAX_REQUESTS = 3000
 DEFAULT_STOP_AFTER_FAILURES = 3
@@ -364,7 +420,7 @@ CLASSES = {
         "two titles, or a wrong match.",
         "same_key_rows": "Series rows of one name (key), at least one of them unknown to Hardcover, that "
         "hold books of one author: one series stored twice. A work linked to one is not linked to the "
-        "other. For the series merge (a later PR).",
+        "other. For a merge ruling (ADR-110).",
         "label_between_series": "Works Hardcover does not know (or lists no series for) whose label names a "
         "series the author has TWO Hardcover series for (names that fold to one key). Nothing says which is "
         "meant: not linked (linked_to is null). A correction can link it once the owner has decided. A work "
@@ -374,7 +430,31 @@ CLASSES = {
         '(", Dowser #1", "(Lunar Chronicles Book 3)"). No link is planned from them.',
         "style_note_says_otherwise": "Works with planned links whose stored style-scout note names another "
         "series, another position or none. Model text: a cross-check only.",
-        "suppressed_by_correction": "Links not planned because the corrections file removes them.",
+        "suppressed_by_correction": "Links not planned because the corrections file removes them, or because a "
+        "link ruling for the work stands in for its title's label (a link without a Hardcover series id).",
+        "held_back_not_a_series": "Links the sources give to a series the owner ruled is not a series (by its "
+        "Hardcover id, or by its name for any author's book). Never written.",
+        "ruled_series_hardcover_knows": "A warning, nothing refused: a link line without a Hardcover id "
+        "(`-`) whose row has none, for a work Hardcover files under a series the file does not link it to. A "
+        "later links run then makes a second row for Hardcover's series beside the owner's; if they are one "
+        "series, write the line with hardcover:<id>.",
+        "relinked_after_merge": "Links this plan writes from a work to a kept row through a Hardcover id or a "
+        "name a merge folded into it, while the file removes that work from the merged row: that removal is "
+        "superseded by the merge and holds nothing back. To keep the book out, add a remove line naming the "
+        "kept row.",
+        "merges_blocked": "Merge rulings not planned: a work sits at different places in the two rows (two "
+        "volumes, or a compilation beside a single volume); both rows carry Hardcover ids and share a book (an "
+        "umbrella series and its arc, which Hardcover lists as two); or a row is ruled not a series. Correct a "
+        "wrong link with a set or remove line, then plan again.",
+        "merge_candidates": "Pairs of rows that look like one series, for the owner's merge rulings (nothing is "
+        "planned from this list). same_name: one key and an author in common, unless both carry Hardcover ids "
+        "and share a book (an umbrella and its arc). name_with_kind_word: a row Hardcover does not know whose "
+        "key equals another row's of the same author once a trailing duet, duology, trilogy, quartet, saga or "
+        "series is dropped. Never across authors.",
+        "dismissal_candidates": "Rows that may not be series for this catalog, for the owner's not_a_series "
+        "rulings (nothing is planned from this list): no_position (no link has a position: an imprint or a "
+        "universe), alternate_order (the name marks another ordering, and another row holds more than half of "
+        "its works), no_work (no work is linked; this tool never deletes such a row).",
         "stale_answers": "Recorded answers that no longer match the work.",
         "not_asked": "Work ids with no recorded answer.",
     },
@@ -388,17 +468,60 @@ UPGRADE_LINK = "upgrade_link"
 CORRECT_LINK = "correct_link"
 ADD_OPERATOR_LINK = "add_operator_link"
 REMOVE_LINK = "remove_link"
-OPERATIONS = (CREATE_SERIES, ADOPT_SERIES, LINK, UPGRADE_LINK, CORRECT_LINK, ADD_OPERATOR_LINK, REMOVE_LINK)
+# The owner's rulings (ADR-110). A `link` ruling's link is an ADD_OPERATOR_LINK or a
+# CORRECT_LINK, as a correction's is.
+CREATE_RULED_SERIES = "create_ruled_series"
+NAME_SERIES = "name_series"
+MERGE_MOVE_LINK = "merge_move_link"
+MERGE_DROP_LINK = "merge_drop_link"
+# In a merge_drop_link token, where the kept row's link would be: there is none, because the
+# file's own `remove` of that work from the kept row is why the merged link is dropped.
+REMOVED_BY_FILE = "removed_by_file"
+MERGE_REPLACE_LINK = "merge_replace_link"
+MERGE_SERIES = "merge_series"
+UNLINK_NOT_A_SERIES = "unlink_not_a_series"
+NOT_A_SERIES = "not_a_series"
+RESTORE_SERIES = "restore_series"
+OPERATIONS = (
+    CREATE_SERIES,
+    ADOPT_SERIES,
+    LINK,
+    UPGRADE_LINK,
+    CORRECT_LINK,
+    ADD_OPERATOR_LINK,
+    REMOVE_LINK,
+    CREATE_RULED_SERIES,
+    NAME_SERIES,
+    MERGE_MOVE_LINK,
+    MERGE_DROP_LINK,
+    MERGE_REPLACE_LINK,
+    MERGE_SERIES,
+    UNLINK_NOT_A_SERIES,
+    NOT_A_SERIES,
+    RESTORE_SERIES,
+)
 
 AMBIGUOUS_NOTE = (
-    "If the records are one book entered twice at Hardcover, nothing in this tool links the work: a correction "
-    "needs the series row to exist, and a series row is created only when another work is linked to that "
-    "series (the rulings file of a later PR will be able to)."
+    "If the records are one book entered twice at Hardcover, a `link` ruling in the corrections file links the "
+    "work, and creates its series row when none exists (ADR-110)."
 )
 
 SET = "set"
 REMOVE = "remove"
 COMPILATION = "compilation"
+
+# The kinds of ruling, in the order a plan takes them (whatever the order of the lines): a
+# restore first (a link may then name the row), then links (they may create the row a name
+# or a merge names by its Hardcover id).
+RESTORE_RULING = "restore"
+LINK_RULING = "link"
+NAME_RULING = "name"
+MERGE_RULING = "merge"
+NOT_A_SERIES_RULING = "not_a_series"
+RULING_KINDS = (RESTORE_RULING, LINK_RULING, NAME_RULING, MERGE_RULING, NOT_A_SERIES_RULING)
+HARDCOVER_REF = "hardcover:"
+NO_SERIES_ID = "-"
+INTO = "into"
 
 _NEW_SERIES_NAMESPACE = UUID("6f1c2f0e-3d0b-5a50-9d53-300000000300")
 _PLACE_RANGE = re.compile(r"^(\d+(?:\.\d+)?)-(\d+(?:\.\d+)?)$")
@@ -769,24 +892,65 @@ class Correction:
 
 
 @dataclass(frozen=True)
+class Ruling:
+    """One of the owner's rulings in the corrections file (ADR-110).
+
+    A series is named by its row id or as ``hardcover:<id>`` (the row holding that Hardcover
+    series id, its own or one a merge folded in); the second survives a merge.
+
+    Attributes:
+        kind: LINK_RULING, NAME_RULING, MERGE_RULING or NOT_A_SERIES_RULING.
+        series: For a link, ``hardcover:<id>`` or ``-`` (a series Hardcover does not know);
+            for a name or a "not a series", the row; for a merge, the row that is merged away.
+        work_id: For a link, the work.
+        place: For a link, as for a correction's `set`: "3", "2.5", "1-3" or "-".
+        name: For a link, the series' name (used when its row is created); for a name, the
+            owner's name for the row.
+        into: For a merge, the row that stays.
+    """
+
+    kind: str
+    series: str = NO_SERIES_ID
+    work_id: str = ""
+    place: str = "-"
+    name: str = ""
+    into: str = ""
+
+    def to_json(self) -> list[str]:
+        return [self.kind, self.series, self.work_id, self.place, self.name, self.into]
+
+    def line(self) -> str:
+        if self.kind == LINK_RULING:
+            return f"{LINK_RULING} {self.work_id} {self.series} {self.place} {self.name}"
+        if self.kind == NAME_RULING:
+            return f"{NAME_RULING} {self.series} {self.name}"
+        if self.kind == MERGE_RULING:
+            return f"{MERGE_RULING} {self.series} {INTO} {self.into}"
+        return f"{self.kind} {self.series}"  # not_a_series, restore
+
+
+@dataclass(frozen=True)
 class PlanInputs:
     """What was decided at dry-run time; recorded in the report and re-used by the apply.
 
     Attributes:
         answers: What the sources said, per work asked about.
         corrections: The operator's corrections.
-        scope: LINKS (the backfill, with any corrections) or CORRECTIONS_ONLY.
+        scope: LINKS (the backfill, with any corrections and rulings) or CORRECTIONS_ONLY.
+        rulings: The owner's rulings, in the file's order.
     """
 
     answers: tuple[Answer, ...] = ()
     corrections: tuple[Correction, ...] = ()
     scope: str = LINKS
+    rulings: tuple[Ruling, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
             "scope": self.scope,
             "answers": [answer.to_json() for answer in sorted(self.answers, key=lambda a: a.work_id)],
             "corrections": [item.to_json() for item in self.corrections],
+            "rulings": [item.to_json() for item in self.rulings],
         }
 
 
@@ -937,6 +1101,33 @@ def series_signature(row: SeriesRow) -> str:
     return f"{row.hardcover_series_id if row.hardcover_series_id is not None else '-'}|{row.match_key}|{row.name}"
 
 
+def row_state(row: SeriesRow) -> str:
+    """A series row in full, for a ruling's token: `series_signature`, its alias keys, the
+    Hardcover ids and row ids merged into it, and the owner's marks. Any change to the row
+    changes it."""
+    return "|".join(
+        (
+            series_signature(row),
+            ",".join(row.alias_keys) or "-",
+            ",".join(str(number) for number in row.alias_hardcover_ids) or "-",
+            ",".join(str(merged) for merged in row.merged_ids) or "-",
+            "owner_named" if row.owner_named else "-",
+            "not_a_series" if row.not_a_series else "-",
+        )
+    )
+
+
+def _row_json(row: SeriesRow) -> dict[str, Any]:
+    return {
+        "series_id": str(row.id),
+        "name": row.name,
+        "match_key": row.match_key,
+        "alias_keys": list(row.alias_keys),
+        "hardcover_series_id": row.hardcover_series_id,
+        "alias_hardcover_ids": list(row.alias_hardcover_ids),
+    }
+
+
 class _State:
     """The catalog as the plan's operations leave it, one work after another: what the
     writer would find if each work were written in turn."""
@@ -955,6 +1146,9 @@ class _State:
             self.rows[row.id] = replace(row, author_keys=self._authors(row.id))
         self.created: set[UUID] = set()
         self._by_key: dict[str, list[UUID]] | None = None
+        # (work, row id as written) -> line, for every `remove` of the file: to say when the
+        # links plan relinks a work to the row a removed row was merged into.
+        self.file_removes: dict[tuple[str, UUID], str] = {}
 
     def set_row(self, row: SeriesRow) -> None:
         """Add a row, or replace one whose name, key or Hardcover id changed."""
@@ -990,6 +1184,12 @@ class _State:
         self.members[series_id].discard(work_id)
         self.rows[series_id] = replace(self.rows[series_id], author_keys=self._authors(series_id))
 
+    def remove_row(self, series_id: UUID) -> None:
+        """A row a merge deletes; its links are already gone."""
+        del self.rows[series_id]
+        self.members.pop(series_id, None)
+        self._by_key = None
+
     def catalog(self, works: Mapping[str, WorkRow]) -> Catalog:
         """The state as a catalog: what `load_catalog` would read once the plan is applied."""
         return Catalog(
@@ -1014,22 +1214,33 @@ class _State:
         return new_id
 
 
-def _operator_link(row: SeriesRow, correction: Correction) -> SeriesLink:
-    """The link a `set` correction writes."""
+def _place_of(place: str, what: str) -> tuple[Decimal | None, Decimal | None, str | None]:
+    """A place as written in the corrections file ("3", "2.5", "1-3" or "-"): the position,
+    its end, and the text as written.
+
+    Raises:
+        PlanError: Not a place, out of range, or a range that does not end after it starts.
+    """
     position = end = None
     written: str | None = None
-    if found := _PLACE_RANGE.match(correction.place):
+    if found := _PLACE_RANGE.match(place):
         position, end = names.to_position(found[1]), names.to_position(found[2])
-        written = correction.place
-    elif _PLACE_SINGLE.match(correction.place):
-        position = names.to_position(correction.place)
-        written = correction.place
-    elif correction.place != "-":
-        raise PlanError(f"correction {correction.line()!r}: the place must be a number, a range (1-3) or -")
+        written = place
+    elif _PLACE_SINGLE.match(place):
+        position = names.to_position(place)
+        written = place
+    elif place != "-":
+        raise PlanError(f"{what}: the place must be a number, a range (1-3) or -")
     if written is not None and position is None:
-        raise PlanError(f"correction {correction.line()!r}: the position is out of range")
-    if _PLACE_RANGE.match(correction.place) and (end is None or position is None or end <= position):
-        raise PlanError(f"correction {correction.line()!r}: a range must end after it starts")
+        raise PlanError(f"{what}: the position is out of range")
+    if _PLACE_RANGE.match(place) and (end is None or position is None or end <= position):
+        raise PlanError(f"{what}: a range must end after it starts")
+    return position, end, written
+
+
+def _operator_link(row: SeriesRow, correction: Correction) -> SeriesLink:
+    """The link a `set` correction writes."""
+    position, end, written = _place_of(correction.place, f"correction {correction.line()!r}")
     return SeriesLink(
         name=row.name,
         key=row.match_key,
@@ -1056,20 +1267,75 @@ def _validate(catalog: Catalog, inputs: PlanInputs) -> None:
             raise PlanError(f"correction {correction.line()!r}: the action must be {SET} or {REMOVE}")
         if correction.work_id not in catalog.works:
             raise PlanError(f"correction {correction.line()!r}: no such work")
-        if UUID(correction.series_id) not in rows:
+        found = _row_by_id(rows.values(), UUID(correction.series_id))
+        if found is None:
             raise PlanError(f"correction {correction.line()!r}: no such series row")
         if correction.action == SET:
-            _operator_link(rows[UUID(correction.series_id)], correction)
+            _operator_link(found[0], correction)
         if (correction.work_id, correction.series_id) in seen:
             raise PlanError(f"correction {correction.line()!r}: this work and series are listed more than once")
         seen.add((correction.work_id, correction.series_id))
+    _validate_rulings(catalog, inputs.rulings)
+
+
+def _name_key(name: str, what: str) -> str:
+    if len(name) > names.MAX_NAME_CHARS:
+        raise PlanError(f"{what}: the name is longer than {names.MAX_NAME_CHARS} characters")
+    key = names.series_key(name)
+    if not key:
+        raise PlanError(f"{what}: the name has no letter or digit")
+    return key
+
+
+def _validate_rulings(catalog: Catalog, rulings: Sequence[Ruling]) -> None:
+    """What can be checked of the rulings without planning them: each line on its own, and
+    lines that say the same thing twice. Which rows they name is checked as they are planned
+    (a link may create the row a later name or merge names by its Hardcover id)."""
+    seen: set[tuple[str, ...]] = set()
+    for ruling in rulings:
+        what = f"ruling {ruling.line()!r}"
+        if ruling.kind not in RULING_KINDS:
+            raise PlanError(f"{what}: the kind must be one of {', '.join(RULING_KINDS)}")
+        if ruling.kind == LINK_RULING:
+            if ruling.work_id not in catalog.works:
+                raise PlanError(f"{what}: no such work")
+            if not catalog.works[ruling.work_id].authors:
+                raise PlanError(f"{what}: the work has no Author credit to tie a series to")
+            _place_of(ruling.place, what)
+            key = _name_key(ruling.name, what)
+            # One work, one series: by its Hardcover id, or by its name when it has none.
+            same = (ruling.kind, ruling.work_id, ruling.series if ruling.series != NO_SERIES_ID else f"-:{key}")
+        elif ruling.kind == NAME_RULING:
+            same = (ruling.kind, ruling.series)
+            _name_key(ruling.name, what)
+        elif ruling.kind == MERGE_RULING:
+            if ruling.series == ruling.into:
+                raise PlanError(f"{what}: a row cannot be merged into itself")
+            same = (ruling.kind, ruling.series)
+        else:
+            same = (ruling.kind, ruling.series)
+        if same in seen:
+            raise PlanError(f"{what}: this is said more than once in the file")
+        seen.add(same)
+    # Merges that lead back to where they started ("A into B" and "B into A") contradict each
+    # other. Lines naming one row two ways are caught as they are planned (`_plan_merge_ruling`).
+    into = {ruling.series: ruling.into for ruling in rulings if ruling.kind == MERGE_RULING}
+    for start in into:
+        seen_refs, ref = {start}, into[start]
+        while ref in into:
+            if ref in seen_refs:
+                raise PlanError(f"the merge lines from {start} lead back to {ref}: they contradict each other")
+            seen_refs.add(ref)
+            ref = into[ref]
+        if ref == start:
+            raise PlanError(f"the merge lines from {start} lead back to it: they contradict each other")
 
 
 def _is_series(link: SeriesLink, row: SeriesRow) -> bool:
     """Whether a link from a source is to the series a stored row stands for: the same
     Hardcover id when both have one, else the row answers to the link's key."""
     if link.hardcover_series_id is not None and row.hardcover_series_id is not None:
-        return link.hardcover_series_id == row.hardcover_series_id
+        return row.holds(link.hardcover_series_id)
     return bool(link.key) and row.answers_to(link.key)
 
 
@@ -1094,34 +1360,72 @@ def _place_text(link: SeriesLink) -> dict[str, Any]:
     }
 
 
-def _plan_corrections(state: _State, catalog: Catalog, inputs: PlanInputs, plan: Plan) -> set[tuple[str, UUID]]:
+# (the line as written, the work, the row it reached): one per correction and `link` ruling.
+_Said = tuple[str, str, UUID]
+
+
+def _plan_corrections(
+    state: _State, catalog: Catalog, inputs: PlanInputs, plan: Plan, operator_rows: set[UUID], said: list[_Said]
+) -> dict[tuple[str, UUID], str]:
     """Plan the operator's corrections against the stored links. Returns the (work, series)
-    pairs the file removes: the links plan must not write them again."""
-    removed: set[tuple[str, UUID]] = set()
+    pairs the file removes, each with its line: the links plan must not write them again, and
+    a merge of the same file drops (does not move) a link onto a removed pair. Adds the rows a `set`
+    links a work to to `operator_rows` (a "not a series" ruling of the same file refuses), and
+    every line's link to `said` (`_one_line_per_link`)."""
+    removed: dict[tuple[str, UUID], str] = {}
     section: list[dict[str, Any]] = []
     for correction in inputs.corrections:
-        series_id, work_id = UUID(correction.series_id), correction.work_id
-        row = state.rows[series_id]
+        # A row a merge folded into another is named through the survivor (`merged_ids`).
+        row, via_merge = _row_by_id(state.rows.values(), UUID(correction.series_id))
+        series_id, work_id = row.id, correction.work_id
+        if correction.action == REMOVE and via_merge:
+            # "Not in A" says nothing about B: followed to the survivor, a standing removal
+            # would delete the book's right link to B on the run after the merge, and keep the
+            # sources from ever writing it again. It plans nothing and holds nothing back.
+            section.append(
+                {
+                    "line": correction.line(),
+                    "work_id": work_id,
+                    "title": catalog.works[work_id].title,
+                    "series_id": str(series_id),
+                    "series": row.name,
+                    "via_merged_row": correction.series_id,
+                    "operation": "superseded_by_merge",
+                    "note": (
+                        f"This line names its row through an id a merge folded into series row {series_id} "
+                        f"({row.name!r}); it plans nothing and holds nothing back. The sources may now link this "
+                        f"book to that row. To keep it out, add `{REMOVE} {work_id} {series_id}`."
+                    ),
+                }
+            )
+            continue
+        said.append((correction.line(), work_id, series_id))
+        if correction.action == SET:
+            if row.not_a_series:
+                raise PlanError(f"correction {correction.line()!r}: the series row is ruled not a series")
+            operator_rows.add(series_id)
         held = state.links_of(work_id).get(series_id)
         entry: dict[str, Any] = {
             "line": correction.line(),
             "work_id": work_id,
             "title": catalog.works[work_id].title,
             "authors": list(catalog.works[work_id].authors),
-            "series_id": correction.series_id,
+            "series_id": str(series_id),
             "series": row.name,
             "before": None if held is None else held.to_json(),
         }
+        if via_merge:
+            entry["via_merged_row"] = correction.series_id
         # A correction's token also carries the work as it was reviewed (title and Author
         # credits). The links plan has its recorded answer for that; a corrections-only plan
         # has nothing else that would notice the work is no longer the one the owner read about.
         signature, reviewed_work = series_signature(row), work_signature(catalog.works[work_id])
         if correction.action == REMOVE:
-            removed.add((work_id, series_id))
+            removed[(work_id, series_id)] = correction.line()
             if held is None:
                 section.append({**entry, "after": None, "operation": "removal_in_force"})
                 continue
-            token = (REMOVE_LINK, work_id, correction.series_id, signature, held.signature(), reviewed_work)
+            token = (REMOVE_LINK, work_id, str(series_id), signature, held.signature(), reviewed_work)
             plan.correction_steps.append((token, None))
             plan.tokens.append(token)
             state.drop(work_id, series_id)
@@ -1133,12 +1437,12 @@ def _plan_corrections(state: _State, catalog: Catalog, inputs: PlanInputs, plan:
             section.append({**entry, "after": wanted.to_json(), "operation": "already_in_force"})
             continue
         if held is None:
-            token = (ADD_OPERATOR_LINK, work_id, correction.series_id, signature, wanted.signature(), reviewed_work)
+            token = (ADD_OPERATOR_LINK, work_id, str(series_id), signature, wanted.signature(), reviewed_work)
         else:
             token = (
                 CORRECT_LINK,
                 work_id,
-                correction.series_id,
+                str(series_id),
                 signature,
                 held.signature(),
                 wanted.signature(),
@@ -1150,6 +1454,520 @@ def _plan_corrections(state: _State, catalog: Catalog, inputs: PlanInputs, plan:
         section.append({**entry, "after": wanted.to_json(), "operation": token[0]})
     plan.sections["corrections"] = section
     return removed
+
+
+def _row_by_id(rows: Iterable[SeriesRow], series_id: UUID) -> tuple[SeriesRow, bool] | None:
+    """The row with this id, or the row a merge folded it into; and whether it was the merge."""
+    rows = tuple(rows)
+    for row in rows:
+        if row.id == series_id:
+            return row, False
+    for row in sorted(rows, key=lambda row: str(row.id)):
+        if series_id in row.merged_ids:
+            return row, True
+    return None
+
+
+def _resolve(state: _State, ref: str, what: str) -> tuple[SeriesRow, bool]:
+    """The row a ruling names, and whether it was reached THROUGH A MERGE: a row id or a
+    Hardcover id that a merge folded into the row (`merged_ids`, `alias_hardcover_ids`)."""
+    return _resolve_in(state.rows.values(), ref, what)
+
+
+def _resolve_in(rows: Iterable[SeriesRow], ref: str, what: str) -> tuple[SeriesRow, bool]:
+    rows = tuple(rows)
+    if ref.startswith(HARDCOVER_REF):
+        number = int(ref[len(HARDCOVER_REF) :])
+        holder = sorted((row for row in rows if row.holds(number)), key=lambda row: str(row.id))
+        if not holder:
+            raise PlanError(f"{what}: no series row holds Hardcover id {number}")
+        # From the merge's own record, not from which id the row carries now: a survivor with
+        # no Hardcover id takes the merged row's as its own, and the line must not change
+        # meaning on the run after the merge.
+        return holder[0], number in holder[0].alias_hardcover_ids
+    found = _row_by_id(rows, UUID(ref))
+    if found is None:
+        raise PlanError(f"{what}: no such series row")
+    return found
+
+
+def _one_row_before_the_run(catalog: Catalog, first: str, second: str) -> bool:
+    """Whether two refs named one row in the catalog as this run found it: a merge between
+    them was applied by an earlier run, not planned by this one."""
+    try:
+        return _resolve_in(catalog.series, first, "")[0].id == _resolve_in(catalog.series, second, "")[0].id
+    except PlanError:
+        return False
+
+
+SUPERSEDED = (
+    "names its row through an id a merge folded into another row; nothing is planned for it. To rule on the "
+    "surviving row, name that row by its own id."
+)
+
+
+def _ruled_id(state: _State, work_id: str, key: str) -> UUID:
+    """The id of a series row a `link` ruling creates: the same on every re-plan of the same
+    state, and never one a row already has."""
+    counter = 0
+    while (candidate := uuid5(_NEW_SERIES_NAMESPACE, f"ruling:{work_id}:{key}:{counter}")) in state.rows:
+        counter += 1
+    return candidate
+
+
+def _plan_link_ruling(
+    state: _State, catalog: Catalog, ruling: Ruling, plan: Plan, operator_rows: set[UUID], said: list[_Said]
+) -> dict[str, Any]:
+    """The work is in this series at this place, as the owner's link (case 1 of ADR-110).
+    The row is found as the writer finds it (by Hardcover id; with none, by name among the
+    author's books); when there is none the ruling creates it under the owner's name."""
+    what = f"ruling {ruling.line()!r}"
+    work_id, work = ruling.work_id, catalog.works[ruling.work_id]
+    key = _name_key(ruling.name, what)
+    hardcover_id = None if ruling.series == NO_SERIES_ID else int(ruling.series[len(HARDCOVER_REF) :])
+    asked = SeriesLink(name=ruling.name, key=key, hardcover_series_id=hardcover_id)
+    rows = tuple(state.rows.values())
+    if hardcover_id is not None:
+        row = next((r for r in sorted(rows, key=lambda r: str(r.id)) if r.holds(hardcover_id)), None)
+    else:
+        row = service.row_of([r for r in rows if not r.not_a_series], asked, state.work_keys[work_id])
+    # Only the row the ruling resolves to can refuse it: a dismissal never blocks a link to
+    # another row (the review of PR #329).
+    if row is not None and row.not_a_series:
+        raise PlanError(f"{what}: series row {row.id} ({row.name!r}) is ruled not a series; restore it first")
+    via_merge = row is not None and hardcover_id is not None and hardcover_id in row.alias_hardcover_ids
+    new_series = row is None
+    if row is None:
+        row = SeriesRow(
+            _ruled_id(state, work_id, key), ruling.name, key, (), hardcover_id, frozenset(), owner_named=True
+        )
+        state.set_row(row)
+        state.created.add(row.id)
+        token = (CREATE_RULED_SERIES, str(row.id), series_signature(row))
+        plan.correction_steps.append((token, row))
+        plan.tokens.append(token)
+    position, end, written = _place_of(ruling.place, what)
+    link = SeriesLink(
+        name=row.name,
+        key=row.match_key,
+        position=position,
+        position_end=end,
+        position_text=written,
+        is_compilation=end is not None,
+        source=OPERATOR,
+        hardcover_series_id=row.hardcover_series_id,
+    )
+    wanted = LinkRow.of(row.id, link)
+    held = state.links_of(work_id).get(row.id)
+    entry: dict[str, Any] = {
+        "line": ruling.line(),
+        "kind": ruling.kind,
+        "work_id": work_id,
+        "title": work.title,
+        "authors": list(work.authors),
+        "series_id": str(row.id),
+        "series": row.name,
+        "hardcover_series_id": row.hardcover_series_id,
+        "name_in_file": ruling.name,
+        "new_series": new_series,
+        "before": None if held is None else held.to_json(),
+        "after": wanted.to_json(),
+        "via_merged_id": via_merge,
+    }
+    if via_merge:
+        entry["note"] = (
+            f"Hardcover id {hardcover_id} was merged into this row; the link goes to the surviving row "
+            f"{row.id} ({row.name!r})."
+        )
+    operator_rows.add(row.id)
+    said.append((ruling.line(), work_id, row.id))
+    if held == wanted:
+        return {**entry, "operation": "already_in_force"}
+    signature, reviewed_work = series_signature(row), work_signature(work)
+    if held is None:
+        token = (ADD_OPERATOR_LINK, work_id, str(row.id), signature, wanted.signature(), reviewed_work)
+    else:
+        token = (CORRECT_LINK, work_id, str(row.id), signature, held.signature(), wanted.signature(), reviewed_work)
+    plan.correction_steps.append((token, link))
+    plan.tokens.append(token)
+    state.put(work_id, wanted)
+    return {**entry, "operation": token[0]}
+
+
+def _plan_name_ruling(state: _State, ruling: Ruling, plan: Plan) -> dict[str, Any]:
+    """The owner's name for a row (case 2): name and key change, the old key becomes an
+    alias, the Hardcover id stays, and the row is marked as named by the owner so an adoption
+    never renames it back."""
+    what = f"ruling {ruling.line()!r}"
+    row, via_merge = _resolve(state, ruling.series, what)
+    if via_merge:
+        return _superseded(ruling, row)
+    key = _name_key(ruling.name, what)
+    clash = sorted(
+        (
+            other
+            for other in state.rows.values()
+            if other.id != row.id and other.answers_to(key) and other.author_keys & row.author_keys
+        ),
+        key=lambda other: str(other.id),
+    )
+    if clash:
+        raise PlanError(
+            f"{what}: series row {clash[0].id} ({clash[0].name!r}) of the same author already answers to that "
+            "name; two rows of one series are joined with a merge line, not named alike"
+        )
+    aliases = (
+        row.alias_keys
+        if key == row.match_key
+        else tuple(dict.fromkeys(k for k in (*row.alias_keys, row.match_key) if k != key))
+    )
+    named = replace(row, name=ruling.name, match_key=key, alias_keys=aliases, owner_named=True)
+
+    def shown(r: SeriesRow) -> dict[str, Any]:
+        return {
+            "name": r.name,
+            "match_key": r.match_key,
+            "alias_keys": list(r.alias_keys),
+            "owner_named": r.owner_named,
+        }
+
+    entry = {"line": ruling.line(), "kind": ruling.kind, "series_id": str(row.id), "before": shown(row)}
+    if named == row:
+        return {**entry, "after": shown(row), "operation": "already_in_force"}
+    token = (NAME_SERIES, str(row.id), row_state(row), row_state(named))
+    plan.correction_steps.append((token, (row, named)))
+    plan.tokens.append(token)
+    state.set_row(named)
+    return {**entry, "after": shown(named), "operation": NAME_SERIES}
+
+
+def _superseded(ruling: Ruling, row: SeriesRow) -> dict[str, Any]:
+    return {
+        "line": ruling.line(),
+        "kind": ruling.kind,
+        "series_id": str(row.id),
+        "series": row.name,
+        "operation": "superseded_by_merge",
+        "note": f"This line {SUPERSEDED}",
+    }
+
+
+def _place(link: LinkRow) -> service.LinkPlace:
+    return service.LinkPlace(link.position, link.position_end, link.is_compilation, link.source, link.agreed_with)
+
+
+def _plan_merge_ruling(
+    state: _State,
+    catalog: Catalog,
+    ruling: Ruling,
+    plan: Plan,
+    blocked: list[dict[str, Any]],
+    removed: Mapping[tuple[str, UUID], str] | None = None,
+) -> dict[str, Any]:
+    """Two rows that are one series (case 3). Every link of the merged row moves to the row
+    that stays; where a work is in both at the same place one link is kept (the stronger, as
+    the works merge decides: `series_link_merge.merge_operation`); at different places the
+    merge is not planned at all. The merged row's keys and Hardcover ids become the
+    survivor's aliases (its Hardcover id becomes the survivor's own when the survivor has
+    none), and the merged row is deleted."""
+    what = f"ruling {ruling.line()!r}"
+    survivor, survivor_via_merge = _resolve(state, ruling.into, what)
+    loser, loser_via_merge = _resolve(state, ruling.series, what)
+    entry: dict[str, Any] = {"line": ruling.line(), "kind": ruling.kind, "survivor_id": str(survivor.id)}
+    if loser.id == survivor.id and (loser_via_merge or survivor_via_merge):
+        # Both name one live row. If an EARLIER run's merges made them one, the line is in
+        # force (in a chain "A into B", "B into C", once applied both lines reach C). If this
+        # run's own merges did, two lines of the file contradict each other.
+        if _one_row_before_the_run(catalog, ruling.series, ruling.into):
+            return {**entry, "operation": "merge_in_force"}
+        raise PlanError(
+            f"{what}: another merge line of this file already folds one of these rows into the other; two merge "
+            "lines contradict each other"
+        )
+    if survivor_via_merge:
+        # "merge X into Y" where Y was itself merged away: the file contradicts itself (a
+        # merge each way), or names the surviving row by an id that is no longer its own.
+        raise PlanError(
+            f"{what}: the row to keep is named through an id a merge folded into series row {survivor.id} "
+            f"({survivor.name!r}); two merge lines contradict each other, or the line must name that row by its "
+            "own id"
+        )
+    if loser.id == survivor.id:
+        raise PlanError(f"{what}: a row cannot be merged into itself")
+    entry["merged"] = _row_json(loser)
+    reasons = [f"series row {r.id} ({r.name!r}) is ruled not a series" for r in (loser, survivor) if r.not_a_series]
+    conflicts = []
+    for work_id in sorted(state.members.get(loser.id, ())):
+        mine, theirs = state.links_of(work_id)[loser.id], state.links_of(work_id).get(survivor.id)
+        if theirs is not None and _place(theirs).contradicts(_place(mine)):
+            conflicts.append(
+                {
+                    "work_id": work_id,
+                    "title": catalog.works[work_id].title if work_id in catalog.works else None,
+                    "merged_link": mine.to_json(),
+                    "surviving_link": theirs.to_json(),
+                }
+            )
+    if conflicts:
+        reasons.append(
+            "a work is at different positions of the two rows (or a compilation in one and a single volume in the "
+            "other): two volumes are two books, so nothing says which link is right"
+        )
+    shared = state.members.get(loser.id, set()) & state.members.get(survivor.id, set())
+    if loser.hardcover_series_id is not None and survivor.hardcover_series_id is not None and shared:
+        reasons.append(
+            f"both rows carry Hardcover ids and share {len(shared)} work(s): that is how Hardcover lists an umbrella "
+            "series and its arc (a saga and one of its trilogies), which are two series"
+        )
+    if reasons:
+        blocked.append({"line": ruling.line(), "reason": "; ".join(reasons), "conflicts": conflicts})
+        return {**entry, "operation": "merge_blocked"}
+
+    moved: list[dict[str, Any]] = []
+    loser_id, survivor_id = str(loser.id), str(survivor.id)
+    for work_id in sorted(state.members.get(loser.id, ())):
+        mine, theirs = state.links_of(work_id)[loser.id], state.links_of(work_id).get(survivor.id)
+        removed_by = (removed or {}).get((work_id, survivor.id))
+        if removed_by is not None and theirs is None:
+            # The file removes this work from the row kept: an explicit removal from a live row
+            # wins over the merge, which would otherwise move the link back in (and the next
+            # run would plan the removal again).
+            token: Token = (MERGE_DROP_LINK, work_id, loser_id, survivor_id, mine.signature(), REMOVED_BY_FILE)
+            plan.correction_steps.append((token, None))
+            plan.tokens.append(token)
+            state.drop(work_id, loser.id)
+            moved.append(
+                {
+                    "work_id": work_id,
+                    "title": catalog.works[work_id].title if work_id in catalog.works else None,
+                    "operation": series_link_merge.DROP,
+                    "merged_link": mine.to_json(),
+                    "surviving_link": None,
+                    "dropped_by": removed_by,
+                }
+            )
+            continue
+        operation = series_link_merge.merge_operation(None if theirs is None else _place(theirs), _place(mine))
+        if operation == series_link_merge.MOVE:
+            token = (MERGE_MOVE_LINK, work_id, loser_id, survivor_id, mine.signature())
+        elif operation == series_link_merge.DROP:
+            token = (MERGE_DROP_LINK, work_id, loser_id, survivor_id, mine.signature(), theirs.signature())
+        else:
+            token = (MERGE_REPLACE_LINK, work_id, loser_id, survivor_id, mine.signature(), theirs.signature())
+        plan.correction_steps.append((token, None))
+        plan.tokens.append(token)
+        state.drop(work_id, loser.id)
+        if operation != series_link_merge.DROP:
+            if theirs is not None:
+                state.drop(work_id, survivor.id)
+            state.put(work_id, replace(mine, series_id=survivor.id))
+        moved.append(
+            {
+                "work_id": work_id,
+                "title": catalog.works[work_id].title if work_id in catalog.works else None,
+                "operation": operation,
+                "merged_link": mine.to_json(),
+                "surviving_link": None if theirs is None else theirs.to_json(),
+            }
+        )
+    current = state.rows[survivor.id]
+    taken = (loser.hardcover_series_id,) if loser.hardcover_series_id is not None else ()
+    hardcover_id = current.hardcover_series_id if current.hardcover_series_id is not None else next(iter(taken), None)
+    # Every Hardcover id a merge brought in is recorded as an alias, the one a survivor with
+    # none took as its own included: a line naming that id then reaches the row "through a
+    # merge" on every run (`_resolve`), not only until the merge is applied.
+    alias_ids = (*current.alias_hardcover_ids, *taken, *loser.alias_hardcover_ids)
+    after = replace(
+        current,
+        hardcover_series_id=hardcover_id,
+        alias_keys=tuple(
+            dict.fromkeys(
+                k for k in (*current.alias_keys, loser.match_key, *loser.alias_keys) if k != current.match_key
+            )
+        ),
+        alias_hardcover_ids=tuple(dict.fromkeys(alias_ids)),
+        merged_ids=tuple(dict.fromkeys((*current.merged_ids, loser.id, *loser.merged_ids))),
+    )
+    token = (MERGE_SERIES, loser_id, row_state(loser), survivor_id, row_state(survivor), row_state(after))
+    plan.correction_steps.append((token, (loser, current, after)))
+    plan.tokens.append(token)
+    state.remove_row(loser.id)
+    state.set_row(after)
+    return {
+        **entry,
+        "survivor_before": _row_json(survivor),
+        "survivor_after": _row_json(after),
+        "links": moved,
+        "operation": MERGE_SERIES,
+    }
+
+
+def _plan_restore_ruling(state: _State, ruling: Ruling, plan: Plan, restored: set[UUID]) -> dict[str, Any]:
+    """The undo of "not a series": the mark is cleared. The links the dismissal removed are
+    not put back by this ruling (the dismissal's report holds them); the next links dry run
+    plans the sources' links to the row again, and a `set` puts back an operator's link."""
+    row, via_merge = _resolve(state, ruling.series, f"ruling {ruling.line()!r}")
+    if via_merge:
+        return _superseded(ruling, row)
+    restored.add(row.id)
+    entry = {"line": ruling.line(), "kind": ruling.kind, "series": _row_json(row)}
+    if not row.not_a_series:
+        return {**entry, "operation": "already_in_force"}
+    token = (RESTORE_SERIES, str(row.id), row_state(row))
+    plan.correction_steps.append((token, None))
+    plan.tokens.append(token)
+    state.set_row(replace(row, not_a_series=False))
+    return {**entry, "operation": RESTORE_SERIES}
+
+
+def _plan_not_a_series_ruling(
+    state: _State, catalog: Catalog, ruling: Ruling, plan: Plan, operator_rows: set[UUID], restored: set[UUID]
+) -> dict[str, Any]:
+    """A row that is not a series for this catalog (case 4): every link to it is deleted and
+    the row is marked. The row itself stays, so its Hardcover ids and names are recognised
+    and every writer holds back a link to it (`service.ruled_out_row`)."""
+    what = f"ruling {ruling.line()!r}"
+    row, via_merge = _resolve(state, ruling.series, what)
+    if via_merge:
+        return _superseded(ruling, row)
+    # Through the file's own merges: a link to a row this file then merges into this one is
+    # a link to this one by the time the dismissal runs.
+    linked = {found[0].id for series_id in operator_rows if (found := _row_by_id(state.rows.values(), series_id))}
+    if row.id in linked:
+        raise PlanError(
+            f"{what}: the same file links a work to series row {row.id} ({row.name!r}) and rules it not a series"
+        )
+    if row.id in restored:
+        raise PlanError(f"{what}: the same file restores series row {row.id} ({row.name!r}); keep one of the two")
+    removed = []
+    for work_id in sorted(state.members.get(row.id, ())):
+        link = state.links_of(work_id)[row.id]
+        token: Token = (UNLINK_NOT_A_SERIES, work_id, str(row.id), series_signature(row), link.signature())
+        plan.correction_steps.append((token, None))
+        plan.tokens.append(token)
+        state.drop(work_id, row.id)
+        title = catalog.works[work_id].title if work_id in catalog.works else None
+        removed.append({"work_id": work_id, "title": title, **link.to_json()})
+    entry = {
+        "line": ruling.line(),
+        "kind": ruling.kind,
+        "series": _row_json(row),
+        "links_removed": removed,
+        "related_rows": [
+            {"series_id": str(other.id), "name": other.name, "hardcover_series_id": other.hardcover_series_id}
+            for other in sorted(state.rows.values(), key=lambda other: str(other.id))
+            if other.id != row.id
+            and (other.match_key == row.match_key or service.same_plain_name(other.name, row.name))
+        ],
+        "holds_back": _what_a_dismissal_holds_back(row),
+    }
+    if row.not_a_series:
+        return {**entry, "operation": UNLINK_NOT_A_SERIES if removed else "already_in_force"}
+    token = (NOT_A_SERIES, str(row.id), row_state(row))
+    plan.correction_steps.append((token, None))
+    plan.tokens.append(token)
+    state.set_row(replace(state.rows[row.id], not_a_series=True))
+    return {**entry, "operation": NOT_A_SERIES}
+
+
+def _what_a_dismissal_holds_back(row: SeriesRow) -> str:
+    """One sentence for the report: `service.ruled_out_row` in words, for this row."""
+    ids = list(dict.fromkeys(n for n in (row.hardcover_series_id, *row.alias_hardcover_ids) if n is not None))
+    if ids:
+        listed = ", ".join(str(number) for number in ids)
+        return (
+            f"From now on a link carrying Hardcover series id{'s' if len(ids) > 1 else ''} {listed} is held back; "
+            "nothing is held back by name."
+        )
+    return (
+        f"From now on a link named {row.name!r} (case and spacing ignored), from any author's book, is held back, "
+        "unless it would join a live row of that name of the book's author (for a Hardcover link, a row without a "
+        "Hardcover id of its own)."
+    )
+
+
+def _plan_rulings(
+    state: _State,
+    catalog: Catalog,
+    inputs: PlanInputs,
+    plan: Plan,
+    operator_rows: set[UUID],
+    said: list[_Said],
+    removed: Mapping[tuple[str, UUID], str],
+) -> list[dict[str, Any]]:
+    """Plan the owner's rulings, after the corrections and before any source's link: kind by
+    kind (links, names, merges, "not a series"), each kind in the file's order. Returns the
+    merges that were not planned (`merges_blocked`)."""
+    blocked: list[dict[str, Any]] = []
+    section: list[dict[str, Any]] = []
+    restored: set[UUID] = set()
+    for kind in RULING_KINDS:
+        of_kind = [r for r in inputs.rulings if r.kind == kind]
+        if kind == MERGE_RULING:
+            of_kind = _merge_order(state, of_kind)
+        for ruling in of_kind:
+            if kind == RESTORE_RULING:
+                section.append(_plan_restore_ruling(state, ruling, plan, restored))
+            elif kind == LINK_RULING:
+                section.append(_plan_link_ruling(state, catalog, ruling, plan, operator_rows, said))
+            elif kind == NAME_RULING:
+                section.append(_plan_name_ruling(state, ruling, plan))
+            elif kind == MERGE_RULING:
+                section.append(_plan_merge_ruling(state, catalog, ruling, plan, blocked, removed))
+            else:
+                section.append(_plan_not_a_series_ruling(state, catalog, ruling, plan, operator_rows, restored))
+    plan.sections["rulings"] = section
+    return blocked
+
+
+def _merge_order(state: _State, merges: Sequence[Ruling]) -> list[Ruling]:
+    """The merge lines in the order a chain needs: a line waits while another pending line
+    keeps the row it merges away (so "B into C" written above "A into B" runs after it, and a
+    chain may be listed in any order); otherwise the file's order. A line that cannot be
+    resolved yet keeps its place (it refuses as it is planned), and lines that wait on each
+    other (merges each way) run in the file's order, where they refuse as contradicting."""
+
+    def rows_of(ruling: Ruling) -> tuple[UUID, UUID] | None:
+        try:
+            return _resolve(state, ruling.series, "")[0].id, _resolve(state, ruling.into, "")[0].id
+        except PlanError:
+            return None
+
+    pending = [(ruling, rows_of(ruling)) for ruling in merges]
+    ordered: list[Ruling] = []
+    while pending:
+        kept = {pair[1] for _ruling, pair in pending if pair is not None and pair[0] != pair[1]}
+        ready = next((i for i, (_ruling, pair) in enumerate(pending) if pair is None or pair[0] not in kept), 0)
+        ordered.append(pending.pop(ready)[0])
+    return ordered
+
+
+def _one_line_per_link(state: _State, said: Sequence[_Said]) -> None:
+    """Refuse a file with two lines about one work's link to one row, compared by the row
+    each line reaches once the file's merges are planned (not by the refs as written). A line
+    naming a merged row and another naming its survivor are two words on one link: each run
+    would plan one then the other (add then remove, correct to 1 then to 3), never settling.
+
+    Raises:
+        PlanError: Naming both lines.
+    """
+    seen: dict[tuple[str, UUID], str] = {}
+    for line, work_id, series_id in said:
+        if line.startswith(f"{REMOVE} ") and series_id not in state.rows:
+            # A removal from a row this file merges away: on the next run it is superseded and
+            # says nothing about the row kept, so it is no second word on that row's link. (The
+            # runbook's remedy, `remove W A` + `remove W B` + `merge A into B`, in one file.)
+            continue
+        found = _row_by_id(state.rows.values(), series_id)
+        row = found[0] if found is not None else None
+        target = (work_id, row.id if row is not None else series_id)
+        if target in seen:
+            name = f" ({row.name!r})" if row is not None else ""
+            raise PlanError(
+                f"the lines {seen[target]!r} and {line!r} are both about work {work_id} in series row {target[1]}"
+                f"{name} (one may name it through a merge): more than one line for one link is refused, even when the lines agree; keep one"
+            )
+        seen[target] = line
 
 
 def _note_check(note: NoteSeries, links: Sequence[SeriesLink]) -> str:
@@ -1237,7 +2055,7 @@ def _plan_writes_for(
     plan: Plan,
     sections: dict[str, list[dict[str, Any]]],
     report_only: dict[str, list[Any]],
-    removed: set[tuple[str, UUID]],
+    removed: Mapping[tuple[str, UUID], str],
     item: _WorkPlan,
     in_round: Sequence[SeriesLink],
     *,
@@ -1272,11 +2090,18 @@ def _plan_writes_for(
                     break
         wanted = [link for link in wanted if link not in held_by_key]
 
-    def writes(links: Sequence[SeriesLink]) -> list[service.Operation]:
+    def visible() -> tuple[SeriesRow, ...]:
+        # With `only`, the writer is shown no other LIVE row of the link's key; dismissed rows
+        # stay in view, so it decides about them exactly as the live path does, and the
+        # reviewer's listing below asks the same rows (the review of PR #329).
         rows = tuple(state.rows.values())
-        if only is not None:
-            others = {row.id for link in links for row in state.answering(link.key)} - {only.id}
-            rows = tuple(row for row in rows if row.id not in others)
+        if only is None:
+            return rows
+        others = {row.id for link in in_round for row in state.answering(link.key) if not row.not_a_series}
+        return tuple(row for row in rows if row.id not in others - {only.id})
+
+    def writes(links: Sequence[SeriesLink]) -> list[service.Operation]:
+        rows = visible()
         seen = service.Catalog(
             work_author_keys=work_keys,
             series=rows,
@@ -1284,6 +2109,11 @@ def _plan_writes_for(
         )
         return service.plan_writes(seen, links, new_id=state.new_ids(work_id))
 
+    # Asked of the rows the writer is shown, before its operations: what the report lists as
+    # held back is what the writer leaves out.
+    ruled_out = {
+        link: row for link in in_round if (row := service.ruled_out_row(visible(), link, work_keys)) is not None
+    }
     operations = writes(wanted)
     again = {
         op.link: state.rows[op.series_id]
@@ -1296,6 +2126,7 @@ def _plan_writes_for(
         operations = writes(wanted)
 
     done: dict[UUID, str] = {}
+    relinked: dict[UUID, dict[str, Any]] = {}
     for op in operations:
         if isinstance(op, CreateSeries):
             row = SeriesRow(op.series_id, op.name, op.match_key, (), op.hardcover_series_id, frozenset())
@@ -1357,6 +2188,9 @@ def _plan_writes_for(
             link = LinkRow.of(op.series_id, op.link)
             state.put(work_id, link)
             done[op.series_id] = LINK
+            if (relink := _relinked_after_merge(state, work_id, state.rows[op.series_id], op.link)) is not None:
+                relinked[op.series_id] = relink
+                report_only["relinked_after_merge"].append({**ref, **relink})
             plan.tokens.append(
                 (LINK, work_id, str(op.series_id), series_signature(state.rows[op.series_id]), link.signature())
             )
@@ -1383,13 +2217,25 @@ def _plan_writes_for(
     # right after the round's operations, and what becomes of it.
     rows_now = tuple(state.rows.values())
     for link in in_round:
+        held_back = None if link in item.suppressed else ruled_out.get(link)
+        if held_back is not None:
+            # The writer planned nothing for it (`service.plan_writes`): the owner's ruling.
+            report_only["held_back_not_a_series"].append(
+                {**ref, "series_id": str(held_back.id), "series": held_back.name}
+            )
+            item.entries[item.decided.links.index(link)] = _link_json(
+                held_back, LinkRow.of(held_back.id, link), NOT_A_SERIES, new_series=False
+            )
+            continue
         row = item.suppressed.get(link) or held_by_key.get(link) or only or service.row_of(rows_now, link, work_keys)
         if row is None:
             continue
         planned = LinkRow.of(row.id, link)
         if link in item.suppressed:
             operation = "suppressed_by_correction"
-            report_only["suppressed_by_correction"].append({**ref, "series_id": str(row.id), "series": row.name})
+            report_only["suppressed_by_correction"].append(
+                {**ref, "series_id": str(row.id), "series": row.name, "label": link.name}
+            )
         elif row.id in item.shown:
             operation = "same_series_as_another_link"
         elif row.id in done:
@@ -1420,6 +2266,79 @@ def _plan_writes_for(
         item.entries[item.decided.links.index(link)] = _link_json(
             row, planned, operation, new_series=row.id in state.created
         )
+        if operation == LINK and row.id in relinked:
+            item.entries[item.decided.links.index(link)]["note"] = relinked[row.id]["note"]
+
+
+def _ruled_series_hardcover_knows(
+    state: _State, inputs: PlanInputs, answers: Mapping[str, Answer], said: Sequence[_Said]
+) -> list[dict[str, Any]]:
+    """The warning for an id-less `link` line: the row it names has no Hardcover id, and the
+    work's recorded Hardcover answer names a series the file does not link the work to. Only
+    a run with answers can say it; a corrections-only run asks no source."""
+    warnings = []
+    for ruling in inputs.rulings:
+        if ruling.kind != LINK_RULING or ruling.series != NO_SERIES_ID or ruling.work_id not in answers:
+            continue
+        line = ruling.line()
+        ruled = next((series_id for said_line, _work, series_id in said if said_line == line), None)
+        row = state.rows.get(ruled) if ruled is not None else None
+        if row is None or row.hardcover_series_id is not None:
+            continue
+        linked = [
+            state.rows[series_id]
+            for _line, work, series_id in said
+            if work == ruling.work_id and series_id in state.rows
+        ]
+        for link in hardcover_links_of(answers[ruling.work_id].hardcover) or []:
+            number = link.hardcover_series_id
+            if number is None or any(r.holds(number) for r in linked):
+                continue
+            warnings.append(
+                {
+                    "line": line,
+                    "work_id": ruling.work_id,
+                    "series_id": str(row.id),
+                    "series": row.name,
+                    "hardcover_series": link.name,
+                    "hardcover_series_id": number,
+                    "suggestion": f"{LINK_RULING} {ruling.work_id} {HARDCOVER_REF}{number} {ruling.place} {ruling.name}",
+                }
+            )
+    return warnings
+
+
+def _relinked_after_merge(state: _State, work_id: str, row: SeriesRow, link: SeriesLink) -> dict[str, Any] | None:
+    """When a link the plan writes reaches its row through a Hardcover id or a key a merge
+    folded in, and the file removes the work from that merged row: what the report says. The
+    removal is superseded by the merge (ADR-110), so the book is back in the merged series,
+    and the owner must see it before he approves."""
+    removed = [
+        (merged, state.file_removes[(work_id, merged)])
+        for merged in row.merged_ids
+        if (work_id, merged) in state.file_removes
+    ]
+    if not removed:
+        return None
+    if link.hardcover_series_id is not None and link.hardcover_series_id in row.alias_hardcover_ids:
+        arrived_by = f"{HARDCOVER_REF}{link.hardcover_series_id}"
+    elif link.hardcover_series_id is None and link.key in row.alias_keys:
+        arrived_by = f"key {link.key!r}"
+    else:
+        return None
+    merged, line = removed[0]
+    return {
+        "series_id": str(row.id),
+        "series": row.name,
+        "merged_row": str(merged),
+        "removed_line": line,
+        "arrived_by": arrived_by,
+        "note": (
+            f"Linked through {arrived_by}, which a merge folded into this row; the file's line {line!r} names the "
+            f"merged row {merged} and no longer holds anything back. To keep the book out, add "
+            f"`{REMOVE} {work_id} {row.id}`."
+        ),
+    }
 
 
 def _by_connected_keys(
@@ -1464,7 +2383,16 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     _validate(catalog, inputs)
     plan = Plan(inputs=inputs)
     state = _State(catalog)
-    removed = _plan_corrections(state, catalog, inputs, plan)
+    operator_rows: set[UUID] = set()
+    said: list[_Said] = []
+    state.file_removes = {
+        (correction.work_id, UUID(correction.series_id)): correction.line()
+        for correction in inputs.corrections
+        if correction.action == REMOVE
+    }
+    removed = _plan_corrections(state, catalog, inputs, plan, operator_rows, said)
+    merges_blocked = _plan_rulings(state, catalog, inputs, plan, operator_rows, said, removed)
+    _one_line_per_link(state, said)
     report_only: dict[str, list[Any]] = {
         "no_two_agree": [],
         "label_outvoted": [],
@@ -1483,6 +2411,12 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
         "unread_label_forms": [],
         "style_note_says_otherwise": [],
         "suppressed_by_correction": [],
+        "held_back_not_a_series": [],
+        "ruled_series_hardcover_knows": [],
+        "relinked_after_merge": [],
+        "merges_blocked": merges_blocked,
+        "merge_candidates": [],
+        "dismissal_candidates": [],
         "stale_answers": [],
         "not_asked": [],
     }
@@ -1495,6 +2429,7 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     by_class: Counter[str] = Counter()
     by_book: dict[int, list[str]] = defaultdict(list)
     answers = {answer.work_id: answer for answer in inputs.answers}
+    report_only["ruled_series_hardcover_knows"] = _ruled_series_hardcover_knows(state, inputs, answers, said)
     pending: list[_WorkPlan] = []
 
     for work_id in sorted(set(catalog.works) | set(answers)) if inputs.scope == LINKS else ():
@@ -1582,14 +2517,23 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
         # series row the file names BEFORE the writer plans (by Hardcover id when both have
         # one, else by key), so a label whose row holds no other book cannot come back as a
         # new row; the check after the writer's plan is the backstop.
+        # A row the same file then merged away holds nothing back: on the next run the
+        # removal is superseded by the merge, and this run must plan what that one will.
         removed_rows = [
-            state.rows[series_id] for removed_work, series_id in sorted(removed, key=str) if removed_work == work_id
+            state.rows[series_id]
+            for removed_work, series_id in sorted(removed, key=str)
+            if removed_work == work_id and series_id in state.rows
         ]
         suppressed: dict[SeriesLink, SeriesRow] = {}
+        held_now = [link.stored() for link in state.links_of(work_id).values()]
         for link in decided.links:
             for row in removed_rows:
                 if _is_series(link, row):
                     suppressed.setdefault(link, row)
+            # The owner's stored link to the same series stands in for the work's label of it
+            # (ADR-110): the writer's own rule, so the report names what the writer does.
+            if (stand_in := service.stood_in_by_operator(state.rows.values(), held_now, link)) is not None:
+                suppressed.setdefault(link, stand_in)
         pending.append(_WorkPlan(work_id, work, answer, klass, decided, dict(state.links_of(work_id)), suppressed))
 
     # The writer's plan, in TWO rounds over every work: first the links that carry a Hardcover
@@ -1754,8 +2698,25 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
         )
     report_only["same_position_candidates"] = _same_position_candidates(state, catalog)
     report_only["same_key_rows"] = _same_key_rows(state)
+    report_only["merge_candidates"] = _merge_candidates(state, catalog)
+    report_only["dismissal_candidates"] = _dismissal_candidates(state, catalog)
+    # The removal's own entry ("removal_in_force", "remove_link" or "superseded_by_merge")
+    # must not read as if the book stays out when this same plan links it back in.
+    for relink in report_only["relinked_after_merge"]:
+        for entry in plan.sections.get("corrections", []):
+            if entry["line"] == relink["removed_line"]:
+                entry["relinked_by_this_plan"] = {
+                    "series_id": relink["series_id"],
+                    "series": relink["series"],
+                    "arrived_by": relink["arrived_by"],
+                }
+                entry["note"] = relink["note"]
 
-    plan.sections = {**sections, "corrections": plan.sections.get("corrections", [])}
+    plan.sections = {
+        **sections,
+        "corrections": plan.sections.get("corrections", []),
+        "rulings": plan.sections.get("rulings", []),
+    }
     plan.report_only = report_only
     plan.by_class = {name: by_class.get(name, 0) for name in WORK_CLASSES}
     plan.measures = _measures(state)
@@ -1814,7 +2775,8 @@ def _same_key_rows(state: _State) -> list[dict[str, Any]]:
     Hardcover both knows are two series by its word and are left out."""
     by_key: dict[str, list[SeriesRow]] = defaultdict(list)
     for row in state.rows.values():
-        by_key[row.match_key].append(row)
+        if not row.not_a_series:
+            by_key[row.match_key].append(row)
     out: list[dict[str, Any]] = []
     for key in sorted(by_key):
         rows = sorted(by_key[key], key=lambda row: str(row.id))
@@ -1846,6 +2808,132 @@ def _same_key_rows(state: _State) -> list[dict[str, Any]]:
     return out
 
 
+# Report only: no key and no row is ever changed by these lists (the owner's review of
+# 2026-12-25: dropping kind words globally would join an umbrella with its arc and two
+# authors' series). The kind words are `names.AGREEING_KIND_WORDS`.
+_ALTERNATE_ORDER = re.compile(r"chronolog|publication order|reading order|release order|story order", re.IGNORECASE)
+
+
+def _row_ref(row: SeriesRow) -> str:
+    """How a ruling line names the row: by its Hardcover id when it has one (that survives a
+    merge), else by its row id."""
+    return f"{HARDCOVER_REF}{row.hardcover_series_id}" if row.hardcover_series_id is not None else str(row.id)
+
+
+def _listed_row(state: _State, catalog: Catalog, row: SeriesRow) -> dict[str, Any]:
+    """A row as a ruling list shows it: id, name, Hardcover id, the Author credits of its
+    works, how many works it holds, and every other row it shares a work with."""
+    members = state.members.get(row.id, set())
+    authors = sorted(
+        {name for work_id in members if work_id in catalog.works for name in catalog.works[work_id].authors}
+    )
+    shares = []
+    for other in sorted(state.rows.values(), key=lambda other: str(other.id)):
+        shared = len(members & state.members.get(other.id, set())) if other.id != row.id else 0
+        if shared:
+            shares.append({"series_id": str(other.id), "name": other.name, "shared_works": shared})
+    return {
+        "series_id": str(row.id),
+        "name": row.name,
+        "hardcover_series_id": row.hardcover_series_id,
+        "authors": authors,
+        "works": len(members),
+        "shares_works_with": shares,
+    }
+
+
+def _merge_candidates(state: _State, catalog: Catalog) -> list[dict[str, Any]]:
+    """Pairs of rows that look like one series, for the owner's merge rulings. Two rules:
+
+    * `same_name`: one key and an Author credit in common, UNLESS both carry Hardcover ids
+      and share a work: that is an umbrella series and its arc ("Red Rising Saga" beside
+      "Red Rising", which fold to one key), two series by Hardcover's word;
+    * `name_with_kind_word`: a row Hardcover does not know whose key equals another row's of
+      the same author once one trailing duet, duology, trilogy, quartet, saga or series is
+      dropped (a label's own "Sinners" beside Hardcover's "Sinners Duet").
+
+    Never across authors; rows ruled not a series are left out. Each pair carries the merge
+    line that would join it: the row Hardcover does not know into the one it knows, else the
+    row with fewer works into the one with more (the lower id stays on a tie). Nothing is
+    planned."""
+    rows = sorted((row for row in state.rows.values() if not row.not_a_series), key=lambda row: str(row.id))
+    out: list[dict[str, Any]] = []
+    for index, first in enumerate(rows):
+        for second in rows[index + 1 :]:
+            shared_authors = first.author_keys & second.author_keys
+            if not shared_authors:
+                continue
+            if first.match_key == second.match_key:
+                both_known = first.hardcover_series_id is not None and second.hardcover_series_id is not None
+                if both_known and state.members.get(first.id, set()) & state.members.get(second.id, set()):
+                    continue
+                rule = "same_name"
+            elif (first.hardcover_series_id is None or second.hardcover_series_id is None) and names.without_kind_word(
+                first.match_key
+            ) == names.without_kind_word(second.match_key):
+                rule = "name_with_kind_word"
+            else:
+                continue
+            survivor, merged = first, second
+            if (first.hardcover_series_id is None) != (second.hardcover_series_id is None):
+                survivor, merged = (second, first) if first.hardcover_series_id is None else (first, second)
+            elif len(state.members.get(second.id, ())) > len(state.members.get(first.id, ())):
+                survivor, merged = second, first
+            out.append(
+                {
+                    "rule": rule,
+                    "shared_authors": sorted(shared_authors),
+                    "rows": [_listed_row(state, catalog, first), _listed_row(state, catalog, second)],
+                    "ruling": f"{MERGE_RULING} {_row_ref(merged)} {INTO} {_row_ref(survivor)}",
+                }
+            )
+    return out
+
+
+def _dismissal_candidates(state: _State, catalog: Catalog) -> list[dict[str, Any]]:
+    """Rows that may not be series for this catalog, in groups, for the owner's not_a_series
+    rulings: `no_work` (nothing is linked: a removed link leaves its row behind, and this tool
+    never deletes a row it did not merge away), `no_position` (no link has a position: an
+    imprint, a universe, a typo row), and `alternate_order` (the name marks another ordering,
+    and another row holds more than half of its works). Rows already ruled out are left out.
+    Each entry carries the line that would dismiss it; nothing is planned."""
+    out: list[dict[str, Any]] = []
+    rows = sorted((row for row in state.rows.values() if not row.not_a_series), key=lambda row: str(row.id))
+    for row in rows:
+        members = state.members.get(row.id, set())
+        entry = {
+            **_listed_row(state, catalog, row),
+            "series": row.name,
+            "ruling": f"{NOT_A_SERIES_RULING} {_row_ref(row)}",
+        }
+        if not members:
+            out.append({**entry, "reason": "no_work"})
+            continue
+        if all(state.held[work_id][row.id].position is None for work_id in members):
+            out.append({**entry, "reason": "no_position"})
+            continue
+        if _ALTERNATE_ORDER.search(row.name):
+            best = max(
+                (
+                    (len(members & state.members.get(other.id, set())), str(other.id), other)
+                    for other in rows
+                    if other.id != row.id
+                ),
+                default=None,
+            )
+            if best is not None and best[0] * 2 > len(members):
+                out.append(
+                    {
+                        **entry,
+                        "reason": "alternate_order",
+                        "other_series_id": str(best[2].id),
+                        "other_series": best[2].name,
+                        "shared_works": best[0],
+                    }
+                )
+    return out
+
+
 def _apart_elsewhere(state: _State, first: str, second: str) -> bool:
     mine, theirs = state.held.get(first, {}), state.held.get(second, {})
     for series_id in set(mine) & set(theirs):
@@ -1872,6 +2960,7 @@ def _measures(state: _State) -> dict[str, Any]:
         "links_by_source": dict(sorted(by_source.items())),
         "series_rows": len(state.rows),
         "series_rows_hardcover_knows": sum(1 for row in state.rows.values() if row.hardcover_series_id is not None),
+        "series_rows_not_a_series": sum(1 for row in state.rows.values() if row.not_a_series),
     }
 
 
@@ -2006,6 +3095,10 @@ def ask_hardcover_about(work: WorkRow, scout, watch: _Paced, *, now: Callable[[]
             # The scout raises SourceUnavailableError when Hardcover did not answer (an outage,
             # a timeout, a bad key, the daily limit): a failure, never "no record".
             return failed(f"{type(error).__name__}: {error}"[:300])
+        if isinstance(record, dict) and record.get("lookup_incomplete") is True:
+            # GH #230: the scout's second search got no answer and it kept page 1's pick. A
+            # request that failed is not a GraphQL refusal, so `watch` does not see it here.
+            return failed(f"{credit}: Hardcover's lookup did not finish (its second search failed)")
         new = watch.refusals[refusals_before:]
         said = "; ".join(dict.fromkeys(message for _kind, message in new))
         whole = bool(record) and _recorded_links(record.get("series_links")) is not None
@@ -2311,12 +3404,13 @@ class Checkpoint:
                 raise RepairRefusedError(f"cannot repair the checkpoint {parsed}: {error}") from error
         return checkpoint
 
-    def _append(self, source: str, work_id: str, work: WorkRow, answer: dict[str, Any]) -> None:
+    def _append(self, source: str, work_id: str, work: WorkRow, answer: dict[str, Any], **stamp: Any) -> None:
         entry = {
             "source": source,
             "work_id": work_id,
             "title": work.title,
             "authors": list(work.authors),
+            **stamp,
             "answer": answer,
         }
         with self.path.open("a", encoding="utf-8", newline="\n") as handle:
@@ -2326,7 +3420,7 @@ class Checkpoint:
         self._lines[(source, work_id)] = entry
 
     def add_hardcover(self, work_id: str, work: WorkRow, answer: HardcoverAnswer) -> None:
-        self._append(HARDCOVER_SOURCE, work_id, work, answer.to_json())
+        self._append(HARDCOVER_SOURCE, work_id, work, answer.to_json(), lookup_version=HARDCOVER_LOOKUP_VERSION)
 
     def add_open_library(self, work_id: str, work: WorkRow, answer: OpenLibraryAnswer) -> None:
         self._append(OPEN_LIBRARY_SOURCE, work_id, work, answer.to_json())
@@ -2341,10 +3435,19 @@ class Checkpoint:
         """The kept answer for the work as it is now, or None: none kept, kept for another
         title or other credits, or a failure (never final)."""
         entry = self._entry(HARDCOVER_SOURCE, work_id, work)
-        if entry is None:
+        if entry is None or entry.get("lookup_version") != HARDCOVER_LOOKUP_VERSION:
             return None
         answer = HardcoverAnswer.from_json(entry["answer"])
         return None if answer.status == FAILED else answer
+
+    def older_lookup(self, work_id: str, work: WorkRow) -> bool:
+        """Whether a kept Hardcover answer to this question was given by an older version of the
+        scout's lookup (GH #230; no stamp, or another one): it is asked again. Open Library's
+        answers carry no stamp: its lookup did not change with the Hardcover one."""
+        entry = self._entry(HARDCOVER_SOURCE, work_id, work)
+        if entry is None or entry.get("lookup_version") == HARDCOVER_LOOKUP_VERSION:
+            return False
+        return HardcoverAnswer.from_json(entry["answer"]).status != FAILED
 
     def open_library(self, work_id: str, work: WorkRow, hardcover: HardcoverAnswer) -> OpenLibraryAnswer | None:
         """The kept answer, or None: none kept, kept for another title, other credits or
@@ -2410,6 +3513,7 @@ def summarize(plan: Plan, *, run: Mapping[str, Any] | None = None) -> dict[str, 
         "series_created": counts[CREATE_SERIES],
         "series_adopted": counts[ADOPT_SERIES],
         "corrections": counts[CORRECT_LINK] + counts[ADD_OPERATOR_LINK] + counts[REMOVE_LINK],
+        "rulings": len(plan.inputs.rulings),
         "operations": len(plan.tokens),
         "by_operation": counts,
         "report_only": {name: len(items) for name, items in plan.report_only.items()},
@@ -2525,6 +3629,20 @@ def _correction_of(item: object) -> Correction:
         raise ReportError(str(error)) from error
 
 
+def _ruling_of(item: object) -> Ruling:
+    """A ruling as the report records it, read back through the file's own reader: a ruling
+    the file could not have held is refused."""
+    if not (isinstance(item, list) and len(item) == 6 and all(isinstance(value, str) for value in item)):
+        raise ReportError(f"a ruling is malformed: {item!r}")
+    try:
+        (ruling,) = parse_operator_file(Ruling(*item).line())[1]
+    except (PlanError, ValueError) as error:
+        raise ReportError(f"a ruling is malformed: {item!r} ({error})") from error
+    if ruling != Ruling(*item):
+        raise ReportError(f"a ruling is malformed: {item!r}")
+    return ruling
+
+
 def parse_report(report_text: str) -> Report:
     """Read back a report written by `serialize_report`.
 
@@ -2551,13 +3669,19 @@ def parse_report(report_text: str) -> Report:
         if not isinstance(payload.get(name), allowed):
             raise ReportError(f"the report has no valid '{name}'")
     raw = payload["inputs"]
-    answers_raw, corrections_raw = raw.get("answers"), raw.get("corrections")
-    if not isinstance(answers_raw, list) or not isinstance(corrections_raw, list) or raw.get("scope") not in SCOPES:
+    answers_raw, corrections_raw, rulings_raw = raw.get("answers"), raw.get("corrections"), raw.get("rulings")
+    if (
+        not isinstance(answers_raw, list)
+        or not isinstance(corrections_raw, list)
+        or not isinstance(rulings_raw, list)
+        or raw.get("scope") not in SCOPES
+    ):
         raise ReportError("the report's inputs are malformed")
     inputs = PlanInputs(
         answers=tuple(Answer.from_json(answer) for answer in answers_raw),
         corrections=tuple(_correction_of(item) for item in corrections_raw),
         scope=raw["scope"],
+        rulings=tuple(_ruling_of(item) for item in rulings_raw),
     )
     operations = []
     for index, token in enumerate(payload["operations"]):
@@ -2598,6 +3722,10 @@ def catalog_statements() -> dict[str, Any]:
             SERIES.c.alias_keys,
             SERIES.c.hardcover_series_id,
             SERIES.c.created_at,
+            SERIES.c.alias_hardcover_ids,
+            SERIES.c.owner_named_at,
+            SERIES.c.not_a_series_at,
+            SERIES.c.merged_series_ids,
         ),
         "links": select(
             WORK_SERIES.c.work_id,
@@ -2639,6 +3767,10 @@ def load_catalog(session: Session) -> Catalog:
             hardcover_series_id=row.hardcover_series_id,
             author_keys=frozenset(),
             created_at=row.created_at,
+            alias_hardcover_ids=tuple(row.alias_hardcover_ids or ()),
+            owner_named=row.owner_named_at is not None,
+            not_a_series=row.not_a_series_at is not None,
+            merged_ids=tuple(row.merged_series_ids or ()),
         )
         for row in session.execute(statements["series"])
     )
@@ -2670,6 +3802,23 @@ def load_notes(session: Session) -> dict[str, NoteSeries]:
     return out
 
 
+def _require_schema(session: Session, outcome: str) -> None:
+    """This tool runs at head (it is no migration gate): the series tables and the rulings
+    columns must both be there.
+
+    Raises:
+        RepairRefusedError: Either is missing; the message names the migration.
+    """
+    if not service.tables_exist(session):
+        raise RepairRefusedError(
+            f"the series tables do not exist (migration {service.MIGRATION} is not applied); {outcome}"
+        )
+    if not service.ruling_columns_exist(session):
+        raise RepairRefusedError(
+            f"the series rulings columns do not exist (migration {service.RULINGS_MIGRATION} is not applied); {outcome}"
+        )
+
+
 def build_plan(session: Session, inputs: PlanInputs) -> Plan:
     """Plan from the database as this session sees it."""
     return plan_backfill(load_catalog(session), inputs)
@@ -2678,6 +3827,57 @@ def build_plan(session: Session, inputs: PlanInputs) -> Plan:
 def _one(changed: int, token: Token) -> None:
     if changed != 1:
         raise RepairRefusedError(f"{list(token)} changed {changed} rows, not 1; rolled back, nothing was changed")
+
+
+def _execute_step(session: Session, token: Token, payload: Any) -> None:
+    """One correction or ruling operation, through the series tables' only writer; each
+    statement must change exactly the one row it names."""
+    kind = token[0]
+    if kind in (REMOVE_LINK, UNLINK_NOT_A_SERIES, MERGE_DROP_LINK):
+        _one(service.delete_link(session, work_id=UUID(token[1]), series_id=UUID(token[2])), token)
+    elif kind == CORRECT_LINK:
+        _one(service.correct_link(session, UUID(token[1]), UUID(token[2]), payload), token)
+    elif kind == ADD_OPERATOR_LINK:
+        _one(service.add_link(session, UUID(token[1]), UUID(token[2]), payload), token)
+    elif kind == CREATE_RULED_SERIES:
+        row: SeriesRow = payload
+        _one(service.create_ruled_series(session, row.id, row.name, row.match_key, row.hardcover_series_id), token)
+    elif kind == NAME_SERIES:
+        old, named = payload
+        changed = service.rename_series(
+            session,
+            named.id,
+            was=(old.name, old.match_key),
+            name=named.name,
+            match_key=named.match_key,
+            alias_keys=named.alias_keys,
+        )
+        _one(changed, token)
+    elif kind in (MERGE_MOVE_LINK, MERGE_REPLACE_LINK):
+        work_id, loser_id, survivor_id = UUID(token[1]), UUID(token[2]), UUID(token[3])
+        if kind == MERGE_REPLACE_LINK:
+            _one(service.delete_link(session, work_id=work_id, series_id=survivor_id), token)
+        _one(service.repoint_link(session, work_id=work_id, from_series=loser_id, to_series=survivor_id), token)
+    elif kind == MERGE_SERIES:
+        loser, survivor, after = payload
+        # The merged row first: the survivor may take its Hardcover id, which is unique.
+        _one(service.delete_series(session, loser.id), token)
+        changed = service.absorb_series(
+            session,
+            survivor.id,
+            was_hardcover_series_id=survivor.hardcover_series_id,
+            hardcover_series_id=after.hardcover_series_id,
+            alias_keys=after.alias_keys,
+            alias_hardcover_ids=after.alias_hardcover_ids,
+            merged_series_ids=after.merged_ids,
+        )
+        _one(changed, token)
+    elif kind == NOT_A_SERIES:
+        _one(service.mark_not_a_series(session, UUID(token[1])), token)
+    elif kind == RESTORE_SERIES:
+        _one(service.restore_series(session, UUID(token[1])), token)
+    else:  # pragma: no cover - every planned step is one of the above
+        raise RepairRefusedError(f"{list(token)} is not an operation this tool executes; nothing was changed")
 
 
 def execute_plan(session: Session, plan: Plan) -> dict[str, int]:
@@ -2692,14 +3892,8 @@ def execute_plan(session: Session, plan: Plan) -> dict[str, int]:
     Raises:
         RepairRefusedError: A statement did not change exactly the rows its operation names.
     """
-    for token, link in plan.correction_steps:
-        work_id, series_id = UUID(token[1]), UUID(token[2])
-        if token[0] == REMOVE_LINK:
-            _one(service.delete_link(session, work_id=work_id, series_id=series_id), token)
-        elif token[0] == CORRECT_LINK:
-            _one(service.correct_link(session, work_id, series_id, link), token)
-        else:
-            _one(service.add_link(session, work_id, series_id, link), token)
+    for token, payload in plan.correction_steps:
+        _execute_step(session, token, payload)
     if plan.writes:
         # Every work's operations in a few statements (`service.apply_planned_writes`): the
         # tables are locked against writers for as long as this takes.
@@ -2737,10 +3931,7 @@ def apply_report(session: Session, report: Report) -> tuple[Plan, dict[str, int]
     session.execute(IDLE_TIMEOUT)
     if not session.execute(TOOL_LOCK, {"namespace": LOCK_NAMESPACE}).scalar():
         raise RepairRefusedError("another series links backfill apply is running; nothing was changed")
-    if not service.tables_exist(session):
-        raise RepairRefusedError(
-            f"the series tables do not exist (migration {service.MIGRATION} is not applied); nothing was changed"
-        )
+    _require_schema(session, "nothing was changed")
     try:
         # Lock, then plan, then write: a link stored while this waits is seen by the plan.
         session.execute(LOCK_TABLES)
@@ -2759,37 +3950,116 @@ def apply_report(session: Session, report: Report) -> tuple[Plan, dict[str, int]
 # --- CLI ----------------------------------------------------------------------------------------------
 
 
-def parse_corrections_file(content: str) -> tuple[Correction, ...]:
-    """The operator's corrections: ``set <work_id> <series_id> <place> [compilation]`` or
-    ``remove <work_id> <series_id>`` per line; blank lines and # comments ignored."""
-    items = []
+_HARDCOVER_NUMBER = re.compile(r"[0-9]+")
+# Hardcover's series ids are Postgres integers.
+_MAX_HARDCOVER_ID = 2**31 - 1
+RULING_FORMS = (
+    f"'{LINK_RULING} <work_id> <hardcover:ID or -> <place> <series name>', "
+    f"'{NAME_RULING} <series_id or hardcover:ID> <series name>', "
+    f"'{MERGE_RULING} <series_id or hardcover:ID> {INTO} <series_id or hardcover:ID>', "
+    f"'{NOT_A_SERIES_RULING} <series_id or hardcover:ID>' or '{RESTORE_RULING} <series_id or hardcover:ID>'"
+)
+
+
+def _hardcover_ref(text: str, line: str) -> str:
+    """``hardcover:<id>``, normalised; a bare number is refused (it reads like a position)."""
+    digits = text[len(HARDCOVER_REF) :] if text.lower().startswith(HARDCOVER_REF) else None
+    if digits is None or not _HARDCOVER_NUMBER.fullmatch(digits) or not 1 <= int(digits) <= _MAX_HARDCOVER_ID:
+        raise PlanError(f"ruling line {line!r}: {text!r} is not hardcover:<a Hardcover series id>")
+    return f"{HARDCOVER_REF}{int(digits)}"
+
+
+def _series_ref(text: str, line: str) -> str:
+    """A series row named in a ruling: its id, or ``hardcover:<id>``."""
+    if text.lower().startswith(HARDCOVER_REF):
+        return _hardcover_ref(text, line)
+    return canonical(text, f"ruling line {line!r}: the series")
+
+
+def _ruling_line(line: str, fields: list[str]) -> Ruling:
+    kind = fields[0].lower()
+    if kind == LINK_RULING and len(fields) >= 5:
+        series = NO_SERIES_ID if fields[2] == NO_SERIES_ID else _hardcover_ref(fields[2], line)
+        _place_of(fields[3], f"ruling line {line!r}")
+        return Ruling(LINK_RULING, series, canonical(fields[1], line), fields[3], " ".join(fields[4:]))
+    if kind == NAME_RULING and len(fields) >= 3:
+        return Ruling(NAME_RULING, _series_ref(fields[1], line), name=" ".join(fields[2:]))
+    if kind == MERGE_RULING and len(fields) == 4 and fields[2].lower() == INTO:
+        ruling = Ruling(MERGE_RULING, _series_ref(fields[1], line), into=_series_ref(fields[3], line))
+        if ruling.series == ruling.into:
+            raise PlanError(f"ruling line {line!r}: a row cannot be merged into itself")
+        return ruling
+    if kind in (NOT_A_SERIES_RULING, RESTORE_RULING) and len(fields) == 2:
+        return Ruling(kind, _series_ref(fields[1], line))
+    raise PlanError(
+        f"line is not a correction ('{SET} <work_id> <series_id> <place> [{COMPILATION}]' or '{REMOVE} <work_id> "
+        f"<series_id>') nor a ruling ({RULING_FORMS}): {line!r}"
+    )
+
+
+def _correction_line(line: str, fields: list[str]) -> Correction:
+    action = fields[0].lower()
+    if action == REMOVE and len(fields) == 3:
+        return Correction(REMOVE, canonical(fields[1], line), canonical(fields[2], line))
+    compilation = len(fields) == 5 and fields[4].lower() == COMPILATION
+    if action != SET or not (len(fields) == 4 or compilation):
+        raise PlanError(
+            f"correction line is not '{SET} <work_id> <series_id> <place> [{COMPILATION}]' or "
+            f"'{REMOVE} <work_id> <series_id>': {line!r}"
+        )
+    place = fields[3]
+    if not (place == "-" or _PLACE_SINGLE.match(place) or _PLACE_RANGE.match(place)):
+        raise PlanError(f"correction line {line!r}: the place must be a number, a range (1-3) or -")
+    return Correction(
+        SET,
+        canonical(fields[1], line),
+        canonical(fields[2], line),
+        place,
+        compilation or bool(_PLACE_RANGE.match(place)),
+    )
+
+
+def parse_operator_file(content: str) -> tuple[tuple[Correction, ...], tuple[Ruling, ...]]:
+    """The corrections file: corrections and the owner's rulings, one per line; blank lines
+    and ``#`` comments ignored (so a series name cannot hold a ``#``). A name is the rest of
+    its line, its words joined by one space.
+
+        set <work_id> <series_id> <place> [compilation]
+        remove <work_id> <series_id>
+        link <work_id> <hardcover:ID | -> <place> <series name>
+        name <series_id | hardcover:ID> <series name>
+        merge <series_id | hardcover:ID> into <series_id | hardcover:ID>
+        not_a_series <series_id | hardcover:ID>
+        restore <series_id | hardcover:ID>
+
+    Raises:
+        PlanError: A line that is none of these, or a line said twice.
+    """
+    corrections: list[Correction] = []
+    rulings: list[Ruling] = []
     for line in input_lines(content):
         fields = line.split()
-        action = fields[0].lower()
-        if action == REMOVE and len(fields) == 3:
-            items.append(Correction(REMOVE, canonical(fields[1], line), canonical(fields[2], line)))
-            continue
-        compilation = len(fields) == 5 and fields[4].lower() == COMPILATION
-        if action != SET or not (len(fields) == 4 or compilation):
-            raise PlanError(
-                f"correction line is not '{SET} <work_id> <series_id> <place> [{COMPILATION}]' or "
-                f"'{REMOVE} <work_id> <series_id>': {line!r}"
-            )
-        place = fields[3]
-        if not (place == "-" or _PLACE_SINGLE.match(place) or _PLACE_RANGE.match(place)):
-            raise PlanError(f"correction line {line!r}: the place must be a number, a range (1-3) or -")
-        items.append(
-            Correction(
-                SET,
-                canonical(fields[1], line),
-                canonical(fields[2], line),
-                place,
-                compilation or bool(_PLACE_RANGE.match(place)),
-            )
-        )
-    if len({(item.work_id, item.series_id) for item in items}) != len(items):
+        if fields[0].lower() in (SET, REMOVE):
+            corrections.append(_correction_line(line, fields))
+        else:
+            rulings.append(_ruling_line(line, fields))
+    if len({(item.work_id, item.series_id) for item in corrections}) != len(corrections):
         raise PlanError("a work and series are listed more than once in the corrections file")
-    return tuple(items)
+    if len(set(rulings)) != len(rulings):
+        raise PlanError("a ruling is listed more than once in the corrections file")
+    return tuple(corrections), tuple(rulings)
+
+
+def parse_corrections_file(content: str) -> tuple[Correction, ...]:
+    """The corrections of a file that holds no ruling (`parse_operator_file`).
+
+    Raises:
+        PlanError: A line is not a correction; a ruling is refused rather than dropped.
+    """
+    corrections, rulings = parse_operator_file(content)
+    if rulings:
+        raise PlanError(f"the file holds {len(rulings)} ruling(s); read it with parse_operator_file")
+    return corrections
 
 
 def format_summary(plan: Plan, database: str, run: Mapping[str, Any] | None) -> str:
@@ -2804,7 +4074,8 @@ def format_summary(plan: Plan, database: str, run: Mapping[str, Any] | None) -> 
         lines.append(f"Corrections file: {run['corrections_file'] or 'none (--no-corrections)'}")
         lines.append(
             f"Requests this run: Hardcover {run['hardcover_requests']}, Open Library {run['open_library_requests']}; "
-            f"answers reused from the checkpoint: {run['answers_reused']}"
+            f"answers reused from the checkpoint: {run['answers_reused']}; asked again because they predate the "
+            f"current Hardcover lookup: {run.get('answers_asked_again_older_lookup', 0)}"
         )
     lines.append(f"Works asked about: {summary['works_asked']}; Hardcover answers {summary['hardcover_answers']}")
     lines.append("Works by class:")
@@ -2842,9 +4113,13 @@ def _collect_answers(catalog: Catalog, args: argparse.Namespace, database: str) 
     in_scope = sorted(work_id for work_id, work in catalog.works.items() if work.authors)
     if args.limit:
         in_scope = in_scope[: args.limit]
+    older = sum(checkpoint.older_lookup(w, catalog.works[w]) for w in in_scope)
     todo = {w: catalog.works[w] for w in in_scope if checkpoint.hardcover(w, catalog.works[w]) is None}
     reused = len(in_scope) - len(todo)
-    print(f"Hardcover: {len(todo)} works to ask about ({reused} answers kept in {checkpoint.path})")
+    print(
+        f"Hardcover: {len(todo)} works to ask about ({reused} answers kept in {checkpoint.path}; {older} kept "
+        "answers predate the current Hardcover lookup and are asked again)"
+    )
     asked = ask_hardcover(
         todo,
         hardcover_scout,
@@ -2891,6 +4166,7 @@ def _collect_answers(catalog: Catalog, args: argparse.Namespace, database: str) 
         "open_library_requests": second.requests,
         "works_asked_this_run": asked.asked,
         "answers_reused": reused,
+        "answers_asked_again_older_lookup": older,
         "checkpoint": str(checkpoint.path),
         "checkpoint_database": checkpoint.database,
         "request_interval": args.request_interval,
@@ -2906,18 +4182,29 @@ def _read(db_manager: DatabaseManager, *, with_notes: bool) -> tuple[Catalog, di
         session.execute(READ_ONLY_SNAPSHOT)
         if session.execute(TRANSACTION_READ_ONLY).scalar() != "on":
             raise RepairRefusedError("the dry-run transaction is not READ ONLY; nothing was read")
-        if not service.tables_exist(session):
-            raise RepairRefusedError(
-                f"the series tables do not exist (migration {service.MIGRATION} is not applied); nothing was read"
-            )
+        _require_schema(session, "nothing was read")
         catalog = load_catalog(session)
         notes = load_notes(session) if with_notes else {}
         session.rollback()
     return catalog, notes
 
 
+def check_operator_file(
+    catalog: Catalog, corrections: Sequence[Correction], rulings: Sequence[Ruling], scope: str
+) -> None:
+    """Plan the corrections file's lines exactly as the run will (its scope, the same planner),
+    against the catalog as read before any source is asked. Pure and quick.
+
+    Raises:
+        PlanError: A line the run would refuse.
+    """
+    plan_backfill(catalog, PlanInputs((), tuple(corrections), scope, tuple(rulings)))
+
+
 def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
-    corrections = parse_corrections_file(read_text(args.corrections, "corrections file")) if args.corrections else ()
+    corrections, rulings = (
+        parse_operator_file(read_text(args.corrections, "corrections file")) if args.corrections else ((), ())
+    )
     where = location(args.report)
     target = report_store.parse_location(where)
     if isinstance(target, Path) and target.exists():
@@ -2927,7 +4214,7 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     scope = CORRECTIONS_ONLY if args.corrections_only else LINKS
     catalog, notes = _read(db_manager, with_notes=False)
     # A corrections file that cannot be planned refuses now, not after the sources were asked.
-    _validate(catalog, PlanInputs((), corrections, scope))
+    check_operator_file(catalog, corrections, rulings, scope)
     # From here until the sources have answered no session is open (ADR-059).
     answers: tuple[Answer, ...] = ()
     run = None
@@ -2947,7 +4234,7 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
             )
         if failed:
             print(f"WARNING: Hardcover failed for {len(failed)} works; nothing is planned for them.")
-    plan = plan_backfill(catalog, PlanInputs(answers, corrections, scope), notes=notes)
+    plan = plan_backfill(catalog, PlanInputs(answers, corrections, scope, rulings), notes=notes)
     data = serialize_report(plan, generated_at=datetime.now(UTC).isoformat(), database=database, run=run).encode(
         "utf-8"
     )
@@ -3025,8 +4312,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--corrections",
-        help="Dry run: file of 'set <work_id> <series_id> <place> [compilation]' and 'remove <work_id> "
-        "<series_id>' lines (local or gs://).",
+        help="Dry run: the corrections file (local or gs://): 'set <work_id> <series_id> <place> [compilation]' "
+        "and 'remove <work_id> <series_id>' lines, and the owner's rulings: 'link <work_id> <hardcover:ID|-> "
+        "<place> <name>', 'name <series> <name>', 'merge <series> into <series>', 'not_a_series <series>', "
+        "'restore <series>' (a series is its row id or hardcover:ID).",
     )
     parser.add_argument(
         "--no-corrections",
@@ -3037,7 +4326,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--corrections-only",
         action="store_true",
-        help="Dry run: plan only the corrections; ask no source and plan no other link.",
+        help="Dry run: plan only the corrections and rulings; ask no source and plan no other link.",
     )
     parser.add_argument(
         "--request-interval",

@@ -986,7 +986,7 @@ def test_the_apply_gives_each_fill_its_own_start_time_and_says_when_the_last_one
         "Schedule: one fill every 30 s (--interval-seconds), the first at once (2026-12-25T02:09:00Z), "
         "the last of 3 at 2026-12-25T02:10:00Z (1 min 0 s later)." in plan
     )
-    assert "Hardcover requests a minute at this interval: about 4, at the worst 36; its limit is 60" in plan
+    assert "Hardcover requests a minute at this interval: about 4, at the worst 42; its limit is 60" in plan
     assert f"  {editions[0].edition_id}  work {editions[0].work_id}  ebook  runs at once" in out
     assert f"  {editions[1].edition_id}  work {editions[1].work_id}  audiobook  runs at 2026-12-25T02:09:30Z" in out
     assert f"  {editions[2].edition_id}  work {editions[2].work_id}  paperback  runs at 2026-12-25T02:10:00Z" in out
@@ -1007,7 +1007,7 @@ def test_the_interval_is_the_operators_to_set_on_the_apply(catalog, queue, tmp_p
     out = capsys.readouterr().out
     assert "Schedule: one fill every 10 s (--interval-seconds)" in out
     assert "the last of 3 at 2026-12-25T02:09:20Z (20 s later)." in out
-    assert "Hardcover requests a minute at this interval: about 12, at the worst 108; its limit is 60" in out
+    assert "Hardcover requests a minute at this interval: about 12, at the worst 126; its limit is 60" in out
 
 
 def test_an_apply_with_nothing_left_to_queue_schedules_nothing(catalog, queue, tmp_path, capsys):
@@ -1052,7 +1052,7 @@ def test_the_dry_run_says_how_long_its_plan_takes_to_run(catalog, queue, tmp_pat
         "Pacing: an apply starts one fill every 30 s (--interval-seconds); "
         "the last of 3 starts 1 min 0 s after the first." in out
     )
-    assert "Hardcover requests a minute at this interval: about 4, at the worst 36; its limit is 60" in out
+    assert "Hardcover requests a minute at this interval: about 4, at the worst 42; its limit is 60" in out
 
     assert sweep.main(["--report", str(tmp_path / "slower.json"), "--interval-seconds", "45"]) == 0
 
@@ -1223,17 +1223,17 @@ def test_the_default_interval_keeps_the_sweep_under_hardcovers_limit_even_at_its
     assert sweep.DEFAULT_INTERVAL_SECONDS == 30
     assert sweep.HARDCOVER_REQUESTS_PER_MINUTE == 60
     assert sweep.FILL_USUAL_HARDCOVER_REQUESTS == 2  # one search, one book request
-    # One search and up to five book requests (below), under each of up to three credits.
-    assert sweep.FILL_WORST_HARDCOVER_REQUESTS == two_phase.MAX_AUTHOR_CREDITS_ASKED * (1 + 5) == 18
-    # Two fills start a minute: 4 requests as usual, 36 at the worst, of the 60 the app shares.
-    assert sweep.hardcover_requests_per_minute(sweep.DEFAULT_INTERVAL_SECONDS) == (4, 36)
+    # Two searches (GH #230) and up to five book requests (below), under each of up to three credits.
+    assert sweep.FILL_WORST_HARDCOVER_REQUESTS == two_phase.MAX_AUTHOR_CREDITS_ASKED * (2 + 5) == 21
+    # Two fills start a minute: 4 requests as usual, 42 at the worst, of the 60 the app shares.
+    assert sweep.hardcover_requests_per_minute(sweep.DEFAULT_INTERVAL_SECONDS) == (4, 42)
     # While Hardcover is refusing: a fill's six deliveries each end at one request, sent four
     # times by the HTTP retry. Two fills a minute: 48 sends a minute, still under the 60.
     runs = internal.EDITION_FILL_GIVE_UP_AFTER_RETRIES + 1
     sends = metadata_scout._API_RETRY.total + 1
     assert (runs, sends, 2 * runs * sends) == (6, 4, 48)
     # The sweep of 2026-12-25, one every 10 s by hand, went through: 12 as usual.
-    assert sweep.hardcover_requests_per_minute(10) == (12, 108)
+    assert sweep.hardcover_requests_per_minute(10) == (12, 126)
 
 
 @pytest.mark.parametrize(("audio", "requests"), [(True, 5), (False, 3)])

@@ -13,7 +13,9 @@ A DISAGREEMENT is one of two things:
 - `ANOTHER_SERIES`: Hardcover lists one or more series and none of them is the label's.
 
 NOT a disagreement: the label names one of several series Hardcover lists; the names differ
-only by what the key drops; Hardcover has no position and both are the same kind of volume
+only by what the key drops; the names differ only by one trailing Duet, Duology, Trilogy,
+Quartet, Saga or Series AND the place is the same (`_same_but_a_kind_word`; the owner,
+2026-12-25: Hardcover's link is stored, under Hardcover's name); Hardcover has no position and both are the same kind of volume
 (the label's place is taken); both are a compilation from the same position and only one says
 where it ends (that end is taken; in both of these the stored link's `source` is the label,
 which gave the place);
@@ -58,6 +60,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
+from agentic_librarian.series import names
 from agentic_librarian.series.names import (
     MAX_NAME_CHARS,
     OPEN_LIBRARY,
@@ -140,6 +143,25 @@ def _agrees(entry: SeriesLink, link: SeriesLink) -> bool:
     return _same_place(entry, link)
 
 
+def _same_but_a_kind_word(entry: SeriesLink, link: SeriesLink) -> bool:
+    """Whether a label entry and one of Hardcover's links for the SAME BOOK name one series
+    whose names differ only by a trailing Duet, Duology, Trilogy, Quartet, Saga or Series, at
+    the same place (the owner, 2026-12-25). The place must be EQUAL, not merely compatible: a
+    label's "#0" against Hardcover's 0.5 is a dispute (the owner ruled one such book 0.5), and
+    so is a link with no position. Hardcover's link is then stored as Hardcover gives it; the
+    label's name is not stored, no row is renamed and no two rows are joined by this.
+
+    What it changes in practice: it is asked only when the keys DIFFER, and the key already
+    drops one trailing Series, Saga, Trilogy, Duology or Quartet, so it adds "Duet" and stacked
+    words ("Saga Series"). Pairs whose keys match keep the old rule, where a position on one
+    side only is enough: no pair that agreed before now disagrees."""
+    return (
+        link.position is not None
+        and names.without_kind_word(entry.key) == names.without_kind_word(link.key)
+        and _same_place(entry, link)
+    )
+
+
 def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) -> list[Dispute]:
     """The label entries Hardcover's links do not agree with (the module docstring's rule).
 
@@ -152,6 +174,8 @@ def find_disputes(label: Sequence[SeriesLink], hardcover: Sequence[SeriesLink]) 
     disputes = []
     for entry in label:
         same_series = tuple(link for link in hardcover if link.key == entry.key)
+        if not same_series and any(_same_but_a_kind_word(entry, link) for link in hardcover):
+            continue
         if not same_series:
             disputes.append(Dispute(ANOTHER_SERIES, entry, tuple(hardcover)))
         elif not any(_agrees(entry, link) for link in same_series):

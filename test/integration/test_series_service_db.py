@@ -630,3 +630,83 @@ def test_the_writers_lock_timeout_does_not_outlive_its_writes(manager):
 
     assert _all(manager, "SELECT count(*) FROM work_series") == [(2,)]
     assert _all(manager, "SELECT count(*) FROM series") == [(1,)]
+
+
+# --- the third review of PR #329: the live read of an operator's row, and an empty plan --------------
+
+
+def _statements_during(manager: DatabaseManager, action) -> list[str]:
+    statements: list[str] = []
+
+    def record(conn, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    event.listen(manager.engine, "before_cursor_execute", record)
+    try:
+        action()
+    finally:
+        event.remove(manager.engine, "before_cursor_execute", record)
+    return statements
+
+
+def test_the_live_writer_reads_the_works_operator_row_so_its_label_writes_nothing(manager):
+    """The owner's `link` stored "Ember Vow Duet" (4521) as the book's operator link. The
+    book's label "Ember Vow" has another key (the key keeps "Duet"), so only the read of the
+    work's operator rows (`candidate_series_statement`'s `series.id IN` branch) brings the row
+    in; the stand-in then fires and nothing is created or linked."""
+    assert names.series_key("Ember Vow Duet") != names.series_key("Ember Vow")
+    with manager.get_session() as session:
+        author = Author(name="Rhea Calloway")
+        session.add(author)
+        session.flush()
+        author_id = author.id
+    work_id = _work_by(manager, "Oath of Ash (Ember Vow, #1)", author_id)
+    duet = uuid4()
+    with manager.engine.begin() as connection:
+        connection.execute(
+            insert(service.SERIES).values(
+                id=duet, name="Ember Vow Duet", match_key="ember vow duet", hardcover_series_id=4521
+            )
+        )
+        connection.execute(
+            insert(service.WORK_SERIES).values(
+                work_id=work_id, series_id=duet, position=Decimal(1), position_text="1", is_compilation=False,
+                source="operator",
+            )
+        )  # fmt: skip
+    before = (_counts(manager), _series(manager), _links(manager))
+    (label,) = names.label_links("Oath of Ash (Ember Vow, #1)")
+
+    with manager.get_session() as session:
+        found = service.load_catalog(session, work_id, [label])
+        result = service.write_work_links(session, work_id, [label])
+
+    assert [row.id for row in found.series] == [duet]
+    assert result == service.WriteResult()
+    assert (_counts(manager), _series(manager), _links(manager)) == before
+
+
+def test_a_write_that_plans_nothing_takes_no_lock_and_changes_nothing(manager):
+    """The book's link is stored already: the second write plans nothing, so it neither sets a
+    lock timeout nor takes the table lock, and every table is as it was."""
+    with manager.get_session() as session:
+        author = Author(name="Terry Pratchett")
+        session.add(author)
+        session.flush()
+        author_id = author.id
+    work_id = _work_by(manager, "Guards! Guards!", author_id)
+    link = _hardcover("Discworld", 8, 1018)
+    with manager.get_session() as session:
+        assert service.write_work_links(session, work_id, [link]).links_added == 1
+    before = (_counts(manager), _series(manager), _links(manager))
+    results: list = []
+
+    def again() -> None:
+        with manager.get_session() as session:
+            results.append(service.write_work_links(session, work_id, [link]))
+
+    statements = _statements_during(manager, again)
+
+    assert results == [service.WriteResult()]
+    assert not [s for s in statements if "LOCK TABLE" in s or "lock_timeout" in s]
+    assert (_counts(manager), _series(manager), _links(manager)) == before

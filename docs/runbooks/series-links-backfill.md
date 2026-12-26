@@ -16,19 +16,30 @@ requests, which production shares.
   them). No model is called and nothing is paid for. Only the dry run talks to a source; the
   apply re-plans from the answers recorded in the report and makes no network request.
 
-> **NOT REHEARSED.** The tool's rules are covered by unit tests, and its dry run and apply
-> run against Postgres in CI with the two sources replaced by fakes. Nothing in this runbook
-> has been executed against prod, against a copy of prod, or against the live sources:
-> - §1 the rehearsal on a local copy (its commands were written from the eval suite's notes
->   and not run);
-> - §2 and §3 the dry runs (no request has been made to Hardcover or Open Library by this
->   tool; the scouts it calls are the ones production uses);
-> - §5 the apply, and §6 the verify snippet (its Python was not run);
-> - §7 the corrections, and the undo at the end.
+> **REHEARSED IN PART (2026-12-25, tool at `844e502`).** The tool's rules are covered by unit
+> tests, and its dry run and apply run against Postgres in CI with the two sources replaced
+> by fakes. Executed once by an operator, on that day:
+> - §1 in full, on a local copy made from a catalog snapshot of prod taken the same hour: the
+>   dry run of 50 works against the live sources (112 Hardcover requests, 2 Open Library
+>   requests), the apply pinned to its SHA-256 (42 series rows and 48 links written to the
+>   copy), the works-merge dry run on the linked copy, and a second dry run with the same
+>   checkpoint (no request, no operation planned);
+> - §6's verify snippet, against that copy from the host (not through `$RUN`, not on prod):
+>   every number equalled the report's `summary.after_apply`;
+> - §2 the trial dry run on prod (`--limit 20`, read-only, through the container). All 20
+>   answers came from the rehearsal's checkpoint, so it made no request to either source.
 >
-> The time and request figures below are arithmetic from the design's estimate, not
-> measurements. Read each command before running it, and stop at the first output that is
-> not what the step says to expect.
+> NOT executed, against prod or anything else:
+> - §3 the full dry run, and any dry run that asks Hardcover from inside the container (the
+>   rehearsal asked from the host; the trial asked nothing);
+> - §5 the apply on prod: its lock, its timings and its drift refusals are still arithmetic
+>   and tests;
+> - §6 against prod; §7 the corrections (`--corrections`, `--corrections-only`); the undo;
+> - a stopped run continued from its checkpoint, `--allow-failed`, and every refusal path.
+>
+> Figures marked "measured" below come from that one run of 50 works. The others are still
+> arithmetic from the design's estimate. Read each command before running it, and stop at
+> the first output that is not what the step says to expect.
 
 ## What is planned and what is only reported
 
@@ -55,10 +66,11 @@ Outcomes of a dispute (`disputes[].outcome`):
   stored at the label's position (source `title_label`, `agreed_with` `open_library`).
 - `possible_second_name`: the label names a series Hardcover does not list and Open Library
   backs it. Both are stored. **Look at these:** when the two are one series under two names
-  ("Rivers of London" / "Peter Grant"), they are two rows until the series merge (a later PR).
-- `no_two_agree`: nothing is stored. **The owner's to rule on** (`report_only.no_two_agree`).
-  Until the rulings file exists (a later PR), a ruling is a correction (section 7), which
-  needs the series row to exist. A later volume titled as its series ("Saga (Saga, #2)")
+  ("Rivers of London" / "Peter Grant"), they are two rows until a `merge` ruling joins them
+  (`series-rulings.md`).
+- `no_two_agree`: nothing is stored. **The owner's to rule on** (`report_only.no_two_agree`)
+  with a `link` ruling, which creates the series row when none exists (`series-rulings.md`).
+  A later volume titled as its series ("Saga (Saga, #2)")
   whose position is disputed always ends here: every source is searched for "Saga" and
   finds volume 1, so nothing they say is about this volume.
 - `not_settled`: Open Library gave no usable answer; nothing is stored. `open_library` says
@@ -95,7 +107,8 @@ that contains it. With the Hardcover key read into the shell only:
 
 ```bash
 export HARDCOVER_API_KEY="$(gcloud secrets versions access latest --secret=librarian-hardcover-key --project=agentic-librarian-prod)"
-RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -e DATABASE_URL='"$PROD_DB_URL"' -e HARDCOVER_API_KEY -e OPEN_LIBRARY_CONTACT agentic_librarian-app:latest'
+ADC="$HOME/.config/gcloud/application_default_credentials.json"    # gs:// reports and corrections files
+RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -v '"$ADC"':/home/appuser/.config/gcloud/application_default_credentials.json:ro -e GOOGLE_CLOUD_PROJECT=agentic-librarian-prod -e DATABASE_URL='"$PROD_DB_URL"' -e HARDCOVER_API_KEY -e OPEN_LIBRARY_CONTACT agentic_librarian-app:latest'
 B=gs://agentic-librarian-prod-style-reports
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 CHECKPOINT=data/reports/series-links-answers.jsonl
@@ -108,6 +121,24 @@ Open Library allows three requests a second instead of one). Reports may be loca
 under `data/reports/` (git-ignored) or `gs://` objects, and are never overwritten. **The
 checkpoint is always a local file**: `data/reports/` is inside the mounted checkout, so it
 survives the container. It holds catalog data only (titles, authors, series, positions).
+
+**The image holds no Google credentials** (checked in the image on 2026-12-25:
+`google.auth.default()` raises `DefaultCredentialsError`). A `gs://` report is written, and
+read by the apply, with the operator's application default credentials, mounted read-only as
+above (`gcloud auth application-default login` makes the file). Without the mount a dry run
+is refused only where it writes the report (`REFUSED: cannot write gs://...`, by the code;
+not run), which is after every source was asked. The answers are in the checkpoint by then,
+so the same command with the mount, or with a local report path, makes no further request.
+What ran on 2026-12-25: the trial, with this mount and `GOOGLE_CLOUD_PROJECT`, plus
+`-e PYTHONPATH=/app/src -e PYTHONIOENCODING=utf-8`, and with the Hardcover key loaded by the
+tool from the mounted checkout's `.env` instead of `-e HARDCOVER_API_KEY`. That run made no
+request, so the key was only checked for being set; the `RUN` line exactly as written above
+has not been run.
+
+Beside the lines each step says to expect, a run may print lines of the scouts it calls
+(seen: `Hardcover: '<title>' as ebook took an edition with no language, as a fallback: ISBN
+... (GH #304)`) and one MLflow `INFO mlflow.agent.hint` line. They are not this tool's and
+change nothing in the report.
 
 A links dry run refuses unless it is given `--corrections <file>` or `--no-corrections`: a
 link the corrections file removed is planned again by a run that is not given the file. The
@@ -122,7 +153,8 @@ summary prints `Corrections file: ...` and the report records it (`summary.run`)
     of the 60. Production is left about 10 a minute while it runs: an import that looks up
     many books during the run gets 429s, and those books are added from Google Books and
     Open Library without series links. Run it when no import is expected.
-  - Per day: a full dry run is about 2,400 requests, about half the allowance.
+  - Per day: a full dry run is about 2,600 requests, a little over half the allowance (the
+    design's arithmetic said 2,400; section 3 has the measured rate it is now worked from).
     `--max-requests` (default 3000) bounds ONE run, not the day: two full runs on one day,
     or a rehearsal and a prod run that does not reuse its answers, can pass 5,000. After
     that every Hardcover request fails until the next day, for this tool and for the app.
@@ -150,8 +182,42 @@ uv run python scripts/backfill_series_links.py --apply --report data/reports/reh
     --expect-report-sha256 <the SHA-256 it printed>
 uv run python scripts/clean_catalog.py --merge-works    # the works merge still plans on linked works
 dropdb series_rehearsal
+dropdb eval_base_<date>                                 # the NEW template only; see below
 REHEARSAL_DB="$(head -1 "$CHECKPOINT" | python -c 'import json,sys; print(json.load(sys.stdin)["database"])')"
 ```
+
+**Drop the new template too, or give it its readers.** `<date>` is the UTC date of the
+snapshot. The eval suite works on the newest `eval_base_*` database unless told otherwise,
+and a template that was just restored holds no eval reader: left in place, it is what the
+next eval run uses. `librarian-eval db drop` refuses a template, so it is a plain `dropdb`.
+Drop only the template this rehearsal made, and check that the one before it is again the
+newest and has the row counts it had. The snapshot's files stay under
+`~/.shelfwright-eval/snapshots/<date>/`; a later `db restore` with no `--snapshot` builds
+from the newest of those.
+
+As it was run on 2026-12-25 (a Windows host, local Postgres in the compose container, the
+checkout's own venv):
+- `createdb` and `dropdb` inside the database container:
+  `docker exec agentic_librarian_db sh -c 'createdb -U "$POSTGRES_USER" -T eval_base_<date> series_rehearsal'`.
+- No `DATABASE_URL` with a password was typed. The three tools were started with
+  `DATABASE_URL= POSTGRES_HOST=localhost POSTGRES_PORT=5432 POSTGRES_DB=series_rehearsal`,
+  so the user and password came from the checkout's `.env` (the URL written above carries no
+  password; it was not tried). Check where that resolves before
+  the first run; the apply also prints `Database: localhost:5432/series_rehearsal` and
+  refuses a report made against another database.
+- `.venv/Scripts/python` in place of `uv run python`. The Hardcover key was loaded by the
+  tool from `.env`.
+
+Measured there: `Hardcover: 50 works to ask about (0 answers kept ...)`, then 112 Hardcover
+requests in about 2 minutes 15 seconds (two requests for each Author credit asked under: 56
+credits for 50 works) and 2 Open Library requests for the 1 work whose label disagreed.
+The apply printed `create_series: 42` and `link: 48`; the stored links equalled the report's
+`works_linked` row for row, and no other table's row count changed. The second dry run with
+the same checkpoint printed `Hardcover: 0 works to ask about (50 answers kept ...)`, made no
+request, left the checkpoint's bytes as they were and planned no operation. Its report also
+no longer lists the stored links under `links_without_position` and
+`style_note_says_otherwise` (2 and 5 in the first report, none in the second): read those
+two lists in the report that is applied.
 
 The rehearsal's requests are real ones on the same key. Its answers are not wasted: the
 copy holds the same works under the same ids, so the prod dry runs below use the same
@@ -160,7 +226,7 @@ checkpoint's first line). Without that flag they refuse the file. An answer is u
 for a work with the same id, the same title and the same Author credits. If no rehearsal was
 run, leave `REHEARSAL_DB` unset: the commands below then pass no such flag.
 
-## 2. Trial on prod (read-only; about 40 requests), and when it may be applied first
+## 2. Trial on prod (read-only; about 40 requests, none after a rehearsal), and when it may be applied first
 
 ```bash
 $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/trial-$STAMP.json" \
@@ -168,11 +234,21 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/tri
     $CORRECTIONS --limit 20
 ```
 
-Expect: `Hardcover: N works to ask about` (20, less the answers the rehearsal kept), a count
-of works whose label disagrees, the summary, the report location and its SHA-256. Read the
-report as in section 4, and note `summary.hardcover_answers`: the share of `no_record` is
-compared with the full run's in section 4. The trial's answers stay in the checkpoint; the
-full run does not ask about those works again.
+Expect: with a rehearsal's checkpoint, first `NOTE: using answers kept for <the rehearsal's
+database> (--accept-checkpoint-database).`; then `Hardcover: N works to ask about` (20, less
+the answers the rehearsal kept), a count of works whose label disagrees, the summary, the
+report location and its SHA-256. Read the report as in section 4, and note
+`summary.hardcover_answers`: the share of `no_record` is compared with the full run's in
+section 4. The trial's answers stay in the checkpoint; the full run does not ask about those
+works again.
+
+After a rehearsal of 50 works N is 0: the trial's 20 works are the first 20 of the
+rehearsal's 50, and the trial makes no request (2026-12-25: `Hardcover: 0 works to ask about
+(20 answers kept ...)`, `Requests this run: Hardcover 0, Open Library 0`). Such a trial
+shows that prod is read, that the copy's answers fit prod's works, and that the report is
+written; it does not show a request made from the container. The checkpoint's first line
+keeps the rehearsal's database, so every later dry run on prod passes
+`--accept-checkpoint-database` as well.
 
 Read three things in the trial before anything else:
 - `summary.works_by_class.title_bracket_not_read`: how many of the 20 are held back for the
@@ -212,11 +288,13 @@ again so a failed request is answered, or read the trial and apply only the full
 What that rule rests on (measured 2026-12-24 on made-up catalogs, with the same answers in
 the trial and in the full run; not a proof): from an EMPTY series catalog, every trial with
 no id-less link ended, after the full run, exactly where one run ends (357 of 357 in the
-review's probe), and 66 of 665 trials with one did not. Prod's series tables are not empty
-by the time this runs (books added since PR #317 have links): from catalogs a simulated
-live path had linked 30% or 60% of first, 135 of 135 trials with no id-less link equalled
-one run (400 seeds; 69 of them also have only final answers, which the line now asks for).
-Seeded catalogs of both kinds are in the unit tests.
+review's probe), and 66 of 665 trials with one did not. Prod's series tables were expected
+not to be empty by the time this runs (books added since PR #317 get links): from catalogs a
+simulated live path had linked 30% or 60% of first, 135 of 135 trials with no id-less link
+equalled one run (400 seeds; 69 of them also have only final answers, which the line now
+asks for). Seeded catalogs of both kinds are in the unit tests. (On 2026-12-25 prod held 0
+rows in `series` and 0 in `work_series`: the empty case. `db snapshot --dry-run` prints both
+counts.)
 
 What a later report shows of an early apply that did go differently: an id-less row beside
 another row of its name and author is under `same_key_rows`; a label linked to one of two
@@ -234,12 +312,36 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/pla
     $CORRECTIONS
 ```
 
-- **Cost (arithmetic, not measured).** Two Hardcover requests a work and two more for each
-  further Author credit (at most three credits are asked under): about 2,400 requests for
-  1,175 works. At the default pace of one request every 1.2 seconds that is about 50
-  minutes. Open Library is asked only about the works whose label disagrees with Hardcover:
-  two requests each, three when the work's subjects are wanted; the design guessed 50 to 150
-  such works. **Nobody has counted them**: the run prints the number before it asks. No charge.
+- **Cost (a rate measured on 50 works, then arithmetic).** Two Hardcover requests a work and
+  two more for each further Author credit (at most three credits are asked under). Measured
+  in the rehearsal: 112 requests for 50 works (56 credits), 2.24 a work, in about 2 minutes
+  15 seconds at the default pace of one request every 1.2 seconds. At that rate 1,175 works
+  are about 2,630 requests (the design's arithmetic said 2,400), and the 1,125 works a
+  rehearsal of 50 leaves are about 2,520 requests and 50 minutes. Fifty works are a small
+  sample of the credits: if the run reaches `--max-requests` (3000) it stops with every
+  answer kept, and the same command continues it. Open Library is asked only about the works
+  whose label disagrees with Hardcover: two requests each, three when the work's subjects
+  are wanted; the design guessed 50 to 150 such works, and the rehearsal had 1 in 50.
+  **Nobody has counted them**: the run prints the number before it asks. No charge.
+- **Since GH #230 (arithmetic, not measured).** A credit costs one request more when
+  Hardcover's first search page does not hold the book by its own title and the author (the
+  second search), and one less when no hit is acceptable (the book is no longer fetched only
+  to be refused). The pace is per request, so the rate stays 50 a minute at 1.2 seconds; only
+  the run is longer. If every credit of the 50-work sample had needed the second search, 2.24
+  requests a work would become 3.36, and 1,175 works about 3,950 requests and 79 minutes:
+  past `--max-requests` (3000), so the run stops with its answers kept and the same command
+  continues it, and close to the 5,000 a day the app's key shares. The worst case of one
+  credit is 5 requests (`WORST_REQUESTS_PER_CREDIT`).
+- **The existing checkpoint is asked again for Hardcover, once (PR #331).** Every Hardcover
+  answer is now kept with the version of the lookup that gave it (`HARDCOVER_LOOKUP_VERSION`,
+  now 2). The checkpoint written before (about 2,600 answers) still opens, but none of its
+  Hardcover answers is reused: the next dry run asks Hardcover again about every work in
+  scope and overwrites them, and its summary says how many (`asked again because they
+  predate the current Hardcover lookup`). Open Library's kept answers are reused (its lookup
+  did not change), except where the new Hardcover answer is found under another credit. At
+  2.24 to 3.36 requests a work, the 1,175 works are about 2,630 to 3,950 requests, 53 to 79
+  minutes at 1.2 seconds: past `--max-requests` 3000 at the upper end, so plan for two
+  invocations of the same command, and for the day's 5,000 shared with production.
 - **No database session is open while a source is asked.** One read-only `REPEATABLE READ`
   session reads the catalog and is closed before the first request; a second one reads it
   again after the last, and the plan is made from that, so the report describes the
@@ -294,7 +396,7 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/pla
     (We Are Bob)"). For the ones that are held back there is no reviewed way to change a
     title, so do not edit titles by hand. What can be done: if the record shown is the book
     and another work has already created its series row, a `set` correction (section 7)
-    links it; if no row exists yet, it waits for the rulings file of a later PR. If the
+    links it; if no row exists yet, a `link` ruling creates it (`series-rulings.md`). If the
     record is not the book (the bracket says "Volume 2" and the record is volume 1), leave
     it.
   - `label_between_series`: a label that could be either of two Hardcover series of its
@@ -302,12 +404,14 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/pla
     decided. `linked_to` set: it was linked to that row earlier, when the author had only
     one such series; the link is left as it is, and a `set` or `remove` changes it.
   - `not_settled`, `hardcover_not_found` (with the guard's reason; an `ambiguous` work
-    carries a note: nothing here can link it), `hardcover_failed`, `no_author_credit`,
+    carries a note: a `link` ruling links it), `hardcover_failed`, `no_author_credit`,
     `not_asked`, `stale_answers`;
   - `same_hardcover_book`, `same_position_candidates`: duplicate works, or a wrong match;
   - `same_key_rows`: series rows of one name that hold books of one author, at least one of
-    them unknown to Hardcover: one series stored twice, for the series merge. (It does not
+    them unknown to Hardcover: one series stored twice, for a `merge` ruling. (It does not
     list every trace of an early apply; see section 2.)
+  - `merge_candidates`, `dismissal_candidates`, `merges_blocked`, `held_back_not_a_series`:
+    for the owner's rulings, see `series-rulings.md` B3.
   - `stored_link_differs`: a link already stored at another place than the sources now
     give. Never changed by this tool; correct it in section 7 if the stored one is wrong;
   - `links_without_position`, `compilations`;
@@ -380,7 +484,9 @@ c.close()'
 ```
 
 Pass: each number equals the report's `summary.after_apply` (books added since the apply
-can only add to them), and `works` is what it was before.
+can only add to them), and `works` is what it was before. (The snippet's Python was run on
+2026-12-25 against the rehearsal's copy, from the host and not through `$RUN`: it printed
+39, 7, 48, `[('hardcover', None, 48)]`, 42 and 42, the report's numbers, and `works: 1175`.)
 
 Then run a works-merge dry run (`works-merge.md`): pairs that now sit at different positions
 of one series are listed under `works_conflict_blocked`. Each is either two books (leave
@@ -408,8 +514,9 @@ The ids are in the works-merge report's `CONFLICT:` line and in this tool's repo
 `operator`): no scout and no merge changes it for a weaker one from then on. Where the work
 has no link to that series, `set` adds one; **the series row must exist**. A correction
 cannot create a series row: a work whose series nothing has stored yet (an `ambiguous`
-work, a `no_two_agree` book whose series no other work is in) cannot be linked here until
-the rulings file of a later PR.
+work, a `no_two_agree` book whose series no other work is in) is linked by a `link` ruling in
+the same file, which creates the row (`series-rulings.md`). A `set` to a row ruled not a
+series refuses.
 
 ```bash
 gcloud storage cp corrections.txt "$B/series-links/corrections.txt"     # the standing file
@@ -477,8 +584,13 @@ hand-written statement, reviewed, on the owner's go-ahead; no tool does it. Rest
 backup from step 0 undoes everything since, including what readers did. A correction is
 undone by another correction. Nothing outside `series` and `work_series` is touched.
 
+## The owner's rulings and merging two series rows
+
+Since ADR-110 the corrections file also holds the owner's rulings (`link`, `name`, `merge`,
+`not_a_series`, `restore`), planned and applied through this same gate: `series-rulings.md`.
+That PR adds migration `f2a3b4c5d6e7`; the tool refuses to run without it.
+
 ## Not in this tool (later PRs of slice 1)
 
-Merging two series rows; the owner's rulings file for `no_two_agree` books and for works
-Hardcover does not know; whether a series' order matters; the list of series that share
-most of their books; bare titles.
+Whether a series' order matters; the full list of series that share most of their books
+(only alternate orders are listed, `dismissal_candidates`); bare titles.

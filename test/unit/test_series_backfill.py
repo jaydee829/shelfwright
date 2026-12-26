@@ -204,6 +204,7 @@ def test_two_volumes_of_one_series_share_one_new_row_and_every_field_is_in_the_r
         "links_by_source": {"hardcover": 2},
         "series_rows": 1,
         "series_rows_hardcover_knows": 1,
+        "series_rows_not_a_series": 0,
     }
     assert sb.summarize(plan)["operations"] == 3
     # Nothing was disputed, so nothing is listed for anyone.
@@ -1582,7 +1583,7 @@ def test_a_remove_deletes_the_link_and_the_links_plan_does_not_write_it_again():
     # Hardcover still lists Cradle for the work; the removal holds, and its other series is linked.
     assert [(token[1], token[2]) for token in ops(plan, "link")] == [(uid(1), OTHER_SERIES)]
     assert plan.report_only["suppressed_by_correction"] == [
-        {"work_id": uid(1), "title": "Soulsmith", "series_id": SERIES, "series": "Cradle"}
+        {"work_id": uid(1), "title": "Soulsmith", "series_id": SERIES, "series": "Cradle", "label": "Cradle"}
     ]
     assert [link["operation"] for link in plan.sections["works_linked"][0]["links"]] == [
         "suppressed_by_correction",
@@ -1829,6 +1830,7 @@ def test_the_report_round_trips_and_its_hash_covers_the_answers_and_the_correcti
         "correct_link": 1,
         "add_operator_link": 0,
         "remove_link": 0,
+        **dict.fromkeys(sb.OPERATIONS[7:], 0),
     }
     assert payload["summary"]["run"] == run
     assert payload["summary"]["hardcover_answers"] == {
@@ -1865,7 +1867,7 @@ def _edited(change) -> str:
         lambda p: p["operations"].pop(),
         lambda p: p["operations"][0].__setitem__(1, uid(9)),
         lambda p: p.update(tool="narrator-repair-193-236"),
-        lambda p: p.update(format_version=2),
+        lambda p: p.update(format_version=1),
         lambda p: p["inputs"]["answers"][0]["hardcover"].update(status="found?"),
         lambda p: p["inputs"]["answers"][0]["hardcover"].update(series_links=None),
     ],
@@ -1931,7 +1933,8 @@ def test_the_catalog_reads_are_these():
     )
     assert _sql(statements["series"]) == (
         "SELECT series.id, series.name, series.match_key, series.alias_keys, series.hardcover_series_id, "
-        "series.created_at FROM series"
+        "series.created_at, series.alias_hardcover_ids, series.owner_named_at, series.not_a_series_at, "
+        "series.merged_series_ids FROM series"
     )
     assert _sql(statements["links"]) == (
         "SELECT work_series.work_id, work_series.series_id, work_series.position, work_series.position_end, "
@@ -1969,6 +1972,7 @@ class _Session:
 def _apply_with(monkeypatch, now: sb.Catalog, report: sb.Report, session=None):
     calls: list[tuple] = []
     monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda session: True)
     monkeypatch.setattr(sb, "load_catalog", lambda session: now)
     monkeypatch.setattr(
         service,
@@ -1998,6 +2002,7 @@ def test_apply_takes_its_locks_before_it_plans_and_executes_the_reviewed_operati
         ),
     )
     monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda session: True)
     order: list[str] = []
     monkeypatch.setattr(sb, "load_catalog", lambda s: order.append("plan") or before)
     session.execute = lambda statement, params=None, _inner=session.execute: (
@@ -2043,6 +2048,7 @@ def test_apply_refuses_when_a_write_did_not_do_exactly_what_was_planned(monkeypa
 
     before, report = _reviewed_report()
     monkeypatch.setattr(service, "tables_exist", lambda session: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda session: True)
     monkeypatch.setattr(sb, "load_catalog", lambda session: before)
     # The writer met a link another transaction stored first and kept that one.
     monkeypatch.setattr(

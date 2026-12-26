@@ -205,10 +205,14 @@ This file tracks important project configuration, constants, and environment det
   `shelfwright-health` (HTTPS `shelfwright.app/health`, every 5 min, 30 s timeout, SSL validated)
   and the alert policies in `infra/monitoring/policies/*.json`. Alert address = operator-supplied
   `ALERT_EMAIL`; it is stored only in the channel, never in the repo.
-- **Policies (key = file name = `policy_key` label)**: `uptime-health`, `uptime-ssl-expiry`,
-  `run-5xx-ratio`, `run-memory`, `run-instance-terminated`, `run-revision-failed`,
-  `tasks-queue-depth`, `tasks-attempt-failures`, `sql-disk`, `sql-connections`, `sql-cpu`.
-  Thresholds, sources and what to do for each: `docs/runbooks/monitoring-alerts.md`.
+- **Policies (key = file name = `policy_key` label)**, fifteen in the repo: `uptime-health`,
+  `uptime-ssl-expiry`, `run-5xx-ratio`, `run-memory`, `run-instance-terminated`,
+  `run-revision-failed`, `tasks-queue-depth`, `tasks-attempt-failures`, `sql-disk`,
+  `sql-connections`, `sql-cpu`; since 2026-12-14 `gemini-search-queries-daily` and
+  `gemini-model-rerouted` (ADR-089); since GH #322 `hardcover-key-refused` and
+  `hardcover-fill-gave-up` (ADR-107, below). Four log-based metrics in
+  `infra/monitoring/log-metrics/`. Thresholds, sources and what to do for each:
+  `docs/runbooks/monitoring-alerts.md`.
 - **Change an alert**: edit the JSON, merge, re-run the script (updates in place). Silence with
   Snooze in the console, not by disabling (the next apply re-enables). The script never deletes.
 - **Rollback**: `gcloud run services update-traffic librarian-api --region us-central1
@@ -223,6 +227,24 @@ This file tracks important project configuration, constants, and environment det
   uptime check, 11 policies, all enabled). Email delivery was confirmed with a temporary
   always-true policy, since deleted. Not yet observed: the two log-match policies firing on a
   real event. Rollback and restore are unrehearsed (`rollback.md` section 6).
+- **Hardcover alerts (ADR-107, GH #322; in the repo since 2026-12-25, NOT applied until the
+  owner runs `infra/10-monitoring.sh`)**: every failed request made through
+  `APIScout._make_request` (all of Hardcover's requests and the Google Books search; NOT Open
+  Library or the ISBN cross-check, which use `_fetch_json` and write nothing) writes one JSON
+  line, `jsonPayload.message="scout_request_failed"`, with `source` (`HardcoverScout`,
+  `GoogleBooksScout`), `kind` (`auth_refused` for 401/403, `rate_limited` for 429,
+  `server_error`, `http_error`, `timeout`, `connection`, `bad_body`, `not_graphql`, `other`)
+  and `status`; never a URL or key. Metrics `hardcover_request_failed` (label
+  `kind`) and `edition_fill_gave_up` (label `reason`). `hardcover-key-refused` fires on one
+  `auth_refused` line in an hour, `hardcover-fill-gave-up` on one fill given up for
+  `hardcover_unavailable` in an hour: Hardcover did not answer the fill's sixth and last run
+  (as a rule none of the six, over 5 minutes or more; rarely the earlier redeliveries failed
+  for another cause, since the queue's count includes those). A rate limit pages only by being
+  there on a fill's last run. Apply steps, the end-to-end check and the rollback: runbook
+  `monitoring-alerts.md` section 2. Not seen: an expired key before its first use, a failure inside a
+  GraphQL answer, a deployment with no key. Replacing the key (secret
+  `librarian-hardcover-key`, then a new revision): runbook `monitoring-alerts.md`,
+  `hardcover-key-refused`.
 
 ## To Read list (ADR-070, GH #160/#129, 2026-12-10)
 - **Table**: `to_read` (state `saved | reading | finished | removed`; source
@@ -387,6 +409,19 @@ This file tracks important project configuration, constants, and environment det
   contributor links (runbook `docs/runbooks/author-credit-repair-203.md`). A combined row's
   style data is deleted, never moved; a merge follows the rule above. Apply lock: advisory
   namespace 203; it refuses while the re-scout's lock (173) is held.
+- **Rebuild a work's details (ADR-109, GH #230)**: `scripts/rebuild_work_details.py`
+  (`etl/work_rebuild.py`, runbook `docs/runbooks/work-rebuild-230.md`, NOT REHEARSED). For
+  operator-named work ids: dry run asks Hardcover, Google Books and Open Library (no model)
+  under each Author credit as stored, keeps answers in a local `--checkpoint`; apply replaces
+  year, description, genres and moods, deletes trope links and the work's and editions' style
+  rows, clears edition details and narrator links (rows kept), resets `deep_enriched_at`;
+  never changes contributors. Plans only when Hardcover's own record gives a real description
+  and a genre beyond a broad label; leaves another edition (adapter, illustrator, comics genre,
+  disagreeing years; works-file flag `accept-other-edition`), twins and pending merges alone. Hardcover paced at 3 s (floor 2).
+  `--queue` sends fills (every 30 s) then deep passes (10 min
+  later, every 60 s). Apply lock: advisory namespace 230; refuses while lock 173 is held.
+  Costs: dry run 5 requests a one-credit work (Hardcover 2, at worst 4); a deep pass about
+  2 cents plus the style scout it requests.
 
 ## Catalog sources and the ISBN cross-check (ADR-075, ADR-083, GH #145/#201)
 - **Order** in the fast, format-completion and Flow-1 managers: Hardcover, Google Books, Open
@@ -483,6 +518,23 @@ This file tracks important project configuration, constants, and environment det
   5,000 a day on the free plan, shared by the app and every operator tool on the same key.
   The backfill paces at 1.2 s (about 50 of the 60 a minute while it runs) and stops at
   3,000 requests a RUN by default; two runs on one day can pass the daily limit.
+- **The owner's rulings** (ADR-110, 2026-12-25; runbook `docs/runbooks/series-rulings.md`):
+  lines of the same corrections file, same gate. `link <work> <hardcover:ID|-> <place>
+  <name>` (creates the row if none), `name <series> <name>`, `merge <series> into <series>`,
+  `not_a_series <series>`, `restore <series>`; a series is its row id or `hardcover:<id>`
+  (both survive a merge: the survivor keeps merged Hardcover ids and row ids, so the file is
+  kept and passed every time; a `name`/`not_a_series`/`restore` line through a merged id is
+  `superseded_by_merge`). Report format 2. Migration `f2a3b4c5d6e7` (migrate before merge):
+  `series.alias_hardcover_ids`, `owner_named_at`, `not_a_series_at`, `merged_series_ids`.
+  A dismissal holds back (`service.ruled_out_row`): links by the row's Hardcover ids when it has
+  any (never by name); for a row with none, links of its exact name (case and spacing aside)
+  unless the book's author has a live row of that name. A stored operator's link stands in for
+  the work's label of the same series (`service.stood_in_by_operator`). A merge is never planned for an umbrella and its arc (both Hardcover rows,
+  sharing a work). Report-only, ruling-ready: `merge_candidates`, `dismissal_candidates`
+  (each entry carries the exact line). Rows with no work are never deleted (only a merge
+  deletes a row). A book's label and Hardcover's series for it that differ only by a
+  trailing Duet/Duology/Trilogy/Quartet/Saga/Series at an EQUAL position agree
+  (`compare.find_disputes`); nothing else uses that rule.
 
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml

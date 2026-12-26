@@ -880,9 +880,11 @@ def _choose_author_credit(
         if index and _clock() - started > EXTRA_CREDIT_BUDGET_SECONDS:
             out_of_time = credits[index:]
             break
-        # edition_only: see `_scout_edition`.
+        # edition_only: see `_scout_edition`. bounce=False: a Hardcover record another source
+        # contradicts is left out, not looked up again (GH #230), so a fill's Hardcover
+        # requests stay what the edition sweep paces to (edition_fill_sweep).
         found = manager.collect(
-            title, author, fmt, catalog=True, edition_only=True, must_answer=EDITION_FILL_MUST_ANSWER
+            title, author, fmt, catalog=True, edition_only=True, must_answer=EDITION_FILL_MUST_ANSWER, bounce=False
         )
         answer = _CreditAnswer(author, found, manager.supporting(found, title=title, author=author))
         asked.append(answer)
@@ -981,7 +983,12 @@ def _scout_edition(work_id: UUID, title: str, authors: list[str], fmt: str) -> d
     manager = create_completion_scout_manager()
     if len(authors) == 1:
         return manager.enrich(
-            title=title, author=authors[0], format=fmt, edition_only=True, must_answer=EDITION_FILL_MUST_ANSWER
+            title=title,
+            author=authors[0],
+            format=fmt,
+            edition_only=True,
+            must_answer=EDITION_FILL_MUST_ANSWER,
+            bounce=False,  # see `_choose_author_credit`
         )
     chosen = _choose_author_credit(manager, work_id, title, authors, fmt)
     if chosen is None:

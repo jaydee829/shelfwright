@@ -1,4 +1,5 @@
-"""Monitoring wiring (GH #114, ADR-067; log metrics and Gemini alerts GH #193, ADR-089).
+"""Monitoring wiring (GH #114, ADR-067; log metrics and Gemini alerts GH #193, ADR-089; the
+Hardcover alerts GH #322, ADR-107).
 
 Nothing here talks to GCP. The probes cover what can be checked offline: the alert-policy
 templates have the structure the Monitoring API documents, every placeholder they use is one
@@ -19,9 +20,13 @@ import sys
 from pathlib import Path
 
 import pytest
+import requests
 import yaml
+from urllib3.exceptions import MaxRetryError, ReadTimeoutError
 
 from agentic_librarian.core import search_log
+from agentic_librarian.scouts import errors as scout_errors
+from agentic_librarian.scouts import metadata_scout as md_scout
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INFRA = REPO_ROOT / "infra"
@@ -62,12 +67,16 @@ EXPECTED_POLICY_KEYS = {
     "sql-cpu",
     "gemini-search-queries-daily",
     "gemini-model-rerouted",
+    "hardcover-key-refused",
+    "hardcover-fill-gave-up",
 }
 
-# The two metrics as they were created by hand in prod on 2026-12-14 (`gcloud logging metrics
-# describe`). The files must converge to exactly these, or the first apply would silently
-# change a live metric (and a metricKind/valueType change is refused outright).
-_LOG_FILTER = 'resource.type=("cloud_run_revision" OR "cloud_run_job") AND jsonPayload.message="{}"'
+# The two Gemini metrics as they were created by hand in prod on 2026-12-14 (`gcloud logging
+# metrics describe`). The files must converge to exactly these, or the first apply would
+# silently change a live metric (and a metricKind/valueType change is refused outright). The
+# two Hardcover metrics (GH #322) are not in prod until the script is next applied.
+_LOG_RESOURCES = 'resource.type=("cloud_run_revision" OR "cloud_run_job")'
+_LOG_FILTER = _LOG_RESOURCES + ' AND jsonPayload.message="{}"'
 EXPECTED_LOG_METRICS = {
     "gemini_search_queries": {
         "description": (
@@ -103,6 +112,36 @@ EXPECTED_LOG_METRICS = {
                 {"key": "requested_model", "valueType": "STRING"},
                 {"key": "model_version", "valueType": "STRING"},
             ],
+        },
+    },
+    "hardcover_request_failed": {
+        "description": (
+            "A Hardcover request that got no usable answer, by kind of failure (GH #322, ADR-107). "
+            "kind auth_refused = the key was refused (401 or 403)."
+        ),
+        "filter": _LOG_FILTER.format("scout_request_failed") + ' AND jsonPayload.source="HardcoverScout"',
+        "labelExtractors": {"kind": "EXTRACT(jsonPayload.kind)"},
+        "metricDescriptor": {
+            "metricKind": "DELTA",
+            "valueType": "INT64",
+            "unit": "1",
+            "labels": [{"key": "kind", "valueType": "STRING"}],
+        },
+    },
+    "edition_fill_gave_up": {
+        "description": (
+            "An edition fill the completion endpoint gave up, by reason (GH #322, ADR-107). "
+            "reason hardcover_unavailable = Hardcover did not answer the fill's last allowed run "
+            "(its sixth delivery; usually none of the six); "
+            "an empty reason = redelivered more than five times, whatever the cause."
+        ),
+        "filter": _LOG_FILTER.format("edition_completion") + ' AND jsonPayload.status="gave_up"',
+        "labelExtractors": {"reason": "EXTRACT(jsonPayload.reason)"},
+        "metricDescriptor": {
+            "metricKind": "DELTA",
+            "valueType": "INT64",
+            "unit": "1",
+            "labels": [{"key": "reason", "valueType": "STRING"}],
         },
     },
 }
@@ -280,7 +319,7 @@ def _promql(path: Path) -> dict:
 
 
 def test_log_metric_files_converge_to_the_live_definitions():
-    # Both metrics already exist in prod; any drift here would be applied to them.
+    # The Gemini metrics already exist in prod; any drift here would be applied to them.
     assert _metric_files() == EXPECTED_LOG_METRICS
 
 
@@ -299,9 +338,134 @@ def test_log_metric_labels_are_declared_and_extracted_alike():
         assert ("valueExtractor" in metric) == is_distribution == ("bucketOptions" in metric), stem
 
 
-def test_log_metrics_match_the_lines_the_app_actually_writes(capsys):
-    # A renamed message or field in core/search_log would leave the metric (and its alert)
-    # silently at zero; drive the real writers and check every filter and extractor against them.
+_FIELD_EQUALS = re.compile(r'jsonPayload\.(\w+)="([^"]*)"')
+
+
+def _filter_fields(log_filter: str) -> dict[str, str]:
+    """The `jsonPayload.<field>="<value>"` clauses of a metric's filter. Every filter here is the
+    resource clause AND-ed with such clauses; anything else fails, so a filter this test cannot
+    evaluate is never passed as matching."""
+    resource, *clauses = log_filter.split(" AND ")
+    assert resource == _LOG_RESOURCES, log_filter
+    fields: dict[str, str] = {}
+    for clause in clauses:
+        match = _FIELD_EQUALS.fullmatch(clause)
+        assert match, f"a clause this test cannot evaluate: {clause}"
+        fields[match.group(1)] = match.group(2)
+    assert "message" in fields, log_filter
+    return fields
+
+
+def _counted(metric: dict, lines: list[dict]) -> list[dict]:
+    """The lines a metric's filter matches."""
+    wanted = _filter_fields(metric["filter"])
+    return [line for line in lines if all(line.get(field) == value for field, value in wanted.items())]
+
+
+def _label_fields(metric: dict) -> dict[str, str]:
+    """Label -> the jsonPayload field it is extracted from."""
+    fields = {}
+    for label, extractor in metric["labelExtractors"].items():
+        (fields[label],) = re.findall(r"^EXTRACT\(jsonPayload\.(\w+)\)$", extractor)
+    return fields
+
+
+class _Refused:
+    """An HTTP answer with a status, as far as `APIScout._make_request` reads one."""
+
+    def __init__(self, status: int):
+        self.status_code = status
+
+    def raise_for_status(self) -> None:
+        raise requests.HTTPError(f"{self.status_code} Client Error", response=self)
+
+
+# What `requests` raises once the session's retries are spent on 429 answers (the text of the
+# 2026-12-25 log lines; test_scout_request_log.py gets the same from a real server).
+_RATE_LIMITED = requests.exceptions.RetryError(
+    "HTTPSConnectionPool(host='api.hardcover.app', port=443): Max retries exceeded with url: /v1/graphql "
+    "(Caused by ResponseError('too many 429 error responses'))"
+)
+# A read timeout on every try: `requests` raises it as a ConnectionError around urllib3's
+# MaxRetryError, never as a ReadTimeout (test_scout_request_log.py gets it from a real server).
+_TIMED_OUT = requests.exceptions.ConnectionError(
+    MaxRetryError(None, "/v1/graphql", ReadTimeoutError(None, "/v1/graphql", "Read timed out. (read timeout=10)"))
+)
+
+
+def _fail_a_request(scout: md_scout.APIScout, outcome: object, monkeypatch) -> None:
+    """One request of the real scout, failed at its HTTP session."""
+
+    def _request(method, url, **kwargs):
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    monkeypatch.setattr(scout._session, "request", _request)
+    if isinstance(scout, md_scout.HardcoverScout):
+        with pytest.raises(scout_errors.SourceUnavailableError):
+            scout.search("Cinder", "Marissa Meyer")
+    else:
+        assert scout.search("Cinder", "Marissa Meyer") == {}
+
+
+def _json_lines(capsys) -> list[dict]:
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith("{")]
+
+
+@pytest.fixture
+def hardcover_lines(capsys, monkeypatch):
+    """Writes the lines the Hardcover metrics count by driving the code that writes them: the
+    real scouts down to their HTTP session, and the real completion endpoint. Returns a
+    function that runs one named case and gives back the JSON lines it wrote."""
+    from fastapi.testclient import TestClient
+
+    from agentic_librarian.api import internal
+    from agentic_librarian.api.main import app
+
+    monkeypatch.setattr(internal, "_require_queue_caller", lambda authorization: None)
+    monkeypatch.setattr(internal.budgets, "enrichment_allowed", lambda user_id: (True, ""))
+    client = TestClient(app)
+
+    def fill(result: str, retry_count: int) -> None:
+        monkeypatch.setattr(internal.two_phase, "complete_edition", lambda work_id, fmt: result)
+        client.post(
+            "/internal/complete-edition/00000000-0000-0000-0000-000000000001?format=audiobook",
+            headers={"Authorization": "Bearer x", "X-CloudTasks-TaskRetryCount": str(retry_count)},
+        )
+
+    last_run = internal.EDITION_FILL_GIVE_UP_AFTER_RETRIES
+    cases = {
+        "hardcover_key_refused": lambda: _fail_a_request(
+            md_scout.HardcoverScout(api_key="k"), _Refused(401), monkeypatch
+        ),
+        "hardcover_rate_limited": lambda: _fail_a_request(
+            md_scout.HardcoverScout(api_key="k"), _RATE_LIMITED, monkeypatch
+        ),
+        "hardcover_timed_out": lambda: _fail_a_request(md_scout.HardcoverScout(api_key="k"), _TIMED_OUT, monkeypatch),
+        "google_books_key_refused": lambda: _fail_a_request(
+            md_scout.GoogleBooksScout(api_key="k"), _Refused(401), monkeypatch
+        ),
+        "fill_done": lambda: fill("done", 0),
+        "fill_waits_for_hardcover": lambda: fill(internal.two_phase.SOURCE_UNAVAILABLE, last_run - 1),
+        "fill_gave_up_on_hardcover": lambda: fill(internal.two_phase.SOURCE_UNAVAILABLE, last_run),
+        "fill_gave_up_redelivered": lambda: fill("done", last_run + 1),
+    }
+
+    def write(*names: str) -> list[dict]:
+        capsys.readouterr()
+        for name in names:
+            cases[name]()
+        return _json_lines(capsys)
+
+    write.cases = tuple(cases)
+    return write
+
+
+def test_log_metrics_match_the_lines_the_app_actually_writes(capsys, hardcover_lines):
+    # A renamed message or field in the code would leave the metric (and its alert) silently at
+    # zero; drive the real writers and check every filter and extractor against their lines.
+    lines = hardcover_lines(*hardcover_lines.cases)
     search_log.log_grounded_search(
         requested_model="gemini-3.5-flash-lite",
         model_version="gemini-3.5-flash-lite",
@@ -312,18 +476,43 @@ def test_log_metrics_match_the_lines_the_app_actually_writes(capsys):
     search_log.warn_if_rerouted(
         "gemini-2.5-flash", type("Response", (), {"model_version": "gemini-3.5-flash-lite"})(), "grounded_llm.generate"
     )
-    lines = {line["message"]: line for line in map(json.loads, capsys.readouterr().out.splitlines())}
-    assert set(lines) == {search_log.GROUNDED_SEARCH, search_log.MODEL_REROUTED}
+    lines += _json_lines(capsys)
+    assert {line["message"] for line in lines} == {
+        search_log.GROUNDED_SEARCH,
+        search_log.MODEL_REROUTED,
+        search_log.SCOUT_REQUEST_FAILED,
+        search_log.EDITION_COMPLETION,
+    }
 
     for stem, metric in _metric_files().items():
-        (message,) = re.findall(r'jsonPayload\.message="([^"]+)"', metric["filter"])
-        assert message in lines, f"{stem} counts a line nothing writes"
+        counted = _counted(metric, lines)
+        assert counted, f"{stem} counts a line nothing writes"
         resources = set(re.findall(r'"(cloud_run_[a-z_]+)"', metric["filter"]))
         assert resources == LOG_METRIC_RESOURCES, stem
         extractors = [metric.get("valueExtractor", ""), *metric["labelExtractors"].values()]
         for field in re.findall(r"EXTRACT\(jsonPayload\.(\w+)\)", " ".join(extractors)):
-            assert field in lines[message], f"{stem} extracts {field}, which the line does not carry"
-    assert isinstance(lines[search_log.GROUNDED_SEARCH]["search_queries"], int)
+            assert any(field in line for line in counted), f"{stem} extracts {field}, which no counted line carries"
+    (grounded,) = [line for line in lines if line["message"] == search_log.GROUNDED_SEARCH]
+    assert isinstance(grounded["search_queries"], int)
+
+
+def test_the_hardcover_metrics_count_exactly_the_lines_they_are_named_for(hardcover_lines):
+    metrics = _metric_files()
+    lines = hardcover_lines(*hardcover_lines.cases)
+
+    failed = _counted(metrics["hardcover_request_failed"], lines)
+    # Three failed Hardcover requests; not the Google Books one, not a fill's own line.
+    assert [(line["source"], line["kind"]) for line in failed] == [
+        ("HardcoverScout", md_scout.AUTH_REFUSED),
+        ("HardcoverScout", md_scout.RATE_LIMITED),
+        ("HardcoverScout", md_scout.TIMEOUT),
+    ]
+    gave_up = _counted(metrics["edition_fill_gave_up"], lines)
+    # Not the fill that is still being redelivered (its 503s are the queue's business).
+    assert [(line["status"], line.get("reason")) for line in gave_up] == [
+        ("gave_up", "hardcover_unavailable"),
+        ("gave_up", None),
+    ]
 
 
 @promql_param
@@ -410,6 +599,117 @@ def test_reroute_alert_fires_on_any_line_and_names_real_pins():
     )
     assert "GEMINI_MODEL (set in deploy.yml)" in content
     assert "GEMINI_MODEL=" in (REPO_ROOT / ".github" / "workflows" / "deploy.yml").read_text(encoding="utf-8")
+
+
+# --- the Hardcover alerts (GH #322, ADR-107) -----------------------------------------------
+
+_ANY_IN_THE_LAST_HOUR = re.compile(
+    r"sum\(sum_over_time\(logging_googleapis_com:user_(?P<metric>[a-z0-9_]+)\{(?P<matchers>[^}]*)\}\[1h\]\)\) > 0"
+)
+HARDCOVER_POLICY_KEYS = ("hardcover-key-refused", "hardcover-fill-gave-up")
+
+
+def _fires(policy_key: str, lines: list[dict]) -> bool:
+    """Whether a "more than 0 in the last hour" policy is true for lines written inside one
+    hour. A line counts when the metric's filter matches it and the labels extracted from it
+    equal the selector's matchers; a field the line does not carry extracts as "" (the
+    LogMetric reference's default for a string label). Both resources are selected by the same
+    rule, so one evaluation stands for either."""
+    sides = [
+        _ANY_IN_THE_LAST_HOUR.fullmatch(side)
+        for side in _promql(POLICY_DIR / f"{policy_key}.json")["query"].split(" or ")
+    ]
+    assert len(sides) == 2 and all(sides), "not the shape this test can evaluate"
+    resources, wanted = set(), set()
+    for side in sides:
+        assert not re.search(r"=~|!=|!~", side["matchers"]), "exact matchers only"
+        matchers = dict(re.findall(r'(\w+)="([^"]*)"', side["matchers"]))
+        resources.add(matchers.pop("monitored_resource"))
+        wanted.add(tuple(sorted(matchers.items())))
+    assert resources == LOG_METRIC_RESOURCES
+    (labels,) = wanted
+    assert labels, "an alert on every kind of failure would page on a rate limit"
+    (name,) = {side["metric"] for side in sides}
+    metric = _metric_files()[name]
+    fields = _label_fields(metric)
+    return any(all(line.get(fields[label], "") == value for label, value in labels) for line in _counted(metric, lines))
+
+
+def _kinds(lines: list[dict]) -> list[str]:
+    """What each written line says happened: a failed request's kind, or a fill's status."""
+    return [line.get("kind") or line["status"] for line in lines]
+
+
+def test_the_key_alert_fires_on_one_refused_request_and_never_on_a_rate_limit(hardcover_lines):
+    # The key's expiry of 2026-12-20 wrote three 401 lines in three days (2026-12-20 21:27 and
+    # 21:28, 2026-12-22 01:28 UTC; read from the prod log), so the floor has to be one line.
+    refused = hardcover_lines("hardcover_key_refused")
+    assert _kinds(refused) == [md_scout.AUTH_REFUSED]
+    assert _fires("hardcover-key-refused", refused)
+
+    # The sweep of 2026-12-25 02:09 UTC: nine requests rate-limited inside one minute.
+    limited = hardcover_lines(*["hardcover_rate_limited"] * 9)
+    assert _kinds(limited) == [md_scout.RATE_LIMITED] * 9
+    assert not _fires("hardcover-key-refused", limited)
+
+    # A timeout, another source's refused key, and a fill given up: none is Hardcover's key.
+    others = hardcover_lines("hardcover_timed_out", "google_books_key_refused", "fill_gave_up_on_hardcover")
+    assert _kinds(others) == [md_scout.TIMEOUT, md_scout.AUTH_REFUSED, "gave_up"]
+    assert not _fires("hardcover-key-refused", others)
+
+
+def test_the_fill_alert_fires_when_a_fill_gives_up_on_hardcover_and_not_while_it_is_redelivered(hardcover_lines):
+    gave_up = hardcover_lines("fill_gave_up_on_hardcover")
+    assert [(line["status"], line["reason"]) for line in gave_up] == [("gave_up", "hardcover_unavailable")]
+    assert _fires("hardcover-fill-gave-up", gave_up)
+
+    # The five 503s of a fill that Hardcover then answers: nothing was lost.
+    recovered = hardcover_lines(*["fill_waits_for_hardcover"] * 5, "fill_done")
+    assert _kinds(recovered) == ["source_unavailable"] * 5 + ["done"]
+    assert not _fires("hardcover-fill-gave-up", recovered)
+
+    # Given up for another cause, and a failed request that is no fill at all.
+    others = hardcover_lines("fill_gave_up_redelivered", "hardcover_key_refused")
+    assert _kinds(others) == ["gave_up", md_scout.AUTH_REFUSED]
+    assert "reason" not in others[0]
+    assert not _fires("hardcover-fill-gave-up", others)
+
+
+@pytest.mark.parametrize("policy_key", HARDCOVER_POLICY_KEYS)
+def test_the_hardcover_alerts_look_back_one_hour_every_five_minutes(policy_key):
+    promql = _promql(POLICY_DIR / f"{policy_key}.json")
+    assert promql["query"].count("[1h])) > 0") == 2
+    assert (promql["duration"], promql["evaluationInterval"]) == ("0s", "300s")
+
+
+def test_the_hardcover_alerts_say_what_to_do_in_terms_that_exist():
+    from agentic_librarian.api import internal
+
+    (secret,) = re.findall(
+        r'^export SECRET_HARDCOVER="([^"]+)"$', (INFRA / "00-config.sh").read_text(encoding="utf-8"), flags=re.MULTILINE
+    )
+    sweep_runbook = "docs/runbooks/edition-fill-sweep-304.md"
+    assert (REPO_ROOT / sweep_runbook).is_file()
+    runs = internal.EDITION_FILL_GIVE_UP_AFTER_RETRIES + 1
+
+    refused = _load(POLICY_DIR / "hardcover-key-refused.json")
+    assert refused["severity"] == "ERROR"
+    for fact in (secret, "401", "403", "429", "2026-12-20", md_scout.AUTH_REFUSED, sweep_runbook):
+        assert fact in refused["documentation"]["content"], fact
+
+    gave_up = _load(POLICY_DIR / "hardcover-fill-gave-up.json")
+    assert gave_up["severity"] == "WARNING"
+    for fact in (f"{runs} runs", internal.EDITION_FILL_OUTAGE_REASON, "gave_up", sweep_runbook):
+        assert fact in gave_up["documentation"]["content"], fact
+    # The line is written on the last allowed run; the queue's retry count that brings a fill
+    # there counts redeliveries for any cause (api/internal.py), so the email must not say
+    # Hardcover failed all of them.
+    assert "any of its" not in gave_up["documentation"]["content"]
+    assert "source_unavailable" in gave_up["documentation"]["content"]
+
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    for fact in (secret, search_log.SCOUT_REQUEST_FAILED, md_scout.AUTH_REFUSED, internal.EDITION_FILL_OUTAGE_REASON):
+        assert fact in runbook, fact
 
 
 # --- the script, driven against a recording stub gcloud ------------------------------------
@@ -612,6 +912,51 @@ def test_apply_updates_the_log_metrics_already_created_by_hand(stub):
     assert updated == {p.stem for p in METRIC_FILES}
     assert "some_other_metric" not in " ".join(calls), "the script only touches its own metrics"
     assert stub.sent_metrics() == {p.stem: p.read_text(encoding="utf-8") for p in METRIC_FILES}
+
+
+@needs_bash
+def test_the_first_apply_after_the_hardcover_alerts_creates_only_the_four_new_resources(stub):
+    """Prod as it stood before GH #322: the channel, the uptime check, 13 policies and the 2
+    Gemini metrics. The runbook's apply steps quote the lines checked here, so the operator
+    can tell a plan that would do more (a second channel, a duplicate policy) before applying."""
+    existing = sorted(EXPECTED_POLICY_KEYS - set(HARDCOVER_POLICY_KEYS))
+    assert len(existing) == 13
+    (stub.dir / "channels.tsv").write_bytes(f"projects/stub/notificationChannels/111\temail\t{EMAIL}\n".encode())
+    (stub.dir / "uptime.tsv").write_bytes(
+        b"projects/stub/uptimeCheckConfigs/shelfwright-health-abc123\tshelfwright-health\n"
+    )
+    stub.seed_policies([(f"projects/stub/alertPolicies/{i}", key) for i, key in enumerate(existing)])
+    stub.seed_metrics(["gemini_model_rerouted", "gemini_search_queries"])
+    new_metrics = ("edition_fill_gave_up", "hardcover_request_failed")
+
+    dry = stub.run("--dry-run")
+    assert dry.returncode == 0, dry.stderr
+    channel = "notification channel exists: projects/stub/notificationChannels/111"
+    assert channel in dry.stdout and "uptime check exists: " in dry.stdout
+    assert "channels create" not in dry.stdout and "uptime create" not in dry.stdout
+    for metric in new_metrics:
+        assert f"WOULD RUN: gcloud logging metrics create {metric} " in dry.stdout
+    assert dry.stdout.count("WOULD RUN: gcloud logging metrics create ") == 2
+    assert dry.stdout.count("WOULD RUN: gcloud monitoring policies create ") == 2
+    plan = "DRY RUN: nothing was changed. Would create 2 and update 13 policies; create 2 and update 2 log metrics."
+    assert dry.stdout.rstrip().endswith(plan)
+    assert stub.mutating_calls() == []
+
+    applied = stub.run()
+    assert applied.returncode == 0, applied.stderr
+    done = "Monitoring applied: 2 policies created, 13 updated; 2 log metrics created, 2 updated."
+    assert done in applied.stdout
+    calls = stub.calls()
+    assert {c.split()[3] for c in calls if c.startswith("logging metrics create ")} == set(new_metrics)
+    assert not any("channels create" in c or "uptime create" in c for c in calls)
+    created = [re.search(r"/([a-z-]+)\.json", c).group(1) for c in calls if "monitoring policies create" in c]
+    # File order: the first of these is where a "metric not known yet" refusal stops the run.
+    assert created == ["hardcover-fill-gave-up", "hardcover-key-refused"]
+    assert sum("monitoring policies update" in c for c in calls) == 13
+
+    runbook = RUNBOOK.read_text(encoding="utf-8")
+    for quoted in (plan.removeprefix("DRY RUN: nothing was changed. "), done, "notification channel exists"):
+        assert quoted in runbook, quoted
 
 
 @needs_bash
