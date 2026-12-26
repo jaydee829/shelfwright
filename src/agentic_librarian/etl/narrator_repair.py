@@ -848,6 +848,11 @@ def ask_hardcover(
         if not record:
             answers.append(Answer(**asked, status=NO_RECORD))
             continue
+        if record.get("lookup_incomplete") is True:
+            # GH #230: the scout's second search got no answer and it kept page 1's pick.
+            detail = "Hardcover's lookup did not finish (its second search failed)"
+            answers.append(Answer(**asked, status=FAILED, detail=detail))
+            continue
         refusal = judge_record(record, title=edition.title, author=edition.author)
         if refusal is not None:
             answers.append(Answer(**asked, status=REFUSED, detail=str(refusal)))

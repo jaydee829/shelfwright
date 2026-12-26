@@ -237,8 +237,8 @@ def _hit(book_id, title, reads, authors=("Ann Author",)) -> dict:
         pytest.param(
             [_hit(1, "Ender's Game", 90000), _hit(2, "Speaker for the Dead", 40000)],
             "Ender's Shadow",
-            1,
-            id="no_title_match_falls_back_to_most_read",
+            None,
+            id="no_title_match_picks_nothing",  # GH #230: once the most-read hit, which the guard refused
         ),
         pytest.param(
             [_hit(1, "Ender's Shadow", 10), _hit(2, "Ender's Shadow", 20000)],
@@ -337,7 +337,9 @@ OTHER = ("Somebody Else",)
 DUNE_SERIES = {"series_names": ["Dune"], "featured_series_position": 1}
 ACCEPT = None
 
-# (hits, title asked for, id picked, direct candidate among the hits, the guard's verdict on the pick)
+# (hits, title asked for, id picked, direct candidate among the hits, the guard's verdict on the pick).
+# GH #230: a pick of None is a hit the guard would refuse ("title:", "author:"): the scout asks
+# for no book and answers {}, and the verdict is the guard's on that hit, which still holds.
 HARDCOVER_CASES = [
     pytest.param(
         [_doc(1, "Carl's Doomsday Scenario", 9000), _doc(2, "Dungeon Crawler Carl: A LitRPG/Gamelit Adventure")],
@@ -367,7 +369,7 @@ HARDCOVER_CASES = [
         id="boc2_beats_the_more_read_opener",
     ),
     pytest.param(
-        [_doc(1, "Beware of Chicken", 9000)], "Beware of Chicken 2", 1, False, "title:", id="boc2_only_the_opener"
+        [_doc(1, "Beware of Chicken", 9000)], "Beware of Chicken 2", None, False, "title:", id="boc2_only_the_opener"
     ),
     pytest.param(
         [_doc(1, "The Hobbit, or There and Back Again"), _doc(2, "The Hobbit Companion", 5, authors=OTHER)],
@@ -385,7 +387,7 @@ HARDCOVER_CASES = [
         ACCEPT,
         id="cinder_bracket",
     ),
-    pytest.param([_doc(1, "Cinder", 9000)], "Cress", 1, False, "title:", id="cress_only_cinder"),
+    pytest.param([_doc(1, "Cinder", 9000)], "Cress", None, False, "title:", id="cress_only_cinder"),
     pytest.param(
         [_doc(1, "Dune: House Atreides", 9000), _doc(2, "Dune", 10, **DUNE_SERIES)],
         "Dune",
@@ -413,7 +415,7 @@ HARDCOVER_CASES = [
     pytest.param(
         [_doc(1, "Dune: House Atreides", authors=("Brian Herbert", "Kevin J. Anderson"))],
         "Dune",
-        1,
+        None,
         False,
         "author:",
         id="dune_only_the_volume_by_its_real_authors",
@@ -465,9 +467,14 @@ def test_hardcover_selection_and_what_the_guard_makes_of_it(
 
     record = scout.search(asked, "Ann Author")
 
-    assert record["title"] == by_id[picked]["title"]
-    assert record["direct_candidate"] is direct_candidate
     assert md_scout.HardcoverScout._select_hit(hits, "Ann Author", asked) == picked
+    if picked is None:
+        assert record == {}
+        (only,) = by_id.values()
+        record = {"title": only["title"], "contributors": [{"name": name} for name in only["author_names"]]}
+    else:
+        assert record["title"] == by_id[picked]["title"]
+        assert record["direct_candidate"] is direct_candidate
     refusal = record_guard.judge_record(record, title=asked, author="Ann Author")
     assert (refusal is None) if verdict is ACCEPT else (refusal or "").startswith(verdict)
 
@@ -699,14 +706,19 @@ def test_the_authors_record_in_another_spelling_beats_a_same_titled_record_that_
 @pytest.mark.parametrize("asked_author", ["C.G. Drews", "CG Drews"], ids=["as_the_source_spells_it", "respelled"])
 def test_known_residual_the_authors_other_book_outranks_the_right_title_that_lists_nobody(asked_author):
     """Authors rank before titles (`candidate_rank`), so a hit BY the author for another book
-    is picked over the asked title with no author listed, and the guard then refuses it: the
+    ranks above the asked title with no author listed, and the guard would refuse it: the
     lookup gets no Hardcover record. That was so for an author spelled as the source spells
     them; since the guard knows respellings it is so for those too, where the title-only hit
-    used to be picked and accepted. Named in ADR-105; not changed here."""
+    used to be picked and accepted. Named in ADR-105; not changed here. Since GH #230 the
+    scout picks nothing rather than fetch a book the guard would refuse; the outcome, no
+    record, is the same."""
     hits = [_hit(1, "Hazelthorn", 5, authors=()), _hit(2, "Don't Let the Forest In", 900, authors=("C.G. Drews",))]
 
     best, _direct = md_scout.HardcoverScout._select(hits, asked_author, "Hazelthorn")
 
-    assert best["title"] == "Don't Let the Forest In"
-    record = {"title": best["title"], "contributors": [{"name": name} for name in best["author_names"]]}
+    assert best is None
+    ranked = max(hits, key=lambda hit: md_scout.HardcoverScout._rank(hit["document"], asked_author, "Hazelthorn"))
+    top = ranked["document"]
+    assert top["title"] == "Don't Let the Forest In"
+    record = {"title": top["title"], "contributors": [{"name": name} for name in top["author_names"]]}
     assert record_guard.judge_record(record, title="Hazelthorn", author=asked_author) == "title: it is another book's"

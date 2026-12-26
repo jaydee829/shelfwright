@@ -288,6 +288,18 @@ the same works under the same ids, so the prod dry run reuses them with
 `--accept-checkpoint-database "$REHEARSAL_DB"`. An answer is used only for a work with the
 same id, title and Author credits. Without a rehearsal, leave that flag out.
 
+**Answers from before the Hardcover same-title fix (PR #331) are asked again.** Each kept
+answer carries the version of the Hardcover lookup that gave it
+(`HARDCOVER_LOOKUP_VERSION`, now 2); the file still opens with an answer that lacks it or
+carries another one, but that answer is neither reused nor planned from: a run that stops
+before asking such a work again leaves it out of its report. The tool keeps one answer per
+work for all three sources, so such a work is asked again whole, although only the Hardcover
+lookup changed. For the 2026-12-26 rehearsal checkpoint that is all 17 works once: about 17 x
+3 Hardcover requests (two searches and the book, more for works asked under several
+credits), 17 Google Books and about 34 Open Library requests, about 3 minutes at the default
+3 seconds per Hardcover request. The dry run prints how many answers it asked again for this
+reason (`asked again because they predate the current Hardcover lookup`).
+
 ## 2. Dry run on prod (read-only)
 
 ```bash
@@ -324,9 +336,14 @@ For each work, in `works[]`:
   alone; if the fresh record is still right, it needs a richer source, not this tool. When
   Hardcover is not behind the credit, `Hardcover's own record has no real description` is
   listed too, even when Hardcover answered with a full record of another book: read `sources`
-  for what it answered. In the rehearsal that was the usual cause: for "Instinct",
-  "Relentless" and "Whirlwind" Hardcover's search answered with the other same-titled book (the
-  one whose details the work holds, or its sequel), and the guard refused it.
+  for what it answered. In the rehearsal, run before the same-title fix (PR #331), that was
+  the usual cause: for "Instinct", "Relentless" and "Whirlwind" Hardcover's search answered
+  with the other same-titled book (the one whose details the work holds, or its sequel), and
+  the guard refused it. Since the fix the lookup finds the asked author's book, with one
+  limit: Hardcover can hold a second, bare record of the same book by the same author,
+  titled exactly as asked; when its search entry carries ISBNs the lookup cannot tell it
+  from a new release and picks it over the fuller, subtitled record ("Whirlwind" by John
+  Ferling). Check a thin record for that before ruling on it.
 - **`twins`** / **`pending_merge_with`** (classes `twin`, `pending_merge`): run the works
   merge (`works-merge.md`) on the pair first, then plan again.
 - **`chosen_credit`, `sources_behind_it`, `sources`**: which credit it was found under, which

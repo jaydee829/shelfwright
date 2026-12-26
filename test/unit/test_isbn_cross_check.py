@@ -681,3 +681,22 @@ def test_open_library_cross_checks_another_sources_isbn(fixture, isbn, expected)
     merged = _enrich(hardcover, _ol_replaying(fixture))
 
     assert merged == _merged(expected, ["HardcoverScout"])
+
+
+@pytest.mark.parametrize(
+    ("record", "author"),
+    [
+        pytest.param(
+            {"title": "Saga 2: Origins", "contributors": [{"name": "Ann Author"}]}, "Ann Author", id="same_author"
+        ),
+        pytest.param(
+            {"title": "Saga 2: Origins", "contributors": [{"name": "Bob Other"}]}, "Ann Author", id="other_author"
+        ),
+    ],
+)
+def test_a_record_that_puts_a_name_in_front_of_the_title_is_still_another_book_without_series_proof(record, author):
+    """PR #331 review: the series-in-front tier (GH #230) needs the source to list the name
+    in front as the record's series. An ISBN lookup's record carries no series, so "Saga 2:
+    Origins" asked as "Origins" is refuted as another book, as before that tier existed."""
+    verdict, reason = isbn_check.judge_lookup(record, title="Origins", author=author)
+    assert (verdict, reason) == ("refuted", "title: it is another book's")
