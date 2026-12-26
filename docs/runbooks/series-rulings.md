@@ -147,7 +147,12 @@ What each does, exactly:
   besides the rows it finds by Hardcover id, key or alias, it reads the rows of the book's own
   operator links (so "Ember Vow Duet" is read for a label "Ember Vow", whose key differs by the
   "Duet" the key keeps). The live writer re-writes the series of a book it already holds only
-  when persist's duplicate re-check resolves an existing work. A `link`
+  when persist's duplicate re-check resolves an existing work. **Write `hardcover:<id>`
+  whenever Hardcover knows the series**, even under another name: `link <w> - 1 Deadly Divine
+  Duet` makes an id-less row, and when Hardcover files the book under "Deadly Divine" (900) the
+  next links run makes a second row beside it; `link <w> hardcover:900 1 Deadly Divine Duet`
+  makes one row, the owner's name on Hardcover's id. A links dry run warns about the first form
+  (`report_only.ruled_series_hardcover_knows`, with the line to write). A `link`
   is refused only when its own row is dismissed (`restore` it first); through a merged
   Hardcover id it goes to the surviving row, and the report says so. The name of an existing row is not changed by a `link` (the report shows both; use
   `name`). For a compilation of unknown range, add a `set ... compilation` line afterwards.
@@ -201,15 +206,18 @@ What each does, exactly:
 
 **Keep the whole file and pass it to every dry run.** Once a file is applied, the same file is
 not refused and plans nothing on every later run (`already_in_force`, `merge_in_force`,
-`superseded_by_merge`); a unit test measures that over every kind of line and merge (ADR-110).
-After a merge, a line that names the merged row (by row id or Hardcover id):
+`superseded_by_merge`), for the shapes a unit test generates (ADR-110 lists them and the
+residuals). After a merge, a line that names the merged row (by row id or Hardcover id):
 
-- `merge`: in force (both lines of a chain `A into B`, `B into C` too, once applied). Write a
-  chain from the first row merged: `B into C` before `A into B` in one file refuses.
+- `merge`: in force (both lines of a chain `A into B`, `B into C` too, once applied). A chain
+  may be written in any order: merge lines are planned in the order it needs.
 - `link`: goes to the survivor (said in the report).
 - `set`: acts on the survivor (`via_merged_row` in the report).
 - `remove`: plans **nothing** and holds nothing back (`superseded_by_merge`): "not in A" says
-  nothing about the survivor. To keep a book out of the survivor, write `remove <work> <survivor>`.
+  nothing about the survivor. A links run may then put the book in the survivor through the
+  merged Hardcover id or name; the dry run says so (`report_only.relinked_after_merge`, a note
+  on that link and on the removal). To keep a book out of the survivor, write
+  `remove <work> <survivor>`: in the same file as the merge or later.
 - `name`, `not_a_series`, `restore`: plan **nothing** (`superseded_by_merge`): they were about
   the other row. To rule on the survivor, name it by its own id.
 
@@ -218,7 +226,9 @@ refuse the file, and so does a new merge line naming the row to keep through a m
 lines about one work's link to one row (`set`, `remove` or `link`) refuse the file, even when
 they agree, compared by the row each reaches once the file's merges are planned (an old `set`
 of the merged row and a new `link` to the survivor, say): the error names both lines; keep
-one. The whole file is planned before any source is asked.
+one. A `remove` of a work from the row a merge KEEPS wins over that merge: the merged row's
+link of that work is dropped, not moved in (`dropped_by` on the merge's link entry). The
+whole file is planned before any source is asked.
 
 ### B2. Dry run (read-only, asks no source)
 

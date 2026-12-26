@@ -6677,24 +6677,44 @@ Numbering: ADR-109 is the highest on main when written (PR #328); open PRs hold 
   before any source's link: `restore`, `link`, `name`, `merge`, `not_a_series`. The file is
   checked before any source is asked by planning it as the run will (`check_operator_file`).
 - **The file is kept and passed every time.** Once applied, the same file is never refused,
-  plans zero operations and changes nothing on every later run; `test_series_rulings_settle.py`
-  measures exactly that over every line kind, both ways of naming a row, survivors with and
-  without a Hardcover id, merge chains, and merge lines added in the same run, before or after
-  the other line (456 scenarios). A merge records the merged row's id (`merged_series_ids`)
+  plans zero operations and changes nothing on every later run, FOR THE SHAPES
+  `test_series_rulings_settle.py` GENERATES (1,009 scenarios; CI also checks that the real
+  apply on Postgres leaves exactly the catalog the plan's in-memory `after` promises,
+  `test_series_rulings_db.py`). The shapes: each line kind (`set` on the book in the merge or
+  on another book, `remove`, `link`, `name`, `not_a_series`, `restore`) naming the row merged
+  away OR the row kept, by row id and by Hardcover id; either row with or without a Hardcover
+  id; the book in the kept row at the same place, another place or not at all, and in a third
+  row besides; with and without a recorded Hardcover answer filing it under the merged id;
+  the other book by the same or another author; the merge line added with the other line, after
+  it, or before it. Also: `remove W A` + `remove W B` + `merge A into B` (one file, or after the
+  first removal); chains of two and three merges, in order or in reverse, in one file or one
+  run each, with a `link` through the first merged id; remove + merge + name, and link + merge
+  + set on another book. Not generated: more than one merge into one row at once beside other
+  kinds, merges across authors' books, and the residuals below. A merge records the merged row's id (`merged_series_ids`)
   beside its Hardcover ids (`alias_hardcover_ids`, which keeps the id a survivor with none took
   as its own), and "through a merged id" is read from that record, never from which id the row
   carries now. **The one rule for a line that names a merged-away row**, per kind:
   - `merge`: when both its rows already were one live row before this run, it is in force
     (`merge_in_force`; so are both lines of a chain "A into B", "B into C" once applied); a new
     line naming the row to keep through a merged id while the other row is still its own is
-    refused, and so are two lines of one file that fold rows into each other.
+    refused, and so are two lines of one file that fold rows into each other. Merge lines are
+    planned in the order a chain needs (`_merge_order`), whatever their order in the file.
   - `link`: goes to the surviving row (`via_merged_id`, and a note in the report).
   - `set`: acts on the surviving row (`via_merged_row`).
   - `remove`: plans nothing and holds nothing back (`superseded_by_merge`): "not in A" says
     nothing about the survivor, and followed there it deleted the book's right link to the
     survivor on the run after the merge and kept the sources from writing it again (the third
     review). In the run that applies the merge, a removal of the merged row holds nothing back
-    from the links plan either, so that run plans what the next one will.
+    from the links plan either, so that run plans what the next one will. Because it holds
+    nothing back, a links run may put the book back in the kept row through the merged
+    Hardcover id or name: the dry run says so on that link, under
+    `report_only.relinked_after_merge` and on the removal's own entry, naming the `remove` line
+    and the id the link arrived by, and the superseded entry says how to keep the book out
+    (`remove <work> <kept row>`, which may stand in the same file as the merge: a removal of a
+    row the file merges away is no second word in the duplicate check).
+  - A line naming the row KEPT is planned as on any live row; a `remove` of a work from the
+    kept row wins over the same file's merge: the merged row's link of that work is dropped,
+    not moved in (`merge_drop_link` with `removed_by_file`, `dropped_by` in the report).
   - `name`, `not_a_series`, `restore`: plan nothing (`superseded_by_merge`: they were about
     another row; the owner names the survivor by its own id if he means it).
   Two lines about one work's link to one row (`set`, `remove`, `link`) refuse the file, even
@@ -6804,9 +6824,11 @@ Numbering: ADR-109 is the highest on main when written (PR #328); open PRs hold 
   order adopts the live row and the second creates a row of the dismissed name. Which id the
   live row takes depends on the order. Not fixed: a fix belongs in the adoption rule (R4),
   whose first-come order predates the rulings. The new row is listed under `series_created`.
-- Merge lines of a chain are planned in the file's order: "B into C" written before "A into B"
-  refuses (the row to keep, B, is by then named through a merge); write chains from the first
-  row merged.
+- An id-less `link` line (`-`) whose row has no Hardcover id does not stand in for a Hardcover
+  link of ANOTHER name for the same book ("Deadly Divine Duet" beside Hardcover's "Deadly
+  Divine", 900): a links run makes a second row. A run with answers warns
+  (`report_only.ruled_series_hardcover_knows`, with the `hardcover:<id>` line to write); a
+  corrections-only run asks no source and cannot.
 - A database merged by the code before this review's change (an adopted Hardcover id not kept
   in the survivor's `alias_hardcover_ids`) would refuse a later `merge ... hardcover:<that id>`
   line. None exists: prod has no ruling applied (`rulings in force: 0` at A3).

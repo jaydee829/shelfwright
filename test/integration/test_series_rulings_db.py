@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -367,6 +368,41 @@ def test_the_operator_round_trip_applies_every_ruling_exactly_and_touches_nothin
     assert _snapshot(manager) == after
     merged = {row[0]: set(row[10]) for row in after["series"]}
     assert merged[rows["falcon"]] == {rows["falcon_twin"]} and merged[rows["hollow_duet"]] == {rows["hollow_label"]}
+
+
+def _comparable(catalog: sb.Catalog) -> tuple[dict, dict, dict]:
+    """A catalog as the plan and the database can both hold it: rows without their created
+    time and the authors the plan derives, links as sets (the database returns no order)."""
+    rows = {str(r.id): replace(r, author_keys=frozenset(), created_at=None) for r in catalog.series}
+    links = {work_id: frozenset(held) for work_id, held in catalog.links.items() if held}
+    return dict(catalog.works), rows, links
+
+
+def test_the_real_apply_leaves_exactly_the_catalog_the_plan_promised(manager, tmp_path):
+    """The settle harness (test_series_rulings_settle.py) takes the plan's own `after` catalog
+    as what the apply does. Here the real apply runs on Postgres a plan with a created row,
+    a rename, two merges, a dismissal and a removal, and the catalog read back equals that
+    `after` field by field (created time aside); a second dry run plans nothing."""
+    ids, rows = _seed(manager)
+    path = _rulings_file(tmp_path, ids, rows)
+    removal = f"remove {ids['harbour']} {rows['harbour']}"
+    path.write_text(path.read_text(encoding="utf-8") + removal + "\n", encoding="utf-8")
+    with manager.get_session() as session:
+        before = sb.load_catalog(session)
+    corrections, rulings = sb.parse_operator_file(path.read_text(encoding="utf-8"))
+    planned = sb.plan_backfill(before, sb.PlanInputs((), corrections, sb.CORRECTIONS_ONLY, rulings))
+    kinds = {token[0] for token in planned.operations()}
+    assert {"create_ruled_series", "name_series", "merge_series", "not_a_series", "remove_link"} <= kinds
+
+    report_path, report = _dry_run(tmp_path, "promised.json", "--corrections", str(path), "--corrections-only")
+    assert report["operations"] == [list(token) for token in planned.operations()]
+    assert _apply(report_path) == 0
+    with manager.get_session() as session:
+        applied = sb.load_catalog(session)
+
+    assert _comparable(applied) == _comparable(planned.after)
+    _again_path, again = _dry_run(tmp_path, "promised-again.json", "--corrections", str(path), "--corrections-only")
+    assert again["operations"] == []
 
 
 def _link_written_to_the_merged_row(connection, ids, rows) -> None:

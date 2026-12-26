@@ -432,6 +432,14 @@ CLASSES = {
         "link ruling for the work stands in for its title's label (a link without a Hardcover series id).",
         "held_back_not_a_series": "Links the sources give to a series the owner ruled is not a series (by its "
         "Hardcover id, or by its name for any author's book). Never written.",
+        "ruled_series_hardcover_knows": "A warning, nothing refused: a link line without a Hardcover id "
+        "(`-`) whose row has none, for a work Hardcover files under a series the file does not link it to. A "
+        "later links run then makes a second row for Hardcover's series beside the owner's; if they are one "
+        "series, write the line with hardcover:<id>.",
+        "relinked_after_merge": "Links this plan writes from a work to a kept row through a Hardcover id or a "
+        "name a merge folded into it, while the file removes that work from the merged row: that removal is "
+        "superseded by the merge and holds nothing back. To keep the book out, add a remove line naming the "
+        "kept row.",
         "merges_blocked": "Merge rulings not planned: a work sits at different places in the two rows (two "
         "volumes, or a compilation beside a single volume); both rows carry Hardcover ids and share a book (an "
         "umbrella series and its arc, which Hardcover lists as two); or a row is ruled not a series. Correct a "
@@ -464,6 +472,9 @@ CREATE_RULED_SERIES = "create_ruled_series"
 NAME_SERIES = "name_series"
 MERGE_MOVE_LINK = "merge_move_link"
 MERGE_DROP_LINK = "merge_drop_link"
+# In a merge_drop_link token, where the kept row's link would be: there is none, because the
+# file's own `remove` of that work from the kept row is why the merged link is dropped.
+REMOVED_BY_FILE = "removed_by_file"
 MERGE_REPLACE_LINK = "merge_replace_link"
 MERGE_SERIES = "merge_series"
 UNLINK_NOT_A_SERIES = "unlink_not_a_series"
@@ -1133,6 +1144,9 @@ class _State:
             self.rows[row.id] = replace(row, author_keys=self._authors(row.id))
         self.created: set[UUID] = set()
         self._by_key: dict[str, list[UUID]] | None = None
+        # (work, row id as written) -> line, for every `remove` of the file: to say when the
+        # links plan relinks a work to the row a removed row was merged into.
+        self.file_removes: dict[tuple[str, UUID], str] = {}
 
     def set_row(self, row: SeriesRow) -> None:
         """Add a row, or replace one whose name, key or Hardcover id changed."""
@@ -1350,12 +1364,13 @@ _Said = tuple[str, str, UUID]
 
 def _plan_corrections(
     state: _State, catalog: Catalog, inputs: PlanInputs, plan: Plan, operator_rows: set[UUID], said: list[_Said]
-) -> set[tuple[str, UUID]]:
+) -> dict[tuple[str, UUID], str]:
     """Plan the operator's corrections against the stored links. Returns the (work, series)
-    pairs the file removes: the links plan must not write them again. Adds the rows a `set`
+    pairs the file removes, each with its line: the links plan must not write them again, and
+    a merge of the same file drops (does not move) a link onto a removed pair. Adds the rows a `set`
     links a work to to `operator_rows` (a "not a series" ruling of the same file refuses), and
     every line's link to `said` (`_one_line_per_link`)."""
-    removed: set[tuple[str, UUID]] = set()
+    removed: dict[tuple[str, UUID], str] = {}
     section: list[dict[str, Any]] = []
     for correction in inputs.corrections:
         # A row a merge folded into another is named through the survivor (`merged_ids`).
@@ -1374,7 +1389,11 @@ def _plan_corrections(
                     "series": row.name,
                     "via_merged_row": correction.series_id,
                     "operation": "superseded_by_merge",
-                    "note": f"This line {SUPERSEDED}",
+                    "note": (
+                        f"This line names its row through an id a merge folded into series row {series_id} "
+                        f"({row.name!r}); it plans nothing and holds nothing back. The sources may now link this "
+                        f"book to that row. To keep it out, add `{REMOVE} {work_id} {series_id}`."
+                    ),
                 }
             )
             continue
@@ -1400,7 +1419,7 @@ def _plan_corrections(
         # has nothing else that would notice the work is no longer the one the owner read about.
         signature, reviewed_work = series_signature(row), work_signature(catalog.works[work_id])
         if correction.action == REMOVE:
-            removed.add((work_id, series_id))
+            removed[(work_id, series_id)] = correction.line()
             if held is None:
                 section.append({**entry, "after": None, "operation": "removal_in_force"})
                 continue
@@ -1636,7 +1655,12 @@ def _place(link: LinkRow) -> service.LinkPlace:
 
 
 def _plan_merge_ruling(
-    state: _State, catalog: Catalog, ruling: Ruling, plan: Plan, blocked: list[dict[str, Any]]
+    state: _State,
+    catalog: Catalog,
+    ruling: Ruling,
+    plan: Plan,
+    blocked: list[dict[str, Any]],
+    removed: Mapping[tuple[str, UUID], str] | None = None,
 ) -> dict[str, Any]:
     """Two rows that are one series (case 3). Every link of the merged row moves to the row
     that stays; where a work is in both at the same place one link is kept (the stronger, as
@@ -1701,9 +1725,29 @@ def _plan_merge_ruling(
     loser_id, survivor_id = str(loser.id), str(survivor.id)
     for work_id in sorted(state.members.get(loser.id, ())):
         mine, theirs = state.links_of(work_id)[loser.id], state.links_of(work_id).get(survivor.id)
+        removed_by = (removed or {}).get((work_id, survivor.id))
+        if removed_by is not None and theirs is None:
+            # The file removes this work from the row kept: an explicit removal from a live row
+            # wins over the merge, which would otherwise move the link back in (and the next
+            # run would plan the removal again).
+            token: Token = (MERGE_DROP_LINK, work_id, loser_id, survivor_id, mine.signature(), REMOVED_BY_FILE)
+            plan.correction_steps.append((token, None))
+            plan.tokens.append(token)
+            state.drop(work_id, loser.id)
+            moved.append(
+                {
+                    "work_id": work_id,
+                    "title": catalog.works[work_id].title if work_id in catalog.works else None,
+                    "operation": series_link_merge.DROP,
+                    "merged_link": mine.to_json(),
+                    "surviving_link": None,
+                    "dropped_by": removed_by,
+                }
+            )
+            continue
         operation = series_link_merge.merge_operation(None if theirs is None else _place(theirs), _place(mine))
         if operation == series_link_merge.MOVE:
-            token: Token = (MERGE_MOVE_LINK, work_id, loser_id, survivor_id, mine.signature())
+            token = (MERGE_MOVE_LINK, work_id, loser_id, survivor_id, mine.signature())
         elif operation == series_link_merge.DROP:
             token = (MERGE_DROP_LINK, work_id, loser_id, survivor_id, mine.signature(), theirs.signature())
         else:
@@ -1841,7 +1885,13 @@ def _what_a_dismissal_holds_back(row: SeriesRow) -> str:
 
 
 def _plan_rulings(
-    state: _State, catalog: Catalog, inputs: PlanInputs, plan: Plan, operator_rows: set[UUID], said: list[_Said]
+    state: _State,
+    catalog: Catalog,
+    inputs: PlanInputs,
+    plan: Plan,
+    operator_rows: set[UUID],
+    said: list[_Said],
+    removed: Mapping[tuple[str, UUID], str],
 ) -> list[dict[str, Any]]:
     """Plan the owner's rulings, after the corrections and before any source's link: kind by
     kind (links, names, merges, "not a series"), each kind in the file's order. Returns the
@@ -1850,7 +1900,10 @@ def _plan_rulings(
     section: list[dict[str, Any]] = []
     restored: set[UUID] = set()
     for kind in RULING_KINDS:
-        for ruling in (r for r in inputs.rulings if r.kind == kind):
+        of_kind = [r for r in inputs.rulings if r.kind == kind]
+        if kind == MERGE_RULING:
+            of_kind = _merge_order(state, of_kind)
+        for ruling in of_kind:
             if kind == RESTORE_RULING:
                 section.append(_plan_restore_ruling(state, ruling, plan, restored))
             elif kind == LINK_RULING:
@@ -1858,11 +1911,33 @@ def _plan_rulings(
             elif kind == NAME_RULING:
                 section.append(_plan_name_ruling(state, ruling, plan))
             elif kind == MERGE_RULING:
-                section.append(_plan_merge_ruling(state, catalog, ruling, plan, blocked))
+                section.append(_plan_merge_ruling(state, catalog, ruling, plan, blocked, removed))
             else:
                 section.append(_plan_not_a_series_ruling(state, catalog, ruling, plan, operator_rows, restored))
     plan.sections["rulings"] = section
     return blocked
+
+
+def _merge_order(state: _State, merges: Sequence[Ruling]) -> list[Ruling]:
+    """The merge lines in the order a chain needs: a line waits while another pending line
+    keeps the row it merges away (so "B into C" written above "A into B" runs after it, and a
+    chain may be listed in any order); otherwise the file's order. A line that cannot be
+    resolved yet keeps its place (it refuses as it is planned), and lines that wait on each
+    other (merges each way) run in the file's order, where they refuse as contradicting."""
+
+    def rows_of(ruling: Ruling) -> tuple[UUID, UUID] | None:
+        try:
+            return _resolve(state, ruling.series, "")[0].id, _resolve(state, ruling.into, "")[0].id
+        except PlanError:
+            return None
+
+    pending = [(ruling, rows_of(ruling)) for ruling in merges]
+    ordered: list[Ruling] = []
+    while pending:
+        kept = {pair[1] for _ruling, pair in pending if pair is not None and pair[0] != pair[1]}
+        ready = next((i for i, (_ruling, pair) in enumerate(pending) if pair is None or pair[0] not in kept), 0)
+        ordered.append(pending.pop(ready)[0])
+    return ordered
 
 
 def _one_line_per_link(state: _State, said: Sequence[_Said]) -> None:
@@ -1876,6 +1951,11 @@ def _one_line_per_link(state: _State, said: Sequence[_Said]) -> None:
     """
     seen: dict[tuple[str, UUID], str] = {}
     for line, work_id, series_id in said:
+        if line.startswith(f"{REMOVE} ") and series_id not in state.rows:
+            # A removal from a row this file merges away: on the next run it is superseded and
+            # says nothing about the row kept, so it is no second word on that row's link. (The
+            # runbook's remedy, `remove W A` + `remove W B` + `merge A into B`, in one file.)
+            continue
         found = _row_by_id(state.rows.values(), series_id)
         row = found[0] if found is not None else None
         target = (work_id, row.id if row is not None else series_id)
@@ -1973,7 +2053,7 @@ def _plan_writes_for(
     plan: Plan,
     sections: dict[str, list[dict[str, Any]]],
     report_only: dict[str, list[Any]],
-    removed: set[tuple[str, UUID]],
+    removed: Mapping[tuple[str, UUID], str],
     item: _WorkPlan,
     in_round: Sequence[SeriesLink],
     *,
@@ -2044,6 +2124,7 @@ def _plan_writes_for(
         operations = writes(wanted)
 
     done: dict[UUID, str] = {}
+    relinked: dict[UUID, dict[str, Any]] = {}
     for op in operations:
         if isinstance(op, CreateSeries):
             row = SeriesRow(op.series_id, op.name, op.match_key, (), op.hardcover_series_id, frozenset())
@@ -2105,6 +2186,9 @@ def _plan_writes_for(
             link = LinkRow.of(op.series_id, op.link)
             state.put(work_id, link)
             done[op.series_id] = LINK
+            if (relink := _relinked_after_merge(state, work_id, state.rows[op.series_id], op.link)) is not None:
+                relinked[op.series_id] = relink
+                report_only["relinked_after_merge"].append({**ref, **relink})
             plan.tokens.append(
                 (LINK, work_id, str(op.series_id), series_signature(state.rows[op.series_id]), link.signature())
             )
@@ -2180,6 +2264,79 @@ def _plan_writes_for(
         item.entries[item.decided.links.index(link)] = _link_json(
             row, planned, operation, new_series=row.id in state.created
         )
+        if operation == LINK and row.id in relinked:
+            item.entries[item.decided.links.index(link)]["note"] = relinked[row.id]["note"]
+
+
+def _ruled_series_hardcover_knows(
+    state: _State, inputs: PlanInputs, answers: Mapping[str, Answer], said: Sequence[_Said]
+) -> list[dict[str, Any]]:
+    """The warning for an id-less `link` line: the row it names has no Hardcover id, and the
+    work's recorded Hardcover answer names a series the file does not link the work to. Only
+    a run with answers can say it; a corrections-only run asks no source."""
+    warnings = []
+    for ruling in inputs.rulings:
+        if ruling.kind != LINK_RULING or ruling.series != NO_SERIES_ID or ruling.work_id not in answers:
+            continue
+        line = ruling.line()
+        ruled = next((series_id for said_line, _work, series_id in said if said_line == line), None)
+        row = state.rows.get(ruled) if ruled is not None else None
+        if row is None or row.hardcover_series_id is not None:
+            continue
+        linked = [
+            state.rows[series_id]
+            for _line, work, series_id in said
+            if work == ruling.work_id and series_id in state.rows
+        ]
+        for link in hardcover_links_of(answers[ruling.work_id].hardcover) or []:
+            number = link.hardcover_series_id
+            if number is None or any(r.holds(number) for r in linked):
+                continue
+            warnings.append(
+                {
+                    "line": line,
+                    "work_id": ruling.work_id,
+                    "series_id": str(row.id),
+                    "series": row.name,
+                    "hardcover_series": link.name,
+                    "hardcover_series_id": number,
+                    "suggestion": f"{LINK_RULING} {ruling.work_id} {HARDCOVER_REF}{number} {ruling.place} {ruling.name}",
+                }
+            )
+    return warnings
+
+
+def _relinked_after_merge(state: _State, work_id: str, row: SeriesRow, link: SeriesLink) -> dict[str, Any] | None:
+    """When a link the plan writes reaches its row through a Hardcover id or a key a merge
+    folded in, and the file removes the work from that merged row: what the report says. The
+    removal is superseded by the merge (ADR-110), so the book is back in the merged series,
+    and the owner must see it before he approves."""
+    removed = [
+        (merged, state.file_removes[(work_id, merged)])
+        for merged in row.merged_ids
+        if (work_id, merged) in state.file_removes
+    ]
+    if not removed:
+        return None
+    if link.hardcover_series_id is not None and link.hardcover_series_id in row.alias_hardcover_ids:
+        arrived_by = f"{HARDCOVER_REF}{link.hardcover_series_id}"
+    elif link.hardcover_series_id is None and link.key in row.alias_keys:
+        arrived_by = f"key {link.key!r}"
+    else:
+        return None
+    merged, line = removed[0]
+    return {
+        "series_id": str(row.id),
+        "series": row.name,
+        "merged_row": str(merged),
+        "removed_line": line,
+        "arrived_by": arrived_by,
+        "note": (
+            f"Linked through {arrived_by}, which a merge folded into this row; the file's line {line!r} names the "
+            f"merged row {merged} and no longer holds anything back. To keep the book out, add "
+            f"`{REMOVE} {work_id} {row.id}`."
+        ),
+    }
 
 
 def _by_connected_keys(
@@ -2226,8 +2383,13 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     state = _State(catalog)
     operator_rows: set[UUID] = set()
     said: list[_Said] = []
+    state.file_removes = {
+        (correction.work_id, UUID(correction.series_id)): correction.line()
+        for correction in inputs.corrections
+        if correction.action == REMOVE
+    }
     removed = _plan_corrections(state, catalog, inputs, plan, operator_rows, said)
-    merges_blocked = _plan_rulings(state, catalog, inputs, plan, operator_rows, said)
+    merges_blocked = _plan_rulings(state, catalog, inputs, plan, operator_rows, said, removed)
     _one_line_per_link(state, said)
     report_only: dict[str, list[Any]] = {
         "no_two_agree": [],
@@ -2248,6 +2410,8 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
         "style_note_says_otherwise": [],
         "suppressed_by_correction": [],
         "held_back_not_a_series": [],
+        "ruled_series_hardcover_knows": [],
+        "relinked_after_merge": [],
         "merges_blocked": merges_blocked,
         "merge_candidates": [],
         "dismissal_candidates": [],
@@ -2263,6 +2427,7 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     by_class: Counter[str] = Counter()
     by_book: dict[int, list[str]] = defaultdict(list)
     answers = {answer.work_id: answer for answer in inputs.answers}
+    report_only["ruled_series_hardcover_knows"] = _ruled_series_hardcover_knows(state, inputs, answers, said)
     pending: list[_WorkPlan] = []
 
     for work_id in sorted(set(catalog.works) | set(answers)) if inputs.scope == LINKS else ():
@@ -2533,6 +2698,17 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     report_only["same_key_rows"] = _same_key_rows(state)
     report_only["merge_candidates"] = _merge_candidates(state, catalog)
     report_only["dismissal_candidates"] = _dismissal_candidates(state, catalog)
+    # The removal's own entry ("removal_in_force", "remove_link" or "superseded_by_merge")
+    # must not read as if the book stays out when this same plan links it back in.
+    for relink in report_only["relinked_after_merge"]:
+        for entry in plan.sections.get("corrections", []):
+            if entry["line"] == relink["removed_line"]:
+                entry["relinked_by_this_plan"] = {
+                    "series_id": relink["series_id"],
+                    "series": relink["series"],
+                    "arrived_by": relink["arrived_by"],
+                }
+                entry["note"] = relink["note"]
 
     plan.sections = {
         **sections,

@@ -1721,3 +1721,214 @@ def test_two_lines_that_agree_on_one_link_still_refuse_and_say_to_keep_one():
     message = str(refused.value)
     assert f"set {uid(1)} {sid(1)} 1" in message and f"link {uid(1)} hardcover:500 1 Glass Saga" in message
     assert "even when the lines agree; keep one" in message
+
+
+# --- the fourth review of PR #329 ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("x_id", "a_id", "place_in_x"),
+    [(None, 600, 1), (500, 600, 1), (500, None, 1), (500, 600, 2)],
+    ids=["x_idless", "both_ids", "kept_idless", "another_place"],
+)
+def test_a_remove_from_the_row_a_merge_keeps_wins_over_the_merge(x_id, a_id, place_in_x):
+    """1: `remove W A` + `merge X into A`, and W is in X too. The merge moved W's link from X
+    back into A, undoing the removal inside one plan, and the next run removed it again. An
+    explicit removal from a live kept row wins: the merge drops that link, and says so."""
+    works = {uid(1): work("Book 1"), uid(2): work("Book 2"), uid(3): work("Book 3")}
+    kept, merged = row(1, "Glassy", "glassy", a_id), row(2, "Glass Saga", "glass saga", x_id)
+    links = {uid(1): (stored(1, 1), stored(2, place_in_x)), uid(2): (stored(2, 3),), uid(3): (stored(1, 4),)}
+    remove = sb.Correction(sb.REMOVE, uid(1), sid(1))
+
+    plan = rulings_only(works, (kept, merged), links, merge_ruling(sid(2), sid(1)), corrections=(remove,))
+
+    assert sorted(kinds(plan)) == ["merge_drop_link", "merge_move_link", "merge_series", "remove_link"]
+    (drop,) = ops(plan, "merge_drop_link")
+    assert drop == ("merge_drop_link", uid(1), sid(2), sid(1), stored(2, place_in_x).signature(), "removed_by_file")
+    assert uid(1) not in plan.after.links
+    assert plan.after.links[uid(2)] == (replace(stored(2, 3), series_id=UUID(sid(1))),)
+    (entry,) = plan.sections["rulings"]
+    dropped = next(link for link in entry["links"] if link["work_id"] == uid(1))
+    assert dropped == {
+        "work_id": uid(1),
+        "title": "Book 1",
+        "operation": "drop",
+        "merged_link": stored(2, place_in_x).to_json(),
+        "surviving_link": None,
+        "dropped_by": remove.line(),
+    }
+    assert again(plan).operations() == [] and again(again(plan)).operations() == []
+
+
+def _not_in_glass():
+    """W1 is wrongly in "Glass Saga" (500); the owner removes it and merges the row into
+    "Glassy" (600). Hardcover still files W1 under 500, now an alias of the kept row."""
+    works = {uid(1): work("Wrong Book"), uid(2): work("Glass 3"), uid(3): work("Glassy 4")}
+    series = (row(1, "Glass Saga", "glass saga", 500), row(2, "Glassy", "glassy", 600))
+    links = {uid(1): (stored(1, 1),), uid(2): (stored(1, 3),), uid(3): (stored(2, 4),)}
+    asked = (answer(uid(1), works[uid(1)], found(raw(500, "Glass Saga", 1), book_id=9001)),)
+    return sb.Catalog(works, series, links), asked
+
+
+REMOVE_W1_A = sb.Correction(sb.REMOVE, uid(1), sid(1))
+RELINK_NOTE = (
+    f"Linked through hardcover:500, which a merge folded into this row; the file's line {REMOVE_W1_A.line()!r} "
+    f"names the merged row {sid(1)} and no longer holds anything back. To keep the book out, add "
+    f"`remove {uid(1)} {sid(2)}`."
+)
+
+
+@pytest.mark.parametrize("phasing", ["together", "corrections_only_first", "remove_first"])
+def test_a_plan_that_relinks_a_removed_book_through_a_merged_id_says_so_before_approval(phasing):
+    """2: the behaviour stays (a removal of a merged row is superseded), but the dry run that
+    plans `link W1 -> Glassy` connects it to the `remove` line: on the link, under
+    `report_only.relinked_after_merge`, and on the removal's own entry."""
+    catalog, asked = _not_in_glass()
+    merge = merge_ruling(sid(1), sid(2))
+    if phasing == "corrections_only_first":
+        catalog = rulings_only(catalog.works, catalog.series, catalog.links, merge, corrections=(REMOVE_W1_A,)).after
+    elif phasing == "remove_first":
+        catalog = sb.plan_backfill(catalog, sb.PlanInputs(asked, (REMOVE_W1_A,), sb.LINKS, ())).after
+
+    plan = sb.plan_backfill(catalog, sb.PlanInputs(asked, (REMOVE_W1_A,), sb.LINKS, (merge,)))
+
+    assert ops(plan, "link") == [("link", uid(1), sid(2), "600|glassy|Glassy", "1|-|1|single|hardcover|-")]
+    assert plan.report_only["relinked_after_merge"] == [
+        {
+            "work_id": uid(1),
+            "title": "Wrong Book",
+            "series_id": sid(2),
+            "series": "Glassy",
+            "merged_row": sid(1),
+            "removed_line": REMOVE_W1_A.line(),
+            "arrived_by": "hardcover:500",
+            "note": RELINK_NOTE,
+        }
+    ]
+    (linked,) = [e for e in plan.sections["works_linked"] if e["work_id"] == uid(1)]
+    (link_entry,) = linked["links"]
+    assert (link_entry["operation"], link_entry["series_id"], link_entry["note"]) == ("link", sid(2), RELINK_NOTE)
+    (correction,) = plan.sections["corrections"]
+    expected = {
+        "together": "remove_link",
+        "corrections_only_first": "superseded_by_merge",
+        "remove_first": "removal_in_force",
+    }
+    assert correction["operation"] == expected[phasing]
+    assert correction["relinked_by_this_plan"] == {
+        "series_id": sid(2),
+        "series": "Glassy",
+        "arrived_by": "hardcover:500",
+    }
+    assert correction["note"] == RELINK_NOTE
+    assert again(plan).operations() == []
+
+
+def test_a_superseded_remove_says_the_sources_may_now_link_the_book_and_how_to_keep_it_out():
+    catalog, _asked = _not_in_glass()
+    merge = merge_ruling(sid(1), sid(2))
+    applied = rulings_only(catalog.works, catalog.series, catalog.links, merge, corrections=(REMOVE_W1_A,))
+
+    later = again(applied)
+
+    (entry,) = later.sections["corrections"]
+    assert entry == {
+        "line": REMOVE_W1_A.line(),
+        "work_id": uid(1),
+        "title": "Wrong Book",
+        "series_id": sid(2),
+        "series": "Glassy",
+        "via_merged_row": sid(1),
+        "operation": "superseded_by_merge",
+        "note": (
+            f"This line names its row through an id a merge folded into series row {sid(2)} ('Glassy'); it plans "
+            f"nothing and holds nothing back. The sources may now link this book to that row. To keep it out, add "
+            f"`remove {uid(1)} {sid(2)}`."
+        ),
+    }
+    assert later.report_only["relinked_after_merge"] == []
+
+
+def test_the_runbooks_remedy_works_in_one_file_with_the_merge():
+    """3: `remove W A` + `remove W B` + `merge A into B` in one file was refused by the
+    duplicate check. The removal of A is superseded once A is merged, so it is no second word
+    on B: planned, W ends in neither row, the sources cannot relink it, and it settles."""
+    catalog, asked = _not_in_glass()
+    remove_b = sb.Correction(sb.REMOVE, uid(1), sid(2))
+    inputs = sb.PlanInputs(asked, (REMOVE_W1_A, remove_b), sb.LINKS, (merge_ruling(sid(1), sid(2)),))
+
+    plan = sb.plan_backfill(catalog, inputs)
+
+    assert sorted(kinds(plan)) == ["merge_move_link", "merge_series", "remove_link"]
+    assert uid(1) not in plan.after.links
+    assert [e["operation"] for e in plan.sections["corrections"]] == ["remove_link", "removal_in_force"]
+    assert plan.report_only["relinked_after_merge"] == []
+    assert [e["work_id"] for e in plan.report_only["suppressed_by_correction"]] == [uid(1)]
+    assert again(plan).operations() == []
+
+
+def _deadly_divine():
+    works = {
+        uid(5): work("Nectar of the Wicked (Deadly Divine, #1)"),
+        uid(6): work("Wrath of the Damned (Deadly Divine, #2)"),
+    }
+    asked = (
+        answer(uid(5), works[uid(5)], found(raw(900, "Deadly Divine", 1), book_id=9005)),
+        answer(uid(6), works[uid(6)], found(raw(900, "Deadly Divine", 2), book_id=9006)),
+    )
+    return works, asked
+
+
+def test_an_id_less_link_line_for_a_series_hardcover_knows_is_warned_about_in_the_dry_run():
+    """4: `link W - 1 Deadly Divine Duet` makes an id-less row; Hardcover files the books under
+    "Deadly Divine" (900), and the next links run makes a second row beside it. A warning
+    (nothing refused) names Hardcover's series and the line to write instead."""
+    works, asked = _deadly_divine()
+    lines = (link_ruling(uid(5), None, "1", "Deadly Divine Duet"), link_ruling(uid(6), None, "2", "Deadly Divine Duet"))
+    applied = rulings_only(works, (), None, *lines)
+
+    plan = sb.plan_backfill(applied.after, sb.PlanInputs(asked, (), sb.LINKS, lines))
+
+    created = ruled_id(uid(5), "deadly divine duet")
+    assert plan.report_only["ruled_series_hardcover_knows"] == [
+        {
+            "line": lines[0].line(),
+            "work_id": uid(5),
+            "series_id": created,
+            "series": "Deadly Divine Duet",
+            "hardcover_series": "Deadly Divine",
+            "hardcover_series_id": 900,
+            "suggestion": f"link {uid(5)} hardcover:900 1 Deadly Divine Duet",
+        },
+        {
+            "line": lines[1].line(),
+            "work_id": uid(6),
+            "series_id": created,
+            "series": "Deadly Divine Duet",
+            "hardcover_series": "Deadly Divine",
+            "hardcover_series_id": 900,
+            "suggestion": f"link {uid(6)} hardcover:900 2 Deadly Divine Duet",
+        },
+    ]
+    # Written with the Hardcover id, the line settles and nothing is warned about.
+    with_id = tuple(replace(line, series="hardcover:900") for line in lines)
+    applied = rulings_only(works, (), None, *with_id)
+    later = sb.plan_backfill(applied.after, sb.PlanInputs(asked, (), sb.LINKS, with_id))
+    assert later.operations() == [] and later.report_only["ruled_series_hardcover_knows"] == []
+
+
+def test_a_chain_of_merges_written_in_reverse_order_is_planned_in_the_order_it_needs():
+    """5: "B into C" written above "A into B" refused (by then B was named through a merge).
+    The merge lines are now planned in the order the chain needs, whatever their order."""
+    works = {uid(n): work(f"Chain {n}") for n in (1, 2, 3)}
+    series = (row(1, "Alpha", "alpha", 100), row(2, "Beta", "beta"), row(3, "Gamma", "gamma", 300))
+    links = {uid(1): (stored(1, 1),), uid(2): (stored(2, 2),), uid(3): (stored(3, 3),)}
+    rulings = (merge_ruling(sid(2), sid(3)), merge_ruling(sid(1), sid(2)))
+
+    plan = rulings_only(works, series, links, *rulings)
+
+    assert [e["line"] for e in plan.sections["rulings"]] == [rulings[1].line(), rulings[0].line()]
+    assert {str(r.id) for r in plan.after.series} == {sid(3)}
+    assert rows_after(plan)[sid(3)].merged_ids == (UUID(sid(2)), UUID(sid(1)))
+    later = again(plan)
+    assert later.operations() == [] and entries(later) == ["merge_in_force", "merge_in_force"]

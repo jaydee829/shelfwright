@@ -22,6 +22,8 @@ from agentic_librarian.etl import series_backfill as sb
 from agentic_librarian.etl.merge_repair import PlanError
 from agentic_librarian.series.names import OPERATOR, TITLE_LABEL
 from test.unit.test_series_rulings import (
+    OTHER_WRITER,
+    WRITER,
     answer,
     found,
     link_ruling,
@@ -99,22 +101,33 @@ def settle(scenario: Scenario) -> str | None:
 # --- the catalog every generated scenario starts from -------------------------------------------------
 
 
-def _catalog(*, a_has_id: bool, b_has_id: bool, w1_in_b: str, a_dismissed: bool = False) -> sb.Catalog:
-    """Row A ("Glass Saga") and row B ("Glassy"), one author. W1 is in A at 1. `w1_in_b`:
-    "same" (W1 also in B at 1: one book, one place), "other" (in B at 2) or "no". W2 is in A
-    at 3 and W3 in B at 4, so a merge always has a link to move and a survivor with a book."""
-    a = row(1, "Glass Saga", "glass saga", A_HC if a_has_id else None, not_a_series=a_dismissed)
-    b = row(2, "Glassy", "glassy", B_HC if b_has_id else None)
-    w1 = [] if a_dismissed else [stored(1, 1, source=TITLE_LABEL)]
-    if w1_in_b == "same":
+def _catalog(
+    *, a_has_id: bool, b_has_id: bool, w1_in_b: str, dismissed: str | None = None, w4_author: str = WRITER
+) -> sb.Catalog:
+    """Row A ("Glass Saga", the row merged away) and row B ("Glassy", the row kept), one
+    author; row C ("Tide") a third series W1 is also in (at 7), so W1 is in three rows when it
+    is in B. W1 is in A at 1. `w1_in_b`: "same" (W1 also in B at 1: one book, one place),
+    "other" (in B at 2) or "no". W2 is in A at 3 and W3 in B at 4, so a merge always has a
+    link to move and a survivor with a book. `dismissed`: "A" or "B", ruled not a series (its
+    links gone). W4, linked nowhere, is by `w4_author`."""
+    a = row(1, "Glass Saga", "glass saga", A_HC if a_has_id else None, not_a_series=dismissed == "A")
+    b = row(2, "Glassy", "glassy", B_HC if b_has_id else None, not_a_series=dismissed == "B")
+    c = row(3, "Tide", "tide", C_HC)
+    w1 = [stored(3, 7)]
+    if dismissed != "A":
+        w1.append(stored(1, 1, source=TITLE_LABEL))
+    if dismissed != "B" and w1_in_b == "same":
         w1.append(stored(2, 1))
-    elif w1_in_b == "other":
+    elif dismissed != "B" and w1_in_b == "other":
         w1.append(stored(2, 2))
-    links = {uid(1): tuple(w1), uid(3): (stored(2, 4),)}
-    if not a_dismissed:
+    links = {uid(1): tuple(w1)}
+    if dismissed != "A":
         links[uid(2)] = (stored(1, 3),)
-    works = {uid(n): work(f"Glass Book {n}") for n in (1, 2, 3, 4)}
-    return sb.Catalog(works, (a, b), {k: v for k, v in links.items() if v})
+    if dismissed != "B":
+        links[uid(3)] = (stored(2, 4),)
+    works = {uid(n): work(f"Glass Book {n}") for n in (1, 2, 3)}
+    works[uid(4)] = work("Glass Book 4", w4_author)
+    return sb.Catalog(works, (a, b, c), links)
 
 
 def _ref(n: int, hardcover: int | None, style: str) -> str:
@@ -124,35 +137,40 @@ def _ref(n: int, hardcover: int | None, style: str) -> str:
 LINE_KINDS = ("set_same", "set_other", "remove", "link", "name", "not_a_series", "restore")
 
 
-def _line(kind: str, a_ref: str, a_has_id: bool) -> tuple[tuple[sb.Correction, ...], tuple[sb.Ruling, ...]] | None:
-    """The one line about row A, as (corrections, rulings); None when the line cannot name A
-    that way (a `link` needs A's Hardcover id)."""
+def _line(
+    kind: str, n: int, ref: str, hardcover: int | None
+) -> tuple[tuple[sb.Correction, ...], tuple[sb.Ruling, ...]] | None:
+    """The one line about row `n` (1 = A, merged away; 2 = B, kept), as (corrections,
+    rulings); None when the line cannot name the row that way (a `link` needs its Hardcover
+    id)."""
+    name = ("Glass Saga", "Glassy")[n - 1]
     if kind == "set_same":
-        return (sb.Correction(sb.SET, uid(1), sid(1), "1"),), ()
+        return (sb.Correction(sb.SET, uid(1), sid(n), "1"),), ()
     if kind == "set_other":
-        return (sb.Correction(sb.SET, uid(4), sid(1), "5"),), ()
+        return (sb.Correction(sb.SET, uid(4), sid(n), "5"),), ()
     if kind == "remove":
-        return (sb.Correction(sb.REMOVE, uid(1), sid(1)),), ()
+        return (sb.Correction(sb.REMOVE, uid(1), sid(n)),), ()
     if kind == "link":
-        return ((), (link_ruling(uid(4), A_HC, "5", "Glass Saga"),)) if a_has_id else None
+        return ((), (link_ruling(uid(4), hardcover, "5", name),)) if hardcover is not None else None
     if kind == "name":
-        return (), (name_ruling(a_ref, "The Glass Saga"),)
+        return (), (name_ruling(ref, f"The {name} Books"),)
     if kind == "not_a_series":
-        return (), (not_a_series(a_ref),)
-    return (), (restore_ruling(a_ref),)
+        return (), (not_a_series(ref),)
+    return (), (restore_ruling(ref),)
 
 
 def _hardcover_says_w1_is_in_a(a_has_id: bool) -> tuple[sb.Answer, ...]:
     if not a_has_id:
         return ()
     title = "Glass Book 1"
-    return (answer(uid(1), work(title), found(raw(A_HC, "Glass Saga", 1), book_id=9001)),)
+    return (answer(uid(1), work(title), found(raw(A_HC, "Glass Saga", 1), raw(C_HC, "Tide", 7), book_id=9001)),)
 
 
 def _generated() -> list[Scenario]:
     scenarios = []
-    for kind, a_has_id, b_has_id, ref_style, merge_style, phase, w1_in_b, asked in itertools.product(
+    for kind, target, a_has_id, b_has_id, ref_style, merge_style, phase, w1_in_b, asked, w4_author in itertools.product(
         LINE_KINDS,
+        ("merged", "kept"),
         (True, False),
         (True, False),
         ("row", "hardcover"),
@@ -160,8 +178,11 @@ def _generated() -> list[Scenario]:
         ("together", "line_first", "merge_first"),
         ("same", "other", "no"),
         (False, True),
+        (WRITER, OTHER_WRITER),
     ):
-        if ref_style == "hardcover" and not a_has_id:
+        n = 1 if target == "merged" else 2
+        hardcover = (A_HC if a_has_id else None) if n == 1 else (B_HC if b_has_id else None)
+        if ref_style == "hardcover" and hardcover is None:
             continue
         if merge_style == "hardcover" and not a_has_id:
             continue
@@ -171,14 +192,18 @@ def _generated() -> list[Scenario]:
             continue  # W1's place in B only matters to the lines about W1
         if kind in ("set_same", "set_other", "remove") and ref_style == "hardcover":
             continue  # a correction names a row by its id only
-        a_ref = _ref(1, A_HC if a_has_id else None, ref_style)
-        line = _line(kind, a_ref, a_has_id)
+        if w4_author != WRITER and kind not in ("set_other", "link"):
+            continue  # only those lines are about W4
+        line = _line(kind, n, _ref(n, hardcover, ref_style), hardcover)
         if line is None:
             continue
         corrections, rulings = line
         merge = merge_ruling(_ref(1, A_HC if a_has_id else None, merge_style), sid(2))
         answers = _hardcover_says_w1_is_in_a(a_has_id) if asked else ()
-        catalog = _catalog(a_has_id=a_has_id, b_has_id=b_has_id, w1_in_b=w1_in_b, a_dismissed=kind == "restore")
+        dismissed = ("A" if n == 1 else "B") if kind == "restore" else None
+        catalog = _catalog(
+            a_has_id=a_has_id, b_has_id=b_has_id, w1_in_b=w1_in_b, dismissed=dismissed, w4_author=w4_author
+        )
         line_file = File(corrections, rulings, answers)
         merge_file = File((), (merge,), answers)
         both = File(corrections, (*rulings, merge), answers)
@@ -188,10 +213,31 @@ def _generated() -> list[Scenario]:
             "merge_first": [merge_file, both],
         }[phase]
         name = (
-            f"{kind}-A{'hc' if a_has_id else 'idless'}-B{'hc' if b_has_id else 'idless'}-line_by_{ref_style}"
-            f"-merge_by_{merge_style}-{phase}-w1_in_b_{w1_in_b}{'-asked' if asked else ''}"
+            f"{kind}-{target}-A{'hc' if a_has_id else 'idless'}-B{'hc' if b_has_id else 'idless'}"
+            f"-line_by_{ref_style}-merge_by_{merge_style}-{phase}-w1_in_b_{w1_in_b}{'-asked' if asked else ''}"
+            f"{'-two_authors' if w4_author != WRITER else ''}"
         )
         scenarios.append(Scenario(name, catalog, phases))
+    return scenarios
+
+
+def _remedies() -> list[Scenario]:
+    """The runbook's remedy for a book that must stay out of the survivor: `remove W A` and
+    `remove W B` with `merge A into B`, in one file or added after the removal of A."""
+    scenarios = []
+    for a_has_id, b_has_id, w1_in_b, asked in itertools.product(
+        (True, False), (True, False), ("same", "other", "no"), (False, True)
+    ):
+        if asked and not a_has_id:
+            continue
+        catalog = _catalog(a_has_id=a_has_id, b_has_id=b_has_id, w1_in_b=w1_in_b)
+        answers = _hardcover_says_w1_is_in_a(a_has_id) if asked else ()
+        remove_a, remove_b = sb.Correction(sb.REMOVE, uid(1), sid(1)), sb.Correction(sb.REMOVE, uid(1), sid(2))
+        file = File((remove_a, remove_b), (merge_ruling(sid(1), sid(2)),), answers)
+        tag = f"A{'hc' if a_has_id else 'idless'}-B{'hc' if b_has_id else 'idless'}-w1_in_b_{w1_in_b}"
+        tag += "-asked" if asked else ""
+        scenarios.append(Scenario(f"remedy_one_file-{tag}", catalog, [file]))
+        scenarios.append(Scenario(f"remedy_after_remove-{tag}", catalog, [File((remove_a,), (), answers), file]))
     return scenarios
 
 
@@ -228,6 +274,8 @@ def _chains() -> list[Scenario]:
                 catalog,
                 [File(rulings=(ab,)), File(rulings=(ab, bc)), File(rulings=(ab, bc, cd))],
             ),
+            Scenario(f"chain_reverse_order_together-{tag}", catalog, [File(rulings=(bc, ab))]),
+            Scenario(f"chain_three_reverse_order-{tag}", catalog, [File(rulings=(cd, bc, ab))]),
             Scenario(
                 f"chain_with_link_through_the_first_id-{tag}",
                 catalog,
@@ -268,7 +316,7 @@ def _combinations() -> list[Scenario]:
     return scenarios
 
 
-SCENARIOS = _generated() + _chains() + _combinations()
+SCENARIOS = _generated() + _remedies() + _chains() + _combinations()
 
 
 @pytest.mark.parametrize("scenario", SCENARIOS, ids=[s.name for s in SCENARIOS])
@@ -277,8 +325,8 @@ def test_an_applied_standing_file_is_never_refused_plans_nothing_and_changes_not
 
 
 def test_the_harness_covers_every_line_kind_through_a_merge():
-    kinds = {s.name.split("-")[0] for s in SCENARIOS}
-    assert set(LINE_KINDS) <= kinds
+    shapes = {tuple(s.name.split("-")[:2]) for s in SCENARIOS}
+    assert {(kind, target) for kind in LINE_KINDS for target in ("merged", "kept")} <= shapes
     assert len(SCENARIOS) > 200
 
 
