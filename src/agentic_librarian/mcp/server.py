@@ -962,6 +962,32 @@ def get_recommendation_candidates(
     )
 
 
+@_offered_as(
+    get_recommendation_candidates,
+    inspect.getdoc(get_recommendation_candidates)
+    + _TARGET_GENRES_DOC
+    + " unknown_genres lists genres no book carries.",
+)
+def get_recommendation_candidates_with_genres(
+    target_tropes: list[str],
+    target_styles: list[str] | None = None,
+    limit: int = 10,
+    exclude_tropes: list[str] | None = None,
+    exclude_styles: list[str] | None = None,
+    target_genres: list[str] | None = None,
+) -> dict:
+    from agentic_librarian.agents.candidates import curate_candidates
+
+    return curate_candidates(
+        target_tropes,
+        target_styles,
+        limit=limit,
+        exclude_tropes=exclude_tropes,
+        exclude_styles=exclude_styles,
+        target_genres=target_genres,
+    )
+
+
 _READING_STATUSES = ("read", "reading")
 ASK_FORMAT_REPLY = "Ask the reader which format (ebook, audiobook, paperback, hardcover), then call again with format."
 
@@ -2057,6 +2083,24 @@ def _raised_at(error: BaseException) -> str:
     return f"{tb.tb_frame.f_globals.get('__name__', 'unknown')}:{tb.tb_lineno}"
 
 
+def _read_reader_profile(*, rated_genres: bool) -> dict:
+    user_id = get_required_user_id()  # before try: an unset context must raise, not soft-fail (ADR-048)
+    try:
+        with db_manager.get_session() as session:
+            inputs = reader_profile_reads.load_inputs(session, user_id)
+        # Built after the session closes: the arithmetic needs no connection.
+        return reader_profile_ranking.build_profile(inputs, rated_genres=rated_genres)
+    except Exception as error:  # noqa: BLE001 - the Analyst answers from the request instead (GH #258)
+        # The class and where it was raised, so a failure that repeats for one reader can be
+        # found. Never the message: a driver error quotes the statement and its parameters.
+        logger.warning(
+            "get_reader_profile could not read the profile (%s at %s); returning an error result",
+            type(error).__name__,
+            _raised_at(error),
+        )
+        return {"error": "The reader's profile could not be read. Work from the reader's request alone."}
+
+
 @mcp.tool()
 def get_reader_profile() -> dict:
     """The reader's taste profile, from the books they have read and how they rated them.
@@ -2071,21 +2115,17 @@ def get_reader_profile() -> dict:
     - style: books_tagged, usual (their usual tag per style scale) and tags (other approved
       style tags, counted and ordered like tropes).
     """
-    user_id = get_required_user_id()  # before try: an unset context must raise, not soft-fail (ADR-048)
-    try:
-        with db_manager.get_session() as session:
-            inputs = reader_profile_reads.load_inputs(session, user_id)
-        # Built after the session closes: the arithmetic needs no connection.
-        return reader_profile_ranking.build_profile(inputs)
-    except Exception as error:  # noqa: BLE001 - the Analyst answers from the request instead (GH #258)
-        # The class and where it was raised, so a failure that repeats for one reader can be
-        # found. Never the message: a driver error quotes the statement and its parameters.
-        logger.warning(
-            "get_reader_profile could not read the profile (%s at %s); returning an error result",
-            type(error).__name__,
-            _raised_at(error),
-        )
-        return {"error": "The reader's profile could not be read. Work from the reader's request alone."}
+    return _read_reader_profile(rated_genres=False)
+
+
+_COUNTED_GENRES_DOC = "- genres: what they read most, with book counts; not what they liked."
+_RATED_GENRES_DOC = """- genres: the genres they read, each with books, liked and rated_low as for tropes. A genre
+  read often can stand high although it was rated low: read the counts."""
+
+
+@_offered_as(get_reader_profile, inspect.getdoc(get_reader_profile).replace(_COUNTED_GENRES_DOC, _RATED_GENRES_DOC))
+def get_reader_profile_with_genres() -> dict:
+    return _read_reader_profile(rated_genres=True)
 
 
 @mcp.tool()
