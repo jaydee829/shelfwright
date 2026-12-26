@@ -1346,3 +1346,11 @@ def test_a_novel_matched_to_its_illustrated_adaptation_fires_all_three_triggers(
     assert (
         "Illustrator" in reasons[0] and "comics genre" in reasons[1] and "2011" in reasons[2] and "1990" in reasons[2]
     )
+
+
+def test_the_hardcover_worst_case_is_the_scouts_own_chain():
+    """The series backfill pins the same chain to the real scout (two searches since GH #230,
+    the book request and its two retries for an ebook); both tools ask the same way."""
+    from agentic_librarian.etl import series_backfill
+
+    assert wr.WORST_HARDCOVER_REQUESTS_PER_CREDIT == series_backfill.WORST_REQUESTS_PER_CREDIT == 5

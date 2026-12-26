@@ -268,10 +268,12 @@ MAX_CREDITS = 3
 MAX_WORKS = 100
 
 # Requests a credit costs, by arithmetic from the scouts (not measured): Hardcover a search
-# and a book request, and when it refuses the book query up to two thinner ones (ebook);
-# Google Books one search; Open Library a search and the work's editions.
+# and a book request, a second search when the first page lacks the book (GH #230), and when
+# it refuses the book query up to two thinner ones (ebook); Google Books one search; Open
+# Library a search and the work's editions. This tool asks each source on its own, so the
+# fast pass's lookup by another source's ISBN (`ScoutManager.corroborate`) is not made here.
 HARDCOVER_REQUESTS_PER_CREDIT = 2
-WORST_HARDCOVER_REQUESTS_PER_CREDIT = 4
+WORST_HARDCOVER_REQUESTS_PER_CREDIT = 5
 GOOGLE_BOOKS_REQUESTS_PER_CREDIT = 1
 OPEN_LIBRARY_REQUESTS_PER_CREDIT = 2
 # 3 s is 20 Hardcover requests a minute of the key's 60, which production shares; 2 s (30 a
