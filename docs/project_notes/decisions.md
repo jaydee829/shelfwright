@@ -6871,7 +6871,12 @@ one keeps 108.
   - Counts: `reader_profile_read` 0.000 to 1.000; `analyst_consulted` 0.973 to 0.967;
     `styles_to_search` 0.207 to 0.171.
   - Against the pass mark: (1) the fault is fixed for `book_club_sff` but the row reads
-    within noise, so pass mark 1 is not met in the suite's own terms; (2) nothing else got
+    within noise, so pass mark 1 is not met in the suite's own terms. It could not have been
+    met in this run: only the three `book_club_sff` cases of the 14 could show this gain, and
+    `compare.paired_difference` on three cases going from 0 to 1 with nothing else moving
+    gives an interval that starts at 0.0 (within noise; four such cases read better). This was
+    seen after the run. A later comparison needs at least four cases that fail on the base
+    side; the `rare_kind` cases sit in the same row and cannot move. (2) Nothing else got
     worse beyond noise; (3) the `customized` judge is unchecked. The real readers' cases are
     counted only: across all checks, three case-checks became failing and three became passing.
 - **Named limit: a liked kind that is rare in the catalog cannot be reached.** The candidate
