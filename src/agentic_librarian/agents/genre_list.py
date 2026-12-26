@@ -17,9 +17,11 @@ from collections import Counter
 from collections.abc import Iterable
 
 from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from agentic_librarian.agents import loaded_cache, switches
 from agentic_librarian.agents.loaded_cache import WARM_WAIT_SECONDS, LoadedCache, bound_load, database_manager
+from agentic_librarian.db.models import Work
 from agentic_librarian.etl.genre_match import genre_key
 
 logger = logging.getLogger(__name__)
@@ -146,14 +148,16 @@ def closed_list(genres_per_work: Iterable[Iterable[object] | None]) -> tuple[str
     return tuple(sorted(names, key=lambda name: (name.casefold(), name)))
 
 
+def read_genres(session: Session) -> tuple[str, ...]:
+    """The list as the catalog in ``session``'s database gives it; may be empty."""
+    return closed_list(session.execute(select(Work.genres).where(Work.genres.is_not(None))).scalars())
+
+
 def load_from_database() -> tuple[str, ...]:
     """The list as the app's catalog gives it, in a session closed before returning."""
-    from agentic_librarian.db.models import Work
-
     with database_manager().get_session() as session:
         bound_load(session)
-        genres_per_work = list(session.execute(select(Work.genres).where(Work.genres.is_not(None))).scalars())
-    return closed_list(genres_per_work)
+        return read_genres(session)
 
 
 def require_genres(genres: tuple[str, ...]) -> tuple[str, ...]:

@@ -7175,7 +7175,7 @@ arm, genres as a filter, a map from tags to kinds.
 - **The eval does not know the switch yet**; its PR follows #324. Until then a configuration cannot
   set it, and a run with both variables in its environment would use genre search unrecorded and
   with the seed list: the eval's opener does not load the genre list (`genre_list.load_strict()`
-  is there for it). `chat_prompt_versions()` lists the three new prompts for every run, rendered
+  is there for it, and `read_genres(session)` for the template's). `chat_prompt_versions()` lists the three new prompts for every run, rendered
   with the seed genres unless it is given others.
 - **The exclusion rule is exact up to ties at the cut.** The trope statement without genres orders
   by score alone, so of several books with one score at the edge of the pool Postgres picks some.
