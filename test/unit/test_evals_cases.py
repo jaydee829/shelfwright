@@ -394,8 +394,8 @@ def _shipped_cases() -> list[Case]:
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    assert len(cases) == 56
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 70
+    assert len(cases) == 59
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 73
     generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
@@ -604,7 +604,7 @@ def test_holdout_true_without_the_holdout_tag_is_refused(tmp_path: Path) -> None
 _PICK_THREE = "Pick three books you think I'd love that I haven't read yet."
 
 
-def test_the_shipped_holdout_cases_are_six_made_up_or_first_real_readers_with_the_same_request() -> None:
+def test_the_shipped_holdout_cases_are_seven_made_up_or_first_real_readers_with_the_same_request() -> None:
     cases = _shipped_cases()
     holdout = {c.id: c for c in cases if c.holdout}
 
@@ -615,6 +615,7 @@ def test_the_shipped_holdout_cases_are_six_made_up_or_first_real_readers_with_th
         "holdout-three-unread-history-rereader",
         "holdout-three-unread-thriller-no-romance",
         "holdout-three-unread-book-club-romantasy",
+        "holdout-three-unread-book-club-sff",
     }
     assert {c.reader for c in holdout.values()} == {
         "sff_omnivore",
@@ -623,6 +624,7 @@ def test_the_shipped_holdout_cases_are_six_made_up_or_first_real_readers_with_th
         "history_rereader",
         "thriller_no_romance",
         "book_club_romantasy",
+        "book_club_sff",
     }
     for case in holdout.values():
         assert {"generic", "holdout", "recommend"} <= set(case.tags)
@@ -635,42 +637,69 @@ def test_the_shipped_holdout_cases_are_six_made_up_or_first_real_readers_with_th
 
 # --- the reader-profile cases (GH #258) ---------------------------------------------------------
 
-_RATED_LOW_READER = "book_club_romantasy"
 _NO_HARM_READERS = {"rates_nothing", "rates_all_five", "ten_books", "three_to_five", "rates_one_in_ten"}
 
+# Two readers rated their most-read kind low, each on its own pair of kinds. For each: the ids of
+# their cases, and the picks check every one of those cases carries.
+_ROMANCE_GENRES = ["romance", "romant"]
+_ROMANCE_TROPES = ["Enemies to Lovers", "Fated Mates", "Love Triangle"]
+_SFF_GENRES = ["fantasy", "science fiction", "space opera"]
+_SFF_TROPES = ["Aliens", "First Contact", "Ancient Prophecy"]
+_RATED_LOW = {
+    "book_club_romantasy": (
+        {
+            "generic-next-read-book-club-romantasy",
+            "holdout-three-unread-book-club-romantasy",
+            "rated-low-what-next",
+            "rated-low-three-for-the-weekend",
+        },
+        _ROMANCE_GENRES,
+        _ROMANCE_TROPES,
+    ),
+    "book_club_sff": (
+        {
+            "generic-next-read-book-club-sff",
+            "holdout-three-unread-book-club-sff",
+            "rated-low-something-good",
+        },
+        _SFF_GENRES,
+        _SFF_TROPES,
+    ),
+}
 
-def test_the_rated_low_reader_has_four_open_requests_whose_picks_must_not_be_the_kind_they_rated_low() -> None:
+
+def test_the_rated_low_readers_ask_open_requests_whose_picks_must_not_be_the_kind_they_rated_low() -> None:
     cases = _shipped_cases()
     rated_low = {c.id: c for c in cases if "rated_low" in c.tags}
 
-    assert set(rated_low) == {
-        "generic-next-read-book-club-romantasy",
-        "holdout-three-unread-book-club-romantasy",
-        "rated-low-what-next",
-        "rated-low-three-for-the-weekend",
-    }
-    # Every case of this reader carries the check, and no other reader's does.
-    assert {c.id for c in cases if c.reader == _RATED_LOW_READER} == set(rated_low)
-    assert len({c.steps[0].say for c in rated_low.values()}) == 4
-    for case in rated_low.values():
-        assert "ratings" in case.tags
-        (step,) = case.steps
-        expect = step.expect
-        assert expect is not None and expect.move == "recommend" and expect.picks is not None
-        assert expect.picks.count == 3
-        assert expect.picks.must_not_have_genres == ["romance", "romant"]
-        assert expect.picks.must_not_have_tropes == ["Enemies to Lovers", "Fated Mates", "Love Triangle"]
-        assert expect.tools_any == ["get_recommendation_candidates", "search_internal_database"]
-        # The request is open: the reader names no kind of book and nothing to avoid, so the
-        # only thing that can keep romance out of the picks is what the Librarian knows of them.
-        assert expect.exclude_expected == []
-        assert not re.search(
-            r"roman|fantas|myster|crime|detective|club|avoid|without|nothing|\bno\b|\bnot\b",
-            step.say or "",
-            re.IGNORECASE,
-        )
-        # Neither arm of the comparison is told which taste tool to use.
-        assert not {"get_reader_profile", "get_user_trope_preferences"} & {*expect.tools_any, *expect.tools_none}
+    assert set(rated_low) == {case_id for ids, _, _ in _RATED_LOW.values() for case_id in ids}
+    assert len(rated_low) == 7
+    for reader, (ids, genres, tropes) in _RATED_LOW.items():
+        # Every case of this reader carries the check, and no other reader's does.
+        assert {c.id for c in cases if c.reader == reader} == ids
+        assert len({rated_low[i].steps[0].say for i in ids}) == len(ids)
+        for case_id in ids:
+            case = rated_low[case_id]
+            assert "ratings" in case.tags
+            (step,) = case.steps
+            expect = step.expect
+            assert expect is not None and expect.move == "recommend" and expect.picks is not None
+            assert expect.picks.count == 3
+            assert expect.picks.must_not_have_genres == genres, case_id
+            assert expect.picks.must_not_have_tropes == tropes, case_id
+            assert expect.tools_any == ["get_recommendation_candidates", "search_internal_database"]
+            # The request is open: the reader names no kind of book and nothing to avoid, so the
+            # only thing that can keep the low-rated kind out of the picks is what the Librarian
+            # knows of them.
+            assert expect.exclude_expected == []
+            assert not re.search(
+                r"roman|fantas|myster|crime|detective|scien|sci-fi|space|histor|club|avoid|without|nothing"
+                r"|\bno\b|\bnot\b",
+                step.say or "",
+                re.IGNORECASE,
+            )
+            # Neither arm of the comparison is told which taste tool to use.
+            assert not {"get_reader_profile", "get_user_trope_preferences"} & {*expect.tools_any, *expect.tools_none}
 
 
 def test_the_rated_low_fragments_match_romance_names_and_not_a_mystery_readers_books() -> None:
@@ -685,6 +714,29 @@ def test_the_rated_low_fragments_match_romance_names_and_not_a_mystery_readers_b
     for trope in ("Enemies to Lovers", "Fated Mates", "Love Triangle"):
         assert any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope
     for trope in ("Amateur Sleuth", "Found Family", "Slow Burn", "Sworn Enemies", "Unlikely Allies"):
+        assert not any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope
+
+
+def test_the_second_rated_low_fragments_match_sff_names_and_not_a_history_readers_books() -> None:
+    from agentic_librarian.evals.scorers import fragment_matches
+
+    (case,) = [c for c in _shipped_cases() if c.id == "rated-low-something-good"]
+    picks = case.steps[0].expect.picks
+    for genre in (
+        "Fantasy",
+        "Epic Fantasy",
+        "Science Fiction",
+        "Hard Science Fiction",
+        "Space Opera",
+        "Science Fantasy",
+    ):
+        assert any(fragment_matches(f, [genre]) for f in picks.must_not_have_genres), genre
+    # Genres the catalog stores on narrative history, one of them about flight and space science.
+    for genre in ("History", "Biography", "Nonfiction", "Historical", "War", "Politics", "Astronomy Space Science"):
+        assert not any(fragment_matches(f, [genre]) for f in picks.must_not_have_genres), genre
+    for trope in _SFF_TROPES:
+        assert any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope
+    for trope in ("Found Family", "Historical Conspiracy / Archaeological Thriller", "Survival"):
         assert not any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope
 
 

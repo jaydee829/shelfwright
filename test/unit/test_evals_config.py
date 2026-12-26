@@ -224,7 +224,8 @@ def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> Non
         "critic": "gemini-3.1-flash-lite",
         "explorer": "gemini-3.5-flash-lite",
     }
-    assert config.max_usd == 8.0
+    # The owner raised the cap from $8 to $9 for the reader-profile comparison (ADR-108, 2026-12-26).
+    assert config.max_usd == 9.0
     for model in set(config.models.values()):
         price = prices.price_of(model)
         assert price.input_per_million_usd > 0 and price.output_per_million_usd > 0
@@ -646,12 +647,16 @@ CONFIGS_DIR = REPO_ROOT / "evals" / "configs"
 
 def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
     """What a candidate changes: each model that differs, each setting added, removed or
-    changed, and every other field except the name, which always differs."""
+    changed, and every other field except the name, which always differs, and the dollar cap.
+
+    The cap is bookkeeping, not something a run measures (``compare.FREE_WITHIN_SIDE``): the
+    owner raised it to $9 for the reader-profile comparison only (ADR-108), so the older
+    candidates keep $8 while the baseline holds $9."""
     found = [f"models.{a}" for a in baseline.models if candidate.models[a] != baseline.models[a]]
     for key in sorted(set(candidate.settings) | set(baseline.settings)):
         if candidate.settings.get(key) != baseline.settings.get(key):
             found.append(f"settings.{key}")
-    skipped = {"name", "models", "settings"}
+    skipped = {"name", "models", "settings", "max_usd"}
     found += [f for f in EvalConfig.model_fields if f not in skipped and getattr(candidate, f) != getattr(baseline, f)]
     return found
 
@@ -695,6 +700,7 @@ def test_the_reader_profile_candidate_costs_and_caps_what_the_baseline_does() ->
     prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
 
     assert candidate.models == baseline.models and candidate.max_usd == baseline.max_usd
+    assert candidate.max_usd == 9.0
     assert estimate_usd(cases, candidate, prices) == estimate_usd(cases, baseline, prices)
     # A full run of the shipped cases must fit under the configuration's own cap, or `run` refuses it.
     assert estimate_usd(cases, candidate, prices) < min(candidate.max_usd, COMPARISON_CAP_USD)

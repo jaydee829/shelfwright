@@ -203,7 +203,7 @@ def test_a_persona_file_that_is_not_toml_is_named(tmp_path: Path) -> None:
 
 
 # --- the shipped made-up readers --------------------------------------------------------------
-# GH #258: six readers whose ratings carry a signal, or pointedly none. Each test reads the
+# GH #258: seven readers whose ratings carry a signal, or pointedly none. Each test reads the
 # persona's history the way the reader profile does (reader_profile/ranking.py), so a persona
 # that stops having the habit its file describes fails here, before a paid run measures nothing.
 
@@ -231,13 +231,14 @@ def _rated(books: dict) -> int:
     return sum(1 for book in books.values() if book.rating is not None)
 
 
-def test_the_shipped_personas_are_twelve_made_up_readers() -> None:
+def test_the_shipped_personas_are_thirteen_made_up_readers() -> None:
     from agentic_librarian.evals.constants import REAL_READERS
 
     personas = load_personas(_SHIPPED)
 
     assert set(personas) == {
         "book_club_romantasy",
+        "book_club_sff",
         "commute_listener",
         "cradle_midseries",
         "history_rereader",
@@ -253,10 +254,17 @@ def test_the_shipped_personas_are_twelve_made_up_readers() -> None:
     assert not set(personas) & set(REAL_READERS)
 
 
-def test_the_book_club_reader_rated_their_most_read_kind_low_and_a_smaller_kind_high() -> None:
+# Two readers show the fault, each on its own pair of kinds (romantasy rated low and mysteries
+# liked; science fiction and fantasy rated low and narrative history liked), so the comparison
+# does not rest on one genre pair.
+_RATED_LOW_READERS = ("book_club_romantasy", "book_club_sff")
+
+
+@pytest.mark.parametrize("key", _RATED_LOW_READERS)
+def test_the_book_club_reader_rated_their_most_read_kind_low_and_a_smaller_kind_high(key: str) -> None:
     from agentic_librarian.evals import holdout
 
-    books, level, liked, low = _habits("book_club_romantasy")
+    books, level, liked, low = _habits(key)
 
     assert ranking.basis(len(books), _rated(books)) == ranking.BASIS_RATINGS
     # Every book is inside the baseline's window, so the baseline is the average over all of them.
@@ -273,6 +281,14 @@ def test_the_book_club_reader_rated_their_most_read_kind_low_and_a_smaller_kind_
     favourites = [b for b in books.values() if b.rating is not None and b.rating >= holdout.HOLDOUT_MIN_RATING]
     assert len(favourites) - holdout.HOLDOUT_COUNT >= 5
     assert len(favourites) == len(liked)
+
+
+def test_the_two_book_club_readers_share_no_book() -> None:
+    """The second reader stands on a different pair of kinds, so none of its books is the first's."""
+    personas = load_personas(_SHIPPED)
+    first, second = ({(e.title, e.author) for e in personas[key].history} for key in _RATED_LOW_READERS)
+
+    assert not first & second, sorted(first & second)
 
 
 def test_the_reader_who_never_rates_has_a_full_history_and_no_rating() -> None:
@@ -324,7 +340,16 @@ def test_the_reader_who_rates_one_book_in_ten_rated_only_books_they_liked() -> N
 
 
 @pytest.mark.parametrize(
-    "key", ["book_club_romantasy", "rates_all_five", "rates_nothing", "rates_one_in_ten", "ten_books", "three_to_five"]
+    "key",
+    [
+        "book_club_romantasy",
+        "book_club_sff",
+        "rates_all_five",
+        "rates_nothing",
+        "rates_one_in_ten",
+        "ten_books",
+        "three_to_five",
+    ],
 )
 def test_a_new_persona_names_only_books_an_earlier_made_up_persona_already_names(key: str) -> None:
     """A persona may only name books the catalog snapshot holds, and no test can ask the catalog.
@@ -363,7 +388,16 @@ _EARLIER = (
 
 
 @pytest.mark.parametrize(
-    "key", ["book_club_romantasy", "rates_all_five", "rates_nothing", "rates_one_in_ten", "ten_books", "three_to_five"]
+    "key",
+    [
+        "book_club_romantasy",
+        "book_club_sff",
+        "rates_all_five",
+        "rates_nothing",
+        "rates_one_in_ten",
+        "ten_books",
+        "three_to_five",
+    ],
 )
 def test_a_new_personas_ratings_and_dates_are_its_own(key: str) -> None:
     """The new personas borrow their books from the earlier ones, and only their books: no read

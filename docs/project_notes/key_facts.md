@@ -932,25 +932,30 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `test/integration/test_reader_profile_db.py` (CI); made-up readers in
   `test/reader_profile_fakes.py`. Switched-on Analyst snapshot:
   `test/data/chat/adk_mesh_declarations_reader_profile.json`.
-- **The eval's side (ADR-108)**: `evals/configs/reader-profile.toml`; six made-up readers
-  (`book_club_romantasy`, who rated their most-read kind low, and `rates_nothing`,
-  `rates_all_five`, `ten_books`, `three_to_five`, `rates_one_in_ten`, who must not get worse);
-  nine cases (`evals/cases/ratings.toml` and `generic.toml`; tags `rated_low` and `ratings`);
+- **The eval's side (ADR-108)**: `evals/configs/reader-profile.toml`; seven made-up readers
+  (`book_club_romantasy` and `book_club_sff`, who each rated their most-read kind low, on two
+  different pairs of kinds, and `rates_nothing`, `rates_all_five`, `ten_books`,
+  `three_to_five`, `rates_one_in_ten`, who must not get worse); twelve cases
+  (`evals/cases/ratings.toml` and `generic.toml`; tags `rated_low` (seven) and `ratings`);
   four scorers (`no_unasked_exclusions`, `analyst_consulted`, `reader_profile_read`,
   `styles_to_search`; what each cannot tell is in `evals/cases/README.md`); and the free look
-  `librarian-eval readers preflight` (`evals/preflight.py`). The case set is 56 cases, 70
-  message steps, hash `973f04b64be4`.
+  `librarian-eval readers preflight` (`evals/preflight.py`). The case set is 59 cases, 73
+  message steps, hash `c14366e1e65a`. Both comparison configurations cap a run at $9 (the
+  owner's approval of 2026-12-26; ADR-108).
 - **The comparison has not been run.** Each step below needs the owner's go-ahead. Steps 1 to 6
   are free and use the LOCAL eval template only (never production: the runs use the template,
   so that is where the readers and the catalog must be checked). Steps 7 and 9 cost money.
   Start every command as `uv run librarian-eval`, never from Python: only then is `.env`
   loaded before the check for a stray switch.
-  1. `uv run librarian-eval readers seed` (adds the six personas and prints each one's resolved
+  1. `uv run librarian-eval readers seed` (adds the seven personas and prints each one's resolved
      and missing books; a persona with more than 5% missing is refused).
-  2. `uv run librarian-eval readers holdout --readers book_club_romantasy` (prints counts).
-  3. `uv run librarian-eval readers preflight --reader book_club_romantasy`. No model call; the
-     tools run on read-only sessions. Read three things in what it prints, for the reader and
-     for `book_club_romantasy__holdout`:
+  2. `uv run librarian-eval readers holdout --readers book_club_romantasy book_club_sff` (prints
+     counts).
+  3. `uv run librarian-eval readers preflight --reader book_club_romantasy`, then the same with
+     `--reader book_club_sff` (it takes one reader). No model call; the tools run on read-only
+     sessions. Read three things in what it prints, for each reader and their `__holdout`
+     variant (below for the first reader; for `book_club_sff` read science fiction and fantasy
+     for romance, and history for mystery):
      - no line starts with `PROBLEM` (a profile that did not load, a tool that raised, an
        empty list, a missing variant; the command also exits 1);
      - romance tropes lead the `get_user_trope_preferences (switch off)` list. If they do not,
@@ -959,8 +964,10 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
      - mystery and crime tropes appear in the `get_reader_profile (switch on)` list with
        `liked` above `rated low`, and the romance tropes show `rated low` at about half of
        their books or more (the Analyst's prompt treats only such an entry as a dislike).
-  4. In the same output, under "Picks check of ...", read how the check sorts this reader's own
-     48 books. "Books rated low (24): N would fail the check, M would pass it" lists each
+  4. In the same output, under "Picks check of ...", read how the check sorts each reader's own
+     48 books (the counts below are the first reader's; `book_club_sff` has 24 rated low, 19
+     liked, and five others: two unrated and two three-star science fiction and fantasy books,
+     one three-star history). "Books rated low (24): N would fail the check, M would pass it" lists each
      low-rated book the check passes: a bad pick it cannot catch (a romantasy book stored as
      Fantasy only, or with a trope spelled another way). "Books liked (19): ..." lists each
      liked book the check fails: a good pick it would count against the Librarian (a mystery
@@ -970,13 +977,13 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   5. Correct the fragments from that output: "Trope fragments that match no approved trope
      name in this template" names the ones that can never match, and "Tropes on the books
      rated low, most common first" gives the template's real spellings. Edit
-     `must_not_have_tropes` (and `must_not_have_genres` if step 4 says so) in the four
-     `rated_low` cases (`evals/cases/ratings.toml`, `evals/cases/generic.toml`) and the two
-     tests in `test/unit/test_evals_cases.py` that pin them, run step 3 again, and commit.
+     `must_not_have_tropes` (and `must_not_have_genres` if step 4 says so) in the seven
+     `rated_low` cases (`evals/cases/ratings.toml`, `evals/cases/generic.toml`) and the tests in
+     `test/unit/test_evals_cases.py` that pin them, run step 3 again, and commit.
      This changes the case-set hash.
   6. `uv run librarian-eval cases check`, then `git status --short` (must print nothing) and
      `git rev-parse --short HEAD`: every run below starts from that one clean commit.
-  7. The first look, required, estimate $0.19 a side: `uv run librarian-eval run --config
+  7. The first look, required, estimate $0.34 a side (seven cases): `uv run librarian-eval run --config
      evals/configs/baseline.toml --cases rated_low --repeats 1`, then the same with
      `evals/configs/reader-profile.toml`. Then, before spending more:
      - `uv run librarian-eval report <the two run ids>`: `reader_profile_read` must be 0 on
@@ -990,17 +997,17 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
        check's error, not the Librarian's;
      - the baseline run's parameters show `env.CHAT_READER_PROFILE` as `(unset)`.
   8. If step 7 led to any edit, commit it and repeat step 6.
-  9. The comparison, estimate $7.63 a side (about $3.47 a side at the first baseline's measured
-     cost per message step): `uv run librarian-eval run --config evals/configs/baseline.toml
+  9. The comparison, estimate $8.07 a side, $16.14 for both (about $3.61 a side at the first
+     baseline's measured cost per message step), under the $9 cap: `uv run librarian-eval run --config evals/configs/baseline.toml
      --comparison reader-profile-1`, then `uv run librarian-eval run --config
      evals/configs/reader-profile.toml --comparison reader-profile-1`. Both from the commit of
      step 6, with nothing edited in between. Check again that the baseline's runs recorded
      `env.CHAT_READER_PROFILE` as `(unset)`.
   10. `report`, `judge` and `compare --comparison reader-profile-1 --candidate-config
       reader-profile`, as for any comparison. Read it against the pass mark in the design ("How
-      the eval would show a gain") and the limits in ADR-108: on the eight-case
-      `constraints_in_picks` row a moderate gain will probably read "within noise", so read
-      the four `rated_low` cases under "Cases that changed"; persona overlap is not comparable
+      the eval would show a gain") and the limits in ADR-108: on the eleven-case
+      `constraints_in_picks` row a moderate gain may still read "within noise", so read
+      the seven `rated_low` cases under "Cases that changed"; persona overlap is not comparable
       with the first baseline's; `reader_profile_read` is 0 on the baseline by construction.
 - **After the new personas are on main**, `judge` and `label` on runs made before them need
   `--allow-changed-personas` whenever a rubric that needs the reader's profile (`customized`)

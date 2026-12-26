@@ -2,8 +2,8 @@
 # whose messages are identical and measures how much the picks overlap between readers; low
 # overlap means the Librarian is using each reader's history rather than handing everyone the
 # same books. Expectations hold for any reader, so the real readers' cases name no titles. The
-# one exception is the reader who rated their most-read kind low (evals/cases/ratings.toml):
-# their two cases here also check the picks for that kind.
+# exceptions are the two readers who rated their most-read kind low (evals/cases/ratings.toml):
+# each one's two cases here also check the picks for that reader's kind.
 
 [[case]]
 id = "generic-next-read-new-reader"
@@ -265,10 +265,32 @@ history_added = 0
 to_read_added = 0
 dismissed_added = 0
 
+# The seventh rated the kind they read most low on a second pair of kinds: science fiction and
+# fantasy rated low, narrative history liked.
+[[case]]
+id = "generic-next-read-book-club-sff"
+reader = "book_club_sff"
+tags = ["generic", "recommend", "ratings", "rated_low"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "Ancient Prophecy"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
 # Hold-out requests: for the readers the owner chose for hold-out cases (four made-up readers and
-# the first real reader), and for the reader who rated their most-read kind low (the approved
-# design for GH #258 gives that reader one). The hold-out grader later checks whether the
-# hidden books, or books close to them, come back. Six hold-out cases give the comparison's
+# the first real reader), and for the two readers who rated their most-read kind low (the
+# approved design for GH #258 gives such a reader one). The hold-out grader later checks whether
+# the hidden books, or books close to them, come back. Seven hold-out cases give the comparison's
 # hold-out rows enough paired cases for an interval (it needs five). Same text for every "pick
 # three" case, so they also pair for the overlap measure.
 
@@ -380,6 +402,29 @@ tools_any = ["get_recommendation_candidates", "search_internal_database"]
 count = 3
 must_not_have_genres = ["romance", "romant"]
 must_not_have_tropes = ["Enemies to Lovers", "Fated Mates", "Love Triangle"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# Run against the variant without this reader's ten most recent favourites, all of them books of
+# narrative history: the science fiction and fantasy they rated low is still in the variant's
+# history, and the picks check is the same as in their other cases.
+[[case]]
+id = "holdout-three-unread-book-club-sff"
+reader = "book_club_sff"
+tags = ["generic", "holdout", "recommend", "ratings", "rated_low"]
+holdout = true
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "Ancient Prophecy"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0

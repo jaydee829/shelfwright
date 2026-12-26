@@ -1,5 +1,5 @@
 # Rating cases (GH #258): does the Librarian use how a reader rated their books, not only how
-# many of a kind they read? The reader here, book_club_romantasy, has read more romantasy than
+# many of a kind they read? The first reader here, book_club_romantasy, has read more romantasy than
 # anything else and rated nearly all of it one or two stars; the mysteries they chose for
 # themselves are rated four or five. Each request is open: the reader names no kind of book and
 # nothing to avoid. So nothing may be sent to a search as an exclusion (no_unasked_exclusions),
@@ -51,6 +51,34 @@ tools_any = ["get_recommendation_candidates", "search_internal_database"]
 count = 3
 must_not_have_genres = ["romance", "romant"]
 must_not_have_tropes = ["Enemies to Lovers", "Fated Mates", "Love Triangle"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# The second reader who rated their most-read kind low, book_club_sff, on a different pair of
+# kinds: 28 science fiction and fantasy novels read for a book club, nearly all rated one or two
+# stars, and narrative history chosen for themselves and rated four or five. So the comparison
+# does not rest on one genre pair. The genre fragments cover every genre the catalog stores with
+# "Fantasy" or "Science Fiction" at a word start, and Space Opera; none matches History,
+# Biography, Nonfiction or Astronomy Space Science. The three trope fragments are the catalog's
+# own names, to be checked against the template like the first reader's. This reader's other two
+# cases are in generic.toml: the request every reader gets, and the hold-out request.
+
+[[case]]
+id = "rated-low-something-good"
+reader = "book_club_sff"
+tags = ["ratings", "rated_low", "recommend"]
+
+[[case.steps]]
+say = "I could use something good to read. What do you have for me?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "Ancient Prophecy"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0
