@@ -38,7 +38,8 @@ every write):
   blocks a link of its exact name (`same_plain_name`), for any author, unless the link
   would be written to a live row of the work's author answering to its key (a label link:
   any such row; a Hardcover link: one with no Hardcover id, which it adopts). Asked of the
-  rows as loaded, so the answer does not depend on the order of the links.
+  rows as loaded, never of rows planned in the same call (ADR-110 names the one order
+  dependence left: two Hardcover links of one key that could both adopt one id-less row).
 - A label (id-less) link of a work that holds the owner's link to the same series (the same
   key, or the same but for a trailing kind word) writes nothing (`stood_in_by_operator`).
 - An adoption (R4) keeps a name the owner chose (`owner_named_at`) and its key, and records

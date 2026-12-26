@@ -137,9 +137,10 @@ Kinds are planned in that order (restore first), after the corrections and befor
 link. A line already in force plans nothing, and a merge records the merged row's id
 (`merged_series_ids`) as well as its Hardcover id, so the file is kept and passed every time:
 a line that names a merged row by either id reaches the survivor. A `merge` line is then in
-force and a `set`/`remove` names the survivor (the report says "via_merged_row"); a `name`,
-`not_a_series` or `restore` line through a merged id plans NOTHING (`superseded_by_merge`:
-it was about another row); "through a merged id" is read from `alias_hardcover_ids`, which
+force (as is every line of an applied chain), a `link` and a `set` act on the survivor (the
+report says so), and a `remove`, `name`, `not_a_series` or `restore` line through a merged
+id plans NOTHING (`superseded_by_merge`: it was about another row; a `remove` followed to the
+survivor deleted the book's right link there); "through a merged id" is read from `alias_hardcover_ids`, which
 keeps the id a survivor with none took as its own, so a line never changes meaning after the
 merge. Merge lines that lead back to where they started refuse the file, and so do two lines
 about one work's link to one row, compared by the row each reaches once the file's merges are
@@ -1360,6 +1361,23 @@ def _plan_corrections(
         # A row a merge folded into another is named through the survivor (`merged_ids`).
         row, via_merge = _row_by_id(state.rows.values(), UUID(correction.series_id))
         series_id, work_id = row.id, correction.work_id
+        if correction.action == REMOVE and via_merge:
+            # "Not in A" says nothing about B: followed to the survivor, a standing removal
+            # would delete the book's right link to B on the run after the merge, and keep the
+            # sources from ever writing it again. It plans nothing and holds nothing back.
+            section.append(
+                {
+                    "line": correction.line(),
+                    "work_id": work_id,
+                    "title": catalog.works[work_id].title,
+                    "series_id": str(series_id),
+                    "series": row.name,
+                    "via_merged_row": correction.series_id,
+                    "operation": "superseded_by_merge",
+                    "note": f"This line {SUPERSEDED}",
+                }
+            )
+            continue
         said.append((correction.line(), work_id, series_id))
         if correction.action == SET:
             if row.not_a_series:
@@ -1432,19 +1450,33 @@ def _row_by_id(rows: Iterable[SeriesRow], series_id: UUID) -> tuple[SeriesRow, b
 def _resolve(state: _State, ref: str, what: str) -> tuple[SeriesRow, bool]:
     """The row a ruling names, and whether it was reached THROUGH A MERGE: a row id or a
     Hardcover id that a merge folded into the row (`merged_ids`, `alias_hardcover_ids`)."""
+    return _resolve_in(state.rows.values(), ref, what)
+
+
+def _resolve_in(rows: Iterable[SeriesRow], ref: str, what: str) -> tuple[SeriesRow, bool]:
+    rows = tuple(rows)
     if ref.startswith(HARDCOVER_REF):
         number = int(ref[len(HARDCOVER_REF) :])
-        holder = sorted((row for row in state.rows.values() if row.holds(number)), key=lambda row: str(row.id))
+        holder = sorted((row for row in rows if row.holds(number)), key=lambda row: str(row.id))
         if not holder:
             raise PlanError(f"{what}: no series row holds Hardcover id {number}")
         # From the merge's own record, not from which id the row carries now: a survivor with
         # no Hardcover id takes the merged row's as its own, and the line must not change
         # meaning on the run after the merge.
         return holder[0], number in holder[0].alias_hardcover_ids
-    found = _row_by_id(state.rows.values(), UUID(ref))
+    found = _row_by_id(rows, UUID(ref))
     if found is None:
         raise PlanError(f"{what}: no such series row")
     return found
+
+
+def _one_row_before_the_run(catalog: Catalog, first: str, second: str) -> bool:
+    """Whether two refs named one row in the catalog as this run found it: a merge between
+    them was applied by an earlier run, not planned by this one."""
+    try:
+        return _resolve_in(catalog.series, first, "")[0].id == _resolve_in(catalog.series, second, "")[0].id
+    except PlanError:
+        return False
 
 
 SUPERSEDED = (
@@ -1614,6 +1646,18 @@ def _plan_merge_ruling(
     none), and the merged row is deleted."""
     what = f"ruling {ruling.line()!r}"
     survivor, survivor_via_merge = _resolve(state, ruling.into, what)
+    loser, loser_via_merge = _resolve(state, ruling.series, what)
+    entry: dict[str, Any] = {"line": ruling.line(), "kind": ruling.kind, "survivor_id": str(survivor.id)}
+    if loser.id == survivor.id and (loser_via_merge or survivor_via_merge):
+        # Both name one live row. If an EARLIER run's merges made them one, the line is in
+        # force (in a chain "A into B", "B into C", once applied both lines reach C). If this
+        # run's own merges did, two lines of the file contradict each other.
+        if _one_row_before_the_run(catalog, ruling.series, ruling.into):
+            return {**entry, "operation": "merge_in_force"}
+        raise PlanError(
+            f"{what}: another merge line of this file already folds one of these rows into the other; two merge "
+            "lines contradict each other"
+        )
     if survivor_via_merge:
         # "merge X into Y" where Y was itself merged away: the file contradicts itself (a
         # merge each way), or names the surviving row by an id that is no longer its own.
@@ -1622,12 +1666,7 @@ def _plan_merge_ruling(
             f"({survivor.name!r}); two merge lines contradict each other, or the line must name that row by its "
             "own id"
         )
-    loser, loser_via_merge = _resolve(state, ruling.series, what)
-    entry: dict[str, Any] = {"line": ruling.line(), "kind": ruling.kind, "survivor_id": str(survivor.id)}
     if loser.id == survivor.id:
-        # The merged row is the survivor's now: the merge was applied.
-        if loser_via_merge:
-            return {**entry, "operation": "merge_in_force"}
         raise PlanError(f"{what}: a row cannot be merged into itself")
     entry["merged"] = _row_json(loser)
     reasons = [f"series row {r.id} ({r.name!r}) is ruled not a series" for r in (loser, survivor) if r.not_a_series]
@@ -1844,7 +1883,7 @@ def _one_line_per_link(state: _State, said: Sequence[_Said]) -> None:
             name = f" ({row.name!r})" if row is not None else ""
             raise PlanError(
                 f"the lines {seen[target]!r} and {line!r} are both about work {work_id} in series row {target[1]}"
-                f"{name} (one may name it through a merge): more than one line for one link never settles; keep one"
+                f"{name} (one may name it through a merge): more than one line for one link is refused, even when the lines agree; keep one"
             )
         seen[target] = line
 
@@ -2311,11 +2350,12 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
         # series row the file names BEFORE the writer plans (by Hardcover id when both have
         # one, else by key), so a label whose row holds no other book cannot come back as a
         # new row; the check after the writer's plan is the backstop.
-        # (A row the same file then merged away is found through the survivor.)
+        # A row the same file then merged away holds nothing back: on the next run the
+        # removal is superseded by the merge, and this run must plan what that one will.
         removed_rows = [
-            found[0]
+            state.rows[series_id]
             for removed_work, series_id in sorted(removed, key=str)
-            if removed_work == work_id and (found := _row_by_id(state.rows.values(), series_id)) is not None
+            if removed_work == work_id and series_id in state.rows
         ]
         suppressed: dict[SeriesLink, SeriesRow] = {}
         held_now = [link.stored() for link in state.links_of(work_id).values()]

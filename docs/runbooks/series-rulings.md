@@ -11,8 +11,9 @@ Operator-run. Two parts:
   first.
 
 > **NOT EXECUTED against any database but CI's test database.** What has run:
-> - the unit tests (`test_series_rulings.py`, `test_series_service.py`,
->   `test_series_backfill.py`, `test_series_rulings_migration.py`), on the developer's host;
+> - the unit tests (`test_series_rulings.py`, `test_series_rulings_settle.py`,
+>   `test_series_service.py`, `test_series_backfill.py`, `test_series_rulings_migration.py`), on
+>   the developer's host;
 > - `test_series_rulings_db.py` (the dry run then apply round trip through the command line,
 >   the drift and SHA-256 refusals, a later links dry run, the live write path and a works
 >   merge after rulings, and the code on the schema before this migration) and the migration
@@ -164,7 +165,9 @@ What each does, exactly:
   goes in B's `merged_series_ids`;
   B keeps its name; A is deleted. Nothing is left pointing at A. **Not planned** (listed under `report_only.merges_blocked`, the rest of the
   file is still planned) when: a work is at different places in the two (two volumes; fix the
-  wrong link with `set`/`remove` first); both rows carry Hardcover ids and share a work (that
+  wrong link with `set`/`remove` first, in the same file or an earlier one: once the merge is
+  applied, a `remove` naming the merged row plans nothing and never touches the book's link
+  to the survivor, so the line can stay in the file); both rows carry Hardcover ids and share a work (that
   is an umbrella series and its arc, such as "Red Rising Saga" and "Red Rising": two series);
   or either row is ruled not a series.
 - `not_a_series <series>`: every link to the row is **deleted** (each one in full in the
@@ -183,7 +186,9 @@ What each does, exactly:
     A live row with a Hardcover id of its own lets nothing through: a dismissed "Foo" holds
     back Hardcover's "Foo" (555) for a book Hardcover also files under "The Foo" (556), in
     either order and on every later run. Asked of the rows as they were before the book's own
-    writes, so the order of the book's series never changes the answer.
+    writes. Left (ADR-110 residual): two Hardcover series of one key on one book, beside an
+    id-less live row of the author, both pass; one adopts the live row, the other makes a new
+    row of the dismissed name (listed under `series_created`).
   It never blocks a `link` ruling to another row, nor Hardcover adopting a live row. The
   report lists the rows that share its key or name (`related_rows`): read them before
   approving. A file that both links a work to the row and rules it out refuses, also when
@@ -194,18 +199,26 @@ What each does, exactly:
   line from `links_removed`. Delete the `not_a_series` line when you add `restore`; a file
   with both refuses.
 
-**Keep the whole file and pass it to every dry run.** A line already in force plans nothing
-(`already_in_force`, `merge_in_force`). After a merge, a line that names the merged row (by row
-id or Hardcover id) reaches the survivor: a `merge` line is in force, a `set`/`remove` acts on
-the survivor (`via_merged_row` in the report), a `link` goes to the survivor (said in the
-report), and a `name`, `not_a_series` or `restore` line plans **nothing**
-(`superseded_by_merge`): it was about the other row. To rule on the survivor, name it by its own
-id. Merge lines that lead back to where they started (`merge A into B` with `merge B into A`)
-refuse the file. Two lines about one work's link to one row (`set`, `remove` or `link`)
-refuse the file, compared by the row each reaches once the file's merges are planned: a
-standing line naming a merged row and a new line naming its survivor would otherwise plan
-opposite operations on every run (the error names both lines; keep one). The whole file is
-planned before any source is asked.
+**Keep the whole file and pass it to every dry run.** Once a file is applied, the same file is
+not refused and plans nothing on every later run (`already_in_force`, `merge_in_force`,
+`superseded_by_merge`); a unit test measures that over every kind of line and merge (ADR-110).
+After a merge, a line that names the merged row (by row id or Hardcover id):
+
+- `merge`: in force (both lines of a chain `A into B`, `B into C` too, once applied). Write a
+  chain from the first row merged: `B into C` before `A into B` in one file refuses.
+- `link`: goes to the survivor (said in the report).
+- `set`: acts on the survivor (`via_merged_row` in the report).
+- `remove`: plans **nothing** and holds nothing back (`superseded_by_merge`): "not in A" says
+  nothing about the survivor. To keep a book out of the survivor, write `remove <work> <survivor>`.
+- `name`, `not_a_series`, `restore`: plan **nothing** (`superseded_by_merge`): they were about
+  the other row. To rule on the survivor, name it by its own id.
+
+Merge lines that lead back to where they started (`merge A into B` with `merge B into A`)
+refuse the file, and so does a new merge line naming the row to keep through a merged id. Two
+lines about one work's link to one row (`set`, `remove` or `link`) refuse the file, even when
+they agree, compared by the row each reaches once the file's merges are planned (an old `set`
+of the merged row and a new `link` to the survivor, say): the error names both lines; keep
+one. The whole file is planned before any source is asked.
 
 ### B2. Dry run (read-only, asks no source)
 

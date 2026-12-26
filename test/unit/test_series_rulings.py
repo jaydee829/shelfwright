@@ -1421,12 +1421,21 @@ def test_a_merge_line_naming_a_row_by_its_id_stays_in_force_after_the_merge():
 
     assert later.operations() == [] and entries(later) == ["merge_in_force"]
     assert rows_after(applied)[sid(2)].merged_ids == (UUID(sid(1)),)
-    # A correction naming the merged row by its id now names the survivor, and says so.
+    # A `set` naming the merged row by its id names the survivor, and says so; a `remove` of
+    # the merged row is superseded (it said nothing about the survivor) and plans nothing.
+    setting = sb.plan_backfill(
+        applied.after, sb.PlanInputs((), (sb.Correction(sb.SET, uid(1), sid(1), "3"),), sb.CORRECTIONS_ONLY, rulings)
+    )
+    assert setting.operations()[0][:3] == ("correct_link", uid(1), sid(2))
+    assert setting.sections["corrections"][0]["via_merged_row"] == sid(1)
     removal = sb.plan_backfill(
         applied.after, sb.PlanInputs((), (sb.Correction(sb.REMOVE, uid(1), sid(1)),), sb.CORRECTIONS_ONLY, rulings)
     )
-    assert removal.operations()[0][:3] == ("remove_link", uid(1), sid(2))
-    assert removal.sections["corrections"][0]["via_merged_row"] == sid(1)
+    assert removal.operations() == []
+    assert [(e["operation"], e["series_id"]) for e in removal.sections["corrections"]] == [
+        ("superseded_by_merge", sid(2))
+    ]
+    assert removal.after.links[uid(1)] == applied.after.links[uid(1)]
 
 
 def test_a_link_ruling_holds_back_only_the_label_of_its_own_series_and_names_it():
@@ -1696,3 +1705,19 @@ def test_the_state_of_a_row_in_a_rulings_token_includes_the_rows_merged_into_it(
 
     assert sb.row_state(plain) == "600|glassy|Glassy|-|-|-|-|-"
     assert sb.row_state(absorbed) == f"600|glassy|Glassy|-|-|{sid(1)}|-|-"
+
+
+def test_two_lines_that_agree_on_one_link_still_refuse_and_say_to_keep_one():
+    """Third review, point 4: an old `set W <merged row> 1` and a new `link W hardcover:<its
+    id> 1` reach the same row at the same place. Refused all the same (one word per link),
+    and the message names both lines."""
+    catalog, merge = _merged_glass()
+    corrections = (sb.Correction(sb.SET, uid(1), sid(1), "1"),)
+    rulings = (merge, link_ruling(uid(1), 500, "1", "Glass Saga"))
+
+    with pytest.raises(PlanError) as refused:
+        sb.plan_backfill(catalog, sb.PlanInputs((), corrections, sb.CORRECTIONS_ONLY, rulings))
+
+    message = str(refused.value)
+    assert f"set {uid(1)} {sid(1)} 1" in message and f"link {uid(1)} hardcover:500 1 Glass Saga" in message
+    assert "even when the lines agree; keep one" in message
