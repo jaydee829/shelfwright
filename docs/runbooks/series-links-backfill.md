@@ -66,10 +66,11 @@ Outcomes of a dispute (`disputes[].outcome`):
   stored at the label's position (source `title_label`, `agreed_with` `open_library`).
 - `possible_second_name`: the label names a series Hardcover does not list and Open Library
   backs it. Both are stored. **Look at these:** when the two are one series under two names
-  ("Rivers of London" / "Peter Grant"), they are two rows until the series merge (a later PR).
-- `no_two_agree`: nothing is stored. **The owner's to rule on** (`report_only.no_two_agree`).
-  Until the rulings file exists (a later PR), a ruling is a correction (section 7), which
-  needs the series row to exist. A later volume titled as its series ("Saga (Saga, #2)")
+  ("Rivers of London" / "Peter Grant"), they are two rows until a `merge` ruling joins them
+  (`series-rulings.md`).
+- `no_two_agree`: nothing is stored. **The owner's to rule on** (`report_only.no_two_agree`)
+  with a `link` ruling, which creates the series row when none exists (`series-rulings.md`).
+  A later volume titled as its series ("Saga (Saga, #2)")
   whose position is disputed always ends here: every source is searched for "Saga" and
   finds volume 1, so nothing they say is about this volume.
 - `not_settled`: Open Library gave no usable answer; nothing is stored. `open_library` says
@@ -395,7 +396,7 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/pla
     (We Are Bob)"). For the ones that are held back there is no reviewed way to change a
     title, so do not edit titles by hand. What can be done: if the record shown is the book
     and another work has already created its series row, a `set` correction (section 7)
-    links it; if no row exists yet, it waits for the rulings file of a later PR. If the
+    links it; if no row exists yet, a `link` ruling creates it (`series-rulings.md`). If the
     record is not the book (the bracket says "Volume 2" and the record is volume 1), leave
     it.
   - `label_between_series`: a label that could be either of two Hardcover series of its
@@ -403,12 +404,14 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/pla
     decided. `linked_to` set: it was linked to that row earlier, when the author had only
     one such series; the link is left as it is, and a `set` or `remove` changes it.
   - `not_settled`, `hardcover_not_found` (with the guard's reason; an `ambiguous` work
-    carries a note: nothing here can link it), `hardcover_failed`, `no_author_credit`,
+    carries a note: a `link` ruling links it), `hardcover_failed`, `no_author_credit`,
     `not_asked`, `stale_answers`;
   - `same_hardcover_book`, `same_position_candidates`: duplicate works, or a wrong match;
   - `same_key_rows`: series rows of one name that hold books of one author, at least one of
-    them unknown to Hardcover: one series stored twice, for the series merge. (It does not
+    them unknown to Hardcover: one series stored twice, for a `merge` ruling. (It does not
     list every trace of an early apply; see section 2.)
+  - `merge_candidates`, `dismissal_candidates`, `merges_blocked`, `held_back_not_a_series`:
+    for the owner's rulings, see `series-rulings.md` B3.
   - `stored_link_differs`: a link already stored at another place than the sources now
     give. Never changed by this tool; correct it in section 7 if the stored one is wrong;
   - `links_without_position`, `compilations`;
@@ -511,8 +514,9 @@ The ids are in the works-merge report's `CONFLICT:` line and in this tool's repo
 `operator`): no scout and no merge changes it for a weaker one from then on. Where the work
 has no link to that series, `set` adds one; **the series row must exist**. A correction
 cannot create a series row: a work whose series nothing has stored yet (an `ambiguous`
-work, a `no_two_agree` book whose series no other work is in) cannot be linked here until
-the rulings file of a later PR.
+work, a `no_two_agree` book whose series no other work is in) is linked by a `link` ruling in
+the same file, which creates the row (`series-rulings.md`). A `set` to a row ruled not a
+series refuses.
 
 ```bash
 gcloud storage cp corrections.txt "$B/series-links/corrections.txt"     # the standing file
@@ -580,8 +584,13 @@ hand-written statement, reviewed, on the owner's go-ahead; no tool does it. Rest
 backup from step 0 undoes everything since, including what readers did. A correction is
 undone by another correction. Nothing outside `series` and `work_series` is touched.
 
+## The owner's rulings and merging two series rows
+
+Since ADR-110 the corrections file also holds the owner's rulings (`link`, `name`, `merge`,
+`not_a_series`, `restore`), planned and applied through this same gate: `series-rulings.md`.
+That PR adds migration `f2a3b4c5d6e7`; the tool refuses to run without it.
+
 ## Not in this tool (later PRs of slice 1)
 
-Merging two series rows; the owner's rulings file for `no_two_agree` books and for works
-Hardcover does not know; whether a series' order matters; the list of series that share
-most of their books; bare titles.
+Whether a series' order matters; the full list of series that share most of their books
+(only alternate orders are listed, `dismissal_candidates`); bare titles.

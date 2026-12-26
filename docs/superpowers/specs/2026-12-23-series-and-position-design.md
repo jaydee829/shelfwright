@@ -5,6 +5,30 @@ review on PR #302. Nothing is built, and nothing here changes the app or its dat
 **(owner)** were said by the owner on issue #300, issue #285 or PR #302 and are not reopened.
 Items marked **(call)** are the author's choices; correct any of them.
 
+> **As built: the owner's rulings and the series merge (2026-12-25, ADR-110).** Where this
+> design and the code differ, the code and ADR-110 hold. In short:
+> - The operator's file is the links backfill's corrections file; its rulings are `link`
+>   (gives the links and creates the row when none exists), `name`, `merge`, `not_a_series`
+>   and `restore`, through the same report and SHA-256-pinned apply. "Take Hardcover's" and
+>   "take the label's" were not built: a `link` line gives the links themselves.
+> - The series merge ("What merging two series costs") is a ruling, not a class of its own.
+>   Differences from the text: the merged row's Hardcover id goes to `alias_hardcover_ids`
+>   (a new column) when the survivor has one; a merge of two rows that both carry Hardcover
+>   ids is allowed when the owner names it, EXCEPT when they share a work (an umbrella and
+>   its arc), which is never merged; order decisions are not carried (nothing writes them).
+> - New, not in this design: "not a series" (a row kept, marked, with its links removed;
+>   every writer holds back links to it by its Hardcover ids, or, for a row with none, by its
+>   exact name unless the book's author has a live row of that name), and migration
+>   `f2a3b4c5d6e7` with four columns on `series` (merged Hardcover ids and row ids, the
+>   owner's name mark, the dismissal mark). Goal 3 ("no existing table
+>   gains a column") still holds for every table but the new `series`.
+> - R3 is unchanged (no key is recomputed). The owner approved one narrow use of trailing
+>   kind words: a book's own label and Hardcover's series for that book agree when they differ
+>   only by a trailing Duet, Duology, Trilogy, Quartet, Saga or Series at an equal position
+>   (`compare.find_disputes`). It renames and joins nothing.
+> - The dry run lists `merge_candidates` and `dismissal_candidates`, each entry with the line
+>   that would rule it.
+
 Evidence markers:
 - **[V `path:line`]** read in the code at that place on `origin/main` (e9af14b), or on a named
   branch: `fix/285-catalog-match` (1ee07b9, PR #295; merged into `main` on 2026-12-23, after

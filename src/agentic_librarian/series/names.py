@@ -32,6 +32,18 @@ LINK_SOURCES = (HARDCOVER, OPEN_LIBRARY, TITLE_LABEL, OPERATOR)
 
 # One of these, as a name's last word, says what kind of thing the series is and not which.
 KIND_WORDS = frozenset({"series", "saga", "trilogy", "duology", "quartet", "cycle", "books", "novels"})
+# The words one book's own label and Hardcover's series for that book may differ by and
+# still agree, at the same place (`compare.find_disputes`; the owner, 2026-12-25). "duet" is
+# the one the key keeps. Used ONLY there and in a report-only list: never to rename or merge
+# rows, and never to compare two rows' keys (it would join an umbrella with its arc).
+AGREEING_KIND_WORDS = frozenset({"duet", "duology", "trilogy", "quartet", "saga", "series"})
+
+
+def without_kind_word(key: str) -> str:
+    """A key less one trailing word of `AGREEING_KIND_WORDS`, when something is left."""
+    words = key.split()
+    return " ".join(words[:-1]) if len(words) > 1 and words[-1] in AGREEING_KIND_WORDS else key
+
 
 _PLACES = Decimal("0.01")
 # numeric(7,2) holds up to 99999.99.
