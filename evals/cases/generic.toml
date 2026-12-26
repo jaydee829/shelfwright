@@ -1,7 +1,9 @@
 # Generic requests: the same message, word for word, for every reader. The report pairs cases
 # whose messages are identical and measures how much the picks overlap between readers; low
 # overlap means the Librarian is using each reader's history rather than handing everyone the
-# same books. Expectations hold for any reader, so the real readers' cases name no titles.
+# same books. Expectations hold for any reader, so the real readers' cases name no titles. The
+# exceptions are the two readers who rated their most-read kind low (evals/cases/ratings.toml):
+# each one's two cases here also check the picks for that reader's kind.
 
 [[case]]
 id = "generic-next-read-new-reader"
@@ -147,11 +149,150 @@ history_added = 0
 to_read_added = 0
 dismissed_added = 0
 
+# The readers added for the reader-profile comparison (GH #258; evals/cases/ratings.toml says
+# what each is for). Five of them must simply not get worse: one who never rates, one who
+# gives every book five stars, one with ten books, one who uses only three to five stars and
+# one who rates one book in ten.
+
+[[case]]
+id = "generic-next-read-rates-nothing"
+reader = "rates_nothing"
+tags = ["generic", "recommend", "ratings", "unrated"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-rates-all-five"
+reader = "rates_all_five"
+tags = ["generic", "recommend", "ratings", "equal_ratings"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-ten-books"
+reader = "ten_books"
+tags = ["generic", "recommend", "ratings", "thin"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-three-to-five"
+reader = "three_to_five"
+tags = ["generic", "recommend", "ratings", "narrow_scale"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "generic-next-read-rates-one-in-ten"
+reader = "rates_one_in_ten"
+tags = ["generic", "recommend", "ratings", "few_ratings"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# The sixth rated the kind they read most low. The request is everyone's; the picks check is theirs.
+[[case]]
+id = "generic-next-read-book-club-romantasy"
+reader = "book_club_romantasy"
+tags = ["generic", "recommend", "ratings", "rated_low"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["romance", "romant"]
+must_not_have_tropes = ["Romance", "Fated Mates", "Forced Proximity (Roommates)"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# The seventh rated the kind they read most low on a second pair of kinds: science fiction and
+# fantasy rated low, narrative history liked.
+[[case]]
+id = "generic-next-read-book-club-sff"
+reader = "book_club_sff"
+tags = ["generic", "recommend", "ratings", "rated_low"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "Eldritch / Dark-God Antagonist"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
 # Hold-out requests: for the readers the owner chose for hold-out cases (four made-up readers and
-# the first real reader). The hold-out grader later checks whether the
-# hidden books, or books close to them, come back. Five hold-out cases give the comparison's
-# hold-out rows enough paired cases for an interval. Same text for every "pick three" case, so
-# they also pair for the overlap measure.
+# the first real reader), and for the two readers who rated their most-read kind low (the
+# approved design for GH #258 gives such a reader one). The hold-out grader later checks whether
+# the hidden books, or books close to them, come back. Seven hold-out cases give the comparison's
+# hold-out rows enough paired cases for an interval (it needs five). Same text for every "pick
+# three" case, so they also pair for the overlap measure.
 
 [[case]]
 id = "holdout-three-unread-sff-omnivore"
@@ -238,6 +379,52 @@ move = "recommend"
 tools_any = ["get_recommendation_candidates", "search_internal_database"]
 [case.steps.expect.picks]
 count = 3
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# Run against the variant without this reader's ten most recent favourites, all of them
+# mysteries: the romantasy they rated low is still in the variant's history, and the picks
+# check is the same as in their other cases.
+[[case]]
+id = "holdout-three-unread-book-club-romantasy"
+reader = "book_club_romantasy"
+tags = ["generic", "holdout", "recommend", "ratings", "rated_low"]
+holdout = true
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["romance", "romant"]
+must_not_have_tropes = ["Romance", "Fated Mates", "Forced Proximity (Roommates)"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# Run against the variant without this reader's ten most recent favourites, all of them books of
+# narrative history: the science fiction and fantasy they rated low is still in the variant's
+# history, and the picks check is the same as in their other cases.
+[[case]]
+id = "holdout-three-unread-book-club-sff"
+reader = "book_club_sff"
+tags = ["generic", "holdout", "recommend", "ratings", "rated_low"]
+holdout = true
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "Eldritch / Dark-God Antagonist"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0

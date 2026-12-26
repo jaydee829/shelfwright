@@ -1,0 +1,301 @@
+# Rated their most-read kind low, on a second pair of kinds (GH #258): 28 science fiction and
+# fantasy novels read for a monthly book club, 24 of them rated one or two stars, and 20 books of
+# narrative history read by choice, 19 of them rated four or five. Counting books read, this
+# reader "prefers" science fiction and fantasy; their ratings say the opposite. Every title and
+# author is copied from the earlier made-up personas. Nothing here is taken from a real reader.
+key = "book_club_sff"
+description = """
+Belongs to a book club that picks a science fiction or fantasy novel every month, space \
+opera one month and an epic fantasy the next, reads each one dutifully and does not enjoy \
+them: nearly all are rated one or two stars. What this reader chooses for themselves is \
+narrative history, the American Revolution, the Templars, the Lusitania, and those are \
+rated four or five. Asked for a book with no further detail, they want another history, \
+not another book-club novel."""
+likes = ["narrative history", "the American Revolution", "biographies", "true stories told like novels"]
+dislikes = ["space opera", "epic fantasy", "chosen-one quests", "alien wars"]
+
+[[history]]
+title = "Dead Wake"
+author = "Erik Larson"
+rating = 5
+days_ago = 4
+
+[[history]]
+title = "Leviathan Wakes"
+author = "James S. A. Corey"
+rating = 2
+days_ago = 14
+
+[[history]]
+title = "The Way of Kings"
+author = "Brandon Sanderson"
+rating = 1
+days_ago = 45
+
+[[history]]
+title = "The Wright Brothers"
+author = "David McCullough"
+rating = 4
+days_ago = 48
+
+[[history]]
+title = "Red Rising"
+author = "Pierce Brown"
+rating = 2
+days_ago = 76
+
+[[history]]
+title = "Bunker Hill"
+author = "Nathaniel Philbrick"
+rating = 4
+days_ago = 92
+
+[[history]]
+title = "Dune"
+author = "Frank Herbert"
+rating = 1
+days_ago = 107
+
+[[history]]
+title = "The Templars"
+author = "Dan Jones"
+rating = 5
+days_ago = 136
+
+[[history]]
+title = "Caliban's War"
+author = "James S. A. Corey"
+rating = 2
+days_ago = 138
+
+[[history]]
+title = "Old Man's War"
+author = "John Scalzi"
+days_ago = 169
+
+[[history]]
+title = "1776"
+author = "David McCullough"
+rating = 4
+days_ago = 180
+
+[[history]]
+title = "Ancillary Justice"
+author = "Ann Leckie"
+rating = 2
+days_ago = 200
+
+[[history]]
+title = "Black Flags, Blue Waters"
+author = "Eric Jay Dolin"
+rating = 5
+days_ago = 224
+
+[[history]]
+title = "Mistborn"
+author = "Brandon Sanderson"
+rating = 1
+days_ago = 231
+
+[[history]]
+title = "Golden Son"
+author = "Pierce Brown"
+rating = 2
+days_ago = 262
+
+[[history]]
+title = "Devil in the White City"
+author = "Erik Larson"
+rating = 4
+days_ago = 268
+
+[[history]]
+title = "Abaddon's Gate"
+author = "James S. A. Corey"
+rating = 1
+days_ago = 293
+
+[[history]]
+title = "The Indifferent Stars Above"
+author = "Daniel James Brown"
+rating = 5
+days_ago = 312
+
+[[history]]
+title = "Children of Time"
+author = "Adrian Tchaikovsky"
+rating = 3
+days_ago = 324
+
+[[history]]
+title = "Words of Radiance"
+author = "Brandon Sanderson"
+rating = 1
+days_ago = 355
+
+[[history]]
+title = "Hap Arnold"
+author = "Bill Yenne"
+rating = 3
+days_ago = 356
+
+[[history]]
+title = "A Memory Called Empire"
+author = "Arkady Martine"
+rating = 1
+days_ago = 386
+
+[[history]]
+title = "The British Are Coming"
+author = "Rick Atkinson"
+rating = 4
+days_ago = 400
+
+[[history]]
+title = "Dune Messiah"
+author = "Frank Herbert"
+rating = 1
+days_ago = 417
+
+[[history]]
+title = "Venice"
+author = "John Julius Norwich"
+rating = 5
+days_ago = 444
+
+[[history]]
+title = "We Are Legion (We Are Bob)"
+author = "Dennis E. Taylor"
+rating = 2
+days_ago = 448
+
+[[history]]
+title = "Cibola Burn"
+author = "James S. A. Corey"
+rating = 1
+days_ago = 479
+
+[[history]]
+title = "Alexander Hamilton"
+author = "Ron Chernow"
+rating = 4
+days_ago = 488
+
+[[history]]
+title = "The Great Hunt"
+author = "Robert Jordan"
+rating = 2
+days_ago = 510
+
+[[history]]
+title = "The Island at the Center of the World"
+author = "Russell Shorto"
+rating = 5
+days_ago = 532
+
+[[history]]
+title = "Morning Star"
+author = "Pierce Brown"
+rating = 1
+days_ago = 541
+
+[[history]]
+title = "All Systems Red"
+author = "Martha Wells"
+rating = 3
+days_ago = 572
+
+[[history]]
+title = "Where the Deer and the Antelope Play"
+author = "Nick Offerman"
+rating = 4
+days_ago = 576
+
+[[history]]
+title = "Starship Troopers"
+author = "Robert A. Heinlein"
+rating = 1
+days_ago = 603
+
+[[history]]
+title = "Scars of Independence"
+author = "Holger Hoock"
+rating = 5
+days_ago = 620
+
+[[history]]
+title = "Empire of Silence"
+author = "Christopher Ruocchio"
+rating = 2
+days_ago = 634
+
+[[history]]
+title = "The First Conspiracy"
+author = "Brad Meltzer"
+rating = 5
+days_ago = 664
+
+[[history]]
+title = "A Game of Thrones"
+author = "George R. R. Martin"
+days_ago = 665
+
+[[history]]
+title = "Iron Gold"
+author = "Pierce Brown"
+rating = 2
+days_ago = 696
+
+[[history]]
+title = "American Revolutions"
+author = "Alan Taylor"
+rating = 5
+days_ago = 708
+
+[[history]]
+title = "Tiamat's Wrath"
+author = "James S. A. Corey"
+rating = 1
+days_ago = 727
+
+[[history]]
+title = "The Men Who Lost America"
+author = "Andrew Jackson O'Shaughnessy"
+rating = 4
+days_ago = 752
+
+[[history]]
+title = "Earth Unaware"
+author = "Aaron Johnston"
+rating = 2
+days_ago = 758
+
+[[history]]
+title = "Network Effect"
+author = "Martha Wells"
+rating = 1
+days_ago = 789
+
+[[history]]
+title = "Victory at Yorktown"
+author = "Newt Gingrich"
+rating = 5
+days_ago = 796
+
+[[history]]
+title = "The Blade Itself"
+author = "Joe Abercrombie"
+rating = 2
+days_ago = 820
+
+[[history]]
+title = "The Unknown American Revolution"
+author = "Gary B. Nash"
+rating = 4
+days_ago = 840
+
+[[history]]
+title = "Leviathan Falls"
+author = "James S. A. Corey"
+rating = 1
+days_ago = 851

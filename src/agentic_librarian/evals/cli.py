@@ -3,7 +3,8 @@
 Commands, in the order a first-time setup uses them: ``db snapshot`` (read prod's catalog),
 ``db restore`` (build the ``eval_base_<date>`` template from it), ``readers copy`` (the two
 consenting real readers), ``readers seed`` (the synthetic personas), ``readers holdout``
-(the hold-out variants, local only), ``cases check``, ``run``, ``report``, ``judge`` (the
+(the hold-out variants, local only), ``readers preflight`` (a free look at one made-up reader
+before a paid run, ``evals/preflight.py``), ``cases check``, ``run``, ``report``, ``judge`` (the
 judge pass over stored runs, ``evals/judging.py``) and ``compare`` (two sets of runs side by
 side, ``evals/compare.py``). ``db clone``
 and ``db drop`` make and remove scratch copies. The ``db`` and ``readers`` commands, the
@@ -52,6 +53,7 @@ from agentic_librarian.evals.cli_db import (
     cmd_db_snapshot,
     cmd_readers_copy,
     cmd_readers_holdout,
+    cmd_readers_preflight,
     cmd_readers_seed,
     describe_error,
     require_env,
@@ -824,6 +826,17 @@ def build_parser() -> argparse.ArgumentParser:
     template_option(sub)
     sub = add(readers, "holdout", cmd_readers_holdout, "make readers' hold-out variants in the template (local only)")
     sub.add_argument("--readers", help="comma-separated reader keys (default: every reader of a hold-out case)")
+    template_option(sub)
+    data_options(sub)
+
+    sub = add(
+        readers,
+        "preflight",
+        cmd_readers_preflight,
+        "show a made-up reader's two taste-tool results and how their cases' picks checks sort their own books"
+        " (local template, read-only, no model call)",
+    )
+    sub.add_argument("--reader", required=True, help="a persona key")
     template_option(sub)
     data_options(sub)
 

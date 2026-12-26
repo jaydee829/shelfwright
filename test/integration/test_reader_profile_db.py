@@ -283,3 +283,52 @@ def test_the_tool_writes_nothing(manager):
 
     assert counts() == before
     assert profile["books_read"] == 20 and profile["tropes"]
+
+
+def test_the_preflight_reads_the_same_reader_on_read_only_sessions(manager, db_url):
+    """`librarian-eval readers preflight` (evals/preflight.py), executed. Its two tool calls,
+    made on sessions the server holds read-only, return what the tools return through the app's
+    own manager; its shelf is the reader's books with their titles, genres and approved tropes."""
+    from agentic_librarian.evals import preflight
+    from agentic_librarian.evals.personas import template_email
+
+    reader = dana()
+    _seed(manager, reader, DEFAULT_USER_ID)
+    with manager.get_session() as session:
+        session.add(User(id=SHADOW_ID, email=template_email("made_up")))
+    with as_user(DEFAULT_USER_ID):
+        through_the_app = (mcp_server.get_user_trope_preferences(), mcp_server.get_reader_profile())
+
+    old, profile = preflight.taste_tool_results(db_url, DEFAULT_USER_ID)
+
+    assert (old, profile) == through_the_app
+    assert old and isinstance(old, list) and profile["books_read"] == DANA_PROFILE["books_read"]
+    lines, ok = preflight.taste_lines("made_up", old, profile)
+    assert ok is True and not any("PROBLEM" in line for line in lines)
+    # The tools module has the test's manager back.
+    assert mcp_server.db_manager is manager
+
+    with manager.get_session() as session:
+        shelf, level = preflight.read_shelf(session, DEFAULT_USER_ID)
+        names = preflight.approved_trope_names(session)
+        users = preflight.template_user_ids(session, ["made_up", "made_up__holdout"])
+
+    assert users == {"made_up": SHADOW_ID}
+    assert level == pytest.approx(4.0)  # Dana's baseline (test/reader_profile_fakes.py)
+    assert len(shelf) == profile["books_read"]
+    assert sum(1 for book in shelf if book.rating is not None) == profile["books_rated"]
+    assert all(book.title.startswith(PRIVATE_TITLE) for book in shelf)
+    on_the_shelf = {trope for book in shelf for trope in book.tropes}
+    assert {entry["trope"] for entry in profile["tropes"]} <= on_the_shelf <= set(names)
+    assert {genre for book in shelf for genre in book.genres} >= {entry["genre"] for entry in profile["genres"]}
+
+    # A read-only session refuses a write at the server, so the tools cannot change a template.
+    from sqlalchemy import text
+    from sqlalchemy.exc import DBAPIError
+
+    read_only = preflight.read_only_manager(db_url)
+    try:
+        with pytest.raises(DBAPIError), read_only.get_session() as session:
+            session.execute(text("UPDATE users SET email = email"))
+    finally:
+        read_only.engine.dispose()

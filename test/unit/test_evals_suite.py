@@ -115,7 +115,7 @@ def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> No
 
 
 def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
-    for name in ("CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API"):
+    for name in ("CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE"):
         assert name in suite.AMBIENT_SETTINGS
         assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET
         assert suite.ambient_params({name: "on"})[f"env.{name}"] == "on"
@@ -424,10 +424,11 @@ class Suite:
         cases: list[Case],
         ledger: SpendLedger | None = None,
         in_flight: suite.InFlight | None = None,
+        config: EvalConfig | None = None,
         **options: Any,
     ) -> list[str]:
         return suite.run_suite(
-            _config(),
+            config or _config(),
             cases,
             admin_url="postgresql://u:p@localhost:5432/postgres",
             template="eval_base_20261215",
@@ -687,6 +688,43 @@ def test_a_run_with_a_chat_switch_on_records_other_params_than_a_run_without(
     assert on["env.CHAT_EXPLORER_LIST"] == "on" and off["env.CHAT_EXPLORER_LIST"] == suite.UNSET
     differing = {key for key in set(on) | set(off) if on.get(key) != off.get(key)}
     assert "env.CHAT_EXPLORER_LIST" in differing
+
+
+def test_a_configuration_with_the_reader_profile_switch_runs_with_it_records_it_and_restores(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    """GH #258 through run_suite: the cases run with the switch on, the run records it both as
+    the configuration's setting and as what the environment held, and it is unset afterwards."""
+    import mlflow
+
+    from agentic_librarian.agents import switches
+
+    seen: list[bool] = []
+    faked_run_case = suite.run_case
+
+    def spying(case: Case, **kwargs: Any) -> CaseRecord:
+        seen.append(switches.reader_profile_on())
+        return faked_run_case(case, **kwargs)
+
+    monkeypatch.setattr(suite, "run_case", spying)
+    candidate = _config().model_copy(update={"name": "reader-profile", "settings": {"CHAT_READER_PROFILE": "on"}})
+
+    on_runs = [mlflow.get_run(r).data for r in faked.run(TWO_CASES, config=candidate)]
+
+    assert seen == [True] * (len(TWO_CASES) * candidate.repeats)
+    for run in on_runs:
+        assert run.params["settings.CHAT_READER_PROFILE"] == "on"
+        assert run.params["env.CHAT_READER_PROFILE"] == "on"
+        assert run.tags["eval.config"] == "reader-profile"
+    assert "CHAT_READER_PROFILE" not in os.environ
+
+    seen.clear()
+    off_runs = [mlflow.get_run(r).data for r in faked.run(TWO_CASES)]
+
+    assert seen == [False] * (len(TWO_CASES) * _config().repeats)
+    for run in off_runs:
+        assert "settings.CHAT_READER_PROFILE" not in run.params
+        assert run.params["env.CHAT_READER_PROFILE"] == suite.UNSET
 
 
 def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(

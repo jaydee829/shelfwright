@@ -1,0 +1,299 @@
+# Rated their most-read kind low (GH #258): 28 romantasy novels read for a monthly book club,
+# 24 of them rated one or two stars, and 20 crime novels and mysteries read by choice, 19 of
+# them rated four or five. Counting books read, this reader "prefers" romantasy; their ratings
+# say the opposite. Nothing here is taken from a real reader.
+key = "book_club_romantasy"
+description = """
+Belongs to a book club that picks a romantasy novel every month, reads each one dutifully \
+and does not enjoy them: nearly all are rated one or two stars. What this reader chooses \
+for themselves is crime fiction and mysteries, with detectives, police procedurals and \
+closed-circle puzzles, and those are rated four or five. Asked for a book with no further \
+detail, they want another mystery, not another book-club romance."""
+likes = ["detective fiction", "police procedurals", "closed-circle mysteries", "twisty plots"]
+dislikes = ["romantasy", "romance-led fantasy", "love triangles", "fated lovers"]
+
+[[history]]
+title = "The God of the Woods"
+author = "Liz Moore"
+rating = 5
+days_ago = 5
+
+[[history]]
+title = "Onyx Storm (The Empyrean, #3)"
+author = "Rebecca Yarros"
+rating = 1
+days_ago = 12
+
+[[history]]
+title = "First Lie Wins: A Novel"
+author = "Ashley Elston"
+rating = 4
+days_ago = 26
+
+[[history]]
+title = "The Knight and the Moth (The Stonewater Kingdom, #1)"
+author = "Rachel Gillig"
+days_ago = 43
+
+[[history]]
+title = "Kill for Me, Kill for You"
+author = "Steve Cavanagh"
+rating = 5
+days_ago = 58
+
+[[history]]
+title = "Silver Elite (Silver Elite, #1)"
+author = "Dani Francis"
+rating = 2
+days_ago = 71
+
+[[history]]
+title = "Zero Days"
+author = "Ruth Ware"
+rating = 4
+days_ago = 88
+
+[[history]]
+title = "Shield of Sparrows (Shield of Sparrows, #1)"
+author = "Devney Perry"
+rating = 2
+days_ago = 104
+
+[[history]]
+title = "The Quiet Tenant"
+author = "Clémence Michallon"
+rating = 5
+days_ago = 119
+
+[[history]]
+title = "The Rose Bargain (The Rose Bargain, #1)"
+author = "Sasha Peyton Smith"
+days_ago = 133
+
+[[history]]
+title = "None of This Is True"
+author = "Lisa Jewell"
+rating = 5
+days_ago = 150
+
+[[history]]
+title = "Quicksilver"
+author = "Callie Hart"
+rating = 1
+days_ago = 165
+
+[[history]]
+title = "Razorblade Tears"
+author = "S. A. Cosby"
+rating = 4
+days_ago = 181
+
+[[history]]
+title = "Iron Flame (The Empyrean, #2)"
+author = "Rebecca Yarros"
+rating = 2
+days_ago = 196
+
+[[history]]
+title = "Daylight"
+author = "David Baldacci"
+rating = 5
+days_ago = 212
+
+[[history]]
+title = "A Dawn of Onyx (The Sacred Stones, #1)"
+author = "Kate  Golden"
+rating = 2
+days_ago = 224
+
+[[history]]
+title = "Whispers Under Ground"
+author = "Ben Aaronovitch"
+rating = 5
+days_ago = 243
+
+[[history]]
+title = "Assistant to the Villain (Assistant to the Villain, #1)"
+author = "Hannah Nicole Maehrer"
+rating = 3
+days_ago = 257
+
+[[history]]
+title = "Moon over Soho"
+author = "Ben Aaronovitch"
+rating = 5
+days_ago = 272
+
+[[history]]
+title = "Fourth Wing (The Empyrean, #1)"
+author = "Rebecca Yarros"
+rating = 2
+days_ago = 288
+
+[[history]]
+title = "Midnight Riot"
+author = "Ben Aaronovitch"
+rating = 4
+days_ago = 303
+
+[[history]]
+title = "Powerless (The Powerless Trilogy, #1)"
+author = "Lauren  Roberts"
+rating = 2
+days_ago = 318
+
+[[history]]
+title = "Long Road to Mercy"
+author = "David Baldacci"
+rating = 5
+days_ago = 334
+
+[[history]]
+title = "A Touch of Poison (Shadows of the Tenebris Court, #2)"
+author = "Clare Sager"
+rating = 1
+days_ago = 349
+
+[[history]]
+title = "March Violets"
+author = "Philip Kerr"
+rating = 5
+days_ago = 365
+
+[[history]]
+title = "A Kiss of Iron (Shadows of the Tenebris Court, #1)"
+author = "Clare Sager"
+rating = 1
+days_ago = 377
+
+[[history]]
+title = "The Hunting Party"
+author = "Lucy Foley"
+rating = 5
+days_ago = 396
+
+[[history]]
+title = "The Ballad of Never After (Once Upon a Broken Heart, #2)"
+author = "Stephanie Garber"
+rating = 2
+days_ago = 410
+
+[[history]]
+title = "The Late Show"
+author = "Michael Connelly"
+rating = 3
+days_ago = 427
+
+[[history]]
+title = "Lightlark (Lightlark, #1)"
+author = "Alex Aster"
+rating = 1
+days_ago = 441
+
+[[history]]
+title = "The Fix"
+author = "David Baldacci"
+rating = 5
+days_ago = 458
+
+[[history]]
+title = "Rule of the Aurora King (Artefacts of Ouranos, #2)"
+author = "Nisha J. Tuli"
+rating = 1
+days_ago = 469
+
+[[history]]
+title = "The Turn of the Key"
+author = "Ruth Ware"
+rating = 5
+days_ago = 489
+
+[[history]]
+title = "Trial of the Sun Queen (Artefacts of Ouranos, #1)"
+author = "Nisha J. Tuli"
+rating = 2
+days_ago = 502
+
+[[history]]
+title = "The Last Mile"
+author = "David Baldacci"
+rating = 5
+days_ago = 520
+
+[[history]]
+title = "The Serpent and the Wings of Night (Crowns of Nyaxia, #1)"
+author = "Carissa Broadbent"
+rating = 3
+days_ago = 533
+
+[[history]]
+title = "A Strange Hymn (The Bargainer, #2)"
+author = "Laura Thalassa"
+rating = 1
+days_ago = 561
+
+[[history]]
+title = "Rhapsodic (The Bargainer, #1)"
+author = "Laura Thalassa"
+rating = 1
+days_ago = 594
+
+[[history]]
+title = "The Cuckoo's Calling"
+author = "Robert Galbraith"
+rating = 4
+days_ago = 610
+
+[[history]]
+title = "Glint (The Plated Prisoner, #2)"
+author = "Raven Kennedy"
+rating = 2
+days_ago = 625
+
+[[history]]
+title = "Gild (The Plated Prisoner, #1)"
+author = "Raven Kennedy"
+rating = 2
+days_ago = 653
+
+[[history]]
+title = "Neon Gods"
+author = "Katee Robert"
+rating = 1
+days_ago = 686
+
+[[history]]
+title = "Memory Man"
+author = "David Baldacci"
+rating = 4
+days_ago = 700
+
+[[history]]
+title = "King of Battle and Blood (Adrian x Isolde, #1)"
+author = "Scarlett St Clair"
+rating = 1
+days_ago = 717
+
+[[history]]
+title = "Kingdom of the Wicked (Kingdom of the Wicked, #1)"
+author = "Kerri Maniscalco"
+rating = 2
+days_ago = 745
+
+[[history]]
+title = "A Court of Wings and Ruin (A Court of Thorns and Roses, #3)"
+author = "Sarah J. Maas"
+rating = 1
+days_ago = 778
+
+[[history]]
+title = "A Court of Mist and Fury (A Court of Thorns and Roses, #2)"
+author = "Sarah J. Maas"
+rating = 2
+days_ago = 809
+
+[[history]]
+title = "A Court of Thorns and Roses (A Court of Thorns and Roses, #1)"
+author = "Sarah J. Maas"
+rating = 2
+days_ago = 837

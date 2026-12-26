@@ -1,12 +1,14 @@
 """Persona files: what loads, and what is refused with the offending field named."""
 
 import tomllib
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
 from agentic_librarian.evals.personas import HistoryEntry, Persona, load_personas, template_email
+from agentic_librarian.reader_profile import ranking
 
 _PERSONA = """
 key = "{key}"
@@ -198,3 +200,224 @@ def test_a_persona_file_that_is_not_toml_is_named(tmp_path: Path) -> None:
     (tmp_path / "broken.toml").write_text("key = [", encoding="utf-8")
     with pytest.raises(PersonaFileError, match="broken.toml: not valid TOML"):
         load_personas(tmp_path)
+
+
+# --- the shipped made-up readers --------------------------------------------------------------
+# GH #258: seven readers whose ratings carry a signal, or pointedly none. Each test reads the
+# persona's history the way the reader profile does (reader_profile/ranking.py), so a persona
+# that stops having the habit its file describes fails here, before a paid run measures nothing.
+
+_SHIPPED = Path(__file__).resolve().parents[2] / "evals" / "personas"
+_SEEDED_ON = date(2027, 1, 1)
+
+
+def _profile_books(persona: Persona) -> dict:
+    """The persona's books as the reader profile collapses a history: one entry per book."""
+    return ranking.collapse_reads(
+        ((entry.title, entry.author), _SEEDED_ON - timedelta(days=entry.days_ago), entry.rating)
+        for entry in persona.history
+    )
+
+
+def _habits(key: str) -> tuple[dict, float, list, list]:
+    books = _profile_books(load_personas(_SHIPPED)[key])
+    level = ranking.baseline(books)
+    liked = [book for book in books.values() if ranking.is_liked(book.rating, level)]
+    low = [book for book in books.values() if ranking.is_rated_low(book.rating, level)]
+    return books, level, liked, low
+
+
+def _rated(books: dict) -> int:
+    return sum(1 for book in books.values() if book.rating is not None)
+
+
+def test_the_shipped_personas_are_thirteen_made_up_readers() -> None:
+    from agentic_librarian.evals.constants import REAL_READERS
+
+    personas = load_personas(_SHIPPED)
+
+    assert set(personas) == {
+        "book_club_romantasy",
+        "book_club_sff",
+        "commute_listener",
+        "cradle_midseries",
+        "history_rereader",
+        "new_reader",
+        "rates_all_five",
+        "rates_nothing",
+        "rates_one_in_ten",
+        "sff_omnivore",
+        "ten_books",
+        "three_to_five",
+        "thriller_no_romance",
+    }
+    assert not set(personas) & set(REAL_READERS)
+
+
+# Two readers show the fault, each on its own pair of kinds (romantasy rated low and mysteries
+# liked; science fiction and fantasy rated low and narrative history liked), so the comparison
+# does not rest on one genre pair.
+_RATED_LOW_READERS = ("book_club_romantasy", "book_club_sff")
+
+
+@pytest.mark.parametrize("key", _RATED_LOW_READERS)
+def test_the_book_club_reader_rated_their_most_read_kind_low_and_a_smaller_kind_high(key: str) -> None:
+    from agentic_librarian.evals import holdout
+
+    books, level, liked, low = _habits(key)
+
+    assert ranking.basis(len(books), _rated(books)) == ranking.BASIS_RATINGS
+    # Every book is inside the baseline's window, so the baseline is the average over all of them.
+    assert len(books) <= ranking.BASELINE_WINDOW
+    # More books rated low than liked: counting books read points at the kind they did not enjoy.
+    assert len(low) > len(liked)
+    assert len(low) >= len(books) / 2
+    # Their ones and twos are the low ratings and their fours and fives the likes; a three is neither.
+    assert {book.rating for book in low} == {1, 2} and {book.rating for book in liked} == {4, 5}
+    assert sum(1 for book in books.values() if book.rating == 3) == len(books) - len(low) - len(liked) - (
+        len(books) - _rated(books)
+    )
+    # The hold-out variant hides ten favourites and must leave liked books for the profile to show.
+    favourites = [b for b in books.values() if b.rating is not None and b.rating >= holdout.HOLDOUT_MIN_RATING]
+    assert len(favourites) - holdout.HOLDOUT_COUNT >= 5
+    assert len(favourites) == len(liked)
+
+
+def test_the_two_book_club_readers_share_no_book() -> None:
+    """The second reader stands on a different pair of kinds, so none of its books is the first's."""
+    personas = load_personas(_SHIPPED)
+    first, second = ({(e.title, e.author) for e in personas[key].history} for key in _RATED_LOW_READERS)
+
+    assert not first & second, sorted(first & second)
+
+
+def test_the_reader_who_never_rates_has_a_full_history_and_no_rating() -> None:
+    books, level, liked, low = _habits("rates_nothing")
+
+    assert _rated(books) == 0 and level == ranking.UNRATED_STARS
+    assert ranking.basis(len(books), 0) == ranking.BASIS_READS_ONLY
+    assert liked == [] and low == []
+
+
+def test_the_reader_who_gives_every_book_five_stars_shows_no_like_and_no_dislike() -> None:
+    books, level, liked, low = _habits("rates_all_five")
+
+    assert {book.rating for book in books.values()} == {5} and level == 5.0
+    assert ranking.basis(len(books), _rated(books)) == ranking.BASIS_RATINGS
+    assert liked == [] and low == []
+    assert {ranking.rating_modifier(book.rating, level) for book in books.values()} == {1.0}
+
+
+def test_the_reader_with_ten_books_has_a_thin_profile() -> None:
+    persona = load_personas(_SHIPPED)["ten_books"]
+    books = _profile_books(persona)
+
+    assert len(persona.history) == len(books) == 10
+    assert ranking.basis(len(books), _rated(books)) == ranking.BASIS_THIN
+
+
+def test_the_reader_who_uses_three_to_five_has_their_threes_read_as_low() -> None:
+    books, level, liked, low = _habits("three_to_five")
+
+    assert _rated(books) == len(books)
+    assert {book.rating for book in books.values()} == {3, 4, 5}
+    assert ranking.basis(len(books), _rated(books)) == ranking.BASIS_RATINGS
+    assert ranking.UNRATED_STARS < level < 5
+    # Against their own level a three is a disappointment and a five a favourite; a four is neither.
+    assert {book.rating for book in low} == {3} and {book.rating for book in liked} == {5}
+    assert len(low) == sum(1 for book in books.values() if book.rating == 3)
+    assert len(liked) == sum(1 for book in books.values() if book.rating == 5)
+
+
+def test_the_reader_who_rates_one_book_in_ten_rated_only_books_they_liked() -> None:
+    books, level, liked, low = _habits("rates_one_in_ten")
+
+    assert len(books) == 10 * _rated(books)
+    # Too few ratings for the profile to rest on them, yet each one still counts as a like.
+    assert ranking.basis(len(books), _rated(books)) == ranking.BASIS_READS_ONLY
+    assert len(liked) == _rated(books) and low == []
+    assert ranking.UNRATED_STARS < level < ranking.UNRATED_STARS + ranking.LIKED_MARGIN
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "book_club_romantasy",
+        "book_club_sff",
+        "rates_all_five",
+        "rates_nothing",
+        "rates_one_in_ten",
+        "ten_books",
+        "three_to_five",
+    ],
+)
+def test_a_new_persona_names_only_books_an_earlier_made_up_persona_already_names(key: str) -> None:
+    """A persona may only name books the catalog snapshot holds, and no test can ask the catalog.
+    The six personas shipped with the first eval were seeded against it, which allows at most 5%
+    of a history to be missing, so the books they name are the ones this repository has
+    evidence for; the new personas draw on those, spelled the same. Seeding is still the check."""
+    earlier = (
+        "commute_listener",
+        "cradle_midseries",
+        "history_rereader",
+        "new_reader",
+        "sff_omnivore",
+        "thriller_no_romance",
+    )
+    personas = load_personas(_SHIPPED)
+    known = {
+        (book.title, book.author)
+        for name in earlier
+        for book in (*personas[name].history, *personas[name].to_read, *personas[name].dismissed)
+    }
+
+    named = {(entry.title, entry.author) for entry in personas[key].history}
+
+    assert named <= known, sorted(named - known)
+    assert not personas[key].to_read and not personas[key].dismissed
+
+
+_EARLIER = (
+    "commute_listener",
+    "cradle_midseries",
+    "history_rereader",
+    "new_reader",
+    "sff_omnivore",
+    "thriller_no_romance",
+)
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "book_club_romantasy",
+        "book_club_sff",
+        "rates_all_five",
+        "rates_nothing",
+        "rates_one_in_ten",
+        "ten_books",
+        "three_to_five",
+    ],
+)
+def test_a_new_personas_ratings_and_dates_are_its_own(key: str) -> None:
+    """The new personas borrow their books from the earlier ones, and only their books: no read
+    carries the rating or the date an earlier persona gives the same book. The one exception is
+    the reader who gives every book five stars, whose rating is the habit under test."""
+    personas = load_personas(_SHIPPED)
+    ratings: dict[tuple[str, str], set[int]] = {}
+    dates: dict[tuple[str, str], set[int]] = {}
+    for name in _EARLIER:
+        for entry in personas[name].history:
+            dates.setdefault((entry.title, entry.author), set()).add(entry.days_ago)
+            if entry.rating is not None:
+                ratings.setdefault((entry.title, entry.author), set()).add(entry.rating)
+
+    history = personas[key].history
+    same_date = [e.title for e in history if e.days_ago in dates.get((e.title, e.author), set())]
+    same_rating = [e.title for e in history if e.rating in ratings.get((e.title, e.author), set())]
+
+    assert same_date == []
+    if key == "rates_all_five":
+        assert {e.rating for e in history} == {5}
+    else:
+        assert same_rating == []
