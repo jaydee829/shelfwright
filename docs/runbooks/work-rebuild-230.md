@@ -21,8 +21,8 @@ shares.
 > by an operator, against any database, any live source or any queue.
 >
 > Executed by the author, on a Windows host with no database and no network source:
-> - the unit tests (`test/unit/test_work_rebuild.py`, 108 tests): planning, the safeguard (a thin
->   record, a twin, a work waiting for a merge, a format-less edition),
+> - the unit tests (`test/unit/test_work_rebuild.py`, 134 tests): planning, the safeguard (a thin
+>   record, another edition and its override, a twin, a work waiting for a merge, a format-less edition),
 >   drift in every reviewed field, the report's hash and its refusals, the input file, the
 >   checkpoint, the asking with fake sources (pacing, budget, a failure never read as "no
 >   record"), the scout list (three catalog sources, no model client built), the apply's
@@ -31,7 +31,7 @@ shares.
 >   its SHA-256 and to its database) with the database read replaced.
 >
 > Executed only in CI (the PR's checks), never locally: `test/integration/test_work_rebuild_db.py`
-> (`db_integration`, 14 tests), the real dry run, apply, drift refusals (a field, a contributor,
+> (`db_integration`, 17 tests), the real dry run, apply, drift refusals (a field, a contributor,
 > an edition, a trope, a style re-scout, a narrator link, a deep-pass stamp), the refusal of an
 > edited report (unhashed edit, display-only edit, answer edit with its hash recomputed), a twin
 > and a pending merge, and the queue, against Postgres with fake sources.
@@ -48,7 +48,8 @@ Every named work gets exactly one class. The report repeats these (`classes`).
 | Class | Meaning | Apply |
 | --- | --- | --- |
 | `rebuild` | A source the wrong-book guard accepts lists the work's Author credit, and Hardcover is one of them; every source answered; the fresh record has a description and at least one genre, and differs from what is stored. `probably_same_book: true` marks one with the same year whose description overlaps strongly (see section 3). | Replaces the four fields, deletes the trope links and the style rows of the work and its editions, clears each edition's ISBN, page count, length, date and narrator links (not an edition with no format), resets the deep-pass stamp. |
-| `thin_record` | Found, but Hardcover is not among the sources behind the credit, or the fresh record has no description, or no genre (`thin_because`). | Nothing: one thin source must not wipe a work. |
+| `thin_record` | Found, but Hardcover is not among the sources behind the credit, or Hardcover's own record has no real description (at least 40 characters and 6 words, and no placeholder such as "No description available."), or no genre is more than a broad label (the cleaner's umbrella "Fiction", plus this tool's "Nonfiction", "Non-Fiction", "General", "Literature", "Books", "Fiction & Literature"). `thin_because` names each. | Nothing: one thin source must not wipe a work. |
+| `possible_other_edition` | The fresh record looks like another edition (an adaptation, an illustrated or comics edition): it credits a creative role the work does not have (an adapter, illustrator, artist, penciller, inker, colourist or letterer; not a translator, editor, narrator or cover artist, which the novel's own editions carry), or one of its sources has a comics, graphic-novel or manga genre the work does not have, or Hardcover's and Open Library's first-publication years are more than 2 years apart (Google Books' date is a volume's, often a reprint's, and is not compared). `other_edition_because` names each. It cannot see an abridgement or a foreign edition with the same roles and genres. | Nothing, unless the works file says the work IS that edition (`accept-other-edition`, below). |
 | `twin` | Another work has exactly this title and a contributor named exactly as one of its Author credits (`twins`). The deep pass finds its work that way and could land on the twin. | Nothing. Settle the pair with the works merge first. |
 | `pending_merge` | `detected_duplicates` names the work (`pending_merge_with`). | Nothing. |
 | `already_matches` | Found, and the stored details equal the fresh record. | Nothing. |
@@ -152,7 +153,17 @@ are never overwritten. The checkpoint is always a local file under the mounted c
 ```
 
 A line names no author: the work is scouted under its Author credits as stored. If a credit
-is wrong, correct it with the author-credit repair (`author-credit-repair-203.md`) first. At
+is wrong, correct it with the author-credit repair (`author-credit-repair-203.md`) first.
+
+The one flag a line may carry is `accept-other-edition`, for a work that really IS the
+adaptation or the illustrated edition the check would take the record for:
+
+```text
+00000000-0000-0000-0000-000000000000 accept-other-edition  # the graphic novel, as the reader logged it
+```
+
+It is recorded in the report's hashed inputs (`inputs.accept_other_edition`) and the work's
+section says `accepted_as_other_edition: true`. At
 most 100 works a report. Keep the file beside the reports (`$B/work-rebuild/works-$STAMP.txt`
 or `data/reports/`); it holds work ids and titles only.
 
@@ -290,8 +301,13 @@ It also checks that **what you read is what it applies**: it renders the report'
 (every work's section, the report-only lists, the summary and the archive) from its own plan
 and refuses (`the report's sections differ from what was reviewed ...`) unless the file holds
 exactly them. So an edited `details.new`, a changed count, or a recorded answer edited with its
-hash and tokens recomputed, is refused; and so is a dry run whose `kept` counts changed since
-(a reader logged a read): run the dry run again. The limit: the recorded answers are the
+hash and tokens recomputed, is refused. So is a report the database has moved away from in
+something it shows but the apply does not write; the usual causes are a logged read, a new
+suggestion (the Librarian writes these), a To Read row or an import row (`kept` counts), a
+series link, a left-alone work's details, a new `detected_duplicates` row, or a style
+vocabulary tag renamed (it is named in the archive). The refusal names the work and the field
+path that differ (the first five, and how many more). Run the dry run again: with the same
+checkpoint it makes no request. The limit: the recorded answers are the
 trusted input, and the SHA-256 the dry run printed pins them. A report edited consistently
 throughout is a different report, which only that pin refuses: always pass
 `--expect-report-sha256` with the value printed by the dry run you reviewed.
@@ -366,8 +382,13 @@ pass requests the style scout itself. A work or edition that does not need its t
 as `NOT QUEUED` with the reason (a deep-pass stamp, real trope links, an edition that has
 details again, moved, or has no format). A work whose details are no longer the ones the
 report wrote (an import's persist can change them) gets a `NOTE:` line and still gets its
-tasks: it needs its tropes either way. Before the apply has run, the works have their stamp
-and tropes and the editions their details, so nothing is queued. It prints each task with the time it runs and the last time. **Do not run it
+tasks: it needs its tropes either way. Just before each work's deep pass is queued, it looks
+for twins and `detected_duplicates` rows again (the dry run's check) and skips the deep pass,
+with the reason, when it finds one; a rebuilt work that no longer exists is skipped too.
+"Still empty" for a fill means no ISBN, page count or length: an edition refilled with only a
+date or only narrators counts as empty and a second run queues its fill again. **Run it only
+after the apply:** before it, a work with no deep-pass stamp and no real trope, or an edition
+that is already empty, would get its task all the same. It prints each task with the time it runs and the last time. **Do not run it
 again before that last time plus about 15 minutes**: each task would be queued twice. A
 failed enqueue stops the run (`STOPPED at work ...`); the task it stopped at may or may not be
 queued; check the queue before running it again (`gcloud tasks list --queue=librarian-enrich
@@ -413,7 +434,15 @@ tropes (ADR-109's residual).
 - A Google Books reply with HTTP 200 whose body is not JSON reads as "no record" (the record
   is then thinner; with Hardcover required for a rebuild it cannot make one on its own).
 - The twin test is the deep pass's write's (exact title, exact name); the fast pass's looser
-  lookup (`find_existing_work`) can match works this test does not.
+  lookup (`find_existing_work`) can match works this test does not. A twin created between
+  the queue step and a work's deep pass (up to about 45 minutes) is not seen.
+- Underneath the pacer, the scouts' HTTP session resends a request Hardcover answers 429 or
+  5xx up to three more times within about 6 seconds: a rate-limited reply can send up to four
+  Hardcover requests in a burst.
+- "Probably the same book" flags easily when the descriptions are very short (a few shared
+  words are most of them).
+- The other-edition check cannot see an abridgement or a foreign edition that carries the
+  same roles and genres as the novel.
 
 ## Undo
 

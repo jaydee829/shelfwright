@@ -49,9 +49,13 @@ CLASSES (structural only; the report repeats them, `CLASSES`):
                         least one of year, description, genres, moods. One whose year is the
                         same and whose description overlaps strongly is marked
                         `probably_same_book` and listed, and still planned.
-    thin_record         Found, but Hardcover is not behind the credit, or there is no
-                        description, or no genre (`thin_because` says which). Left alone: one
-                        thin source must not replace a work's details and delete its tropes.
+    thin_record         Found, but Hardcover is not behind the credit, or Hardcover's own
+                        record has no real description (`real_description`), or no genre is
+                        more than a broad label (`BROAD_GENRES`); `thin_because` says which.
+                        Left alone: one thin source must not replace a work's details.
+    possible_other_edition  The record looks like an adaptation or an illustrated or comics
+                        edition (`other_edition_reasons`). Left alone unless the works file
+                        says `accept-other-edition` for the work.
     twin                Another work has exactly this title and a contributor named as one of
                         its Author credits: the deep pass's write could land on it. Left alone.
     pending_merge       Named in detected_duplicates. Left alone.
@@ -163,7 +167,16 @@ Residuals, named so nobody assumes otherwise:
 - The twin test is the deep pass's write's (exact title, exact name); the fast pass's looser
   lookup (`find_existing_work`) can match works this test does not.
 - "Probably the same book" compares the year and the descriptions' words: it misses one book
-  described in other words and can join two blurbs that share stock phrases. It only marks.
+  described in other words and can join two blurbs that share stock phrases, and flags easily
+  on very short descriptions. It only marks.
+- The other-edition check cannot see an abridgement or a foreign edition with the same roles
+  and genres as the novel.
+- The queue step looks for twins again before each deep pass, but a twin made between the
+  queue step and the deep pass's run (up to about 45 minutes) is not seen.
+- Underneath the pacer, the scouts' HTTP session resends a request Hardcover answers 429 or
+  5xx up to three more times within about 6 seconds: up to four requests in a burst.
+- "Still empty" in the queue step means no ISBN, page count or length; an edition refilled
+  with only a date or narrators is queued again by a second run.
 """
 
 from __future__ import annotations
@@ -233,6 +246,7 @@ from agentic_librarian.etl.series_backfill import SEARCH_REQUEST, _Paced
 from agentic_librarian.etl.style_rescout import APPLY_LOCK_NAMESPACE as RESCOUT_LOCK_NAMESPACE
 from agentic_librarian.etl.style_rescout import database_label
 from agentic_librarian.etl.tag_cleaning import clean_genres, clean_moods
+from agentic_librarian.etl.tag_maps import CONDITIONAL_DROP
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.scouts.metadata_scout import BaseScout, GoogleBooksScout, HardcoverScout, ScoutManager
 from agentic_librarian.scouts.open_library import FAILURE_PAUSE_SECONDS, OpenLibraryScout
@@ -300,6 +314,7 @@ WORK_GONE = "work_gone"
 THIN_RECORD = "thin_record"
 TWIN = "twin"
 PENDING_MERGE = "pending_merge"
+POSSIBLE_OTHER_EDITION = "possible_other_edition"
 CLASSES = {
     REBUILD: (
         "PLANNED. A source the wrong-book guard accepts lists the work's Author credit and Hardcover is among those "
@@ -320,6 +335,12 @@ CLASSES = {
         "leave this one without tropes. Left as it is; the works merge decides first."
     ),
     PENDING_MERGE: "The work is named in detected_duplicates, waiting for the works merge. Left as it is.",
+    POSSIBLE_OTHER_EDITION: (
+        "The fresh record looks like another edition of the book (an adaptation, an illustrated or comics "
+        "edition): it carries a creative role the work does not have, a comics genre, or first-publication years "
+        "that disagree. 'other_edition_because' says which. Left as it is, unless the works file states "
+        "'accept-other-edition' for the work."
+    ),
     ALREADY_MATCHES: "Found, and the stored details equal the fresh record. Left as it is.",
     NOT_FOUND: (
         "Not found, left as it is: no source the guard accepts lists any of the work's Author credits (or no "
@@ -360,6 +381,42 @@ OPERATIONS = (
     RECOMPUTE_AUTHOR_PROFILE,
     LEAVE,
 )
+
+# The thin-record gate (`thin_reasons`).
+THIN_NOT_HARDCOVER = "Hardcover is not behind the credit"
+THIN_DESCRIPTION = "Hardcover's own record has no real description"
+THIN_GENRE = "no genre but a broad label"
+# A real description: at least this many characters and words, and no placeholder phrase.
+MIN_DESCRIPTION_CHARS = 40
+MIN_DESCRIPTION_WORDS = 6
+PLACEHOLDER_PHRASES = (
+    "no description",
+    "description not available",
+    "description unavailable",
+    "coming soon",
+    "not available",
+    "to be announced",
+    "lorem ipsum",
+)
+# Genres that say nothing about which book it is: the cleaner's own umbrella list
+# (`tag_maps.CONDITIONAL_DROP`) and a few more broad labels of this tool's.
+BROAD_GENRES = frozenset(g.casefold() for g in CONDITIONAL_DROP) | frozenset(
+    {"nonfiction", "non-fiction", "general", "literature", "books", "fiction & literature"}
+)
+
+# The other-edition check (`other_edition_reasons`). A creative role of an adaptation or an
+# illustrated or comics edition. Not Translator (a translation is the same book, and a foreign
+# edition is out of this check's sight anyway), Narrator (the scout drops narrator credits
+# from the book's contributors), Editor (the novel's own editions and anthologies carry one)
+# or a cover artist (the novel's own editions carry one).
+OTHER_EDITION_ROLE_WORDS = ("adapt", "illustrat", "artist", "pencil", "inker", "colorist", "colourist", "letterer")
+NOT_OTHER_EDITION_ROLES = frozenset({"cover artist", "cover art", "cover illustrator", "cover design"})
+COMICS_GENRE_WORDS = ("comic", "graphic novel", "manga", "manhwa", "manhua")
+# Hardcover's book date and Open Library's first-publish year both claim first publication;
+# more than this many years apart, they are probably two editions or two books. Google Books'
+# date is the volume's (often a reprint) and is not compared.
+YEAR_MARGIN = 2
+ACCEPT_OTHER_EDITION = "accept-other-edition"
 
 NOBODY_LISTED = (
     "the guard accepts it, but the record lists no contributor, so nothing confirms it is this author's book"
@@ -699,9 +756,15 @@ class PlanInputs:
 
     work_ids: tuple[str, ...]
     answers: tuple[Answer, ...] = ()
+    # Works the operator stated are the other edition (`accept-other-edition` in the works file).
+    accept_other_edition: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
-        return {"work_ids": list(self.work_ids), "answers": [a.to_json() for a in self.answers]}
+        return {
+            "work_ids": list(self.work_ids),
+            "answers": [a.to_json() for a in self.answers],
+            "accept_other_edition": list(self.accept_other_edition),
+        }
 
 
 # --- planning (pure) --------------------------------------------------------------------------------
@@ -893,6 +956,77 @@ def _leave(
     plan.sections.append(entry)
 
 
+def real_description(text: object) -> bool:
+    """Whether a description is real text: at least `MIN_DESCRIPTION_CHARS` characters and
+    `MIN_DESCRIPTION_WORDS` words, and none of `PLACEHOLDER_PHRASES`."""
+    if not isinstance(text, str):
+        return False
+    stripped = text.strip()
+    if len(stripped) < MIN_DESCRIPTION_CHARS or len(_WORDS.findall(stripped)) < MIN_DESCRIPTION_WORDS:
+        return False
+    folded = stripped.casefold()
+    return not any(phrase in folded for phrase in PLACEHOLDER_PHRASES)
+
+
+def thin_reasons(behind: Mapping[str, Mapping[str, Any]], new: Details) -> list[str]:
+    """Why the fresh record is too thin to replace a work's details (empty: it is not).
+
+    Hardcover must be behind the credit AND its own record must supply a real description (so
+    the details never come from Google Books or Open Library alone), and at least one genre
+    must be more than a broad label."""
+    reasons = []
+    hardcover = behind.get(HARDCOVER)
+    if hardcover is None:
+        reasons.append(THIN_NOT_HARDCOVER)
+    if hardcover is None or not real_description(hardcover.get("description")):
+        reasons.append(THIN_DESCRIPTION)
+    if not any(genre.casefold() not in BROAD_GENRES for genre in new.genres):
+        reasons.append(THIN_GENRE)
+    return reasons
+
+
+def _record_year(record: Mapping[str, Any] | None) -> int | None:
+    if not record:
+        return None
+    match = re.search(r"\b(\d{4})\b", str(record.get("original_publication_date") or ""))
+    return int(match.group(1)) if match else None
+
+
+def other_edition_reasons(
+    row: WorkRow, behind: Mapping[str, Mapping[str, Any]], merged: Mapping[str, Any]
+) -> list[str]:
+    """Why the fresh record looks like another edition of the book (empty: it does not).
+
+    Structural only: a creative role (`OTHER_EDITION_ROLE_WORDS`) on the fresh record that the
+    stored work does not have; a comics genre among the records' raw genres (cleaning turns
+    "Comics & Graphic Novels / Fantasy" into "Fantasy") that the stored work does not have;
+    Hardcover's and Open Library's first-publication years more than `YEAR_MARGIN` apart.
+    It cannot see an abridgement or a foreign edition with the same roles and genres."""
+    reasons = []
+    stored_roles = {role.casefold() for _id, _name, role in row.contributors}
+    for contributor in merged.get("contributors") or []:
+        role = contributor.get("role") if isinstance(contributor, dict) else None
+        if not isinstance(role, str):
+            continue
+        folded = role.strip().casefold()
+        if folded in NOT_OTHER_EDITION_ROLES or folded in stored_roles:
+            continue
+        if any(word in folded for word in OTHER_EDITION_ROLE_WORDS):
+            reasons.append(f"the record credits a {role} ({contributor.get('name')}), which the work does not have")
+    raw_genres = [str(g) for record in behind.values() for g in record.get("genres") or []]
+    stored_genres = " ".join(row.details.genres).casefold()
+    comics = sorted({g for g in raw_genres if any(word in g.casefold() for word in COMICS_GENRE_WORDS)})
+    if comics and not any(word in stored_genres for word in COMICS_GENRE_WORDS):
+        reasons.append(f"the record has a comics genre ({', '.join(comics)}), which the work does not have")
+    years = {name: _record_year(behind.get(name)) for name in (HARDCOVER, OPEN_LIBRARY)}
+    if None not in years.values() and abs(years[HARDCOVER] - years[OPEN_LIBRARY]) > YEAR_MARGIN:
+        reasons.append(
+            f"the first-publication years disagree by more than {YEAR_MARGIN} years (Hardcover "
+            f"{years[HARDCOVER]}, Open Library {years[OPEN_LIBRARY]})"
+        )
+    return reasons
+
+
 def plan_rebuild(catalog: Catalog, inputs: PlanInputs) -> Plan:
     """Decide every operation. Pure: the same catalog and inputs always give the same plan.
 
@@ -1011,15 +1145,8 @@ def plan_rebuild(catalog: Catalog, inputs: PlanInputs) -> Plan:
                 found,
             )
             continue
-        thin = [
-            why
-            for why, failed in (
-                ("Hardcover is not behind the credit", HARDCOVER not in behind),
-                ("no description", new.description is None),
-                ("no genre", not new.genres),
-            )
-            if failed
-        ]
+        behind_records = {stub.source_name: record for stub, record in records}
+        thin = thin_reasons(behind_records, new)
         if thin:
             _leave(
                 plan,
@@ -1030,6 +1157,19 @@ def plan_rebuild(catalog: Catalog, inputs: PlanInputs) -> Plan:
                 {**found, "thin_because": thin, "details": _details_side_by_side(row.details, new)},
             )
             continue
+        other = other_edition_reasons(row, behind_records, merged)
+        accepted = work_id in inputs.accept_other_edition
+        if other and not accepted:
+            _leave(
+                plan,
+                work_id,
+                row,
+                POSSIBLE_OTHER_EDITION,
+                f"the fresh record looks like another edition: {'; '.join(other)}",
+                {**found, "other_edition_because": other, "details": _details_side_by_side(row.details, new)},
+            )
+            continue
+        found = {**found, "accepted_as_other_edition": accepted}
         if new.normalized() == row.details.normalized():
             _leave(
                 plan,
@@ -1202,13 +1342,48 @@ def check_reviewed(report: Report, plan: Plan) -> None:
         RepairRefusedError: The file's sections differ from the plan's.
     """
     rendered = reviewed_sections(plan)
-    differing = [name for name in rendered if report.reviewed.get(name) != rendered[name]]
-    if differing:
+    paths = [path for name in rendered for path in _diff_paths(report.reviewed.get(name), rendered[name], name)]
+    if paths:
+        shown = ", ".join(paths[:REFUSAL_PATHS_SHOWN])
+        more = f" and {len(paths) - REFUSAL_PATHS_SHOWN} more" if len(paths) > REFUSAL_PATHS_SHOWN else ""
         raise RepairRefusedError(
-            "the report's sections differ from what was reviewed against what the apply would do "
-            f"({', '.join(differing)}): the report was edited, or the database changed something it shows; nothing "
-            "was changed. Run a new dry run and review that report."
+            f"the report's sections differ from what was reviewed against what the apply would do, at {shown}{more}; "
+            "nothing was changed. The usual cause is a change in the database since the dry run (a logged read, a "
+            "new suggestion, To Read or import row, a series link, a new detected_duplicates row, a left-alone "
+            "work's details, a renamed style tag); a new dry run with the same checkpoint makes no request. If "
+            "nothing changed, the report was edited."
         )
+
+
+REFUSAL_PATHS_SHOWN = 5
+
+
+def _diff_paths(file_value: Any, plan_value: Any, path: str) -> list[str]:
+    """Where two JSON values differ, as paths (`works[<work id>].kept.suggestions`). A list of
+    objects that all carry a `work_id` is compared by work id."""
+    if isinstance(file_value, dict) and isinstance(plan_value, dict):
+        return [
+            p
+            for key in sorted(set(file_value) | set(plan_value))
+            for p in _diff_paths(file_value.get(key), plan_value.get(key), f"{path}.{key}")
+        ]
+    if isinstance(file_value, list) and isinstance(plan_value, list):
+        keyed = all(isinstance(item, dict) and "work_id" in item for item in [*file_value, *plan_value])
+        if keyed and (file_value or plan_value):
+            first = {item["work_id"]: item for item in file_value}
+            second = {item["work_id"]: item for item in plan_value}
+            return [
+                p
+                for key in sorted(set(first) | set(second))
+                for p in _diff_paths(first.get(key), second.get(key), f"{path}[{key}]")
+            ]
+        if len(file_value) == len(plan_value):
+            return [
+                p
+                for i, (a, b) in enumerate(zip(file_value, plan_value, strict=True))
+                for p in _diff_paths(a, b, f"{path}[{i}]")
+            ]
+    return [] if file_value == plan_value else [path]
 
 
 def plan_sha256(inputs: PlanInputs, operations: Sequence[Token]) -> str:
@@ -1305,6 +1480,9 @@ def parse_report(report_text: str, *, verify_hash: bool = True) -> Report:
         inputs = PlanInputs(
             work_ids=tuple(canonical(w, "a named work") for w in work_ids),
             answers=tuple(Answer.from_json(a) for a in answers),
+            accept_other_edition=tuple(
+                canonical(w, "a work accepted as the other edition") for w in raw.get("accept_other_edition") or []
+            ),
         )
     except (PlanError, ValueError) as error:
         raise ReportError(f"the report's inputs are malformed: {error}") from error
@@ -1338,17 +1516,27 @@ def parse_report(report_text: str, *, verify_hash: bool = True) -> Report:
 # --- the input file ---------------------------------------------------------------------------------
 
 
-def parse_works_file(content: str) -> tuple[str, ...]:
-    """One work id a line; blank lines and `#` comments ignored.
+def parse_works_file(content: str) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """One work id a line; blank lines and `#` comments ignored. A line may add the one flag
+    `accept-other-edition`: the operator states that the work IS the other edition (the
+    adaptation, the illustrated edition) the other-edition check would take the record for.
+
+    Returns:
+        (the work ids, the ones accepted as the other edition), each sorted.
 
     Raises:
-        PlanError: A line that is not one work id, a work named twice, no work, or more than
-            `MAX_WORKS`.
+        PlanError: A line that is not a work id with at most that flag, a work named twice, no
+            work, or more than `MAX_WORKS`.
     """
     ids = []
+    accepted = []
     for line in input_lines(content):
         fields = line.split()
-        if len(fields) != 1:
+        if len(fields) == 2 and fields[1] != ACCEPT_OTHER_EDITION:
+            raise PlanError(f"the only flag a line may carry is {ACCEPT_OTHER_EDITION!r}: {line!r}")
+        if len(fields) == 2:
+            accepted.append(canonical(fields[0], f"works line {line!r}"))
+        elif len(fields) != 1:
             raise PlanError(
                 f"a line names only a work id (the title can follow a #): {line!r}. The work is scouted under its "
                 "Author credits as stored; correct a wrong credit with the author-credit repair first"
@@ -1360,7 +1548,7 @@ def parse_works_file(content: str) -> tuple[str, ...]:
         raise PlanError("a work is named more than once in the works file")
     if len(ids) > MAX_WORKS:
         raise PlanError(f"the works file names {len(ids)} works; at most {MAX_WORKS} are rebuilt in one report")
-    return tuple(sorted(ids))
+    return tuple(sorted(ids)), tuple(sorted(accepted))
 
 
 # --- the checkpoint ---------------------------------------------------------------------------------
@@ -2095,6 +2283,9 @@ class QueueState:
     deep_enriched_at: Mapping[str, str | None]
     real_trope_links: Mapping[str, int]  # links to a trope the shared predicate does not call a fallback
     editions: Mapping[str, EditionNow]
+    # Read again at queue time: the deep pass can run long after the apply.
+    twins: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    pending_merges: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass
@@ -2124,6 +2315,9 @@ def plan_queue(operations: Sequence[Token], state: QueueState) -> QueuePlan:
             editions_of[token[2]].append(token[1])
     out = QueuePlan()
     for work_id in sorted(new):
+        if work_id not in state.details:
+            out.skipped.append((f"work {work_id}", "no longer exists"))
+            continue
         if state.details.get(work_id) != new[work_id]:
             out.notes.append(
                 f"work {work_id}: its details are not the ones this report wrote (the apply was not run, or "
@@ -2142,7 +2336,19 @@ def plan_queue(operations: Sequence[Token], state: QueueState) -> QueuePlan:
                 out.skipped.append((what, "already has an ISBN, page count or length again"))
             else:
                 out.fills.append(DueFill(work_id, edition_id, now.format))
-        if state.deep_enriched_at.get(work_id) is not None:
+        if state.twins.get(work_id):
+            out.skipped.append(
+                (
+                    f"work {work_id}",
+                    f"has a twin now ({', '.join(state.twins[work_id])}): the deep pass could land on it; run the "
+                    "works merge first",
+                )
+            )
+        elif state.pending_merges.get(work_id):
+            out.skipped.append(
+                (f"work {work_id}", "is named in detected_duplicates now; the works merge decides first")
+            )
+        elif state.deep_enriched_at.get(work_id) is not None:
             out.skipped.append((f"work {work_id}", "a deep pass has completed (it has a deep-pass stamp)"))
         elif state.real_trope_links.get(work_id, 0):
             out.skipped.append((f"work {work_id}", "has real trope links already"))
@@ -2210,7 +2416,16 @@ def read_queue_state(session: Session, operations: Sequence[Token]) -> QueueStat
             ).where(Edition.id.in_(edition_ids))
         )
     }
-    return QueueState(details=details, deep_enriched_at=stamps, real_trope_links=real, editions=editions)
+    # The same twin and pending-merge reads the dry run makes (`load_catalog`).
+    now = load_catalog(session, [str(w) for w in work_ids]).works
+    return QueueState(
+        details=details,
+        deep_enriched_at=stamps,
+        real_trope_links=real,
+        editions=editions,
+        twins={w: tuple(other for other, _title in row.twins) for w, row in now.items() if row.twins},
+        pending_merges={w: row.pending_merges for w, row in now.items() if row.pending_merges},
+    )
 
 
 def _stamp(moment: datetime) -> str:
@@ -2325,7 +2540,7 @@ def _require_hardcover_key(scouts: Sequence) -> None:
 
 def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     where = location(args.report)
-    work_ids = parse_works_file(read_text(args.works, "works file"))
+    work_ids, accepted = parse_works_file(read_text(args.works, "works file"))
     database = database_label(db_manager.engine)
     checkpoint = Checkpoint.open(args.checkpoint, database, accept_database=args.accept_checkpoint_database)
     first, _ = _read_catalog(db_manager, work_ids)
@@ -2354,7 +2569,7 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         outcome = AskOutcome(0, 0, None, dict.fromkeys(SOURCES, 0))
     # Read again: asking takes minutes and the catalog may have changed meanwhile.
     answers = tuple(a for w in work_ids if (a := checkpoint.latest(w)) is not None)
-    inputs = PlanInputs(work_ids=work_ids, answers=answers)
+    inputs = PlanInputs(work_ids=work_ids, answers=answers, accept_other_edition=accepted)
     _catalog, plan = _read_catalog(db_manager, work_ids, archive=True, inputs=inputs)
     run = {
         "asked": outcome.asked,

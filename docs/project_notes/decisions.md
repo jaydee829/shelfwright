@@ -6579,6 +6579,23 @@ PR lands first.
   silently. The operator drops its line.
 - **An edition with no format is not cleared** (no fill can refill it). Alternative: clear it
   and leave it empty.
+- **A record that looks like another edition is left alone** (`possible_other_edition`;
+  second review of PR #328, after another tool matched a novel to its graphic-novel
+  adaptation): a creative role the work lacks (adapter, illustrator, artist, penciller, inker,
+  colourist, letterer; not translator, editor, narrator or cover artist, which the novel's
+  own editions carry), a comics genre the work lacks, or Hardcover's and Open Library's
+  first-publication years more than 2 apart (Google Books' date is a volume's). A works-file
+  flag, `accept-other-edition`, states that the work is that edition; it is hashed with the
+  inputs. Alternative: plan it and rely on the reviewer. It cannot see an abridgement or a
+  foreign edition with the same roles and genres.
+- **The thin gate reads Hardcover's own record**: it must supply a real description (40
+  characters and 6 words, no placeholder phrase), and one genre must be more than a broad
+  label (`tag_maps.CONDITIONAL_DROP` plus this tool's short list). Alternative: judge the
+  merged record, which Google Books alone could fill.
+- **A refusal of the reviewed sections names the work and field paths**, and the runbook lists
+  the harmless database changes that cause one; a new dry run from the checkpoint is free.
+- **`--queue` re-checks twins and `detected_duplicates` before each deep pass** and skips a
+  rebuilt work that is gone. A twin made after the queue step is still not seen.
 
 **Alternatives considered:**
 - Re-running `enrich_fast` for the work -> it returns at the lookup; changing it would change

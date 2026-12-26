@@ -682,3 +682,72 @@ def test_the_queue_sends_nothing_before_the_apply_then_the_fills_and_after_them_
     assert "schedule_time" not in queue.created[0]
     second, deep = queue.created[1]["schedule_time"], queue.created[2]["schedule_time"]
     assert (deep - second).total_seconds() == wr.DEFAULT_DEEP_DELAY
+
+
+# --- second review of PR #328 ---------------------------------------------------------------------
+
+
+def test_a_record_of_another_edition_is_left_alone_unless_the_works_file_accepts_it(manager, sources, tmp_path):
+    ids = _seed(manager)
+    hardcover = sources[0]
+    record = dict(HARDCOVER_ANSWERS[(GALE, "Mara Ellison")])
+    record["contributors"] = [
+        {"name": "Mara Ellison", "role": "Author"},
+        {"name": "Kit Inkwell", "role": "Illustrator"},
+    ]
+    hardcover.answers = {(GALE, "Mara Ellison"): record}
+    before = _snapshot(manager.engine)
+    _report, payload, _sha = _dry_run(tmp_path, ids)
+    gale = _section(payload, ids["gale"])
+    assert gale["class"] == wr.POSSIBLE_OTHER_EDITION
+    assert "Illustrator" in gale["other_edition_because"][0]
+    assert payload["summary"]["by_class"][wr.POSSIBLE_OTHER_EDITION] == 1
+    assert all(token[0] == wr.LEAVE for token in payload["operations"])
+
+    works = tmp_path / "accepted.txt"
+    works.write_text(f"{ids['gale']} {wr.ACCEPT_OTHER_EDITION}  # it IS the illustrated edition\n", encoding="utf-8")
+    report = tmp_path / "accepted.json"
+    argv = ["--works", str(works), "--checkpoint", str(tmp_path / "answers.jsonl"), "--report", str(report)]
+    assert wr.main(argv) == 0
+    accepted = json.loads(report.read_text(encoding="utf-8"))
+    assert _section(accepted, ids["gale"])["class"] == wr.REBUILD
+    assert accepted["inputs"]["accept_other_edition"] == [str(ids["gale"])]
+    assert _snapshot(manager.engine) == before
+
+
+def test_a_refusal_after_a_new_suggestion_names_the_work_and_the_field(manager, sources, tmp_path, capsys):
+    ids = _seed(manager)
+    report, _payload, sha = _dry_run(tmp_path, ids)
+    with manager.engine.begin() as connection:
+        connection.execute(
+            text(
+                "INSERT INTO suggestions (id, work_id, user_id, suggested_at, status) "
+                "VALUES (gen_random_uuid(), :w, :u, now(), 'Dismissed')"
+            ),
+            {"w": ids["gale"], "u": DEFAULT_USER_ID},
+        )
+    before = _snapshot(manager.engine)
+    capsys.readouterr()
+    assert _apply(report, sha) == 1
+    out = capsys.readouterr().out
+    assert f"works[{ids['gale']}].kept.suggestions" in out
+    assert "a new dry run with the same checkpoint makes no request" in out
+    assert _snapshot(manager.engine) == before
+
+
+def test_the_queue_skips_the_deep_pass_of_a_work_that_got_a_twin_after_the_apply(
+    manager, sources, queue, tmp_path, capsys
+):
+    ids = _seed(manager)
+    report, _payload, sha = _dry_run(tmp_path, ids)
+    assert _apply(report, sha) == 0
+    with manager.get_session() as session:
+        twin = Work(title=GALE)
+        session.add(twin)
+        session.flush()
+        session.add(WorkContributor(work_id=twin.id, author_id=ids["ellison"], role="Author"))
+    capsys.readouterr()
+    assert wr.main(["--queue", "--report", str(report), "--expect-report-sha256", sha]) == 0
+    urls = [task["http_request"]["url"] for task in queue.created]
+    assert len(urls) == 2 and all("/internal/complete-edition/" in url for url in urls)
+    assert "has a twin now" in capsys.readouterr().out

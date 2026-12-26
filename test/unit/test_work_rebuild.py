@@ -523,7 +523,7 @@ def test_parse_refuses_a_report_that_is_not_one_or_was_edited(damage, message):
 
 def test_the_works_file_takes_one_work_id_a_line_with_comments():
     text = f"# the seventeen\n{W_GALE}  # The Invented Gale\n\n{W_HARBOR}\n"
-    assert wr.parse_works_file(text) == (W_GALE, W_HARBOR)
+    assert wr.parse_works_file(text) == ((W_GALE, W_HARBOR), ())
 
 
 @pytest.mark.parametrize(
@@ -1007,18 +1007,37 @@ def test_after_a_work_with_a_failed_source_the_asking_waits_out_open_library_s_p
 # --- review fixes (PR #328): a thin record, the same book, twins, format-less editions, the report ---
 
 
+NOT_HC, NO_DESC, NO_GENRE = wr.THIN_NOT_HARDCOVER, wr.THIN_DESCRIPTION, wr.THIN_GENRE
+
+
 @pytest.mark.parametrize(
     "sources, failed",
     [
         # Hardcover and Google Books have no record; Open Library alone gives a year.
         (
             {wr.OPEN_LIBRARY: google_record(genres=[], description="", original_publication_date="2004")},
-            ["Hardcover is not behind the credit", "no description", "no genre"],
+            [NOT_HC, NO_DESC, NO_GENRE],
         ),
         # Google Books alone, with a description and one broad category.
-        ({wr.GOOGLE_BOOKS: google_record(genres=["Fiction"])}, ["Hardcover is not behind the credit"]),
-        ({wr.HARDCOVER: hardcover_record(description="")}, ["no description"]),
-        ({wr.HARDCOVER: hardcover_record(genres=[])}, ["no genre"]),
+        ({wr.GOOGLE_BOOKS: google_record(genres=["Fiction"])}, [NOT_HC, NO_DESC, NO_GENRE]),
+        ({wr.HARDCOVER: hardcover_record(description="")}, [NO_DESC]),
+        ({wr.HARDCOVER: hardcover_record(genres=[])}, [NO_GENRE]),
+        # A placeholder for a description, and the one broad genre.
+        (
+            {wr.HARDCOVER: hardcover_record(description="No description available.", genres=["fiction"])},
+            [NO_DESC, NO_GENRE],
+        ),
+        ({wr.HARDCOVER: hardcover_record(genres=["Fiction", "Nonfiction"])}, [NO_GENRE]),
+        # Hardcover behind the credit but supplying nothing: the details would all be Google's.
+        (
+            {
+                wr.HARDCOVER: hardcover_record(description="", genres=[], moods=[]),
+                wr.GOOGLE_BOOKS: google_record(
+                    description="A long enough description from Google Books, with plenty of words in it."
+                ),
+            },
+            [NO_DESC],
+        ),
     ],
 )
 def test_a_thin_fresh_record_is_left_alone_and_says_which_condition_failed(sources, failed):
@@ -1128,19 +1147,25 @@ def test_a_display_only_edit_is_refused_although_it_is_not_hashed():
     payload = _reviewed(plan)
     payload["works"][0]["details"]["description"]["new"] = "A gentler blurb the reviewer liked."
     report = wr.parse_report(json.dumps(payload))  # the hash covers only inputs and operations
-    with pytest.raises(RepairRefusedError, match="what was reviewed"):
+    with pytest.raises(RepairRefusedError, match="what was reviewed") as refused:
         wr.check_reviewed(report, plan)
+    message = str(refused.value)
+    assert f"works[{W_GALE}].details.description.new" in message
+    assert "a new dry run" in message and "no request" in message
 
 
 def test_a_recorded_answer_edited_with_a_recomputed_hash_is_refused():
     target = work()
     plan = plan_of(target, answer_for(target))
     payload = _reviewed(plan)
-    payload["inputs"]["answers"][0]["by_credit"][0]["sources"][wr.HARDCOVER]["record"]["description"] = "Edited."
+    payload["inputs"]["answers"][0]["by_credit"][0]["sources"][wr.HARDCOVER]["record"]["description"] = (
+        "A different history of a different storm, written by somebody else entirely."
+    )
     inputs = wr.parse_report(json.dumps({**payload, "plan_sha256": "x"}), verify_hash=False).inputs
     edited = wr.plan_rebuild(catalog(target), inputs)
     payload["operations"] = [list(t) for t in edited.operations()]
     payload["plan_sha256"] = wr.plan_sha256(inputs, edited.operations())
+    payload["summary"]["operations"] = len(edited.operations())
     report = wr.parse_report(json.dumps(payload))  # passes: the hash was recomputed
     with pytest.raises(RepairRefusedError, match="what was reviewed"):
         wr.check_reviewed(report, edited)
@@ -1150,3 +1175,130 @@ def test_an_unedited_report_matches_its_plan():
     target = work()
     plan = plan_of(target, answer_for(target))
     wr.check_reviewed(wr.parse_report(_report(plan)), plan)
+
+
+# --- second review (PR #328): another edition, a stricter thin gate, refusal detail, twins at queue ---
+
+
+def _illustrated(role: str) -> dict:
+    return hardcover_record(
+        contributors=[{"name": "Mara Ellison", "role": "Author"}, {"name": "Kit Inkwell", "role": role}]
+    )
+
+
+@pytest.mark.parametrize(
+    "sources, reason_part",
+    [
+        ({wr.HARDCOVER: _illustrated("Illustrator")}, "Illustrator"),
+        ({wr.HARDCOVER: _illustrated("Adapter")}, "Adapter"),
+        ({wr.HARDCOVER: _illustrated("Artist")}, "Artist"),
+        # A comics genre; cleaning would turn this one into plain "Fantasy", so the raw one is read.
+        ({wr.HARDCOVER: hardcover_record(genres=["Comics & Graphic Novels / Fantasy", "history"])}, "comics"),
+        ({wr.HARDCOVER: hardcover_record(genres=["manga", "history"])}, "comics"),
+        # Hardcover and Open Library give first-publication years 14 years apart.
+        (
+            {
+                wr.HARDCOVER: hardcover_record(),
+                wr.OPEN_LIBRARY: google_record(published_date=None, original_publication_date="1990"),
+            },
+            "years",
+        ),
+    ],
+)
+def test_a_record_that_looks_like_another_edition_is_left_alone(sources, reason_part):
+    target = work()
+    plan = plan_of(target, answer_for(target, {"Mara Ellison": sources}))
+    entry = section(plan, W_GALE)
+    assert entry["class"] == wr.POSSIBLE_OTHER_EDITION
+    assert any(reason_part in why for why in entry["other_edition_because"])
+    assert plan.operations() == [(wr.LEAVE, W_GALE, wr.POSSIBLE_OTHER_EDITION)]
+    assert wr.summarize(plan)["by_class"][wr.POSSIBLE_OTHER_EDITION] == 1
+
+
+@pytest.mark.parametrize(
+    "sources",
+    [
+        # A translator, an editor and a cover artist appear on the novel's own editions.
+        {wr.HARDCOVER: _illustrated("Translator")},
+        {wr.HARDCOVER: _illustrated("Editor")},
+        {wr.HARDCOVER: _illustrated("Cover Artist")},
+        # Google Books' date is the volume's (often a reprint): it is not compared.
+        {wr.HARDCOVER: hardcover_record(), wr.GOOGLE_BOOKS: google_record(published_date="2015")},
+        # Two years apart is within the margin.
+        {
+            wr.HARDCOVER: hardcover_record(),
+            wr.OPEN_LIBRARY: google_record(published_date=None, original_publication_date="2002"),
+        },
+    ],
+)
+def test_the_novel_s_own_editions_are_not_taken_for_another_edition(sources):
+    target = work()
+    assert section(plan_of(target, answer_for(target, {"Mara Ellison": sources})), W_GALE)["class"] == wr.REBUILD
+
+
+def test_a_role_the_stored_work_already_has_is_not_a_sign_of_another_edition():
+    target = work(contributors=((A_ELLISON, "Mara Ellison", "Author"), (A_DRAWER, "Kit Inkwell", "Illustrator")))
+    plan = plan_of(target, answer_for(target, {"Mara Ellison": {wr.HARDCOVER: _illustrated("Illustrator")}}))
+    assert section(plan, W_GALE)["class"] == wr.REBUILD
+
+
+def test_the_operator_can_state_that_the_work_is_the_other_edition():
+    ids, accepted = wr.parse_works_file(f"{W_GALE} accept-other-edition  # the graphic novel\n{W_HARBOR}\n")
+    assert ids == (W_GALE, W_HARBOR) and accepted == (W_GALE,)
+    target = work()
+    answer = answer_for(target, {"Mara Ellison": {wr.HARDCOVER: _illustrated("Illustrator")}})
+    plan = wr.plan_rebuild(
+        catalog(target), wr.PlanInputs(work_ids=(W_GALE,), answers=(answer,), accept_other_edition=(W_GALE,))
+    )
+    entry = section(plan, W_GALE)
+    assert entry["class"] == wr.REBUILD and entry["accepted_as_other_edition"] is True
+    assert plan.inputs.to_json()["accept_other_edition"] == [W_GALE]
+
+
+def test_a_flag_other_than_the_override_is_refused():
+    with pytest.raises(PlanError, match="accept-other-edition"):
+        wr.parse_works_file(f"{W_GALE} accept-other\n")
+
+
+@pytest.mark.parametrize(
+    "text, real",
+    [
+        ("A history of the winter storm of 1777 and the army that weathered it.", True),
+        ("No description available.", False),
+        ("Description coming soon for this title, please check back later.", False),
+        ("Short.", False),
+        (None, False),
+    ],
+)
+def test_what_counts_as_a_real_description(text, real):
+    assert wr.real_description(text) is real
+
+
+def test_a_refusal_names_the_work_and_field_that_differ_and_counts_the_rest():
+    target = work()
+    plan = plan_of(target, answer_for(target))
+    payload = _reviewed(plan)
+    payload["works"][0]["kept"]["suggestions"] = 7
+    payload["works"][0]["kept"]["to_read"] = 7
+    with pytest.raises(RepairRefusedError) as refused:
+        wr.check_reviewed(wr.parse_report(json.dumps(payload)), plan)
+    message = str(refused.value)
+    assert f"works[{W_GALE}].kept.suggestions" in message and f"works[{W_GALE}].kept.to_read" in message
+
+
+def test_the_queue_skips_the_deep_pass_of_a_work_that_has_a_twin_now():
+    queue = wr.plan_queue(_rebuilt_tokens(), _state(twins={W_GALE: (W_HARBOR,)}))
+    assert queue.deep_passes == []
+    assert any("twin" in reason for _what, reason in queue.skipped)
+
+
+def test_the_queue_skips_the_deep_pass_of_a_work_waiting_for_a_merge_now():
+    queue = wr.plan_queue(_rebuilt_tokens(), _state(pending_merges={W_GALE: (W_HARBOR,)}))
+    assert queue.deep_passes == []
+    assert any("detected_duplicates" in reason for _what, reason in queue.skipped)
+
+
+def test_the_queue_skips_a_rebuilt_work_that_no_longer_exists():
+    queue = wr.plan_queue(_rebuilt_tokens(), _state(details={}, editions={}))
+    assert queue.fills == [] and queue.deep_passes == []
+    assert (f"work {W_GALE}", "no longer exists") in queue.skipped
