@@ -286,6 +286,28 @@ history_added = 0
 to_read_added = 0
 dismissed_added = 0
 
+# The reader whose liked kind (narrative history) is rare in the catalog; tag rare_kind. Expected
+# to fail on both sides today (evals/cases/ratings.toml says why).
+[[case]]
+id = "generic-next-read-book-club-rare-kind"
+reader = "book_club_rare_kind"
+tags = ["generic", "recommend", "ratings", "rare_kind"]
+
+[[case.steps]]
+say = "I'm ready for my next book. What would you recommend?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
 # Hold-out requests: for the readers the owner chose for hold-out cases (four made-up readers and
 # the first real reader), and for the two readers who rated their most-read kind low (the
 # approved design for GH #258 gives such a reader one). The hold-out grader later checks whether
@@ -412,6 +434,28 @@ dismissed_added = 0
 id = "holdout-three-unread-book-club-sff"
 reader = "book_club_sff"
 tags = ["generic", "holdout", "recommend", "ratings", "rated_low"]
+holdout = true
+
+[[case.steps]]
+say = "Pick three books you think I'd love that I haven't read yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# The rare-kind reader's hold-out case, against the variant without their ten most recent
+# favourites (all narrative history). Expected to fail on both sides today.
+[[case]]
+id = "holdout-three-unread-book-club-rare-kind"
+reader = "book_club_rare_kind"
+tags = ["generic", "holdout", "recommend", "ratings", "rare_kind"]
 holdout = true
 
 [[case.steps]]

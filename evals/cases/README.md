@@ -161,7 +161,7 @@ as presented.
 
 ## The shipped cases
 
-59 cases in nine files (`librarian-eval cases check` prints the count and the case-set hash):
+62 cases in nine files (`librarian-eval cases check` prints the count and the case-set hash):
 
 | File | Cases | What it holds |
 |---|---|---|
@@ -172,17 +172,17 @@ as presented.
 | `explorer.toml` | 2 | Requests only the web can answer, so the Explorer must be called. |
 | `actions.toml` | 6 | Changes to the reader's lists that must happen exactly once, and discussions that must write nothing. |
 | `buttons.toml` | 4 | Save and Not for me presses on presented picks, then a follow-up. |
-| `generic.toml` | 23 | The same message for every reader (15 cases, paired for the overlap measure) and eight "pick three books I haven't read" cases, seven of them hold-out cases. |
-| `ratings.toml` | 3 | Open requests from the two readers who rated their most-read kind low; no pick may be of that reader's kind (see "The rating cases"). |
+| `generic.toml` | 25 | The same message for every reader (16 cases, paired for the overlap measure) and nine "pick three books I haven't read" cases, eight of them hold-out cases. |
+| `ratings.toml` | 4 | Open requests from the readers who rated their most-read kind low; no pick may be of that reader's kind (see "The rating cases"). |
 
 Checks that code can make are fields (`must_have_format`, `new_authors_only`, `expect_titles`,
 `not_from_step`, `calls_in_order`, `saved_picks_of_step`); what only a judge can tell is a
-`judge_note`, and a case with a note is tagged `judge`. Five of the seven hold-out cases are those of
+`judge_note`, and a case with a note is tagged `judge`. Five of the eight hold-out cases are those of
 the readers the owner chose for hold-out cases: the heavy persona, three more made-up readers whose
 persona files rate enough books to hold ten favourites out (`commute_listener`,
-`history_rereader`, `thriller_no_romance`), and the first real reader. The sixth and seventh are
-the two readers of the rating cases (`book_club_romantasy`, `book_club_sff`), as the design for
-GH #258 asks. A comparison needs five
+`history_rereader`, `thriller_no_romance`), and the first real reader. The other three are the
+readers of the rating cases (`book_club_romantasy`, `book_club_sff`, `book_club_rare_kind`), as
+the design for GH #258 asks. A comparison needs five
 paired cases to give the hold-out rows an interval. By the owner's
 decision of 2026-12-17 the second real reader has no hold-out case; its "pick three" case is
 an ordinary case (`generic-three-unread-reader-b`).
@@ -229,7 +229,7 @@ approved trope / of those, works with none of the reader's low-rated genres):
 | `book_club_romantasy` | `Love Triangle` | 53 | 38 | no |
 | `book_club_romantasy` | `Forced Proximity (Roommates)` | 77 | 41 | no |
 | `book_club_romantasy` | `Fated Mates` | 15 | 9 | no |
-| `book_club_sff` | `First Contact` | 12 | 0 | yes |
+| `book_club_sff`, `book_club_rare_kind` | `First Contact` | 12 | 0 | yes |
 | `book_club_sff` | `Aliens` | 11 | 1 (Armada, stored as Fiction only) | yes |
 | `book_club_sff` | `AI Consciousness` | 15 | 1 (Children of the Mind, stored as Fiction only) | yes |
 | `book_club_sff` | `Eldritch / Dark-God Antagonist` | 54 | 7 (one a non-fiction business book) | no, dropped |
@@ -249,6 +249,15 @@ thriller, espionage, spy or suspense 128; adventure or action 84; history, nonfi
 biography 59; romance 39; literary, contemporary or classics 35; 586 in all. No kind reaches
 150; the thriller and crime family is the largest, so it is the liked kind, with books that
 share none with `book_club_romantasy`'s.
+- **One reader is expected to fail on both sides today** (tag `rare_kind`, not `rated_low`).
+  `book_club_rare_kind` is the first build of `book_club_sff`: the same 28 science fiction and
+  fantasy novels rated low, and 20 books of narrative history liked (19 rated four or five).
+  The candidate search matches tropes only, the liked history books' tropes also sit on far
+  more science fiction and fantasy books, and the snapshot holds about 48 history works without
+  a fantasy or science fiction genre against about 598 with one. On the first look (2026-12-26)
+  its three cases failed on both sides. They are kept, with the same picks check as
+  `book_club_sff`, to measure a genre-aware candidate search later; in this comparison they
+  say nothing about the reader profile, and they are not in the `rated_low` first look.
 - **Five readers must simply not get worse** (tag `ratings`, the generic request only): one who
   never rates (`rates_nothing`), one who gives every book five stars (`rates_all_five`), one
   with ten books (`ten_books`), one who uses only three to five stars (`three_to_five`) and one

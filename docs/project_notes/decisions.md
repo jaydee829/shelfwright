@@ -6602,7 +6602,7 @@ again the same day. The table is the second measurement; the first is given belo
 - Two more metric conditions when alert policies start to be billed (2027-09-01 at the
   earliest): fourteen in all, about $4.90 a month.
 
-### ADR-108: The eval can measure the reader profile: the switch is a setting it knows, with a candidate configuration, seven made-up readers, twelve cases, four counts and a free look before any paid run (2026-12-25)
+### ADR-108: The eval can measure the reader profile: the switch is a setting it knows, with a candidate configuration, eight made-up readers, fifteen cases, four counts and a free look before any paid run (2026-12-25)
 
 Numbering: written when ADR-106 was the highest on main and ADR-107 was taken by PR #325.
 ADR-107, ADR-109 and ADR-110 have since merged to main and open PR work uses ADR-111; this
@@ -6637,7 +6637,7 @@ one keeps 108.
 - **`get_reader_profile` is a tool name a case may use** (`evals/cases.KNOWN_TOOL_NAMES`).
   No shipped case names either of the Analyst's taste tools: a case that required
   `get_reader_profile` would fail the baseline side by construction.
-- **Seven made-up readers** (`evals/personas/`), each named for its rating habit:
+- **Eight made-up readers** (`evals/personas/`), each named for its rating habit:
   - `book_club_romantasy` shows the fault. 48 books: 28 romantasy novels, 24 of them rated one
     or two stars, and 20 crime novels and mysteries, 19 of them rated four or five. Counting
     books read, this reader "prefers" romantasy.
@@ -6650,6 +6650,10 @@ one keeps 108.
     catalog for a trope-led search to reach (residuals). The thriller and crime family is the
     same broad family as the first reader's liked mysteries: no other kind is held in the
     snapshot by enough works without the low-rated genres.
+  - `book_club_rare_kind` is `book_club_sff` as first built (narrative history liked), kept
+    at the coordinator's word of 2026-12-26 for a genre-aware search the owner is considering.
+    Its three cases carry the tag `rare_kind`, not `rated_low`, and are expected to fail on
+    both sides today (residuals, "a liked kind that is rare in the catalog").
   - Five readers who must simply not get worse: `rates_nothing` (24 books, no rating),
     `rates_all_five` (20 books, all rated 5), `ten_books` (10 books), `three_to_five` (24
     books rated 3, 4 or 5) and `rates_one_in_ten` (30 books, 3 of them rated).
@@ -6662,7 +6666,7 @@ one keeps 108.
     `three_to_five`'s 24 ratings, 19 of `book_club_romantasy`'s 46, 6 of `ten_books`'s 9 and
     all 3 of `rates_one_in_ten`'s equalled an earlier persona's. The review found the first;
     all four were changed.) No database and no real reader's data was read to write them.
-- **Twelve cases**, which makes 59 cases and 73 message steps (case-set hash `5ee66ab2594a`):
+- **Fifteen cases**, which makes 62 cases and 76 message steps (case-set hash `ddcb76043e20`):
   - the generic request for each of the seven readers (`generic.toml`), so each also pairs with
     every other reader for the overlap measure;
   - two more open requests for `book_club_romantasy` and one for `book_club_sff`
@@ -6672,6 +6676,8 @@ one keeps 108.
     three of `book_club_sff` require that no pick has a fantasy or science fiction genre
     (`fantasy`, `science fiction`, `space opera`) or one of three science fiction and fantasy
     tropes. The reader names no kind of book and nothing to avoid in any of them.
+  - three cases of the same shape for `book_club_rare_kind` (tag `rare_kind`), with
+    `book_club_sff`'s picks check.
 - **Four counts**, as code scorers over each case's tool calls (`evals/scorers.py`). They
   judge every case of a run. What each cannot tell is under "residuals" and in its docstring.
   - `no_unasked_exclusions`: in the steps before a case first states `exclude_expected`, no
@@ -6706,7 +6712,7 @@ one keeps 108.
   switches are read through `switches.switched_on`. No behaviour changes.
 - **The run cap of both comparison configurations is $9** (`baseline.toml` and
   `reader-profile.toml`, `max_usd = 9.0`). The owner approved it on 2026-12-26 with the second
-  reader: "add the second reader, cap $9". A full run of the 59 cases estimates $8.07 by
+  reader: "add the second reader, cap $9". A full run of the 62 cases estimates $8.51 by
   `config.estimate_usd`, over the old $8 cap and under the new one; a test fails if the
   shipped cases stop fitting under it. The $15 comparison figure (`COMPARISON_CAP_USD`) and the
   $60 monthly budget are unchanged. The three older candidates (`critic-verdict`,
@@ -6787,8 +6793,8 @@ one keeps 108.
   change, and `compare` refuses sides that differ in either. Both sides of the reader-profile
   comparison run fresh, from one clean commit.
 - **Before any run, the template needs the new readers.** `librarian-eval readers seed` adds
-  the seven personas to the local template, and `librarian-eval readers holdout --readers
-  book_club_romantasy,book_club_sff` makes those readers' hold-out variants. Neither was run for this change.
+  the eight personas to the local template, and `librarian-eval readers holdout --readers
+  book_club_romantasy,book_club_sff,book_club_rare_kind` makes those readers' hold-out variants. Neither was run for this change.
   Seeding is the first real check that every named book is in the snapshot: a seed allows up
   to 5% of a history to be missing, so a book an earlier persona names is likely, not
   certain, to resolve.
@@ -6809,12 +6815,12 @@ one keeps 108.
   and `cradle_midseries` use only three to five stars, and `cradle_midseries` has 12 books.
   The design lists a reader of each kind, so both were added anyway; either could be dropped
   to save about $0.15 of estimate per run.
-- **Cost by the suite's own estimate:** $8.07 a side, $16.14 for both sides, and $0.34 a side
+- **Cost by the suite's own estimate:** $8.51 a side, $17.01 for both sides, and $0.34 a side
   for the first look at the seven `rated_low` cases. The $15 comparison budget is applied in
   code to each run, not to the sum of a comparison's runs (ADR-095), so nothing refuses this;
-  the sum of the estimates is $1.14 over that figure. The estimate is deliberately high: the
-  first baseline estimated $6.32 and cost $2.97. At that run's $0.0165 per message step, 73
-  steps and 3 repeats come to about $3.61 a side.
+  the sum of the estimates is $2.01 over that figure. The estimate is deliberately high: the
+  first baseline estimated $6.32 and cost $2.97. At that run's $0.0165 per message step, 76
+  steps and 3 repeats come to about $3.76 a side.
 - The `customized` judge is still unchecked (ADR-106), so its row in this comparison is a
   hint only, as the design's pass mark already says.
 - Executed locally, with no database and no model: the unit tests of the settings, the
@@ -6835,7 +6841,9 @@ one keeps 108.
   reader or variant, and the trope fragments were corrected from it (above). After the
   rebuild of `book_club_sff` its template rows and hold-out variant were deleted from the
   local template and made again (33 reads left in the new variant); the first reader's
-  variant was kept, since a variant is never re-rolled.
+  variant was kept, since a variant is never re-rolled. `book_club_rare_kind` was seeded
+  (48 books, none missing) and given its variant (10 held out, 38 left). Preflight on all
+  three: no `PROBLEM` line; each check fails all 24 low-rated books and no liked book.
 - **Named limit: a liked kind that is rare in the catalog cannot be reached.** The candidate
   search is led by tropes, and tropes cross genres. The snapshot holds about 48 history works
   with no fantasy or science fiction genre against about 598 science fiction and fantasy

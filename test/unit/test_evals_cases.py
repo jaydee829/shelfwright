@@ -394,8 +394,8 @@ def _shipped_cases() -> list[Case]:
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    assert len(cases) == 59
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 73
+    assert len(cases) == 62
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 76
     generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
@@ -604,7 +604,7 @@ def test_holdout_true_without_the_holdout_tag_is_refused(tmp_path: Path) -> None
 _PICK_THREE = "Pick three books you think I'd love that I haven't read yet."
 
 
-def test_the_shipped_holdout_cases_are_seven_made_up_or_first_real_readers_with_the_same_request() -> None:
+def test_the_shipped_holdout_cases_are_eight_made_up_or_first_real_readers_with_the_same_request() -> None:
     cases = _shipped_cases()
     holdout = {c.id: c for c in cases if c.holdout}
 
@@ -616,6 +616,7 @@ def test_the_shipped_holdout_cases_are_seven_made_up_or_first_real_readers_with_
         "holdout-three-unread-thriller-no-romance",
         "holdout-three-unread-book-club-romantasy",
         "holdout-three-unread-book-club-sff",
+        "holdout-three-unread-book-club-rare-kind",
     }
     assert {c.reader for c in holdout.values()} == {
         "sff_omnivore",
@@ -625,6 +626,7 @@ def test_the_shipped_holdout_cases_are_seven_made_up_or_first_real_readers_with_
         "thriller_no_romance",
         "book_club_romantasy",
         "book_club_sff",
+        "book_club_rare_kind",
     }
     for case in holdout.values():
         assert {"generic", "holdout", "recommend"} <= set(case.tags)
@@ -705,6 +707,26 @@ def test_the_rated_low_readers_ask_open_requests_whose_picks_must_not_be_the_kin
             )
             # Neither arm of the comparison is told which taste tool to use.
             assert not {"get_reader_profile", "get_user_trope_preferences"} & {*expect.tools_any, *expect.tools_none}
+
+
+def test_the_rare_kind_reader_has_three_open_requests_tagged_apart_from_rated_low() -> None:
+    """Expected to fail on both sides today (trope-only search, liked kind rare in the catalog);
+    kept out of `rated_low` so the first look and that row measure only readers the profile can help."""
+    cases = _shipped_cases()
+    theirs = {c.id: c for c in cases if c.reader == "book_club_rare_kind"}
+
+    assert set(theirs) == {
+        "rare-kind-something-good",
+        "generic-next-read-book-club-rare-kind",
+        "holdout-three-unread-book-club-rare-kind",
+    }
+    assert {c.id for c in cases if "rare_kind" in c.tags} == set(theirs)
+    for case in theirs.values():
+        assert "rated_low" not in case.tags
+        (step,) = case.steps
+        assert step.expect.picks.must_not_have_genres == _SFF_GENRES
+        assert step.expect.picks.must_not_have_tropes == _SFF_TROPES
+        assert step.expect.exclude_expected == []
 
 
 def test_the_rated_low_fragments_match_romance_names_and_not_a_mystery_readers_books() -> None:

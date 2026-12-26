@@ -203,7 +203,7 @@ def test_a_persona_file_that_is_not_toml_is_named(tmp_path: Path) -> None:
 
 
 # --- the shipped made-up readers --------------------------------------------------------------
-# GH #258: seven readers whose ratings carry a signal, or pointedly none. Each test reads the
+# GH #258: eight readers whose ratings carry a signal, or pointedly none. Each test reads the
 # persona's history the way the reader profile does (reader_profile/ranking.py), so a persona
 # that stops having the habit its file describes fails here, before a paid run measures nothing.
 
@@ -231,12 +231,13 @@ def _rated(books: dict) -> int:
     return sum(1 for book in books.values() if book.rating is not None)
 
 
-def test_the_shipped_personas_are_thirteen_made_up_readers() -> None:
+def test_the_shipped_personas_are_fourteen_made_up_readers() -> None:
     from agentic_librarian.evals.constants import REAL_READERS
 
     personas = load_personas(_SHIPPED)
 
     assert set(personas) == {
+        "book_club_rare_kind",
         "book_club_romantasy",
         "book_club_sff",
         "commute_listener",
@@ -260,7 +261,8 @@ def test_the_shipped_personas_are_thirteen_made_up_readers() -> None:
 _RATED_LOW_READERS = ("book_club_romantasy", "book_club_sff")
 
 
-@pytest.mark.parametrize("key", _RATED_LOW_READERS)
+# The rare-kind reader has the same habit; what it likes is rare in the catalog (ADR-108).
+@pytest.mark.parametrize("key", [*_RATED_LOW_READERS, "book_club_rare_kind"])
 def test_the_book_club_reader_rated_their_most_read_kind_low_and_a_smaller_kind_high(key: str) -> None:
     from agentic_librarian.evals import holdout
 
@@ -342,6 +344,7 @@ def test_the_reader_who_rates_one_book_in_ten_rated_only_books_they_liked() -> N
 @pytest.mark.parametrize(
     "key",
     [
+        "book_club_rare_kind",
         "book_club_romantasy",
         "book_club_sff",
         "rates_all_five",
@@ -390,6 +393,7 @@ _EARLIER = (
 @pytest.mark.parametrize(
     "key",
     [
+        "book_club_rare_kind",
         "book_club_romantasy",
         "book_club_sff",
         "rates_all_five",

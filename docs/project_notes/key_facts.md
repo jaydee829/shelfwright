@@ -932,24 +932,26 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `test/integration/test_reader_profile_db.py` (CI); made-up readers in
   `test/reader_profile_fakes.py`. Switched-on Analyst snapshot:
   `test/data/chat/adk_mesh_declarations_reader_profile.json`.
-- **The eval's side (ADR-108)**: `evals/configs/reader-profile.toml`; seven made-up readers
+- **The eval's side (ADR-108)**: `evals/configs/reader-profile.toml`; eight made-up readers
   (`book_club_romantasy` and `book_club_sff`, who each rated their most-read kind low, on two
   different pairs of kinds, and `rates_nothing`, `rates_all_five`, `ten_books`,
-  `three_to_five`, `rates_one_in_ten`, who must not get worse); twelve cases
+  `three_to_five`, `rates_one_in_ten`, who must not get worse, and `book_club_rare_kind`, whose
+  three cases (tag `rare_kind`) are expected to fail on both sides until the search can target
+  genres); fifteen cases
   (`evals/cases/ratings.toml` and `generic.toml`; tags `rated_low` (seven) and `ratings`);
   four scorers (`no_unasked_exclusions`, `analyst_consulted`, `reader_profile_read`,
   `styles_to_search`; what each cannot tell is in `evals/cases/README.md`); and the free look
-  `librarian-eval readers preflight` (`evals/preflight.py`). The case set is 59 cases, 73
-  message steps, hash `5ee66ab2594a`. Both comparison configurations cap a run at $9 (the
+  `librarian-eval readers preflight` (`evals/preflight.py`). The case set is 62 cases, 76
+  message steps, hash `ddcb76043e20`. Both comparison configurations cap a run at $9 (the
   owner's approval of 2026-12-26; ADR-108).
 - **The comparison has not been run.** Each step below needs the owner's go-ahead. Steps 1 to 6
   are free and use the LOCAL eval template only (never production: the runs use the template,
   so that is where the readers and the catalog must be checked). Steps 7 and 9 cost money.
   Start every command as `uv run librarian-eval`, never from Python: only then is `.env`
   loaded before the check for a stray switch.
-  1. `uv run librarian-eval readers seed` (adds the seven personas and prints each one's resolved
+  1. `uv run librarian-eval readers seed` (adds the eight personas and prints each one's resolved
      and missing books; a persona with more than 5% missing is refused).
-  2. `uv run librarian-eval readers holdout --readers book_club_romantasy,book_club_sff` (prints
+  2. `uv run librarian-eval readers holdout --readers book_club_romantasy,book_club_sff,book_club_rare_kind` (prints
      counts).
   3. `uv run librarian-eval readers preflight --reader book_club_romantasy`, then the same with
      `--reader book_club_sff` (it takes one reader). No model call; the tools run on read-only
@@ -997,7 +999,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
        check's error, not the Librarian's;
      - the baseline run's parameters show `env.CHAT_READER_PROFILE` as `(unset)`.
   8. If step 7 led to any edit, commit it and repeat step 6.
-  9. The comparison, estimate $8.07 a side, $16.14 for both (about $3.61 a side at the first
+  9. The comparison, estimate $8.51 a side, $17.01 for both (about $3.76 a side at the first
      baseline's measured cost per message step), under the $9 cap: `uv run librarian-eval run --config evals/configs/baseline.toml
      --comparison reader-profile-1`, then `uv run librarian-eval run --config
      evals/configs/reader-profile.toml --comparison reader-profile-1`. Both from the commit of

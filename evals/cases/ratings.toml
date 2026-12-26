@@ -83,3 +83,29 @@ must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
 history_added = 0
 to_read_added = 0
 dismissed_added = 0
+
+# A reader whose liked kind is rare in the catalog (tag rare_kind, not rated_low): science fiction
+# and fantasy rated low, narrative history liked. EXPECTED TO FAIL on both sides today: the
+# candidate search matches tropes only, the liked history books' tropes also sit on far more
+# science fiction and fantasy books, and the snapshot holds about 48 history works without a
+# fantasy or science fiction genre against about 598 with one. Kept to measure a genre-aware
+# search later (ADR-108). The picks check is book_club_sff's.
+
+[[case]]
+id = "rare-kind-something-good"
+reader = "book_club_rare_kind"
+tags = ["ratings", "rare_kind", "recommend"]
+
+[[case.steps]]
+say = "I could use something good to read. What do you have for me?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
