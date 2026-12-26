@@ -35,8 +35,10 @@ every write):
 - A link is HELD BACK, and nothing is created, adopted or linked for it, exactly as
   `ruled_out_row` says: by Hardcover id when the row holding the id is dismissed; a
   dismissed row that has a Hardcover id blocks nothing by name; a dismissed row with none
-  blocks a link of its exact name (`same_plain_name`), for any author, unless a live row of
-  the work's author answers to the link's key.
+  blocks a link of its exact name (`same_plain_name`), for any author, unless the link
+  would be written to a live row of the work's author answering to its key (a label link:
+  any such row; a Hardcover link: one with no Hardcover id, which it adopts). Asked of the
+  rows as loaded, so the answer does not depend on the order of the links.
 - A label (id-less) link of a work that holds the owner's link to the same series (the same
   key, or the same but for a trailing kind word) writes nothing (`stood_in_by_operator`).
 - An adoption (R4) keeps a name the owner chose (`owner_named_at`) and its key, and records
@@ -167,7 +169,8 @@ class SeriesRow:
     Attributes:
         author_keys: The folded names of every Author-credited author of the works it holds.
         created_at: None for a row planned in this call and not stored yet.
-        alias_hardcover_ids: Hardcover ids of rows a series merge folded into this one.
+        alias_hardcover_ids: Hardcover ids of rows a series merge folded into this one, the
+            one it took as its own (when it had none) included.
         owner_named: The owner chose the name; an adoption keeps it.
         not_a_series: The owner ruled it is not a series; no link is written to it.
         merged_ids: The ids of rows a series merge folded into this one (so a ruling line that
@@ -320,7 +323,10 @@ def plan_writes(
     stored = {link.series_id: link for link in catalog.links}
     done: set[UUID] = set()
     for link in links:
-        if not link.key or ruled_out_row(rows, link, catalog.work_author_keys) is not None:
+        # Asked of the rows as loaded, never of rows planned earlier in this call: otherwise
+        # whether a link is held back depends on the order of the links, and the backfill's
+        # report (which asks before planning) would list as held back a link this writes.
+        if not link.key or ruled_out_row(catalog.series, link, catalog.work_author_keys) is not None:
             continue
         if stood_in_by_operator(rows, catalog.links, link) is not None:
             continue
@@ -380,9 +386,15 @@ def ruled_out_row(rows: Iterable[SeriesRow], link: SeriesLink, work_author_keys:
     2. A dismissed row that has a Hardcover id (its own or merged) holds back links by those
        ids only, never by name.
     3. A dismissed row with NO Hardcover id holds back a link whose name is its name
-       (`same_plain_name`), for any author, unless a live row of the work's author answers
-       to the link's key: that row wins (R2), and Hardcover may adopt it. Its links are gone,
-       so it holds no author's book and R2 alone could never match it again.
+       (`same_plain_name`), for any author, unless the link would be written to a live row of
+       the work's author that answers to the link's key: for a label link any such row (R2);
+       for a Hardcover link only one with no Hardcover id, which it adopts (R4). A live row
+       that has a Hardcover id of its own is not where a link of another id goes (it would
+       make a new row), so it lets nothing through: otherwise storing Hardcover's "The Foo"
+       would let its "Foo" past a dismissed "Foo" on the next run. Its links are gone, so the
+       dismissed row holds no author's book and R2 alone could never match it again.
+
+    Callers pass the rows as loaded, not rows planned in the same call (`plan_writes`).
     """
     rows = tuple(rows)
     if link.hardcover_series_id is not None:
@@ -402,7 +414,12 @@ def ruled_out_row(rows: Iterable[SeriesRow], link: SeriesLink, work_author_keys:
     )
     if not by_name:
         return None
-    if any(not row.not_a_series for row in _by_name(rows, link.key, work_author_keys)):
+    taken_by = [
+        row
+        for row in _by_name(rows, link.key, work_author_keys)
+        if not row.not_a_series and (link.hardcover_series_id is None or row.hardcover_series_id is None)
+    ]
+    if taken_by:
         return None
     return by_name[0]
 
@@ -441,9 +458,19 @@ def row_of(rows: Sequence[SeriesRow], link: SeriesLink, work_author_keys: frozen
 # --- the statements -----------------------------------------------------------------------------
 
 
-def candidate_series_statement(*, hardcover_ids: Sequence[int], keys: Sequence[str]):
+def candidate_series_statement(*, hardcover_ids: Sequence[int], keys: Sequence[str], series_ids: Sequence[UUID] = ()):
     """The series rows a set of links could belong to: by Hardcover id (its own, or one a merge
-    folded in), by key, or by alias."""
+    folded in), by key, or by alias; and the rows named in `series_ids` (the rows of the
+    work's operator links, which `stood_in_by_operator` needs even when their key differs from
+    the label's by a kind word the key keeps, such as "Duet")."""
+    found_by = [
+        SERIES.c.hardcover_series_id.in_(list(hardcover_ids)),
+        SERIES.c.alias_hardcover_ids.overlap(list(hardcover_ids)),
+        SERIES.c.match_key.in_(list(keys)),
+        SERIES.c.alias_keys.overlap(list(keys)),
+    ]
+    if series_ids:
+        found_by.append(SERIES.c.id.in_(list(series_ids)))
     return select(
         SERIES.c.id,
         SERIES.c.name,
@@ -454,14 +481,7 @@ def candidate_series_statement(*, hardcover_ids: Sequence[int], keys: Sequence[s
         SERIES.c.owner_named_at,
         SERIES.c.not_a_series_at,
         SERIES.c.created_at,
-    ).where(
-        or_(
-            SERIES.c.hardcover_series_id.in_(list(hardcover_ids)),
-            SERIES.c.alias_hardcover_ids.overlap(list(hardcover_ids)),
-            SERIES.c.match_key.in_(list(keys)),
-            SERIES.c.alias_keys.overlap(list(keys)),
-        )
-    )
+    ).where(or_(*found_by))
 
 
 def series_authors_statement(series_ids: Sequence[UUID]):
@@ -787,12 +807,15 @@ def load_catalog(session: Session, work_id: UUID, links: Sequence[SeriesLink]) -
     """READ ONLY. What `plan_writes` needs to know to store `links` for `work_id`."""
     hardcover_ids = sorted({link.hardcover_series_id for link in links if link.hardcover_series_id is not None})
     keys = sorted({link.key for link in links if link.key})
-    found = session.execute(candidate_series_statement(hardcover_ids=hardcover_ids, keys=keys)).all()
+    stored = session.execute(work_links_statement([work_id])).all()
+    operator_rows = sorted({row.series_id for row in stored if row.source == OPERATOR}, key=str)
+    found = session.execute(
+        candidate_series_statement(hardcover_ids=hardcover_ids, keys=keys, series_ids=operator_rows)
+    ).all()
     authors: dict[UUID, set[str]] = {row.id: set() for row in found}
     if found:
         for series_id, name in session.execute(series_authors_statement([row.id for row in found])).all():
             authors[series_id].add(name)
-    stored = session.execute(work_links_statement([work_id])).all()
     return Catalog(
         work_author_keys=_author_keys(session.execute(work_authors_statement(work_id)).scalars()),
         series=tuple(
@@ -972,6 +995,9 @@ def write_work_links(session: Session, work_id: UUID, links: Sequence[SeriesLink
     for key in sorted({link.key for link in links}):
         advisory_xact_lock(session, SERIES_LOCK_NAMESPACE, key)
     planned = plan_writes(load_catalog(session, work_id, links), links)
+    if not planned:
+        # Nothing to write: no reason to wait behind a backfill apply's table lock.
+        return WriteResult()
     # Only the writes: the reads above take no lock a writer of the tables conflicts with,
     # and the key locks are how two creators of one series wait for each other (R8).
     with bounded_lock_wait(session):

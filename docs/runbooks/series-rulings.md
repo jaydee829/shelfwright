@@ -95,7 +95,7 @@ one in `alias_hardcover_ids`), and it links books to dismissed rows. Before roll
 again, find both (read-only):
 
 ```sql
-SELECT s.id, s.name, s.hardcover_series_id FROM series s JOIN series t ON s.hardcover_series_id = ANY (t.alias_hardcover_ids);
+SELECT s.id, s.name, s.hardcover_series_id FROM series s JOIN series t ON s.hardcover_series_id = ANY (t.alias_hardcover_ids) AND s.id <> t.id;
 SELECT ws.work_id, s.id, s.name FROM work_series ws JOIN series s ON s.id = ws.series_id WHERE s.not_a_series_at IS NOT NULL;
 ```
 
@@ -142,7 +142,11 @@ What each does, exactly:
   name given (marked as the owner's name). The work's own title label FOR THAT SERIES then
   plans nothing (the same name, or the same but for a trailing kind word: "Ember Vow" beside
   "Ember Vow Duet"); a label of another series is linked as always. This is read from the
-  owner's stored link, so a run without the file, and the live writer, do the same. A `link`
+  owner's stored link, so a run without the file does the same, and so does the live writer:
+  besides the rows it finds by Hardcover id, key or alias, it reads the rows of the book's own
+  operator links (so "Ember Vow Duet" is read for a label "Ember Vow", whose key differs by the
+  "Duet" the key keeps). The live writer re-writes the series of a book it already holds only
+  when persist's duplicate re-check resolves an existing work. A `link`
   is refused only when its own row is dismissed (`restore` it first); through a merged
   Hardcover id it goes to the surviving row, and the report says so. The name of an existing row is not changed by a `link` (the report shows both; use
   `name`). For a compilation of unknown range, add a `set ... compilation` line afterwards.
@@ -155,7 +159,9 @@ What each does, exactly:
 - `merge <A> into <B>`: every link of A moves to B. A work in both at the same place keeps one
   link (the stronger, as the works merge decides: the owner's, then a settled one, then
   Hardcover's, then a label's). A's key and aliases and its Hardcover ids become B's aliases
-  (A's id becomes B's own when B has none), and A's row id goes in B's `merged_series_ids`;
+  (A's id becomes B's own when B has none, and is still listed in B's `alias_hardcover_ids`,
+  so `hardcover:<A's id>` keeps naming "the merged row" on every later run), and A's row id
+  goes in B's `merged_series_ids`;
   B keeps its name; A is deleted. Nothing is left pointing at A. **Not planned** (listed under `report_only.merges_blocked`, the rest of the
   file is still planned) when: a work is at different places in the two (two volumes; fix the
   wrong link with `set`/`remove` first); both rows carry Hardcover ids and share a work (that
@@ -171,11 +177,17 @@ What each does, exactly:
     usual (to the author's live "Condor" row, or to a new id-less row of its own, which can be
     dismissed in turn);
   - a row with NO Hardcover id: a link whose name is the row's name as written, case and
-    spacing ignored ("The" and kind words are NOT dropped), from any author's book, unless that
-    book's author has a live row of that name.
+    spacing ignored ("The" and kind words are NOT dropped), from any author's book, unless the
+    link would be written to a live row of that book's author answering to its key: for a
+    label, any such row; for a Hardcover link, only one with no Hardcover id (which it adopts).
+    A live row with a Hardcover id of its own lets nothing through: a dismissed "Foo" holds
+    back Hardcover's "Foo" (555) for a book Hardcover also files under "The Foo" (556), in
+    either order and on every later run. Asked of the rows as they were before the book's own
+    writes, so the order of the book's series never changes the answer.
   It never blocks a `link` ruling to another row, nor Hardcover adopting a live row. The
   report lists the rows that share its key or name (`related_rows`): read them before
-  approving. A file that both links a work to the row and rules it out refuses.
+  approving. A file that both links a work to the row and rules it out refuses, also when
+  the link names a row that the same file merges into the dismissed one.
 - `restore <series>`: the undo of `not_a_series`: the mark is cleared. The deleted links do
   NOT come back by themselves: the next links dry run plans the sources' links to the row again
   (a label or Hardcover link), and an operator's link that was deleted is put back with a `set`
@@ -189,7 +201,11 @@ the survivor (`via_merged_row` in the report), a `link` goes to the survivor (sa
 report), and a `name`, `not_a_series` or `restore` line plans **nothing**
 (`superseded_by_merge`): it was about the other row. To rule on the survivor, name it by its own
 id. Merge lines that lead back to where they started (`merge A into B` with `merge B into A`)
-refuse the file. The whole file is planned before any source is asked.
+refuse the file. Two lines about one work's link to one row (`set`, `remove` or `link`)
+refuse the file, compared by the row each reaches once the file's merges are planned: a
+standing line naming a merged row and a new line naming its survivor would otherwise plan
+opposite operations on every run (the error names both lines; keep one). The whole file is
+planned before any source is asked.
 
 ### B2. Dry run (read-only, asks no source)
 
@@ -254,6 +270,15 @@ reviewed ones, then one statement a row, each refused unless it changes exactly 
 refuses (nothing changed) when anything a ruling names moved since the dry run: a link
 written to or removed from a row it merges or dismisses, a row renamed, a work retitled or
 re-credited, a row a `link` would create that a book added meanwhile created.
+
+A book added while the apply runs (the live writer) waits at most 3 seconds for the tables, and
+only when it has something to write; past that it is stored without its series (logged). Once
+it holds them it asks again whether the existing rows it writes to were dismissed meanwhile and
+drops those links. Not covered (residuals, ADR-110): a NEW row it creates under a name an
+id-less dismissal committed meanwhile is created and linked (dismiss that row too, or `remove`
+the link); and if a merge committed meanwhile, its link to the deleted row fails the foreign key
+and the book loses ALL its series links for that add, not only that one (the next links dry run
+plans them).
 
 ### B5. Verify (read-only)
 

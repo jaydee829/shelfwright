@@ -449,8 +449,8 @@ def test_a_name_ruling_gives_hardcovers_row_the_owners_name_and_keeps_hardcovers
         (
             "name_series",
             sid(1),
-            "8800|tide of lies|A Tide of Lies|-|-|-|-",
-            "8800|glass coast|The Glass Coast|tide of lies|-|owner_named|-",
+            "8800|tide of lies|A Tide of Lies|-|-|-|-|-",
+            "8800|glass coast|The Glass Coast|tide of lies|-|-|owner_named|-",
         )
     ]
     named = rows_after(plan)[sid(1)]
@@ -560,10 +560,10 @@ def test_a_merge_moves_every_link_keeps_one_where_both_agree_and_removes_the_mer
             (
                 "merge_series",
                 sid(1),
-                "-|hollow kings|Hollow Kings|-|-|-|-",
+                "-|hollow kings|Hollow Kings|-|-|-|-|-",
                 sid(2),
-                "7001|hollow kings duet|Hollow Kings Duet|-|-|-|-",
-                "7001|hollow kings duet|Hollow Kings Duet|hollow kings|-|-|-",
+                "7001|hollow kings duet|Hollow Kings Duet|-|-|-|-|-",
+                f"7001|hollow kings duet|Hollow Kings Duet|hollow kings|-|{sid(1)}|-|-",
             ),
         ]
     )
@@ -663,8 +663,9 @@ def test_three_rows_merge_into_one_and_a_survivor_without_an_id_takes_the_merged
 
     survivor = rows_after(plan)[sid(1)]
     assert set(rows_after(plan)) == {sid(1)}
-    # It had no Hardcover id: it takes the first merged row's as its own, the next as an alias.
-    assert (survivor.hardcover_series_id, survivor.alias_hardcover_ids) == (5001, (5003,))
+    # It had no Hardcover id: it takes the first merged row's as its own. Both stay recorded
+    # as ids a merge brought in, so a line naming either reaches it through the merge.
+    assert (survivor.hardcover_series_id, survivor.alias_hardcover_ids) == (5001, (5001, 5003))
     assert survivor.alias_keys == ("iron star saga", "copper moon")
     assert {link.series_id for links_ in plan.after.links.values() for link in links_} == {UUID(sid(1))}
     assert entries(again(plan)) == ["merge_in_force", "merge_in_force"]
@@ -755,7 +756,7 @@ def test_not_a_series_removes_every_link_to_the_row_and_marks_it_and_nothing_els
         [
             ("unlink_not_a_series", uid(1), sid(6), "6100|quickreads|QuickReads", "12|-|12|single|hardcover|-"),
             ("unlink_not_a_series", uid(2), sid(6), "6100|quickreads|QuickReads", "4|-|4|single|title_label|-"),
-            ("not_a_series", sid(6), "6100|quickreads|QuickReads|-|-|-|-"),
+            ("not_a_series", sid(6), "6100|quickreads|QuickReads|-|-|-|-|-"),
         ]
     )
     after = rows_after(plan)
@@ -921,6 +922,14 @@ def _renamed(catalog: sb.Catalog, n: int, name: str) -> sb.Catalog:
             "create_ruled_series",
             None,
         ),
+        (
+            lambda c: replace(
+                c,
+                series=tuple(replace(r, merged_ids=(UUID(int=99),)) if str(r.id) == sid(2) else r for r in c.series),
+            ),
+            "merge_series",
+            "merge_series",
+        ),
     ],
     ids=[
         "a_link_to_the_merged_row_was_written",
@@ -928,6 +937,7 @@ def _renamed(catalog: sb.Catalog, n: int, name: str) -> sb.Catalog:
         "the_named_row_was_renamed",
         "a_link_to_the_ruled_out_row_was_written",
         "a_book_added_since_stored_the_ruled_series",
+        "the_survivor_absorbed_another_row",
     ],
 )
 def test_anything_a_ruling_names_that_changed_after_the_review_changes_its_tokens(change, gone, added):
@@ -1040,7 +1050,7 @@ def test_restore_undoes_not_a_series_and_the_next_dry_run_plans_the_sources_link
         dismissed.after, sb.PlanInputs((), (), sb.CORRECTIONS_ONLY, (sb.Ruling(sb.RESTORE_RULING, sid(6)),))
     )
 
-    assert restored.operations() == [("restore_series", sid(6), "6100|quickreads|QuickReads|-|-|-|not_a_series")]
+    assert restored.operations() == [("restore_series", sid(6), "6100|quickreads|QuickReads|-|-|-|-|not_a_series")]
     assert rows_after(restored)[sid(6)].not_a_series is False
     # The removed links are not put back by the ruling; Hardcover's answer plans them again.
     later = sb.plan_backfill(
@@ -1329,7 +1339,8 @@ def test_each_dismissal_says_what_it_will_hold_back_and_which_rows_share_its_nam
     assert second["related_rows"] == []
     assert second["holds_back"] == (
         "From now on a link named 'In a Nutshell' (case and spacing ignored), from any author's book, is held "
-        "back, unless the book's author has a live row of that name."
+        "back, unless it would join a live row of that name of the book's author (for a Hardcover link, a row "
+        "without a Hardcover id of its own)."
     )
 
 
@@ -1449,3 +1460,239 @@ def test_a_name_that_another_row_of_the_same_author_already_answers_to_refuses()
     links = {uid(1): (stored(1, 1),), uid(2): (stored(2, 2),)}
     with pytest.raises(PlanError, match="merge"):
         rulings_only(works, series, links, name_ruling("hardcover:9000", "A Tide of Lies"))
+
+
+# --- the second independent review of PR #329 ---------------------------------------------------------------
+
+
+@pytest.mark.parametrize("the_foo_first", [True, False], ids=["the_foo_first", "foo_first"])
+def test_the_report_and_the_plan_agree_on_a_held_back_name_whatever_the_order_of_hardcovers_series(the_foo_first):
+    """A: a dismissed id-less "Foo"; Hardcover files the book under "The Foo" (556) and "Foo"
+    (555), both of key "foo". The first version listed "Foo" as held back and, in one order,
+    still created and linked a "Foo" row for 555. Held back in both orders, and the next run
+    with the same file plans nothing."""
+    works = {uid(1): work("Book One")}
+    series = [row(1, "Foo", "foo", None, not_a_series=True)]
+    listed = [raw(556, "The Foo", 1), raw(555, "Foo", 2)]
+    if not the_foo_first:
+        listed.reverse()
+
+    plan = with_answers(works, {uid(1): found(*listed)}, series)
+
+    (created,) = plan.sections["series_created"]
+    assert (created["name"], created["hardcover_series_id"]) == ("The Foo", 556)
+    assert plan.operations() == sorted(
+        [
+            ("create_series", created["series_id"], "556|foo|The Foo", "-"),
+            ("link", uid(1), created["series_id"], "556|foo|The Foo", "1|-|1|single|hardcover|-"),
+        ]
+    )
+    assert plan.report_only["held_back_not_a_series"] == [
+        {"work_id": uid(1), "title": "Book One", "series_id": sid(1), "series": "Foo"}
+    ]
+    (linked,) = plan.sections["works_linked"]
+    assert sorted(link["operation"] for link in linked["links"]) == ["link", "not_a_series"]
+    assert {r.hardcover_series_id for r in plan.after.series} == {None, 556}
+    assert again(plan).operations() == []
+    assert again(plan).report_only["held_back_not_a_series"] == plan.report_only["held_back_not_a_series"]
+
+
+def _merged_glass():
+    """Hardcover's "Glass Saga" (500, row 1) merged into "Glassy" (600, row 2): the catalog
+    after the merge line `merge hardcover:500 into hardcover:600` was applied."""
+    works = {uid(1): work("Book"), uid(2): work("Other")}
+    series = [row(1, "Glass Saga", "glass", 500), row(2, "Glassy", "glassy", 600)]
+    merge = merge_ruling("hardcover:500", "hardcover:600")
+    applied = rulings_only(works, series, {uid(2): (stored(2, 2),)}, merge)
+    return applied.after, merge
+
+
+@pytest.mark.parametrize(
+    ("corrections", "rulings", "first", "second"),
+    [
+        (
+            (sb.Correction(sb.SET, uid(1), sid(1), "1"), sb.Correction(sb.SET, uid(1), sid(2), "3")),
+            (),
+            f"set {uid(1)} {sid(1)} 1",
+            f"set {uid(1)} {sid(2)} 3",
+        ),
+        (
+            (sb.Correction(sb.SET, uid(1), sid(1), "1"), sb.Correction(sb.REMOVE, uid(1), sid(2))),
+            (),
+            f"set {uid(1)} {sid(1)} 1",
+            f"remove {uid(1)} {sid(2)}",
+        ),
+        (
+            (),
+            (link_ruling(uid(1), 500, "1", "Glass Saga"), link_ruling(uid(1), 600, "2", "Glassy")),
+            f"link {uid(1)} hardcover:500 1 Glass Saga",
+            f"link {uid(1)} hardcover:600 2 Glassy",
+        ),
+        (
+            (sb.Correction(sb.SET, uid(1), sid(2), "2"),),
+            (link_ruling(uid(1), 500, "1", "Glass Saga"),),
+            f"set {uid(1)} {sid(2)} 2",
+            f"link {uid(1)} hardcover:500 1 Glass Saga",
+        ),
+    ],
+    ids=["two_sets", "set_and_remove", "two_links", "set_and_link"],
+)
+def test_two_lines_for_one_work_that_reach_one_row_through_a_merge_refuse_the_file(corrections, rulings, first, second):
+    """B: after a merge, a standing line naming the merged row and a new line naming the
+    survivor, for the same work, are two words on one link. Accepted, they planned opposite
+    operations on every run (add then remove; correct to 1 then to 3) and never settled."""
+    catalog, merge = _merged_glass()
+
+    with pytest.raises(PlanError) as refused:
+        sb.plan_backfill(catalog, sb.PlanInputs((), corrections, sb.CORRECTIONS_ONLY, (merge, *rulings)))
+
+    message = str(refused.value)
+    assert first in message and second in message and sid(2) in message
+    # The early check refuses the same file before any source is asked.
+    with pytest.raises(PlanError, match="more than one line"):
+        sb.check_operator_file(catalog, corrections, (merge, *rulings), sb.LINKS)
+
+
+def test_two_lines_that_meet_on_one_row_once_the_files_own_merge_is_planned_refuse_the_file():
+    """B, before the merge is applied: the two `link` lines name two rows, and the same file
+    merges one into the other. The next run would refuse; this one does, before anything."""
+    works = {uid(1): work("Book"), uid(2): work("Other"), uid(3): work("Third")}
+    series = [row(1, "Glass Saga", "glass"), row(2, "Glassy", "glassy", 600)]
+    links = {uid(2): (stored(2, 2),), uid(3): (stored(1, 3, source=TITLE_LABEL),)}
+    rulings = (
+        link_ruling(uid(1), None, "1", "Glass Saga"),
+        link_ruling(uid(1), 600, "1", "Glassy"),
+        merge_ruling(sid(1), "hardcover:600"),
+    )
+
+    with pytest.raises(PlanError, match="more than one line"):
+        rulings_only(works, series, links, *rulings)
+    # Without the merge the two lines are about two rows, and the file is planned.
+    assert sorted(kinds(rulings_only(works, series, links, *rulings[:2]))) == ["add_operator_link"] * 2
+
+
+def test_a_line_through_a_merged_row_alone_settles_after_one_apply():
+    """B's settled form: one line per link, through the merged row's id. One apply, then the
+    same file plans nothing."""
+    catalog, merge = _merged_glass()
+    inputs = sb.PlanInputs((), (sb.Correction(sb.SET, uid(1), sid(1), "1"),), sb.CORRECTIONS_ONLY, (merge,))
+
+    plan = sb.plan_backfill(catalog, inputs)
+
+    assert kinds(plan) == ["add_operator_link"]
+    assert plan.sections["corrections"][0]["via_merged_row"] == sid(1)
+    assert plan.after.links[uid(1)] == (replace(stored(2, 1, source=OPERATOR), position_text="1"),)
+    later = again(plan)
+    assert later.operations() == []
+    assert [e["operation"] for e in later.sections["corrections"]] == ["already_in_force"]
+
+
+def _hollow():
+    """Hardcover's "Hollow Kings Saga" (500, row 1) and a label's id-less "The Hollow Crown"
+    (row 2) of the same author: one series stored twice."""
+    works = {uid(1): work("A"), uid(2): work("B")}
+    series = [row(1, "Hollow Kings Saga", "hollow kings", 500), row(2, "The Hollow Crown", "hollow crown")]
+    links = {uid(1): (stored(1, 1),), uid(2): (stored(2, 2, source=TITLE_LABEL),)}
+    return works, series, links
+
+
+NAME_500 = name_ruling("hardcover:500", "The Hollow Kings")
+MERGE_500 = merge_ruling("hardcover:500", sid(2))
+
+
+def test_a_name_line_through_an_id_the_id_less_survivor_took_settles_in_one_apply():
+    """C: `name hardcover:500` was applied, then 500's row is merged into the id-less row 2,
+    which takes 500 as its own id. The first version decided "through a merge" by comparing
+    500 with the survivor's own id, so the run after the merge renamed the survivor to the
+    merged row's name and marked it owner-named. It must plan nothing, from then on."""
+    works, series, links = _hollow()
+    named = rulings_only(works, series, links, NAME_500)
+    assert kinds(named) == ["name_series"]
+
+    merged = sb.plan_backfill(named.after, sb.PlanInputs((), (), sb.CORRECTIONS_ONLY, (NAME_500, MERGE_500)))
+
+    assert kinds(merged) == ["merge_move_link", "merge_series"]
+    assert entries(merged) == ["already_in_force", "merge_series"]
+    survivor = rows_after(merged)[sid(2)]
+    assert (survivor.name, survivor.hardcover_series_id, survivor.owner_named) == ("The Hollow Crown", 500, False)
+    # The id it took is recorded as one a merge brought in: what makes the line stable.
+    assert (survivor.alias_hardcover_ids, survivor.merged_ids) == ((500,), (UUID(sid(1)),))
+    assert survivor.alias_keys == ("hollow kings",)
+    later = again(merged)
+    assert later.operations() == []
+    assert entries(later) == ["superseded_by_merge", "merge_in_force"]
+    assert rows_after(later)[sid(2)] == survivor
+
+
+def test_a_name_and_a_merge_written_together_settle_in_one_apply():
+    """C, both lines new in one file: the name is planned on row 1 (kinds run name before
+    merge), the merge folds it into row 2, and the same file then plans nothing."""
+    works, series, links = _hollow()
+
+    plan = rulings_only(works, series, links, NAME_500, MERGE_500)
+
+    assert kinds(plan) == ["merge_move_link", "merge_series", "name_series"]
+    assert rows_after(plan)[sid(2)].name == "The Hollow Crown"
+    later = again(plan)
+    assert later.operations() == [] and entries(later) == ["superseded_by_merge", "merge_in_force"]
+
+
+@pytest.mark.parametrize(
+    ("ruling", "planned"),
+    [
+        (not_a_series("hardcover:500"), ["merge_in_force", "superseded_by_merge"]),
+        (restore_ruling("hardcover:500"), ["superseded_by_merge", "merge_in_force"]),  # restore runs first
+    ],
+)
+def test_a_dismissal_or_restore_through_an_id_the_survivor_took_is_superseded(ruling, planned):
+    works, series, links = _hollow()
+    merged = rulings_only(works, series, links, MERGE_500)
+
+    plan = sb.plan_backfill(merged.after, sb.PlanInputs((), (), sb.CORRECTIONS_ONLY, (MERGE_500, ruling)))
+
+    assert plan.operations() == [] and entries(plan) == planned
+
+
+def test_a_link_through_an_id_the_id_less_survivor_took_says_it_went_through_the_merge():
+    works, series, links = _hollow()
+    merged = rulings_only(works, series, links, MERGE_500)
+    works = {**works, uid(3): work("C")}
+
+    plan = sb.plan_backfill(
+        sb.Catalog(works, merged.after.series, merged.after.links),
+        sb.PlanInputs((), (), sb.CORRECTIONS_ONLY, (MERGE_500, link_ruling(uid(3), 500, "3", "Hollow Kings Saga"))),
+    )
+
+    link_entry = next(e for e in plan.sections["rulings"] if e["kind"] == sb.LINK_RULING)
+    assert (link_entry["series_id"], link_entry["via_merged_id"]) == (sid(2), True)
+    assert again(plan).operations() == []
+
+
+@pytest.mark.parametrize(
+    ("corrections", "rulings"),
+    [
+        ((), (link_ruling(uid(1), 500, "1", "Glass Saga"),)),
+        ((sb.Correction(sb.SET, uid(1), sid(1), "1"),), ()),
+    ],
+    ids=["a_link_line", "a_set_line"],
+)
+def test_a_file_that_links_a_work_to_a_row_it_merges_into_a_row_it_dismisses_refuses(corrections, rulings):
+    """D: `link w hardcover:500`, `merge hardcover:500 into hardcover:600` and `not_a_series
+    hardcover:600`. The first version took it: the apply added the owner's link, moved it,
+    then deleted it, and every later run of the file refused. Refused up front."""
+    works = {uid(1): work("Book"), uid(2): work("Other")}
+    series = [row(1, "Glass Saga", "glass", 500), row(2, "Glassy", "glassy", 600)]
+    rulings = (*rulings, merge_ruling("hardcover:500", "hardcover:600"), not_a_series("hardcover:600"))
+
+    with pytest.raises(PlanError, match="links a work to series row .* and rules it not a series"):
+        rulings_only(works, series, {uid(2): (stored(2, 2),)}, *rulings, corrections=corrections)
+
+
+def test_the_state_of_a_row_in_a_rulings_token_includes_the_rows_merged_into_it():
+    """F: `row_state` is what a ruling's token holds of a row; a merge committed since the
+    review (the row absorbed another) must change it."""
+    plain = row(2, "Glassy", "glassy", 600)
+    absorbed = replace(plain, merged_ids=(UUID(sid(1)),))
+
+    assert sb.row_state(plain) == "600|glassy|Glassy|-|-|-|-|-"
+    assert sb.row_state(absorbed) == f"600|glassy|Glassy|-|-|{sid(1)}|-|-"

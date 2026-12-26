@@ -894,6 +894,30 @@ def test_a_live_row_of_the_authors_answering_to_the_name_wins_over_a_dismissed_o
     assert (adopt.series_id, adopt.hardcover_series_id, add) == (live.id, 300, AddLink(live.id, found))
 
 
+@pytest.mark.parametrize("hardcover_first", [True, False], ids=["the_foo_first", "foo_first"])
+def test_a_dismissed_id_less_name_is_held_back_whatever_order_hardcover_lists_the_series(hardcover_first):
+    """The second review of PR #329 (A): a dismissed id-less "Foo", and Hardcover files the
+    book under "The Foo" (556) and "Foo" (555), both of key "foo". The row created for 556 in
+    this very call must not let 555 through: it is not a row 555 would be written to (it has
+    a Hardcover id of its own), and asking the rows planned a moment earlier made the answer
+    depend on the order of the links. Held back either way, and still once 556 is stored."""
+    dismissed = ruled(1, "Foo", not_a_series=True, authors=())
+    the_foo, foo = hc("The Foo", 1, 556), hc("Foo", 2, 555)
+    links = [the_foo, foo] if hardcover_first else [foo, the_foo]
+
+    ops = service.plan_writes(catalog(dismissed, authors=WIGHT), links, new_id=_ids())
+
+    assert ops == [CreateSeries(UUID(int=100), "The Foo", "foo", 556, None), AddLink(UUID(int=100), the_foo)]
+    stored_556 = ruled(100, "The Foo", hardcover_id=556, authors=WIGHT)
+    assert service.ruled_out_row([dismissed, stored_556], foo, WIGHT) == dismissed
+    assert (
+        service.plan_writes(
+            catalog(dismissed, stored_556, links=[stored(stored_556, 1)], authors=WIGHT), links, new_id=_ids()
+        )
+        == []
+    )
+
+
 def test_the_name_comparison_ignores_case_and_spacing_only():
     assert service.same_plain_name("  Book  Shots ", "book shots")
     assert not service.same_plain_name("The BookShots", "BookShots")
@@ -1032,6 +1056,89 @@ def test_a_row_dismissed_while_the_writer_waited_gets_no_link(monkeypatch, caplo
     assert f"series links not stored for work {WORK}" in caplog.text and "ruled not a series" in caplog.text
     # The re-check runs after the writer holds the tables for writing (the apply's lock blocks it).
     assert str(service.LOCK_FOR_WRITES) in [call[0] for call in session.calls]
+
+
+def test_a_write_that_plans_nothing_takes_no_table_lock(monkeypatch):
+    """The second review of PR #329 (G): a book whose links are all stored already plans
+    nothing, and must not wait behind a links backfill apply for a lock it will not use."""
+    cradle = row(8, "Cradle", hardcover_id=2001)
+    monkeypatch.setattr(service, "tables_exist", lambda s: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda s: True)
+    monkeypatch.setattr(service, "load_catalog", lambda s, work_id, links: catalog(cradle, links=[stored(cradle, 1)]))
+    monkeypatch.setattr(service, "dismissed_rows", lambda *a: pytest.fail("asked again with nothing to write"))
+    monkeypatch.setattr(service, "apply_writes", lambda *a: pytest.fail("applied an empty plan"))
+    session = _Session()
+
+    result = service.write_work_links(session, WORK, [hc("Cradle", 1, 2001)])
+
+    assert result == service.WriteResult()
+    # The key lock only: no lock timeout set, no table lock.
+    assert [call[0] for call in session.calls] == ["SELECT pg_advisory_xact_lock(:namespace, hashtext(:key))"]
+
+
+class _CatalogSession:
+    """Answers `load_catalog`'s reads: the work's stored links, the candidate rows, their
+    authors and the work's authors; records each statement's SQL."""
+
+    def __init__(self, stored_links: list, rows: list):
+        self.stored_links, self.rows, self.sql = stored_links, rows, []
+
+    def execute(self, statement):
+        sql = _sql(statement)
+        self.sql.append((sql, statement.compile(dialect=postgresql.dialect()).params))
+        result = MagicMock()
+        if sql.startswith("SELECT work_series.work_id"):
+            result.all.return_value = self.stored_links
+        elif sql.startswith("SELECT series.id, series.name"):
+            result.all.return_value = self.rows
+        elif sql.startswith("SELECT work_series.series_id, authors.name"):
+            result.all.return_value = [(r.id, "Will Wight") for r in self.rows]
+        else:
+            result.scalars.return_value = ["Will Wight"]
+        return result
+
+
+def test_the_live_read_loads_the_row_of_the_works_operator_link_so_its_stand_in_fires():
+    """The second review of PR #329 (E): the owner's `link` made "Ember Vow Duet"; the book's
+    label "Ember Vow" has another key (the key drops no trailing Duet), so the rows read by id
+    or key never held the operator's row and the live writer made a second row beside it.
+    The read now also loads the rows of the work's operator links, and only those."""
+    duet_id, other_id = UUID(int=7), UUID(int=9)
+
+    def link_row(series_id, source):
+        return MagicMock(
+            work_id=WORK,
+            series_id=series_id,
+            position=Decimal(1),
+            position_end=None,
+            is_compilation=False,
+            source=source,
+            agreed_with=None,
+        )
+
+    duet = MagicMock(
+        id=duet_id,
+        match_key="ember vow duet",
+        alias_keys=[],
+        hardcover_series_id=4521,
+        alias_hardcover_ids=[],
+        owner_named_at=EARLY,
+        not_a_series_at=None,
+        created_at=EARLY,
+    )
+    duet.name = "Ember Vow Duet"
+    session = _CatalogSession([link_row(duet_id, OPERATOR), link_row(other_id, HARDCOVER)], [duet])
+    vow = label("Ember Vow", 1)
+
+    found = service.load_catalog(session, WORK, [vow])
+
+    candidate_sql, params = next((sql, p) for sql, p in session.sql if sql.startswith("SELECT series.id, series.name"))
+    assert candidate_sql.endswith("OR series.id IN (__[POSTCOMPILE_id_1])")
+    assert params["id_1"] == [duet_id]
+    assert [r.id for r in found.series] == [duet_id]
+    assert service.plan_writes(found, [vow], new_id=_ids()) == []
+    # With no operator link the statement is the one it always was.
+    assert "series.id IN" not in _sql(service.candidate_series_statement(hardcover_ids=[1], keys=["a"]))
 
 
 def test_the_lock_for_writes_and_the_recheck_are_these():
