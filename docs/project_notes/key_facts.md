@@ -944,7 +944,10 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `librarian-eval readers preflight` (`evals/preflight.py`). The case set is 62 cases, 76
   message steps, hash `ddcb76043e20`. Both comparison configurations cap a run at $9 (the
   owner's approval of 2026-12-26; ADR-108).
-- **The comparison has not been run.** Each step below needs the owner's go-ahead. Steps 1 to 6
+- **The comparison `reader-profile-1` ran on 2026-12-26** from `5f94d53` (ADR-108 has the
+  result: `constraints_in_picks` +16.7 pts, within noise at the edge; nothing worse beyond
+  noise). The switch stays off in production until the owner decides. The steps below are
+  how it was run. Each step needs the owner's go-ahead. Steps 1 to 6
   are free and use the LOCAL eval template only (never production: the runs use the template,
   so that is where the readers and the catalog must be checked). Steps 7 and 9 cost money.
   Start every command as `uv run librarian-eval`, never from Python: only then is `.env`

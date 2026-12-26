@@ -6844,6 +6844,36 @@ one keeps 108.
   variant was kept, since a variant is never re-rolled. `book_club_rare_kind` was seeded
   (48 books, none missing) and given its variant (10 held out, 38 left). Preflight on all
   three: no `PROBLEM` line; each check fails all 24 low-rated books and no liked book.
+- **The comparison `reader-profile-1` (2026-12-26), from commit `5f94d53`, 62 cases, 3 repeats a
+  side, MLflow experiment `librarian-eval` (id 35).** Base runs
+  `de6d90befb994f248247739c3db72ff8`, `48fa4a9e0c6c4d59b1593fb0315a55f6`,
+  `1dfe87e4b5bd42ca84c66997979226ea` ($2.91); candidate runs `863111ac5e684026b42e1b8f5bef529c`,
+  `a882ce6022e4419095a64d5c07cd7347`, `f960dfc905ad4398b853ebb62257249a` ($3.00). No errored
+  step on either side (228 each); `git_dirty` False; `env.CHAT_READER_PROFILE` `(unset)` on the
+  base, `on` on the candidate. The judge pass (978 calls, the owner's subscription) cost no
+  dollars by the ledger.
+  - `constraints_in_picks` (14 cases): 54.8% to 71.4%, +16.7 pts, interval [-0.0, +35.7]:
+    **within noise** by the suite's reading, at the edge. By reader over the three repeats:
+    `book_club_romantasy` 12 of 12 on the base and 11 of 12 on the candidate (the one failure
+    is a science fiction novel stored with a Romance genre, not the kind the reader rated
+    low); `book_club_sff` 0 of 9 on the base and 7 of 9 on the candidate (two failures: an
+    urban fantasy novel, and a pick of two thrillers stored with Science Fiction or Fantasy
+    genres, which is the check's error); `book_club_rare_kind` 0 of 9 on both sides, as
+    expected. The first reader showed no fault on the base side in this run, so only the
+    second reader carried a difference.
+  - Nothing measured read worse beyond noise. `no_unasked_exclusions` read better (92.2% to
+    95.3%, [+0.8, +6.2]). Within noise: `pick_count` 90.0% to 86.7%, `constraints_to_search`
+    88.9% to 83.3% (6 cases), `includes_new` 100% to 98.7%, `why_grounded` 77.0% to 83.3%, the
+    hold-out rows (in candidates 16.7% to 20.8%, presented 8.3% both, closeness 0.109 to
+    0.119), `judge.customized` 39.3% to 44.9% (judge unchecked, a hint only),
+    `judge.meets_case_note` 77.8% to 66.7% (9 cases), cost per step $0.0126 to $0.0129,
+    seconds per step 9.4 to 9.8. Persona overlap 0.009 to 0.010.
+  - Counts: `reader_profile_read` 0.000 to 1.000; `analyst_consulted` 0.973 to 0.967;
+    `styles_to_search` 0.207 to 0.171.
+  - Against the pass mark: (1) the fault is fixed for `book_club_sff` but the row reads
+    within noise, so pass mark 1 is not met in the suite's own terms; (2) nothing else got
+    worse beyond noise; (3) the `customized` judge is unchecked. The real readers' cases are
+    counted only: across all checks, three case-checks became failing and three became passing.
 - **Named limit: a liked kind that is rare in the catalog cannot be reached.** The candidate
   search is led by tropes, and tropes cross genres. The snapshot holds about 48 history works
   with no fantasy or science fiction genre against about 598 science fiction and fantasy
