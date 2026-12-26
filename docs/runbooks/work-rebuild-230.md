@@ -17,10 +17,23 @@ shares.
   source; the apply re-plans from the answers recorded in the report and makes no request to
   any source. The queue step sends Cloud Tasks only, through the app's own enqueue.
 
-> **NOT REHEARSED (2026-12-25, written with the tool).** Nothing in this runbook has been run
-> by an operator, against any database, any live source or any queue.
+> **Section 1 REHEARSED on 2026-12-26 (UTC) on a throwaway local copy; nothing after it has
+> run against prod.** What was executed, by an operator, from the main checkout at `8fd928f`:
+> a fresh eval catalog snapshot of prod (`db snapshot --dry-run`, `--yes`, `db restore`:
+> catalog tables only), a copy `rebuild_rehearsal` of it, the dry run on the copy (17 works, live
+> Hardcover, Google Books and Open Library on the key production shares), the apply on the copy
+> pinned to the printed SHA-256, section 5's verify snippet against the copy, a second dry run
+> with the same checkpoint, and dropping the copy and the new template. What was printed and
+> measured is under section 1, "As it was run on 2026-12-26".
 >
-> Executed by the author, on a Windows host with no database and no network source:
+> NOT executed, anywhere: sections 2 to 7 against prod (dry run, apply, verify, queue); the
+> queue step against any database (with the queue settings unset it refuses, `the queue is not
+> configured`: read in the code, not run); a deep pass or edition fill on a rebuilt work; the
+> undo; the `twin` and `pending_merge` classes on live data (the snapshot has no
+> `detected_duplicates` rows and no twin among these works); `kept` counts other than zero (the
+> copy has no reader rows); a refusal on drift against a real catalog.
+>
+> Executed by the author before the rehearsal, on a Windows host with no database and no network source:
 > - the unit tests (`test/unit/test_work_rebuild.py`, 137 tests): planning, the safeguard (a thin
 >   record, another edition and its override, a twin, a work waiting for a merge, a format-less edition),
 >   drift in every reviewed field, the report's hash and its refusals, the input file, the
@@ -36,10 +49,8 @@ shares.
 > edited report (unhashed edit, display-only edit, answer edit with its hash recomputed), a twin
 > and a pending merge, and the queue, against Postgres with fake sources.
 >
-> NOT executed, anywhere: every command below; the tool against live Hardcover, Google Books
-> or Open Library; the apply's locks and timings on a real catalog; the queue step against
-> Cloud Tasks; a deep pass or edition fill on a rebuilt work; the undo. Read each command
-> before running it and stop at the first output that is not what the step says to expect.
+> Read each command before running it and stop at the first output that is not what the step
+> says to expect.
 
 ## What is planned and what is only reported
 
@@ -91,7 +102,12 @@ Arithmetic from the code, not measured.
   shared with production; at the default pace (`--request-interval 3`, at least 2) the dry
   run takes 20 a minute while it asks (30 at the floor), leaving production 40. Seventeen
   works with one credit each: 34 Hardcover requests (at worst 68), about 2 minutes of
-  asking (at worst 4).
+  asking (at worst 4). Open Library makes 1 request, not 2, for a credit its search finds
+  nothing for.
+- **Measured** (rehearsal, 2026-12-26): the 17 works of GH #230 carry 21 Author credits (four
+  works have two). Hardcover 42, Google Books 21, Open Library 39 (3 credits found nothing
+  there); 2 minutes 17 seconds from start to report, at `--request-interval 3`. No 429 and no
+  key error.
 - **Apply**: no request, no model. One transaction of a few statements per work.
 - **Queue**, what the tasks then cost:
   - each edition fill: Hardcover 2 requests (at worst 18), and for an audiobook one grounded
@@ -212,6 +228,61 @@ queue step against the copy: there is no queue for it (with the four queue setti
 refuses, `the queue is not configured`). Drop the copy and, if the snapshot's template was
 made for this, the template too (`series-links-backfill.md` §1 says why).
 
+### As it was run on 2026-12-26
+
+On a Windows host, local Postgres in the compose container, from the main checkout's own venv,
+as `series-links-backfill.md` §1 was run:
+- The template: `db snapshot --dry-run`, `db snapshot --yes`, `db restore --snapshot 20261226`
+  (the eval suite, `key_facts.md`). The dry run listed the same 22 catalog tables as every
+  snapshot, no reader table. The copy:
+  `docker exec agentic_librarian_db sh -c 'createdb -U "$POSTGRES_USER" -T eval_base_20261226 rebuild_rehearsal'`.
+- No `DATABASE_URL` was typed. The tool was started as
+  `DATABASE_URL= POSTGRES_HOST=localhost POSTGRES_PORT=5432 POSTGRES_DB=rebuild_rehearsal .venv/Scripts/python scripts/rebuild_work_details.py ...`,
+  so the user, the password and the Hardcover and Google Books keys came from the checkout's
+  `.env`, which the tool loads. The URL in the block above carries no password; it was not tried.
+- **The dry run prints its database only at the end, after its requests.** Check where it
+  resolves before the first run, with the same environment:
+  `python -c "from agentic_librarian.db.session import DatabaseManager; from agentic_librarian.etl.work_rebuild import database_label; print(database_label(DatabaseManager().engine))"`
+  (it printed `localhost:5432/rebuild_rehearsal`). The apply prints `Database:` before it writes.
+- The works file was written from a read-only query on the copy (title, plus the author for
+  "Relentless", which has a second work by another author), after checking each work's Author
+  credits against the list.
+
+Printed, against what this section says to expect:
+- Dry run: `Asking about 17 works (0 answers kept ...)`, `Hardcover requests at most 84, one every
+  3.0 s.`, one progress line a work, then the summary: `rebuild: 10`, `thin_record: 4`,
+  `possible_other_edition: 1`, `already_matches: 1`, `not_found: 1`; 85 trope links, 38 work and 1
+  edition style tag links, 10 work and 1 edition scout records, 10 editions and 2 narrator
+  links to delete; 2 works with a field cleared (moods); no `PROBABLY THE SAME BOOK`. The
+  console also shows the Hardcover scout's own `took an edition with no language, as a
+  fallback` lines (on stderr, so they can print above the first line); they are not errors.
+- Apply: `Database: localhost:5432/rebuild_rehearsal`, `APPLIED:` with `works_rebuilt: 10`
+  (equal to `summary.by_class.rebuild`), `trope_links_deleted: 85`, `work_style_rows_deleted: 48`,
+  `editions_cleared: 10`, `narrator_links_deleted: 2`, `edition_style_rows_deleted: 2`,
+  `author_profiles_recomputed: 12`; about 20 seconds including start-up.
+- Verify: section 5's snippet passed as written for all 10 (year and tags equal to
+  `details.*.new`, `deep_pass_due` true, no trope link, no style row, every edition kept with
+  every detail empty and no narrator). The description was also compared, by hash, with
+  `details.description.new`: equal for all 10. The 7 works left alone were unchanged in every
+  column checked. Row counts of every table, before and after: only `work_tropes` (−85),
+  `work_style_tags` (−38), `edition_style_tags` (−1), `style_scout_records` (−11),
+  `edition_narrators` (−2) and `author_style_tags` (+14) changed. The last is the recompute of
+  the 12 authors' blended profiles (expected; it can go up or down: here two authors gained 7
+  tags each). The snippet does not count edition style tag links: count them as well.
+- Second dry run: `Asking about 0 works (17 answers kept ...)`, no request, the checkpoint's
+  bytes unchanged, the 10 rebuilt works `already_matches` (11 with the one that already
+  matched), nothing planned. Its report-only lists are empty (`contributor_differences` 3 → 0,
+  `series_links_kept` 6 → 0): they are built only for planned works, so read them in the report
+  that is applied.
+- Dropped: `rebuild_rehearsal` and `eval_base_20261226` (the eval suite uses the newest
+  template, and a new one has no eval readers). The snapshot files stay under
+  `~/.shelfwright-eval/snapshots/20261226/`; `db restore` without `--snapshot` would now pick it.
+
+For the prod dry run from the WSL clone, the checkpoint is the file written here
+(`data/reports/work-rebuild-answers.jsonl` in the checkout the rehearsal ran from): copy it into
+the checkout that is mounted, or mount that checkout, and its first line names
+`localhost:5432/rebuild_rehearsal` for `--accept-checkpoint-database`.
+
 The rehearsal's answers are real requests on the same key and are not wasted: the copy holds
 the same works under the same ids, so the prod dry run reuses them with
 `--accept-checkpoint-database "$REHEARSAL_DB"`. An answer is used only for a work with the
@@ -262,11 +333,17 @@ For each work, in `works[]`:
   lines unless the tropes are known to be the other book's. The test misses one book
   described in other words, and can join two blurbs that share stock phrases.
 - **`thin_because`** (class `thin_record`): which condition failed. Such a work is left
-  alone; if the fresh record is still right, it needs a richer source, not this tool.
-  Hardcover can hold a second, bare record of the same book by the same author, titled
-  exactly as asked; when its search entry carries ISBNs the lookup cannot tell it from a new
-  release and picks it over the fuller, subtitled record ("Whirlwind" by John Ferling, PR
-  #331). Check a thin record for that before ruling on it.
+  alone; if the fresh record is still right, it needs a richer source, not this tool. When
+  Hardcover is not behind the credit, `Hardcover's own record has no real description` is
+  listed too, even when Hardcover answered with a full record of another book: read `sources`
+  for what it answered. In the rehearsal, run before the same-title fix (PR #331), that was
+  the usual cause: for "Instinct", "Relentless" and "Whirlwind" Hardcover's search answered
+  with the other same-titled book (the one whose details the work holds, or its sequel), and
+  the guard refused it. Since the fix the lookup finds the asked author's book, with one
+  limit: Hardcover can hold a second, bare record of the same book by the same author,
+  titled exactly as asked; when its search entry carries ISBNs the lookup cannot tell it
+  from a new release and picks it over the fuller, subtitled record ("Whirlwind" by John
+  Ferling). Check a thin record for that before ruling on it.
 - **`twins`** / **`pending_merge_with`** (classes `twin`, `pending_merge`): run the works
   merge (`works-merge.md`) on the pair first, then plan again.
 - **`chosen_credit`, `sources_behind_it`, `sources`**: which credit it was found under, which
