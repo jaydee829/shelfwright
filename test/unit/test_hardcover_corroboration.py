@@ -345,3 +345,21 @@ def test_lookup_by_isbn_sends_nothing_for_an_isbn_that_is_not_an_english_isbn_13
 
     assert scout.lookup_by_isbn("9783748087328", TITLE, author=AUTHOR) == {}
     assert sent == []
+
+
+def test_the_lookup_by_isbn_works_when_the_caller_names_the_edition_it_holds():
+    """PR #331 review (Codex): a caller that passes `isbn` (the narrator repair names the
+    edition it holds) reaches the second lookup with that keyword still set. It is the
+    caller's edition, for picking the edition of the book found; the book is found by the
+    other source's ISBN."""
+    scout, sent = _isbn_scout([NOVEL_HIT])
+    manager = md_scout.ScoutManager()
+    manager.register_scout(scout, priority=1)
+    manager.register_scout(GoogleBooks(NOVEL_GOOGLE), priority=2)
+    scout.search = lambda title, author, **kwargs: dict(COMIC)
+
+    found = manager.collect(TITLE, AUTHOR, "Paperback", isbn="9780000000001")
+
+    assert found[0][1]["hardcover_book_id"] == 77104
+    assert found[0][1]["found_by_isbn"] == NOVEL_ISBN
+    assert sent[0]["variables"] == {"q": NOVEL_ISBN}

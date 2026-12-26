@@ -518,9 +518,11 @@ class HardcoverScout(APIScout):
         hit, direct_candidate = self._find_hit(title, author)
         return self._record(hit, direct_candidate, title, **kwargs)
 
-    def lookup_by_isbn(self, isbn: str, title: str, **kwargs) -> dict:
-        """The record of the Hardcover book that holds an edition with this ISBN-13, for the
-        title asked for (`ScoutManager.corroborate`, GH #230), or {} when none does.
+    def lookup_by_isbn(self, held_isbn: str, title: str, **kwargs) -> dict:
+        """The record of the Hardcover book that holds an edition with ISBN-13 `held_isbn`, for
+        the title asked for (`ScoutManager.corroborate`, GH #230), or {} when none does.
+        `kwargs` are `search`'s: an `isbn` there is the caller's own edition, used, as in
+        `search`, to pick the edition of the book found.
 
         One search for the ISBN and, when a hit holds it, the book request. Hardcover's search
         answers an ISBN it does not hold with its nearest match (live, 2026-12-25), so only a
@@ -529,7 +531,8 @@ class HardcoverScout(APIScout):
         Raises:
             SourceUnavailableError: Hardcover did not answer.
         """
-        if not self.api_key or not english_isbn(isbn):
+        isbn = english_isbn(held_isbn)
+        if not self.api_key or not isbn:
             return {}
         data = self._graphql(self._ISBN_SEARCH, {"q": isbn})
         hits = (((data.get("search") or {}).get("results") or {}).get("hits")) or []
