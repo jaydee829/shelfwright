@@ -89,11 +89,11 @@ def _key(text: str) -> str:
 
 def _genres_of(entry: str) -> Iterator[tuple[str, str | None]]:
     """Each genre an entry names, with the key of the whole entry when it names several."""
-    parts = [part.strip(" []\"'") for part in re.split("[,/]", entry)]
+    stripped = (part.strip(" []\"'") for part in re.split("[,/]", entry))
+    parts = [part for part in stripped if part]
     whole = _key(entry) if len(parts) > 1 else None
     for part in parts:
-        if part:
-            yield part, whole
+        yield part, whole
 
 
 def _asked(spelled: str, whole: str | None) -> AskedGenre:

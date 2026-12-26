@@ -120,6 +120,11 @@ def test_a_tag_that_is_no_kind_is_looked_for_when_it_is_the_whole_entry(name: st
     assert _passed_over([name]) == []
 
 
+@pytest.mark.parametrize("entry", ["Young Adult,", "/Young Adult", "[Young Adult, ]"])
+def test_a_stray_separator_does_not_make_an_entry_a_part(entry: str) -> None:
+    assert _keys([entry]) == {"Young Adult": ("youngadult",)} and _passed_over([entry]) == []
+
+
 def test_a_spelling_stored_only_as_such_a_tag_is_looked_for_there() -> None:
     assert _keys(["Young Adult Fiction"]) == {"Young Adult Fiction": ("youngadultfiction", "youngadult")}
     assert _keys(["Adulte"]) == {"Adulte": ("adulte", "adult")}
