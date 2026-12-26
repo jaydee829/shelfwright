@@ -11,7 +11,7 @@ from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
-from agentic_librarian.agents import style_tags
+from agentic_librarian.agents import genre_list, style_tags
 from agentic_librarian.agents.backends import get_backend
 from agentic_librarian.agents.metering import metered_runner, metering_conversation
 from agentic_librarian.agents.services import create_agent_mesh
@@ -131,8 +131,9 @@ async def astart_conversation(
     and then sends only the current turn instead of the seeded history. With no seeded reply
     to carry it, the id is dropped and the whole history is sent as without it."""
     if runner is None:
-        # GH #220: load the approved style tags off the loop before the sync mesh build reads them.
-        await style_tags.awarm()
+        # GH #220: load the approved style tags off the loop before the sync mesh build reads them;
+        # with genre search on, the genre list too (GH #334). Together, so one bound covers both.
+        await asyncio.gather(style_tags.awarm(), genre_list.awarm())
         runner = build_runner()
     session_id = session_id or uuid.uuid4().hex
     session = await runner.session_service.create_session(app_name=APP_NAME, user_id=user_id, session_id=session_id)

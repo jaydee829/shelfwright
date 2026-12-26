@@ -17,7 +17,7 @@ from sqlalchemy.orm import joinedload, selectinload
 # first turn on a cold instance would block the event loop (and every other request) for the
 # ADK import, and a broken import would fail each turn instead of the deploy.
 import agentic_librarian.agents.gemini_chat  # noqa: F401
-from agentic_librarian.agents import style_tags
+from agentic_librarian.agents import genre_list, style_tags
 from agentic_librarian.api import analysis, auth
 from agentic_librarian.api import availability as availability_api
 from agentic_librarian.api import imports as imports_api
@@ -118,11 +118,13 @@ async def lifespan(app: FastAPI):
     budgets.set_db_manager(shared)
     # GH #220: begin loading the chat agents' approved style tags now, through the shared
     # manager just set, so the first turn usually finds them cached. Fire-and-forget: a slow
-    # or failed load is the turn path's to handle (it falls back to the seed list).
+    # or failed load is the turn path's to handle (it falls back to the seed list). The genre
+    # list (GH #334) the same way; that does nothing with genre search off.
     try:
         style_tags.prime()
+        genre_list.prime()
     except Exception:  # noqa: BLE001 - never block or fail start-up on this
-        logger.warning("could not start loading the approved style tags at start-up", exc_info=True)
+        logger.warning("could not start loading the approved style tags or the genre list at start-up", exc_info=True)
     yield
 
 
