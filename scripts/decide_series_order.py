@@ -16,8 +16,8 @@ Apply exactly a reviewed report, refusing on any drift (calls nothing):
 
   python scripts/decide_series_order.py --apply --report <report> --expect-report-sha256 <sha>
 
-Reads DATABASE_URL and, for a dry run that asks, HARDCOVER_API_KEY and the grounded model's
-key (GEMINI_API_KEY, or AGENT_BACKEND=claude). See agentic_librarian/etl/series_order.py for
+Reads DATABASE_URL and, for a dry run that asks, HARDCOVER_API_KEY and GEMINI_API_KEY (the
+grounded model's key; the scout requires it). See agentic_librarian/etl/series_order.py for
 the rules and the gate, and docs/runbooks/series-order.md for the procedure.
 """
 

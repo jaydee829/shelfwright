@@ -1,7 +1,7 @@
 """Every write of the `series` and `work_series` tables (GH #300, ADR-104).
 
 INVARIANT: this module is the only writer of both tables (after the migration that creates
-them). A book's links reach the database through `write_work_links`; the works-merge tool
+them), except the five `order_*` columns of `series`, whose only writer is `series/order.py`. A book's links reach the database through `write_work_links`; the works-merge tool
 moves and drops a losing work's links through `move_link` and `delete_link`
 (etl/series_link_merge.py); the links backfill executes the plan it reviewed through
 `apply_planned_writes` (kind by kind, the inserts in bulk), and an operator's correction of
@@ -81,7 +81,8 @@ Residuals, named so nobody assumes otherwise:
   the id raises `SeriesWriteConflict`, which costs that book its series (persist's savepoint).
 - A link whose stored position differs from what a source says now is left as it is, and
   nothing records the difference here. The backfill's dry run is what will report it.
-- `order_*` columns are not written by anything yet: every row counts as "order matters".
+- The `order_*` columns are not written here: `series/order.py` is their only writer
+  (ADR-111). A row this module creates has no decision, which counts as "order matters".
 - `write_work_links` runs its writes under a lock timeout of `SERIES_LOCK_WAIT`. That bounds
   the wait behind the links backfill's table lock, and also the (rare) wait behind another
   writer's uncommitted row of the same series: such a book is stored without its links.

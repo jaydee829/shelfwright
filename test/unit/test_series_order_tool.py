@@ -687,3 +687,13 @@ def test_the_catalog_reads_name_their_columns():
         assert column in sql["series"]
     assert "JOIN works ON works.id = work_series.work_id" in sql["links"]
     assert "work_contributors.role = %(role_1)s" in sql["authors"] and "SELECT DISTINCT" in sql["authors"]
+
+
+def test_a_recorded_answer_whose_hardcover_id_and_answer_disagree_is_refused():
+    good = _answers(DISCWORLD_ROW, _found("discworld"), _scout(MATTERS)).to_json()
+
+    with pytest.raises(ValueError, match="disagree"):
+        so.SeriesAnswers.from_json({**good, "hardcover": None})
+    with pytest.raises(ValueError, match="disagree"):
+        so.SeriesAnswers.from_json({**good, "hardcover_series_id": None})
+    assert so.SeriesAnswers.from_json(good) == _answers(DISCWORLD_ROW, _found("discworld"), _scout(MATTERS))

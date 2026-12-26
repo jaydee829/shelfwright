@@ -75,6 +75,11 @@ Residuals, named so nobody assumes otherwise:
   when Hardcover changes. `clear` and a new run ask again.
 - A new series stored by a lookup after this tool runs has no decision ("order matters")
   until the next run of this tool (the live path, PR 2 of #300, is not built here).
+- The evidence's `model` is the configured grounding model name (`LLMScout.model_name`). With
+  `AGENT_BACKEND=claude` the call goes to Claude and that name is not the model that answered.
+- The question includes the series' Author credits in the catalog, so a book added to an
+  undecided series between two runs changes the question and the next run asks (and pays)
+  again for that series.
 """
 
 from __future__ import annotations
@@ -286,6 +291,9 @@ class SeriesAnswers:
         hardcover_id = raw.get("hardcover_series_id")
         if hardcover_id is not None and (not isinstance(hardcover_id, int) or isinstance(hardcover_id, bool)):
             raise ValueError("a recorded Hardcover id is not a number")
+        if (hardcover_id is None) != (raw.get("hardcover") is None):
+            # A series with a Hardcover id is always asked about it, and one without never is.
+            raise ValueError("a recorded series' Hardcover id and Hardcover answer disagree")
         return cls(
             canonical(raw.get("series_id"), "a recorded series"),
             hardcover_id,

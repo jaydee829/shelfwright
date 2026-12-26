@@ -360,3 +360,17 @@ def test_the_writer_refuses_what_the_rules_forbid(kwargs, message):
     arguments = {"order_matters": True, "reason": "r", "evidence": {}, **kwargs}
     with pytest.raises(order.OrderWriteError, match=message):
         order.decision_statement(SERIES, **arguments)
+
+
+def test_no_other_module_writes_the_order_columns():
+    src = Path(__file__).resolve().parents[2] / "src" / "agentic_librarian"
+    # A decision names its decider, so a write of the flag sets `order_decided_by` (or clears
+    # it); `order_matters=` alone also names fields of the order tool's own dataclasses.
+    writes = re.compile(r"\border_(decided_by|decided_at|reason|evidence)\s*=|values\([^)]*\border_matters\b")
+    found = sorted(
+        str(path.relative_to(src)).replace("\\", "/")
+        for path in src.rglob("*.py")
+        if writes.search(path.read_text(encoding="utf-8"))
+    )
+
+    assert found == ["series/order.py"]
