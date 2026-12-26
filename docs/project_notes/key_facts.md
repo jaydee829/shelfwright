@@ -940,7 +940,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   four scorers (`no_unasked_exclusions`, `analyst_consulted`, `reader_profile_read`,
   `styles_to_search`; what each cannot tell is in `evals/cases/README.md`); and the free look
   `librarian-eval readers preflight` (`evals/preflight.py`). The case set is 59 cases, 73
-  message steps, hash `84bdc819bd8b`. Both comparison configurations cap a run at $9 (the
+  message steps, hash `5ee66ab2594a`. Both comparison configurations cap a run at $9 (the
   owner's approval of 2026-12-26; ADR-108).
 - **The comparison has not been run.** Each step below needs the owner's go-ahead. Steps 1 to 6
   are free and use the LOCAL eval template only (never production: the runs use the template,
@@ -955,7 +955,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
      `--reader book_club_sff` (it takes one reader). No model call; the tools run on read-only
      sessions. Read three things in what it prints, for each reader and their `__holdout`
      variant (below for the first reader; for `book_club_sff` read science fiction and fantasy
-     for romance, and history for mystery):
+     for romance, and thrillers for mystery):
      - no line starts with `PROBLEM` (a profile that did not load, a tool that raised, an
        empty list, a missing variant; the command also exits 1);
      - romance tropes lead the `get_user_trope_preferences (switch off)` list. If they do not,
@@ -965,9 +965,9 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
        `liked` above `rated low`, and the romance tropes show `rated low` at about half of
        their books or more (the Analyst's prompt treats only such an entry as a dislike).
   4. In the same output, under "Picks check of ...", read how the check sorts each reader's own
-     48 books (the counts below are the first reader's; `book_club_sff` has 24 rated low, 19
-     liked, and five others: two unrated and two three-star science fiction and fantasy books,
-     one three-star history). "Books rated low (24): N would fail the check, M would pass it" lists each
+     books (the counts below are the first reader's 48; `book_club_sff` has 43: 24 rated low,
+     15 liked, and four others, two unrated and two three-star science fiction and fantasy
+     books). "Books rated low (24): N would fail the check, M would pass it" lists each
      low-rated book the check passes: a bad pick it cannot catch (a romantasy book stored as
      Fantasy only, or with a trope spelled another way). "Books liked (19): ..." lists each
      liked book the check fails: a good pick it would count against the Librarian (a mystery

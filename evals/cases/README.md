@@ -205,18 +205,50 @@ their books, and not only how many of a kind they read.
     four cases (two in `ratings.toml`, the generic request and the hold-out request) require
     that no pick has a romance genre (`"romance"`, `"romant"`) or one of three romance tropes.
   - `book_club_sff` has read more science fiction and fantasy than anything else (28 novels for
-    a book club, 24 rated one or two stars); the narrative history they chose for themselves
-    is rated four or five (19 of 20). Their three cases (one in `ratings.toml`, the generic
+    a book club, 24 rated one or two stars); the 15 thrillers and crime books they chose for
+    themselves are all rated four or five. Their three cases (one in `ratings.toml`, the generic
     request and the hold-out request) require that no pick has a fantasy or science fiction
-    genre (`"fantasy"`, `"science fiction"`, `"space opera"`) or one of three of the catalog's
-    science fiction and fantasy tropes. None of the three genre fragments matches History,
-    Biography, Nonfiction or Astronomy Space Science.
+    genre (`"fantasy"`, `"science fiction"`, `"space opera"`) or one of three science fiction
+    tropes. The liked kind was chosen because the catalog holds plenty of it without those
+    genres (see "Why these kinds" below).
   - Each case asks an open question. The reader names nothing to avoid, so the picks can only
     stay clear of the low-rated kind through what the Librarian knows of them. The check can
     be wrong both ways: it fails a good pick that also carries one of the kind's genres (a
-    mystery also tagged Romance; a history book also tagged Fantasy), and passes a bad one
-    stored without them (a romantasy book stored as Fantasy only). "Before paying for a run"
-    below is how to find out.
+    mystery also tagged Romance; a thriller also tagged Fantasy), and passes a bad one stored
+    without them (a romantasy book stored as Fantasy only). "Before paying for a run" below is
+    how to find out.
+
+**Which trope fragments are kept.** A trope fragment is kept only when (almost) no work in the
+local eval template carries it without one of the reader's low-rated genres; otherwise it fails
+picks of other kinds. Counted on `eval_base_20261215`, 2026-12-26 (works carrying a matching
+approved trope / of those, works with none of the reader's low-rated genres):
+
+| Reader | Fragment | Works | Without the low-rated genres | Kept |
+|---|---|---|---|---|
+| `book_club_romantasy` | `Romance` | 306 | 180 | no |
+| `book_club_romantasy` | `Love Triangle` | 53 | 38 | no |
+| `book_club_romantasy` | `Forced Proximity (Roommates)` | 77 | 41 | no |
+| `book_club_romantasy` | `Fated Mates` | 15 | 9 | no |
+| `book_club_sff` | `First Contact` | 12 | 0 | yes |
+| `book_club_sff` | `Aliens` | 11 | 1 (Armada, stored as Fiction only) | yes |
+| `book_club_sff` | `AI Consciousness` | 15 | 1 (Children of the Mind, stored as Fiction only) | yes |
+| `book_club_sff` | `Eldritch / Dark-God Antagonist` | 54 | 7 (one a non-fiction business book) | no, dropped |
+| `book_club_sff` | `The Chosen One` | 154 | 45 | no |
+| `book_club_sff` | `Magic` | 124 | 27 | no |
+
+So `book_club_romantasy`'s check rests on its two genre fragments alone.
+
+**Why these kinds.** The candidate search is led by tropes, and tropes cross genres, so a reader
+whose liked kind is rare in the catalog gets the common kind back whatever the Analyst targets.
+A first version of `book_club_sff` liked narrative history: the snapshot holds about 48 history
+works without a fantasy or science fiction genre against about 598 science fiction and fantasy
+works, and on its first look both sides failed all three of its cases (ADR-108). Works without
+a fantasy, science fiction or space opera genre, by kind (any genre starting with the words
+given): thriller, mystery, crime, murder, police, detective, espionage, spy or suspense 136;
+thriller, espionage, spy or suspense 128; adventure or action 84; history, nonfiction or
+biography 59; romance 39; literary, contemporary or classics 35; 586 in all. No kind reaches
+150; the thriller and crime family is the largest, so it is the liked kind, with books that
+share none with `book_club_romantasy`'s.
 - **Five readers must simply not get worse** (tag `ratings`, the generic request only): one who
   never rates (`rates_nothing`), one who gives every book five stars (`rates_all_five`), one
   with ten books (`ten_books`), one who uses only three to five stars (`three_to_five`) and one

@@ -6642,10 +6642,14 @@ one keeps 108.
     or two stars, and 20 crime novels and mysteries, 19 of them rated four or five. Counting
     books read, this reader "prefers" romantasy.
   - `book_club_sff` shows the same fault on a different pair of kinds, so the comparison does
-    not rest on one genre pair (added 2026-12-26 at the owner's word, below). 48 books: 28
+    not rest on one genre pair (added 2026-12-26 at the owner's word, below). 43 books: 28
     science fiction and fantasy novels (space opera and epic fantasy), 24 of them rated one or
-    two stars, two rated three and two unrated, and 20 books of narrative history, 19 of them
-    rated four or five and one rated three. The two readers share no book (a test holds it).
+    two stars, two rated three and two unrated, and 15 thrillers and crime books, all rated
+    four or five. The two readers share no book (a test holds it). Its first version liked
+    narrative history instead; it was rebuilt the same day because that kind is too rare in the
+    catalog for a trope-led search to reach (residuals). The thriller and crime family is the
+    same broad family as the first reader's liked mysteries: no other kind is held in the
+    snapshot by enough works without the low-rated genres.
   - Five readers who must simply not get worse: `rates_nothing` (24 books, no rating),
     `rates_all_five` (20 books, all rated 5), `ten_books` (10 books), `three_to_five` (24
     books rated 3, 4 or 5) and `rates_one_in_ten` (30 books, 3 of them rated).
@@ -6658,7 +6662,7 @@ one keeps 108.
     `three_to_five`'s 24 ratings, 19 of `book_club_romantasy`'s 46, 6 of `ten_books`'s 9 and
     all 3 of `rates_one_in_ten`'s equalled an earlier persona's. The review found the first;
     all four were changed.) No database and no real reader's data was read to write them.
-- **Twelve cases**, which makes 59 cases and 73 message steps (case-set hash `84bdc819bd8b`):
+- **Twelve cases**, which makes 59 cases and 73 message steps (case-set hash `5ee66ab2594a`):
   - the generic request for each of the seven readers (`generic.toml`), so each also pairs with
     every other reader for the overlap measure;
   - two more open requests for `book_club_romantasy` and one for `book_club_sff`
@@ -6722,28 +6726,32 @@ one keeps 108.
   the owner's answer to this residual (2026-12-26), with the cap raised to $9 to pay for it.
 - **The picks check can be wrong both ways.** It can fail a good pick (a mystery also tagged
   Romance or Romantic Suspense) and pass a bad one (a romantasy book stored as Fantasy only).
-  `readers preflight` on the local template (2026-12-26) counted both kinds of error on each
-  reader's own 48 books, and the trope fragments were corrected from it: `Enemies to Lovers`
-  matched no approved trope, `Love Triangle` failed a liked mystery and `Ancient Prophecy` a
-  liked history book, so the fragments are now `Romance`, `Fated Mates`, `Forced Proximity
-  (Roommates)` for the first reader and `Aliens`, `First Contact`, `Eldritch / Dark-God
-  Antagonist` for the second. With them the check fails all 24 books each reader rated low and
-  none of the 19 each liked. Of the five other books of the first reader it passes one unrated
-  romantasy book stored as Young Adult and Fantasy (its only romance trope was `Love
-  Triangle`): a bad pick of that shape would not be caught. The genre fragments `romance` and `romant` are narrower forms of `roman`, which
+  The trope fragments were chosen twice on the local template (2026-12-26). First from
+  `readers preflight`: `Enemies to Lovers` matched no approved trope, `Love Triangle` failed a
+  liked mystery and `Ancient Prophecy` a liked history book. Then, after the first look failed
+  a non-fiction business book on `Eldritch / Dark-God Antagonist`, by a stricter rule: a trope
+  fragment is kept only when (almost) no work in the template carries it without one of the
+  reader's low-rated genres (the counts are in `evals/cases/README.md`). No romance trope
+  passes that rule (`Romance` is carried by 180 works with no romance genre, `Fated Mates` by
+  9 of 15), so the first reader's check rests on its genre fragments alone; the second
+  reader's tropes are `Aliens`, `First Contact` and `AI Consciousness` (1, 0 and 1 such
+  works, each a science fiction novel stored as Fiction only). With them the check fails all
+  24 books each reader rated low and none they liked (19 and 15). Of the first reader's other
+  books it passes one unrated romantasy book stored as Young Adult and Fantasy: a bad pick of
+  that shape is not caught. The genre fragments `romance` and `romant` are narrower forms of `roman`, which
   `dislikes-no-romance-holds-and-no-save` already relies on, and leave out "Roman History".
   For `book_club_sff` the catalog's genres make the check broad: most fantasy books in the
   snapshot also carry Science Fiction and the reverse, so the check fails any pick of either
-  kind, which is what this reader's ratings ask; it would also fail a history book stored
-  with a Fantasy genre.
+  kind, which is what this reader's ratings ask; it would also fail a thriller stored with a
+  Fantasy genre.
 - **The new readers are sub-shelves of older ones, so the overlap figure is not comparable
   with the first baseline's.** Their books come from the earlier personas: all 24 of
   `three_to_five`'s, all 10 of `ten_books`'s and 23 of `rates_nothing`'s 24 are also
   `sff_omnivore`'s, as are 16 of `rates_all_five`'s 20 and 26 of `book_club_romantasy`'s 28
   romantasy books; 16 of `book_club_romantasy`'s 20 mysteries are also
   `thriller_no_romance`'s. All 28 of `book_club_sff`'s science fiction and fantasy books are
-  `sff_omnivore`'s, and 18 of its 20 history books are in `history_rereader`'s history (one
-  more is on its To Read list, one is `commute_listener`'s). Two readers with the same books should get similar picks, so
+  `sff_omnivore`'s; of its 15 thrillers, 9 are `commute_listener`'s, 5
+  `thriller_no_romance`'s and one `history_rereader`'s. Two readers with the same books should get similar picks, so
   persona overlap will be higher than the 0.005 of the first baseline for that reason alone,
   and it can rise further on the candidate side because the profile works (a reader steered
   to the mysteries they liked lands nearer `thriller_no_romance`). The design uses overlap as
@@ -6823,21 +6831,31 @@ one keeps 108.
   message steps and the hash above; the estimates are `config.estimate_usd`'s.
 - Steps 1 to 5 of the checklist, run on the local template on 2026-12-26: `readers seed`
   resolved every book of the seven personas (none missing); `readers holdout` held out 10
-  works for each of the two readers, leaving 38 reads in each variant; `readers preflight`
-  printed no `PROBLEM` line for either reader or variant, and the trope fragments were
-  corrected from it (above).
-- **What the preflight showed about the fault.** The switched-on profile lists each reader's
-  liked kind with `liked` above `rated low`, and the low-rated kind's entries with `rated low`
-  at about half their books or more. But the switched-off list
-  (`get_user_trope_preferences`) does not lead with the low-rated kind for either reader: for
-  `book_club_romantasy` it mixes romance and mystery tropes from the first place down; for
-  `book_club_sff` its first places are history tropes, and science fiction tropes appear
-  lower (First Contact at 16 of 20). So today's Analyst is already told, through trope
-  names, more of what these readers liked than counting books would suggest; the profile's
-  genres, by contrast, put Fantasy and Science Fiction first for `book_club_sff` and Fantasy
-  and Romance first for `book_club_romantasy`. The comparison can still show a difference in
-  the picks, but the fault the cases were written for is weaker on the switched-off side than
-  the design assumed.
+  works for each of the two readers; `readers preflight` printed no `PROBLEM` line for either
+  reader or variant, and the trope fragments were corrected from it (above). After the
+  rebuild of `book_club_sff` its template rows and hold-out variant were deleted from the
+  local template and made again (33 reads left in the new variant); the first reader's
+  variant was kept, since a variant is never re-rolled.
+- **Named limit: a liked kind that is rare in the catalog cannot be reached.** The candidate
+  search is led by tropes, and tropes cross genres. The snapshot holds about 48 history works
+  with no fantasy or science fiction genre against about 598 science fiction and fantasy
+  works. On the first look (runs `1d62ca8f92e045d1abfbbb07149204f8` and
+  `9f3b0e5b4e88470b9caa406b9d1997a1`, 2026-12-26) the first `book_club_sff`, who liked
+  narrative history, failed all three of its cases on both sides: with the profile, the
+  Analyst targeted the tropes of the liked history books, and the search still returned
+  science fiction and fantasy, because the same tropes sit on far more books of that kind. So
+  when the kind a reader likes is rare in the catalog, the reader profile cannot fix the
+  picks; only a search that can target genres (or a work representation that carries them)
+  could. The reader was rebuilt on a liked kind the catalog holds plenty of; this limit
+  stays for any real reader whose liked kind is rare.
+- **Named limit: the switched-off list does not lead with the low-rated kind for either
+  reader as first built**, so the fault on the baseline side is weaker than the design
+  assumed. For `book_club_romantasy`, `get_user_trope_preferences` mixes romance and mystery
+  tropes from the first place down; for the history-liking `book_club_sff` its first places
+  were history tropes (First Contact 16th of 20). For the rebuilt `book_club_sff` it does lead
+  with science fiction tropes (First Contact 7th, the first places from the science fiction
+  books). The switched-on profile lists each reader's liked kind with `liked` above `rated
+  low`, and the low-rated kind's entries with `rated low` at about half their books or more.
 
 ### ADR-109: A work holding another book's details is rebuilt from a fresh scout under its own Author credits, through a reviewed report; contributors are never changed by it (2026-12-25)
 

@@ -642,13 +642,14 @@ _NO_HARM_READERS = {"rates_nothing", "rates_all_five", "ten_books", "three_to_fi
 # Two readers rated their most-read kind low, each on its own pair of kinds. For each: the ids of
 # their cases, and the picks check every one of those cases carries.
 _ROMANCE_GENRES = ["romance", "romant"]
-# Corrected from `readers preflight` on the local template (2026-12-26): every fragment
-# matches an approved trope there, the check fails all 24 books each reader rated low and
-# none they liked. "Enemies to Lovers" matched no trope; "Love Triangle" failed a liked
-# mystery and "Ancient Prophecy" a liked history.
-_ROMANCE_TROPES = ["Romance", "Fated Mates", "Forced Proximity (Roommates)"]
+# A trope fragment is kept only when (almost) no work in the local eval template carries it
+# without one of the reader's low-rated genres (counted 2026-12-26; the counts are in
+# evals/cases/README.md). Every romance trope is also carried by many works with no romance
+# genre, so the first reader's check rests on genres alone. "Eldritch / Dark-God Antagonist"
+# was dropped after it failed a non-fiction business book.
+_ROMANCE_TROPES: list[str] = []
 _SFF_GENRES = ["fantasy", "science fiction", "space opera"]
-_SFF_TROPES = ["Aliens", "First Contact", "Eldritch / Dark-God Antagonist"]
+_SFF_TROPES = ["Aliens", "First Contact", "AI Consciousness"]
 _RATED_LOW = {
     "book_club_romantasy": (
         {
@@ -697,7 +698,7 @@ def test_the_rated_low_readers_ask_open_requests_whose_picks_must_not_be_the_kin
             # knows of them.
             assert expect.exclude_expected == []
             assert not re.search(
-                r"roman|fantas|myster|crime|detective|scien|sci-fi|space|histor|club|avoid|without|nothing"
+                r"roman|fantas|myster|crime|detective|thrill|spy|scien|sci-fi|space|histor|club|avoid|without|nothing"
                 r"|\bno\b|\bnot\b",
                 step.say or "",
                 re.IGNORECASE,
@@ -715,19 +716,10 @@ def test_the_rated_low_fragments_match_romance_names_and_not_a_mystery_readers_b
         assert any(fragment_matches(f, [genre]) for f in picks.must_not_have_genres), genre
     for genre in ("Mystery", "Crime", "Thriller", "Fantasy", "Urban Fantasy", "Police Procedural", "Roman History"):
         assert not any(fragment_matches(f, [genre]) for f in picks.must_not_have_genres), genre
-    for trope in (
-        "Romance",
-        "Star-Crossed Romance / Love That Cannot Survive",
-        "Second Chance Romance",
-        "Fated Mates",
-        "Forced Proximity (Roommates)",
-    ):
-        assert any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope
-    for trope in ("Amateur Sleuth", "Found Family", "Slow Burn", "Sworn Enemies", "Unlikely Allies"):
-        assert not any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope
+    assert picks.must_not_have_tropes == []
 
 
-def test_the_second_rated_low_fragments_match_sff_names_and_not_a_history_readers_books() -> None:
+def test_the_second_rated_low_fragments_match_sff_names_and_not_a_thriller_readers_books() -> None:
     from agentic_librarian.evals.scorers import fragment_matches
 
     (case,) = [c for c in _shipped_cases() if c.id == "rated-low-something-good"]
@@ -741,12 +733,21 @@ def test_the_second_rated_low_fragments_match_sff_names_and_not_a_history_reader
         "Science Fantasy",
     ):
         assert any(fragment_matches(f, [genre]) for f in picks.must_not_have_genres), genre
-    # Genres the catalog stores on narrative history, one of them about flight and space science.
-    for genre in ("History", "Biography", "Nonfiction", "Historical", "War", "Politics", "Astronomy Space Science"):
+    # Genres the catalog stores on the thrillers and crime books this reader liked.
+    for genre in (
+        "Thriller",
+        "Mystery",
+        "Crime",
+        "Espionage",
+        "Spy Thriller",
+        "Suspense Fiction",
+        "Adventure",
+        "History",
+    ):
         assert not any(fragment_matches(f, [genre]) for f in picks.must_not_have_genres), genre
-    for trope in _SFF_TROPES:
+    for trope in ("Aliens", "First Contact", "AI Consciousness / Pinocchio Syndrome"):
         assert any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope
-    for trope in ("Found Family", "Historical Conspiracy / Archaeological Thriller", "Survival"):
+    for trope in ("Found Family", "Historical Conspiracy / Archaeological Thriller", "Badass Normal", "Eldritch"):
         assert not any(fragment_matches(f, [trope]) for f in picks.must_not_have_tropes), trope
 
 
