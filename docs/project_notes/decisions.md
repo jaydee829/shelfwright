@@ -2691,14 +2691,25 @@ rules above without raising (outside `must_answer`).
   when the guard accepts it and it lists the author, whichever edition it then picks for the
   format; it is not compared again. If the lookup finds the same book, it is kept. Otherwise
   Hardcover's record is kept when it names the asked title by its own title (a real graphic
-  novel the reader asked for: "Twins" by Varian Johnson, whose Google Books record says
-  "Juvenile Fiction" and lists the writer only), and left out when it matched only by an
+  novel the reader asked for; the review's constructed example, not observed data, is "Twins"
+  by Varian Johnson with a Google Books record that says "Juvenile Fiction" and lists the
+  writer only), and left out when it matched only by an
   alternative title or a subtitle (the adaptation's shape). The edition fill does not make
   the extra request (`bounce=False`): it keeps or leaves out by the same title rule.
   Residuals: Hardcover alone, or with sources that give no genres (Open Library), is not
   checked; an adaptation not tagged as comics, or one whose other source lists the adapter
   too, passes; the series backfill and the work rebuild ask each source on their own and do
-  not run this step.
+  not run this step. Found by the second review's probes, not by live data: a real graphic
+  novel Hardcover holds under "<title>: <subtitle>", asked by its short title, is left out
+  when Hardcover lacks the other source's ISBN (a thinner record, not a wrong one); an
+  adaptation titled exactly like the novel is kept when the ISBN lookup finds nothing (it
+  needs the novel absent from both search pages); a Google Books category written as a path
+  ("Juvenile Fiction / Comics & Graphic Novels / General") is not read as comics, so it can
+  contradict a correct record, which the own-title rule then usually keeps. The
+  empty-duplicate rule has its own cost: a real book with no readers and no ISBNs (an
+  ASIN-only release) loses to the same author's "<title>: <subtitle>" record with readers,
+  and a search entry without an `isbns` key counts as having none; no captured fixture
+  carries that key, so the live shape is not pinned by a test.
 
 ### ADR-076: Style tags are rows of a vocabulary; the database refuses free text and misfiled tags; one service writes them (2026-12-12)
 

@@ -219,8 +219,9 @@ same id, title and Author credits. Without a rehearsal, leave that flag out.
 
 **Answers from before the Hardcover same-title fix (PR #331) are asked again.** Each kept
 answer carries the version of the Hardcover lookup that gave it
-(`HARDCOVER_LOOKUP_VERSION`, now 2); an answer without it, or with another one, still opens
-(the report shows it until it is replaced) but is not reused. The tool keeps one answer per
+(`HARDCOVER_LOOKUP_VERSION`, now 2); the file still opens with an answer that lacks it or
+carries another one, but that answer is neither reused nor planned from: a run that stops
+before asking such a work again leaves it out of its report. The tool keeps one answer per
 work for all three sources, so such a work is asked again whole, although only the Hardcover
 lookup changed. For the 2026-12-26 rehearsal checkpoint that is all 17 works once: about 17 x
 3 Hardcover requests (two searches and the book, more for works asked under several
@@ -262,6 +263,10 @@ For each work, in `works[]`:
   described in other words, and can join two blurbs that share stock phrases.
 - **`thin_because`** (class `thin_record`): which condition failed. Such a work is left
   alone; if the fresh record is still right, it needs a richer source, not this tool.
+  Hardcover can hold a second, bare record of the same book by the same author, titled
+  exactly as asked; when its search entry carries ISBNs the lookup cannot tell it from a new
+  release and picks it over the fuller, subtitled record ("Whirlwind" by John Ferling, PR
+  #331). Check a thin record for that before ruling on it.
 - **`twins`** / **`pending_merge_with`** (classes `twin`, `pending_merge`): run the works
   merge (`works-merge.md`) on the pair first, then plan again.
 - **`chosen_credit`, `sources_behind_it`, `sources`**: which credit it was found under, which
