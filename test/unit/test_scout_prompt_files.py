@@ -71,6 +71,11 @@ GOLDEN_SHA256 = {
     "web_retry/none": "b07c802391d12beefbda2944f195343f15a975e28521cdbde14c41ce6cd22ebc",
     "web_retry/plain": "d6a1621cae058abcf36b61c15e5ed4077bef715ba8eb723087712e9729572586",
     "web_retry/quotes": "60519d79f8baa17c6359579ee8636c606f6cb0478d28b1efa46936bb69037d5f",
+    # GH #300: a new prompt, captured from version 1 of its file when it was added.
+    "series_order/braces": "a83edc6fff91adc9890188e061f3951bd2575d2c2d932e55bbdd2010ebc72601",
+    "series_order/empty": "798aa678185eb9c11b4e0d64e9f6357e1cb93b0e8f3b76e60f3b91ff2664d5b4",
+    "series_order/non_ascii": "d760ca26650abeec1701b6a5a65988bbebefcbc2440e88c58b87bc1da7527549",
+    "series_order/plain": "2bc910aec390868694679844df3a486ae6d832a73682eb279da6d31d984125ed",
 }
 
 # Which file each case's prefix renders.
@@ -82,6 +87,7 @@ _FILE_OF = {
     "web_research": scout_prompts.WEB_IDENTIFY_RESEARCH,
     "web_retry": scout_prompts.WEB_IDENTIFY_RETRY,
     "web_extraction": scout_prompts.WEB_IDENTIFY_EXTRACTION,
+    "series_order": scout_prompts.SERIES_ORDER,
 }
 
 

@@ -1,0 +1,364 @@
+{
+ "recorded": "2026-12-26",
+ "asked": {
+  "id": 11094
+ },
+ "purpose": "plain sub-series: no verdict expected",
+ "hardcover_response": {
+  "data": {
+   "series": [
+    {
+     "id": 11094,
+     "name": "Discworld - Ankh-Morpork City Watch",
+     "books_count": 10,
+     "primary_books_count": 8,
+     "is_completed": null,
+     "canonical_id": null,
+     "state": "active",
+     "book_series": [
+      {
+       "position": 1,
+       "details": "1",
+       "compilation": false,
+       "book": {
+        "id": 446212,
+        "title": "Guards! Guards!",
+        "users_count": 3391,
+        "book_series": [
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 1.5,
+       "details": "1.5",
+       "compilation": false,
+       "book": {
+        "id": 479620,
+        "title": "Theatre of Cruelty",
+        "users_count": 279,
+        "book_series": [
+         {
+          "position": 14.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1.5,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 2,
+       "details": "2",
+       "compilation": false,
+       "book": {
+        "id": 446110,
+        "title": "Men at Arms",
+        "users_count": 1706,
+        "book_series": [
+         {
+          "position": 15,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 3,
+       "details": "3",
+       "compilation": false,
+       "book": {
+        "id": 446079,
+        "title": "Feet of Clay",
+        "users_count": 1465,
+        "book_series": [
+         {
+          "position": 19,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 4,
+       "details": "4",
+       "compilation": false,
+       "book": {
+        "id": 192933,
+        "title": "Jingo",
+        "users_count": 1253,
+        "book_series": [
+         {
+          "position": 21,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 5,
+       "details": "5",
+       "compilation": false,
+       "book": {
+        "id": 152389,
+        "title": "The Fifth Elephant",
+        "users_count": 1255,
+        "book_series": [
+         {
+          "position": 24,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 6,
+       "details": "6",
+       "compilation": false,
+       "book": {
+        "id": 197349,
+        "title": "Night Watch",
+        "users_count": 1567,
+        "book_series": [
+         {
+          "position": 29,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 7,
+       "details": "7",
+       "compilation": false,
+       "book": {
+        "id": 301959,
+        "title": "Thud!",
+        "users_count": 1203,
+        "book_series": [
+         {
+          "position": 34,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 7.5,
+       "details": "7.5",
+       "compilation": false,
+       "book": {
+        "id": 364853,
+        "title": "Where's My Cow?",
+        "users_count": 298,
+        "book_series": [
+         {
+          "position": 34.5,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7.5,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 8,
+       "details": "8",
+       "compilation": false,
+       "book": {
+        "id": 446319,
+        "title": "Snuff",
+        "users_count": 1086,
+        "book_series": [
+         {
+          "position": 39,
+          "compilation": false,
+          "series": {
+           "id": 1018,
+           "name": "Discworld",
+           "primary_books_count": 41,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 11094,
+           "name": "Discworld - Ankh-Morpork City Watch",
+           "primary_books_count": 8,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}
