@@ -751,3 +751,29 @@ def test_the_queue_skips_the_deep_pass_of_a_work_that_got_a_twin_after_the_apply
     urls = [task["http_request"]["url"] for task in queue.created]
     assert len(urls) == 2 and all("/internal/complete-edition/" in url for url in urls)
     assert "has a twin now" in capsys.readouterr().out
+
+
+def test_a_novel_stored_with_its_adaptation_s_comics_genres_is_left_alone_unless_accepted(manager, sources, tmp_path):
+    ids = _seed(manager)
+    with manager.engine.begin() as connection:
+        connection.execute(
+            text("UPDATE works SET genres = ARRAY['Comics Graphic Novels', 'Comics', 'Fantasy'] WHERE id = :w"),
+            {"w": ids["gale"]},
+        )
+    record = dict(HARDCOVER_ANSWERS[(GALE, "Mara Ellison")])
+    record["genres"] = {"Comics & Graphic Novels / Fantasy", "history"}
+    sources[0].answers = {(GALE, "Mara Ellison"): record}
+    before = _snapshot(manager.engine)
+    _report, payload, _sha = _dry_run(tmp_path, ids)
+    gale = _section(payload, ids["gale"])
+    assert gale["class"] == wr.POSSIBLE_OTHER_EDITION
+    assert any("comics genre" in why for why in gale["other_edition_because"])
+
+    works = tmp_path / "accepted.txt"
+    works.write_text(f"{ids['gale']} {wr.ACCEPT_OTHER_EDITION}\n", encoding="utf-8")
+    report = tmp_path / "accepted.json"
+    assert (
+        wr.main(["--works", str(works), "--checkpoint", str(tmp_path / "answers.jsonl"), "--report", str(report)]) == 0
+    )
+    assert _section(json.loads(report.read_text(encoding="utf-8")), ids["gale"])["class"] == wr.REBUILD
+    assert _snapshot(manager.engine) == before

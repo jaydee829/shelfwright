@@ -339,7 +339,7 @@ CLASSES = {
         "The fresh record looks like another edition of the book (an adaptation, an illustrated or comics "
         "edition): it carries a creative role the work does not have, a comics genre, or first-publication years "
         "that disagree. 'other_edition_because' says which. Left as it is, unless the works file states "
-        "'accept-other-edition' for the work."
+        "'accept-other-edition' for the work (a work that really is the comic or the adaptation)."
     ),
     ALREADY_MATCHES: "Found, and the stored details equal the fresh record. Left as it is.",
     NOT_FOUND: (
@@ -998,8 +998,10 @@ def other_edition_reasons(
     """Why the fresh record looks like another edition of the book (empty: it does not).
 
     Structural only: a creative role (`OTHER_EDITION_ROLE_WORDS`) on the fresh record that the
-    stored work does not have; a comics genre among the records' raw genres (cleaning turns
-    "Comics & Graphic Novels / Fantasy" into "Fantasy") that the stored work does not have;
+    stored work does not have (the stored contributor links were repaired by the owner, so a
+    role they already carry is trusted); a comics genre among the records' raw genres (cleaning
+    turns "Comics & Graphic Novels / Fantasy" into "Fantasy"), whatever the stored genres say
+    (they are the details under suspicion);
     Hardcover's and Open Library's first-publication years more than `YEAR_MARGIN` apart.
     It cannot see an abridgement or a foreign edition with the same roles and genres."""
     reasons = []
@@ -1013,11 +1015,16 @@ def other_edition_reasons(
             continue
         if any(word in folded for word in OTHER_EDITION_ROLE_WORDS):
             reasons.append(f"the record credits a {role} ({contributor.get('name')}), which the work does not have")
+    # Whatever the stored genres say: they are the details under suspicion (a novel stored with
+    # its adaptation's "Comics" genres). The stored contributor links are different: the owner's
+    # repair set them, so a role the work already has is trusted (above).
     raw_genres = [str(g) for record in behind.values() for g in record.get("genres") or []]
-    stored_genres = " ".join(row.details.genres).casefold()
     comics = sorted({g for g in raw_genres if any(word in g.casefold() for word in COMICS_GENRE_WORDS)})
-    if comics and not any(word in stored_genres for word in COMICS_GENRE_WORDS):
-        reasons.append(f"the record has a comics genre ({', '.join(comics)}), which the work does not have")
+    if comics:
+        reasons.append(
+            f"the record has a comics genre ({', '.join(comics)}); if the work really is the comic, mark its "
+            "line accept-other-edition"
+        )
     years = {name: _record_year(behind.get(name)) for name in (HARDCOVER, OPEN_LIBRARY)}
     if None not in years.values() and abs(years[HARDCOVER] - years[OPEN_LIBRARY]) > YEAR_MARGIN:
         reasons.append(

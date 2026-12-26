@@ -1302,3 +1302,47 @@ def test_the_queue_skips_a_rebuilt_work_that_no_longer_exists():
     queue = wr.plan_queue(_rebuilt_tokens(), _state(details={}, editions={}))
     assert queue.fills == [] and queue.deep_passes == []
     assert (f"work {W_GALE}", "no longer exists") in queue.skipped
+
+
+# --- the comics trigger does not trust the stored genres (they are the other book's) -----------------
+
+COMICS_STORED = replace(WRONG, genres=("Comics Graphic Novels", "Comics", "Fantasy"), year=2010)
+
+
+def test_a_comics_genre_on_the_fresh_record_fires_even_when_the_stored_work_has_one():
+    # The stored details came from the adaptation, so they cannot vouch for the record.
+    target = work(details=COMICS_STORED)
+    record = hardcover_record(genres=["Comics & Graphic Novels / Fantasy", "fantasy"])
+    plan = plan_of(target, answer_for(target, {"Mara Ellison": {wr.HARDCOVER: record}}))
+    entry = section(plan, W_GALE)
+    assert entry["class"] == wr.POSSIBLE_OTHER_EDITION
+    assert any("comics genre" in why and "accept-other-edition" in why for why in entry["other_edition_because"])
+
+
+def test_a_work_that_really_is_the_comic_is_rebuilt_with_the_override():
+    target = work(details=COMICS_STORED)
+    record = hardcover_record(genres=["Comics & Graphic Novels / Fantasy", "fantasy"])
+    answer = answer_for(target, {"Mara Ellison": {wr.HARDCOVER: record}})
+    plan = wr.plan_rebuild(
+        catalog(target), wr.PlanInputs(work_ids=(W_GALE,), answers=(answer,), accept_other_edition=(W_GALE,))
+    )
+    assert section(plan, W_GALE)["class"] == wr.REBUILD
+
+
+def test_a_novel_matched_to_its_illustrated_adaptation_fires_all_three_triggers():
+    # The shape of a live case: Hardcover returns the adaptation (an illustrator, a 2010s
+    # year, comics genres), Open Library the 1990 novel.
+    target = work(details=COMICS_STORED)
+    adaptation = hardcover_record(
+        contributors=[{"name": "Mara Ellison", "role": "Author"}, {"name": "Kit Inkwell", "role": "Illustrator"}],
+        genres=["Comics Graphic Novels", "fantasy"],
+        original_publication_date="2011-02-01",
+    )
+    novel = google_record(published_date=None, original_publication_date="1990", genres=[])
+    plan = plan_of(target, answer_for(target, {"Mara Ellison": {wr.HARDCOVER: adaptation, wr.OPEN_LIBRARY: novel}}))
+    reasons = section(plan, W_GALE)["other_edition_because"]
+    assert section(plan, W_GALE)["class"] == wr.POSSIBLE_OTHER_EDITION
+    assert len(reasons) == 3
+    assert (
+        "Illustrator" in reasons[0] and "comics genre" in reasons[1] and "2011" in reasons[2] and "1990" in reasons[2]
+    )

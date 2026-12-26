@@ -21,7 +21,7 @@ shares.
 > by an operator, against any database, any live source or any queue.
 >
 > Executed by the author, on a Windows host with no database and no network source:
-> - the unit tests (`test/unit/test_work_rebuild.py`, 134 tests): planning, the safeguard (a thin
+> - the unit tests (`test/unit/test_work_rebuild.py`, 137 tests): planning, the safeguard (a thin
 >   record, another edition and its override, a twin, a work waiting for a merge, a format-less edition),
 >   drift in every reviewed field, the report's hash and its refusals, the input file, the
 >   checkpoint, the asking with fake sources (pacing, budget, a failure never read as "no
@@ -31,7 +31,7 @@ shares.
 >   its SHA-256 and to its database) with the database read replaced.
 >
 > Executed only in CI (the PR's checks), never locally: `test/integration/test_work_rebuild_db.py`
-> (`db_integration`, 17 tests), the real dry run, apply, drift refusals (a field, a contributor,
+> (`db_integration`, 18 tests), the real dry run, apply, drift refusals (a field, a contributor,
 > an edition, a trope, a style re-scout, a narrator link, a deep-pass stamp), the refusal of an
 > edited report (unhashed edit, display-only edit, answer edit with its hash recomputed), a twin
 > and a pending merge, and the queue, against Postgres with fake sources.
@@ -49,7 +49,7 @@ Every named work gets exactly one class. The report repeats these (`classes`).
 | --- | --- | --- |
 | `rebuild` | A source the wrong-book guard accepts lists the work's Author credit, and Hardcover is one of them; every source answered; the fresh record has a description and at least one genre, and differs from what is stored. `probably_same_book: true` marks one with the same year whose description overlaps strongly (see section 3). | Replaces the four fields, deletes the trope links and the style rows of the work and its editions, clears each edition's ISBN, page count, length, date and narrator links (not an edition with no format), resets the deep-pass stamp. |
 | `thin_record` | Found, but Hardcover is not among the sources behind the credit, or Hardcover's own record has no real description (at least 40 characters and 6 words, and no placeholder such as "No description available."), or no genre is more than a broad label (the cleaner's umbrella "Fiction", plus this tool's "Nonfiction", "Non-Fiction", "General", "Literature", "Books", "Fiction & Literature"). `thin_because` names each. | Nothing: one thin source must not wipe a work. |
-| `possible_other_edition` | The fresh record looks like another edition (an adaptation, an illustrated or comics edition): it credits a creative role the work does not have (an adapter, illustrator, artist, penciller, inker, colourist or letterer; not a translator, editor, narrator or cover artist, which the novel's own editions carry), or one of its sources has a comics, graphic-novel or manga genre the work does not have, or Hardcover's and Open Library's first-publication years are more than 2 years apart (Google Books' date is a volume's, often a reprint's, and is not compared). `other_edition_because` names each. It cannot see an abridgement or a foreign edition with the same roles and genres. | Nothing, unless the works file says the work IS that edition (`accept-other-edition`, below). |
+| `possible_other_edition` | The fresh record looks like another edition (an adaptation, an illustrated or comics edition): it credits a creative role the work does not have (an adapter, illustrator, artist, penciller, inker, colourist or letterer; not a translator, editor, narrator or cover artist, which the novel's own editions carry), or one of its sources has a comics, graphic-novel or manga genre (whatever the work's stored genres say: they are the details under suspicion, and a novel stored with its adaptation's details already carries "Comics"; a role the work already has is not a trigger, because the owner's repair set the contributor links and they are trusted), or Hardcover's and Open Library's first-publication years are more than 2 years apart (Google Books' date is a volume's, often a reprint's, and is not compared). `other_edition_because` names each. It cannot see an abridgement or a foreign edition with the same roles and genres. | Nothing, unless the works file says the work IS that edition (`accept-other-edition`, below). |
 | `twin` | Another work has exactly this title and a contributor named exactly as one of its Author credits (`twins`). The deep pass finds its work that way and could land on the twin. | Nothing. Settle the pair with the works merge first. |
 | `pending_merge` | `detected_duplicates` names the work (`pending_merge_with`). | Nothing. |
 | `already_matches` | Found, and the stored details equal the fresh record. | Nothing. |
@@ -156,7 +156,8 @@ A line names no author: the work is scouted under its Author credits as stored. 
 is wrong, correct it with the author-credit repair (`author-credit-repair-203.md`) first.
 
 The one flag a line may carry is `accept-other-edition`, for a work that really IS the
-adaptation or the illustrated edition the check would take the record for:
+adaptation, the comic or the illustrated edition the check would take the record for (a
+comics genre on the fresh record always triggers the check, so a real comic needs it):
 
 ```text
 00000000-0000-0000-0000-000000000000 accept-other-edition  # the graphic novel, as the reader logged it

@@ -6583,7 +6583,9 @@ PR lands first.
   second review of PR #328, after another tool matched a novel to its graphic-novel
   adaptation): a creative role the work lacks (adapter, illustrator, artist, penciller, inker,
   colourist, letterer; not translator, editor, narrator or cover artist, which the novel's
-  own editions carry), a comics genre the work lacks, or Hardcover's and Open Library's
+  own editions carry; not a role the work already has, since the owner repaired those links),
+  a comics genre on the fresh record whatever the stored genres say (they are the suspect
+  details: a novel stored with its adaptation's details already carries "Comics"), or Hardcover's and Open Library's
   first-publication years more than 2 apart (Google Books' date is a volume's). A works-file
   flag, `accept-other-edition`, states that the work is that edition; it is hashed with the
   inputs. Alternative: plan it and rely on the reviewer. It cannot see an abridgement or a
