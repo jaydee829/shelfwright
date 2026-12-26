@@ -406,8 +406,29 @@ def test_a_series_with_no_main_books_is_not_a_smaller_series():
     assert order.universe_verdict(order.series_books_of(raw)).in_smaller == 0
 
 
-def test_the_same_books_under_another_row_are_not_a_smaller_series():
-    # A near-duplicate row holding 9 of the 10 books, and a duplicate row not marked canonical.
+def test_a_trilogy_opening_a_five_book_list_makes_it_a_universe_list():
+    # The spec's rule as approved: 3 of 5 main volumes are main volumes of a series with fewer
+    # main books (3 < 5), and 3 is more than half of 5.
+    raw = {
+        "id": 1,
+        "name": "U",
+        "primary_books_count": 5,
+        "book_series": [
+            _entry(i, 100 + i, [_link(1, i, 5)] + ([_link(2, i, 3)] if i <= 3 else [])) for i in range(1, 6)
+        ],
+    }
+
+    found = order.universe_verdict(order.series_books_of(raw))
+
+    assert (found.verdict, found.main_volumes, found.in_smaller) == (UNIVERSE_LIST, 5, 3)
+
+
+def test_the_same_books_under_another_smaller_row_is_the_specs_named_blind_spot():
+    # A near-duplicate row holding 9 of the 10 books, and a duplicate row Hardcover has not
+    # marked canonical: each has fewer main books, so by the spec's rule each counts as a
+    # smaller series and the list reads as a universe list. The spec names this blind spot
+    # ("two numberings of the same books"); the scout's answer and the report's shared-books
+    # list are its checks. A duplicate Hardcover DOES mark is read as its canonical series.
     near = {
         "id": 1,
         "name": "S",
@@ -423,9 +444,8 @@ def test_the_same_books_under_another_row_are_not_a_smaller_series():
         "book_series": [_entry(i, 100 + i, [_link(1, i, 6), _link(77, i, 5)]) for i in range(1, 7)],
     }
 
-    for raw in (near, twin):
-        found = order.universe_verdict(order.series_books_of(raw))
-        assert (found.verdict, found.in_smaller) == (None, 0)
+    assert order.universe_verdict(order.series_books_of(near)).in_smaller == 9
+    assert order.universe_verdict(order.series_books_of(twin)).verdict == UNIVERSE_LIST
 
 
 def test_a_position_of_absurd_size_is_no_position():

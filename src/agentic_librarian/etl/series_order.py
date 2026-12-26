@@ -165,7 +165,7 @@ AUTHOR_ROLE = "Author"
 # links backfill's apply; see that module for the others).
 LOCK_NAMESPACE = 302
 TOOL_LOCK = text("SELECT pg_try_advisory_xact_lock(:namespace, hashtext('series-order-apply'))")
-# THE LOCK ORDER, and why it cannot deadlock with the other writers of `series`:
+# THE LOCK ORDER, and what can still go wrong with the other writers of `series`:
 # - this apply: its advisory lock (302), then `LOCK_SERIES` (ROW EXCLUSIVE on `series`), then
 #   the named rows FOR NO KEY UPDATE in id order (`order.lock_rows_statement`), then its UPDATEs;
 # - the links backfill's apply, rulings included (etl/series_backfill.py): its advisory lock
@@ -178,7 +178,11 @@ TOOL_LOCK = text("SELECT pg_try_advisory_xact_lock(:namespace, hashtext('series-
 #   on its series row, which FOR NO KEY UPDATE does not block. An adoption (an UPDATE of a
 #   row's unique Hardcover id) takes FOR UPDATE and DOES wait for a named row until this apply
 #   commits; the live writer gives up after `service.SERIES_LOCK_WAIT` (3 s) and stores that
-#   book without its series links (logged), and the next links backfill links it.
+#   book without its series links (logged), and the next links backfill links it. One book add
+#   that adopts TWO named id-less rows in the order B then A (A < B) can DEADLOCK with this
+#   apply's id-ordered row locks: Postgres aborts one of the two after `deadlock_timeout`
+#   (about a second): either that book is stored without its links, or this apply refuses
+#   (rolled back, nothing changed) and is run again. Not seen; reasoned from the lock order.
 LOCK_SERIES = text("LOCK TABLE series IN ROW EXCLUSIVE MODE")
 
 DEFAULT_REQUEST_INTERVAL = 1.2
@@ -774,6 +778,9 @@ def plan_order(catalog: Catalog, inputs: PlanInputs) -> Plan:
     )
     after = catalog_after(catalog, plan)
     plan.measures["after_apply"] = _after_counts(after)
+    # What the next full dry run would ask once this report is applied (the owner's go-ahead
+    # number is per series, and the trial's own series are already answered here).
+    plan.measures["still_to_ask_after_apply"] = len(choose_scope(after)[0])
     plan.measures["owner_reversals_in_force"] = sum(
         1 for s in after.series.values() if s.decided_by == OWNER and _reverses(s.evidence, s.order_matters)
     )
@@ -1062,10 +1069,18 @@ def collect_answers(
 
     states = [catalog.series[key] for key in in_scope]
 
-    def kept_hardcover(s: SeriesState) -> HardcoverSeriesAnswer | None:
+    def final_hardcover(s: SeriesState) -> HardcoverSeriesAnswer | None:
         if s.hardcover_series_id is None:
             return None
-        return checkpoint.hardcover_as_kept(str(s.id), s.hardcover_series_id, s.cleared_at)
+        return checkpoint.hardcover(str(s.id), s.hardcover_series_id, s.cleared_at)
+
+    def scout_reusable(s: SeriesState) -> bool:
+        # Without a final Hardcover answer kept, the run asks Hardcover first and the question
+        # (built from its list) is not known yet: announced as to be paid, never as reused.
+        if s.hardcover_series_id is not None and final_hardcover(s) is None:
+            return False
+        key = order_scout.question_key(s.name, s.authors, scout_volumes(s, final_hardcover(s)))
+        return checkpoint.scout(str(s.id), key, s.cleared_at) is not None
 
     hardcover_todo = sum(
         1
@@ -1074,16 +1089,7 @@ def collect_answers(
         and checkpoint.hardcover(str(s.id), s.hardcover_series_id, s.cleared_at) is None
     )
     reused_hardcover = sum(1 for s in states if s.hardcover_series_id is not None) - hardcover_todo
-    # A kept scout answer counts only for the question it was given, which can depend on
-    # Hardcover's list: an upper bound when some Hardcover answers are still to come.
-    reused_scout_now = sum(
-        1
-        for s in states
-        if checkpoint.scout(
-            str(s.id), order_scout.question_key(s.name, s.authors, scout_volumes(s, kept_hardcover(s))), s.cleared_at
-        )
-        is not None
-    )
+    reused_scout_now = sum(1 for s in states if scout_reusable(s))
     questions = len(states) - reused_scout_now
     progress(
         f"Before asking: {len(states)} series in scope. Hardcover requests: {hardcover_todo} (one a series with a "
@@ -1165,6 +1171,12 @@ def collect_answers(
             progress(f"  {done} of {len(states)} series asked ({watch.requests} requests, {billed} billed model calls)")
     run = {
         "series_in_scope": len(states),
+        # What was announced before asking: never lower than what the run could spend.
+        "announced": {
+            "hardcover_requests": hardcover_todo,
+            "questions": questions,
+            "billed_model_calls_at_most": WORST_CALLS_PER_QUESTION * questions,
+        },
         "hardcover_requests": watch.requests,
         "questions_asked": questions_asked,
         "billed_model_calls": billed,
@@ -1452,10 +1464,42 @@ def _only(args: argparse.Namespace) -> list[str] | None:
     return sorted({canonical(value, "--only") for value in named})
 
 
-def settle_check(catalog: Catalog, report: Report) -> list[Token]:
-    """The operations a report's recorded inputs plan against the catalog as it is now: none
-    once it is applied (and nothing else changed its rows). Asks nothing, writes nothing."""
-    return plan_order(catalog, report.inputs).operations()
+@dataclass(frozen=True)
+class SettleResult:
+    """What `settle_check` found.
+
+    Attributes:
+        left: Operations the report's inputs still plan against the catalog as it is now.
+        missing: Series the report planned for that are not found as it saw them (`gone`,
+            `stale`), or a ruling that cannot be planned: a database that lacks the report's
+            rows would otherwise read as "nothing left".
+    """
+
+    left: list[Token]
+    missing: list[dict[str, Any]]
+
+    @property
+    def settled(self) -> bool:
+        """Nothing left to apply from this report, and every series it planned for was found.
+        Not "every series is decided": a series kept for the owner is settled too."""
+        return not self.left and not self.missing
+
+
+def settle_check(catalog: Catalog, report: Report) -> SettleResult:
+    """Re-plan a report's recorded inputs against the catalog as it is now. Asks nothing,
+    writes nothing."""
+    try:
+        plan = plan_order(catalog, report.inputs)
+    except PlanError as error:
+        return SettleResult([], [{"series_id": None, "why": str(error)}])
+    planned_for = {token[1] for token in report.operations}
+    missing = [
+        {"series_id": entry["series_id"], "name": entry.get("name"), "why": why}
+        for why in ("gone", "stale")
+        for entry in plan.sections[why]
+        if entry["series_id"] in planned_for
+    ]
+    return SettleResult(plan.operations(), missing)
 
 
 def _read_report(where: str) -> tuple[Report, str]:
@@ -1471,11 +1515,23 @@ def _read_report(where: str) -> tuple[Report, str]:
 
 def _settle(db_manager: DatabaseManager, args: argparse.Namespace) -> bool:
     report, sha = _read_report(location(args.report))
-    left = settle_check(_read(db_manager), report)
-    print(f"Settle check of {args.report} (SHA-256 {sha}): {len(left)} operation(s) still planned; nothing was asked")
-    for token in left:
-        print(f"  {list(token[:2])} {token[0]}")
-    return not left
+    target = database_label(db_manager.engine)
+    if report.database != target and args.accept_report_database != report.database:
+        raise RepairRefusedError(
+            f"the report was generated against {report.database}, not {target}; nothing was checked. If that is "
+            f"this database through another address, pass --accept-report-database '{report.database}'"
+        )
+    found = settle_check(_read(db_manager), report)
+    print(
+        f"Settle check of {args.report} (SHA-256 {sha}) against {target}: {len(found.left)} operation(s) still "
+        f"planned, {len(found.missing)} series the report planned for not found as it saw them; nothing was asked"
+    )
+    for token in found.left:
+        print(f"  still planned: {list(token[:2])} {token[0]}")
+    for entry in found.missing:
+        print(f"  not found: {entry['series_id']} ({entry['why']})")
+    print("SETTLED" if found.settled else "NOT SETTLED")
+    return found.settled
 
 
 def _rulings(args: argparse.Namespace) -> tuple[OwnerRuling, ...]:
@@ -1504,6 +1560,7 @@ def format_summary(plan: Plan, database: str, run: Mapping[str, Any] | None) -> 
     lines.append(f"Scout answers: {measures['scout_answers']}; data verdicts: {measures['data_verdicts']}")
     lines.append(f"For the owner's ruling: {measures['for_owner_ruling']}")
     lines.append(f"After the apply: {measures['after_apply']}")
+    lines.append(f"Series still to ask after this report is applied: {measures['still_to_ask_after_apply']}")
     return "\n".join(lines)
 
 
@@ -1680,8 +1737,10 @@ def check_arguments(args: argparse.Namespace) -> None:
         or args.allow_prompt_json_scout
     )
     if args.settle_check:
-        if dry_run_inputs or args.expect_report_sha256 or args.accept_report_database:
-            raise RepairRefusedError("--settle-check takes only --report: it re-plans what the report recorded")
+        if dry_run_inputs or args.expect_report_sha256:
+            raise RepairRefusedError(
+                "--settle-check takes only --report (and --accept-report-database): it re-plans what the report recorded"
+            )
         return
     if args.apply:
         if dry_run_inputs:

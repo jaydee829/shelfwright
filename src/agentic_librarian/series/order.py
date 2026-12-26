@@ -28,22 +28,20 @@ THE DATA RULE ("is it a universe list?", the design's (a)), on Hardcover's serie
    per position (the first one Hardcover lists there; the request orders by readers);
 2. a main volume SITS IN A SMALLER SERIES when it is also a main volume of another series
    whose main-book count (`primary_books_count`) is known, above 0 and smaller than this
-   series' own, and that holds at most half of this series' main volumes (one that holds more
-   is the same list under another row or numbering: a near duplicate, or a duplicate Hardcover
-   has not marked);
+   series' own (a link to a duplicate row Hardcover marks is read as its canonical series);
 3. a universe list has at least `MIN_MAIN_VOLUMES` main volumes and MORE than half of them sit
    in a smaller series. Otherwise the rule says nothing.
 It says nothing, too, for a series with no Hardcover id, one Hardcover now marks a duplicate,
 and one with no main-book count. Its named blind spots (the design's list) are a loose
 series with no sub-series, sub-series Hardcover has not entered, an umbrella whose parts are
 read in order (seen live: "The Realm of the Elderlings", 16 of 16) and two numberings of the
-same books. The scout's answer is the check on the third; the report lists pairs of series
-that share most of their books for the fourth.
+same books (a near-duplicate list, or a duplicate row Hardcover has not marked canonical,
+counts as a smaller series). The scout's answer is the check on the third; the report lists
+pairs of series that share most of their books for the fourth.
 """
 
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
@@ -309,24 +307,10 @@ def universe_verdict(books: SeriesBooks) -> DataVerdict:
     if size is None:
         return DataVerdict(None, 0, 0, "Hardcover gives no main-book count for this series")
     mains = main_volumes(books)
-    # How many of this list's main volumes each other series holds as main volumes. A series
-    # that holds more than half of them is this list under another row or numbering (a near
-    # duplicate, or a duplicate Hardcover has not marked), not a smaller series inside it.
-    held: Counter[int] = Counter(
-        series_id
-        for volume in mains
-        for series_id in {
-            link.series_id
-            for link in volume.others
-            if link.series_id != books.series_id and _main(link.position, link.compilation)
-        }
-    )
-    same_list = {series_id for series_id, count in held.items() if 2 * count > len(mains)}
 
     def in_smaller(volume: Volume) -> bool:
         return any(
             link.series_id != books.series_id
-            and link.series_id not in same_list
             and _main(link.position, link.compilation)
             and link.primary_books_count is not None
             and 0 < link.primary_books_count < size

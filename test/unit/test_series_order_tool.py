@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -808,8 +809,32 @@ def test_the_settle_check_replans_a_report_and_finds_nothing_once_it_is_applied(
     )
     report = so.parse_report(so.serialize_report(plan, generated_at=ASKED_AT, database="db"))
 
-    assert len(so.settle_check(catalog, report)) == 2
-    assert so.settle_check(so.catalog_after(catalog, plan), report) == []
+    assert len(so.settle_check(catalog, report).left) == 2
+    settled = so.settle_check(so.catalog_after(catalog, plan), report)
+    assert settled.left == [] and settled.missing == [] and settled.settled
+
+
+def test_the_settle_check_against_a_database_without_the_reports_rows_is_not_settled():
+    catalog = _catalog(DISCWORLD_ROW)
+    plan = _plan(catalog, _answers(DISCWORLD_ROW, _found("discworld"), _scout(DOES_NOT_MATTER)))
+    report = so.parse_report(so.serialize_report(plan, generated_at=ASKED_AT, database="db"))
+
+    found = so.settle_check(so.Catalog({}), report)
+
+    assert found.left == [] and not found.settled
+    assert [(e["series_id"], e["why"]) for e in found.missing] == [(str(DISCWORLD), "gone")]
+
+
+def test_the_settle_check_refuses_another_database(monkeypatch, tmp_path, capsys):
+    plan = _plan(_catalog(DISCWORLD_ROW), _answers(DISCWORLD_ROW, _found("discworld"), _scout(DOES_NOT_MATTER)))
+    path = tmp_path / "r.json"
+    path.write_text(so.serialize_report(plan, generated_at=ASKED_AT, database="prod:5432/librarian"), encoding="utf-8")
+    monkeypatch.setattr(so, "database_label", lambda engine: "localhost:5432/copy")
+    monkeypatch.setattr(so, "_read", lambda manager: so.Catalog({}))
+    args = so.build_parser().parse_args(["--settle-check", "--report", str(path)])
+
+    with pytest.raises(RepairRefusedError, match="generated against prod:5432/librarian"):
+        so._settle(SimpleNamespace(engine=None), args)
 
 
 # --- the scout's backend -----------------------------------------------------------------------------
@@ -865,3 +890,63 @@ def test_the_apply_takes_its_locks_in_the_one_order(monkeypatch):
     table = session.sql.index("LOCK TABLE series IN ROW EXCLUSIVE MODE")
     rows = next(i for i, sql in enumerate(session.sql) if "FOR NO KEY UPDATE" in sql)
     assert advisory < table < rows
+
+
+# --- the announcement before asking is never lower than what the run spends -------------------------
+
+
+def _announced_covers_spent(run):
+    announced = run["announced"]
+    assert announced["hardcover_requests"] >= run["hardcover_requests"]
+    assert announced["questions"] >= run["questions_asked"]
+    assert announced["billed_model_calls_at_most"] >= run["billed_model_calls"]
+
+
+def test_the_announcement_covers_a_series_that_gained_a_hardcover_id(tmp_path):
+    scout = FakeOrderScout({"Discworld": _answer(MATTERS)})
+    _collect(_catalog(_state(DISCWORLD, "Discworld", None)), FakeHardcover({}), scout, tmp_path / "a")
+
+    _answers_, run = _collect(
+        _catalog(DISCWORLD_ROW), FakeHardcover({1018: _recorded_response("discworld")}), scout, tmp_path / "a"
+    )
+
+    assert run["questions_asked"] == 1 and run["announced"]["questions"] == 1
+    _announced_covers_spent(run)
+
+
+def test_the_announcement_covers_a_kept_failed_hardcover_answer(tmp_path):
+    scout = FakeOrderScout({"Discworld": _answer(MATTERS)})
+    hardcover = FakeHardcover({1018: {"errors": [{"message": "busy"}]}})
+    _collect(_catalog(DISCWORLD_ROW), hardcover, scout, tmp_path / "a")
+    hardcover.answers[1018] = _recorded_response("discworld")
+
+    _answers_, run = _collect(_catalog(DISCWORLD_ROW), hardcover, scout, tmp_path / "a")
+
+    assert run["hardcover_requests"] == 1 and run["questions_asked"] == 1
+    _announced_covers_spent(run)
+
+
+def test_the_announcement_covers_a_cleared_row(tmp_path):
+    scout = FakeOrderScout({"Discworld": _answer(DOES_NOT_MATTER)})
+    hardcover = FakeHardcover({1018: _recorded_response("discworld")})
+    _collect(_catalog(DISCWORLD_ROW), hardcover, scout, tmp_path / "a")
+    cleared = _catalog(_state(DISCWORLD, "Discworld", 1018, evidence={order.CLEARED_AT: "2026-12-26T12:00:00+00:00"}))
+
+    _answers_, run = _collect(cleared, hardcover, scout, tmp_path / "a")
+
+    assert run["hardcover_requests"] == 1 and run["questions_asked"] == 1
+    _announced_covers_spent(run)
+
+
+def test_the_report_states_how_many_series_are_left_to_ask_once_it_is_applied():
+    rows = [_state(UUID(int=5000 + n), f"Series {n}", None) for n in range(45)]
+    empty = _state(UUID(int=4999), "No Works", None, works=())
+    catalog = _catalog(*rows, empty)
+    answers = [_answers(row, None, _scout(MATTERS if n % 3 else UNSURE)) for n, row in enumerate(rows[:20])]
+
+    plan = _plan(catalog, *answers)
+
+    # 45 series with works, 20 answered (decided or kept for the owner): 25 left; the row with
+    # no work is never asked.
+    assert plan.measures["still_to_ask_after_apply"] == 25
+    assert "Series still to ask after this report is applied: 25" in so.format_summary(plan, "db", None)

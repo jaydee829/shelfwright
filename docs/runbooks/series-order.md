@@ -44,8 +44,9 @@ kept yet and that holds at least one work, is put to two deciders, once:
 1. **The data rule** (Hardcover's series-side request, one request a series with a Hardcover
    id): a **universe list** has at least 4 main volumes and more than half of them are also
    main volumes of a smaller series (a series with a main-book count above 0 and below this
-   one's, holding at most half of this one's main volumes: one that holds more is the same
-   list under another row). Otherwise it says nothing. A series with no Hardcover id, one
+   one's). Otherwise it says nothing. The spec's blind spot stays: the same books under
+   another, smaller row (a near-duplicate list, an unmarked duplicate) count as a smaller
+   series; `shared_books` and the scout are the checks. A series with no Hardcover id, one
    Hardcover marks as a duplicate, or one without a main-book count gets no verdict.
 2. **The scout** (one question a series, at most two billed calls: see section 0): shown the
    series' name, its Author credits and the titles and positions known; never the rule's
@@ -155,11 +156,13 @@ then the 20 series by id and name. With a fresh checkpoint H is at most 20 and Q
   they were asked (empty with a fresh checkpoint);
 - `usage_pricing_these_answers`: the two together, what the report's answers cost.
 
-The full run asks one question per series still to be asked. The number of such series is the
-trial report's `summary.measures.after_apply.decided_by.nobody` minus `waiting_for_owner`,
-minus the `no_works_not_asked` count, minus the 20 the trial asked (their answers are kept and
-not paid for again). Its cost is about `usage_pricing_these_answers` ÷ 20 × that number, and at
-worst two billed calls a question. Convert tokens to money with the provider's current price
+The full run asks one question per series still to be asked. The trial report prints that
+number itself: `Series still to ask after this report is applied: N` (in the dry run's summary,
+and as `summary.measures.still_to_ask_after_apply`). It already leaves out the trial's own series
+(answered, so decided or kept for the owner), the series with no work, the decided ones and the
+ones ruled out; it counts series whose answer failed or was not valid, which the next run asks
+again. The full run's cost is about `usage_pricing_these_answers` ÷ 20 × N, and at worst
+2 × N billed calls. Convert tokens to money with the provider's current price
 list, not a number from memory, and give the owner that figure with the worst case beside it.
 
 Read the trial's lists too (section 4): a scout that is often `unsure`, or that disagrees with
@@ -227,16 +230,21 @@ operations equal the reviewed ones in both directions. Each write must change ex
 model decision is written only to a row nobody decided and not ruled out, the owner's only over
 the decision he replaced.
 
-**What a book add sees meanwhile** (arithmetic from the settings, not measured): the apply holds
-its locks for a few hundred single-row updates at prod's size, well under a second of
-statements. A book whose links go to a named series is stored with its links: the link insert's
+**What a book add sees meanwhile** (reasoned from the lock modes and settings, not measured):
+the apply holds its locks for its re-plan and a few hundred single-row updates; how long that
+takes has not been measured, and through the Cloud SQL proxy it can be seconds. Only a book add
+that ADOPTS a named row waits, and at most 3 seconds. A book whose links go to a named series is stored with its links: the link insert's
 foreign-key check (FOR KEY SHARE) does not wait for FOR NO KEY UPDATE. A book whose write would
 ADOPT a named row (an id-less row taking a Hardcover id: an UPDATE of a unique column) waits for
 the apply to commit, at most 3 seconds (`SERIES_LOCK_WAIT`); past that it is stored without its
 series links, logs `series links not stored for work`, and the next links backfill links it. A
 links or rulings apply (class 301, SHARE ROW EXCLUSIVE on `series`) and this apply wait for each
-other, at most 10 seconds, and never deadlock: each takes its table lock before any row lock.
-Do not run the two at once all the same.
+other, at most 10 seconds, and do not deadlock with each other: each takes its table lock before
+any row lock. Do not run the two at once all the same. One case CAN deadlock: a single book add
+that adopts two named id-less rows, the higher id first, while the apply locks them in id order.
+Postgres then aborts one of the two after about a second: either that book is stored without its
+links (and the next links backfill links it), or the apply refuses with nothing changed and is
+run again.
 
 It refuses (`REFUSED: the database has drifted from the report ...`, nothing changed) when a
 named row was renamed, decided, cleared, ruled not a series, given other answers, or merged away

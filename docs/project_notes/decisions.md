@@ -6978,19 +6978,22 @@ Numbering: ADR-110 is the highest on main when written (PR #329); open PR #324 h
 - **The data rule** (`series/order.py`): a series' main volumes are its whole positions >= 1,
   not compilations, one book a position; a main volume sits in a smaller series when it is
   also a main volume of another series whose `primary_books_count` is known, above 0 and
-  smaller than this series' own, and that holds at most half of this series' main volumes (one
-  that holds more is the same list under another row: a near duplicate, or a duplicate
-  Hardcover has not marked; added after review, it changes none of the live verdicts); a
-  **universe list** has at least 4 main volumes and more than half of them
+  smaller than this series' own (a link to a duplicate row Hardcover marks is read as its
+  canonical series, the scout's own rule); a **universe list** has at least 4 main volumes and more than half of them
   in a smaller series. Otherwise it says nothing, and it says nothing for a series with no
   Hardcover id, one Hardcover marks a duplicate, or one without a main-book count. Live:
   Discworld 40 of 41, The Enderverse 15 of 15, Enderverse: Publication Order 15 of 17 (both
   lists come out as universe lists, the design's "one universe, two lists"), City Watch 0 of 8,
   Hercule Poirot 13 of 45 (nothing), and The Realm of the Elderlings 16 of 16: the design's
   named blind spot (an umbrella of trilogies read in order), caught only when the scout says
-  "matters". Unit tests pin both numbers.
+  "matters". Unit tests pin both numbers. The spec's named blind spot "two numberings of the
+  same books" stays one: a near-duplicate list, or a duplicate row Hardcover has not marked,
+  with fewer main books counts as a smaller series (a test asserts it). A guard against it was
+  tried in review and removed: it departed from the approved rule (a five-book list opened by a
+  trilogy said nothing where the rule says universe list). Its checks are the scout's answer and
+  the report's `shared_books` list.
 - **The scout** (`scouts/series_order_scout.py`): the grounded model through `generate_json`
-  with an enforced answer shape (`SeriesOrderAnswer`: matters / does_not_matter / unsure and a
+  with an enforced answer shape on Gemini (refused elsewhere unless `--allow-prompt-json-scout`) (`SeriesOrderAnswer`: matters / does_not_matter / unsure and a
   reason), a search offered not required, prompt file `scouts/prompt_files/series_order.md`
   version 1 (golden digests pinned). It is shown the series' name, its Author credits and the
   titles and positions known (Hardcover's list when it answered, else the catalog's links), and
@@ -7081,7 +7084,17 @@ Numbering: ADR-110 is the highest on main when written (PR #329); open PR #324 h
   asked again when a merge gives it one (only a row whose answers are kept undecided is).
 - An adoption by the live writer of a row the apply has locked waits for the apply, at most
   3 s, then stores that book without its series links.
-- Under `--allow-prompt-json-scout` the shape is validated after the fact, not enforced.
+- Under `--allow-prompt-json-scout` the shape is validated after the fact, not enforced, and
+  one question can report more than two usage messages, so billed calls can pass the
+  two-a-question reservation of `--max-model-calls` and the "Before asking" maximum.
+- A book add that adopts two named id-less rows, the higher id first, can deadlock with the
+  apply's id-ordered row locks; Postgres aborts one (the book loses its links, or the apply
+  refuses and is run again). Reasoned, not seen. How long the apply holds its locks is not
+  measured.
+- `--settle-check` "SETTLED" means nothing is left to apply from that report and every series
+  it planned for was found as it saw them; it does not mean every series is decided.
+- A checkpoint written before the question key changed (backend and prompt version) keeps its
+  Hardcover answers but none of its scout answers. No paid checkpoint exists yet.
 - Executed: unit tests on the host; the CLI round trip and the writer's statements in CI's
   Postgres only. Not executed: any run against prod or a copy, any real model call for this
   question.
