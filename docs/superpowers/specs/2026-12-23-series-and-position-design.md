@@ -17,8 +17,10 @@ Items marked **(call)** are the author's choices; correct any of them.
 >   ids is allowed when the owner names it, EXCEPT when they share a work (an umbrella and
 >   its arc), which is never merged; order decisions are not carried (nothing writes them).
 > - New, not in this design: "not a series" (a row kept, marked, with its links removed;
->   every writer holds back links to it by Hardcover id, or by name for any author's book),
->   and migration `f2a3b4c5d6e7` with three columns on `series`. Goal 3 ("no existing table
+>   every writer holds back links to it by its Hardcover ids, or, for a row with none, by its
+>   exact name unless the book's author has a live row of that name), and migration
+>   `f2a3b4c5d6e7` with four columns on `series` (merged Hardcover ids and row ids, the
+>   owner's name mark, the dismissal mark). Goal 3 ("no existing table
 >   gains a column") still holds for every table but the new `series`.
 > - R3 is unchanged (no key is recomputed). The owner approved one narrow use of trailing
 >   kind words: a book's own label and Hardcover's series for that book agree when they differ

@@ -18,7 +18,7 @@ from agentic_librarian.series import service
 
 REPO = Path(__file__).resolve().parents[2]
 FILE = "f2a3b4c5d6e7_series_rulings.py"
-NEW_COLUMNS = ["alias_hardcover_ids", "owner_named_at", "not_a_series_at"]
+NEW_COLUMNS = ["alias_hardcover_ids", "owner_named_at", "not_a_series_at", "merged_series_ids"]
 
 
 @pytest.fixture(scope="module")
@@ -46,7 +46,7 @@ def test_it_is_the_single_head_on_top_of_the_series_tables(migration):
     assert tuple(NEW_COLUMNS) == service.RULING_COLUMNS
 
 
-def test_the_migration_adds_three_columns_to_series_and_nothing_else():
+def test_the_migration_adds_four_columns_to_series_and_nothing_else():
     """No row is read or written, no other table is touched, no constraint changes."""
     upgrade = _body("upgrade")
 
@@ -62,7 +62,7 @@ def test_the_migration_adds_three_columns_to_series_and_nothing_else():
     assert re.findall(r"op\.execute\((.+)\)", upgrade) == ["\"SET LOCAL lock_timeout = '5s'\""]
 
 
-def test_the_downgrade_drops_exactly_the_three_columns():
+def test_the_downgrade_drops_exactly_the_four_columns():
     assert re.findall(r"op\.drop_column\(\"(\w+)\", \"(\w+)\"\)", _body("downgrade")) == [
         ("series", name) for name in reversed(NEW_COLUMNS)
     ]
@@ -79,7 +79,9 @@ def test_the_model_declares_the_columns_as_the_migration_adds_them():
         assert isinstance(column.type, DateTime) and column.type.timezone
         # NULL = no ruling: every existing row keeps behaving as before the migration.
         assert column.nullable and column.server_default is None
-    assert [c.name for c in table.columns][-3:] == NEW_COLUMNS
+    merged = table.c.merged_series_ids
+    assert isinstance(merged.type, ARRAY) and not merged.nullable and merged.server_default.arg.text == "'{}'"
+    assert [c.name for c in table.columns][-4:] == NEW_COLUMNS
 
 
 def test_the_new_columns_hold_catalog_data_only():

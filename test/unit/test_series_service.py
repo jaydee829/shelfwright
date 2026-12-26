@@ -651,10 +651,11 @@ def test_the_writes_wait_a_bounded_time_for_a_lock_and_the_callers_setting_is_pu
         ("SELECT pg_advisory_xact_lock(:namespace, hashtext(:key))", {"namespace": 300, "key": "discworld"}),
         ("SELECT current_setting('lock_timeout')", None),
         ("SELECT set_config('lock_timeout', :value, true)", {"value": service.SERIES_LOCK_WAIT}),
+        (str(service.LOCK_FOR_WRITES), None),
         ("SELECT set_config('lock_timeout', :value, true)", {"value": "7s"}),
     ]
     # The catalog is read before the wait is bounded, and the writes run inside it.
-    assert order == ["load", "apply after 3"]
+    assert order == ["load", "apply after 4"]
     assert service.SERIES_LOCK_WAIT == "3s"
 
 
@@ -674,9 +675,10 @@ def test_a_failed_write_leaves_the_setting_to_the_callers_savepoint(monkeypatch)
     with pytest.raises(RuntimeError, match="lock timeout"):
         service.write_work_links(session, WORK, [hc("Discworld", 8, 1018)])
 
-    assert [call[0] for call in session.calls][-2:] == [
+    assert [call[0] for call in session.calls][-3:] == [
         "SELECT current_setting('lock_timeout')",
         "SELECT set_config('lock_timeout', :value, true)",
+        str(service.LOCK_FOR_WRITES),
     ]
 
 
@@ -811,11 +813,10 @@ def test_row_of_finds_the_survivor_by_a_merged_hardcover_id_too():
     [
         hc("BookShots", 12, 6100),  # by its own Hardcover id
         hc("BookShots Thrillers", 3, 6199),  # by a Hardcover id a merge folded into it
-        label("BookShots", 4),  # a label of its name, by an author whose books it held
     ],
-    ids=["its_hardcover_id", "a_merged_hardcover_id", "a_label_of_its_name"],
+    ids=["its_hardcover_id", "a_merged_hardcover_id"],
 )
-def test_a_link_to_a_series_the_owner_ruled_is_not_a_series_writes_nothing(link):
+def test_a_dismissed_hardcover_row_holds_back_links_by_its_hardcover_ids(link):
     bookshots = ruled(7, "BookShots", hardcover_id=6100, alias_hardcover_ids=(6199,), not_a_series=True)
     cradle = hc("Cradle", 1, 2001)
 
@@ -823,6 +824,31 @@ def test_a_link_to_a_series_the_owner_ruled_is_not_a_series_writes_nothing(link)
 
     # No link to it, no second row for it; the book's other series is stored as always.
     assert ops == [CreateSeries(UUID(int=100), "Cradle", "cradle", 2001, None), AddLink(UUID(int=100), cradle)]
+
+
+GRADY = frozenset({"jamesgrady"})
+
+
+def test_a_dismissed_hardcover_row_never_holds_back_by_name():
+    """The review's probes after dismissing Hardcover's "The Condor Trilogy" (id 100), whose
+    key folds to "condor": a label "(Condor, #3)" joins the author's live "Condor" row;
+    another author's new Hardcover series "Condor Series" is created; neither is held back."""
+    dismissed = ruled(1, "The Condor Trilogy", hardcover_id=100, not_a_series=True, authors=())
+    plain = ruled(2, "Condor", authors=GRADY)
+    third = label("Condor", 3)
+
+    assert service.ruled_out_row([dismissed, plain], third, GRADY) is None
+    assert service.plan_writes(catalog(dismissed, plain, authors=GRADY), [third], new_id=_ids()) == [
+        AddLink(plain.id, third)
+    ]
+    elsewhere = hc("Condor Series", 1, 555)
+    assert service.plan_writes(catalog(dismissed, authors=OTHER_AUTHOR), [elsewhere], new_id=_ids()) == [
+        CreateSeries(UUID(int=100), "Condor Series", "condor", 555, None),
+        AddLink(UUID(int=100), elsewhere),
+    ]
+    # Even with no live row at all, a name is never what a dismissed Hardcover row blocks.
+    lone = label("The Condor Trilogy", 1)
+    assert service.ruled_out_row([dismissed], lone, GRADY) is None
 
 
 def test_a_hardcover_series_of_the_name_of_an_id_less_row_ruled_not_a_series_is_not_adopted_or_created():
@@ -835,23 +861,58 @@ def test_a_hardcover_series_of_the_name_of_an_id_less_row_ruled_not_a_series_is_
 
 
 @pytest.mark.parametrize(
-    "link",
-    [label("QuickReads", 4), hc("QuickReads", 9, 6150)],
-    ids=["a_label", "hardcover_under_another_id"],
+    ("link", "held_back"),
+    [
+        (label("BookShots", 4), True),  # its name exactly
+        (label("bookshots", 4), True),  # case and spacing ignored
+        (hc("BookShots", 9, 6150), True),  # Hardcover under an id no row holds, of its name
+        (label("The BookShots", 4), False),  # one key, another name: not what was dismissed
+        (label("BookShots Series", 4), False),  # nor a kind word more
+    ],
 )
-def test_a_not_a_series_ruling_is_on_the_name_for_every_authors_books(link):
-    """The exception to R6, and on purpose: the ruling deletes the row's links, so the row
-    holds no author's book any more and R2 could never match it again; a label of that name
-    would make a second row. The owner's cases are imprints and lists that span authors
-    ("BookShots", "In a Nutshell"), so the ruling holds back every link of that name. A
-    Hardcover id another row holds is still that row's (R1 first)."""
-    ruled_out = ruled(7, "QuickReads", hardcover_id=6100, not_a_series=True, authors=OTHER_AUTHOR)
-    other = ruled(8, "Quick Reads", hardcover_id=6200)
+def test_a_dismissed_row_without_a_hardcover_id_holds_back_links_of_its_exact_name(link, held_back):
+    """Its links are gone, so it holds no author's book; it is matched by its name, for any
+    author, but only by the name as written (case and spacing aside), not by the folded key."""
+    dismissed = ruled(7, "BookShots", not_a_series=True, authors=())
 
-    assert service.plan_writes(catalog(ruled_out), [link], new_id=_ids()) == []
-    assert service.ruled_out_row([ruled_out], link) == ruled_out
-    kept = hc("QuickReads", 1, 6200)
-    assert service.plan_writes(catalog(ruled_out, other), [kept], new_id=_ids()) == [AddLink(other.id, kept)]
+    assert (service.ruled_out_row([dismissed], link, OTHER_AUTHOR) == dismissed) is held_back
+    assert (service.plan_writes(catalog(dismissed, authors=OTHER_AUTHOR), [link], new_id=_ids()) == []) is held_back
+
+
+def test_a_live_row_of_the_authors_answering_to_the_name_wins_over_a_dismissed_one():
+    """A dismissed id-less "Condor" and the author's live id-less "Condor": the label joins
+    the live row, and Hardcover's "Condor" adopts the live row; the dismissal stops neither."""
+    dismissed = ruled(1, "Condor", not_a_series=True, authors=())
+    live = ruled(2, "Condor", authors=GRADY)
+    third = label("Condor", 3)
+
+    assert service.plan_writes(catalog(dismissed, live, authors=GRADY), [third], new_id=_ids()) == [
+        AddLink(live.id, third)
+    ]
+    found = hc("Condor", 4, 300)
+    (adopt, add) = service.plan_writes(catalog(dismissed, live, authors=GRADY), [found], new_id=_ids())
+    assert (adopt.series_id, adopt.hardcover_series_id, add) == (live.id, 300, AddLink(live.id, found))
+
+
+def test_the_name_comparison_ignores_case_and_spacing_only():
+    assert service.same_plain_name("  Book  Shots ", "book shots")
+    assert not service.same_plain_name("The BookShots", "BookShots")
+    assert not service.same_plain_name("BookShots Series", "BookShots")
+
+
+def test_an_operators_link_to_a_series_stands_in_for_the_works_label_of_that_series():
+    """The work holds the owner's link to "Ember Vow Duet". A later write of its label "Ember
+    Vow" (the same series but for a kind word) writes nothing; its label of ANOTHER series
+    ("Ashfall") is written as always."""
+    duet = ruled(7, "Ember Vow Duet")
+    held = stored(duet, 1, source=OPERATOR)
+    vow, ashfall = label("Ember Vow", 1), label("Ashfall", 2)
+
+    ops = service.plan_writes(catalog(duet, links=[held]), [vow, ashfall], new_id=_ids())
+
+    assert ops == [CreateSeries(UUID(int=100), "Ashfall", "ashfall", None, None), AddLink(UUID(int=100), ashfall)]
+    assert service.stood_in_by_operator([duet], [held], vow) == duet
+    assert service.stood_in_by_operator([duet], [replace(held, source=HARDCOVER)], vow) is None
 
 
 def test_adoption_keeps_a_name_the_owner_gave_and_adds_hardcovers_as_an_alias():
@@ -928,7 +989,8 @@ def test_the_rulings_statements_touch_only_the_row_they_name_as_it_was_reviewed(
     )
     assert _sql(merged) == (
         "UPDATE series SET alias_keys=%(alias_keys)s::TEXT[], hardcover_series_id=%(hardcover_series_id)s, "
-        "alias_hardcover_ids=%(alias_hardcover_ids)s::INTEGER[] WHERE series.id = %(id_1)s::UUID "
+        "alias_hardcover_ids=%(alias_hardcover_ids)s::INTEGER[], merged_series_ids=%(merged_series_ids)s::UUID[] "
+        "WHERE series.id = %(id_1)s::UUID "
         "AND series.hardcover_series_id IS NULL"
     )
     kept = service.absorb_series_statement(
@@ -943,4 +1005,37 @@ def test_the_rulings_statements_touch_only_the_row_they_name_as_it_was_reviewed(
     assert _sql(service.restore_series_statement(UUID(int=7))) == (
         "UPDATE series SET not_a_series_at=%(not_a_series_at)s WHERE series.id = %(id_1)s::UUID "
         "AND series.not_a_series_at IS NOT NULL"
+    )
+
+
+def test_a_row_dismissed_while_the_writer_waited_gets_no_link(monkeypatch, caplog):
+    """The review's race: the writer plans, a `not_a_series` apply commits while the writer
+    waits for the tables, and the stale plan would link to the dismissed row (it still
+    exists, so no foreign key stops it). Once the writer holds its lock it asks again which
+    target rows are dismissed, and drops their links."""
+    live, other = row(7, "QuickReads", hardcover_id=6100), row(8, "Cradle", hardcover_id=2001)
+    quick, cradle = hc("QuickReads", 2, 6100), hc("Cradle", 1, 2001)
+    monkeypatch.setattr(service, "tables_exist", lambda s: True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda s: True)
+    monkeypatch.setattr(service, "load_catalog", lambda s, work_id, links: catalog(live, other))
+    asked: list = []
+    monkeypatch.setattr(service, "dismissed_rows", lambda s, ids: asked.append(set(ids)) or {live.id})
+    applied: list = []
+    monkeypatch.setattr(service, "apply_writes", lambda s, work_id, ops: applied.extend(ops) or service.WriteResult())
+    caplog.set_level("WARNING", logger=service.__name__)
+    session = _Session()
+
+    service.write_work_links(session, WORK, [quick, cradle])
+
+    assert asked == [{live.id, other.id}]
+    assert applied == [AddLink(other.id, cradle)]
+    assert f"series links not stored for work {WORK}" in caplog.text and "ruled not a series" in caplog.text
+    # The re-check runs after the writer holds the tables for writing (the apply's lock blocks it).
+    assert str(service.LOCK_FOR_WRITES) in [call[0] for call in session.calls]
+
+
+def test_the_lock_for_writes_and_the_recheck_are_these():
+    assert str(service.LOCK_FOR_WRITES) == "LOCK TABLE series, work_series IN ROW EXCLUSIVE MODE"
+    assert _sql(service.dismissed_rows_statement([UUID(int=7)])) == (
+        "SELECT series.id FROM series WHERE series.id IN (__[POSTCOMPILE_id_1]) AND series.not_a_series_at IS NOT NULL"
     )

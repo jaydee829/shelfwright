@@ -4,7 +4,7 @@ Revision ID: f2a3b4c5d6e7
 Revises: e1f2a3b4c5d6
 Create Date: 2026-12-25 00:00:00.000000
 
-ADDITIVE ONLY. Three nullable-or-defaulted columns on `series`, and nothing else: no other
+ADDITIVE ONLY. Four nullable-or-defaulted columns on `series`, and nothing else: no other
 table, no index, no constraint, and no row is read, written or moved.
 
 * `alias_hardcover_ids` (integer[], default empty): the Hardcover series ids of rows that a
@@ -14,8 +14,11 @@ table, no index, no constraint, and no row is read, written or moved.
   Hardcover answer that adopts the row keeps that name and records Hardcover's as an alias.
 * `not_a_series_at` (timestamptz, NULL = no ruling): the owner ruled that the row is not a
   series for this catalog's purposes (an imprint, a "Nutshell" list, a foreign edition's
-  series name). The row is kept, so its Hardcover id and names are still recognised, and no
-  writer links a book to it.
+  series name). The row is kept, so its Hardcover ids and name are still recognised, and no
+  writer links a book to it (`series/service.ruled_out_row` says exactly what it holds back).
+* `merged_series_ids` (uuid[], default empty): the ids of rows a series merge folded into
+  this one, so a ruling line that names a merged row by its row id still finds this row and
+  the corrections file can be passed again after its merges are applied.
 
 Every existing row reads as before: no merged id, no owner's name, a series.
 
@@ -28,16 +31,19 @@ Rule 11 (tools that run against the schema BEFORE this revision):
 test/integration/test_series_rulings_db.py takes a database back to `e1f2a3b4c5d6` and runs
 all three.
 
-Locks: ADD COLUMN with a constant default takes ACCESS EXCLUSIVE on `series` for a moment (no
-table rewrite since Postgres 11). Readers and writers of `series` wait for that long; the five
+Locks: ADD COLUMN with a constant default takes ACCESS EXCLUSIVE on `series`, held until the
+migration commits (no table rewrite since Postgres 11). Readers and writers of `series` wait
+for that long, a book being added up to the migration's five-second timeout; the five
 second lock timeout makes a long transaction holding `series` fail the migration instead of
 queueing traffic behind it. One transaction: a failure changes nothing and it can be run again.
 
 Order of rollout (ADR-058): back up, migrate prod, merge, deploy. Between the migration and
-the deploy the previous revision serves on three columns it never reads.
+the deploy the previous revision serves on four columns it never reads. A ROLLBACK of the code
+after rulings were applied erodes them: the old writer re-creates merged rows (it does not
+read `alias_hardcover_ids`) and links books to dismissed rows (`docs/runbooks/series-rulings.md`).
 
-Downgrade drops the three columns: every merged Hardcover id, owner's name mark and "not a
-series" ruling is lost (the rows and links themselves stay as the rulings left them).
+Downgrade drops the four columns: every merged Hardcover id and row id, owner's name mark and
+"not a series" ruling is lost (the rows and links themselves stay as the rulings left them).
 """
 
 from collections.abc import Sequence
@@ -63,9 +69,19 @@ def upgrade() -> None:
     )
     op.add_column("series", sa.Column("owner_named_at", sa.DateTime(timezone=True), nullable=True))
     op.add_column("series", sa.Column("not_a_series_at", sa.DateTime(timezone=True), nullable=True))
+    op.add_column(
+        "series",
+        sa.Column(
+            "merged_series_ids",
+            postgresql.ARRAY(postgresql.UUID(as_uuid=True)),
+            nullable=False,
+            server_default=sa.text("'{}'"),
+        ),
+    )
 
 
 def downgrade() -> None:
+    op.drop_column("series", "merged_series_ids")
     op.drop_column("series", "not_a_series_at")
     op.drop_column("series", "owner_named_at")
     op.drop_column("series", "alias_hardcover_ids")

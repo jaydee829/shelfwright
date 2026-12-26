@@ -94,8 +94,8 @@ def test_the_downgrade_drops_exactly_what_the_upgrade_created():
 @pytest.mark.parametrize("table", sorted(NEW_TABLES))
 def test_the_migration_names_every_column_of_the_model(table):
     created = _body("upgrade").split(f'op.create_table(\n        "{table}"')[1].split("op.create_index")[0]
-    # Less the three columns the rulings migration adds to `series` (f2a3b4c5d6e7).
-    later = {"alias_hardcover_ids", "owner_named_at", "not_a_series_at"}
+    # Less the four columns the rulings migration adds to `series` (f2a3b4c5d6e7).
+    later = {"alias_hardcover_ids", "owner_named_at", "not_a_series_at", "merged_series_ids"}
     assert re.findall(r"sa\.Column\(\"(\w+)\"", created) == [
         c.name for c in models.Base.metadata.tables[table].columns if c.name not in later
     ]

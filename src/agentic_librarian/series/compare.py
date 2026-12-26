@@ -149,7 +149,12 @@ def _same_but_a_kind_word(entry: SeriesLink, link: SeriesLink) -> bool:
     the same place (the owner, 2026-12-25). The place must be EQUAL, not merely compatible: a
     label's "#0" against Hardcover's 0.5 is a dispute (the owner ruled one such book 0.5), and
     so is a link with no position. Hardcover's link is then stored as Hardcover gives it; the
-    label's name is not stored, no row is renamed and no two rows are joined by this."""
+    label's name is not stored, no row is renamed and no two rows are joined by this.
+
+    What it changes in practice: it is asked only when the keys DIFFER, and the key already
+    drops one trailing Series, Saga, Trilogy, Duology or Quartet, so it adds "Duet" and stacked
+    words ("Saga Series"). Pairs whose keys match keep the old rule, where a position on one
+    side only is enough: no pair that agreed before now disagrees."""
     return (
         link.position is not None
         and names.without_kind_word(entry.key) == names.without_kind_word(link.key)

@@ -1062,7 +1062,7 @@ class Series(Base):
     There is no author column on purpose: a series is tied to an author through its books,
     so merging two author rows touches nothing here.
 
-    `alias_hardcover_ids`, `owner_named_at` and `not_a_series_at` hold what the owner's rulings
+    `alias_hardcover_ids`, `owner_named_at`, `not_a_series_at` and `merged_series_ids` hold what the owner's rulings
     left (a merge, a chosen name, "not a series"); only the links backfill's reviewed apply
     writes them (ADR-110), and every writer reads them (`series/service.py`)."""
 
@@ -1091,6 +1091,10 @@ class Series(Base):
     owner_named_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     # Set when the owner ruled the row is not a series: no writer links a book to it.
     not_a_series_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Ids of rows a series merge folded into this one: a ruling line naming one finds this row.
+    merged_series_ids: Mapped[list[UUID]] = mapped_column(
+        PG_ARRAY(PG_UUID(as_uuid=True)), nullable=False, server_default=text("'{}'")
+    )
 
     __table_args__ = (
         UniqueConstraint("hardcover_series_id", name="uq_series_hardcover_series_id"),

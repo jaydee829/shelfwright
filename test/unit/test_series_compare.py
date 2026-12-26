@@ -650,3 +650,23 @@ def test_the_kind_word_rule_never_reaches_past_the_books_own_label():
     plan = compare.plan_links([label("Ember Vow", 1)], [arc, umbrella])
 
     assert plan == compare.SeriesPlan((arc, umbrella))
+
+
+@pytest.mark.parametrize(
+    ("entry", "link"),
+    [
+        (label("Sinners", 1), hc("Sinners Saga", None, 3200)),  # the key already folds "Saga": no position agrees
+        (label("Sinners Trilogy", 1), hc("Sinners", None, 3200)),
+        (label("Sinners", 2), hc("The Sinners Series", 2, 3200)),
+    ],
+)
+def test_pairs_whose_keys_already_match_keep_the_old_rule_and_still_agree(entry, link):
+    """The kind-word rule is asked only when the keys differ. The key already drops a
+    trailing Series, Saga, Trilogy, Duology or Quartet, so in practice the rule adds "Duet"
+    and stacked words ("Saga Series"); a pair that agreed before (equal keys, a position on
+    one side only) still agrees."""
+    assert compare.find_disputes([entry], [link]) == []
+
+
+def test_stacked_kind_words_agree_at_one_position():
+    assert compare.find_disputes([label("Ember", 1)], [hc("Ember Saga Series", 1, 4600)]) == []

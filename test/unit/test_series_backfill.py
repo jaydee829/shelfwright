@@ -1583,7 +1583,7 @@ def test_a_remove_deletes_the_link_and_the_links_plan_does_not_write_it_again():
     # Hardcover still lists Cradle for the work; the removal holds, and its other series is linked.
     assert [(token[1], token[2]) for token in ops(plan, "link")] == [(uid(1), OTHER_SERIES)]
     assert plan.report_only["suppressed_by_correction"] == [
-        {"work_id": uid(1), "title": "Soulsmith", "series_id": SERIES, "series": "Cradle"}
+        {"work_id": uid(1), "title": "Soulsmith", "series_id": SERIES, "series": "Cradle", "label": "Cradle"}
     ]
     assert [link["operation"] for link in plan.sections["works_linked"][0]["links"]] == [
         "suppressed_by_correction",
@@ -1933,7 +1933,8 @@ def test_the_catalog_reads_are_these():
     )
     assert _sql(statements["series"]) == (
         "SELECT series.id, series.name, series.match_key, series.alias_keys, series.hardcover_series_id, "
-        "series.created_at, series.alias_hardcover_ids, series.owner_named_at, series.not_a_series_at FROM series"
+        "series.created_at, series.alias_hardcover_ids, series.owner_named_at, series.not_a_series_at, "
+        "series.merged_series_ids FROM series"
     )
     assert _sql(statements["links"]) == (
         "SELECT work_series.work_id, work_series.series_id, work_series.position, work_series.position_end, "

@@ -204,7 +204,8 @@ _TABLES = {
     "reading_history": "SELECT id, edition_id, user_id, date_completed FROM reading_history",
     "series": (
         "SELECT id, name, match_key, alias_keys, hardcover_series_id, alias_hardcover_ids, "
-        "owner_named_at IS NOT NULL, not_a_series_at IS NOT NULL, order_matters, order_decided_by FROM series"
+        "owner_named_at IS NOT NULL, not_a_series_at IS NOT NULL, order_matters, order_decided_by, merged_series_ids "
+        "FROM series"
     ),
     "work_series": (
         "SELECT work_id, series_id, position, position_end, position_text, is_compilation, source, agreed_with "
@@ -234,7 +235,7 @@ def _links(manager) -> set[tuple]:
         }
 
 
-def _rulings_file(tmp_path: Path, ids, rows, *, without_uuid_merge: bool = False) -> Path:
+def _rulings_file(tmp_path: Path, ids, rows) -> Path:
     lines = [
         "# The owner's rulings of 2026-12-25 (invented books)",
         f"link {ids['oath']} hardcover:4521 1 Ember Vow Duet",
@@ -242,10 +243,9 @@ def _rulings_file(tmp_path: Path, ids, rows, *, without_uuid_merge: bool = False
         "name hardcover:8800 The Glass Coast",
         "merge hardcover:4199 into hardcover:4100",
         "not_a_series hardcover:6100",
+        f"merge {rows['hollow_label']} into hardcover:7001",
     ]
-    if not without_uuid_merge:
-        lines.append(f"merge {rows['hollow_label']} into hardcover:7001")
-    path = tmp_path / ("rulings-later.txt" if without_uuid_merge else "rulings.txt")
+    path = tmp_path / "rulings.txt"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
 
@@ -352,21 +352,21 @@ def test_the_operator_round_trip_applies_every_ruling_exactly_and_touches_nothin
     assert "the database has drifted from the report" in capsys.readouterr().out
     assert _snapshot(manager) == after
 
-    # The same file again: the line that named the merged row by its id refuses (it is gone),
-    # and without it every ruling is in force and nothing is planned.
-    _path, refused = _dry_run(tmp_path, "again.json", "--corrections", str(path), "--corrections-only", expect=1)
-    assert refused is None and "no such series row" in capsys.readouterr().out
-    later = _rulings_file(tmp_path, ids, rows, without_uuid_merge=True)
-    _path, again = _dry_run(tmp_path, "again2.json", "--corrections", str(later), "--corrections-only")
+    # The same file again, merge lines by row id included: every ruling is in force (a merged
+    # row's id is kept by its survivor) and nothing is planned. The file is kept and passed.
+    _path, again = _dry_run(tmp_path, "again.json", "--corrections", str(path), "--corrections-only")
     assert again["operations"] == []
     assert [entry["operation"] for entry in again["rulings"]] == [
         "already_in_force",
         "already_in_force",
         "already_in_force",
         "merge_in_force",
+        "merge_in_force",
         "already_in_force",
     ]
     assert _snapshot(manager) == after
+    merged = {row[0]: set(row[10]) for row in after["series"]}
+    assert merged[rows["falcon"]] == {rows["falcon_twin"]} and merged[rows["hollow_duet"]] == {rows["hollow_label"]}
 
 
 def _link_written_to_the_merged_row(connection, ids, rows) -> None:
@@ -452,13 +452,13 @@ def test_a_later_links_dry_run_respects_every_ruling(manager, tmp_path, monkeypa
     monkeypatch.setattr(sb, "_hardcover_scout", lambda: hardcover)
     monkeypatch.setattr(sb, "_open_library_scout", NoOpenLibrary)
     before = _snapshot(manager)
-    later = _rulings_file(tmp_path, ids, _rows, without_uuid_merge=True)
 
+    # Run WITHOUT the corrections file: every ruling the apply wrote is in the database, and a
+    # link ruling's stand-in for its book's label is read from the owner's stored link.
     report_path, report = _dry_run(
         tmp_path,
         "links.json",
-        "--corrections",
-        str(later),
+        "--no-corrections",
         "--checkpoint",
         str(tmp_path / "answers.jsonl"),
         "--request-interval",
@@ -468,6 +468,7 @@ def test_a_later_links_dry_run_respects_every_ruling(manager, tmp_path, monkeypa
     # One operation: the third Falcon book, filed under the merged id, joins the survivor.
     assert [token[:2] for token in report["operations"]] == [["link", str(third_id)]]
     assert {e["series"] for e in report["report_only"]["held_back_not_a_series"]} == {"QuickReads"}
+    assert {e["label"] for e in report["report_only"]["suppressed_by_correction"]} == {"Ember Vow"}
     assert report["series_created"] == []
     assert _apply(report_path) == 0
     after = _snapshot(manager)
@@ -478,7 +479,9 @@ def test_a_later_links_dry_run_respects_every_ruling(manager, tmp_path, monkeypa
 
 def test_the_live_write_path_respects_every_ruling(manager, tmp_path):
     """A book added after the rulings, whose sources name a merged Hardcover id, the dismissed
-    series by its id and by a label, and the named series under Hardcover's old name."""
+    series by its Hardcover id, a label of the dismissed row's name, and the named series under
+    Hardcover's old name. The dismissed row has a Hardcover id, so it holds back by that id only:
+    the label makes an id-less row of its own (the review of PR #329)."""
     _ids, rows = _apply_rulings(manager, tmp_path)
     with manager.get_session() as session:
         author_id = session.query(Author.id).filter_by(name=WRITER).scalar()
@@ -503,12 +506,14 @@ def test_the_live_write_path_respects_every_ruling(manager, tmp_path):
         )
         work_id = work.id
 
-    assert (result.series_created, result.series_adopted, result.links_added) == (0, 0, 2)
+    assert (result.series_created, result.series_adopted, result.links_added) == (1, 0, 3)
     after = _snapshot(manager)
-    assert _series_shape(after) == EXPECTED_SERIES
+    assert _series_shape(after) == EXPECTED_SERIES | {("QuickReads", "quickreads", (), None, (), False, False)}
+    (label_row,) = [row[0] for row in after["series"] if row[1] == "QuickReads" and row[4] is None]
     assert {(row[1], row[2]) for row in after["work_series"] if row[0] == work_id} == {
         (rows["falcon"], Decimal(4)),
         (rows["tide"], Decimal(2)),
+        (label_row, Decimal(2)),
     }
 
 

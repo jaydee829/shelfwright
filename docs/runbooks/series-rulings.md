@@ -2,7 +2,7 @@
 
 Operator-run. Two parts:
 
-- **Part A, once:** the rollout of migration `f2a3b4c5d6e7` (three columns on `series`) and of
+- **Part A, once:** the rollout of migration `f2a3b4c5d6e7` (four columns on `series`) and of
   the code that reads them. **Migrate before merging** (ADR-058).
 - **Part B, whenever the owner rules:** the rulings go in the links backfill's corrections
   file and through its gate: a dry run writes a report, the owner reads it and approves its
@@ -25,7 +25,7 @@ Operator-run. Two parts:
 ## Part A: rollout (once; the owner's go-ahead for A1, A2 and A4 each)
 
 Order: A1 back up, A2 migrate prod, A3 verify, A4 merge the PR (auto-deploys) and return the
-clone to `main`, A5 check. Between A2 and A4 the old code serves on three columns it never
+clone to `main`, A5 check. Between A2 and A4 the old code serves on four columns it never
 reads.
 
 > **One migration head.** `down_revision = e1f2a3b4c5d6`. A2 prints what prod is at; if it
@@ -55,11 +55,13 @@ docker run --rm -v "$PWD":/app -w /app --add-host=host.docker.internal:host-gate
   -e DATABASE_URL="$PROD_DB_URL" agentic_librarian-app:latest alembic upgrade head
 ```
 
-One transaction. Adding a column with a constant default takes a brief ACCESS EXCLUSIVE lock
-on `series` (no rewrite of the table): a book added in that moment waits for it, at most the
-writer's 3 seconds, then is stored without its series and logs `series links not stored for
-work`. The migration waits at most 5 seconds for the lock; on `canceling statement due to
-lock timeout` nothing changed: run it again.
+One transaction. Adding a column with a constant default takes an ACCESS EXCLUSIVE lock on
+`series` (no rewrite of the table), held until the migration commits. A book added in that
+time waits behind it: its series reads take no timeout of their own and can wait up to the
+migration's own 5-second lock timeout, and its writes at most the writer's 3 seconds; if they
+give up, the book is stored without its series and logs `series links not stored for work`.
+The migration waits at most 5 seconds for its lock; on `canceling statement due to lock
+timeout` nothing changed: run it again. (Arithmetic from the settings, not measured.)
 
 **A3. Verify.**
 
@@ -73,7 +75,7 @@ c = create_engine(resolve_database_url()).connect()
 q = lambda sql: c.execute(text(sql)).scalar()
 print("alembic:", q("SELECT version_num FROM alembic_version"))
 print("series:", q("SELECT count(*) FROM series"), "links:", q("SELECT count(*) FROM work_series"))
-print("rulings in force:", q("SELECT count(*) FROM series WHERE cardinality(alias_hardcover_ids) > 0 OR owner_named_at IS NOT NULL OR not_a_series_at IS NOT NULL"))
+print("rulings in force:", q("SELECT count(*) FROM series WHERE cardinality(alias_hardcover_ids) > 0 OR cardinality(merged_series_ids) > 0 OR owner_named_at IS NOT NULL OR not_a_series_at IS NOT NULL"))
 c.close()'
 ```
 
@@ -86,10 +88,22 @@ Pass: `alembic: f2a3b4c5d6e7`; the two counts as in A2 (books added since can on
 **A5. Check** in Cloud Logging that no WARNING `series links not stored for work ... the series
 rulings columns do not exist (migration f2a3b4c5d6e7 is not applied)` appears after A2.
 
-**Rollback.** Code: revert the PR; the old code never reads the columns. Columns:
-`alembic downgrade e1f2a3b4c5d6` (from a checkout that has the migration file) drops them and
-every ruling's mark with them (merged Hardcover ids, owner's names, "not a series"); the rows
-and links stay as the rulings left them. The owner's decision for that specific action.
+**Rollback.** Code: revert the PR. The old code never reads the columns, so **rulings erode**
+while it runs: for a book Hardcover files under a merged Hardcover id it creates a new row (the
+unique index does not see an alias, so two rows then hold one Hardcover id: one as its own,
+one in `alias_hardcover_ids`), and it links books to dismissed rows. Before rolling forward
+again, find both (read-only):
+
+```sql
+SELECT s.id, s.name, s.hardcover_series_id FROM series s JOIN series t ON s.hardcover_series_id = ANY (t.alias_hardcover_ids);
+SELECT ws.work_id, s.id, s.name FROM work_series ws JOIN series s ON s.id = ws.series_id WHERE s.not_a_series_at IS NOT NULL;
+```
+
+The first lists re-created rows (merge them again); the second lists links to dismissed rows (a
+`not_a_series` line in force plans them as `unlink_not_a_series` at the next dry run).
+Columns: `alembic downgrade e1f2a3b4c5d6` (from a checkout that has the migration file) drops
+them and every ruling's mark with them (merged ids, owner's names, "not a series"); the rows and
+links stay as the rulings left them. The owner's decision for that specific action.
 
 ## Part B: rulings
 
@@ -99,8 +113,9 @@ The rulings live in the standing corrections file (`$B/series-links/corrections.
 of `series-links-backfill.md`), beside `set` and `remove` lines. One per line, `#` starts a
 comment (so a series name cannot contain `#`), a name is the rest of its line. A series is named
 by its row id or as `hardcover:<id>`: the row holding that Hardcover series id, its own or one
-a merge folded into it. **Prefer `hardcover:<id>`**: it still names the right row after a
-merge, where a row id of a merged-away row refuses the dry run.
+a merge folded into it. Both forms keep working after a merge: the survivor keeps the merged
+row's Hardcover ids AND its row id (`merged_series_ids`), so the file is kept and passed every
+time (the last paragraph of B1 says what each kind of line then does).
 
 ```text
 # 1. A book whose sources did not agree, and no row exists: the ruling creates it.
@@ -124,42 +139,57 @@ What each does, exactly:
   (`3`, `2.5`, `1-3`, `-`), written as the operator's link (source `operator`): no scout and
   no merge changes it for a weaker one. The row is the one holding the Hardcover id; with
   `-`, the author's row of that name. When there is none, the ruling **creates** it under the
-  name given (marked as the owner's name). The work's own title label then plans nothing (the
-  ruling stands in for it), so a later dry run cannot make "Ember Vow" beside "Ember Vow
-  Duet". The name of an existing row is not changed by a `link` (the report shows both; use
+  name given (marked as the owner's name). The work's own title label FOR THAT SERIES then
+  plans nothing (the same name, or the same but for a trailing kind word: "Ember Vow" beside
+  "Ember Vow Duet"); a label of another series is linked as always. This is read from the
+  owner's stored link, so a run without the file, and the live writer, do the same. A `link`
+  is refused only when its own row is dismissed (`restore` it first); through a merged
+  Hardcover id it goes to the surviving row, and the report says so. The name of an existing row is not changed by a `link` (the report shows both; use
   `name`). For a compilation of unknown range, add a `set ... compilation` line afterwards.
 - `name <series> <name>`: the row's name and key become the owner's, the old key becomes an
   alias (so a label of the old name still finds the row), the Hardcover id stays, and the row
-  is marked: a later Hardcover adoption keeps the name. For case 2 with no row yet, write a
+  is marked: a later Hardcover adoption keeps the name. Refused when another row of the same
+  author already answers to the new name: that is a merge. For case 2 with no row yet, write a
   `link` with Hardcover's id and a `name`: kinds are planned in a fixed order (restore, link,
   name, merge, not_a_series), whatever the order of the lines.
 - `merge <A> into <B>`: every link of A moves to B. A work in both at the same place keeps one
   link (the stronger, as the works merge decides: the owner's, then a settled one, then
   Hardcover's, then a label's). A's key and aliases and its Hardcover ids become B's aliases
-  (A's id becomes B's own when B has none); B keeps its name; A is deleted. Nothing is left
-  pointing at A. **Not planned** (listed under `report_only.merges_blocked`, the rest of the
+  (A's id becomes B's own when B has none), and A's row id goes in B's `merged_series_ids`;
+  B keeps its name; A is deleted. Nothing is left pointing at A. **Not planned** (listed under `report_only.merges_blocked`, the rest of the
   file is still planned) when: a work is at different places in the two (two volumes; fix the
   wrong link with `set`/`remove` first); both rows carry Hardcover ids and share a work (that
   is an umbrella series and its arc, such as "Red Rising Saga" and "Red Rising": two series);
   or either row is ruled not a series.
 - `not_a_series <series>`: every link to the row is **deleted** (each one in full in the
   report, `rulings[].links_removed`), and the row is **kept**, marked. From then on no writer
-  links a book to it: not the live write path, not a later backfill, not a correction (refused).
-  A link is held back when it carries a Hardcover id the row holds, or, for ANY author's book,
-  when its name folds to one of the row's keys (listed under `report_only.held_back_not_a_series`).
-  That last part is on purpose: the row has no books left to tie it to an author, and the
-  owner's cases (imprints, lists) span authors. A file that both links a work to the row and
-  rules it out refuses.
+  links a book to it (the live write path, a later backfill; a correction to it is refused).
+  **What it holds back, exactly** (each held-back link is listed under
+  `report_only.held_back_not_a_series`; the report says it per row in `holds_back`):
+  - a row WITH a Hardcover id: links carrying that id (or an id merged into it). Nothing by
+    name: a label "(Condor, #3)" after dismissing Hardcover's "The Condor Trilogy" is linked as
+    usual (to the author's live "Condor" row, or to a new id-less row of its own, which can be
+    dismissed in turn);
+  - a row with NO Hardcover id: a link whose name is the row's name as written, case and
+    spacing ignored ("The" and kind words are NOT dropped), from any author's book, unless that
+    book's author has a live row of that name.
+  It never blocks a `link` ruling to another row, nor Hardcover adopting a live row. The
+  report lists the rows that share its key or name (`related_rows`): read them before
+  approving. A file that both links a work to the row and rules it out refuses.
 - `restore <series>`: the undo of `not_a_series`: the mark is cleared. The deleted links do
   NOT come back by themselves: the next links dry run plans the sources' links to the row again
   (a label or Hardcover link), and an operator's link that was deleted is put back with a `set`
   line from `links_removed`. Delete the `not_a_series` line when you add `restore`; a file
   with both refuses.
 
-A line already in force plans nothing (`already_in_force`, `merge_in_force`), so keep the
-whole file and pass it to every dry run. After a merge, delete or re-point any line that
-names the merged row by its row id (the dry run refuses with `no such series row`, before any
-source is asked).
+**Keep the whole file and pass it to every dry run.** A line already in force plans nothing
+(`already_in_force`, `merge_in_force`). After a merge, a line that names the merged row (by row
+id or Hardcover id) reaches the survivor: a `merge` line is in force, a `set`/`remove` acts on
+the survivor (`via_merged_row` in the report), a `link` goes to the survivor (said in the
+report), and a `name`, `not_a_series` or `restore` line plans **nothing**
+(`superseded_by_merge`): it was about the other row. To rule on the survivor, name it by its own
+id. Merge lines that lead back to where they started (`merge A into B` with `merge B into A`)
+refuse the file. The whole file is planned before any source is asked.
 
 ### B2. Dry run (read-only, asks no source)
 
@@ -180,8 +210,11 @@ sources' links are planned against the catalog as the rulings leave it.
   `new_series`), `name_in_file` beside the row's own name, and the link `before`/`after`. A
   `name` shows the row before and after. A `merge` shows `merged` (the row deleted, with its
   ids and keys: what an undo re-creates), `survivor_before`/`survivor_after`, and each link
-  with `move`/`drop`/`replace`, both links in full. A `not_a_series` shows the row and every
-  link it deletes.
+  with `move`/`drop`/`replace`, both links in full. A `not_a_series` shows the row, every
+  link it deletes, `related_rows` (rows sharing its key or name) and `holds_back` (what it will
+  hold back from then on, in one sentence). `superseded_by_merge`: a `name`, `not_a_series` or
+  `restore` line that reached its row through a merged id, planned as nothing. A `link` through
+  a merged Hardcover id carries `via_merged_id` and a `note`.
 - `report_only.merges_blocked`: merges not planned, with the reason and the conflicting links.
 - `report_only.merge_candidates` (nothing planned from it): pairs that look like one series.
   `same_name`: one key and an author in common, unless both rows carry Hardcover ids and share
@@ -232,7 +265,7 @@ c = create_engine(resolve_database_url()).connect()
 q = lambda sql: c.execute(text(sql)).scalar()
 print("series_rows:", q("SELECT count(*) FROM series"), "not a series:", q("SELECT count(*) FROM series WHERE not_a_series_at IS NOT NULL"))
 print("links to a row ruled not a series:", q("SELECT count(*) FROM work_series ws JOIN series s ON s.id = ws.series_id WHERE s.not_a_series_at IS NOT NULL"))
-print("owner named:", q("SELECT count(*) FROM series WHERE owner_named_at IS NOT NULL"), "merged ids kept:", q("SELECT coalesce(sum(cardinality(alias_hardcover_ids)), 0) FROM series"))
+print("owner named:", q("SELECT count(*) FROM series WHERE owner_named_at IS NOT NULL"), "merged rows kept:", q("SELECT coalesce(sum(cardinality(merged_series_ids)), 0) FROM series"))
 print("links:", q("SELECT count(*) FROM work_series"), "works:", q("SELECT count(*) FROM works"))
 c.close()'
 ```
@@ -250,7 +283,8 @@ Nothing outside `series` and `work_series` is touched. Per kind, from the applie
   To clear the mark, a reviewed hand-written `UPDATE series SET owner_named_at = NULL WHERE id = ...`.
 - `merge`: not undone by a ruling. A reviewed hand-written statement re-creates the merged row
   from `merged`, takes its keys and Hardcover id out of the survivor's aliases, and re-points the
-  moved links (`links[]`, operation `move`/`replace`) and re-inserts the dropped ones; or restore
+  moved links (`links[]`, operation `move`/`replace`), re-inserts the dropped ones and takes
+  its id out of `merged_series_ids`; or restore
   the backup from B4, which also undoes everything since.
 - `not_a_series`: a `restore` line (B1).
 
@@ -261,7 +295,11 @@ that same book differ only by a trailing Duet, Duology, Trilogy, Quartet, Saga o
 the position is EQUAL (a label's "#0" against Hardcover's 0.5 is not), they agree: Hardcover's
 link is stored under Hardcover's name, no dispute, no second row. The live write path and the
 backfill both get it (`series/compare.py`). It renames no row, joins no two rows, and never
-compares rows of different authors. A later links dry run therefore settles some books the
+compares rows of different authors. What it changes in practice: it is asked only when the
+match keys differ, and the key already drops a trailing Series, Saga, Trilogy, Duology or
+Quartet, so it adds "Duet" and stacked words ("Saga Series"), at equal positions only. Pairs
+whose keys already match keep the old rule (a position on one side only is enough), so no pair
+that agreed before now disagrees. A later links dry run therefore settles some books the
 first run listed as `no_two_agree` (a label "Ember Vow, #1" against Hardcover's "Ember Vow
 Duet" #1) with no ruling.
 

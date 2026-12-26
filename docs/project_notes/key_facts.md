@@ -522,10 +522,14 @@ This file tracks important project configuration, constants, and environment det
   lines of the same corrections file, same gate. `link <work> <hardcover:ID|-> <place>
   <name>` (creates the row if none), `name <series> <name>`, `merge <series> into <series>`,
   `not_a_series <series>`, `restore <series>`; a series is its row id or `hardcover:<id>`
-  (prefer that: it survives a merge). Report format 2. Migration `f2a3b4c5d6e7` (migrate
-  before merge): `series.alias_hardcover_ids`, `owner_named_at`, `not_a_series_at`. Every
-  writer holds back a link to a row ruled not a series (its Hardcover ids, or its name for
-  ANY author). A merge is never planned for an umbrella and its arc (both Hardcover rows,
+  (both survive a merge: the survivor keeps merged Hardcover ids and row ids, so the file is
+  kept and passed every time; a `name`/`not_a_series`/`restore` line through a merged id is
+  `superseded_by_merge`). Report format 2. Migration `f2a3b4c5d6e7` (migrate before merge):
+  `series.alias_hardcover_ids`, `owner_named_at`, `not_a_series_at`, `merged_series_ids`.
+  A dismissal holds back (`service.ruled_out_row`): links by the row's Hardcover ids when it has
+  any (never by name); for a row with none, links of its exact name (case and spacing aside)
+  unless the book's author has a live row of that name. A stored operator's link stands in for
+  the work's label of the same series (`service.stood_in_by_operator`). A merge is never planned for an umbrella and its arc (both Hardcover rows,
   sharing a work). Report-only, ruling-ready: `merge_candidates`, `dismissal_candidates`
   (each entry carries the exact line). Rows with no work are never deleted (only a merge
   deletes a row). A book's label and Hardcover's series for it that differ only by a
