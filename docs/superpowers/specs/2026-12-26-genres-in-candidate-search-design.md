@@ -1,13 +1,7 @@
 # Genres in the candidate search, and the Critic's part in fit to the reader (GH #334)
 
-Design. Status: draft for owner approval (2026-12-26). This is the third version of the day:
-- The first draft put eight questions to the owner.
-- The second took in his answers to four of them.
-- This one records his answers to the other four ("335: all four as recommended", PR #335
-  comment 8097701871). It also closes the gaps a builder's check of the second version found.
-
-One question is waiting for him (see "Waiting for the owner"). Nothing is built, and nothing here
-changes the app, its data or its prompts.
+Design. Status: draft for owner approval (2026-12-26). Eight of its questions are answered; two are
+waiting for the owner. Nothing is built, and nothing here changes the app, its data or its prompts.
 
 Items marked **(owner, 2026-12-26)** are his answers and are not reopened. Items marked
 **(owner)** are his earlier words on issue #334. Items marked **(call)** are the author's
@@ -15,8 +9,8 @@ choices; correct any of them.
 
 Evidence markers:
 - **[V `path:line`]** read in the code at that place on `origin/main` (c0f44c3), or on a named
-  branch: `feat/258-eval-reader-profile` (5f94d53, draft PR #324), `feat/300-series-order`
-  (PR #333), or `docs/182-conversation-state-design` (PR #269).
+  branch: `feat/258-eval-reader-profile` (5f94d53, PR #324)
+  or `docs/182-conversation-state-design` (PR #269).
 - **[M `file`]** measured by the author on 2026-12-26 on the local eval template database
   `eval_base_20261215`, a copy of the production catalog taken on 2026-12-15.
   - Every query was read-only (`default_transaction_read_only=on`) and used catalog tables only
@@ -26,21 +20,13 @@ Evidence markers:
   - The made-up reader's books come from its persona file on PR #324, matched to catalog works by
     title.
   - The SQL, the scripts and their outputs are in the author's scratch folder `design-334/`,
-    listed in the appendix. Production was not measured.
+    listed in Appendix B. Production was not measured.
 - **[R]** read in a posted result or note (an issue, a PR body, an ADR), named there.
 - **[I]** the author's inference, not checked by running anything. **[A]** assumed or
   remembered, not checked.
 
-What was run:
-- The read-only catalog queries above.
-- `EXPLAIN ANALYZE` timings of today's search statement and of the proposed one, for a rare genre
-  and a common one.
-- Python scripts that read the query output with the repo's own pure functions
-  (`etl/trope_predicate.is_fallback_trope_name`, `reader_profile/ranking.genre_counts`,
-  `ranking.rank_items`, `ranking.baseline`).
-
-Not run: any test, any model call, any embedding request, any request to Hardcover, Google Books
-or Open Library, any eval run, anything against production.
+Not run: any test, any model call, any embedding request, any outside request, any eval run,
+anything against production.
 
 Words used here:
 - A **work** is one book as the catalog knows it. Its **genres** are the text tags stored in
@@ -98,26 +84,30 @@ Words used here:
    - It is switched on when the three `rare_kind` cases pass in most repeats, the `rated_low` cases
      are not worse, and no other code scorer is worse beyond the noise the paired comparison
      reports (ADR-106).
-   - The cost needs his word separately (see "How it is measured").
+   - The cost is question 10.
 7. **Order of the two changes.** Owner: as recommended. **(owner, 2026-12-26)** Genre search
    comes first, then the reader-aware Critic, each behind its own switch.
 8. **The genre-as-trope fallback rows.** Owner: as recommended. **(owner, 2026-12-26)** They are
    left alone. Cleaning them up is a later job, with the existing prune, after a read-only count
    on production.
 
-### Waiting for the owner
+### Waiting for the owner (asked on PR #335, comment 8098147817)
 
-9. **Genre search with the reader profile off.** In production the profile is off. With it off,
-   the Analyst holds `get_user_trope_preferences`, which reports no genres at all
-   [V `agents/services.py:174-179`; `mcp/server.py:1754`]. Without the profile:
-   - genres can come only from the reader's own words;
-   - a reader like `rare_kind`, who names no kind, gets nothing from genre search;
-   - the planned comparison (both sides with the profile on) says nothing about genre search with
-     the profile off.
-
-   The coordinator is putting this to the owner on the PR, with a recommendation: genre search
-   takes effect only together with the reader profile, enforced in code. This design is written so
-   that either answer fits; see "If the owner's answer to question 9 is yes / no".
+9. **Should genre search take effect only when the reader profile is also on?**
+   - The profile is off in production. Without it the Analyst holds `get_user_trope_preferences`,
+     which reports no genres [V `agents/services.py:174-179`].
+   - So genres could come only from the reader's own words, and a reader like `rare_kind`, who names
+     no kind, would gain nothing.
+   - The planned comparison has the profile on for both sides, so it says nothing about genre search
+     on its own.
+   - **Recommended: yes, enforced in code.** What each answer leads to is under "What the owner's
+     answer to question 9 changes".
+10. **May the genre comparison cost up to $18?**
+    - His standing figure is $15 a comparison. The $9 cap a side was for the reader-profile
+      comparison only.
+    - The suite estimates $8.51 a side, $17.02 for two [R PR #324]. The estimate runs high: the
+      baseline side that finished on 2026-12-26 cost $2.91 [R PR #335, the same comment].
+    - **Recommended: yes, keeping the $9 cap a side.**
 
 ## Intent and why
 
@@ -301,12 +291,8 @@ All numbers are from the template [M], a catalog of 1,186 works. Production may 
 - **Fantasy with science fiction.** Of the 376 works tagged Science Fiction, 354 are also tagged
   Fantasy [M `06`]. That is the eval's note that much science fiction is filed as Fantasy, in
   numbers.
-- **Overlaps by tag pattern** [M `04`]:
-  - fantasy and science fiction: 357;
-  - fantasy and romance: 145;
-  - fantasy and mystery/crime/thriller: 106;
-  - fantasy and history: 17;
-  - science fiction and history: 10.
+- **Fantasy also overlaps** romance on 145 works, mystery, crime or thriller on 106, and history on
+  17 [M `04`].
 
 ### History and non-fiction
 
@@ -349,8 +335,7 @@ No work relies on fallback rows alone. 133 works carry 459 fallback links beside
 - **With the catalog comparison** that tropes use, rare tags crowd the top. Among the first six are
   "Biography Autobiography" (2 books) and "Human Alien Encounters" (2 books, both rated low)
   [M `12`]. So genres are ranked with no catalog comparison **(call)**.
-- **The cap of six** cuts Nonfiction (7th) and Biography (9th). So the best measured target set
-  (History, Biography, Nonfiction) cannot come from the profile as capped.
+- **The cap of six** cuts Nonfiction (7th) and Biography (9th).
 
 ## Why "move only" fails if it is applied after the pool (measured)
 
@@ -365,7 +350,7 @@ books, with their stored embeddings averaged [M `08`]:
 That stands in for the Analyst's free text, which would be embedded. It shows the mechanism, not
 the exact pool [I].
 
-**With the reader's own books left out** (first measurement) [M `08`, `10`]:
+**With the reader's own books left out** [M `08`, `10`]:
 - 328 works are linked to the 20 nearest tropes: 167 science fiction or fantasy, 15 History.
 - Of the 38 History works the reader has not read, 23 are linked to none of the 20 nearest tropes.
 - The reachable History works rank 4, 75, 84, 118, 125, 145, 193, 198, 199, 234, 248, 251, 267,
@@ -378,8 +363,7 @@ the exact pool [I].
 | 150 | 6 | 3 |
 | 328 (all reachable) | 15 | 11 |
 
-**With the reader's own books in, as the real path has them** (re-run after the builder's check)
-[M `13`].
+**With the reader's own books in, as the real path has them** [M `13`].
 - The real path ranks the reader's books with the rest, cuts to 10, then drops books read within
   two years. 41 of the reader's 48 books were read within two years.
 - The liked history books carry exactly the target tropes and the History tag.
@@ -395,255 +379,229 @@ the exact pool [I].
 
 **What this shows.**
 - **Re-ranking after today's pool cannot work.** The pool of 30 holds one history book.
-- **The factor alone (S1) works, but halves the list.** Five of the top ten are the reader's own
-  recent reads, pulled up by the factor and then dropped. It has 5 candidates where today has 8.
+- **The factor alone (S1) halves the list:** the reader's own recent reads rise and are then dropped.
 - **Holding back recent reads alone (S2b) changes nothing for history.**
-- **Together (S2) the list is full:** 8 of 10 are history, 5 of them with no science fiction or
-  fantasy tag.
-- **The re-run gives eight history works, against the first measurement's seven.** One of the
-  eight is the reader's own re-read candidate (*Victory at Yorktown*, read more than two years
-  ago), which the candidate tool lists as a re-read.
-- **The cost of the factor** is the reader's books crowding in. That is answered by holding them
-  back inside the statement.
+- **Together (S2) the list is full,** and 8 of 10 are history, 5 of them with no science fiction or
+  fantasy tag. One is the reader's own re-read candidate, *Victory at Yorktown*.
 
 ## The chosen design, slice 1: genre search
 
 ### Where the genre signal enters
 
-**Three ways to make "move only" work** were compared:
-- **(a) One statement.** A genre term in the score of the statement that forms the pool, with the
-  reach widened for wanted works.
-- **(b) A wider pool.** Raise the over-fetch.
-- **(c) A separate genre arm** with its own limit.
-
-**(b) is out.** It never reaches the 23 History works outside the 20 nearest tropes.
-
-**(a) and (c) do not give the same pool.** (c) has two limits (30 from the trope arm plus 30 from
-the genre arm), and (a) has one (30). Behind exclusions this matters: (c) keeps more spare
-candidates when a stated exclusion drops some, and (a) can run short sooner.
-
-**Recommended: (a), one statement (call).**
-- One limit and one order are simpler to reason about and to pin in a compiled-SQL test.
-- A search with a stated exclusion that drops much of the pool can return fewer than `limit`, as
-  today. That is named under "Residual risks".
-
-**The trope statement, with genres matched:**
+Three ways to make "move only" work were compared:
+- **(a) One statement:** a genre term in the score that forms the pool, with the reach widened to
+  every trope of a wanted work. **Chosen (call).** One limit and one order are simpler to reason
+  about and to pin in a test.
+- **(b) A wider pool.** Out: it never reaches the 23 History works outside the 20 nearest tropes.
+- **(c) A separate genre arm** with its own limit. It keeps more spare candidates behind a stated
+  exclusion than (a), at the price of a second statement.
 
 ```sql
--- 1. Pre-query, same session, before the ranking: which requested keys exist, and which works carry them.
+-- 1. Pre-query, same session: which asked keys exist, and which works carry them.
 SELECT w.id, regexp_replace(lower(g), '[^0-9a-z]', '', 'g') AS key
 FROM works w, unnest(w.genres) g
 WHERE regexp_replace(lower(g), '[^0-9a-z]', '', 'g') = ANY(:asked_keys);
--- matched keys = the distinct keys returned; unknown = asked keys not among them;
--- :wanted_ids = the distinct ids returned (empty: step 2 is today's statement, unchanged).
 
--- 2. The trope statement.
+-- 2. The trope statement. :nearest_20 comes from today's nearest-tropes query, unchanged.
+WITH d AS MATERIALIZED (            -- each trope's distance once, not once per link
+  SELECT id, embedding <=> :target AS dist
+  FROM tropes WHERE embedding IS NOT NULL AND status = 'approved'
+)
 SELECT wt.work_id,
-       min((t.embedding <=> :target) * (2.0 - wt.relevance_score)) AS raw_score,
-       min((t.embedding <=> :target) * (2.0 - wt.relevance_score))
-         * CASE WHEN wt.work_id = ANY(:wanted_ids) THEN :genre_factor ELSE 1.0 END AS score
-FROM work_tropes wt JOIN tropes t ON t.id = wt.trope_id
-WHERE (wt.trope_id IN (:nearest_20) OR wt.work_id = ANY(:wanted_ids))
-  AND t.embedding IS NOT NULL AND t.status = 'approved'
-  AND wt.work_id NOT IN (:held_back)          -- To Read, dismissed, pitched recently (as today)
-  AND wt.work_id NOT IN (:read_recently)      -- new under the switch: finished < 2 years ago
+       min(d.dist * (2.0 - wt.relevance_score))
+         * CASE WHEN wt.work_id = ANY(:wanted_ids) THEN :genre_factor ELSE 1.0 END AS score,
+       coalesce(
+         min(d.dist * (2.0 - wt.relevance_score)) FILTER (WHERE wt.trope_id = ANY(:nearest_20)),
+         min(d.dist * (2.0 - wt.relevance_score))) AS raw_score
+FROM work_tropes wt JOIN d ON d.id = wt.trope_id
+WHERE (wt.trope_id = ANY(:nearest_20) OR wt.work_id = ANY(:wanted_ids))
+  AND wt.work_id <> ALL(:held_back)
 GROUP BY wt.work_id
 ORDER BY score, wt.work_id
 LIMIT :pool_limit
 ```
 
-**Each part, decided:**
-- **Matched genres.** A requested genre is folded (lower case, letters and digits only) and
-  compared with the folded form of every tag on any work.
-  - The pre-query (step 1) finds which requested keys exist and which works carry them, so the
-    fold runs once and the trope statement works on an id list. The fold costs 8 to 9 ms on the
-    template [M `16`].
-  - **Unknown** means a requested genre whose folded form matches no tag on any work. The closed
-    list shown to the Analyst is guidance, not the matching set, so a genre the reader names that
-    is in the catalog but not on the list still matches.
-- **No genre matched, or none given.** The statement is today's statement, byte for byte: no `OR`
-  branch, no factor, no `raw_score` column, no recent-reads filter. A compiled-SQL test pins this.
-- **Genres with no target tropes and no target styles.** The search returns `[]`, as today.
-  Genres move works; they do not form a search alone. The tool's docstring (in the variant) says so.
-- **Genres with styles and no tropes.** The style arm alone, with the factor (below).
-- **Recent reads.** With genres matched, books the reader finished less than two years ago are held
-  back inside the statement. This is the same rule `curate_candidates` applies afterwards
-  (`reread_eligibility`) [V `agents/candidates.py:108-115`]. It applies to the Critic's direct
-  search too.
-  - Why: measured above. The factor pulls the reader's own liked books to the top, and the
-    after-cut drop then leaves half a list.
-  - **(call)** It is done only under the switch, so the switch-off path stays byte-identical.
-  - The after-cut drop takes places from every search, with or without genres. Fixing it for all
-    searches would be a separate small change, and the owner may want it on its own. It is not
-    assumed here.
-- **The factor.** 0.8 is a starting value **(call)**, pinned in one constant (`GENRE_FACTOR`).
-  - With recent reads held back, 0.9 gave 5 history works in the top ten, 0.8 gave 8 and 0.7 gave
-    10 [M `13`].
-  - 0.8 keeps room for the non-wanted works that fit the tropes best (two thrillers in S2), which
-    is what "move only" is for.
-- **Exclusions judge the raw score.** `_apply_exclusions` drops a candidate when `neg <= pos`
-  [V `server.py:166-187`]. A factored (smaller) positive score would let a wanted work survive an
-  exclusion it fails today. So the statement returns both scores: exclusions are judged on
-  `raw_score` (exactly today's rule), and the order uses `score`.
-- **The style arm.** The factor is applied inside `rank_tagged_works`, before its cut, not after
-  the merge **(call)**.
-  - The wanted set is passed in. Wanted works' distances are multiplied by the factor, and among
-    equal distances wanted works come first. Then the arm cuts to `limit x 3`.
-  - A work carrying every requested style has distance 0 [V `style_vocab/reads.py:413-445`], and 0
-    times any factor is 0. So a wanted work can tie an exact style match, never pass it. On a tie
-    the wanted work goes first. Nothing is removed.
-  - Style exclusions are judged on the unfactored distance, as for tropes.
+**Two scores.** `score` orders; `raw_score` decides exclusions.
+- For a work linked to one of the 20 nearest tropes, `raw_score` is exactly today's score. It must
+  not be the best over all its tropes: that can be lower, and `_apply_exclusions` drops a book when
+  `neg <= pos` [V `server.py:166-187`], so a lower positive score would save a book from an
+  exclusion that drops it today.
+- A wanted work linked to none of the 20 has no score today, because it is not a candidate today.
+  Its `raw_score` is its best link over all its tropes, with no factor. That is never below the
+  distance of the 20th nearest trope, so the genre earns it no protection. A book carrying the
+  excluded trope itself (distance 0) is always dropped.
+- **How many books this concerns** [M `17`], over 200 made-up searches and 11 exclusions (Fantasy,
+  Romance, War, Dark and others):
 
-**Latency** (template, three runs each, including the target-vector arithmetic) [M `11`, `14`, `16`]:
+| Wanted genre | Reached works whose best link lies outside the 20 | Exclusions that hold today and "best over all tropes" would have lost |
+|---|---|---|
+| History | 176 of 2,772 (6.3%) | 79 of 2,136 (3.7%) |
+| Fantasy | 3,527 of 43,799 (8.1%) | 2,810 of 63,109 (4.5%) |
 
-| Statement | Time |
-|---|---|
-| Today's trope statement | 9 to 15 ms |
-| Trope statement with History (59 works), wanted set computed inline with a case-folded match | 19 to 28 ms |
-| The same with Fantasy (576 works) | 51 to 74 ms |
-| The same with the fold (regexp) inside the statement: History / Fantasy | 25 to 43 ms / 54 to 81 ms |
-| Pre-query with the fold (step 1) | 8 to 9 ms |
+  With the definition above, the trope arm loses none. For the `rare_kind` reader's targets and
+  History, 16 of 41 wanted works are reached today (3 with a better link outside the 20) and 25 are
+  pulled in.
 
-The specified shape (a pre-query, then an id list in the statement) was not timed as such. It
-should cost about the pre-query plus the inline rows: roughly 30 to 35 ms for History and 60 to
-85 ms for Fantasy, against 9 to 15 ms today [I].
+**The style arm.**
+- A sibling of `rank_tagged_works` takes the wanted ids and returns `(id, raw, score)`: `raw` is
+  today's distance, and `score` is `raw` times the factor for a wanted work. It sorts by
+  `(score, not wanted, id)`, then cuts. `rank_tagged_works` itself is unchanged.
+- A work that meets every requested style has distance 0, and 0 times the factor is 0. A wanted
+  work can tie it, and then goes first, but never passes it.
 
-- **A common genre costs most,** because every trope of 576 works is scored [I]. It is also the
-  case where widening the reach helps least, since common kinds are already reachable [I].
-- **(call)** Accept it for 1,200 works, and record the timing in the eval's cost-and-speed figures.
-- If the catalog grows tenfold, the steps are an index on the folded tags and scoring only the
-  wanted works' nearest tropes.
+**Merging and the final order.** `_merge_min` merges the arms' raw scores and their ordering scores
+separately. `_apply_exclusions` decides drop, demote or keep on the raw scores, then sorts each
+group by `(score, not wanted, id)`. Without genres it sorts by `(score, id)`, as today
+[V `server.py:177`].
+
+**One held-back set for both arms.** With genres matched, it is today's set (To Read, dismissed,
+recently pitched) plus the books the reader finished too recently to re-read.
+- Both arms already take such a set as `exclude_work_ids`, so a search with genres and styles and no
+  tropes is covered too.
+- "Too recently" is `not reread_eligibility(latest completion)[0]`, the one rule in
+  `pitches/service.py:253`, applied to each work's latest read as `get_read_status` does
+  [V `server.py:675-692`]. There is no second constant.
+- Why: with the factor alone, five of the top ten are the reader's own recent reads, which are then
+  dropped after the cut (S1 above).
+- **(call)** Only when genres matched, so other searches are unchanged. Doing it for every search
+  would be a small change of its own.
+
+**The factor** is 0.8, one constant, `GENRE_FACTOR` **(call)**. With 0.9, 5 of the top ten were
+history; with 0.8, 8; with 0.7, all 10. 0.8 leaves room for books of other kinds that fit the tropes
+best, which is what "move only" is for.
+
+**Edge cases.**
+- **Matching.** Asked genres and stored tags are compared folded: lower case, ASCII letters and
+  digits only. The Python fold and the SQL fold agree on all 505 stored tags [M `20`].
+- **An empty key.** A genre written in a non-Latin script folds to nothing. Empty keys are dropped
+  before the pre-query and reported as unknown; otherwise all such tags would match each other. No
+  stored tag folds to nothing today [M `20`].
+- **Unknown** means the key is empty or matches no tag on any work. The list shown to the Analyst is
+  guidance, not the matching set: a genre the reader names matches if any work carries it.
+- **No genre given, or none known:** today's statements, byte for byte.
+- **Genres with styles and no tropes:** the style arm alone.
+- **Genres with neither:** `[]`, as today. Genres move books; they do not form a search.
+
+**Latency** (execution time on the template, median of six runs, range in brackets; without the
+unchanged nearest-tropes query) [M `18`]:
+
+| Wanted genres | Pre-query | Statement as specified | The same with the distance written inline |
+|---|---|---|---|
+| none (today's statement) | | 3.5 ms (3 to 12) | |
+| History: 59 works, 459 links | 9 ms (7 to 16) | 12 ms (10 to 20) | 12 ms (9 to 22) |
+| Fantasy: 576 works, 5,406 links | 9 ms (7 to 14) | 16 ms (14 to 21) | 38 ms (33 to 53) |
+| Fantasy, Adventure and Romance: 703 works, 6,331 links | 9 ms (8 to 19) | 16 ms (15 to 25) | 45 ms (40 to 65) |
+
+Both forms returned the same 30 rows with identical scores in all three cases. So a genre search
+adds roughly 20 to 25 ms, and a common genre costs little more than a rare one.
 
 ### What the search returns
 
-- **`search_internal_database`** keeps returning a list. The eval reads it as `{"result": [...]}`,
-  so the list is not wrapped in a dict.
-  - When genres matched, each row gains `in_wanted_genres` (true or false).
-  - With no genres matched, rows are as today, byte for byte.
-  - Unknown genres cannot be carried in a list. They are logged, with counts only.
-- **`get_recommendation_candidates`** (a dict) gains `unknown_genres` at the top level, only when
-  non-empty. `curate_candidates` gains `target_genres` and passes it to the search.
-  `_candidate_view` copies `in_wanted_genres` when the row has it, and only then.
-- **The Critic's direct search** sees `in_wanted_genres` but not `unknown_genres`. That is a named
-  residual.
-- **The one-shot pipeline** (`extract_candidate_ids`) is unchanged in slice 1. Under the switch its
-  Analyst may return `genres`, which it ignores, so its search is today's. It is not measured by
-  the eval.
+- **`search_internal_database`** still returns a list, which the eval reads as `{"result": [...]}`.
+  When genres matched, each row gains `in_wanted_genres`. Unknown genres have no place in a list:
+  they are logged as a count, so the Critic's direct search does not learn of them.
+- **`get_recommendation_candidates`** gains `unknown_genres` at the top level, only when there are
+  any. `curate_candidates` gains `target_genres` and passes it on. `_candidate_view` copies
+  `in_wanted_genres` when the row has it.
+- **The one-shot pipeline** [V `agents/pipeline.py`]. Its first step (`extract_candidate_ids`)
+  ignores genres, so that search is today's. Its Analyst and Critic are the web chat's own classes,
+  so with the switch on they get the variants, and the Critic's own searches can carry genres. The
+  eval does not measure this path.
 
 ### Who supplies the genres (settled, question 5)
 
-- **The Analyst.** Under the switch, its answer shape is a variant of `Targets` with
-  `genres: list[str]`, described as "kinds of book the reader wants, as exact genre tags from the
-  list". There is no field for genres to avoid (question 4).
-- **The reader profile.** Under the switch, its genre entries are ranked by `rank_items` with no
-  catalog comparison, and carry `liked` and `rated_low`.
-  - **(call)** `MAX_GENRES` goes from 6 to 8 under the switch, which brings Nonfiction in.
-  - Biography stays out at 9th. The Analyst may still add it from the closed list: the instruction
-    names neighbouring genres.
-  - **Expected list for the `rare_kind` reader:** History, Adventure, War, Fantasy, Science Fiction,
-    Space, Nonfiction, Young Adult, each with its counts [M `12`].
-  - Longer genre entries can push tropes out under `cap_size`, which drops from the longest list
-    first. **(call)** `MAX_PROFILE_CHARS` goes from 2,400 to 2,700 under the switch, and a unit test
-    asserts that the `rare_kind` profile keeps all 15 tropes.
-- **The Analyst's instruction (variant).** It gains the closed list and three lines:
-  - name genres when the request or the profile shows a kind the reader wants;
-  - prefer genres with more liked than rated low (for this reader, History and Nonfiction);
-  - never write a genre only because it is common in the catalog, and never an umbrella tag
-    (below) unless the reader asks for it.
-- **The Librarian** copies the Analyst's genres into its candidate search, and may pass genres the
-  reader names. Its instruction (variant) gains half a line in the delegation step.
-- **The Critic** calls `get_recommendation_candidates` itself [V `critic.md:6-9`]. Its instruction
-  (variant) gains "and genres", so the genres the Librarian hands it reach its searches too.
-- **The residual.** Genres reach a search only after surviving one prose copy (Analyst to
-  Librarian), or two (Analyst to Librarian to Critic). The eval counts each agent's searches
-  separately. A dropped genre gives today's search, never a worse one.
+- **The Analyst** answers with `TargetsWithGenres`: `Targets` plus `genres`. There is no field for
+  genres to avoid (question 4).
+- **The reader profile.** Its genre entries are ranked by `rank_items` with no catalog comparison
+  and carry `liked` and `rated_low`. **(call)** Under the switch the list holds 8 genres instead of
+  6, which brings Nonfiction in (Biography, ninth, stays out), and the size cap is 2,700 characters
+  instead of 2,400.
+  - Measured with `build_profile` on seven made-up readers [M `19`]: with 8 rated genres the
+    profiles are 2,565 to 2,675 characters, so all 15 tropes stay at 2,700. At 2,400, two to four
+    tropes would be dropped.
+- **The Librarian** copies the Analyst's genres into its search and may add genres the reader names.
+  **The Critic** passes on the genres it is handed. So genres must survive one prose copy, or two
+  for the Critic. A lost genre gives today's search, never a worse one, and the eval counts how
+  often each agent's searches carry genres.
+- The exact wording is in Appendix A.
 
 ### The closed genre list
 
-- **Where it lives.** It is a cached read from the catalog, through the same per-process cache
-  machinery that serves the approved style tags (`agents/style_tags.py`, ADR-094): one query per
-  instance every five minutes, a seed list when the database has not answered, and never a failed
-  turn **(call)**.
-- **What it holds.** Folded tag keys on 5 or more works (76 today [M `15`]), each shown in its most
-  common spelling, minus a short deny list.
-- **The deny list.** Umbrella and audience tags that are on works of every kind: Fiction, Young
-  Adult, Adult, Juvenile Fiction, Juvenile Nonfiction **(call)**. Juvenile Nonfiction is denied
-  because it sits on novels such as *A Dance with Dragons* [M `05`].
-- **Mood-like tags** (Dark, Spicy, Friendship) are kept. They are on few works, and the instruction
-  steers the Analyst to kinds.
-- **The cost of a catalog-read list.** The Analyst's rendered instruction depends on the catalog,
-  so its hash varies with it.
-  - In the eval the template is fixed, so the list is stable for a template. A new template changes
-    the instruction, as a new style vocabulary already does [I].
-  - The pinned snapshot test renders from the seed list.
-  - The alternative, a constant, would drift from the catalog without notice.
+- **What it holds.** Folded keys on five or more works, each in its commonest spelling, minus five
+  umbrella and audience tags that sit on every kind of book: Fiction, Young Adult, Adult, Juvenile
+  Fiction and Juvenile Nonfiction **(call)**. That is 71 names today [M `15`].
+- **Where it lives.** A new module, `agents/genre_list.py`, with its own process cache.
+  - `ApprovedVocabularyCache` cannot hold it as it stands: its `_load` checks for approved style
+    tags and logs their number [V `agents/style_tags.py:222-255`]. The class becomes a generic cache
+    whose check and log wording are constructor arguments. The style-tag cache keeps its name,
+    behaviour and tests **(call)**.
+  - **The seed**, used when the database has not answered, is a constant in the same module: the 71
+    names above.
+  - **It loads only with the switch on**, at the places that warm the style tags for the ADK agents:
+    `api/main.py:123` (start-up), `agents/runtime.py:135` (web chat) and `agents/backends/adk.py:28`
+    (one-shot).
+  - **The eval** must not fall back to the seed unnoticed. `genre_list.load_strict()` is called
+    beside `style_tags.load_strict()` [V `evals/runner.py:139`], and the suite reads the same list
+    from the template when it records the prompts [V `evals/suite.py:290-307`].
+- **Consequence.** The Analyst's rendered instruction depends on the catalog, as it already does on
+  the style vocabulary. In the eval the template is fixed, so the text is too. The pinned test
+  renders from the seed.
 
 ### Is leaving the tags as they are enough? (question 2, tentative)
 
-**Yes, for this purpose.**
-- With the tags as stored, the wanted kind went from 1 to 8 of the top ten for this reader (S2)
-  [M `13`].
-- What goes wrong is wrong tags on single works:
-  - three of the eight history works carry a science fiction or fantasy tag;
-  - one of those, *The Sea Hunters II*, is non-fiction tagged Science Fiction;
-  - History is on about thirty novels [M `05`].
-- A map from tag to kind would carry those errors through unchanged.
-- The spelling problem is solved by folding, not by a map.
-- If the first look shows the Analyst choosing tags badly, a map comes back to the owner with the
-  eval's numbers.
+Yes, for this purpose. The wanted kind goes from 1 to 8 of the top ten. What goes wrong is wrong tags
+on single books: 3 of the 8 also carry a science fiction or fantasy tag, and one of those, *The Sea
+Hunters II*, is non-fiction. A map from tags to kinds would carry those errors through unchanged, and
+folding already solves spelling. If the first look shows the Analyst choosing tags badly, a map comes
+back to the owner with the eval's numbers.
 
 ### How the switch keeps production unchanged
 
-The pattern is `CHAT_READER_PROFILE`'s [V `agents/services.py:166-188`; `tool_registry.py:121-136`]:
-a variant chosen when the mesh is built, under the same tool name.
+The pattern is `CHAT_READER_PROFILE`'s: the variant is chosen when the agents are built.
 
-**The variants** (each chosen when `CHAT_GENRE_SEARCH` is on):
-
-| What | Off (today, unchanged) | On (variant) |
+| What | Off (unchanged) | On |
 |---|---|---|
-| `search_internal_database` and `get_recommendation_candidates` | today's functions, still registered with FastMCP | two new functions with `target_genres`, with `__name__` set to the original names so ADK declares them under those names; not registered with FastMCP |
-| `get_reader_profile` | today's function and docstring | a variant with the genre counts and a corrected docstring, under the same name |
-| Analyst answer shape | `Targets` | `TargetsWithGenres`, `Targets` plus `genres` |
-| Analyst instruction | `analyst_profile.md` (or `analyst.md`, question 9) | new file `analyst_profile_genres.md`, version 1, with line 30 rewritten and the genre list |
-| Librarian instruction | `librarian.md` version 4 | new file `librarian_genres.md`, version 1 (half a line added) |
-| Critic instruction | `critic.md` | new file `critic_genres.md`, version 1 ("and genres") |
-| Tool registry | `AGENT_TOOLS` | `agent_tools(genre_search=...)` returns the variants for the Librarian and the Critic |
-| Claude backend | today's hand-written schemas | none in slice 1: the Claude backend keeps today's schemas, and a run with the switch on and the Claude backend is refused before it starts **(call)**. The Claude backend is not in production (#190), and the eval compares ADK runs. |
+| `search_internal_database`, `get_recommendation_candidates` | today's functions | two functions with `target_genres`, whose `__name__` is the original name so the model sees the same tool; not registered with FastMCP |
+| `get_reader_profile` | today's function | a variant with rated genres and a true docstring, same name |
+| Analyst answer shape | `Targets` | `TargetsWithGenres` |
+| Instructions | `analyst_profile.md`, `librarian.md`, `critic.md` | new files `analyst_profile_genres.md`, `librarian_genres.md`, `critic_genres.md` |
+| Tool registry | `agent_tools(reader_profile=...)` | `agent_tools(..., genre_search=...)` returns the variants for the Librarian, the Critic and the Analyst (`get_reader_profile`) |
+| Claude backend | its own instructions and hand-written schemas | the same: it ignores the switch, as it ignores `CHAT_READER_PROFILE` [V `agents/backends/claude.py:79`, `:142`; `claude_tools.py:46-93`] |
 
-**How each is proven byte-identical with the switch off:**
-- `test/data/chat/adk_mesh_declarations.json` and `adk_mesh_declarations_reader_profile.json` are
-  unchanged, and their tests pass unchanged. That covers every declaration, instruction hash and
-  output schema ADK sends [V `test_adk_mesh_declarations.py:1-43`].
-- `agents/prompt_files/manifest.json` gains three new keys and changes none of the existing hashes.
-- The registry's drift test passes with `AGENT_TOOLS` unchanged.
-- The Claude backend's schemas file is unchanged.
-- The FastMCP registration is unchanged: the variants are not decorated.
-- The search's compiled SQL with no genres equals today's (unit test).
-- `get_reader_profile`'s output with the switch off equals today's for a fixture reader (unit test).
+**Proof that off means unchanged.** These pass without being edited:
+- both pinned declaration files and their tests [V `test/unit/test_adk_mesh_declarations.py`];
+- every existing hash in `prompt_files/manifest.json`;
+- the registry's drift test (which compares with ADK only) and the Claude schemas file.
 
-**New pinned files:** `adk_mesh_declarations_genre_search.json` (the Librarian, Analyst and Critic
-entries with the switch on), and, if the owner's answer to question 9 allows the switch with the
-profile off, a second file for that combination. `_MESH_SWITCHES` gains the setting.
+Two new tests add that with no genres the compiled SQL is today's, and that with the switch off the
+profile is today's for a fixture reader.
+
+**What the build must touch besides:**
+- `_MESH_SWITCHES` gains the setting, and `adk_mesh_declarations_genre_search.json` pins the
+  Librarian, Analyst and Critic with the switch on.
+- `chat_prompt_versions` lists the three new prompts and takes the genre list as it takes the
+  vocabulary [V `agents/prompts.py:148-172`].
+- `test_known_tool_names_match_the_mesh_building_code` reads the identifiers passed to
+  `make_async_tool` in the source [V `test/unit/test_evals_cases.py:358-386`], so it must map each
+  variant to its public name.
+- A test that each new prompt file equals its original apart from the changes in Appendix A, so the
+  copies cannot drift.
 
 **Later switches multiply the variants.** The series Librarian slice (#300) changes the same
-`Targets` class, `get_work_details`, `curate_candidates`, `critic.md` and the pinned declarations
-[V `2026-12-23-series-and-position-design.md:1150-1182`]. Slice 2 (the Critic) changes
-`critic.md` and the candidate rows. Independent switches over the same files need one variant per
-combination of switches that may be on together, each pinned. The rule proposed here **(call)**:
-- a switch that has been adopted is folded into the default before the next one touches the same
-  file;
-- until then, the switches in this design require the ones before them in the same files, enforced
-  in code, so the combinations stay few.
+`Targets` class, `get_work_details`, `curate_candidates`, `critic.md` and pinned files
+[V `2026-12-23-series-and-position-design.md:1150-1182`]; slice 2 also changes the Critic's prompt
+and the candidate rows. Rule **(call)**: an adopted switch is folded into the default before the next
+one touches the same file; until then a later switch requires the earlier one, in code.
 
-### If the owner's answer to question 9 is yes / no
+### What the owner's answer to question 9 changes
 
-- **Yes (genre search only with the profile on).** `switches.genre_search_on()` is true only when
-  both settings are on. One combination, one pinned file. The comparison as planned measures
-  exactly what can be switched on.
-- **No (genre search also with the profile off).** The Analyst with `analyst.md` gets a variant
-  `analyst_genres.md`, with genres taken only from the request and the closed list. A second pinned
-  file is needed. The comparison needs a third configuration (profile off, genres on) to say
-  anything about that path, at about one more side's cost.
+- **Yes (only with the profile on).** `genre_search_on()` is true only when both settings are on.
+  - A configuration with genre search on and the profile off would then run as a plain baseline
+    without saying so. The eval must refuse it before any charge.
+  - If the profile stays off after its own comparison, genre search cannot be switched on either.
+- **No (also on its own).** The Analyst without the profile gets `analyst_genres.md`, taking genres
+  from the reader's words only, with its own pinned file. Measuring that path takes **two** more
+  sides: profile off with genres, and profile off alone.
 
 ## Slice 2: the Critic judges fit to the reader
 
@@ -652,264 +610,219 @@ combination of switches that may be on together, each pinned. The rule proposed 
 | Stage | Its job | Where it lives |
 |---|---|---|
 | Analyst | Says what to look for, broadly; may add a stretch; never excludes a genre **(owner, 2026-12-26)** | model |
-| Search | Supplies candidates; wanted genres move works up and pull them in; removes nothing for genre | code |
-| Critic (or the Librarian when it ranks alone) | Judges each candidate for this reader; may rank lower or set aside, with a stated reason, a candidate of a kind the reader rates low; may keep a stated exception **(owner, 2026-12-26)** | model, reading data on each candidate |
-| Presenting tool | Hard rules only (below) | code |
+| Search | Supplies candidates; genres move books and remove none | code |
+| Critic, or the Librarian when it ranks alone | Judges each candidate for this reader; may rank lower or set aside, with a reason; may keep a stated exception **(owner, 2026-12-26: "the Critic might though")** | model, reading data on each candidate |
+| Presenting tool | Hard rules only | code |
 
 ### What each candidate carries
 
-With `CHAT_READER_AWARE_CRITIC` on, the candidate tool adds `reader_record` to each candidate.
-- **How it is computed.** Once per tool call: one batched read of the reader's books, their
-  ratings, genres, tropes and style tags (the profile's own reads, `reader_profile/reads.py`), then
-  a lookup per candidate. Names and counts only.
-  - `genres`: for each of the candidate's genres the reader has read at least once:
-    `{genre, books, liked, rated_low}`, by ADR-103's baseline rule.
-  - `tropes`: the same, for each trope the candidate already returns.
-  - `styles`: the same, for each of its own style tags.
-  - `basis`: `ratings`, `reads_only` or `thin`, as in the profile, so a thin record is read as weak.
-- **Where else it appears.** `get_work_details` gains the same block, because the Critic can search
-  directly.
-- **Size.** For ten candidates this is a few hundred tokens [I].
+With `CHAT_READER_AWARE_CRITIC` on, each candidate gains `reader_record`: names and counts only.
+- `genres`, `tropes` and `styles`: for each of the candidate's own that the reader has read,
+  `{name, books, liked, rated_low}` by ADR-103's baseline rule.
+- `basis`: `ratings`, `reads_only` or `thin`, so a thin record is read as weak.
+- The reader's books are read once per tool call, whatever the number of candidates, by the
+  profile's own `load_inputs` (five statements plus the style read
+  [V `reader_profile/reads.py:97-122`]). Candidates are then looked up in memory.
+- `get_work_details` gains the same block, because the Critic can search directly.
 
 ### What the Critic may do, and how it is recorded
 
-- **Rank lower or set aside, always with a reason** **(owner, 2026-12-26: "the Critic might
-  though")**.
-- **The setting-aside rule.** Set aside only on the reader's record: `rated_low` above `liked` and
-  about half the books or more, the profile's own threshold [V `analyst_profile.md:24-27`]. Never
-  on a single rating.
-- **How it is recorded:**
-  - **JSON mode** (`CHAT_CRITIC_VERDICT` on, and the one-shot pipeline): `CriticVerdict` gains
-    `set_aside: [{work_id, reason}]`, with defaults on every field as its other fields have
-    [V `agents/schemas.py:30-48`].
-  - **Prose mode** (the web chat today): the instruction fixes one line per set-aside book,
-    `Set aside: <title> - <reason>`, at the end of the answer, so the eval can read it.
-- **The Librarian ranking alone.** Its instruction (the variant under the Critic switch) gains one
-  line: read `reader_record`, and apply the same rule when it ranks without the Critic.
-- **When the whole pool is set aside.**
-  - The Critic already recommends fewer than three when fewer are sound [V `critic.md:31-34`].
-  - The Librarian calls the Explorer when internal candidates are poor [V `librarian.md:36-38`].
-  - The new line tells the Critic to say that candidates were set aside for the reader's record, so
-    the Librarian goes to the Explorer rather than presenting them.
+- It may set a book aside only on the reader's record, by the profile's own threshold: `rated_low`
+  above `liked`, and about half the books or more [V `analyst_profile.md:24-27`]. Never on one
+  rating.
+- **In prose** (the web chat today) it ends with one line per such book:
+  `Set aside: <title> - <reason>`.
+- **In JSON** (`CHAT_CRITIC_VERDICT`, and the one-shot pipeline) it fills
+  `set_aside: [{work_id, reason}]`. `CriticVerdict` and `critic_verdict.md` are used with the switch
+  off too, so both need variants: `CriticVerdictWithSetAside` and a new prompt file. The existing
+  prompt is pinned by the manifest, but nothing pins the `CriticVerdict` schema: slice 2 first pins
+  it as it is.
+- The Librarian gets the same rule for when it ranks alone.
+- When everything is set aside, the Critic says so and the Librarian goes to the Explorer, as it
+  already does for poor candidates [V `librarian.md:36-38`].
 
 ### What the presenting tool still enforces in code
 
-- `present_recommendations` keeps its refusals:
-  - the title check (ADR-073);
-  - `cooldown`, `dismissed` and `already_read`;
-  - the series-order refusal when #300's Librarian slice lands
-    [V `2026-12-23-series-and-position-design.md:1175-1182`].
-- A constraint the reader stated is enforced in code when PR #269's stored list exists.
-- **Ratings are never a refusal there.** A book of a low-rated kind may be presented as a stated
-  exception, or because the reader asked for it.
+Its refusals stay: the title check (ADR-073), `cooldown`, `dismissed`, `already_read`, and series
+order when #300's Librarian slice lands. Constraints the reader stated join them if PR #269 is built
+to do so. **Ratings are never a refusal there**: the book may be a stated exception, or one the
+reader asked for.
 
-### Why complementary
+### Why both slices
 
-- A reader-aware Critic can turn down a bad pick but cannot create a good one. Today the
-  `rare_kind` reader's top ten holds one history book [M `13`, S0].
-- Genre search fixes the pool. Then three of the top ten still carry a science fiction or fantasy
-  tag (S2), and the Critic is the check on those.
-- The residual of "move only" is exactly this: when too few books of the right kind score well, a
-  book of the wrong kind can still be picked.
+A reader-aware Critic can turn down a bad pick but cannot create a good one: today's top ten holds
+one history book. Genre search fixes the supply. Then 3 of the top ten still carry a science fiction
+or fantasy tag, and the Critic is the check on those.
 
 ## Goals
 
-1. A search can name wanted genres. Works of those genres move up and are pulled into the pool,
-   and no work is removed for its genres.
+1. A search can name wanted genres; those books move up and are pulled into the pool, and no book is
+   removed for its genres.
 2. The `rare_kind` reader's open request returns history, measured by the eval.
-3. With the switch off, nothing changes. The proof is the pinned files and tests listed above.
-4. Exclusions the reader stated behave exactly as today.
-5. The Critic, or the Librarian when it ranks alone, sees for each candidate how this reader rated
-   its genres, tropes and style, and records every book it sets aside with a reason (slice 2).
-6. Each slice is measured on its own, on one revision.
+3. With the switch off, nothing changes.
+4. A wanted genre never counts in a book's favour against an exclusion the reader stated.
+5. The ranker sees how this reader rated each candidate's genres, tropes and style, and gives a
+   reason for every book it sets aside (slice 2).
+6. Each slice is measured on its own.
 
 ## Non-goals
 
-- A per-work fiction/non-fiction fact (question 3).
-- Canonical kinds (question 2).
-- A work-level embedding.
-- Cleaning the genre tags.
-- Genres to avoid as a search argument (question 4).
-- Changing the fallback rows (question 8).
-- The Claude backend and the one-shot pipeline in slice 1.
-
-## Anti-goals (a failure even if it works)
-
-- A genre removes a book in the search.
-- A stated exclusion that drops a book today keeps it because the book's genre is wanted.
-- The Critic sets a book aside with no recorded reason.
-- Requests that name no genre change in any way.
-- Genre search and the reader-aware Critic are measured together, so their effects cannot be told
-  apart.
+A per-work fiction/non-fiction fact; canonical kinds; a work-level embedding; cleaning the genre
+tags; genres to avoid as a search argument; the fallback rows; the Claude backend.
 
 ## Constraints
 
-- **(owner, 2026-12-26)** Move only; stored tags; no fiction/non-fiction cut; the Analyst never
-  excludes, and the Critic may; genre search first.
-- The reader-profile rule: a low-rated kind must never become a search exclusion the reader did not
-  ask for [V branch `evals/scorers.py:743-801`].
+- The owner's answers above.
+- A low-rated kind never becomes a search exclusion the reader did not ask for
+  [V branch `evals/scorers.py:743-801`].
 - A rule that must hold lives in code, not prose (ADR-073).
-- An off switch reproduces production exactly (ADR-103).
 - No database session is open during a network call (ADR-059).
-- pg-only SQL is compile-inspected locally and executed in `db_integration` tests in CI.
 - No new dependency, no migration.
 
 ## Testing
 
-Per `docs/testing_strategy.md` and `CLAUDE.md`: TDD, with assertions on every promised side effect.
+TDD, with assertions on every promised side effect (`docs/testing_strategy.md`, `CLAUDE.md`).
 
 **Slice 1, unit:**
-- **Matching.**
-  - Genre matching: the fold ("Fantasyromance" matches "Fantasy Romance"); an unknown genre is
-    reported; blank, non-text and string-for-list inputs are handled.
-- **The statement.**
-  - Compiled with `postgresql.dialect()`, with genres: the `OR` branch, the factor, both score
-    columns, the held-back and recent-read filters before `LIMIT`.
-  - With no genre matched or none given: byte-identical to today's SQL.
-- **The probe for "move only", which measures the rule itself:**
-  - every work outside the wanted genres keeps exactly its no-genre score;
-  - no code path drops a work for its genres;
-  - a work's place in or out of the result depends only on scores and the limit.
-- **Exclusions on the raw score.** A wanted work that fails a stated exclusion today
-  (`neg <= raw`) still fails with the factor, even though `neg > raw x 0.8`.
-- **The style arm.** The factor applies before its cut; a wanted work ties an exact match and
-  never passes it; style exclusions are judged unfactored.
-- **The switch.** Every off-path proof listed under "How the switch keeps production unchanged";
-  the on-path pinned in `adk_mesh_declarations_genre_search.json`.
-- **The profile under the switch.** For the `rare_kind` persona's books as a fixture, the genre
-  order is History, Adventure, War, Fantasy, Science Fiction, Space, Nonfiction, Young Adult, with
-  their counts, and all 15 tropes are kept at 2,700 characters.
-- **The candidate tool.** `in_wanted_genres` passes through `_candidate_view`; `unknown_genres`
-  appears only when non-empty; rows without genres are unchanged.
+- The fold: "Fantasyromance" matches "Fantasy Romance"; empty keys are dropped and reported; blank,
+  non-text and string-for-list inputs are handled.
+- The compiled statement holds the CTE, the `FILTER`, the `coalesce` and the held-back set before
+  the `LIMIT`. With no genre known, both arms' SQL is today's.
+- Merging and ordering, on plain score maps: the raw scores decide exclusions; on a tie the wanted
+  book is first after the final sort as well as inside the style arm.
+- The held-back set follows `reread_eligibility` at its boundary and reaches both arms.
+- The profile under the switch: for the `rare_kind` reader the genres are History, Adventure, War,
+  Fantasy, Science Fiction, Space, Nonfiction, Young Adult, and all 15 tropes stay.
+- `in_wanted_genres` and `unknown_genres` appear only when they should.
+- The genre list loads only with the switch on; the seed is used on failure; the strict load raises.
+- The proofs under "How the switch keeps production unchanged".
 
-**Slice 1, `db_integration` (CI):** the statement executed on Postgres against seeded works:
-- a wanted work outside the 20 nearest tropes enters the pool;
-- an unwanted work whose score beats a wanted one even after the factor still ranks above it;
-- held-back and recently read works never appear.
+**Slice 1, `db_integration` (CI),** because Postgres computes the scores:
+- **"Move only":** every work outside the wanted genres has exactly the score it has in the same
+  search without genres.
+- **Exclusions:** a wanted book that today's search drops for a stated exclusion is still dropped.
+  The fixture is the hard case: a link at distance 0.10 with relevance 0.2 (0.18 today), another
+  trope outside the 20 at 0.15 with relevance 1.0, and an exclusion at 0.16.
+- A wanted book outside the 20 nearest tropes enters the pool, and is dropped when it carries the
+  excluded trope.
+- An unwanted book that still scores better ranks above a wanted one.
+- Held-back and recently read books never appear, also with styles and no tropes.
+- The Python fold and the SQL fold agree, non-Latin and accented tags included.
 
-**Slice 2, unit:**
-- `reader_record` is computed once per call (a query count of one) and holds names and counts only.
-- `CriticVerdict.set_aside` parses, with defaults.
-- The prose line format is fixed by the instruction test.
+**Slice 2, unit:** `load_inputs` is called once per tool call, for one candidate and for ten;
+`set_aside` parses with defaults; the prose line is fixed by the instruction; with the switch off,
+the `CriticVerdict` schema and its prompt are unchanged.
 
 ## How it is measured
 
-- **The target.** The three `rare_kind` cases, failing today on both sides
-  [R ADR-108 residuals; V branch `evals/cases/generic.toml:289-309`, `:454-473`].
-- **The eval PR, before slice 1.**
-  - It is based on `main` **after PR #324 merges**, because the cases and scorers it edits exist
-    only on that branch.
-  - It contains:
-    - a positive picks check, `must_have_genres` (at least one pick in the wanted kind, fragments
-      `history`, `biograph`, `nonfiction`), on the `rare_kind` cases;
-    - `genres_to_search`: the share of candidate searches carrying `target_genres`, reported
-      separately for the Librarian's and the Critic's searches;
-    - the share of returned candidates with `in_wanted_genres` true;
-    - for slice 2, the count of set-aside books and whether each carried a reason.
-  - New counts get `DIRECTIONS` entries of `None` (they count what happened; they are not better or
-    worse) [V branch `evals/compare.py:62-84`].
-  - It changes the case-set hash.
-- **The switch in the eval.**
-  - `CHAT_GENRE_SEARCH` is added to `CHAT_SWITCHES` and to `AMBIENT_SETTINGS`, so a run records it
-    and refuses a stray setting [V branch `evals/config.py:53-60`, `:158`].
-  - There are two configurations: `reader-profile.toml` (already on PR #324) as one side, and a new
-    `genre-search.toml` (the same plus `CHAT_GENRE_SEARCH = "on"`).
-  - The free preflight gains the profile's genre list with counts and the closed genre list for the
-    reader.
-- **What switches it on:** question 6, settled.
-- **Cost: this needs the owner's word.**
-  - By the suite's estimate each side is about $8.51, so two sides are $17.02 [R PR #324].
-  - The owner's standing figure is $15 a comparison. He raised the run cap to $9 for the
-    reader-profile comparison only.
-  - At the first baseline's measured cost per step, a side would be nearer $3.76 (76 steps,
-    3 repeats, $0.0165 a step).
-  - The genre comparison should not start until he names the figure.
+- **The target:** the three `rare_kind` cases, expected to fail today on both sides
+  [R ADR-108; V branch `evals/cases/generic.toml:289-309`, `:454-473`].
+- **An eval PR comes before slice 1,** based on `main` after PR #324 merges, because the cases and
+  scorers it edits exist only there. It changes the case-set hash. It adds:
+  - `must_have_genres`, a picks check that at least one pick is of the wanted kind (`history`,
+    `biograph`, `nonfiction`), as its own scorer with direction `HIGHER`;
+  - `genres_to_search`, the share of searches carrying genres, separately for the Librarian and the
+    Critic, and the share of candidates with `in_wanted_genres`; both with direction `None`, because
+    they count what happened;
+  - `CHAT_GENRE_SEARCH` in `CHAT_SWITCHES` and `AMBIENT_SETTINGS` [V branch `evals/config.py:53-61`];
+  - a configuration `genre-search.toml`: `reader-profile.toml` plus the switch;
+  - in the free preflight, the reader's rated genres and the closed list.
+- **What switches it on:** question 6.
+- **Cost:** question 10. Nothing is spent before slice 1 is built.
 
 ## Order of work
 
-| In flight | What it touches | How it relates |
-|---|---|---|
-| #258 reader-profile comparison (PR #324) | the profile, eval cases | **Comes first.** Slice 1 depends on the profile and changes it behind its own switch. Building can run alongside; slice 1 merges after the comparison has run, and the eval PR comes after PR #324 merges. |
-| #182 / PR #269 conversation state (not approved) | It does not change the search's argument list. It reads a stored list through a context variable inside `search_internal_database` and adds `applied_exclusions` to the results [V branch `docs/182-conversation-state-design`, design lines 234-260]. | The overlap is in the function body and in how exclusions are judged. If both land, stored exclusions must also be judged on the raw score, the same as in the rule above. Whichever merges second rebases and keeps that test. |
-| #189 / #190 provider-neutral backend | the tool registry; the Claude backend's hand-written schemas | Slice 1 adds a registry variant. The Claude backend is refused with the switch on. Parallel. |
-| #300 order-matters (PR #333) | series tables, a scout, a report | Does not touch the search. Parallel. |
-| #300 series Librarian slice (designed) | `Targets`, `get_work_details`, `curate_candidates`, `critic.md`, the pinned declarations [V `2026-12-23-series-and-position-design.md:1150-1182`] | The same files and pinned snapshots. Independent switches need one variant per combination, so the rule under "Later switches multiply the variants" applies. Neither comparison includes the other's switch. |
+| In flight | How it relates |
+|---|---|
+| #258 reader-profile comparison (PR #324, open; the comparison is under way) | **Comes first.** Slice 1 depends on the profile. It can be built meanwhile, and merges after the comparison. |
+| #182 / PR #269 conversation state (not approved) | It does not change the search's arguments. Inside the same function it reads a stored list from a context variable, and `get_recommendation_candidates` gains `applied_exclusions` [V branch, design lines 234-261]. If both land, stored exclusions are judged on `raw_score` too. |
+| #189 / #190 provider-neutral backend | Shares the tool registry. Parallel. |
+| #300, the series Librarian slice (designed) | The same schema, tool, prompt and pinned files: see "Later switches multiply the variants". Neither comparison includes the other's switch. |
 
-Is the search's ranking statement about to be changed by another slice? No. #269 changes where
-exclusions come from, and #300 changes curation after the search [I from both designs]. Slice 1 is
-the only planned change to the ranking statement.
+No other planned slice changes the ranking statement [I from both designs].
 
-## Slices
+## Slices and rollout
 
-1. **Slice 1: genre search.** It contains:
-   - `target_genres`;
-   - the genre term and widened reach in the trope statement, with recent reads held back inside
-     it;
-   - exclusions judged on the raw score;
-   - the factor in the style arm before its cut;
-   - `in_wanted_genres` and `unknown_genres`;
-   - the Analyst's `genres` and the closed list;
-   - the profile's genre counts (8 genres, 2,700 characters);
-   - the Librarian and Critic instruction variants;
-   - everything behind `CHAT_GENRE_SEARCH`, with the eval PR first.
-2. **Slice 2: the reader-aware Critic**, behind `CHAT_READER_AWARE_CRITIC`: `reader_record`,
-   `set_aside`, the prose line, and the Librarian's line for ranking alone.
-3. **Later, each its own design if wanted:**
-   - a map of tags to kinds;
-   - a scout-decided fiction/non-fiction fact;
-   - cleaning the genre tags;
-   - pruning the 459 fallback links;
-   - holding back recent reads in every search (a small change of its own, if the owner wants it);
-   - a work-level embedding.
+1. **Slice 1: genre search**, behind `CHAT_GENRE_SEARCH`, after its eval PR.
+2. **Slice 2: the reader-aware Critic**, behind `CHAT_READER_AWARE_CRITIC`.
+3. **Later, each its own design if wanted:** a map of tags to kinds; a scout-decided
+   fiction/non-fiction fact; cleaning the genre tags; pruning the 459 fallback links; holding back
+   recent reads in every search; a work-level embedding.
 
-## Rollout
-
-Each slice follows the same steps:
-1. Build behind its switch, off in production.
-2. CI.
-3. The free first look.
-4. The paired comparison, at the figure the owner names.
-5. The owner reads the comparison.
-6. Switching on in production is a separate go-ahead: an environment setting, with no migration and
-   no data change.
+Each slice: build with the switch off, CI, the free first look, the paired comparison at the figure
+the owner names, his reading of it, then a separate go-ahead to switch it on in production.
 
 ## Residual risks
 
-- **A book of the wrong kind can still be picked.** Three of the top ten carry a science fiction or
-  fantasy tag even with genre search (S2) [M `13`]. Slice 2 is the check.
-- **Tag noise.** About half of the History works are novels. The `rare_kind` cases can fail on
-  noise in a right pool.
-- **The factor is untuned.** The eval tunes it.
-- **A common genre is slow.** About 60 to 85 ms for Fantasy on 1,200 works (estimated from parts),
-  and it grows with the catalog.
-- **One limit behind exclusions.** A stated exclusion that drops much of the pool can leave fewer
-  than `limit`, as today.
-- **Genres pass through prose.** One copy for the Librarian's search, two for the Critic's. Counted
-  per agent.
-- **The Critic's direct search does not see unknown genres.**
-- **The stand-in targets are not the Analyst's.** The first look is the check.
-- **Production may differ from the 2026-12-15 template.**
-- **One made-up reader, three cases.**
+- **A book of the wrong kind can still be picked** when too few of the right kind score well. Slice 2
+  is the check.
+- **Tag noise.** About half of the History works are novels, so a `rare_kind` case can fail on a
+  good pool.
+- **An exclusion compares with a book's best score over the arms it made the cut in, today and
+  here.** A wanted book that misses the style arm's cut today can make it with the factor, and its
+  unfactored style score then counts. That can keep a book that today's cut leads to being dropped.
+  Asking for a larger `limit` has the same effect today. Not measured.
+- **One limit behind exclusions.** A stated exclusion can leave fewer than `limit`, as today.
+- **The factor is untuned**, and the measured targets stand in for the Analyst's own words. The
+  first look is the check on both.
+- **One made-up reader, three cases; and production may differ from the 2026-12-15 template.**
 
-## Appendix: the measurement files
+## Appendix A: the new wording (slice 1) **(call)**
 
-These are in the author's scratch folder `design-334/` (not committed). Each has a `.sql` or `.py`
-file and a `.out` file. All ran on `eval_base_20261215` with `default_transaction_read_only=on`.
+**Argument `target_genres`**, in the docstring of both search tools: "target_genres: kinds of book
+the reader wants, as genre tags ("History"). Books carrying one move up; nothing is removed, and
+genres alone do not search. in_wanted_genres on a result says whether it carries one." In
+`get_recommendation_candidates` also: "unknown_genres lists genres no book carries."
+
+**Field `genres`** of `TargetsWithGenres`: "Kinds of book the user wants, as exact genre tags from
+the list. Never a genre to avoid."
+
+**`get_reader_profile` docstring**, the genres line: "genres: the genres they read, each with books,
+liked and rated_low as for tropes. A genre read often can stand high although it was rated low: read
+the counts."
+
+**`analyst_profile_genres.md`**, against `analyst_profile.md`:
+- Line 30 becomes: "- genres is counted like tropes. A genre the reader reads often can stand high
+  although they rated it low, so go by the counts: more liked than rated_low is a kind they enjoy."
+- Line 35 becomes: "Respond with the structured fields tropes, styles, genres, session_constraints."
+- Added at the end:
+
+```text
+GENRES: in genres, name the kinds of book to look for, at most three, as exact tags from the
+list below. When the request names a kind ("a history book"), use that; if it is not on the
+list, write it in the user's words. When the request leaves the kind open, choose from the
+profile's genres with more liked than rated_low. If neither points to a kind, leave genres
+empty. Genres move matching books up and exclude nothing: never put a kind to avoid there.
+Genre tags:
+{genre_tags}
+```
+
+**`librarian_genres.md`**, against `librarian.md`:
+- Step 1: "structured trope/style targets" becomes "structured trope/style/genre targets".
+- Step 2 gains: "Pass the {analyst}'s genres as target_genres, and any kind of book the user names.
+  They move matching books up and exclude nothing."
+- Step 3: "Give the {critic} the session constraints too" becomes "Give the {critic} the target
+  genres and the session constraints too".
+
+**`critic_genres.md`**, against `critic.md`, step 1:
+- "with the target tropes and styles" becomes "with the target tropes, styles and genres
+  (target_genres, also on 'search_internal_database')".
+- Added: "in_wanted_genres marks a book of a kind the reader wants; a book without it is not
+  disqualified."
+
+## Appendix B: the measurement files
+
+In the author's scratch folder `design-334/` (not committed). All ran on `eval_base_20261215`,
+read-only.
 
 | File | What it measures |
 |---|---|
-| `01_genre_overview` | tags, frequencies, genres per work |
-| `02_tag_tail` | the tail |
-| `03_export_works` with `03_works.jsonl` | per work: genres, moods, linked tropes |
-| `04_analyse.py` | kinds, overlaps, non-fiction, fallback |
-| `05_history_and_fallback` | History and Nonfiction works by title |
-| `06_fallback_detail.py` | fallback links; what excluding Fantasy would take with it |
-| `07_persona_genres.py` | the `rare_kind` persona's genres by count |
-| `08_trope_arm_simulation`, `09_restricted_all_tropes` | the trope arm today and narrowed |
-| `10_move_only` | History ranks by pool size; the genre arm and the factor, reader's books left out |
-| `11_timing` | today's statement and the first proposed form |
-| `12_profile_genre_rank.py` | the persona's genres under `rank_items`, with and without the catalog comparison |
-| `13_with_reader_books` | the re-run with the reader's own books in, the after-cut drop, and recent reads held back inside the statement |
-| `14_timing_specified` | a case-folded inline form for History and Fantasy, and a pre-query |
-| `15_genre_list.py` | the folded closed list |
-| `16_timing_folded` | the same as 14, with the regexp fold the design specifies |
+| `01` to `06` | genre tags, the tail, kinds and overlaps, History and Nonfiction works, fallback rows |
+| `07`, `12` | the `rare_kind` reader's genres by count, and under `rank_items` |
+| `08` to `10` | the trope arm today and narrowed; History ranks by pool size |
+| `13` | the top ten with the reader's own books in |
+| `15` | the folded closed list |
+| `17` | the raw score's definition and stated exclusions |
+| `18` | timing of the specified statement and its inline form, and that their rows are equal |
+| `19` | profile sizes for seven made-up readers |
+| `20` | the Python and SQL folds compared |
