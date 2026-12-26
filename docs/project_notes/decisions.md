@@ -7099,7 +7099,7 @@ Numbering: ADR-110 is the highest on main when written (PR #329); open PR #324 h
   Postgres only. Not executed: any run against prod or a copy, any real model call for this
   question.
 
-### ADR-112: Behind `CHAT_GENRE_SEARCH`, the catalog search can be asked for genres: they move books up, remove none, and never save a book from an exclusion the reader stated; the switch is off by default and needs `CHAT_READER_PROFILE` (2026-12-26)
+### ADR-112: Behind `CHAT_GENRE_SEARCH`, the catalog search can be asked for genres: they move books up and remove none, and a book the search without them drops for a stated exclusion stays dropped; the switch is off by default and needs `CHAT_READER_PROFILE` (2026-12-26)
 
 Numbering: ADR-111 is the highest on main when written; open PR #324 holds ADR-108.
 
@@ -7153,8 +7153,9 @@ Numbering: ADR-111 is the highest on main when written; open PR #324 holds ADR-1
   functions, and the command-line Claude backend ignores the switch.
 - **Off means unchanged, and is tested:** the two pinned declaration files and every pinned prompt
   hash are untouched; the statements of three searches and one made-up reader's profile were
-  frozen from main before the change and are compared whole; genre search on with the profile off
-  is compared with the switched-off snapshot.
+  frozen from main before the change and are compared whole, except the column lists of the two
+  statements that load whole rows (a migration changes those); genre search on with the profile
+  off is compared with the switched-off snapshot.
 - Builder's choices the design left open: a text given where a list belongs is one genre; blank and
   non-text entries are ignored without a word; an unknown genre is named even when the search found
   nothing or had no target; a genre tag with a brace, a comma, an unprintable character or more
@@ -7175,8 +7176,8 @@ arm, genres as a filter, a map from tags to kinds.
 - **The eval does not know the switch yet**; its PR follows #324. Until then a configuration cannot
   set it, and a run with both variables in its environment would use genre search unrecorded and
   with the seed list: the eval's opener does not load the genre list (`genre_list.load_strict()`
-  is there for it, and `read_genres(session)` for the template's). `chat_prompt_versions()` lists the three new prompts for every run, rendered
-  with the seed genres unless it is given others.
+  is there for it, and `read_genres(session)` for the template's). `chat_prompt_versions()` lists
+  the three new prompts for every run, rendered with the seed genres unless it is given others.
 - **The exclusion rule is exact up to ties at the cut.** The trope statement without genres orders
   by score alone, so of several books with one score at the edge of the pool Postgres picks some.
   The copy run beside a genre search could pick others than a separate search would.
@@ -7184,9 +7185,7 @@ arm, genres as a filter, a map from tags to kinds.
   are novels. The factor is untuned.
 - A stated exclusion can leave fewer books than asked for, as before.
 - The wanted works' ids travel in the statement, so it grows with the catalog and with how common
-  the genres are. The design measured 20 to 30 ms more per search on 1,186 works.
-- The design also asked that the eval load the genre list strictly and record the template's; that
-  is left to the eval's PR.
+  the genres are. The design puts the cost at 20 to 30 ms a search, from timings on 1,186 works.
 - Executed locally, with no database: the compiled statements, the ranking and the exclusion rule
   on made-up and generated catalogs, scripted turns, both switch positions. Executed in CI's
   Postgres: the statements, the fold, the scores and the exclusion cases
