@@ -322,6 +322,15 @@ $RUN python scripts/backfill_series_links.py --report "$B/series-links/plans/pla
   whose label disagrees with Hardcover: two requests each, three when the work's subjects
   are wanted; the design guessed 50 to 150 such works, and the rehearsal had 1 in 50.
   **Nobody has counted them**: the run prints the number before it asks. No charge.
+- **Since GH #230 (arithmetic, not measured).** A credit costs one request more when
+  Hardcover's first search page does not hold the book by its own title and the author (the
+  second search), and one less when no hit is acceptable (the book is no longer fetched only
+  to be refused). The pace is per request, so the rate stays 50 a minute at 1.2 seconds; only
+  the run is longer. If every credit of the 50-work sample had needed the second search, 2.24
+  requests a work would become 3.36, and 1,175 works about 3,950 requests and 79 minutes:
+  past `--max-requests` (3000), so the run stops with its answers kept and the same command
+  continues it, and close to the 5,000 a day the app's key shares. The worst case of one
+  credit is 5 requests (`WORST_REQUESTS_PER_CREDIT`).
 - **No database session is open while a source is asked.** One read-only `REPEATABLE READ`
   session reads the catalog and is closed before the first request; a second one reads it
   again after the last, and the plan is made from that, so the report describes the

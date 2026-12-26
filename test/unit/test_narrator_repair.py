@@ -765,11 +765,24 @@ def test_an_answer_from_an_edition_with_no_language_carries_that_and_is_not_a_ve
 
 
 def test_hardcover_answers_another_book_refused_nothing_no_record_a_failure_failed():
-    # The search finds only another author's book: the record guard refuses it.
-    scout, _sent = _scout(_replies("Good Omens", "Somebody Else", [_hc_edition("9781481525497", 16, "X Y")]))
     editions = {E4: AudioEdition(uid(1), "Good Omens", "Neil Gaiman", "", None)}
+    # The searches find only another author's book: since GH #230 the scout does not fetch a
+    # book the guard would refuse, so that is no record (the title search, then the title and
+    # the author, answered here with no hits).
+    other = _replies("Good Omens", "Somebody Else", [_hc_edition("9781481525497", 16, "X Y")])
+    scout, sent = _scout([other[0], {"data": {"search": {"results": {"hits": []}}}}])
+    [elsewhere], _n = nr.ask_hardcover(editions, scout, interval=0)
+    assert elsewhere.status == nr.NO_RECORD and elsewhere.narrators == () and len(sent) == 2
+
+    # A record the scout takes and the guard refuses: a subtitle match that lists nobody.
+    longer = _replies("Good Omens: The Nice and Accurate Prophecies", "", [_hc_edition("9781481525497", 16, "X Y")])
+    longer[0]["data"]["search"]["results"]["hits"][0]["document"]["author_names"] = []
+    longer[0]["data"]["search"]["results"]["found"] = 1
+    longer[1]["data"]["books"][0]["contributions"] = []
+    scout, _sent = _scout(longer)
     [refused], _n = nr.ask_hardcover(editions, scout, interval=0)
     assert refused.status == nr.REFUSED and refused.narrators == ()
+    assert refused.detail.startswith("subtitle match: the record lists no author")
 
     empty, _sent = _scout([{"data": {"search": {"results": {"hits": []}}}}])
     [none], _n = nr.ask_hardcover(editions, empty, interval=0)

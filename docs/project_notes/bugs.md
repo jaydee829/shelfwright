@@ -12,6 +12,53 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-25 - Hardcover answered a title shared by several books with another author's, or with a comic adaptation (GH #230)
+- **Issue**: asked with the right title and author, Hardcover's lookup returned a different
+  book: Jack Campbell's "Relentless" for R. A. Salvatore's, James Clavell's "Whirlwind" for
+  John Ferling's, the sequel "Killer Instinct" for Patterson and Roughan's "Instinct",
+  K. A. Applegate's "The Beginning" for Kate DiCamillo's, and for Robert Jordan's novel "The
+  Eye of the World" the first issue of its comic adaptation (Robert Jordan AND Chuck Dixon,
+  comics genres). The guard refused the first four (no Hardcover data; weaker sources filled
+  the book) and accepted the comic. The likeliest origin of the 17 works found carrying two
+  books' authors and details (the #230 rebuild rehearsal).
+- **Root Cause**: (1) `HardcoverScout._find_hit` searched by the title alone, 10 hits.
+  Hardcover orders by how well the words match, then by readers, so for a shared title the
+  page held the most-read books and lacked the asked one (live, 2026-12-25: "Relentless" 340
+  matches, "Whirlwind" 193, "Instinct" 513, "The Beginning" 1,722; none of the asked books in
+  the first 25). For "The Eye of the World" the novel matches but ranks below 25 or more comic
+  issues whose titles, series names and alternative titles repeat the words; sorted by readers
+  it is first. (2) With no acceptable hit, `_select` still took the best-ranked one, another
+  author's, which the guard then refused. (3) The comic carries "The Eye of the World: Book One
+  of The Wheel of Time" among its alternative titles, so it ranked and passed as a direct match.
+  (4) Hardcover holds DiCamillo's book only as "Orris and Timble: The Beginning", a shape the
+  title rule had no tier for. ("Instinct" is filed under its US title "Murder Games", with
+  "Instinct" among its alternative titles: found once it is among the hits.)
+- **Solution**: (1) unless the first page holds the book by its own title and the author, and
+  when Hardcover found more matches than the page holds, a second search for the title and the
+  author, most-read first, 25 hits; both pages are ranked together, so a match by the book's
+  own title beats one by an alternative title. (2) No hit is picked when the best one is a
+  record the guard always refuses. (3) The guard accepts "<series>: <title asked for>" as a
+  subtitle match when the source lists that series on the record (Hardcover only). (4)
+  `ScoutManager.corroborate` (end of `collect`): when another catalog record the guard accepts
+  contradicts Hardcover's (comics genres on Hardcover's side only, a contributor only
+  Hardcover lists, no shared ISBN), Hardcover is asked for the book holding the other
+  record's ISBN (`lookup_by_isbn`: an exact match in the hit's own `isbns`, because the search
+  answers an ISBN it lacks with its nearest match); otherwise its record is left out. The
+  edition fill only leaves it out (`bounce=False`). Live after the fix: all five found as the
+  asked author's book, three requests each; the novel's ISBN 9780812511819 leads to the
+  novel's own record (book 77104) in two requests.
+- **Prevention**: a search page is a sample, not the catalog: when the asked author is not on
+  it, ask again with the author rather than settle for what is there. A selector should never
+  return what the gate after it is certain to refuse. Record the live answers that went wrong
+  as fixtures (`test/data/hardcover_same_title.json`). Residuals: the Whirlwind pick is
+  Ferling's 0-reader duplicate record titled "Whirlwind" (a direct title match outranks the
+  fuller subtitled record, as designed); an author spelled differently from Hardcover can
+  make the second search find nothing; more than 25 of the author's books matching the title
+  words can push an obscure one off the sorted page; a Hardcover record with no other source
+  to compare, or compared only with Open Library (no genres), is not checked; the series
+  backfill and the work rebuild ask each source on their own and do not run the
+  corroboration step.
+
 ### 2026-12-25 - A failed Google Books request printed its URL, and so its API key, into the service log (found in GH #322)
 - **Issue**: `APIScout._make_request` printed `Warning: <scout> request failed: <the error>`.
   `requests` and urllib3 put the request URL in an error's text ("... for url: <URL>", "Max

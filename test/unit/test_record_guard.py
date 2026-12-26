@@ -812,3 +812,85 @@ def test_a_subtitle_match_takes_the_author_in_another_spelling(asked, listed, re
         "contributors": [{"name": listed, "role": "Author"}],
     }
     assert rg.judge_record(record, title="Legacy", author=asked) == refusal
+
+
+# --- a record titled "<its series>: <the title asked for>" (GH #230) ---------------------------
+
+ORRIS = "Orris and Timble: The Beginning"
+ORRIS_SERIES = ["Orris and Timble"]
+
+
+@pytest.mark.parametrize(
+    ("record", "asked", "refusal"),
+    [
+        pytest.param(
+            _record(ORRIS, authors=(AUTHOR, "Carmen Mok"), series_names=ORRIS_SERIES, series_position=1),
+            "The Beginning",
+            ACCEPT,
+            id="seen_live_hardcover_names_the_series_in_front",
+        ),
+        pytest.param(
+            _record("Mistborn: The Final Empire", series_names=["Mistborn", "The Cosmere"]),
+            "The Final Empire",
+            ACCEPT,
+            id="the_series_in_front_of_a_later_title_too",
+        ),
+        pytest.param(
+            _record(ORRIS),
+            "The Beginning",
+            "subtitle match: the record's title puts a name in front of the title asked for, and the source",
+            id="google_books_gives_no_series_so_still_refused",
+        ),
+        pytest.param(
+            _record(ORRIS, series_names=["Something Else"]),
+            "The Beginning",
+            "subtitle match: the record's title puts a name in front of the title asked for, and the source",
+            id="the_name_in_front_is_not_its_series",
+        ),
+        pytest.param(
+            _record(ORRIS, series_names=ORRIS_SERIES, direct_candidate=True),
+            "The Beginning",
+            "subtitle match: the source had a direct title match",
+            id="a_direct_match_among_the_results_wins",
+        ),
+        pytest.param(
+            _record(ORRIS, authors=("K. A. Applegate",), series_names=ORRIS_SERIES),
+            "The Beginning",
+            "author:",
+            id="another_authors_record",
+        ),
+        pytest.param(
+            _record(ORRIS, authors=(), series_names=ORRIS_SERIES),
+            "The Beginning",
+            "subtitle match: the record lists no author to confirm it",
+            id="nobody_listed",
+        ),
+        pytest.param(
+            _record("Saga 2: The Beginning", series_names=["Saga 2"]),
+            "The Beginning",
+            "subtitle match: the two titles hold different numbers",
+            id="numbers_differ",
+        ),
+        pytest.param(
+            _record("The Beginning: Orris and Timble", series_names=ORRIS_SERIES),
+            "Orris and Timble",
+            "subtitle match: the record's title puts a name in front of the title asked for, and the source",
+            id="a_lead_that_is_not_a_series_of_the_record",
+        ),
+    ],
+)
+def test_a_record_that_puts_its_series_name_in_front_of_the_title_asked_for(record, asked, refusal):
+    found = rg.judge_record(record, title=asked, author=AUTHOR)
+    assert (found is None) if refusal is ACCEPT else (found or "").startswith(refusal)
+
+
+def test_a_series_prefixed_hit_ranks_above_a_hit_whose_title_is_another_books():
+    """Selection ranks the shape the guard accepts above what it would refuse; with no series
+    data (Google Books, Open Library) the rank is what it was."""
+    prefixed = rg.candidate_rank(ORRIS, None, [AUTHOR], asked="The Beginning", author=AUTHOR, series_names=ORRIS_SERIES)
+    other = rg.candidate_rank("Orris and Timble: The Sequel", None, [AUTHOR], asked="The Beginning", author=AUTHOR)
+    no_series = rg.candidate_rank(ORRIS, None, [AUTHOR], asked="The Beginning", author=AUTHOR)
+
+    assert prefixed[2] == rg.SUBTITLE and prefixed > other
+    assert no_series == other
+    assert rg.title_tier(ORRIS, "The Beginning") == (rg.NO_MATCH, None)  # the title rule alone is unchanged

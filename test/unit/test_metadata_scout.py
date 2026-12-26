@@ -207,8 +207,9 @@ def test_hardcover_select_hit_prefers_author_match_and_reads():
         },
         {"document": {"id": "2", "title": "The Spanish Love Deception", "author_names": [], "users_read_count": 1}},
     ]
-    assert scout._select_hit(hits, "Elena Armas") == 1  # canonical (companion excluded, max reads, author match)
-    assert scout._select_hit([], "Elena Armas") is None
+    # canonical (companion excluded, max reads, author match)
+    assert scout._select_hit(hits, "Elena Armas", "The Spanish Love Deception") == 1
+    assert scout._select_hit([], "Elena Armas", "The Spanish Love Deception") is None
 
 
 def test_hardcover_select_hit_ignores_blank_author_names():
@@ -221,7 +222,7 @@ def test_hardcover_select_hit_ignores_blank_author_names():
         {"document": {"id": "9", "title": "X", "author_names": [""], "users_read_count": 999}},
         {"document": {"id": "1", "title": "X", "author_names": ["Elena Armas"], "users_read_count": 5}},
     ]
-    assert scout._select_hit(hits, "Elena Armas") == 1
+    assert scout._select_hit(hits, "Elena Armas", "X") == 1
 
 
 def test_hardcover_search_two_step_parses_canonical_book(monkeypatch):

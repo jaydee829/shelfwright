@@ -59,7 +59,8 @@ plan (read 2026-12-24; not measured). The dry run spaces its requests `--request
 seconds apart (default 1.2), stops before it would pass `--max-requests` (default 3000, for
 ONE run: two runs on a day can pass the day's limit, and the key is the app's own, so both
 limits are shared with production), and stops after `--stop-after-failures` works in a row
-fail. A credit costs two requests and at worst four (`WORST_REQUESTS_PER_CREDIT`). Every answer is appended to `--checkpoint`, a
+fail. A credit costs two requests, three when Hardcover's first search page lacks the book
+(GH #230), and at worst five (`WORST_REQUESTS_PER_CREDIT`). Every answer is appended to `--checkpoint`, a
 local JSON-lines file, and flushed to disk before the next request, so a run that dies or
 stops keeps what it fetched: the same command with the same checkpoint asks only what is
 missing. A failed answer is not kept as final and is asked again. A kept answer is used only
@@ -242,10 +243,11 @@ IDLE_TIMEOUT = text("SET LOCAL idle_in_transaction_session_timeout = '60s'")
 
 ASK_FORMAT = "ebook"
 MAX_CREDITS = 3
-# One credit costs the search and the book request, and at worst two more book requests:
-# the scout asks again without the editions that have no language (GH #304), and again
-# without the series part. test_series_backfill_run.py pins this to the scout's own chain.
-WORST_REQUESTS_PER_CREDIT = 4
+# One credit costs the search and the book request; a second search when the first page does
+# not hold the book by its own title and the author (GH #230); and at worst two more book
+# requests: the scout asks again without the editions that have no language (GH #304), and
+# again without the series part. test_series_backfill_run.py pins this to the scout's own chain.
+WORST_REQUESTS_PER_CREDIT = 5
 DEFAULT_REQUEST_INTERVAL = 1.2
 DEFAULT_MAX_REQUESTS = 3000
 DEFAULT_STOP_AFTER_FAILURES = 3

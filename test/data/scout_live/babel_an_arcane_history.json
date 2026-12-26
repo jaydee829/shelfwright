@@ -762,5 +762,40 @@
     }
    ]
   }
- ]
+ ],
+ "hardcover_author_search": {
+  "recorded": "2026-12-25",
+  "query": "Babel: An Arcane History R.F. Kuang",
+  "answer": {
+   "data": {
+    "search": {
+     "results": {
+      "found": 1,
+      "hits": [
+       {
+        "document": {
+         "id": "496492",
+         "title": "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+         "author_names": [
+          "R.F. Kuang"
+         ],
+         "users_read_count": 3000,
+         "series_names": [],
+         "alternative_titles": [
+          "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators' Revolution",
+          "Babel: Or the Necessity of Violence",
+          "Babel: An Arcane History",
+          "Babel",
+          "Babel, or the Necessity of Violence",
+          "Babel, or The Necessity of Violence: An Arcane History of the Oxford Translators’ Revolution"
+         ],
+         "compilation": false
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
 }

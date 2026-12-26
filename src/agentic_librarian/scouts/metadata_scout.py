@@ -41,9 +41,11 @@ from agentic_librarian.scouts.record_guard import (
     DIRECT,
     EBOOK,
     ENGLISH_SPEAKING_COUNTRIES,
+    NO_MATCH,
     PRINT,
     author_listed,
     candidate_rank,
+    contradiction,
     contributor_names,
     english_isbn,
     is_derivative,
@@ -511,10 +513,40 @@ class HardcoverScout(APIScout):
         super().__init__(key)
 
     def search(self, title: str, author: str, **kwargs) -> dict:
-        format_val = kwargs.get("format", "Paperback")
         if not self.api_key:
             return {}
         hit, direct_candidate = self._find_hit(title, author)
+        return self._record(hit, direct_candidate, title, **kwargs)
+
+    def lookup_by_isbn(self, isbn: str, title: str, **kwargs) -> dict:
+        """The record of the Hardcover book that holds an edition with this ISBN-13, for the
+        title asked for (`ScoutManager.corroborate`, GH #230), or {} when none does.
+
+        One search for the ISBN and, when a hit holds it, the book request. Hardcover's search
+        answers an ISBN it does not hold with its nearest match (live, 2026-12-25), so only a
+        hit whose own `isbns` list the ISBN counts.
+
+        Raises:
+            SourceUnavailableError: Hardcover did not answer.
+        """
+        if not self.api_key or not english_isbn(isbn):
+            return {}
+        data = self._graphql(self._ISBN_SEARCH, {"q": isbn})
+        hits = (((data.get("search") or {}).get("results") or {}).get("hits")) or []
+        docs = [h.get("document") or {} for h in hits if isinstance(h, dict)]
+        holding = [d for d in docs if isinstance(d.get("isbns"), list) and isbn in d["isbns"]]
+        if len(holding) != 1:
+            return {}
+        hit = holding[0]
+        rank = self._rank(hit, kwargs.pop("author", None), title)
+        record = self._record(hit, is_direct_candidate(rank), title, **kwargs)
+        if record:
+            record["found_by_isbn"] = isbn
+        return record
+
+    def _record(self, hit: dict | None, direct_candidate: bool, title: str, **kwargs) -> dict:
+        """The scout's record of the book a search hit names; {} when there is none."""
+        format_val = kwargs.get("format", "Paperback")
         try:
             book_id = int(hit.get("id")) if hit else None
         except (TypeError, ValueError):
@@ -577,13 +609,71 @@ class HardcoverScout(APIScout):
             logger.warning("Hardcover GraphQL errors: %s", "; ".join(str(m) for m in messages) or "(no message)")
         return data.get("data") or {}
 
+    # GH #230. The title alone first: Hardcover orders hits by how well the words match, then
+    # by readers, so for a title several books share, the page holds the most-read ones and
+    # can lack the asked author's ("Relentless" by R. A. Salvatore: 340 matches, ten Relentless
+    # by others on the page). Without a Goodreads-style "(Series, #1)": with it the boxed
+    # sets rank first.
+    _TITLE_SEARCH = 'query($q: String!) { search(query: $q, query_type: "Book", per_page: 10) { results } }'
+    # Then, unless the first page held the book by its own title and the author, the title and
+    # the author in one query, most-read first. Every word must match somewhere, so the set is
+    # the author's books of that title (1 to 3 for four of the five #230 cases); by readers,
+    # because by word match the novel "The Eye of the World" ranked below 25 or more issues of
+    # its comic adaptation (whose titles, series and alternative titles repeat the words) and
+    # by readers it is first. 25 is the most Hardcover returns on one page. The companion
+    # "workbook" that once kept the author out of the query is still found (live, 2026-12-25:
+    # "Workbook on The Spanish Love Deception ..." among three hits) and still ranked below
+    # the book by `candidate_rank`.
+    _AUTHOR_SEARCH = (
+        'query($q: String!) { search(query: $q, query_type: "Book", per_page: 25, sort: "users_count:desc") '
+        "{ results } }"
+    )
+    _ISBN_SEARCH = 'query($q: String!) { search(query: $q, query_type: "Book", per_page: 5) { results } }'
+
+    def _hits(self, query: str, words: str) -> tuple[list, bool]:
+        """The hits of one search, and whether Hardcover holds more matches than it returned."""
+        data = self._graphql(query, {"q": words})
+        results = (data.get("search") or {}).get("results") or {}
+        hits = [h for h in (results.get("hits") or []) if isinstance(h, dict)] if isinstance(results, dict) else []
+        found = results.get("found") if isinstance(results, dict) else None
+        more = not isinstance(found, int) or isinstance(found, bool) or found > len(hits)
+        return hits, bool(hits) and more
+
     def _find_hit(self, title: str, author: str) -> tuple[dict | None, bool]:
-        # Search by TITLE only (adding the author can rank companion "workbook" entries first),
-        # and without a Goodreads-style "(Series, #1)": with it the boxed sets rank first.
-        query = 'query($q: String!) { search(query: $q, query_type: "Book", per_page: 10) { results } }'
-        data = self._graphql(query, {"q": search_title(title)})
-        hits = (((data.get("search") or {}).get("results") or {}).get("hits")) or []
+        asked = search_title(title)
+        hits, more_held = self._hits(self._TITLE_SEARCH, asked)
+        # Every word of the title must match in both searches, so when the first returned every
+        # match it has (or none), the second can find nothing the first did not.
+        if more_held and isinstance(author, str) and author.strip() and not self._found_outright(hits, author, title):
+            seen = {str((h.get("document") or {}).get("id")) for h in hits}
+            more, _ = self._hits(self._AUTHOR_SEARCH, f"{asked} {author.strip()}")
+            hits += [h for h in more if str((h.get("document") or {}).get("id")) not in seen]
         return self._select(hits, author, title)
+
+    @classmethod
+    def _found_outright(cls, hits: list, author: str, title: str) -> bool:
+        """Whether the best hit is the book by its own title, by the author: not a match by
+        an alternative title or a series position (the comic adaptation of "The Eye of the
+        World" carries the novel's title as an alternative one), nor a subtitle match."""
+        docs = [h.get("document") or {} for h in hits]
+        if not docs:
+            return False
+        genuine, authors, tier, by_title, _plain = max(cls._rank(d, author, title) for d in docs)
+        return genuine and authors == 2 and tier == DIRECT and by_title
+
+    @staticmethod
+    def _rank(doc: dict, author: str | None, title: str | None) -> tuple:
+        return candidate_rank(
+            doc.get("title"),
+            None,
+            doc.get("author_names") or [],
+            asked=title or "",
+            author=author,
+            alternative_titles=doc.get("alternative_titles"),
+            compilation=doc.get("compilation"),
+            series_names=doc.get("series_names"),
+            series_position=doc.get("featured_series_position"),
+        )
 
     @classmethod
     def _select_hit(cls, hits: list, author: str, title: str | None = None) -> int | None:
@@ -594,14 +684,19 @@ class HardcoverScout(APIScout):
         except (TypeError, ValueError):
             return None
 
-    @staticmethod
-    def _select(hits: list, author: str, title: str | None = None) -> tuple[dict | None, bool]:
+    @classmethod
+    def _select(cls, hits: list, author: str, title: str | None = None) -> tuple[dict | None, bool]:
         """Pick the hit for the book asked for (GH #145).
 
         Hits are ordered by `record_guard.candidate_rank` — a real book before a study guide
         or boxed set, the author's before another author's, a direct title match before a
         subtitle match — and by readers only between equals. By readers alone a sequel lost
         to its more-read series opener.
+
+        GH #230: no hit is picked when the best one is a record the guard always refuses: a
+        study guide or set, another author's book, or another title. The lookup then answers
+        "no record" without asking for that book, and never settles for a more-read book of
+        the same title by someone else.
 
         Returns:
             The hit's document (None when there is none), and whether ANY hit was a direct
@@ -610,23 +705,13 @@ class HardcoverScout(APIScout):
         docs = [h.get("document") or {} for h in hits]
         if not docs:
             return None, False
-        asked = title or ""
-        ranks = [
-            candidate_rank(
-                d.get("title"),
-                None,
-                d.get("author_names") or [],
-                asked=asked,
-                author=author,
-                alternative_titles=d.get("alternative_titles"),
-                compilation=d.get("compilation"),
-                series_names=d.get("series_names"),
-                series_position=d.get("featured_series_position"),
-            )
-            for d in docs
-        ]
+        ranks = [cls._rank(d, author, title) for d in docs]
         best = max(range(len(docs)), key=lambda index: (ranks[index], docs[index].get("users_read_count") or 0))
-        return docs[best], any(is_direct_candidate(rank) for rank in ranks)
+        direct_candidate = any(is_direct_candidate(rank) for rank in ranks)
+        genuine, authors, tier, _by_title, _plain = ranks[best]
+        if not genuine or authors == 0 or tier == NO_MATCH:
+            return None, direct_candidate
+        return docs[best], direct_candidate
 
     # GH #300. Every series link of the book, in the book request itself (no extra call). The
     # field names answered live on 2026-12-24. `canonical` is the series a duplicate series
@@ -1258,6 +1343,7 @@ class ScoutManager:
         *,
         catalog: bool | None = None,
         must_answer: Collection[str] = (),
+        bounce: bool = True,
         **kwargs,
     ) -> list[tuple[BaseScout, dict]]:
         """Ask the registered scouts and return each one's answer, unjudged and unmerged.
@@ -1270,11 +1356,17 @@ class ScoutManager:
                 others (the model scouts). None: every scout.
             must_answer: Names (`source_name`) of sources the caller cannot do without
                 (GH #304). Empty, the default: every failure is reported and left out.
+            bounce: When another source contradicts Hardcover's record (`corroborate`), ask
+                Hardcover again for the book holding that source's ISBN. False: only drop
+                the contradicted record (the edition sweep's paced arithmetic counts no
+                such request).
             **kwargs: Passed to each scout's `search` (`isbn`, `edition_only`).
 
         Returns:
             (scout, answer) in priority order, for every scout that answered with something.
             A scout that failed is reported and left out, as one that found nothing is.
+            Hardcover's record is replaced or left out when another source contradicts it
+            (`corroborate`).
 
         Raises:
             RequiredSourceUnavailableError: A source named in `must_answer` did not answer
@@ -1299,7 +1391,89 @@ class ScoutManager:
                 continue
             if res:
                 found.append((scout, res))
-        return found
+        return self.corroborate(
+            found, title=title, author=author, format=format, must_answer=must_answer, bounce=bounce, **kwargs
+        )
+
+    def corroborate(
+        self,
+        found: list[tuple[BaseScout, dict]],
+        *,
+        title: str,
+        author: str,
+        format: str = "Paperback",
+        must_answer: Collection[str] = (),
+        bounce: bool = True,
+        **kwargs,
+    ) -> list[tuple[BaseScout, dict]]:
+        """Check Hardcover's record against the other catalog sources' (GH #230).
+
+        Another source's record that the guard accepts and that lists the author contradicts
+        Hardcover's record by `record_guard.contradiction` (an adaptation: comics genres on
+        Hardcover's side only, and a contributor only Hardcover lists; never when the two
+        share an ISBN). Then, with `bounce`, Hardcover is asked for the book that holds the
+        other record's ISBN (`HardcoverScout.lookup_by_isbn`: a search and the book request);
+        that record replaces the contradicted one when the guard accepts it, it lists the
+        author and nothing contradicts it. It is corroborated by construction: the other
+        source's edition is one of its editions. Otherwise Hardcover's record is left out and
+        the other sources' records are merged without it.
+
+        Costs nothing unless a contradiction is found. When no other source answered, or
+        none has genres (Open Library gives none), Hardcover's record stands unchecked.
+
+        Raises:
+            RequiredSourceUnavailableError: Hardcover is in `must_answer` and did not answer
+                the second lookup.
+        """
+        at = next((index for index, (scout, _) in enumerate(found) if isinstance(scout, HardcoverScout)), None)
+        if at is None:
+            return found
+        scout, record = found[at]
+        if judge_record(record, title=title, author=author) is not None:
+            return found  # `merge` discards it anyway
+        others = [
+            res
+            for other, res in found
+            if other is not scout
+            and other.catalog_record
+            and judge_record(res, title=title, author=author) is None
+            and author_listed(author, contributor_names(res)) is True
+        ]
+        reasons = [why for res in others if (why := contradiction(record, res, title=title))]
+        if not reasons:
+            return found
+        logger.warning(
+            "%s record %r contradicted by another source for %r by %r: %s (GH #230)",
+            scout.source_name,
+            record.get("title"),
+            title,
+            author,
+            reasons[0],
+        )
+        isbn = next((value for res in others if (value := english_isbn(res.get("isbn_13")))), None)
+        if bounce and isbn:
+            try:
+                again = scout.lookup_by_isbn(isbn, title, author=author, format=format, **kwargs)
+            except SourceUnavailableError as error:
+                if scout.source_name in must_answer:
+                    raise RequiredSourceUnavailableError(scout.source_name) from error
+                print(f"Warning: {scout.source_name} lookup by ISBN failed: {error}")
+                again = {}
+            if (
+                again
+                and judge_record(again, title=title, author=author) is None
+                and author_listed(author, contributor_names(again)) is True
+                and not any(contradiction(again, res, title=title) for res in others)
+            ):
+                logger.warning(
+                    "%s: took %r, the book holding ISBN %s, in its place (GH #230)",
+                    scout.source_name,
+                    again.get("title"),
+                    isbn,
+                )
+                return [*found[:at], (scout, again), *found[at + 1 :]]
+        logger.warning("%s record left out: no record of the book that another source stands behind", scout.source_name)
+        return [*found[:at], *found[at + 1 :]]
 
     def supporting(self, found: list[tuple[BaseScout, dict]], *, title: str, author: str) -> list[tuple[int, str]]:
         """The catalog sources that stand behind `author` as an author of `title` (GH #304).

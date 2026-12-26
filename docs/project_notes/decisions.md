@@ -562,6 +562,16 @@ This file documents key architectural decisions, their context, and trade-offs.
   priority-1 short-circuits the other scouts; Hardcover quota is generous). Companion/workbook hits are
   filtered heuristically; a future refinement could weight series/edition signals.
 
+**Amendment (GH #230, 2026-12-25):** the title-only search is no longer the whole lookup. When
+its page (10 hits) does not hold the book by its own title and the asked author, and Hardcover
+found more matches than the page holds, the scout searches again for the title AND the author,
+most-read first (`sort: "users_count:desc"`, 25 hits), and ranks both pages together. The
+workbook the author was once left out for is still returned and still ranked below the book by
+`candidate_rank` (live, "The Spanish Love Deception"). A hit the guard would refuse (another
+author's, another title, a study guide or set) is never picked: the lookup answers "no record".
+A lookup costs 2 requests as before when the first page holds the book, 3 when it does not,
+1 when no hit is acceptable after one search, 2 after two. See bugs.md 2026-12-25.
+
 ### ADR-044: GroundedLLM Seam — Enrichment Scouts Follow AGENT_BACKEND (2026-06-02)
 **Context:**
 - ADR-041 made the recommendation mesh backend-selectable, but the enrichment LLM scouts stayed on
@@ -2607,6 +2617,28 @@ This file documents key architectural decisions, their context, and trade-offs.
 - The repair's lock makes writers of `editions` wait for the length of the apply
   transaction (two reads and one UPDATE), and the apply gives up after 10 seconds behind a
   writer.
+
+**Amendment (GH #230, 2026-12-25).**
+- *A record titled "<its series>: <the title asked for>" is a subtitle match.* Newly accepted:
+  a record whose part after its first colon is the title asked for, when the source lists the
+  part before the colon as one of the record's series ("Orris and Timble: The Beginning" for
+  "The Beginning" by Kate DiCamillo; "Mistborn: The Final Empire" for "The Final Empire"),
+  under every condition of the subtitle tier (the record lists the author, no direct match
+  among the source's results, the same numbers). Only Hardcover gives series data, so Google
+  Books' and Open Library's records of that shape are refused as before. Nothing accepted
+  before is refused now.
+- *Another source can contradict Hardcover's record* (`record_guard.contradiction`,
+  `ScoutManager.corroborate`, run at the end of `collect`): another catalog record the guard
+  accepts and that lists the author, which shares no ISBN with Hardcover's, has genres none
+  of which names comics, a graphic novel or manga while Hardcover's do, and lists fewer
+  people (Hardcover's names someone it does not). Then Hardcover is asked for the book that
+  holds the other record's ISBN; that record is used when the guard accepts it, it lists the
+  author and nothing contradicts it, otherwise Hardcover's record is left out. The edition
+  fill does not make that extra request (`bounce=False`): it only leaves the record out.
+  Residuals: Hardcover alone, or with sources that give no genres (Open Library), is not
+  checked; an adaptation not tagged as comics, or one whose other source lists the adapter
+  too, passes; the series backfill and the work rebuild ask each source on their own and do
+  not run this step.
 
 ### ADR-076: Style tags are rows of a vocabulary; the database refuses free text and misfiled tags; one service writes them (2026-12-12)
 

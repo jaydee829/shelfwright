@@ -41,6 +41,10 @@ Lunar Chronicles").
       record belongs to (`series_names`), and the record's title must not be one of them:
       a book that names its series, asked for with something after the colon, is taken to be
       another volume. A source with no series data (Google Books) gets no match this way.
+- SERIES IN FRONT (GH #230): the record's part after its first colon is the title asked for
+  and the source lists the part before it as one of the record's series ("Orris and Timble:
+  The Beginning" for "The Beginning"). A subtitle match, under every condition above that is
+  not about which title is longer. A source with no series data gets no match this way.
 - Anything else is another book.
 
 AUTHORS are compared by `author_listed`: one name's words contain the other's, or the two
@@ -70,7 +74,11 @@ RESIDUALS, by design of a check on titles, names and what the source says about 
 - Google Books gives no series data. Asked for a short title that is also a series name,
   with only a later volume "Series: Volume Title" by the same author among its results and
   no direct match, the weaker match passes.
-- Hardcover series data and alternative titles are trusted as given.
+- Hardcover series data and alternative titles are trusted as given. An alternative title can
+  make an adaptation a direct match: the comic "Robert Jordan's Wheel of Time: Eye of the World
+  #1" lists "The Eye of the World: Book One of The Wheel of Time" (GH #230). Selection ranks a
+  match by the book's own title above it, and `contradiction` below lets another source
+  overrule it.
 - The derivative words are a list; a guide titled without any of them is not recognised.
 - Mirrored titles ("Of Dawn and Darkness" / "Of Darkness and Dawn") are refused only because
   they are different strings; nothing here knows they are a pair.
@@ -342,6 +350,35 @@ def _direct_by_other_name(
     return is_alias(alternative_titles, asked) or names_series_position(asked, series_names, series_position)
 
 
+# A record's series name in front of a colon. Only the first colon is a cut.
+SERIES_IN_FRONT = "series"
+
+
+def _series_in_front(record: str | None, asked: str, series_names: object) -> bool | None:
+    """Whether a record titled "<lead>: <rest>" is the title asked for with its series named
+    in front (GH #230; seen live: Hardcover's "Orris and Timble: The Beginning" for "The
+    Beginning" by Kate DiCamillo, in the series "Orris and Timble").
+
+    Returns:
+        None when the record's part after its first colon is not the title asked for (not
+        this shape). Otherwise whether the lead is one of the record's series names; False
+        too when the source gives no series data (Google Books, Open Library).
+    """
+    from agentic_librarian.pitches import title_match
+
+    if not record or not isinstance(asked, str):
+        return None
+    lead, colon, rest = strip_labels(record, series_label=True).partition(":")
+    if not colon or not lead.strip() or not rest.strip():
+        return None
+    if title_match.match_strength(rest.strip(), strip_labels(asked)) != title_match.DIRECT:
+        return None
+    if not isinstance(series_names, list):
+        return False
+    folded = title_match.fold_title(lead)
+    return any(isinstance(name, str) and title_match.fold_title(name) == folded for name in series_names)
+
+
 def candidate_rank(
     title: object,
     subtitle: object,
@@ -368,6 +405,8 @@ def candidate_rank(
         asked, alternative_titles=alternative_titles, series_names=series_names, series_position=series_position
     ):
         tier = DIRECT
+    if tier == NO_MATCH and _series_in_front(full_title, asked, series_names):
+        tier = SUBTITLE
     listed = author_listed(author, names)
     plain = bool(full_title) and strip_labels(full_title, series_label=True) == full_title
     plain = plain and not _TRAILING_BRACKET.search(full_title or "")
@@ -405,6 +444,13 @@ def _subtitle_refusal(record: dict, *, full_title: str, title: str, longer: str 
         return "the source had a direct title match among its results, or does not say"
     if _numbers(strip_labels(full_title, series_label=True)) != _numbers(strip_labels(title)):
         return "the two titles hold different numbers"
+    if longer == SERIES_IN_FRONT:
+        if not _series_in_front(full_title, title, record.get("series_names")):
+            return (
+                "the record's title puts a name in front of the title asked for, and the source does not "
+                "list that name as the record's series"
+            )
+        return None
     series = _folded_series(record)
     if longer == "asked":
         if series is None:
@@ -447,6 +493,8 @@ def judge_record(record: dict, *, title: str, author: str) -> str | None:
         series_position=record.get("series_position"),
     ):
         tier, longer = DIRECT, None
+    if tier == NO_MATCH and _series_in_front(full_title, title, record.get("series_names")) is not None:
+        tier, longer = SUBTITLE, SERIES_IN_FRONT
     if tier == NO_MATCH:
         return "title: it is another book's"
     listed = author_listed(author, contributor_names(record))
@@ -588,4 +636,70 @@ def names_another_language(title: object) -> bool:
         _OTHER_LANGUAGE_BRACKET.search(title)
         or _FOREIGN_EDITION_BRACKET.search(title)
         or _BARE_LANGUAGE_BRACKET.search(title)
+    )
+
+
+# --- another source contradicts a record (GH #230) --------------------------------------------
+#
+# Seen live: asked for the novel "The Eye of the World" by Robert Jordan, Hardcover's lookup
+# answered with the first issue of its comic adaptation. The guard accepts that record (it
+# lists Robert Jordan, and carries the novel's title among its alternative titles), while
+# Google Books and Open Library both described the novel, listing Robert Jordan alone.
+#
+# THE RULE (`contradiction`). Another source's record, itself accepted as the book and
+# listing the author, contradicts a record when ALL of:
+#   * the two do not share an English ISBN (a shared one says they are one book);
+#   * the record's genres name comics, a graphic novel or manga, the other record HAS genres
+#     and none of them does, and the title asked for names none of them;
+#   * the record lists a contributor the other record does not (the adapter or artist), and
+#     the other record lists someone.
+# Each marker alone separates pairs that are one book: a co-authored novel that one source
+# credits to one author (extra contributor, no comics genre), a comics genre a reader tagged
+# on a novel (no extra contributor), a graphic novel a source files under "Fiction" (no extra
+# contributor when both list the artist). Publication years are not compared: Google Books
+# dates are often a reprint's. Open Library's records carry no genres, so in practice the
+# other source is Google Books.
+_GRAPHIC = re.compile(r"comic|graphic[\s_-]*novel|manga", re.IGNORECASE)
+
+
+def _graphic_genres(genres: object) -> bool | None:
+    """Whether genres name comics, a graphic novel or manga; None when there are none."""
+    if not isinstance(genres, list | set | tuple | frozenset):
+        return None
+    names = [genre for genre in genres if isinstance(genre, str) and genre.strip()]
+    if not names:
+        return None
+    return any(_GRAPHIC.search(genre) for genre in names)
+
+
+def contradiction(record: dict, other: dict, *, title: str) -> str | None:
+    """Why another source's accepted record of the book says `record` is a different work
+    (an adaptation), or None when it does not. See THE RULE above.
+
+    Args:
+        record: The record in question (Hardcover's, in `ScoutManager.collect`).
+        other: Another catalog source's record that the guard accepts and that lists the
+            author asked for.
+        title: The title asked for.
+    """
+    own_isbn, other_isbn = english_isbn(record.get("isbn_13")), english_isbn(other.get("isbn_13"))
+    if own_isbn and own_isbn == other_isbn:
+        return None
+    if isinstance(title, str) and _GRAPHIC.search(title):
+        return None
+    if _graphic_genres(record.get("genres")) is not True or _graphic_genres(other.get("genres")) is not False:
+        return None
+    other_names = [name for name in contributor_names(other) if isinstance(name, str) and name.strip()]
+    if not other_names:
+        return None
+    extra = [
+        name
+        for name in contributor_names(record)
+        if isinstance(name, str) and name.strip() and author_listed(name, other_names) is not True
+    ]
+    if not extra:
+        return None
+    return (
+        f"its genres name comics or a graphic novel and the other record's do not, and it lists "
+        f"{', '.join(extra)}, whom the other record does not"
     )
