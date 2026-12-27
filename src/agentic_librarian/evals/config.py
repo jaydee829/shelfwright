@@ -52,7 +52,13 @@ _RESERVED_SETTINGS = frozenset({"DATABASE_URL", *MODEL_SETTINGS.values()})
 # (CHAT_INTERACTION_API) would otherwise run a comparison's candidate arm as a second baseline.
 KNOWN_SETTINGS: frozenset[str] = frozenset(AMBIENT_SETTINGS)
 # The chat switches a comparison is about: a run refuses one set only in the environment.
-CHAT_SWITCHES: tuple[str, ...] = ("CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API")
+# CHAT_READER_PROFILE is agents/switches.READER_PROFILE_SETTING (GH #258); a test ties the two.
+CHAT_SWITCHES: tuple[str, ...] = (
+    "CHAT_CRITIC_VERDICT",
+    "CHAT_EXPLORER_LIST",
+    "CHAT_INTERACTIONS_API",
+    "CHAT_READER_PROFILE",
+)
 
 # Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike
 # results"): one recommendation turn was about 57k input tokens over 12 model calls.

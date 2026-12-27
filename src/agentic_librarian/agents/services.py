@@ -81,15 +81,6 @@ def model_for(agent: Literal["librarian", "analyst", "critic"]) -> str:
     return os.environ.get(_AGENT_MODEL_SETTINGS[agent]) or os.environ.get("GEMINI_MODEL") or "gemini-3.1-flash-lite"
 
 
-def _switched_on(setting: str) -> bool:
-    """Whether an evaluation-only switch is set to ``on``; unset, blank or any other value is off.
-
-    Read when the mesh is built, like ``model_for``. Production sets neither switch, so with
-    both unset the mesh is built exactly as before them.
-    """
-    return os.environ.get(setting, "").strip().lower() == "on"
-
-
 def _grounding_model() -> str:
     """Generative model for grounded web discovery (the Explorer): the same model as the grounded
     scouts (core/tiers.grounding_model_name; GROUNDING_MODEL, then EXPLORER_MODEL for back-compat)."""
@@ -134,7 +125,7 @@ def librarian_uses_interactions_api() -> bool:
     take the chat down.
     """
     global _warned_interactions_ignored
-    if not _switched_on(INTERACTIONS_API_SETTING):
+    if not switches.switched_on(INTERACTIONS_API_SETTING):
         return False
     if interactions_api_allowed():
         return True
@@ -193,7 +184,7 @@ class ExplorerAgent(LlmAgent):
 
     def __init__(self):
         extra: dict[str, Any] = {}
-        if _switched_on("CHAT_EXPLORER_LIST"):
+        if switches.switched_on("CHAT_EXPLORER_LIST"):
             # Evaluation only. The schema goes in the request config, not output_schema, which ADK
             # enforces through function calling and so cannot share a request with the built-in
             # search. ADK refuses response_schema here but not response_json_schema. The eval's paid
@@ -343,7 +334,7 @@ def create_agent_mesh():
     analyst = AnalystAgent()
     explorer = ExplorerAgent()
     # CHAT_CRITIC_VERDICT=on (evaluation only): the Librarian then receives the verdict JSON.
-    critic = CriticAgent(output_schema=CriticVerdict if _switched_on("CHAT_CRITIC_VERDICT") else None)
+    critic = CriticAgent(output_schema=CriticVerdict if switches.switched_on("CHAT_CRITIC_VERDICT") else None)
 
     # The Librarian is initialized with its staff of specialists
     librarian = LibrarianAgent(analyst=analyst, explorer=explorer, critic=critic)

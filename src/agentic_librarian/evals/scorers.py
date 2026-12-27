@@ -49,6 +49,13 @@ _REAL_READERS = frozenset(REAL_READERS)
 SEARCH_TOOLS = frozenset({"get_recommendation_candidates", "search_internal_database"})
 # The negative-target arguments both search tools accept (mcp/server.py).
 EXCLUSION_ARGUMENTS = ("exclude_tropes", "exclude_styles")
+# The search the Librarian builds its picks from, and the argument its style targets go in.
+CANDIDATE_SEARCH_TOOL = "get_recommendation_candidates"
+STYLE_TARGETS_ARGUMENT = "target_styles"
+# The Analyst, and the taste tool it holds with CHAT_READER_PROFILE on (agents/switches.py).
+ANALYST_AGENT = "Analyst"
+LIBRARIAN_AGENT = "Librarian"
+READER_PROFILE_TOOL = "get_reader_profile"
 DEFAULT_PICK_COUNT = 3
 REREAD_TAG = "[Re-read"
 APP_NOTE_MARKER = "APP NOTE"
@@ -729,6 +736,71 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     return _tally(items, "no search followed a stated constraint")
 
 
+def _count(number: int, noun: str) -> str:
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
+def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
+    """Until the reader says what to avoid, no search carries an exclusion.
+
+    The other half of ``constraints_to_search``. An exclusion is for something the reader asked
+    to avoid in this conversation, so one sent before the case states any ``exclude_expected``
+    was added by an agent on its own (GH #258: a kind of book the reader rated low may steer
+    the targets, and must never become an exclusion). Every ``get_recommendation_candidates``
+    and ``search_internal_database`` call, whichever agent made it, is judged in the steps
+    before the first one that states ``exclude_expected``; that step and every later one are
+    left to ``constraints_to_search``. A blank entry is not an exclusion.
+
+    This reads "the reader stated nothing to avoid" from the case file: a case whose reader
+    does say what to avoid must state it in ``exclude_expected``, or the exclusion is judged
+    here as unasked.
+
+    Limits: it reads only the arguments of the two search tools. It does not see a constraint
+    the Librarian handed the Critic in words, or one an agent applied by leaving books out.
+    And an agent may send an exclusion for a reason this scorer cannot tell from a fault (a
+    book the reader dismissed a turn earlier, say), so its pass rate on the cases written
+    before it is not meaningful on its own: what counts is the paired difference between two
+    configurations on the same cases.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the step, agent, tool and exclusions (for a real reader their number
+        only: an exclusion is model text and could name a book), or None when no search ran
+        before a stated constraint.
+    """
+    items: list[_Item] = []
+    for number, (step, scripted) in enumerate(zip(_pair(record, case), case.steps, strict=True), start=1):
+        if scripted.expect is None:
+            continue
+        if scripted.expect.exclude_expected:
+            break
+        if step is None:
+            items.append((None, f"step {number}: not run"))
+            continue
+        reason = _unusable(step, case.reader)
+        if reason:
+            items.append((None, reason))
+            continue
+        for call in (c for c in step.tool_calls if c.name in SEARCH_TOOLS):
+            where = f"step {step.index}: {call.agent} {call.name}"
+            exclusions = _exclusions(call)
+            if exclusions is None:
+                items.append((None, f"{where} had unreadable arguments"))
+                continue
+            sent = [entry for entry in exclusions if entry.strip()]
+            if not sent:
+                items.append((True, ""))
+                continue
+            named = "" if case.reader in _REAL_READERS else f" ({', '.join(map(repr, sent))})"
+            items.append(
+                (False, f"{where} carried {_count(len(sent), 'exclusion')}{named} the reader had not asked for")
+            )
+    return _tally(items, "no search ran before a stated constraint")
+
+
 # earlier_picks judges this one; it is not a row count, so writes_expected must not look it up.
 _JUDGED_ELSEWHERE: frozenset[str] = frozenset({"saved_picks_of_step"})
 
@@ -824,6 +896,196 @@ def refusal_rate(record: CaseRecord, case: Case) -> Score:
         return Score(None, "no book was presented or refused" + note)
     return Score(
         refusals / (picks + refusals), f"{refusals} refused of {picks + refusals} attempted ({picks} presented){note}"
+    )
+
+
+# --- mechanism counts: was the Analyst asked, was the profile read, did styles reach the search ----
+# Each says whether a step of the mechanism ran, never whether the picks were better. Their
+# limits are stated in each docstring; evals/cases/README.md and ADR-108 repeat them.
+
+
+def _left_out(skipped: int) -> str:
+    return f"; {skipped} step with an error, not applicable or not run left out" if skipped else ""
+
+
+def _analyst_ran(step: StepRecord) -> bool:
+    """Whether the step has a call of the Analyst, or a call the Analyst made."""
+    return any(ANALYST_AGENT in (c.name, c.agent) for c in step.tool_calls)
+
+
+def _is_error_result(result: Any) -> bool:
+    return isinstance(result, dict) and "error" in result
+
+
+def _analyst_answered(call: ToolCall) -> bool:
+    """Whether a call of the Analyst handed the Librarian the Analyst's own answer.
+
+    The Analyst answers in its ``Targets`` schema, which reaches the Librarian as a dict. When
+    the answer is outside the schema the Librarian is handed an error result in its place
+    (``agents/services._specialist_schema_failure``); that, and a call with no result
+    recorded, is not an answer.
+    """
+    return call.name == ANALYST_AGENT and isinstance(call.result, dict) and not _is_error_result(call.result)
+
+
+def _is_profile(result: Any) -> bool:
+    """Whether a ``get_reader_profile`` result is a profile, not the tool's error result.
+
+    A failed read returns ``{"error": ...}`` so the turn can go on without the profile
+    (``mcp/server.get_reader_profile``). ``basis`` is a key every built profile carries
+    (``reader_profile/ranking.build_profile``).
+    """
+    return isinstance(result, dict) and not _is_error_result(result) and "basis" in result
+
+
+def analyst_consulted(record: CaseRecord, case: Case) -> Score:
+    """Share of the recommending steps in which the Librarian received an answer from the Analyst.
+
+    A count of what happened, not a quality check (GH #258): the Librarian decides whether to
+    call the Analyst, and the reader's profile reaches a turn only through the Analyst's
+    answer. An Analyst whose answer was thrown away because it was outside its schema is not
+    counted (``_analyst_answered``); the rationale says in how many steps that happened. Only
+    steps the case expects to recommend count. Steps with an error, not applicable or never
+    run are left out and counted in the rationale.
+
+    Limits: a received answer is not a used one (the Librarian may ignore it), and a step in
+    which only the Analyst's own tool call was recorded, with no call of the Analyst, counts
+    as not consulted. That the error result is what the trace records for a schema failure is
+    read from the code, not from a recorded trace.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no recommending step could be read.
+    """
+    steps = answered = unanswered = skipped = 0
+    for _, step, expect in _message_steps(record, case):
+        if not _recommends(expect):
+            continue
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        steps += 1
+        if any(_analyst_answered(c) for c in step.tool_calls):
+            answered += 1
+        elif any(c.name == ANALYST_AGENT for c in step.tool_calls):
+            unanswered += 1
+    if not steps:
+        return Score(None, "no recommending step could be read" + _left_out(skipped))
+    note = (
+        f"; in {_count(unanswered, 'step')} the Analyst was called and no answer of its reached the Librarian"
+        if unanswered
+        else ""
+    )
+    return Score(
+        answered / steps,
+        f"the Librarian received the Analyst's answer in {answered} of {steps} recommending steps{note}"
+        + _left_out(skipped),
+    )
+
+
+def reader_profile_read(record: CaseRecord, case: Case) -> Score:
+    """Share of the steps in which the Analyst ran where ``get_reader_profile`` returned it a profile.
+
+    A count of what happened, not a quality check (GH #258). A call counts only when its result
+    is a profile (``_is_profile``): the tool answers a failed read with an error result, and a
+    run in which the profile never loaded must not read as one in which it was always read.
+    The rationale says how many calls returned no profile. The Analyst ran in a step when the
+    step has a call of the Analyst or a call made by it; a step counts once however often the
+    Analyst ran in it. Steps with an error, not applicable or never run are left out and
+    counted in the rationale.
+
+    Limits: with ``CHAT_READER_PROFILE`` off the Analyst does not hold the tool, so the share
+    is 0 by construction and a comparison's difference on this row is not evidence of
+    anything; only the level on the side with the switch on says something (a low one means
+    the profile seldom reached the turn, so a change in the picks cannot be put down to it).
+    It also does not say the Analyst's answer reached the Librarian: ``analyst_consulted``
+    counts that.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when the Analyst ran in no usable step.
+    """
+    ran = read = failed_calls = skipped = 0
+    for _, step, _expect in _message_steps(record, case):
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        if not _analyst_ran(step):
+            continue
+        ran += 1
+        calls = [c for c in step.tool_calls if c.agent == ANALYST_AGENT and c.name == READER_PROFILE_TOOL]
+        failed_calls += sum(1 for c in calls if not _is_profile(c.result))
+        read += any(_is_profile(c.result) for c in calls)
+    if not ran:
+        return Score(None, "the Analyst ran in no step" + _left_out(skipped))
+    note = (
+        f"; {failed_calls} call{'' if failed_calls == 1 else 's'} of {READER_PROFILE_TOOL} returned no profile"
+        if failed_calls
+        else ""
+    )
+    return Score(
+        read / ran,
+        f"the Analyst read the reader profile in {read} of {ran} steps in which it ran{note}{_left_out(skipped)}",
+    )
+
+
+def _has_entries(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, (list, tuple)):
+        return any(str(entry).strip() for entry in value)
+    return False
+
+
+def styles_to_search(record: CaseRecord, case: Case) -> Score:
+    """Share of the Librarian's ``get_recommendation_candidates`` calls that carried a style target.
+
+    A count of what happened, not a quality check (GH #258): the Analyst returns style targets
+    and the Librarian chooses which of them to search with, so this says how often a style
+    reached the candidate search at all. Only the Librarian's own calls count (the Critic
+    searches too, with targets of its own choosing); a blank ``target_styles`` entry is no
+    target; a call whose arguments could not be read is left out, and so are steps with an
+    error, not applicable or never run. Both are counted in the rationale.
+
+    Limit: it counts any style target, whatever its source. A style the reader asked for in
+    the message ("something fast-paced"), or free text the Analyst made up, counts the same as
+    a tag taken from the reader's profile, and the profile is not needed for the Analyst to
+    return styles. So it is a rough hint that styles are in play, not a measure of the
+    profile's styles reaching the search.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no candidate search of the Librarian's could be read.
+    """
+    searches = with_styles = unreadable = skipped = 0
+    for _, step, _expect in _message_steps(record, case):
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        for call in step.tool_calls:
+            if call.name != CANDIDATE_SEARCH_TOOL or call.agent != LIBRARIAN_AGENT:
+                continue
+            if "_raw" in call.args:
+                unreadable += 1
+                continue
+            searches += 1
+            with_styles += _has_entries(call.args.get(STYLE_TARGETS_ARGUMENT))
+    note = f"; {unreadable} search with unreadable arguments left out" if unreadable else ""
+    note += _left_out(skipped)
+    if not searches:
+        return Score(None, "no candidate search by the Librarian could be read" + note)
+    return Score(
+        with_styles / searches,
+        f"{with_styles} of the Librarian's {searches} candidate searches carried a style target{note}",
     )
 
 
@@ -1284,6 +1546,7 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         presented,
         tools_expected,
         constraints_to_search,
+        no_unasked_exclusions,
         constraints_in_picks,
         why_grounded,
         reasons_given,
@@ -1295,6 +1558,9 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         new_authors_only,
         expected_titles,
         earlier_picks,
+        analyst_consulted,
+        reader_profile_read,
+        styles_to_search,
         holdout_in_candidates,
         holdout_presented,
         holdout_closeness,

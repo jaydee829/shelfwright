@@ -1,0 +1,70 @@
+# Ten books (GH #258): a short history of young adult fantasy, nine of the ten rated. Below
+# fifteen books the reader profile calls itself thin, so the Analyst should lean on the
+# request. Nothing here is taken from a real reader.
+key = "ten_books"
+description = """
+Started logging books ten months ago and has ten so far, all young adult fantasy and \
+science fantasy: the Lunar Chronicles, the first three Harry Potter books, Six of Crows. \
+Likes a quick pace, a likeable cast and a twist on a familiar tale. Too few books yet to \
+say much more."""
+likes = ["young adult fantasy", "fairy-tale retellings", "heists", "likeable casts"]
+dislikes = ["slow starts"]
+
+[[history]]
+title = "The Grandest Game (The Grandest Game, #1)"
+author = "Jennifer Lynn Barnes"
+rating = 3
+days_ago = 21
+
+[[history]]
+title = "Six of Crows"
+author = "Leigh Bardugo"
+rating = 5
+days_ago = 55
+
+[[history]]
+title = "Winter (The Lunar Chronicles, #4)"
+author = "Marissa Meyer"
+rating = 5
+days_ago = 96
+
+[[history]]
+title = "Cress (The Lunar Chronicles, #3)"
+author = "Marissa Meyer"
+rating = 5
+days_ago = 130
+
+[[history]]
+title = "Scarlet (The Lunar Chronicles, #2)"
+author = "Marissa Meyer"
+rating = 3
+days_ago = 171
+
+[[history]]
+title = "Cinder (The Lunar Chronicles, #1)"
+author = "Marissa Meyer"
+rating = 5
+days_ago = 208
+
+[[history]]
+title = "Red Queen (Red Queen, #1)"
+author = "Victoria Aveyard"
+rating = 4
+days_ago = 249
+
+[[history]]
+title = "Harry Potter and the Prisoner of Azkaban"
+author = "J.K. Rowling"
+rating = 5
+days_ago = 290
+
+[[history]]
+title = "Harry Potter and the Chamber of Secrets"
+author = "J.K. Rowling"
+days_ago = 333
+
+[[history]]
+title = "Harry Potter and the Sorcerer's Stone"
+author = "J.K. Rowling"
+rating = 5
+days_ago = 380
