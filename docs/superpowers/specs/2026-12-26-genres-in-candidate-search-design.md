@@ -1,7 +1,8 @@
 # Genres in the candidate search, and the Critic's part in fit to the reader (GH #334)
 
-Design. Status: draft for owner approval (2026-12-26). The owner has answered all ten questions; none
-is open. Nothing is built, and nothing here changes the app, its data or its prompts.
+Design. Status: approved by the owner (2026-12-27); he answered all ten questions. Slice 1's search is
+built and merged behind a switch that is off (PR #336; see "As built"). The eval's side of slice 1 and
+all of slice 2 are not built yet. The text describes the code as it was before slice 1.
 
 Items marked **(owner, 2026-12-26)** are his answers and are not reopened. Items marked
 **(owner)** are his earlier words on issue #334. Items marked **(call)** are the author's
