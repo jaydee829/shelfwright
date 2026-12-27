@@ -43,7 +43,7 @@ Residuals, named so nobody assumes otherwise:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -413,7 +413,7 @@ def _matched_ids(matches: Sequence[TargetMatch]) -> list[UUID]:
 def rank_tagged_works(
     session: Session,
     matches: Sequence[TargetMatch],
-    limit: int,
+    limit: int | None,
     exclude_work_ids: Iterable[UUID] = (),
 ) -> list[tuple[UUID, float]]:
     """The tagged works that meet a style request, nearest first, at most ``limit``.
@@ -421,7 +421,7 @@ def rank_tagged_works(
     Args:
         session: An open session.
         matches: The request, mapped to tags (`map_targets`).
-        limit: How many to return.
+        limit: How many to return; None for all of them.
         exclude_work_ids: Works that may not be returned.
 
     Returns:
@@ -443,6 +443,58 @@ def rank_tagged_works(
         for work_id, field_name in session.execute(own_fields_select(author_works)):
             own_fields.setdefault(work_id, set()).add(field_name)
     return rank_by_overlap(matches, carried_weights(own, author, own_fields), limit)
+
+
+@dataclass(frozen=True)
+class GenreStyleRank:
+    """The style arm of a search that names genres (GH #334).
+
+    Attributes:
+        lifted: ``(work id, raw distance, score)`` of the works this search ranks, by score. The
+            raw distance is `rank_tagged_works`'s; the score is that times the factor for a
+            wanted work.
+        today: What `rank_tagged_works` returns for the same request and limit: the cut the
+            search makes when it names no genre.
+    """
+
+    lifted: list[tuple[UUID, float, float]]
+    today: list[tuple[UUID, float]]
+
+
+def rank_tagged_works_for_genres(
+    session: Session,
+    matches: Sequence[TargetMatch],
+    limit: int,
+    exclude_work_ids: Iterable[UUID],
+    *,
+    wanted_ids: Collection[UUID],
+    factor: float,
+    recent_ids: Collection[UUID],
+) -> GenreStyleRank:
+    """`rank_tagged_works` with the works of the wanted genres lifted, from the same rows.
+
+    Args:
+        session: An open session.
+        matches: The request, mapped to tags (`map_targets`).
+        limit: How many works each of the two lists holds at most.
+        exclude_work_ids: Works that may be in neither list.
+        wanted_ids: Works that carry a wanted genre.
+        factor: What a wanted work's distance is multiplied by, between 0 and 1.
+        recent_ids: Works the reader finished too recently. Left out of ``lifted`` only: they
+            hold places in ``today``, and without them it would name books that search does not.
+
+    Returns:
+        Both lists. A work at distance 0 stays there whatever the factor, so a wanted work can
+        tie one that meets every style, and then goes first, but never pass it.
+    """
+    ranked = rank_tagged_works(session, matches, None, exclude_work_ids)
+    lifted = [
+        (work_id, raw, raw * factor if work_id in wanted_ids else raw)
+        for work_id, raw in ranked
+        if work_id not in recent_ids
+    ]
+    lifted.sort(key=lambda row: (row[2], row[0] not in wanted_ids, str(row[0])))
+    return GenreStyleRank(lifted=lifted[:limit], today=ranked[:limit])
 
 
 def exclusion_distances(

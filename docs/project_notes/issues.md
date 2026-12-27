@@ -12,6 +12,15 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-26 - GH #334: genres in the catalog search (slice 1)
+- **Status**: PR #336, draft. Off by default. It merges after the reader-profile comparison (PR #324),
+  then the eval's own PR; switching it on is the owner's separate decision.
+- **Description**: With `CHAT_GENRE_SEARCH` and `CHAT_READER_PROFILE` on, the Analyst names genres from
+  the reader's rated genres, and the search moves books of those genres up without removing any
+  (ADR-112).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/334
+- **Notes**: Design on PR #335. Slice 2 (the Critic judges fit to the reader) is not started.
+
 ### 2026-12-25 - GH #230: rebuild a work's details from a fresh scout (first piece)
 - **Status**: PR open; NOT REHEARSED. The rehearsal, the prod dry run, the apply and the queue
   step each wait for the owner. The issue stays open: finding the affected works (its audit) is

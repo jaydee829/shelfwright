@@ -6,7 +6,7 @@ trope, or a style tag) on the reader's books gets a score from two numbers:
 * **How unusual it is for a reader.** The share of the reader's books that carry it, divided
   by the share of catalog books that carry it. This is the ranking the Analyst has had since
   #125 (``mcp.server._lift_ranked``), add-one smoothing included. When no catalog is given
-  (style tags), it is the reader's share alone.
+  (style tags, and genres where they are rated), it is the reader's share alone.
 * **How they rated those books.** The average, over the item's books, of each book's rating
   divided by the reader's baseline. An unrated book counts 1.
 
@@ -61,6 +61,11 @@ STYLE_MIN_BOOKS = 5
 SCALE_MIN_WEIGHT_SHARE = 0.5
 # About 600 tokens, read once per Analyst run.
 MAX_PROFILE_CHARS = 2400
+# With rated genres (GH #334): eight, so a liked kind that is read less than the kinds rated low
+# is still listed, and room for their counts. On seven made-up readers the profiles took 2,565
+# to 2,675 characters; at 2,400, two to four of the 15 tropes would have been dropped.
+MAX_RATED_GENRES = 8
+MAX_RATED_GENRES_PROFILE_CHARS = 2700
 # No approved trope, genre or style tag is near this long; one that is would crowd out the rest.
 MAX_NAME_CHARS = 80
 
@@ -367,12 +372,32 @@ def cap_size(profile: Mapping, max_chars: int = MAX_PROFILE_CHARS) -> dict:
     return capped
 
 
-def build_profile(inputs: ProfileInputs) -> dict:
+def _rated_genres(
+    genres_by_book: Mapping[Hashable, Iterable[object] | None], books: Mapping[Hashable, Book], baseline: float
+) -> list[dict]:
+    """The reader's genres, ranked and counted like tropes but not compared with the catalog.
+
+    Compared with it, tags the catalog barely has would come first (GH #334). A genre read
+    often can therefore stand high although it was rated low, which its counts show.
+    """
+    carriers: dict[str, set[Hashable]] = {}
+    for book, genres in genres_by_book.items():
+        for genre in genres or ():
+            if _usable(genre) and genre.strip():
+                carriers.setdefault(genre, set()).add(book)
+    ranked = rank_items(carriers, books, baseline, population=len(books))
+    return [_entry("genre", item) for item in ranked[:MAX_RATED_GENRES]]
+
+
+def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
     """The reader's profile: names and counts only, at most ``MAX_PROFILE_CHARS`` characters.
 
     Args:
         inputs: What the tool's queries returned. Anything about a book that is not in the
             reader's history (logged between two of the queries) is left out.
+        rated_genres: List up to 8 genres ranked and rated as tropes are, instead of up to 6
+            by count, in at most ``MAX_RATED_GENRES_PROFILE_CHARS`` characters
+            (``CHAT_GENRE_SEARCH`` on, GH #334).
 
     Returns:
         ``books_read``, ``books_rated``, ``basis``, ``tropes`` (at most 15, ranked),
@@ -390,11 +415,12 @@ def build_profile(inputs: ProfileInputs) -> dict:
             trope_carriers.setdefault(trope, set()).add(book)
     tropes = rank_items(trope_carriers, books, base, population=len(books), catalog=inputs.catalog)
 
-    genres = [
-        (genre, count)
-        for genre, count in genre_counts({b: g for b, g in inputs.genres_by_book.items() if b in books})
-        if _usable(genre)
-    ]
+    genres_by_book = {b: g for b, g in inputs.genres_by_book.items() if b in books}
+    if rated_genres:
+        genres = _rated_genres(genres_by_book, books, base)
+    else:
+        counted = [(genre, count) for genre, count in genre_counts(genres_by_book) if _usable(genre)]
+        genres = [{"genre": genre, "books": count} for genre, count in counted[:MAX_GENRES]]
 
     styled = {book: fields for book, fields in inputs.style_by_book.items() if book in books}
     tag_carriers: dict[str, set[Hashable]] = {}
@@ -412,13 +438,14 @@ def build_profile(inputs: ProfileInputs) -> dict:
             "books_rated": rated,
             "basis": basis(len(books), rated),
             "tropes": [_entry("trope", item) for item in tropes[:MAX_TROPES]],
-            "genres": [{"genre": genre, "books": count} for genre, count in genres[:MAX_GENRES]],
+            "genres": genres,
             "style": {
                 "books_tagged": len(styled),
                 "usual": usual_scale_tags(styled, books, base, inputs.scale_fields),
                 "tags": [_entry("tag", item) for item in tags[:MAX_STYLE_TAGS]],
             },
-        }
+        },
+        MAX_RATED_GENRES_PROFILE_CHARS if rated_genres else MAX_PROFILE_CHARS,
     )
 
 

@@ -11,7 +11,9 @@ The order of each tuple matters: it is the order the model sees its tools in, an
 
 ``AGENT_TOOLS`` is the mesh with every switch off, which is what production runs. A backend
 asks ``agent_tools()``, which follows ``CHAT_READER_PROFILE`` as the mesh does (GH #258): on,
-the Analyst holds ``get_reader_profile`` in place of ``get_user_trope_preferences``.
+the Analyst holds ``get_reader_profile`` in place of ``get_user_trope_preferences``. With
+``CHAT_GENRE_SEARCH`` on as well (GH #334) the search tools take genres and the profile rates
+them: other functions under the same names.
 
 This module imports no ADK, so the evaluation and a Claude backend can load it without it.
 """
@@ -29,7 +31,9 @@ from agentic_librarian.mcp.server import (
     check_reading_history,
     enrich_and_persist_work,
     get_reader_profile,
+    get_reader_profile_with_genres,
     get_recommendation_candidates,
+    get_recommendation_candidates_with_genres,
     get_to_read_list,
     get_user_trope_preferences,
     get_work_details,
@@ -37,6 +41,7 @@ from agentic_librarian.mcp.server import (
     recall_pitches,
     save_to_read,
     search_internal_database,
+    search_internal_database_with_genres,
     update_reading_status,
     update_suggestion_status,
 )
@@ -121,20 +126,39 @@ AGENT_TOOLS: Mapping[str, tuple[ToolSpec, ...]] = {
 READER_PROFILE_ANALYST_TOOLS: tuple[ToolSpec, ...] = (FunctionToolSpec(get_reader_profile),)
 
 
-def agent_tools(reader_profile: bool | None = None) -> Mapping[str, tuple[ToolSpec, ...]]:
+# With CHAT_GENRE_SEARCH on too: the function that takes each tool's place, under its name.
+_WITH_GENRES: Mapping[Callable[..., Any], Callable[..., Any]] = {
+    search_internal_database: search_internal_database_with_genres,
+    get_recommendation_candidates: get_recommendation_candidates_with_genres,
+    get_reader_profile: get_reader_profile_with_genres,
+}
+
+
+def _with_genres(spec: ToolSpec) -> ToolSpec:
+    return FunctionToolSpec(_WITH_GENRES.get(spec.fn, spec.fn)) if isinstance(spec, FunctionToolSpec) else spec
+
+
+def agent_tools(
+    reader_profile: bool | None = None, genre_search: bool | None = None
+) -> Mapping[str, tuple[ToolSpec, ...]]:
     """The tools each agent holds, as the mesh is built.
 
     Args:
         reader_profile: Whether the Analyst reads the reader profile. None reads
             ``CHAT_READER_PROFILE`` now, as ``services.AnalystAgent`` does when it is built.
+        genre_search: Whether the searches take genres. None reads ``CHAT_GENRE_SEARCH`` now.
+            Counts only with the reader profile, as in the mesh.
 
     Returns:
-        ``AGENT_TOOLS`` itself when the switch is off; otherwise the same mapping with the
-        Analyst's tools replaced.
+        ``AGENT_TOOLS`` itself when the reader profile is off; otherwise the same mapping with
+        the switched tools replaced.
     """
-    if switches.reader_profile_on() if reader_profile is None else reader_profile:
-        return {**AGENT_TOOLS, "Analyst": READER_PROFILE_ANALYST_TOOLS}
-    return AGENT_TOOLS
+    if not (switches.reader_profile_on() if reader_profile is None else reader_profile):
+        return AGENT_TOOLS
+    tools = {**AGENT_TOOLS, "Analyst": READER_PROFILE_ANALYST_TOOLS}
+    if switches.genre_search_on() if genre_search is None else genre_search:
+        return {agent: tuple(_with_genres(spec) for spec in specs) for agent, specs in tools.items()}
+    return tools
 
 
 def declaration(spec: FunctionToolSpec | AgentToolSpec) -> ToolDeclaration:

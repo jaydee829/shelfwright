@@ -10,6 +10,7 @@ import re
 from agentic_librarian.mcp.server import (
     get_excluded_work_ids,
     get_read_status,
+    search_catalog,
     search_internal_database,
 )
 
@@ -74,6 +75,7 @@ def _candidate_view(r: dict) -> dict:
         "genres": r.get("genres") or [],
         "description": r.get("description") or "",
         "tropes": r.get("tropes") or [],
+        **({"in_wanted_genres": r["in_wanted_genres"]} if "in_wanted_genres" in r else {}),
     }
 
 
@@ -83,19 +85,31 @@ def curate_candidates(
     limit: int = 10,
     exclude_tropes: list[str] | None = None,
     exclude_styles: list[str] | None = None,
+    target_genres: list[str] | None = None,
 ) -> dict:
     """Deterministic, read-status-aware candidate set for recommendations (spec A1/A3 + #125).
     Vector-searches the catalog (relevance-ranked, negative targets honored), DROPS books
     finished <2y ago AND books the pitch-memory rule holds back (on the To Read list, marked
     Not for me, or pitched within the cooldown), orders unread-first, and reports has_unread
-    so the caller can fall back to the Explorer for a fresh discovery."""
-    rows = search_internal_database(
-        target_tropes=target_tropes,
-        target_styles=target_styles,
-        limit=limit,
-        exclude_tropes=exclude_tropes,
-        exclude_styles=exclude_styles,
-    )
+    so the caller can fall back to the Explorer for a fresh discovery.
+
+    With target_genres (GH #334) the search moves books of those genres up, each candidate says
+    whether it is in one (in_wanted_genres), and unknown_genres names those no book carries."""
+    search = {
+        "target_tropes": target_tropes,
+        "target_styles": target_styles,
+        "limit": limit,
+        "exclude_tropes": exclude_tropes,
+        "exclude_styles": exclude_styles,
+    }
+    unknown: dict[str, list[str]] = {}
+    if target_genres:
+        found = search_catalog(**search, target_genres=target_genres)
+        rows = found.rows
+        if found.unknown_genres:
+            unknown = {"unknown_genres": found.unknown_genres}
+    else:
+        rows = search_internal_database(**search)
     held_back = get_excluded_work_ids()
     by_id: dict[str, dict] = {}
     for r in rows:
@@ -103,7 +117,7 @@ def curate_candidates(
         if wid and wid not in by_id and wid not in held_back:
             by_id[wid] = r
     if not by_id:
-        return {"candidates": [], "has_unread": False, "unread_count": 0, "reread_count": 0}
+        return {"candidates": [], "has_unread": False, "unread_count": 0, "reread_count": 0, **unknown}
 
     status = get_read_status(list(by_id.keys()))
     unread: list[dict] = []
@@ -130,6 +144,7 @@ def curate_candidates(
         "has_unread": bool(unread),
         "unread_count": len(unread),
         "reread_count": len(reread),
+        **unknown,
     }
 
 

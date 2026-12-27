@@ -1,0 +1,312 @@
+{
+  "everything": {
+    "ids": [
+      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000005",
+      "00000000-0000-4000-8000-000000000003"
+    ],
+    "statements": [
+      {
+        "params": {
+          "status_1": "Dismissed",
+          "user_id_1": "00000000-0000-4000-8000-0000000000a1"
+        },
+        "sql": "SELECT suggestions.work_id \nFROM suggestions \nWHERE suggestions.user_id = %(user_id_1)s::UUID AND suggestions.status = %(status_1)s AND NOT (EXISTS (SELECT * \nFROM suggestions AS suggestions_1 \nWHERE suggestions_1.user_id = suggestions.user_id AND suggestions_1.work_id = suggestions.work_id AND (suggestions_1.suggested_at, suggestions_1.id) > (suggestions.suggested_at, suggestions.id)))"
+      },
+      {
+        "params": {
+          "status_1": "Suggested",
+          "suggested_at_1": "<now minus the cooldown>",
+          "user_id_1": "00000000-0000-4000-8000-0000000000a1"
+        },
+        "sql": "SELECT suggestions.work_id, suggestions.turn_id, suggestions.id \nFROM suggestions \nWHERE suggestions.user_id = %(user_id_1)s::UUID AND suggestions.status = %(status_1)s AND suggestions.suggested_at >= %(suggested_at_1)s"
+      },
+      {
+        "params": {
+          "state_1": [
+            "reading",
+            "saved"
+          ],
+          "user_id_1": "00000000-0000-4000-8000-0000000000a1"
+        },
+        "sql": "SELECT to_read.work_id \nFROM to_read \nWHERE to_read.user_id = %(user_id_1)s::UUID AND to_read.state IN (__[POSTCOMPILE_state_1])"
+      },
+      {
+        "params": {
+          "embedding_1": [
+            1.0,
+            0.5,
+            0.25
+          ],
+          "param_1": 20,
+          "status_1": "approved"
+        },
+        "sql": "SELECT <row> FROM tropes \nWHERE tropes.embedding IS NOT NULL AND tropes.status = %(status_1)s ORDER BY tropes.embedding <=> %(embedding_1)s \n LIMIT %(param_1)s"
+      },
+      {
+        "params": {
+          "embedding_1": [
+            1.0,
+            0.5,
+            0.25
+          ],
+          "param_1": 12,
+          "relevance_score_1": 2.0,
+          "status_1": "approved",
+          "trope_id_1": [
+            "10000000-0000-4000-8000-000000000001",
+            "10000000-0000-4000-8000-000000000002",
+            "10000000-0000-4000-8000-000000000003"
+          ],
+          "work_id_1": [
+            "00000000-0000-4000-8000-000000000009"
+          ]
+        },
+        "sql": "SELECT work_tropes.work_id, min((tropes.embedding <=> %(embedding_1)s) * (%(relevance_score_1)s - work_tropes.relevance_score)) AS score \nFROM work_tropes JOIN tropes ON tropes.id = work_tropes.trope_id \nWHERE work_tropes.trope_id IN (__[POSTCOMPILE_trope_id_1]) AND tropes.embedding IS NOT NULL AND tropes.status = %(status_1)s AND (work_tropes.work_id NOT IN (__[POSTCOMPILE_work_id_1])) GROUP BY work_tropes.work_id ORDER BY score \n LIMIT %(param_1)s"
+      },
+      {
+        "params": {
+          "outcome_1": "tagged"
+        },
+        "sql": "SELECT EXISTS (SELECT * \nFROM style_scout_records \nWHERE style_scout_records.work_id IS NOT NULL AND style_scout_records.outcome = %(outcome_1)s) AS anon_1"
+      },
+      {
+        "params": {
+          "entity_1": "book",
+          "status_1": "approved"
+        },
+        "sql": "SELECT style_vocabulary.id, style_vocabulary.field, style_vocabulary.name, style_vocabulary.match_key \nFROM style_vocabulary \nWHERE style_vocabulary.entity = %(entity_1)s AND style_vocabulary.status = %(status_1)s ORDER BY style_vocabulary.field, style_vocabulary.name"
+      },
+      {
+        "params": {
+          "entity_1": "book",
+          "status_1": "approved"
+        },
+        "sql": "SELECT style_vocabulary.id, style_vocabulary.field, style_vocabulary.name, style_vocabulary.match_key \nFROM style_vocabulary \nWHERE style_vocabulary.entity = %(entity_1)s AND style_vocabulary.status = %(status_1)s ORDER BY style_vocabulary.field, style_vocabulary.name"
+      },
+      {
+        "params": {
+          "outcome_1": "tagged",
+          "status_1": "approved",
+          "vocabulary_id_1": [
+            "20000000-0000-4000-8000-000000000001",
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        },
+        "sql": "SELECT work_style_tags.work_id, work_style_tags.vocabulary_id, work_style_tags.field, work_style_tags.provenance \nFROM work_style_tags JOIN style_vocabulary ON style_vocabulary.id = work_style_tags.vocabulary_id \nWHERE style_vocabulary.status = %(status_1)s AND (EXISTS (SELECT * \nFROM style_scout_records \nWHERE style_scout_records.work_id = work_style_tags.work_id AND style_scout_records.outcome = %(outcome_1)s)) AND work_style_tags.vocabulary_id IN (__[POSTCOMPILE_vocabulary_id_1])"
+      },
+      {
+        "params": {
+          "outcome_1": "tagged",
+          "role_1": "Author",
+          "status_1": "approved",
+          "vocabulary_id_1": [
+            "20000000-0000-4000-8000-000000000001",
+            "20000000-0000-4000-8000-000000000002"
+          ]
+        },
+        "sql": "SELECT work_contributors.work_id, author_style_tags.vocabulary_id, author_style_tags.field \nFROM work_contributors JOIN author_style_tags ON author_style_tags.author_id = work_contributors.author_id JOIN style_vocabulary ON style_vocabulary.id = author_style_tags.vocabulary_id \nWHERE work_contributors.role = %(role_1)s AND style_vocabulary.status = %(status_1)s AND (EXISTS (SELECT * \nFROM style_scout_records \nWHERE style_scout_records.work_id = work_contributors.work_id AND style_scout_records.outcome = %(outcome_1)s)) AND author_style_tags.vocabulary_id IN (__[POSTCOMPILE_vocabulary_id_1])"
+      },
+      {
+        "params": {
+          "embedding_1": [
+            4.0,
+            0.5,
+            0.25
+          ],
+          "status_1": "approved",
+          "work_id_1": [
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+            "00000000-0000-4000-8000-000000000003",
+            "00000000-0000-4000-8000-000000000004",
+            "00000000-0000-4000-8000-000000000005"
+          ]
+        },
+        "sql": "SELECT work_tropes.work_id, min(tropes.embedding <=> %(embedding_1)s) AS min_1 \nFROM work_tropes JOIN tropes ON tropes.id = work_tropes.trope_id \nWHERE work_tropes.work_id IN (__[POSTCOMPILE_work_id_1]) AND tropes.embedding IS NOT NULL AND tropes.status = %(status_1)s GROUP BY work_tropes.work_id"
+      },
+      {
+        "params": {
+          "outcome_1": "tagged",
+          "status_1": "approved",
+          "vocabulary_id_1": [
+            "20000000-0000-4000-8000-000000000003"
+          ],
+          "work_id_1": [
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+            "00000000-0000-4000-8000-000000000003",
+            "00000000-0000-4000-8000-000000000004",
+            "00000000-0000-4000-8000-000000000005"
+          ]
+        },
+        "sql": "SELECT work_style_tags.work_id, work_style_tags.vocabulary_id, work_style_tags.field, work_style_tags.provenance \nFROM work_style_tags JOIN style_vocabulary ON style_vocabulary.id = work_style_tags.vocabulary_id \nWHERE style_vocabulary.status = %(status_1)s AND (EXISTS (SELECT * \nFROM style_scout_records \nWHERE style_scout_records.work_id = work_style_tags.work_id AND style_scout_records.outcome = %(outcome_1)s)) AND work_style_tags.work_id IN (__[POSTCOMPILE_work_id_1]) AND work_style_tags.vocabulary_id IN (__[POSTCOMPILE_vocabulary_id_1])"
+      },
+      {
+        "params": {
+          "id_1": [
+            "00000000-0000-4000-8000-000000000002",
+            "00000000-0000-4000-8000-000000000003",
+            "00000000-0000-4000-8000-000000000005"
+          ]
+        },
+        "sql": "SELECT <row> FROM works LEFT OUTER JOIN work_contributors AS work_contributors_1 ON works.id = work_contributors_1.work_id LEFT OUTER JOIN authors AS authors_1 ON authors_1.id = work_contributors_1.author_id \nWHERE works.id IN (__[POSTCOMPILE_id_1])"
+      }
+    ]
+  },
+  "styles": {
+    "ids": [
+      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000005"
+    ],
+    "statements": [
+      {
+        "params": {
+          "status_1": "Dismissed",
+          "user_id_1": "00000000-0000-4000-8000-0000000000a1"
+        },
+        "sql": "SELECT suggestions.work_id \nFROM suggestions \nWHERE suggestions.user_id = %(user_id_1)s::UUID AND suggestions.status = %(status_1)s AND NOT (EXISTS (SELECT * \nFROM suggestions AS suggestions_1 \nWHERE suggestions_1.user_id = suggestions.user_id AND suggestions_1.work_id = suggestions.work_id AND (suggestions_1.suggested_at, suggestions_1.id) > (suggestions.suggested_at, suggestions.id)))"
+      },
+      {
+        "params": {
+          "status_1": "Suggested",
+          "suggested_at_1": "<now minus the cooldown>",
+          "user_id_1": "00000000-0000-4000-8000-0000000000a1"
+        },
+        "sql": "SELECT suggestions.work_id, suggestions.turn_id, suggestions.id \nFROM suggestions \nWHERE suggestions.user_id = %(user_id_1)s::UUID AND suggestions.status = %(status_1)s AND suggestions.suggested_at >= %(suggested_at_1)s"
+      },
+      {
+        "params": {
+          "state_1": [
+            "reading",
+            "saved"
+          ],
+          "user_id_1": "00000000-0000-4000-8000-0000000000a1"
+        },
+        "sql": "SELECT to_read.work_id \nFROM to_read \nWHERE to_read.user_id = %(user_id_1)s::UUID AND to_read.state IN (__[POSTCOMPILE_state_1])"
+      },
+      {
+        "params": {
+          "outcome_1": "tagged"
+        },
+        "sql": "SELECT EXISTS (SELECT * \nFROM style_scout_records \nWHERE style_scout_records.work_id IS NOT NULL AND style_scout_records.outcome = %(outcome_1)s) AS anon_1"
+      },
+      {
+        "params": {
+          "entity_1": "book",
+          "status_1": "approved"
+        },
+        "sql": "SELECT style_vocabulary.id, style_vocabulary.field, style_vocabulary.name, style_vocabulary.match_key \nFROM style_vocabulary \nWHERE style_vocabulary.entity = %(entity_1)s AND style_vocabulary.status = %(status_1)s ORDER BY style_vocabulary.field, style_vocabulary.name"
+      },
+      {
+        "params": {
+          "outcome_1": "tagged",
+          "status_1": "approved",
+          "vocabulary_id_1": [
+            "20000000-0000-4000-8000-000000000001"
+          ]
+        },
+        "sql": "SELECT work_style_tags.work_id, work_style_tags.vocabulary_id, work_style_tags.field, work_style_tags.provenance \nFROM work_style_tags JOIN style_vocabulary ON style_vocabulary.id = work_style_tags.vocabulary_id \nWHERE style_vocabulary.status = %(status_1)s AND (EXISTS (SELECT * \nFROM style_scout_records \nWHERE style_scout_records.work_id = work_style_tags.work_id AND style_scout_records.outcome = %(outcome_1)s)) AND work_style_tags.vocabulary_id IN (__[POSTCOMPILE_vocabulary_id_1])"
+      },
+      {
+        "params": {
+          "outcome_1": "tagged",
+          "role_1": "Author",
+          "status_1": "approved",
+          "vocabulary_id_1": [
+            "20000000-0000-4000-8000-000000000001"
+          ]
+        },
+        "sql": "SELECT work_contributors.work_id, author_style_tags.vocabulary_id, author_style_tags.field \nFROM work_contributors JOIN author_style_tags ON author_style_tags.author_id = work_contributors.author_id JOIN style_vocabulary ON style_vocabulary.id = author_style_tags.vocabulary_id \nWHERE work_contributors.role = %(role_1)s AND style_vocabulary.status = %(status_1)s AND (EXISTS (SELECT * \nFROM style_scout_records \nWHERE style_scout_records.work_id = work_contributors.work_id AND style_scout_records.outcome = %(outcome_1)s)) AND author_style_tags.vocabulary_id IN (__[POSTCOMPILE_vocabulary_id_1])"
+      },
+      {
+        "params": {
+          "id_1": [
+            "00000000-0000-4000-8000-000000000002",
+            "00000000-0000-4000-8000-000000000005"
+          ]
+        },
+        "sql": "SELECT <row> FROM works LEFT OUTER JOIN work_contributors AS work_contributors_1 ON works.id = work_contributors_1.work_id LEFT OUTER JOIN authors AS authors_1 ON authors_1.id = work_contributors_1.author_id \nWHERE works.id IN (__[POSTCOMPILE_id_1])"
+      }
+    ]
+  },
+  "tropes": {
+    "ids": [
+      "00000000-0000-4000-8000-000000000001",
+      "00000000-0000-4000-8000-000000000002",
+      "00000000-0000-4000-8000-000000000003",
+      "00000000-0000-4000-8000-000000000004"
+    ],
+    "statements": [
+      {
+        "params": {
+          "status_1": "Dismissed",
+          "user_id_1": "00000000-0000-4000-8000-0000000000a1"
+        },
+        "sql": "SELECT suggestions.work_id \nFROM suggestions \nWHERE suggestions.user_id = %(user_id_1)s::UUID AND suggestions.status = %(status_1)s AND NOT (EXISTS (SELECT * \nFROM suggestions AS suggestions_1 \nWHERE suggestions_1.user_id = suggestions.user_id AND suggestions_1.work_id = suggestions.work_id AND (suggestions_1.suggested_at, suggestions_1.id) > (suggestions.suggested_at, suggestions.id)))"
+      },
+      {
+        "params": {
+          "status_1": "Suggested",
+          "suggested_at_1": "<now minus the cooldown>",
+          "user_id_1": "00000000-0000-4000-8000-0000000000a1"
+        },
+        "sql": "SELECT suggestions.work_id, suggestions.turn_id, suggestions.id \nFROM suggestions \nWHERE suggestions.user_id = %(user_id_1)s::UUID AND suggestions.status = %(status_1)s AND suggestions.suggested_at >= %(suggested_at_1)s"
+      },
+      {
+        "params": {
+          "state_1": [
+            "reading",
+            "saved"
+          ],
+          "user_id_1": "00000000-0000-4000-8000-0000000000a1"
+        },
+        "sql": "SELECT to_read.work_id \nFROM to_read \nWHERE to_read.user_id = %(user_id_1)s::UUID AND to_read.state IN (__[POSTCOMPILE_state_1])"
+      },
+      {
+        "params": {
+          "embedding_1": [
+            1.5,
+            0.5,
+            0.25
+          ],
+          "param_1": 20,
+          "status_1": "approved"
+        },
+        "sql": "SELECT <row> FROM tropes \nWHERE tropes.embedding IS NOT NULL AND tropes.status = %(status_1)s ORDER BY tropes.embedding <=> %(embedding_1)s \n LIMIT %(param_1)s"
+      },
+      {
+        "params": {
+          "embedding_1": [
+            1.5,
+            0.5,
+            0.25
+          ],
+          "param_1": 12,
+          "relevance_score_1": 2.0,
+          "status_1": "approved",
+          "trope_id_1": [
+            "10000000-0000-4000-8000-000000000001",
+            "10000000-0000-4000-8000-000000000002",
+            "10000000-0000-4000-8000-000000000003"
+          ],
+          "work_id_1": [
+            "00000000-0000-4000-8000-000000000009"
+          ]
+        },
+        "sql": "SELECT work_tropes.work_id, min((tropes.embedding <=> %(embedding_1)s) * (%(relevance_score_1)s - work_tropes.relevance_score)) AS score \nFROM work_tropes JOIN tropes ON tropes.id = work_tropes.trope_id \nWHERE work_tropes.trope_id IN (__[POSTCOMPILE_trope_id_1]) AND tropes.embedding IS NOT NULL AND tropes.status = %(status_1)s AND (work_tropes.work_id NOT IN (__[POSTCOMPILE_work_id_1])) GROUP BY work_tropes.work_id ORDER BY score \n LIMIT %(param_1)s"
+      },
+      {
+        "params": {
+          "id_1": [
+            "00000000-0000-4000-8000-000000000001",
+            "00000000-0000-4000-8000-000000000002",
+            "00000000-0000-4000-8000-000000000003",
+            "00000000-0000-4000-8000-000000000004"
+          ]
+        },
+        "sql": "SELECT <row> FROM works LEFT OUTER JOIN work_contributors AS work_contributors_1 ON works.id = work_contributors_1.work_id LEFT OUTER JOIN authors AS authors_1 ON authors_1.id = work_contributors_1.author_id \nWHERE works.id IN (__[POSTCOMPILE_id_1])"
+      }
+    ]
+  }
+}

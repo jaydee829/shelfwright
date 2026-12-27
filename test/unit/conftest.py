@@ -13,6 +13,21 @@ def _seed_chat_style_tags(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _seed_genre_list(monkeypatch):
+    """GH #334: the genre list is read through the same kind of cache; it starts as the seed too."""
+    import logging
+
+    from agentic_librarian.agents import genre_list
+    from agentic_librarian.agents.loaded_cache import LoadedCache
+
+    seed = genre_list.SEED_GENRES
+    cache = LoadedCache(
+        lambda: seed, seed=seed, check=lambda v: v, what="genres", size=len, log=logging.getLogger(__name__)
+    )
+    monkeypatch.setattr(genre_list, "_CACHE", cache)
+
+
+@pytest.fixture(autouse=True)
 def _withdraw_interactions_permission():
     """The Interactions API permission is process-wide, and the eval's opener grants it on every
     call, so without this a test that opens an eval turn would leave it granted for every later

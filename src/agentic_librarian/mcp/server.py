@@ -1,14 +1,16 @@
 from __future__ import annotations
 
+import inspect
 import logging
-from collections.abc import Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from uuid import UUID
 
 import numpy as np
 from pydantic import BaseModel, Field
-from sqlalchemy import Select, func, select
+from sqlalchemy import ColumnElement, Select, case, func, or_, select
 from sqlalchemy.orm import aliased, joinedload, selectinload
 
 from agentic_librarian.api.tropes import ranked_tropes
@@ -36,6 +38,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
+from agentic_librarian.etl.genre_match import AskedGenre, asked_genres
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength, names_title
@@ -124,6 +127,11 @@ _POOL_OVERFETCH = 3  # each arm over-fetches limit*3; exclusion/merge trims back
 _EXCLUDE_DEMOTE_DISTANCE = 0.35  # candidates this close to a negative rank below all clean ones
 # untuned heuristic knob — real embedding-distance distributions should tune it (follow-up)
 
+# GH #334, ADR-112: what the distance of a book in a wanted genre is multiplied by. On the
+# design's measured case 0.9 put 5 books of the wanted genre in the top ten, 0.8 put 8 and 0.7
+# all 10: 0.8 leaves room for books of other genres that fit the tropes best.
+GENRE_FACTOR = 0.8
+
 
 def _trope_rank_select(query_vector, trope_ids, pool_limit: int, exclude_work_ids=None):
     """Works ranked by their best-matching trope: cosine distance to the query vector,
@@ -140,6 +148,71 @@ def _trope_rank_select(query_vector, trope_ids, pool_limit: int, exclude_work_id
     if exclude_work_ids:
         stmt = stmt.where(WorkTrope.work_id.notin_(exclude_work_ids))
     return stmt.group_by(WorkTrope.work_id).order_by(score).limit(pool_limit)
+
+
+def _genre_key_sql(tag: ColumnElement[str]) -> ColumnElement[str]:
+    """`etl.genre_match.genre_key` in SQL; change both together."""
+    return func.regexp_replace(func.lower(tag), "[^0-9a-z]", "", "g")
+
+
+def _genre_carriers_select(keys: Sequence[str]) -> Select:
+    """(work id, key) for each work with a genre tag that folds to one of ``keys``."""
+    tag = func.unnest(Work.genres).column_valued("tag", joins_implicitly=True)
+    # `works` first in FROM: `unnest(works.genres)` can only refer to a table before it.
+    return select(Work.id, _genre_key_sql(tag).label("key")).select_from(Work).where(_genre_key_sql(tag).in_(keys))
+
+
+def _latest_reads_select(user_id: UUID) -> Select:
+    """(work id, latest finish date) for each work ``user_id`` has finished in any edition."""
+    return (
+        select(Edition.work_id, func.max(ReadingHistory.date_completed).label("last_read"))
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id)
+        .group_by(Edition.work_id)
+    )
+
+
+def _genre_trope_rank_select(
+    query_vector: Sequence[float],
+    trope_ids: Collection[UUID],
+    wanted_ids: Collection[UUID],
+    pool_limit: int,
+    exclude_work_ids: Collection[UUID] = (),
+) -> Select:
+    """`_trope_rank_select` with the works of the wanted genres lifted into the pool (GH #334).
+
+    A wanted work is reached by any of its tropes, not only the nearest ones (``trope_ids``),
+    and its score is multiplied by `GENRE_FACTOR`. Any other work is reached and scored as in
+    `_trope_rank_select`: a genre removes nothing.
+
+    Returns (work id, score, raw score). The score orders. The raw score is for exclusions
+    (`_apply_exclusions`) and has no factor: the best link among the nearest tropes, which is
+    `_trope_rank_select`'s score, or over all the work's tropes when it has none among them. A
+    better link outside the nearest does not count, or it would keep a book that search drops.
+
+    Each trope's distance is computed once (MATERIALIZED), not once per link: a common genre
+    reaches thousands of links.
+    """
+    distances = (
+        select(Trope.id, Trope.embedding.cosine_distance(query_vector).label("dist"))
+        .where(Trope.embedding.isnot(None), Trope.status == TROPE_APPROVED)
+        .cte("d")
+        .prefix_with("MATERIALIZED", dialect="postgresql")
+    )
+    best = func.min(distances.c.dist * (2.0 - WorkTrope.relevance_score))
+    wanted = WorkTrope.work_id.in_(wanted_ids)
+    nearest = WorkTrope.trope_id.in_(trope_ids)
+    score = (best * case((wanted, GENRE_FACTOR), else_=1.0)).label("score")
+    raw_score = func.coalesce(best.filter(nearest), best).label("raw_score")
+    stmt = (
+        select(WorkTrope.work_id, score, raw_score)
+        .select_from(WorkTrope)
+        .join(distances, distances.c.id == WorkTrope.trope_id)
+        .where(or_(nearest, wanted))
+    )
+    if exclude_work_ids:
+        stmt = stmt.where(WorkTrope.work_id.notin_(exclude_work_ids))
+    return stmt.group_by(WorkTrope.work_id).order_by(score, WorkTrope.work_id).limit(pool_limit)
 
 
 def _neg_trope_distance_select(query_vector, work_ids):
@@ -163,18 +236,25 @@ def _merge_min(*score_maps: dict) -> dict:
     return merged
 
 
-def _apply_exclusions(pos_scores: dict, neg_scores: dict) -> list:
+def _apply_exclusions(
+    pos_scores: dict, neg_scores: dict, order_scores: dict | None = None, wanted: Collection = frozenset()
+) -> list:
     """Order candidates by positive score. DROP any at least as close to a negative
     target as to the positives (ties go to the exclusion — user feedback wins); DEMOTE
     near-misses (within _EXCLUDE_DEMOTE_DISTANCE of a negative) below all clean ones.
     pos_scores carry the relevance penalty while neg distances are raw — deliberate
     asymmetry: weak positive evidence earns less protection from a user's exclusion.
     A candidate with no links in an exclusion's space has no measured distance and is
-    kept un-demoted (fail-open by design — no evidence to measure)."""
+    kept un-demoted (fail-open by design — no evidence to measure).
+
+    A search with genres (GH #334) orders by ``order_scores`` instead, in which the works in
+    ``wanted`` are lifted, a wanted work first on a tie. Drop and demote stay on
+    ``pos_scores``, so the lift protects no book from an exclusion."""
+    order = pos_scores if order_scores is None else order_scores
     kept, demoted = [], []
     # Equal scores order by id: works sharing a tag score identically (GH #72), and the
     # cut at `limit` must not depend on the order rows happened to arrive in.
-    for wid in sorted(pos_scores, key=lambda w: (pos_scores[w], str(w))):
+    for wid in sorted(pos_scores, key=lambda w: (order[w], w not in wanted, str(w))):
         neg = neg_scores.get(wid)
         if neg is None:
             kept.append(wid)
@@ -185,6 +265,24 @@ def _apply_exclusions(pos_scores: dict, neg_scores: dict) -> list:
         else:
             kept.append(wid)
     return kept + demoted
+
+
+def _fill_up(ranked: list, lifted: Collection, limit: int) -> list:
+    """The books of a genre search with an exclusion (GH #334): every survivor of the lifted pool,
+    and the best of the others only where those are fewer than ``limit``.
+
+    The others are what the search without genres would return. Ranked against the lifted books
+    outright, those clear of the exclusion would push out every wanted book that is a near miss.
+
+    Args:
+        ranked: The surviving books of both, in the final order, which is kept.
+        lifted: The works of the lifted pool.
+        limit: How many books the search may return.
+    """
+    others = [wid for wid in ranked if wid not in lifted]
+    short = max(limit - (len(ranked) - len(others)), 0)
+    taken = set(others[:short])
+    return [wid for wid in ranked if wid in lifted or wid in taken]
 
 
 def _warm_embeddings(texts: list[str]) -> None:
@@ -228,6 +326,227 @@ def _map_style_requests(session, embed, target_styles, exclude_styles):
         return None
 
 
+@dataclass(frozen=True)
+class CatalogSearch:
+    """What a catalog search found.
+
+    Attributes:
+        rows: The books, best first.
+        unknown_genres: The genres asked for that no book carries, as they were spelled.
+    """
+
+    rows: list[dict]
+    unknown_genres: list[str]
+
+
+@dataclass(frozen=True)
+class _GenreScope:
+    """What the genres of a search come to in this catalog, for this reader (GH #334).
+
+    Attributes:
+        wanted: The works that carry one of them. Empty when no genre was named or none is
+            known; the search is then the one without genres.
+        recent: The works the reader finished too recently to be offered again. Held back while
+            genres lift their kind: otherwise the reader's own recent reads rise with it and are
+            dropped after the cut. Empty when ``wanted`` is.
+        unknown: The genres no book carries, as they were spelled.
+    """
+
+    wanted: frozenset[UUID]
+    recent: frozenset[UUID]
+    unknown: list[str]
+
+
+def _genre_scope(session, asked: Sequence[AskedGenre], user_id: UUID) -> _GenreScope:
+    keys = list(dict.fromkeys(key for genre in asked for key in genre.keys))
+    carriers = session.execute(_genre_carriers_select(keys)).all() if keys else []
+    known = {key for _work_id, key in carriers}
+    unknown = [genre.spelled for genre in asked if known.isdisjoint(genre.keys) and not genre.passed_over]
+    if unknown:
+        # A count only: a genre can be in the reader's own words.
+        logger.info("catalog search: %d of %d genres asked for are on no book", len(unknown), len(asked))
+    if not carriers:
+        return _GenreScope(frozenset(), frozenset(), unknown)
+    last_read = session.execute(_latest_reads_select(user_id)).all()
+    return _GenreScope(
+        wanted=frozenset(work_id for work_id, _key in carriers),
+        recent=frozenset(work_id for work_id, finished in last_read if not reread_eligibility(finished)[0]),
+        unknown=unknown,
+    )
+
+
+def search_catalog(
+    target_tropes: list[str],
+    target_styles: list[str] | None = None,
+    limit: int = 10,
+    exclude_tropes: list[str] | None = None,
+    exclude_styles: list[str] | None = None,
+    target_genres: list[str] | None = None,
+) -> CatalogSearch:
+    """The search behind `search_internal_database`, which also takes genres (GH #334).
+
+    Books in a wanted genre move up, and are reached even when none of their tropes is among
+    the nearest. No book is removed for its genres, and genres alone do not search. With no
+    genre named, or none that any book carries, every ranking statement is the one
+    `search_internal_database` issues.
+
+    With an exclusion, the same search without genres is worked out too (its trope statement and
+    its style cut). A book it ranks is judged on the score it has there, so a book it drops stays
+    dropped. Where fewer than ``limit`` of the books the genres lifted survive, the books it
+    returns fill the places left, but for the reader's recent reads.
+
+    Args:
+        target_tropes: What the book should have, as free text.
+        target_styles: Style tags or free text.
+        limit: How many books to return at most.
+        exclude_tropes: What the book must not have.
+        exclude_styles: Styles the book must not have.
+        target_genres: Genre tags, matched as `etl.genre_match.asked_genres` reads them.
+
+    Returns:
+        The rows, and the genres that matched nothing.
+    """
+    limit = max(int(limit), 0)
+    if limit == 0:
+        return CatalogSearch(rows=[], unknown_genres=[])
+    _warm_embeddings([*(target_tropes or []), *(target_styles or []), *(exclude_tropes or []), *(exclude_styles or [])])
+    if target_styles or exclude_styles:
+        _warm_tag_embeddings()
+    asked = asked_genres(target_genres)
+
+    with db_manager.get_session() as session:
+        tm = TropeManager(session=session)
+        pool_limit = max(limit, 1) * _POOL_OVERFETCH
+        user_id = get_required_user_id()
+
+        # The pitch-memory rule (#163: on the list, dismissed, or pitched within the
+        # cooldown) is applied at the ranking source: a held-back title must not be
+        # retrievable by Critic-direct search, and it must not consume a result slot ahead
+        # of the limit (#125 follow-up).
+        suggested = list(pitches.excluded_work_ids(session, user_id=user_id))
+        genres = _genre_scope(session, asked, user_id)
+
+        # `plain_scores` is the pool of the search without genres. With genres it is needed only
+        # when an exclusion is given, and it keeps the recent reads: held back there too, the
+        # places they leave would let in books, and scores, that search does not have.
+        plain_scores: dict[UUID, float] = {}
+        plain_needed = not genres.wanted or bool(exclude_tropes or exclude_styles)
+        lifted_scores: dict[UUID, float] = {}
+        raw_scores: dict[UUID, float] = {}
+
+        # 1. Trope arm — ranked into the pool.
+        if target_tropes:
+            embeddings = [tm._get_embedding(t) for t in target_tropes]
+            avg_vector = np.mean(embeddings, axis=0).tolist()
+            trope_ids = [
+                t.id
+                for t in session.query(Trope)
+                .filter(Trope.embedding.isnot(None), Trope.status == TROPE_APPROVED)
+                .order_by(Trope.embedding.cosine_distance(avg_vector))
+                .limit(_POOL_NEAREST_TAGS)
+                .all()
+            ]
+            if trope_ids and plain_needed:
+                rows = session.execute(_trope_rank_select(avg_vector, trope_ids, pool_limit, suggested)).all()
+                plain_scores = _merge_min(plain_scores, dict(rows))
+            if trope_ids and genres.wanted:
+                held_back = [*suggested, *genres.recent]
+                rows = session.execute(
+                    _genre_trope_rank_select(avg_vector, trope_ids, genres.wanted, pool_limit, held_back)
+                ).all()
+                lifted_scores = _merge_min(lifted_scores, {wid: score for wid, score, _raw in rows})
+                raw_scores = _merge_min(raw_scores, {wid: raw for wid, _score, raw in rows})
+
+        # 2. Style arm — ranked into the pool. A work is scored by how many of the requested
+        # styles its tags carry, as a distance on the trope arm's scale (style_vocab/reads.py).
+        # An untagged work has no style and takes no part in this arm.
+        tag_requests = None
+        if target_styles or exclude_styles:
+            tag_requests = _map_style_requests(session, _embed_style, target_styles, exclude_styles)
+        if tag_requests is not None and tag_requests[0]:
+            if genres.wanted:
+                ranked = style_reads.rank_tagged_works_for_genres(
+                    session,
+                    tag_requests[0],
+                    pool_limit,
+                    suggested,
+                    wanted_ids=genres.wanted,
+                    factor=GENRE_FACTOR,
+                    recent_ids=genres.recent,
+                )
+                lifted_scores = _merge_min(lifted_scores, {wid: score for wid, _raw, score in ranked.lifted})
+                raw_scores = _merge_min(raw_scores, {wid: raw for wid, raw, _score in ranked.lifted})
+                if plain_needed:
+                    plain_scores = _merge_min(plain_scores, dict(ranked.today))
+            else:
+                ranked = style_reads.rank_tagged_works(session, tag_requests[0], pool_limit, suggested)
+                plain_scores = _merge_min(plain_scores, dict(ranked))
+
+        if genres.wanted:
+            # The books that search would return are ranked as well, to fill places the lifted pool
+            # leaves empty: an exclusion can fall on all of it (a genre whose books share a trope).
+            others = {wid: score for wid, score in plain_scores.items() if wid not in genres.recent}
+            order_scores = {
+                wid: score * GENRE_FACTOR if wid in genres.wanted else score for wid, score in others.items()
+            } | lifted_scores
+            # A book that search ranks is judged on the score it has there.
+            pos_scores = raw_scores | others
+        else:
+            order_scores = pos_scores = plain_scores
+
+        if not pos_scores:
+            return CatalogSearch(rows=[], unknown_genres=genres.unknown)
+
+        # 3. Negative targets: best distance from each candidate to each exclusion.
+        candidate_ids = list(pos_scores)
+        neg_scores: dict[UUID, float] = {}
+        for text in exclude_tropes or []:
+            vec = tm._get_embedding(text)
+            neg_scores = _merge_min(
+                neg_scores, dict(session.execute(_neg_trope_distance_select(vec, candidate_ids)).all())
+            )
+        # Style exclusions: a candidate is checked against its own tags. An untagged candidate
+        # has no measured distance and is kept (fail-open, as for a work with no tropes).
+        if tag_requests is not None and exclude_styles:
+            neg_scores = _merge_min(
+                neg_scores, style_reads.exclusion_distances(session, tag_requests[1], candidate_ids)
+            )
+
+        ranked_ids = _apply_exclusions(pos_scores, neg_scores, order_scores, genres.wanted)
+        if genres.wanted:
+            ranked_ids = _fill_up(ranked_ids, raw_scores, limit)
+        ordered_ids = ranked_ids[:limit]
+        if not ordered_ids:
+            return CatalogSearch(rows=[], unknown_genres=genres.unknown)
+
+        # 4. Final retrieval; restore the ranked order.
+        works = (
+            session.query(Work)
+            .options(
+                joinedload(Work.contributors).joinedload(WorkContributor.author),
+                # one extra query for all the works' tropes, however many works (no N+1)
+                selectinload(Work.tropes).joinedload(WorkTrope.trope),
+            )
+            .filter(Work.id.in_(ordered_ids))
+            .all()
+        )
+        works_by_id = {w.id: w for w in works}
+        rows = [
+            {
+                "id": str(w.id),
+                "title": w.title,
+                "authors": [c.author.name for c in w.contributors],
+                "genres": w.genres,
+                "description": w.description,
+                "tropes": tool_trope_names(w),
+                **({"in_wanted_genres": wid in genres.wanted} if genres.wanted else {}),
+            }
+            for wid in ordered_ids
+            if (w := works_by_id.get(wid)) is not None
+        ]
+        return CatalogSearch(rows=rows, unknown_genres=genres.unknown)
+
+
 @mcp.tool()
 def search_internal_database(
     target_tropes: list[str],
@@ -246,96 +565,42 @@ def search_internal_database(
     Results never include books on the reader's To Read list, books they marked
     Not for me, or books pitched to them recently.
     """
-    limit = max(int(limit), 0)
-    if limit == 0:
-        return []
-    _warm_embeddings([*(target_tropes or []), *(target_styles or []), *(exclude_tropes or []), *(exclude_styles or [])])
-    if target_styles or exclude_styles:
-        _warm_tag_embeddings()
+    return search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles).rows
 
-    with db_manager.get_session() as session:
-        tm = TropeManager(session=session)
-        pool_limit = max(limit, 1) * _POOL_OVERFETCH
-        pos_scores: dict[UUID, float] = {}
 
-        # The pitch-memory rule (#163: on the list, dismissed, or pitched within the
-        # cooldown) is applied at the ranking source: a held-back title must not be
-        # retrievable by Critic-direct search, and it must not consume a result slot ahead
-        # of the limit (#125 follow-up).
-        suggested = list(pitches.excluded_work_ids(session, user_id=get_required_user_id()))
+# --- Tools offered only with CHAT_GENRE_SEARCH on (GH #334, ADR-112) -------------------------------
+# Each takes the place of an existing tool under that tool's name, so the model sees one tool that
+# can do more. They are not registered with FastMCP, whose server follows no switch.
 
-        # 1. Trope arm — ranked into the pool.
-        if target_tropes:
-            embeddings = [tm._get_embedding(t) for t in target_tropes]
-            avg_vector = np.mean(embeddings, axis=0).tolist()
-            trope_ids = [
-                t.id
-                for t in session.query(Trope)
-                .filter(Trope.embedding.isnot(None), Trope.status == TROPE_APPROVED)
-                .order_by(Trope.embedding.cosine_distance(avg_vector))
-                .limit(_POOL_NEAREST_TAGS)
-                .all()
-            ]
-            if trope_ids:
-                rows = session.execute(_trope_rank_select(avg_vector, trope_ids, pool_limit, suggested)).all()
-                pos_scores = _merge_min(pos_scores, dict(rows))
 
-        # 2. Style arm — ranked into the pool. A work is scored by how many of the requested
-        # styles its tags carry, as a distance on the trope arm's scale (style_vocab/reads.py).
-        # An untagged work has no style and takes no part in this arm.
-        tag_requests = None
-        if target_styles or exclude_styles:
-            tag_requests = _map_style_requests(session, _embed_style, target_styles, exclude_styles)
-        if tag_requests is not None and tag_requests[0]:
-            ranked = style_reads.rank_tagged_works(session, tag_requests[0], pool_limit, suggested)
-            pos_scores = _merge_min(pos_scores, dict(ranked))
+def _offered_as(original: Callable, description: str) -> Callable[[Callable], Callable]:
+    """Name a switched variant after the tool it replaces, and give it its description."""
 
-        if not pos_scores:
-            return []
+    def rename(variant: Callable) -> Callable:
+        variant.__name__ = variant.__qualname__ = original.__name__
+        variant.__doc__ = description
+        return variant
 
-        # 3. Negative targets: best distance from each candidate to each exclusion.
-        candidate_ids = list(pos_scores)
-        neg_scores: dict[UUID, float] = {}
-        for text in exclude_tropes or []:
-            vec = tm._get_embedding(text)
-            neg_scores = _merge_min(
-                neg_scores, dict(session.execute(_neg_trope_distance_select(vec, candidate_ids)).all())
-            )
-        # Style exclusions: a candidate is checked against its own tags. An untagged candidate
-        # has no measured distance and is kept (fail-open, as for a work with no tropes).
-        if tag_requests is not None and exclude_styles:
-            neg_scores = _merge_min(
-                neg_scores, style_reads.exclusion_distances(session, tag_requests[1], candidate_ids)
-            )
+    return rename
 
-        ordered_ids = _apply_exclusions(pos_scores, neg_scores)[:limit]
-        if not ordered_ids:
-            return []
 
-        # 4. Final retrieval; restore the ranked order.
-        works = (
-            session.query(Work)
-            .options(
-                joinedload(Work.contributors).joinedload(WorkContributor.author),
-                # one extra query for all the works' tropes, however many works (no N+1)
-                selectinload(Work.tropes).joinedload(WorkTrope.trope),
-            )
-            .filter(Work.id.in_(ordered_ids))
-            .all()
-        )
-        works_by_id = {w.id: w for w in works}
-        return [
-            {
-                "id": str(w.id),
-                "title": w.title,
-                "authors": [c.author.name for c in w.contributors],
-                "genres": w.genres,
-                "description": w.description,
-                "tropes": tool_trope_names(w),
-            }
-            for wid in ordered_ids
-            if (w := works_by_id.get(wid)) is not None
-        ]
+# Added to each search tool's own description, which stays as it is.
+_TARGET_GENRES_DOC = """
+target_genres: kinds of book the reader wants, as genre tags ("History"). Books carrying one
+move up; nothing is removed, and genres alone do not search. in_wanted_genres on a result
+says whether it carries one."""
+
+
+@_offered_as(search_internal_database, inspect.getdoc(search_internal_database) + _TARGET_GENRES_DOC)
+def search_internal_database_with_genres(
+    target_tropes: list[str],
+    target_styles: list[str] = None,
+    limit: int = 10,
+    exclude_tropes: list[str] = None,
+    exclude_styles: list[str] = None,
+    target_genres: list[str] | None = None,
+) -> list[dict]:
+    return search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles, target_genres).rows
 
 
 def _as_limit(value, default: int) -> int:
@@ -723,6 +988,32 @@ def get_recommendation_candidates(
 
     return curate_candidates(
         target_tropes, target_styles, limit=limit, exclude_tropes=exclude_tropes, exclude_styles=exclude_styles
+    )
+
+
+@_offered_as(
+    get_recommendation_candidates,
+    inspect.getdoc(get_recommendation_candidates)
+    + _TARGET_GENRES_DOC
+    + " unknown_genres lists genres no book carries.",
+)
+def get_recommendation_candidates_with_genres(
+    target_tropes: list[str],
+    target_styles: list[str] | None = None,
+    limit: int = 10,
+    exclude_tropes: list[str] | None = None,
+    exclude_styles: list[str] | None = None,
+    target_genres: list[str] | None = None,
+) -> dict:
+    from agentic_librarian.agents.candidates import curate_candidates
+
+    return curate_candidates(
+        target_tropes,
+        target_styles,
+        limit=limit,
+        exclude_tropes=exclude_tropes,
+        exclude_styles=exclude_styles,
+        target_genres=target_genres,
     )
 
 
@@ -1821,6 +2112,24 @@ def _raised_at(error: BaseException) -> str:
     return f"{tb.tb_frame.f_globals.get('__name__', 'unknown')}:{tb.tb_lineno}"
 
 
+def _read_reader_profile(*, rated_genres: bool) -> dict:
+    user_id = get_required_user_id()  # before try: an unset context must raise, not soft-fail (ADR-048)
+    try:
+        with db_manager.get_session() as session:
+            inputs = reader_profile_reads.load_inputs(session, user_id)
+        # Built after the session closes: the arithmetic needs no connection.
+        return reader_profile_ranking.build_profile(inputs, rated_genres=rated_genres)
+    except Exception as error:  # noqa: BLE001 - the Analyst answers from the request instead (GH #258)
+        # The class and where it was raised, so a failure that repeats for one reader can be
+        # found. Never the message: a driver error quotes the statement and its parameters.
+        logger.warning(
+            "get_reader_profile could not read the profile (%s at %s); returning an error result",
+            type(error).__name__,
+            _raised_at(error),
+        )
+        return {"error": "The reader's profile could not be read. Work from the reader's request alone."}
+
+
 @mcp.tool()
 def get_reader_profile() -> dict:
     """The reader's taste profile, from the books they have read and how they rated them.
@@ -1835,21 +2144,17 @@ def get_reader_profile() -> dict:
     - style: books_tagged, usual (their usual tag per style scale) and tags (other approved
       style tags, counted and ordered like tropes).
     """
-    user_id = get_required_user_id()  # before try: an unset context must raise, not soft-fail (ADR-048)
-    try:
-        with db_manager.get_session() as session:
-            inputs = reader_profile_reads.load_inputs(session, user_id)
-        # Built after the session closes: the arithmetic needs no connection.
-        return reader_profile_ranking.build_profile(inputs)
-    except Exception as error:  # noqa: BLE001 - the Analyst answers from the request instead (GH #258)
-        # The class and where it was raised, so a failure that repeats for one reader can be
-        # found. Never the message: a driver error quotes the statement and its parameters.
-        logger.warning(
-            "get_reader_profile could not read the profile (%s at %s); returning an error result",
-            type(error).__name__,
-            _raised_at(error),
-        )
-        return {"error": "The reader's profile could not be read. Work from the reader's request alone."}
+    return _read_reader_profile(rated_genres=False)
+
+
+_COUNTED_GENRES_DOC = "- genres: what they read most, with book counts; not what they liked."
+_RATED_GENRES_DOC = """- genres: the genres they read, each with books, liked and rated_low as for tropes. A genre
+  read often can stand high although it was rated low: read the counts."""
+
+
+@_offered_as(get_reader_profile, inspect.getdoc(get_reader_profile).replace(_COUNTED_GENRES_DOC, _RATED_GENRES_DOC))
+def get_reader_profile_with_genres() -> dict:
+    return _read_reader_profile(rated_genres=True)
 
 
 @mcp.tool()

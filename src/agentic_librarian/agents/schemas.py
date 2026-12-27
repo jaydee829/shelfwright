@@ -15,6 +15,18 @@ class Targets(BaseModel):
     )
 
 
+class TargetsWithGenres(Targets):
+    """The Analyst's structured reading of the request."""
+
+    # The docstring above is part of the schema the model reads, so it is ``Targets``'s own.
+    # Answered in place of ``Targets`` with CHAT_GENRE_SEARCH on (GH #334, ADR-112). There is no
+    # field for genres to avoid: the Analyst never excludes a genre (the owner, 2026-12-26).
+    genres: list[str] = Field(
+        default_factory=list,
+        description="Kinds of book the user wants, as exact genre tags from the list. Never a genre to avoid.",
+    )
+
+
 class Discovery(BaseModel):
     title: str = Field(description="Book title as it appears in search results.")
     author: str = Field(description="Primary author name.")

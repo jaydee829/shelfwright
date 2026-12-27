@@ -4,9 +4,10 @@ One set of checks run on every chat backend through a harness that drives it wit
 fake model: no network, no key, no database. Stage 1 runs it on the Gemini backend; stage 2
 adds the Claude harness to `HARNESSES`. Item numbers are appendix H's.
 
-Items 1 and 2 run with `CHAT_READER_PROFILE` off and on (GH #258): the switch changes the
-Analyst's tool and instruction, so a backend must follow it in both positions. Every other
-item runs with it off, as production does.
+Items 1 and 2 run with `CHAT_READER_PROFILE` off and on (GH #258), and on together with
+`CHAT_GENRE_SEARCH` (GH #334): the switches change the agents' tools and instructions, so a
+backend must follow them in each position. Every other item runs with both off, as production
+does.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from uuid import UUID
 
 import pytest
 
-from agentic_librarian.agents.switches import READER_PROFILE_SETTING
+from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING
 from agentic_librarian.agents.tool_registry import WebSearchSpec, agent_tools, declaration
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError, TurnRequest
 from agentic_librarian.chat.thread_note import compose_agent_message
@@ -35,6 +36,7 @@ from test.unit.chat_conformance import (
     MESSAGE,
     NOTE,
     RENDERED,
+    RENDERED_GENRE_SEARCH,
     RENDERED_READER_PROFILE,
     REPLY,
     TURN,
@@ -67,13 +69,21 @@ def harness(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> 
     return instance
 
 
-@pytest.fixture(params=[False, True], ids=["reader_profile_off", "reader_profile_on"])
-def reader_profile(request: pytest.FixtureRequest, harness: BackendHarness, monkeypatch: pytest.MonkeyPatch) -> bool:
-    """Both positions of `CHAT_READER_PROFILE`, set once the harness is installed."""
-    if request.param:
-        monkeypatch.setenv(READER_PROFILE_SETTING, "on")
-    else:
-        monkeypatch.delenv(READER_PROFILE_SETTING, raising=False)
+# The settings of each switch position, and what every agent is then given.
+_POSITIONS: dict[str, tuple[tuple[str, ...], dict[str, str]]] = {
+    "off": ((), RENDERED),
+    "reader_profile": ((READER_PROFILE_SETTING,), RENDERED_READER_PROFILE),
+    "genre_search": ((READER_PROFILE_SETTING, GENRE_SEARCH_SETTING), RENDERED_GENRE_SEARCH),
+}
+
+
+@pytest.fixture(params=_POSITIONS)
+def position(request: pytest.FixtureRequest, harness: BackendHarness, monkeypatch: pytest.MonkeyPatch) -> str:
+    """Each position of the two switches, set once the harness is installed."""
+    for setting in (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING):
+        monkeypatch.delenv(setting, raising=False)
+    for setting in _POSITIONS[request.param][0]:
+        monkeypatch.setenv(setting, "on")
     return request.param
 
 
@@ -98,19 +108,34 @@ def _shape(declarations: list) -> list[tuple]:
     return [(d.name, d.description, [(p.name, p.required) for p in d.parameters]) for d in declarations]
 
 
-def test_1_each_agents_tools_are_the_registrys(harness: BackendHarness, reader_profile: bool) -> None:
+def test_1_each_agents_tools_are_the_registrys(harness: BackendHarness, position: str) -> None:
     for agent, specs in agent_tools().items():
         expected = _shape([declaration(s) for s in specs if not isinstance(s, WebSearchSpec)])
         assert _shape(harness.declared_tools(agent)) == expected, agent
     # Guards against a vacuous pass: a registry and a mesh both emptied would still agree,
     # and so would a registry and a backend that both ignored the switch.
     assert harness.declared_tools("Librarian")
-    analyst_tool = "get_reader_profile" if reader_profile else "get_user_trope_preferences"
+    analyst_tool = "get_user_trope_preferences" if position == "off" else "get_reader_profile"
     assert [d.name for d in harness.declared_tools("Analyst")] == [analyst_tool]
+    takes_genres = {
+        (agent, d.name)
+        for agent in ("Librarian", "Critic")
+        for d in harness.declared_tools(agent)
+        if "target_genres" in {p.name for p in d.parameters}
+    }
+    assert takes_genres == (
+        {
+            ("Librarian", "get_recommendation_candidates"),
+            ("Critic", "get_recommendation_candidates"),
+            ("Critic", "search_internal_database"),
+        }
+        if position == "genre_search"
+        else set()
+    )
 
 
-def test_2_each_agents_instruction_carries_its_prompt_file_text(harness: BackendHarness, reader_profile: bool) -> None:
-    rendered, other = (RENDERED_READER_PROFILE, RENDERED) if reader_profile else (RENDERED, RENDERED_READER_PROFILE)
+def test_2_each_agents_instruction_carries_its_prompt_file_text(harness: BackendHarness, position: str) -> None:
+    rendered = _POSITIONS[position][1]
     full_mesh_script(harness)
 
     outcome = _turn(harness)
@@ -120,8 +145,11 @@ def test_2_each_agents_instruction_carries_its_prompt_file_text(harness: Backend
     assert {r.agent for r in received} == set(rendered)
     for call in received:
         assert rendered[call.agent] in call.system_instruction, call.agent
-    analyst_calls = [call for call in received if call.agent == "Analyst"]
-    assert analyst_calls and all(other["Analyst"] not in call.system_instruction for call in analyst_calls)
+    # And not the text of another position.
+    for call in received:
+        for _settings, texts in _POSITIONS.values():
+            if texts[call.agent] != rendered[call.agent]:
+                assert texts[call.agent] not in call.system_instruction, call.agent
 
 
 def test_3_tools_see_the_reader_conversation_and_turn_everywhere(harness: BackendHarness) -> None:

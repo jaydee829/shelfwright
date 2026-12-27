@@ -14,6 +14,9 @@ import os
 # On: the Analyst reads the rating-aware reader profile (the tool ``get_reader_profile`` and
 # the prompt ``analyst_profile``) in place of the trope preference list (ADR-103).
 READER_PROFILE_SETTING = "CHAT_READER_PROFILE"
+# On, together with the reader profile: the catalog search can be asked for genres, and the
+# Analyst names them from the profile's rated genres (GH #334, ADR-112).
+GENRE_SEARCH_SETTING = "CHAT_GENRE_SEARCH"
 
 
 def switched_on(setting: str) -> bool:
@@ -24,3 +27,12 @@ def switched_on(setting: str) -> bool:
 def reader_profile_on() -> bool:
     """Whether the Analyst is built with the reader profile (``CHAT_READER_PROFILE=on``)."""
     return switched_on(READER_PROFILE_SETTING)
+
+
+def genre_search_on() -> bool:
+    """Whether the agents are built with genre search (``CHAT_GENRE_SEARCH=on``).
+
+    False whenever the reader profile is off, whatever the setting says: without the profile
+    the Analyst sees no genres to choose from (the owner's decision, 2026-12-26).
+    """
+    return reader_profile_on() and switched_on(GENRE_SEARCH_SETTING)

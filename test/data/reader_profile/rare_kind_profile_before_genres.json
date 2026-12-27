@@ -1,0 +1,185 @@
+{
+  "books_read": 48,
+  "books_rated": 46,
+  "basis": "ratings",
+  "tropes": [
+    {
+      "trope": "The Historical Misconception/Debunked Myth",
+      "books": 2,
+      "liked": 2,
+      "rated_low": 0
+    },
+    {
+      "trope": "The Rise and Fall",
+      "books": 2,
+      "liked": 2,
+      "rated_low": 0
+    },
+    {
+      "trope": "The Martyr / Death and Apotheosis",
+      "books": 2,
+      "liked": 2,
+      "rated_low": 0
+    },
+    {
+      "trope": "Sworn Brotherhood",
+      "books": 3,
+      "liked": 3,
+      "rated_low": 0
+    },
+    {
+      "trope": "Coexistence or Extinction Dilemma (Zero-Sum Conflict)",
+      "books": 2,
+      "liked": 1,
+      "rated_low": 0
+    },
+    {
+      "trope": "The Catalyst Year / Inciting Event",
+      "books": 2,
+      "liked": 2,
+      "rated_low": 0
+    },
+    {
+      "trope": "Hubris of the Creator",
+      "books": 5,
+      "liked": 1,
+      "rated_low": 3
+    },
+    {
+      "trope": "Battle Against Inner Demons",
+      "books": 2,
+      "liked": 2,
+      "rated_low": 0
+    },
+    {
+      "trope": "The Pioneer / Frontier Spirit",
+      "books": 3,
+      "liked": 2,
+      "rated_low": 1
+    },
+    {
+      "trope": "Foregone Conclusion / Retrospective Doom",
+      "books": 2,
+      "liked": 1,
+      "rated_low": 1
+    },
+    {
+      "trope": "Proto-World Building / Ur-Mythology",
+      "books": 2,
+      "liked": 1,
+      "rated_low": 1
+    },
+    {
+      "trope": "The Crucible / Trial by Fire",
+      "books": 2,
+      "liked": 2,
+      "rated_low": 0
+    },
+    {
+      "trope": "Internal Schism / Factionalism Among Former Allies",
+      "books": 5,
+      "liked": 4,
+      "rated_low": 1
+    },
+    {
+      "trope": "The Unsung Heroes",
+      "books": 3,
+      "liked": 3,
+      "rated_low": 0
+    },
+    {
+      "trope": "The Visionary Ahead of Their Time",
+      "books": 2,
+      "liked": 2,
+      "rated_low": 0
+    }
+  ],
+  "genres": [
+    {
+      "genre": "Fantasy",
+      "books": 28
+    },
+    {
+      "genre": "Science Fiction",
+      "books": 27
+    },
+    {
+      "genre": "Adventure",
+      "books": 26
+    },
+    {
+      "genre": "History",
+      "books": 21
+    },
+    {
+      "genre": "War",
+      "books": 20
+    },
+    {
+      "genre": "Space",
+      "books": 19
+    }
+  ],
+  "style": {
+    "books_tagged": 47,
+    "usual": {
+      "pacing": "Fast-Paced",
+      "prose_density": "Balanced",
+      "thematic_depth": "Weighty",
+      "humor": "Serious",
+      "emotional_distance": "Intimate",
+      "lexicon": "Everyday",
+      "world_building": "Immersive"
+    },
+    "tags": [
+      {
+        "tag": "Linear",
+        "books": 32,
+        "liked": 11,
+        "rated_low": 17
+      },
+      {
+        "tag": "Detailed Imagery",
+        "books": 18,
+        "liked": 13,
+        "rated_low": 4
+      },
+      {
+        "tag": "Suspenseful",
+        "books": 18,
+        "liked": 6,
+        "rated_low": 10
+      },
+      {
+        "tag": "Cinematic",
+        "books": 15,
+        "liked": 6,
+        "rated_low": 8
+      },
+      {
+        "tag": "Lyrical",
+        "books": 9,
+        "liked": 6,
+        "rated_low": 3
+      },
+      {
+        "tag": "Rotating POVs",
+        "books": 17,
+        "liked": 2,
+        "rated_low": 14
+      },
+      {
+        "tag": "Third-Person Limited",
+        "books": 17,
+        "liked": 2,
+        "rated_low": 13
+      },
+      {
+        "tag": "Single POV",
+        "books": 13,
+        "liked": 3,
+        "rated_low": 8
+      }
+    ]
+  }
+}

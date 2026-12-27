@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from agentic_librarian.agents import prompts
+from agentic_librarian.agents.genre_list import SEED_GENRES
 from agentic_librarian.style_vocab import prompt_store
 from agentic_librarian.style_vocab.prompt_store import PromptFileError, PromptStore
 
@@ -74,6 +75,13 @@ def test_the_public_names_are_the_current_renderings():
     assert prompts.render_chat_prompt("analyst_profile") == prompts.ANALYST_PROFILE_INSTRUCTION
     assert prompts.analyst_instruction(reader_profile=True) == prompts.ANALYST_PROFILE_INSTRUCTION
     assert prompts.analyst_instruction(reader_profile=False) == prompts.ANALYST_INSTRUCTION
+    assert prompts.render_chat_prompt("analyst_profile_genres") == prompts.ANALYST_PROFILE_GENRES_INSTRUCTION
+    assert (
+        prompts.analyst_instruction(reader_profile=True, genre_tags=SEED_GENRES)
+        == prompts.ANALYST_PROFILE_GENRES_INSTRUCTION
+    )
+    assert prompts.render_chat_prompt("critic_genres") == prompts.CRITIC_GENRES_INSTRUCTION
+    assert prompts.render_librarian("adk", genre_search=True) == prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION
     assert prompts.render_chat_prompt("explorer") == prompts.EXPLORER_INSTRUCTION
     assert prompts.render_chat_prompt("critic") == prompts.CRITIC_INSTRUCTION
     assert prompts.render_chat_prompt("critic_verdict") == prompts.CRITIC_VERDICT_INSTRUCTION
@@ -221,6 +229,95 @@ def test_the_profile_analyst_prompt_rules_an_entry_out_only_when_low_ratings_are
     ) in words
 
 
+# --- the three files of genre search (GH #334) ----------------------------------------------------------
+#
+# Appendix A of docs/superpowers/specs/2026-12-26-genres-in-candidate-search-design.md, as
+# (what the original says, what the copy says). Each copy is its original with exactly these
+# changes: edit one file of a pair and its test fails until the other follows.
+
+ANALYST_GENRES_CHANGES = [
+    (
+        "- genres says what the reader reads most, not what they liked.",
+        "- genres is counted like tropes. A genre the reader reads often can stand high although they rated it"
+        " low, so go by the counts: more liked than rated_low is a kind they enjoy.",
+    ),
+    (
+        "Respond with the structured fields tropes, styles, session_constraints.",
+        "Respond with the structured fields tropes, styles, genres, session_constraints.",
+    ),
+]
+ANALYST_GENRES_ADDED = """
+GENRES: in genres, name the kinds of book to look for, at most three, as exact tags from the
+list below. When the request names a kind ("a history book"), use that; if it is not on the
+list, write it in the user's words. When the request leaves the kind open, choose from the
+profile's genres with more liked than rated_low. If neither points to a kind, leave genres
+empty. Genres move matching books up and exclude nothing: never put a kind to avoid there.
+Genre tags:
+"""
+LIBRARIAN_GENRES_CHANGES = [
+    ("structured trope/style targets", "structured trope/style/genre targets"),
+    (
+        "read-status-tagged, novelty-balanced candidates plus a has_unread flag.",
+        "read-status-tagged, novelty-balanced candidates plus a has_unread flag. Pass the {analyst}'s genres as"
+        " target_genres, and any kind of book the user names. They move matching books up and exclude nothing.",
+    ),
+    (
+        "Give the {critic} the session constraints too",
+        "Give the {critic} the target genres and the session constraints too",
+    ),
+]
+CRITIC_GENRES_CHANGES = [
+    (
+        "with the target tropes and styles to get",
+        "with the target tropes, styles and genres (target_genres, also on 'search_internal_database') to get",
+    ),
+    (
+        "You may also use 'search_internal_database' for extra nuance.",
+        "You may also use 'search_internal_database' for extra nuance. in_wanted_genres marks a book of a kind the"
+        " reader wants; a book without it is not disqualified.",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("copy", "original", "changes", "added"),
+    [
+        ("analyst_profile_genres", "analyst_profile", ANALYST_GENRES_CHANGES, ANALYST_GENRES_ADDED + "{genre_tags}"),
+        ("librarian_genres", "librarian", LIBRARIAN_GENRES_CHANGES, ""),
+        ("critic_genres", "critic", CRITIC_GENRES_CHANGES, ""),
+    ],
+)
+def test_a_genre_search_prompt_is_its_original_with_only_the_approved_changes(copy, original, changes, added):
+    store = PromptStore(CHAT_PACKAGE)
+    before, after = store.load(original).body, store.load(copy).body
+    expected = _words(before)
+    for old, new in changes:
+        assert expected.count(old) == 1, old
+        expected = expected.replace(old, new)
+    assert _words(after) == _words(f"{expected} {added}")
+    assert store.load(copy).version == 1
+    # Same layout: every line the copy does not share sits at the prompt's indent, and the text
+    # ends the way the original does.
+    fresh = [line for line in after.splitlines() if line not in before.splitlines() and line != "{genre_tags}"]
+    assert fresh and all(line.startswith(" " * 12) and line == line.rstrip() for line in fresh)
+    assert max(len(line) for line in fresh) <= max(len(line) for line in before.splitlines())
+    assert (after[-1] == "\n") == (before[-1] == "\n")
+
+
+def test_the_genre_analyst_prompt_lists_the_genres_it_is_given():
+    rendered = prompts.analyst_instruction(reader_profile=True, genre_tags=("History", "Science Fiction"))
+    assert rendered.endswith("Genre tags:\n" + " " * 14 + "History, Science Fiction\n")
+    assert prompts.style_tag_list(indent=" " * 14) in rendered
+    seeded = prompts.ANALYST_PROFILE_GENRES_INSTRUCTION
+    assert seeded.endswith("Genre tags:\n" + " " * 14 + ", ".join(SEED_GENRES) + "\n")
+
+
+def test_genres_are_written_only_for_an_analyst_with_the_reader_profile():
+    """Without the profile there is no such prompt: genre search needs both switches."""
+    with pytest.raises(ValueError, match="reader profile"):
+        prompts.analyst_instruction(genre_tags=SEED_GENRES)
+
+
 # --- one Librarian file, two renderings ---------------------------------------------------------------
 
 
@@ -283,6 +380,9 @@ def test_adk_session_state_templating_sees_what_it_saw_before():
         prompts.EXPLORER_INSTRUCTION,
         prompts.CRITIC_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION,
         prompts.render_librarian("adk"),
+        prompts.ANALYST_PROFILE_GENRES_INSTRUCTION,
+        prompts.CRITIC_GENRES_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION,
+        prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION,
     ]
     for text in texts:
         assert adk_state_var.search(text) is None
@@ -293,7 +393,17 @@ def test_adk_session_state_templating_sees_what_it_saw_before():
 
 def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
     versions = prompts.chat_prompt_versions()
-    assert list(versions) == ["analyst", "analyst_profile", "explorer", "critic", "critic_verdict", "librarian"]
+    assert list(versions) == [
+        "analyst",
+        "analyst_profile",
+        "explorer",
+        "critic",
+        "critic_verdict",
+        "librarian",
+        "analyst_profile_genres",
+        "critic_genres",
+        "librarian_genres",
+    ]
     expected_text = {
         "analyst": prompts.ANALYST_INSTRUCTION,
         "analyst_profile": prompts.ANALYST_PROFILE_INSTRUCTION,
@@ -301,6 +411,9 @@ def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
         "critic": prompts.CRITIC_INSTRUCTION,
         "critic_verdict": prompts.CRITIC_VERDICT_INSTRUCTION,
         "librarian": prompts.render_librarian("adk"),
+        "analyst_profile_genres": prompts.ANALYST_PROFILE_GENRES_INSTRUCTION,
+        "critic_genres": prompts.CRITIC_GENRES_INSTRUCTION,
+        "librarian_genres": prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION,
     }
     store = PromptStore(CHAT_PACKAGE)
     for key, record in versions.items():
@@ -309,6 +422,14 @@ def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
         assert record.version == store.load(key).version
         assert record.text == expected_text[key]
         assert record.sha256 == _sha(record.text)
+
+
+def test_chat_prompt_versions_records_the_genre_list_it_is_given():
+    plain, given = prompts.chat_prompt_versions(), prompts.chat_prompt_versions(genre_tags=("History",))
+    assert given["analyst_profile_genres"].text == prompts.analyst_instruction(
+        reader_profile=True, genre_tags=("History",)
+    )
+    assert {name for name in plain if plain[name] != given[name]} == {"analyst_profile_genres"}
 
 
 def test_a_prompt_version_record_is_frozen():
@@ -395,7 +516,17 @@ def test_the_store_cli_checks_and_updates_another_package(tmp_path, monkeypatch,
 def test_every_chat_prompt_file_loads_through_importlib_resources():
     folder = resources.files(CHAT_PACKAGE).joinpath("prompt_files")
     on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
-    assert on_disk == ["analyst", "analyst_profile", "critic", "critic_verdict", "explorer", "librarian"]
+    assert on_disk == [
+        "analyst",
+        "analyst_profile",
+        "analyst_profile_genres",
+        "critic",
+        "critic_genres",
+        "critic_verdict",
+        "explorer",
+        "librarian",
+        "librarian_genres",
+    ]
     store = PromptStore(CHAT_PACKAGE)
     assert list(store.names()) == on_disk
     for name in on_disk:

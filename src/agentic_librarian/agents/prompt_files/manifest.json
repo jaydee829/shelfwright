@@ -5,8 +5,14 @@
   "analyst_profile": {
     "1": "37a6161a12fa1c5b9acec2e23a64dac74f703a618866bd39ec2061f279301cab"
   },
+  "analyst_profile_genres": {
+    "1": "25881a19c9f5418c12add0abd2cc73a2183d8302dd31ed8ffa4ad8753d4ad192"
+  },
   "critic": {
     "1": "b126cb7499d8869fd6b4568e2e9e09c00b792dc1be38f46418c10b96c4be2acc"
+  },
+  "critic_genres": {
+    "1": "af7973b2f8bdc02ec01f7918c2c50bfac8fd16949ab36636ee71de7073edbbec"
   },
   "critic_verdict": {
     "1": "ed4fb39ac0c105d7b3fc3d50110e61812248e2acd2fef62d7d65126fcfaa98d8"
@@ -19,5 +25,8 @@
     "2": "b505eb588b47d2ad7445d18d933bfd2116317edab608923e2e147e4e0bef1e79",
     "3": "7504f04b03903ff24f87402205a0479f9c3b46f87a98bd0138edb988b36e2c41",
     "4": "5999204aae38a5108590cbf6d6a10f7597013f06bcd4b52bdde7409daa2a860c"
+  },
+  "librarian_genres": {
+    "1": "306b392c3e01b60c3a31ee6a135b4de068e65dfc6d945d95d89432240d88f49b"
   }
 }

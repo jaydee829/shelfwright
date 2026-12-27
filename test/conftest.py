@@ -241,8 +241,9 @@ def _no_style_tags_prime_at_startup(monkeypatch):
 def _reader_profile_switch_off_by_default(monkeypatch):
     """GH #258: every test builds the chat agents with `CHAT_READER_PROFILE` unset, as
     production does, whatever the developer's environment or .env holds. Tests of the switch
-    set it themselves."""
+    set it themselves. The same for `CHAT_GENRE_SEARCH` (GH #334)."""
     monkeypatch.delenv("CHAT_READER_PROFILE", raising=False)
+    monkeypatch.delenv("CHAT_GENRE_SEARCH", raising=False)
 
 
 @pytest.fixture(autouse=True)
