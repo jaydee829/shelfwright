@@ -7508,7 +7508,7 @@ arm, genres as a filter, a map from tags to kinds.
 **Consequences / residuals (named limits):**
 - Nothing changes for readers until both switches are set, and they are not to be set in production
   before the eval's comparison and the owner's go-ahead.
-- **The eval does not know the switch yet**; its PR follows #324. Until then a configuration cannot
+- **The eval does not know the switch yet** (it does since ADR-113); its PR follows #324. Until then a configuration cannot
   set it, and a run with both variables in its environment would use genre search unrecorded and
   with the seed list: the eval's opener does not load the genre list (`genre_list.load_strict()`
   is there for it, and `read_genres(session)` for the template's). `chat_prompt_versions()` lists
@@ -7531,3 +7531,137 @@ arm, genres as a filter, a map from tags to kinds.
   Postgres: the statements, the fold, the scores and the exclusion cases
   (`test_genre_search_db.py`). No model was called: whether the Analyst names good genres, and
   whether they survive the Librarian's copy, is the eval's question.
+
+### ADR-113: The eval can measure genre search: the switch is a setting it knows and refuses without the reader profile, with a configuration whose base is the reader profile, three more cases, two checks for the wanted kind and three counts (2026-12-27)
+
+Numbering: ADR-112 is the highest on main when written; no open PR holds another.
+
+**Context:**
+- GH #334. ADR-112 put genres in the catalog search behind `CHAT_GENRE_SEARCH` and left the
+  eval's side out. The design (PR #335, "How it is measured") names what the eval needs.
+- The owner's criterion for switching it on (2026-12-26, question 6), not changed here: the three
+  `rare_kind` cases pass in most repeats, the `rated_low` cases are not worse, and no other code
+  scorer is worse beyond noise. Compared: the reader profile with genre search against the reader
+  profile alone, on one revision. The ceiling is $9 a side, $18 for both (question 10).
+- The comparison before this one could not have met its first pass mark whatever happened, and
+  that was seen after it was paid for (ADR-108). So this one's rows were worked out first.
+- Nothing in this change calls a model. The runs are a separate step that the owner approves.
+
+**Decision:**
+- **The switch.** `CHAT_GENRE_SEARCH` is in `evals/constants.AMBIENT_SETTINGS` (a configuration may
+  set it, every run logs `env.CHAT_GENRE_SEARCH`) and in `evals/config.CHAT_SWITCHES` (a run with it
+  only in the environment is refused). A configuration with genre search on and the profile not on is
+  refused when it is read, so before any estimate or charge: the agents would ignore the switch and
+  the run would be a baseline under another name (question 9).
+- **The configuration** `evals/configs/genre-search.toml` is `reader-profile.toml` plus the switch.
+  Its base must be run with `--role base`: `run` gives that role by itself only to `baseline`.
+- **The genre list is never the seed.** With genre search on, the eval's opener loads the run
+  database's list (`genre_list.load_strict`) and raises when it cannot. It does so once per run
+  database, not on every turn: a genre is listed from five works up and 16 genres of the template
+  are on four, so a book a case adds could lengthen the list in the middle of a run. `run_suite`
+  records the nine chat prompts with the template's own list, whichever way the switch is set, so
+  the two sides do not differ in a prompt neither changed.
+- **The wanted kind** is a field of a case, `picks.must_have_genres`. A pick is of the kind when it
+  has one of those genres and none of the step's `must_not_have_genres`. Two scorers judge it, both
+  better when higher:
+  - `wanted_kind_in_picks`, pass or fail: more than half of the picks. **This is not the design's
+    "at least one pick".** On the nine recorded repeats of the three cases with the profile on (the
+    base of this comparison; runs of `reader-profile-1`), a pick with a wanted genre was there in
+    nine of nine. That check stands at 100% before anything changes.
+  - `wanted_kind_share`, the share of the picks, which also sees a gain of one book.
+- **Three counts**, with no better or worse: `genres_to_search` and `critic_genres_to_search` (the
+  share of each agent's searches that named a genre) and `candidates_in_wanted_genres` (the share
+  of the books those searches returned that carry one). They tell a search that did not help from
+  one that was never asked.
+- **Three more cases**, open requests from the same made-up reader, `book_club_rare_kind`. The set
+  is 65 cases and 79 message steps (hash `9ca59891d040`). All six of the reader's cases state the
+  wanted kind and carry the tag `wanted_kind`; the tag `rare_kind` stays on the owner's three.
+- **The preflight** also shows the profile with its genres rated, the genres the Analyst may name,
+  and which of the reader's own books are of the wanted kind. It reports a problem when the kind is
+  not on the list, or not liked in the profile.
+
+**What the comparison can show, worked out before any run** (`compare.paired_difference` on the
+rows as shipped; a unit test holds the first two):
+- **The row of the wanted kind holds the six cases alone.** Three of them must rise and none fall
+  for the row to read "better"; two read "within noise". The size of the gain does not matter then:
+  one repeat in three, two in three and three in three read the same. If one case falls by a third,
+  three must rise all the way, or four by two thirds. With the owner's three cases alone there
+  would be no interval at all (five are needed): that is why cases were added.
+- **`constraints_in_picks` holds 17 cases**, of which these six can rise. Four must rise and none
+  fall. The seven `rated_low` cases sit in the same row, so a gain on some can hide a loss on
+  others, and three of them falling by two thirds reads "within noise". Read `rated_low` by its tag
+  in `report`, not from this row.
+- **How likely "better" is**, by simulation. The base's picks were drawn at random from the
+  candidate lists the recorded searches returned, the other side's from the lists the same searches
+  return with History named. (Random is close to what happened: 9 picks of the kind recorded, 9.6
+  expected.) The lists come from replaying, on the template and read-only, the recorded searches
+  that had trope targets alone, all of them names of stored tropes, whose embeddings were used;
+  without genres the replay gave exactly the recorded books. 400 to 500 simulated comparisons each:
+
+| Row | 5 cases | 6 cases (as shipped) |
+|---|---|---|
+| `wanted_kind_share` | 95% | 98% |
+| `wanted_kind_in_picks` | 82% | 88% |
+| `constraints_in_picks` (with the eleven other cases unmoved) | 8% | 9%, or 30% if every pick is one the search marked as wanted |
+| `wanted_kind_share` when genres reach half of the searches | 51% | 58% |
+| `wanted_kind_share` when nothing changed (a false "better") | 7% | 7% |
+
+- **The owner's criterion depends on which check says a `rare_kind` case passed, and he has not
+  been asked.** On the base side, the nine recorded repeats:
+
+| Check | Base today | Three cases pass in two of three repeats, simulated |
+|---|---|---|
+| `constraints_in_picks`: no pick is science fiction or fantasy | 0 of 9 | 0%, or 13% if every pick is one the search marked as wanted |
+| `wanted_kind_in_picks`: most picks are history | 3 of 9 (all the hold-out case) | about 45%, or 96% |
+
+  The first is the only check these cases had when he set the criterion. It asks that all three
+  picks be clear, while with genres named 4 to 9 of the 10 candidates are; a fantasy novel filed
+  under History (*A Bond Undone*) is in every list, and first in half of them. Reading the criterion
+  on it makes a failure close to certain, even if genre search does what it was built for.
+- **The `rated_low` cases may well get worse, through the search and not only through the check.**
+  The same replay for the two readers who rated their most-read kind low, with the genres their
+  profile likes:
+
+| Reader (searches replayed) | Candidates of the low-rated kind, no genres | With genres |
+|---|---|---|
+| `book_club_romantasy` (9), Mystery, Thriller and Crime | 5 of 76 | 4 of 90 |
+| `book_club_sff` (5 of 9), Mystery and Thriller | 6 of 36 | 23 of 50 |
+
+  Naming Mystery or Thriller lifts every book with that tag, and 75 of the 198 Thriller works also
+  carry a fantasy or science fiction genre: for `book_club_sff`, who rated both low, urban fantasy
+  detectives rise to the top. Twenty of the 23 are such books; three are thrillers also filed under
+  Fantasy, which is the check's error. The other four of that reader's searches used style targets
+  and were not replayed. The lists, not the picks, were measured: the agents may still pass those
+  books over.
+  On the base side these three cases passed in 7 of 9.
+
+**Consequences / residuals (named limits):**
+- **The replays point to "do not switch on"**, by the second part of the criterion if not by the
+  first. A change that would remove the cause was replayed and is not built: not lifting a wanted
+  book that also carries a genre the reader's profile rates low. It gave 4 of 50 for
+  `book_club_sff` in place of 23, left the first reader as it is, and did no harm to the rare kind
+  (58 history books clear of fantasy and science fiction in 80 candidates,
+  against 56). It removes no book, so it keeps to the owner's rule that genres only move books. It
+  changes `mcp.server.search_catalog`, so it is his decision and a change of its own.
+- **The gain rests on one made-up reader.** Six requests from one reader show that the result
+  holds over ways of asking, not over readers. A second reader whose liked kind is rare was looked
+  for and not found: outside history, the made-up personas share at most 13 books of any kind that is
+  rare without a fantasy or science fiction genre (literary, contemporary and classics together).
+- The simulation assumes what it could not measure: that the Analyst names History, that the
+  Librarian passes it on, and that targets stay as they were. `genres_to_search` says which failed.
+- **A re-read counts.** Two or three history books this reader finished over two years ago are in
+  each list of the open requests. Offering one is allowed, and counts as the wanted kind.
+- `candidates_in_wanted_genres` and the two search counts say nothing on the base side.
+- An interval over six cases calls a change "better" about 7 times in 100 when nothing changed,
+  where 2.5 is what the percentages suggest.
+- **Cost by the suite's own estimate:** $8.95 a side, $17.89 for both, under the $9 cap and the $18
+  ceiling. A fourth new case would have broken both. A first look at the six `wanted_kind` cases is
+  $0.29 a side on top. The last comparison estimated $17.01 and cost $5.91.
+- **Nothing needs seeding.** The reader and their hold-out variant are in the local template.
+- Executed locally, no model called: the unit tests of the files touched; `librarian-eval cases
+  check`; `readers preflight` on the template for `book_club_rare_kind`, `book_club_romantasy` and
+  `book_club_sff` (no `PROBLEM`; for the first, 19 of 19 liked books are of the wanted kind and 0 of
+  24 rated low; the profile likes History and Nonfiction, the Analyst's list has 71 names); the
+  replays and the simulation, by scripts that are not in the repository; the new scorers on the
+  recorded traces of that made-up reader. CI only: the preflight's statements
+  (`test_reader_profile_db.py`). Not executed anywhere: any run with genre search on.

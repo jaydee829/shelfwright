@@ -815,7 +815,8 @@ every run records `env.CHAT_READER_PROFILE`, and `run` refuses to start when it 
 environment but not in the configuration (when started as `librarian-eval`, which loads `.env`
 first; called from Python as `main([...])` it does not, for this switch as for the other three). Its candidate configuration is
 `evals/configs/reader-profile.toml`. What the comparison needs is under "Reader profile for the
-Analyst" below.
+Analyst" below. `CHAT_GENRE_SEARCH` (ADR-112) is known the same way (ADR-113), and a configuration
+that sets it without the profile is refused; see "Genre search" below.
 
 A third evaluation-only switch, `CHAT_INTERACTIONS_API`, puts the Librarian's model on Gemini's
 Interactions API (`Gemini(use_interactions_api=True)`; the specialists are unchanged). **It is honoured
@@ -962,12 +963,11 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   (`book_club_romantasy` and `book_club_sff`, who each rated their most-read kind low, on two
   different pairs of kinds, and `rates_nothing`, `rates_all_five`, `ten_books`,
   `three_to_five`, `rates_one_in_ten`, who must not get worse, and `book_club_rare_kind`, whose
-  three cases (tag `rare_kind`) are expected to fail on both sides until the search can target
-  genres); fifteen cases
+  cases are the genre-search comparison's, "Genre search" below); fifteen cases
   (`evals/cases/ratings.toml` and `generic.toml`; tags `rated_low` (seven) and `ratings`);
   four scorers (`no_unasked_exclusions`, `analyst_consulted`, `reader_profile_read`,
   `styles_to_search`; what each cannot tell is in `evals/cases/README.md`); and the free look
-  `librarian-eval readers preflight` (`evals/preflight.py`). The case set is 62 cases, 76
+  `librarian-eval readers preflight` (`evals/preflight.py`). The case set of that comparison was 62 cases, 76
   message steps, hash `ddcb76043e20`. Both comparison configurations cap a run at $9 (the
   owner's approval of 2026-12-26; ADR-108).
 - **The comparison `reader-profile-1` ran on 2026-12-26** from `5f94d53` (ADR-108 has the
@@ -1067,7 +1067,42 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   (unit), `test/integration/test_genre_search_db.py` (CI). `test/unit/search_harness.py` runs the
   real search without a database. Snapshots: `test/data/chat/adk_mesh_declarations_genre_search.json`
   and, frozen from before the change, `search_statements_before_genres.json`.
-- **Not built yet**: the eval's side of the switch (after PR #324).
+- **The eval's side (ADR-113)**: `evals/configs/genre-search.toml` (`reader-profile.toml` plus the
+  switch; refused without the profile); six cases tagged `wanted_kind`, all from the made-up reader
+  `book_club_rare_kind` (the owner's three keep the tag `rare_kind`); the case field
+  `must_have_genres` with the scorers `wanted_kind_in_picks` and `wanted_kind_share`; three counts
+  (`genres_to_search`, `critic_genres_to_search`, `candidates_in_wanted_genres`). The case set is 65
+  cases, 79 message steps, hash `9ca59891d040`. What each cannot tell is in `evals/cases/README.md`.
+- **The comparison has not run.** Before it is paid for, the owner has two things to settle
+  (ADR-113): which check says a `rare_kind` case passed, and whether to change the search first,
+  because a replay shows genres lifting the low-rated kind for `book_club_sff`. Then, each step with
+  the owner's go-ahead, every command as `uv run librarian-eval` (from the host with
+  `POSTGRES_HOST=localhost` when `.env` names the compose host):
+  1. Nothing to seed: the reader and their hold-out variant are in the local template. A template
+     built since needs `readers seed` and `readers holdout` first.
+  2. Free: `readers preflight --reader book_club_rare_kind`, then `book_club_romantasy` and
+     `book_club_sff`. No line may start with `PROBLEM`. For the first, "Genres liked more often than
+     rated low" must hold History, and "Of the wanted kind" must read 19 of 19 books liked and 0 of 24
+     rated low. For the other two, read the same line: those are the genres that will be lifted.
+  3. Neither switch may be in the environment or `.env`: both are set by the configurations, and
+     `run` refuses a stray one.
+  4. `cases check` (the hash above), `git status --short` (must print nothing) and `git rev-parse
+     --short HEAD`: every run below starts from that one clean commit.
+  5. The first look, estimate $0.29, on the genre side alone, since the other side is known from
+     `reader-profile-1`: `run --config evals/configs/genre-search.toml --cases wanted_kind --repeats 1`.
+     Then `report <run id>`: `genres_to_search` must be well above 0, or the genres never reached the
+     search and the comparison would measure nothing. Read which genres were named in the rationale,
+     and open one trace: the Analyst's answer has `genres`, and each candidate `in_wanted_genres`.
+  6. The comparison, estimate $8.95 a side, $17.89 for both, under the $9 cap: `run --config
+     evals/configs/reader-profile.toml --comparison genre-search-1 --role base`, then `run --config
+     evals/configs/genre-search.toml --comparison genre-search-1`. **`--role base` is needed**: without
+     it that run is tagged a candidate and `compare` finds no base. Nothing is edited in between.
+  7. `report <the run ids>`, `judge` and `compare --comparison genre-search-1`. The sides must differ in
+     `settings.CHAT_GENRE_SEARCH`, `env.CHAT_GENRE_SEARCH` and the configuration's name, nothing else.
+  8. Read it against the owner's criterion: the three `rare_kind` cases under "Tag: rare_kind" of each
+     side's report; the seven `rated_low` cases under their tag, and not from the
+     `constraints_in_picks` row, where a gain on the first can hide a loss on them; every other code
+     scorer from the comparison's table. The row to read for the gain itself is `wanted_kind_share`.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

@@ -1234,3 +1234,14 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/258
 - **Notes**: The result is in ADR-108 and the switch in key_facts.md ("Reader profile for the
   Analyst"). A reader whose liked kind is rare in the catalog is not helped; that is GH #334's part.
+
+### 2026-12-27 - GH #334: genres in the catalog search, and the eval's side of it (ADR-112, ADR-113)
+- **Status**: The search merged behind `CHAT_GENRE_SEARCH`, off in production (#336). The eval's side
+  is in review (branch `feat/334-eval-genre-search`). No run has been made or paid for.
+- **Description**: The eval knows the switch and refuses it without the reader profile, has a
+  configuration whose base is the reader profile, three more cases, two checks for the kind a reader
+  wants, three counts of genres reaching the search, and shows the rated genres in the preflight.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/334
+- **Notes**: What the comparison can show was worked out first (ADR-113). Two things wait for the
+  owner: which check says a `rare_kind` case passed, and whether the search should stop lifting books
+  that also carry a genre the reader rated low, which a free replay shows it does for one reader.
