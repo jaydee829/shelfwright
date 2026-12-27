@@ -315,12 +315,15 @@ Every one of the six carries two checks on the picks:
   harder to see.
   - `wanted_kind_in_picks`, pass or fail: more than half of the picks have a wanted genre and none
     of `must_not_have_genres`. "At least one" was the design's wording and is not used: with the
-    reader profile on and no genre search, a pick with a wanted genre was there in all nine
-    recorded repeats, in three of them only as a fantasy novel the catalog also files under History.
+    reader profile on and no genre search, one such pick was there in 6 of 9 recorded repeats, most
+    picks in 3 of 9, and one history book beside two of the kind rated low is not what the reader
+    wants.
   - `wanted_kind_share`, a rate: the share of the picks that are of the kind. It sees a gain of one
     book that does not turn the verdict, so it is the row to read for an interval.
-  - *Limit:* both read the catalog's genres. About half of the works filed under History are
-    novels; one without a science fiction or fantasy genre passes.
+  - *Limits:* a pass can hold one science fiction or fantasy novel in three picks. And both read the
+    catalog's genres, where about half of the works filed under History are novels: a crime novel
+    filed there counts as the kind (*The Cuckoo's Calling*), and so does a book filed under Juvenile
+    Nonfiction alone. Which of the two checks decides the owner's criterion is open (ADR-113).
 
 Three counts say whether the genres arrived. A comparison shows them as higher or lower, never
 better or worse. Which genres were named is in the rationale, for made-up readers only.

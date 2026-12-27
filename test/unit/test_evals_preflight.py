@@ -349,9 +349,14 @@ def test_preflight_exits_1_when_the_wanted_kind_is_missing_where_the_analyst_wou
     assert "PROBLEM: none of them is of the wanted kind (history, biograph, nonfiction)" in out
     assert "Of the wanted kind: 0 of 0 books liked, 0 of 1 books rated low, 0 of 0 other books" in out
 
-    wired["genres"] = ("History", "Mystery")
+    # Either half alone is enough to refuse: here the profile is right and the list is not.
     liked = {"genre": "History", "books": 21, "liked": 19, "rated_low": 1}
     wired["rated"] = dict.fromkeys((READER_ID, VARIANT_ID), {**_RATED, "genres": [liked]})
+    assert cli.main(["readers", "preflight", "--reader", WANTS_HISTORY]) == 1
+    out = capsys.readouterr().out
+    assert out.count("PROBLEM") == 1 and "PROBLEM: none of them is of the wanted kind" in out
+
+    wired["genres"] = ("History", "Mystery")
     assert cli.main(["readers", "preflight", "--reader", WANTS_HISTORY]) == 0
     assert "PROBLEM" not in capsys.readouterr().out
 

@@ -494,12 +494,12 @@ def wanted_kind_in_picks(record: CaseRecord, case: Case) -> Score:
     """Most of the presented books (more than half) are of the kind ``must_have_genres`` names.
 
     What the kind is, ``of_wanted_kind`` says. Judged in the steps that state it, each on its own
-    picks. Most, and not at least one: without genre search a pick with a wanted genre was there
-    in all nine recorded repeats of the shipped cases (reader profile on, ADR-113), so a check for
-    one could not show that genre search helps.
+    picks. Most, and not at least one: one history book beside two of the kind the reader rated low
+    is not what they want, and without genre search one was there in 6 of the 9 recorded repeats of
+    the shipped cases, most in 3 (reader profile on, ADR-113).
 
-    Limit: it reads the catalog's genres. A novel filed under History passes, and a history book
-    also filed under Fantasy fails.
+    Limits: a pass can hold one book of the unwanted kind in three. It reads the catalog's genres, so
+    a novel filed under History passes, and a history book also filed under Fantasy fails.
 
     Args:
         record: What the case did.
