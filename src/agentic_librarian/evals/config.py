@@ -52,12 +52,16 @@ _RESERVED_SETTINGS = frozenset({"DATABASE_URL", *MODEL_SETTINGS.values()})
 # (CHAT_INTERACTION_API) would otherwise run a comparison's candidate arm as a second baseline.
 KNOWN_SETTINGS: frozenset[str] = frozenset(AMBIENT_SETTINGS)
 # The chat switches a comparison is about: a run refuses one set only in the environment.
-# CHAT_READER_PROFILE is agents/switches.READER_PROFILE_SETTING (GH #258); a test ties the two.
+# The last two are agents/switches.READER_PROFILE_SETTING (GH #258) and GENRE_SEARCH_SETTING
+# (GH #334); tests tie the names, since this module may not import the agents package.
+READER_PROFILE_SWITCH = "CHAT_READER_PROFILE"
+GENRE_SEARCH_SWITCH = "CHAT_GENRE_SEARCH"
 CHAT_SWITCHES: tuple[str, ...] = (
     "CHAT_CRITIC_VERDICT",
     "CHAT_EXPLORER_LIST",
     "CHAT_INTERACTIONS_API",
-    "CHAT_READER_PROFILE",
+    READER_PROFILE_SWITCH,
+    GENRE_SEARCH_SWITCH,
 )
 
 # Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike
@@ -80,6 +84,11 @@ LEDGER_LOCK_POLL_SECONDS = 0.05
 
 class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
+
+
+def _switched_on(settings: Mapping[str, str], switch: str) -> bool:
+    """Whether the agents would read ``switch`` as on (``agents/switches.switched_on``'s rule)."""
+    return settings.get(switch, "").strip().lower() == "on"
 
 
 class EvalConfig(_Strict):
@@ -135,6 +144,12 @@ class EvalConfig(_Strict):
         if unknown:
             raise EvalInputError(
                 f"unknown setting {', '.join(unknown)}; the known settings are {', '.join(sorted(KNOWN_SETTINGS))}"
+            )
+        if _switched_on(self.settings, GENRE_SEARCH_SWITCH) and not _switched_on(self.settings, READER_PROFILE_SWITCH):
+            # The owner's decision (GH #334, 2026-12-26): genre search works only with the profile.
+            raise EvalInputError(
+                f'{GENRE_SEARCH_SWITCH} needs {READER_PROFILE_SWITCH} = "on" in the same configuration: without it'
+                " the agents ignore genre search, and the run would be a baseline under another name"
             )
         return self
 

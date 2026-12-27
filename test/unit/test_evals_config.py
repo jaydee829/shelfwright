@@ -140,6 +140,7 @@ def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
         "CHAT_EXPLORER_LIST",
         "CHAT_INTERACTIONS_API",
         "CHAT_READER_PROFILE",
+        "CHAT_GENRE_SEARCH",
     }
     # A switch a run refuses when stray must also be one a configuration may set and a run records.
     assert set(CHAT_SWITCHES) <= set(suite.AMBIENT_SETTINGS)
@@ -171,8 +172,64 @@ def test_a_configuration_that_sets_the_reader_profile_switch_turns_it_on_for_the
     assert switches.reader_profile_on() is True
 
 
+# The agents ignore genre search without the reader profile, so a configuration carries both.
+_BESIDE = {"CHAT_GENRE_SEARCH": {"CHAT_READER_PROFILE": "on"}}
+
+
 @pytest.mark.parametrize(
-    "switch", ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE"]
+    ("genres", "profile"),
+    [("on", "on"), (" ON ", "On"), ("on", None), ("on", "off"), ("On", "true"), ("on", ""), ("off", None), ("", None)],
+)
+def test_a_configuration_asking_for_genre_search_loads_only_when_the_agents_would_use_it(
+    monkeypatch: pytest.MonkeyPatch, genres: str, profile: str | None
+) -> None:
+    """The owner's rule (GH #334, question 9): with the profile off the agents ignore the switch,
+    and the run would be a plain baseline under another name."""
+    from agentic_librarian.agents import switches
+
+    settings = {"CHAT_GENRE_SEARCH": genres, **({} if profile is None else {"CHAT_READER_PROFILE": profile})}
+    for name in ("CHAT_GENRE_SEARCH", "CHAT_READER_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    asked, used = switches.switched_on("CHAT_GENRE_SEARCH"), switches.genre_search_on()
+
+    if asked and not used:
+        with pytest.raises(EvalInputError, match="CHAT_GENRE_SEARCH needs CHAT_READER_PROFILE"):
+            _config(settings=settings)
+    else:
+        assert _config(settings=settings).settings == settings
+
+
+def test_a_configuration_file_with_genre_search_and_no_profile_is_refused_when_it_is_read(tmp_path: Path) -> None:
+    text = (REPO_ROOT / "evals" / "configs" / "genre-search.toml").read_text(encoding="utf-8")
+    assert 'CHAT_READER_PROFILE = "on"' in text
+    alone = tmp_path / "alone.toml"
+    alone.write_text(text.replace('CHAT_READER_PROFILE = "on"', ""), encoding="utf-8")
+
+    with pytest.raises(EvalInputError, match="CHAT_GENRE_SEARCH needs CHAT_READER_PROFILE"):
+        load_config(alone)
+
+
+def test_the_genre_search_switch_is_the_setting_the_agents_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.agents import switches
+    from agentic_librarian.evals.config import CHAT_SWITCHES, KNOWN_SETTINGS
+
+    assert switches.GENRE_SEARCH_SETTING == "CHAT_GENRE_SEARCH"
+    assert switches.GENRE_SEARCH_SETTING in KNOWN_SETTINGS and switches.GENRE_SEARCH_SETTING in CHAT_SWITCHES
+    for setting in (*MODEL_SETTINGS.values(), "CHAT_READER_PROFILE", "CHAT_GENRE_SEARCH", "ADK_MAX_LLM_CALLS"):
+        monkeypatch.setenv(setting, "")  # monkeypatch restores what was there
+    monkeypatch.setenv("WEB_FALLBACK_MODE", "")
+
+    apply_config(load_config(REPO_ROOT / "evals" / "configs" / "reader-profile.toml"))
+    assert switches.reader_profile_on() is True and switches.genre_search_on() is False
+    apply_config(load_config(REPO_ROOT / "evals" / "configs" / "genre-search.toml"))
+    assert switches.reader_profile_on() is True and switches.genre_search_on() is True
+
+
+@pytest.mark.parametrize(
+    "switch",
+    ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE", "CHAT_GENRE_SEARCH"],
 )
 def test_a_stray_chat_switch_is_refused_by_name_and_a_configured_one_is_not(switch: str) -> None:
     from agentic_librarian.evals.config import refuse_stray_switches
@@ -187,7 +244,7 @@ def test_a_stray_chat_switch_is_refused_by_name_and_a_configured_one_is_not(swit
     with pytest.raises(EvalInputError, match=switch):
         refuse_stray_switches(_config(), {switch: "off"})
 
-    refuse_stray_switches(_config(settings={switch: "on"}), {switch: "anything"})
+    refuse_stray_switches(_config(settings={switch: "on", **_BESIDE.get(switch, {})}), {switch: "anything"})
     refuse_stray_switches(_config(), {})
 
 
@@ -210,6 +267,7 @@ def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) 
         "explorer-list.toml",
         "interactions.toml",
         "reader-profile.toml",
+        "genre-search.toml",
     }
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
@@ -661,7 +719,12 @@ def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
     return found
 
 
-def test_each_candidate_config_differs_from_baseline_in_one_thing() -> None:
+# What each candidate is compared with, where that is not the baseline: genre search needs the
+# reader profile, so its base is the profile alone (GH #334, question 6).
+_COMPARED_WITH = {"genre-search.toml": "reader-profile.toml"}
+
+
+def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
     baseline = load_config(CONFIGS_DIR / "baseline.toml")
     candidates = sorted(p for p in CONFIGS_DIR.glob("*.toml") if p.name != "baseline.toml")
     assert {p.name for p in candidates} == {
@@ -669,11 +732,12 @@ def test_each_candidate_config_differs_from_baseline_in_one_thing() -> None:
         "explorer-list.toml",
         "interactions.toml",
         "reader-profile.toml",
+        "genre-search.toml",
     }
     for path in candidates:
-        candidate = load_config(path)
+        candidate, base = load_config(path), load_config(CONFIGS_DIR / _COMPARED_WITH.get(path.name, "baseline.toml"))
         assert candidate.name == path.stem != baseline.name, path.name
-        assert len(_differences(candidate, baseline)) == 1, (path.name, _differences(candidate, baseline))
+        assert len(_differences(candidate, base)) == 1, (path.name, _differences(candidate, base))
 
 
 def test_the_candidates_change_what_their_names_say() -> None:
@@ -686,15 +750,19 @@ def test_the_candidates_change_what_their_names_say() -> None:
     assert load_config(CONFIGS_DIR / "interactions.toml").settings["CHAT_INTERACTIONS_API"] == "on"
     assert _differences(load_config(CONFIGS_DIR / "reader-profile.toml"), baseline) == ["settings.CHAT_READER_PROFILE"]
     assert load_config(CONFIGS_DIR / "reader-profile.toml").settings["CHAT_READER_PROFILE"] == "on"
+    profile, genres = (load_config(CONFIGS_DIR / f"{name}.toml") for name in ("reader-profile", "genre-search"))
+    assert _differences(genres, profile) == ["settings.CHAT_GENRE_SEARCH"]
+    assert genres.settings["CHAT_GENRE_SEARCH"] == "on" and genres.max_usd == profile.max_usd == 9.0
 
 
-def test_the_reader_profile_candidate_costs_and_caps_what_the_baseline_does() -> None:
+@pytest.mark.parametrize(("name", "base"), [("reader-profile", "baseline"), ("genre-search", "reader-profile")])
+def test_a_candidate_costs_and_caps_what_its_base_does(name: str, base: str) -> None:
     """Both arms of the comparison run the same cases under the same cap, at the same estimate."""
     from agentic_librarian.evals.cases import load_cases
     from agentic_librarian.evals.personas import load_personas
 
-    baseline = load_config(CONFIGS_DIR / "baseline.toml")
-    candidate = load_config(CONFIGS_DIR / "reader-profile.toml")
+    baseline = load_config(CONFIGS_DIR / f"{base}.toml")
+    candidate = load_config(CONFIGS_DIR / f"{name}.toml")
     personas = load_personas(REPO_ROOT / "evals" / "personas")
     cases = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
     prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
@@ -722,4 +790,4 @@ def test_the_baseline_leaves_both_chat_switches_unset() -> None:
     settings = load_config(CONFIGS_DIR / "baseline.toml").settings
     assert "CHAT_CRITIC_VERDICT" not in settings and "CHAT_EXPLORER_LIST" not in settings
     assert "CHAT_INTERACTIONS_API" not in settings
-    assert "CHAT_READER_PROFILE" not in settings
+    assert "CHAT_READER_PROFILE" not in settings and "CHAT_GENRE_SEARCH" not in settings

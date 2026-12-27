@@ -22,6 +22,7 @@ from agentic_librarian.evals.personas import load_personas
 
 _REPO = Path(__file__).resolve().parents[2]
 READER = "book_club_romantasy"
+WANTS_HISTORY = "book_club_rare_kind"
 CHECK = preflight.PicksCheck(
     case_ids=("c1", "c2"),
     genres=("romance", "romant"),
@@ -64,6 +65,11 @@ def test_picks_checks_are_the_distinct_checks_of_the_readers_cases() -> None:
     )
     assert second.genres == ("fantasy", "science fiction", "space opera")
     assert second.tropes == ("Aliens", "First Contact", "AI Consciousness")
+    assert rated_low.wanted == second.wanted == ()
+    # The cases that state a wanted kind are one check with the kind in it (GH #334).
+    (history,) = preflight.picks_checks(cases, WANTS_HISTORY)
+    assert len(history.case_ids) == 6 and history.wanted == ("history", "biograph", "nonfiction")
+    assert history.genres == second.genres and history.tropes == second.tropes
     # A reader whose cases check no pick attribute has nothing to look at.
     assert preflight.picks_checks(cases, "rates_nothing") == []
     # Two steps of one case with the same fragments are one check.
@@ -138,6 +144,32 @@ def test_a_check_with_style_fragments_says_they_are_not_looked_at() -> None:
     )
 
 
+def test_shelf_lines_say_which_of_the_readers_own_books_count_as_the_wanted_kind() -> None:
+    """The check for the kind the reader wants must take the books they liked and none they rated
+    low; each book that goes the other way is named, with what is stored for it."""
+    check = preflight.PicksCheck(("c1",), ("fantasy",), (), (), wanted=("history", "biograph"))
+    shelf = [
+        _book("Liked History", 5, ("History", "War")),
+        _book("Liked But Filed Elsewhere", 4, ("Politics",)),
+        _book("Liked But Also Fantasy", 5, ("History", "Fantasy")),
+        _book("Low Fantasy", 1, ("Fantasy",)),
+        _book("Low But Counts", 2, ("Biography",)),
+        _book("Never Rated", None, ("History",)),
+    ]
+
+    lines = preflight.shelf_lines(shelf, level=3.0, check=check, approved_tropes=[])
+    text = "\n".join(lines)
+
+    assert "wanted genres history, biograph" in lines[0]
+    assert "Of the wanted kind: 1 of 3 books liked, 1 of 2 books rated low, 1 of 1 other books" in text
+    assert "liked, not of the kind: 'Liked But Filed Elsewhere' (rated 4): genres Politics" in text
+    assert "liked, not of the kind: 'Liked But Also Fantasy' (rated 5): genres History, Fantasy" in text
+    assert "rated low, of the kind: 'Low But Counts' (rated 2): genres Biography" in text
+    assert "of the kind: 'Liked History'" not in text and "of the kind: 'Low Fantasy'" not in text
+    # A check with no wanted kind says nothing about one.
+    assert "wanted" not in "\n".join(preflight.shelf_lines(shelf, level=3.0, check=CHECK, approved_tropes=[]))
+
+
 def test_a_title_outside_ascii_is_escaped_so_any_terminal_can_print_it() -> None:
     shelf = [_book("Clémence", 1, ("Fantasy",), ())]
     text = "\n".join(preflight.shelf_lines(shelf, level=3.0, check=CHECK, approved_tropes=[]))
@@ -156,8 +188,68 @@ _PROFILE = {
 }
 
 
+# The same reader's profile with genre search on: its genres are rated as its tropes are.
+_RATED = {
+    **_PROFILE,
+    "genres": [
+        {"genre": "Mystery", "books": 20, "liked": 19, "rated_low": 0},
+        {"genre": "Romantasy", "books": 28, "liked": 0, "rated_low": 24},
+    ],
+}
+
+
+def test_taste_lines_show_the_profile_with_its_genres_rated_as_genre_search_gives_it() -> None:
+    lines, ok = preflight.taste_lines(READER, ["Enemies to Lovers"], _PROFILE, _RATED, wanted=("myster",))
+    text = "\n".join(lines)
+
+    assert ok is True and "PROBLEM" not in text
+    assert "get_reader_profile (genre search on): 1 trope, 2 genres" in text
+    assert "1. Mystery (20 books, 19 liked, 0 rated low)" in text
+    assert "2. Romantasy (28 books, 0 liked, 24 rated low)" in text
+    # The Analyst is asked to choose from the genres with more liked than rated low.
+    assert "Genres liked more often than rated low: Mystery" in text
+
+
+@pytest.mark.parametrize(
+    ("rated", "wanted", "needle"),
+    [
+        ({"error": "x"}, (), "PROBLEM: get_reader_profile (genre search on) returned an error result"),
+        (preflight.Failed("OperationalError"), (), "PROBLEM: get_reader_profile (genre search on) raised Operational"),
+        ({**_RATED, "tropes": []}, (), "PROBLEM: get_reader_profile (genre search on) returned no trope"),
+        ({**_RATED, "genres": []}, ("myster",), "PROBLEM: no genre of the wanted kind (myster) is liked"),
+        # Read often and rated low: the kind is on the list, and the Analyst must not pick it.
+        (_RATED, ("romant",), "PROBLEM: no genre of the wanted kind (romant) is liked"),
+        # The switched-off result in the switched-on one's place: genres counted and not rated.
+        ({**_RATED, "genres": _PROFILE["genres"]}, (), "PROBLEM: get_reader_profile (genre search on) did not rate"),
+    ],
+    ids=["error result", "raised", "no trope", "no genre", "the kind is rated low", "genres not rated"],
+)
+def test_taste_lines_flag_a_rated_profile_genre_search_could_not_use(
+    rated: object, wanted: tuple[str, ...], needle: str
+) -> None:
+    lines, ok = preflight.taste_lines(READER, ["A"], _PROFILE, rated, wanted=wanted)
+    assert ok is False and needle in "\n".join(lines)
+
+
+def test_genre_list_lines_show_what_the_analyst_may_name_and_whether_the_wanted_kind_is_in_it() -> None:
+    names = ("Biography", "Fantasy", "Historical", "History")
+
+    lines, ok = preflight.genre_list_lines(names, ("history", "biograph"))
+    assert ok is True
+    assert lines[0] == "Genres the Analyst may name (4): Biography, Fantasy, Historical, History"
+    assert "Of the wanted kind (history, biograph): Biography, History" in lines[1]
+
+    lines, ok = preflight.genre_list_lines(names, ("cryptid",))
+    assert ok is False and "PROBLEM: none of them is of the wanted kind (cryptid)" in "\n".join(lines)
+    lines, ok = preflight.genre_list_lines((), ())
+    assert ok is False and "PROBLEM: no genre is on enough works" in "\n".join(lines)
+    # A reader no case wants a kind for: the list alone.
+    lines, ok = preflight.genre_list_lines(names, ())
+    assert ok is True and len(lines) == 1
+
+
 def test_taste_lines_show_both_results_in_order() -> None:
-    lines, ok = preflight.taste_lines(READER, ["Enemies to Lovers", "Fated Mates"], _PROFILE)
+    lines, ok = preflight.taste_lines(READER, ["Enemies to Lovers", "Fated Mates"], _PROFILE, _RATED)
     text = "\n".join(lines)
 
     assert ok is True
@@ -179,7 +271,7 @@ def test_taste_lines_show_both_results_in_order() -> None:
     ids=["error result", "profile raised", "old tool raised", "empty old list", "empty profile list"],
 )
 def test_taste_lines_flag_a_result_the_comparison_could_not_use(old: object, profile: object, needle: str) -> None:
-    lines, ok = preflight.taste_lines(READER, old, profile)
+    lines, ok = preflight.taste_lines(READER, old, profile, _RATED)
     assert ok is False and needle in "\n".join(lines)
 
 
@@ -194,14 +286,16 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The command with the template, the tools and the shelf replaced; what it asked is recorded."""
     seen: dict[str, Any] = {"tools": [], "shelf": [], "users": {READER: READER_ID, f"{READER}__holdout": VARIANT_ID}}
     seen["profile"] = {READER_ID: _PROFILE, VARIANT_ID: _PROFILE}
+    seen["rated"] = {READER_ID: _RATED, VARIANT_ID: _RATED}
+    seen["genres"] = ("Mystery", "Romantasy")
 
     @contextmanager
     def fake_session(url: str) -> Iterator[Any]:
         yield MagicMock()
 
-    def tools(url: str, user_id: UUID) -> tuple[object, object]:
+    def tools(url: str, user_id: UUID) -> tuple[object, object, object]:
         seen["tools"].append((url, user_id))
-        return ["Enemies to Lovers"], seen["profile"][user_id]
+        return ["Enemies to Lovers"], seen["profile"][user_id], seen["rated"][user_id]
 
     def shelf(session: Any, user_id: UUID) -> tuple[list[Any], float]:
         seen["shelf"].append(user_id)
@@ -216,6 +310,7 @@ def wired(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     monkeypatch.setattr(preflight, "taste_tool_results", tools)
     monkeypatch.setattr(preflight, "read_shelf", shelf)
     monkeypatch.setattr(preflight, "approved_trope_names", lambda session: ["Enemies to Lovers"])
+    monkeypatch.setattr(preflight, "analyst_genres", lambda session: seen["genres"])
     return seen
 
 
@@ -231,10 +326,34 @@ def test_preflight_shows_both_tools_for_the_reader_and_the_variant_then_the_shel
     assert wired["shelf"] == [READER_ID]
     assert out.index(f"{READER}:") < out.index(f"{READER}__holdout:") < out.index("Picks check of")
     assert "get_reader_profile (switch on): basis ratings" in out
+    assert out.count("get_reader_profile (genre search on): 1 trope, 2 genres") == 2
+    assert out.index("Genres the Analyst may name (2): Mystery, Romantasy") < out.index("Picks check of")
     assert "passes: 'Low But Passes' (rated 1)" in out
     # This reader's check has genre fragments only, so there is no trope fragment to look up.
     assert "trope fragment" not in out
     assert "PROBLEM" not in out
+
+
+def test_preflight_exits_1_when_the_wanted_kind_is_missing_where_the_analyst_would_look(
+    wired: dict[str, Any], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The six history cases' reader over a template with no such genre: neither the profile nor the
+    Analyst's list holds the kind, so a paid comparison could show nothing."""
+    wired["users"] = {WANTS_HISTORY: READER_ID, f"{WANTS_HISTORY}__holdout": VARIANT_ID}
+
+    code = cli.main(["readers", "preflight", "--reader", WANTS_HISTORY])
+
+    out = capsys.readouterr().out
+    assert code == 1
+    assert out.count("PROBLEM: no genre of the wanted kind (history, biograph, nonfiction) is liked") == 2
+    assert "PROBLEM: none of them is of the wanted kind (history, biograph, nonfiction)" in out
+    assert "Of the wanted kind: 0 of 0 books liked, 0 of 1 books rated low, 0 of 0 other books" in out
+
+    wired["genres"] = ("History", "Mystery")
+    liked = {"genre": "History", "books": 21, "liked": 19, "rated_low": 1}
+    wired["rated"] = dict.fromkeys((READER_ID, VARIANT_ID), {**_RATED, "genres": [liked]})
+    assert cli.main(["readers", "preflight", "--reader", WANTS_HISTORY]) == 0
+    assert "PROBLEM" not in capsys.readouterr().out
 
 
 def test_preflight_exits_1_when_a_profile_did_not_load(
@@ -336,14 +455,19 @@ def test_the_tools_run_on_sessions_the_server_holds_read_only_and_the_app_gets_i
         raise RuntimeError("no match for SecretTitle")
 
     monkeypatch.setattr(server, "get_reader_profile", profile)
+    monkeypatch.setattr(
+        server,
+        "get_reader_profile_with_genres",
+        lambda: seen.append(("rated", server.db_manager, current_user_id.get())) or _RATED,
+    )
 
-    old, new = preflight.taste_tool_results(LOCAL, READER_ID)
+    old, new, rated = preflight.taste_tool_results(LOCAL, READER_ID)
 
-    assert old == ["A"]
+    assert old == ["A"] and rated == _RATED
     # A tool that raises is reported by its class, never its message.
     assert new == preflight.Failed("RuntimeError")
-    assert [(name, user) for name, _, user in seen] == [("old", READER_ID), ("new", READER_ID)]
-    # Both tools ran on the read-only manager, built on the template's URL.
+    assert [(name, user) for name, _, user in seen] == [(name, READER_ID) for name in ("old", "new", "rated")]
+    # All three ran on the read-only manager, built on the template's URL.
     assert all(manager is not before and manager.engine is not None for _, manager, _ in seen)
     assert [e["url"] for e in engines] == [LOCAL]
     assert engines[0]["connect_args"] == {"options": READ_ONLY_SESSION} and engines[0]["hide_parameters"] is True

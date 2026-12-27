@@ -397,8 +397,8 @@ def _shipped_cases() -> list[Case]:
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    assert len(cases) == 62
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 76
+    assert len(cases) == 65
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 79
     generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
@@ -678,6 +678,14 @@ _RATED_LOW = {
 }
 
 
+# What an open request may not hold: a kind of book, the book club, or something to avoid.
+_NAMES_A_KIND = re.compile(
+    r"roman|fantas|myster|crime|detective|thrill|spy|scien|sci-fi|space|histor|biograph|club|avoid|without|nothing"
+    r"|\bno\b|\bnot\b",
+    re.IGNORECASE,
+)
+
+
 def test_the_rated_low_readers_ask_open_requests_whose_picks_must_not_be_the_kind_they_rated_low() -> None:
     cases = _shipped_cases()
     rated_low = {c.id: c for c in cases if "rated_low" in c.tags}
@@ -702,34 +710,96 @@ def test_the_rated_low_readers_ask_open_requests_whose_picks_must_not_be_the_kin
             # only thing that can keep the low-rated kind out of the picks is what the Librarian
             # knows of them.
             assert expect.exclude_expected == []
-            assert not re.search(
-                r"roman|fantas|myster|crime|detective|thrill|spy|scien|sci-fi|space|histor|club|avoid|without|nothing"
-                r"|\bno\b|\bnot\b",
-                step.say or "",
-                re.IGNORECASE,
-            )
+            assert not _NAMES_A_KIND.search(step.say or "")
             # Neither arm of the comparison is told which taste tool to use.
             assert not {"get_reader_profile", "get_user_trope_preferences"} & {*expect.tools_any, *expect.tools_none}
 
 
-def test_the_rare_kind_reader_has_three_open_requests_tagged_apart_from_rated_low() -> None:
-    """Expected to fail on both sides today (trope-only search, liked kind rare in the catalog);
-    kept out of `rated_low` so the first look and that row measure only readers the profile can help."""
+# The three cases the owner's criterion for genre search names (GH #334, question 6), and the three
+# added so that their row has enough cases for an interval.
+_RARE_KIND = {
+    "rare-kind-something-good",
+    "generic-next-read-book-club-rare-kind",
+    "holdout-three-unread-book-club-rare-kind",
+}
+_ADDED_FOR_THE_INTERVAL = {
+    "wanted-kind-what-next",
+    "wanted-kind-three-for-the-weekend",
+    "wanted-kind-a-few-suggestions",
+}
+_HISTORY_GENRES = ["history", "biograph", "nonfiction"]
+
+
+def test_the_rare_kind_reader_has_six_open_requests_and_only_the_owners_three_are_tagged_rare_kind() -> None:
     cases = _shipped_cases()
     theirs = {c.id: c for c in cases if c.reader == "book_club_rare_kind"}
 
-    assert set(theirs) == {
-        "rare-kind-something-good",
-        "generic-next-read-book-club-rare-kind",
-        "holdout-three-unread-book-club-rare-kind",
-    }
-    assert {c.id for c in cases if "rare_kind" in c.tags} == set(theirs)
+    assert set(theirs) == _RARE_KIND | _ADDED_FOR_THE_INTERVAL
+    # `report` gives pass rates per tag: the owner's criterion is read on the tag rare_kind.
+    assert {c.id for c in cases if "rare_kind" in c.tags} == _RARE_KIND
+    assert {c.id for c in cases if "wanted_kind" in c.tags} == set(theirs)
+    assert len({c.steps[0].say for c in theirs.values()}) == len(theirs)
     for case in theirs.values():
-        assert "rated_low" not in case.tags
+        assert "ratings" in case.tags and "rated_low" not in case.tags
         (step,) = case.steps
+        assert step.expect.move == "recommend" and step.expect.picks.count == 3
+        assert step.expect.picks.must_have_genres == _HISTORY_GENRES
         assert step.expect.picks.must_not_have_genres == _SFF_GENRES
         assert step.expect.picks.must_not_have_tropes == _SFF_TROPES
-        assert step.expect.exclude_expected == []
+        assert step.expect.exclude_expected == [] and not _NAMES_A_KIND.search(step.say)
+        # Neither side is told how to search: a case that asked for a genre search would fail
+        # the side without it by construction.
+        assert step.expect.tools_any == ["get_recommendation_candidates", "search_internal_database"]
+
+
+def test_only_the_cases_tagged_wanted_kind_state_one() -> None:
+    """The row of a wanted kind holds these cases alone. One that passes on both sides would only
+    make a gain on the others harder to see."""
+    stating = {
+        c.id
+        for c in _shipped_cases()
+        for step in c.steps
+        if step.expect is not None and step.expect.picks is not None and step.expect.picks.must_have_genres
+    }
+    assert stating == _RARE_KIND | _ADDED_FOR_THE_INTERVAL
+
+
+def test_the_wanted_kind_fragments_match_true_history_and_no_fiction_genre() -> None:
+    from agentic_librarian.evals.scorers import fragment_matches
+
+    def wanted(genre: str) -> bool:
+        return any(fragment_matches(f, [genre]) for f in _HISTORY_GENRES)
+
+    for genre in ("History", "Nonfiction", "Juvenile Nonfiction", "Biography", "Biography & Autobiography"):
+        assert wanted(genre), genre
+    for genre in ("Historical", "Historical Fantasy", "Historical Romance", "Fiction", "War", "Alternative Histories"):
+        assert not wanted(genre), genre
+
+
+def test_the_genre_search_comparison_can_show_a_gain_on_the_shipped_cases() -> None:
+    """The reader-profile comparison could not: only three cases of its row's fourteen could rise,
+    and three read "within noise" whatever happens (ADR-108). Computed with the comparison's own
+    interval over the rows as shipped. A gain here is one repeat in three, the smallest there is."""
+    from agentic_librarian.evals.compare import HIGHER, _reading, paired_difference
+
+    def reading(row: list[str], rising: int) -> str:
+        base = {case_id: [0.0, 0.0, 0.0] for case_id in row}
+        after = {case_id: [1.0, 0.0, 0.0] if n < rising else [0.0] * 3 for n, case_id in enumerate(row)}
+        return _reading(paired_difference(base, after), HIGHER)
+
+    cases = _shipped_cases()
+    picks = {c.id: step.expect.picks for c in cases for step in c.steps if step.expect and step.expect.picks}
+    wanted = sorted(i for i, p in picks.items() if p.must_have_genres)
+    checked = sorted(
+        i for i, p in picks.items() if p.must_not_have_genres or p.must_not_have_tropes or p.must_not_have_styles
+    )
+
+    assert (len(wanted), len(checked)) == (6, 17)
+    assert [reading(wanted, n) for n in (2, 3, 6)] == ["within noise", "better", "better"]
+    # On constraints_in_picks, which also holds eleven cases genre search should not move, it takes
+    # four. Before this change only three could have risen there.
+    assert [reading(checked, n) for n in (3, 4)] == ["within noise", "better"]
+    assert reading(wanted[:4], 4) == "too few paired cases (under 5)"
 
 
 def test_the_rated_low_fragments_match_romance_names_and_not_a_mystery_readers_books() -> None:

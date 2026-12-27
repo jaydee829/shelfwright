@@ -373,12 +373,14 @@ def cmd_readers_holdout(args: argparse.Namespace) -> int:
 
 
 def cmd_readers_preflight(args: argparse.Namespace) -> int:
-    """Show what the Analyst's two taste tools return for a made-up reader and its hold-out
-    variant, and how the picks checks of the reader's cases sort the reader's own books.
+    """Show what the Analyst's taste tools return for a made-up reader and its hold-out variant,
+    the genres the Analyst may name, and how the picks checks of the reader's cases sort the
+    reader's own books.
 
     Reads the local template only, on read-only sessions for the tools; calls no model. Exits 1
-    when a result is one a comparison could not use (``preflight.taste_lines``) or the hold-out
-    variant is missing, after printing everything else.
+    when a result is one a comparison could not use (``preflight.taste_lines``,
+    ``preflight.genre_list_lines``) or the hold-out variant is missing, after printing
+    everything else.
     """
     from agentic_librarian.evals import preflight
     from agentic_librarian.evals.holdout import HOLDOUT_COMMAND, HOLDOUT_SUFFIX
@@ -399,6 +401,8 @@ def cmd_readers_preflight(args: argparse.Namespace) -> int:
     if key not in users:
         raise RefusedError(f"the template has no reader {key!r}: run `librarian-eval readers seed` first")
 
+    checks = preflight.picks_checks(cases, key)
+    wanted = tuple(dict.fromkeys(fragment for check in checks for fragment in check.wanted))
     ok = True
     for template_key in (key, variant):
         if template_key not in users:
@@ -406,7 +410,8 @@ def cmd_readers_preflight(args: argparse.Namespace) -> int:
             print(f"{template_key}:")
             print(f"  PROBLEM: {template_key} is not in the template; make it with `{HOLDOUT_COMMAND} --readers {key}`")
             continue
-        lines, usable = preflight.taste_lines(template_key, *preflight.taste_tool_results(url, users[template_key]))
+        results = preflight.taste_tool_results(url, users[template_key])
+        lines, usable = preflight.taste_lines(template_key, *results, wanted=wanted)
         ok = ok and usable
         for line in lines:
             print(line)
@@ -414,9 +419,13 @@ def cmd_readers_preflight(args: argparse.Namespace) -> int:
     with eval_session(url) as session:
         books, level = preflight.read_shelf(session, users[key])
         approved = preflight.approved_trope_names(session)
-    checks = preflight.picks_checks(cases, key)
+        genres = preflight.analyst_genres(session)
+    lines, usable = preflight.genre_list_lines(genres, wanted)
+    ok = ok and usable
+    for line in lines:
+        print(line)
     if not checks:
-        print(f"No case of {key} names a must_not_have fragment: nothing to try on their {len(books)} books.")
+        print(f"No case of {key} names a genre, trope or style to check: nothing to try on their {len(books)} books.")
     for check in checks:
         for line in preflight.shelf_lines(books, level=level, check=check, approved_tropes=approved):
             print(line)

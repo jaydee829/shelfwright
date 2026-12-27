@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from agentic_librarian.agents.genre_list import SEED_GENRES
 from agentic_librarian.evals import report
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import ModelPrice, Prices
@@ -399,6 +400,7 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     monkeypatch.setattr(suite, "read_manifest", lambda url: type("M", (), {"snapshot_id": "20261215"})())
     monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
     monkeypatch.setattr(suite, "_template_vocabulary", lambda url: SEED_VOCABULARY)
+    monkeypatch.setattr(suite, "_template_genres", lambda url: SEED_GENRES)
     monkeypatch.setattr(suite, "_check_usage", lambda manager, records: None)
     monkeypatch.setattr(suite, "configure_tracing", configure)
     monkeypatch.setattr(
@@ -461,7 +463,7 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     assert "whose model calls were not traced: 1" in markdown
     assert "failed before their first model call: 1" in markdown
     assert all(f"| {run_id} | 3 |" in markdown for run_id in run_ids)
-    versions = suite.prompt_versions(SEED_VOCABULARY)
+    versions = suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES)
     assert set(versions) == {
         "analyst",
         "analyst_profile",

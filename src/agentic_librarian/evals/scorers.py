@@ -21,12 +21,13 @@ and imports MLflow only when called.
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from agentic_librarian.chat.thread_note import NOTE_HEADER
-from agentic_librarian.evals.cases import Case, Expect, WriteExpect
+from agentic_librarian.etl.genre_match import asked_genres
+from agentic_librarian.evals.cases import Case, Expect, PickExpect, WriteExpect
 from agentic_librarian.evals.config import Prices, calls_usd, price_call
 from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
@@ -52,9 +53,15 @@ EXCLUSION_ARGUMENTS = ("exclude_tropes", "exclude_styles")
 # The search the Librarian builds its picks from, and the argument its style targets go in.
 CANDIDATE_SEARCH_TOOL = "get_recommendation_candidates"
 STYLE_TARGETS_ARGUMENT = "target_styles"
+# The argument both search tools take with CHAT_GENRE_SEARCH on, and what their results then say
+# (GH #334): on each row whether the book carries one of the genres, and which genres no book does.
+GENRE_TARGETS_ARGUMENT = "target_genres"
+IN_WANTED_GENRES = "in_wanted_genres"
+UNKNOWN_GENRES = "unknown_genres"
 # The Analyst, and the taste tool it holds with CHAT_READER_PROFILE on (agents/switches.py).
 ANALYST_AGENT = "Analyst"
 LIBRARIAN_AGENT = "Librarian"
+CRITIC_AGENT = "Critic"
 READER_PROFILE_TOOL = "get_reader_profile"
 DEFAULT_PICK_COUNT = 3
 REREAD_TAG = "[Re-read"
@@ -453,6 +460,115 @@ def constraints_in_picks(record: CaseRecord, case: Case) -> Score:
         )
 
     return _over_steps(record, case, applies, check, "no step names a must_not_have attribute")
+
+
+def _wants_a_kind(expect: Expect) -> bool:
+    return expect.picks is not None and bool(expect.picks.must_have_genres)
+
+
+def of_wanted_kind(genres: Collection[str], wanted: Iterable[str], unwanted: Iterable[str]) -> bool | None:
+    """Whether a book with these genres is the kind a step wants; None when it has no genre recorded.
+
+    It carries a genre ``must_have_genres`` names and none ``must_not_have_genres`` does. A
+    fantasy novel the catalog also files under History is not the history book wanted by a reader
+    who rated fantasy low.
+
+    Args:
+        genres: The book's genres.
+        wanted: The step's ``must_have_genres`` fragments.
+        unwanted: The step's ``must_not_have_genres`` fragments.
+
+    Returns:
+        True or False, or None without genres.
+    """
+    if not genres:
+        return None
+    return any(_has(f, genres) for f in wanted) and not any(_has(f, genres) for f in unwanted)
+
+
+def _kinds(step: StepRecord, expect: PickExpect) -> list[bool | None]:
+    return [of_wanted_kind(p.genres, expect.must_have_genres, expect.must_not_have_genres) for p in step.picks]
+
+
+def wanted_kind_in_picks(record: CaseRecord, case: Case) -> Score:
+    """Most of the presented books (more than half) are of the kind ``must_have_genres`` names.
+
+    What the kind is, ``of_wanted_kind`` says. Judged in the steps that state it, each on its own
+    picks. Most, and not at least one: without genre search a pick with a wanted genre was there
+    in all nine recorded repeats of the shipped cases (reader profile on, ADR-113), so a check for
+    one could not show that genre search helps.
+
+    Limit: it reads the catalog's genres. A novel filed under History passes, and a history book
+    also filed under Fantasy fails.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the picks that are not of the kind, or None when nothing could be
+        checked: no step states a kind, none presented a book, or picks with no genres recorded
+        could turn the verdict.
+    """
+
+    def check(step: StepRecord, expect: Expect) -> list[_Item]:
+        if expect.picks is None or not step.picks:
+            return [(None, f"step {step.index}: no picks to judge")]
+        kinds = _kinds(step, expect.picks)
+        total, wanted, unknown = len(kinds), kinds.count(True), kinds.count(None)
+        if 2 * wanted > total:
+            return [(True, "")]
+        if 2 * (wanted + unknown) > total:
+            verb = "has" if unknown == 1 else "have"
+            return [(None, f"step {step.index}: {unknown} of {total} picks {verb} no genres recorded")]
+        fragments = ", ".join(map(repr, expect.picks.must_have_genres))
+        others = ", ".join(
+            describe_pick(p, case.reader) for p, kind in zip(step.picks, kinds, strict=True) if kind is not True
+        )
+        return [
+            (
+                False,
+                f"step {step.index}: {wanted} of {total} picks are of the wanted kind (genres matching"
+                f" {fragments}); not {others}",
+            )
+        ]
+
+    return _over_steps(record, case, _wants_a_kind, check, "no step names a wanted kind")
+
+
+def wanted_kind_share(record: CaseRecord, case: Case) -> Score:
+    """Share of the presented books that are of the kind ``must_have_genres`` names.
+
+    The same books as ``wanted_kind_in_picks``, counted instead of judged, so a comparison also
+    sees one more such book where the verdict does not change. Pooled over the picks of the steps
+    that state a kind. A pick with no genres recorded is left out and counted in the rationale, as
+    are steps with an error, not applicable or never run.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no step states a kind or no pick with genres was presented.
+    """
+    asked = wanted = known = unknown = skipped = 0
+    for _, step, expect in _message_steps(record, case):
+        if not _wants_a_kind(expect) or expect.picks is None:
+            continue
+        asked += 1
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        kinds = _kinds(step, expect.picks)
+        wanted += kinds.count(True)
+        unknown += kinds.count(None)
+        known += len(kinds) - kinds.count(None)
+    if not asked:
+        return Score(None, "no step names a wanted kind")
+    note = (f"; {_count(unknown, 'pick')} with no genres left out" if unknown else "") + _left_out(skipped)
+    if not known:
+        return Score(None, "no pick with genres was presented" + note)
+    return Score(wanted / known, f"{wanted} of {_count(known, 'pick')} are of the wanted kind{note}")
 
 
 def _accepted_items(step: StepRecord) -> list[tuple[str, ToolCall, dict]]:
@@ -1089,6 +1205,143 @@ def styles_to_search(record: CaseRecord, case: Case) -> Score:
     )
 
 
+def _searches(record: CaseRecord, case: Case, agent: str | None = None) -> tuple[list[ToolCall], str]:
+    """The search calls of the usable steps, by ``agent`` (None: any), and a note of what was left out."""
+    calls: list[ToolCall] = []
+    unreadable = skipped = 0
+    for _, step, _expect in _message_steps(record, case):
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        for call in step.tool_calls:
+            if call.name not in SEARCH_TOOLS or agent not in (None, call.agent):
+                continue
+            if "_raw" in call.args:
+                unreadable += 1
+            else:
+                calls.append(call)
+    note = f"; {unreadable} search with unreadable arguments left out" if unreadable else ""
+    return calls, note + _left_out(skipped)
+
+
+def _genres_named(call: ToolCall) -> list[str]:
+    """The genres a search was asked for, as the search itself reads the argument."""
+    return [genre.spelled for genre in asked_genres(call.args.get(GENRE_TARGETS_ARGUMENT))]
+
+
+def _genre_search_share(record: CaseRecord, case: Case, agent: str) -> Score:
+    calls, note = _searches(record, case, agent)
+    if not calls:
+        return Score(None, f"no search by the {agent} could be read{note}")
+    named = [genres for call in calls if (genres := _genres_named(call))]
+    # Which genres an agent asked for says what the reader likes, so a real reader's are not named.
+    shown = "" if case.reader in _REAL_READERS else ", ".join(dict.fromkeys(g for genres in named for g in genres))
+    searches = f"{len(calls)} search{'' if len(calls) == 1 else 'es'}"
+    return Score(
+        len(named) / len(calls),
+        f"{len(named)} of the {agent}'s {searches} named a genre{f' ({shown})' if shown else ''}{note}",
+    )
+
+
+def genres_to_search(record: CaseRecord, case: Case) -> Score:
+    """Share of the Librarian's searches that named a genre (``target_genres``).
+
+    A count of what happened, not a quality check (GH #334): the Analyst names genres and the
+    Librarian copies them into the search, so this says how often they arrived. The rationale adds
+    in how many of its answers the Analyst named any, which tells a genre the Librarian dropped
+    from one never named. Both search tools count; the argument is read as the search reads it
+    (``etl.genre_match.asked_genres``), so a blank entry is no genre. A call whose arguments could
+    not be read is left out, and so are steps with an error, not applicable or never run.
+
+    Limits: 0 by construction with ``CHAT_GENRE_SEARCH`` off, where no tool takes genres, so a
+    comparison's difference on this row is not evidence of anything. Any genre counts, right or
+    wrong for the reader, and one no book carries counts too.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no search of the Librarian's could be read.
+    """
+    score = _genre_search_share(record, case, LIBRARIAN_AGENT)
+    answers = [
+        call.result
+        for _, step, _expect in _message_steps(record, case)
+        if step is not None and not _unusable(step, case.reader)
+        for call in step.tool_calls
+        if _analyst_answered(call)
+    ]
+    if score.value is None or not answers:
+        return score
+    naming = sum(1 for answer in answers if asked_genres(answer.get("genres")))
+    return Score(
+        score.value, f"{score.rationale}; the Analyst named genres in {naming} of {_count(len(answers), 'answer')}"
+    )
+
+
+def critic_genres_to_search(record: CaseRecord, case: Case) -> Score:
+    """Share of the Critic's searches that named a genre (``target_genres``).
+
+    ``genres_to_search`` for the Critic, which gets the genres from the Librarian's message: the
+    second copy in words. The same limits hold. In most turns the Critic does not search, and
+    the case is then not checkable.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no search of the Critic's could be read.
+    """
+    return _genre_search_share(record, case, CRITIC_AGENT)
+
+
+def candidates_in_wanted_genres(record: CaseRecord, case: Case) -> Score:
+    """Share of the books the genre searches returned that carry a genre asked for.
+
+    A count of what happened, not a quality check (GH #334): how much of the kind asked for the
+    search supplied, before any agent chose. Only searches that named a genre count, by any agent;
+    a book is in when its row says ``in_wanted_genres``. A genre no book carries lifts nothing and
+    its search's rows do not say, so its books count as not in; the rationale says how many such
+    genres ``get_recommendation_candidates`` reported.
+
+    Limits: not checkable with ``CHAT_GENRE_SEARCH`` off, so the row has no difference to read,
+    only a level. It takes the genre the agent asked for, whether or not the reader wants it.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no genre search returned a book that could be read.
+    """
+    calls, note = _searches(record, case)
+    asking = [call for call in calls if _genres_named(call)]
+    books = inside = unknown = unreadable = 0
+    for call in asking:
+        rows = _candidate_rows(call)
+        if rows is None:
+            unreadable += 1
+            continue
+        books += len(rows)
+        inside += sum(1 for row in rows if row.get(IN_WANTED_GENRES) is True)
+        reported = (_search_result(call) or {}).get(UNKNOWN_GENRES)
+        unknown += len(reported) if isinstance(reported, list) else 0
+    if unreadable:
+        note = f"; {unreadable} search with an unreadable result left out" + note
+    if unknown:
+        note = f"; {_count(unknown, 'genre')} asked for {'is' if unknown == 1 else 'are'} on no book" + note
+    if not books:
+        return Score(None, ("no genre search returned a book" if asking else "no search named a genre") + note)
+    read = len(asking) - unreadable
+    return Score(
+        inside / books,
+        f"{inside} of the {_count(books, 'book')} {read} genre search{'' if read == 1 else 'es'} returned carry a genre"
+        f" asked for{note}",
+    )
+
+
 # --- scorers over call order, pick attributes and earlier steps ------------------------------
 
 
@@ -1362,6 +1615,29 @@ _NOT_HOLDOUT = "the record carries no hold-out truth (not a hold-out case, or it
 _CANDIDATE_LISTS = {"search_internal_database": "result", "get_recommendation_candidates": "candidates"}
 
 
+def _search_result(call: ToolCall) -> dict | None:
+    """A search call's result as recorded, a JSON string decoded; None for another tool or shape."""
+    import json
+
+    if call.name not in _CANDIDATE_LISTS:
+        return None
+    result = call.result
+    if isinstance(result, str):
+        try:
+            result = json.loads(result)
+        except ValueError:
+            return None
+    return result if isinstance(result, dict) else None
+
+
+def _candidate_rows(call: ToolCall) -> list[dict] | None:
+    """The rows a search call returned; None when they cannot be read (``candidate_ids``)."""
+    rows = (_search_result(call) or {}).get(_CANDIDATE_LISTS.get(call.name))
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        return None
+    return rows
+
+
 def candidate_ids(call: ToolCall) -> list[str] | None:
     """The work ids a ``get_recommendation_candidates`` or ``search_internal_database`` call returned.
 
@@ -1376,21 +1652,10 @@ def candidate_ids(call: ToolCall) -> list[str] | None:
         The ids in the order returned; None for another tool or a result that cannot be read
         (an error, an unexpected shape, a row without a string id). Never raises.
     """
-    import json
-
-    key = _CANDIDATE_LISTS.get(call.name)
-    if key is None:
+    rows = _candidate_rows(call)
+    if rows is None:
         return None
-    result = call.result
-    if isinstance(result, str):
-        try:
-            result = json.loads(result)
-        except ValueError:
-            return None
-    rows = result.get(key) if isinstance(result, dict) else None
-    if not isinstance(rows, list):
-        return None
-    ids = [row.get("id") if isinstance(row, dict) else None for row in rows]
+    ids = [row.get("id") for row in rows]
     if not all(isinstance(work_id, str) and work_id for work_id in ids):
         return None
     return ids
@@ -1548,6 +1813,8 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         constraints_to_search,
         no_unasked_exclusions,
         constraints_in_picks,
+        wanted_kind_in_picks,
+        wanted_kind_share,
         why_grounded,
         reasons_given,
         writes_expected,
@@ -1561,6 +1828,9 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         analyst_consulted,
         reader_profile_read,
         styles_to_search,
+        genres_to_search,
+        critic_genres_to_search,
+        candidates_in_wanted_genres,
         holdout_in_candidates,
         holdout_presented,
         holdout_closeness,

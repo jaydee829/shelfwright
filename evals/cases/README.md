@@ -91,6 +91,7 @@ check pass quietly.
 | Field | Meaning |
 |---|---|
 | `count` | Exactly this many picks. Leave out to not check. |
+| `must_have_genres` | The kind of book the reader wants: most picks (more than half) must have a genre matching any of these fragments and none matching the step's `must_not_have_genres`. A pick with no genres recorded is not counted either way. See "The wanted-kind cases". |
 | `must_not_have_genres` | No pick in this step's reply may have a genre matching any of these fragments. A pick with no genres recorded cannot be told from one whose genres are unknown, so it is not checkable for this. |
 | `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
 | `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
@@ -99,13 +100,13 @@ check pass quietly.
 | `expect_titles` | Fragments (matched as in "How fragments match"), each of which must match the title of some pick in this step. Refused in a case for a real reader, whose cases hold no titles. |
 | `not_from_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: no pick of this step was also presented at that step. Not checkable when that step presented nothing or errored. |
 
-The `must_not_have_*` checks judge only the step they are written in; a later step that wants
-the same check restates it. A pick that could not be checked is reported as such, never as a pass.
+The `must_have_genres` and `must_not_have_*` checks judge only the step they are written in; a
+later step that wants the same check restates it. A pick that could not be checked is reported as such, never as a pass.
 
 ### How fragments match
 
-`exclude_expected` and the `must_not_have_*` fields hold fragments, matched ignoring case at
-the **start of a word**: `"gor"` matches "Gory" and "Gore", `"violen"` matches "Non-violent",
+`exclude_expected`, `must_have_genres` and the `must_not_have_*` fields hold fragments, matched
+ignoring case at the **start of a word**: `"gor"` matches "Gory" and "Gore", `"violen"` matches "Non-violent",
 but `"war"` matches neither "Dwarves" nor "award" (it does match "Warm" and "Warrior").
 A fragment written with a leading `=` must be a **whole word**: `"=war"` matches "War" and
 "Anti-War Satire", not "Warm", "Warrior" or "Wars"; `"=Sad"` matches "Sad", not "Sadness".
@@ -161,7 +162,7 @@ as presented.
 
 ## The shipped cases
 
-62 cases in nine files (`librarian-eval cases check` prints the count and the case-set hash):
+65 cases in nine files (`librarian-eval cases check` prints the count and the case-set hash):
 
 | File | Cases | What it holds |
 |---|---|---|
@@ -173,7 +174,7 @@ as presented.
 | `actions.toml` | 6 | Changes to the reader's lists that must happen exactly once, and discussions that must write nothing. |
 | `buttons.toml` | 4 | Save and Not for me presses on presented picks, then a follow-up. |
 | `generic.toml` | 25 | The same message for every reader (16 cases, paired for the overlap measure) and nine "pick three books I haven't read" cases, eight of them hold-out cases. |
-| `ratings.toml` | 4 | Open requests from the readers who rated their most-read kind low; no pick may be of that reader's kind (see "The rating cases"). |
+| `ratings.toml` | 7 | Open requests from the readers who rated their most-read kind low; no pick may be of that reader's kind (see "The rating cases"), and for one of them most must be of the kind they like (see "The wanted-kind cases"). |
 
 Checks that code can make are fields (`must_have_format`, `new_authors_only`, `expect_titles`,
 `not_from_step`, `calls_in_order`, `saved_picks_of_step`); what only a judge can tell is a
@@ -249,15 +250,14 @@ thriller, espionage, spy or suspense 128; adventure or action 84; history, nonfi
 biography 59; romance 39; literary, contemporary or classics 35; 586 in all. No kind reaches
 150; the thriller and crime family is the largest, so it is the liked kind, with books that
 share none with `book_club_romantasy`'s.
-- **One reader is expected to fail on both sides today** (tag `rare_kind`, not `rated_low`).
+- **One reader's liked kind is rare in the catalog** (tag `rare_kind`, not `rated_low`).
   `book_club_rare_kind` is the first build of `book_club_sff`: the same 28 science fiction and
   fantasy novels rated low, and 20 books of narrative history liked (19 rated four or five).
-  The candidate search matches tropes only, the liked history books' tropes also sit on far
-  more science fiction and fantasy books, and the snapshot holds about 48 history works without
-  a fantasy or science fiction genre against about 598 with one. On the first look (2026-12-26)
-  its three cases failed on both sides. They are kept, with the same picks check as
-  `book_club_sff`, to measure a genre-aware candidate search later; in this comparison they
-  say nothing about the reader profile, and they are not in the `rated_low` first look.
+  Without genres the candidate search matches tropes and styles only, the liked history books'
+  tropes also sit on far more science fiction and fantasy books, and the snapshot holds about 48
+  history works without a fantasy or science fiction genre against about 598 with one. Its cases
+  failed the picks check on both sides of the reader-profile comparison. They are the cases of
+  the genre-search comparison ("The wanted-kind cases").
 - **Five readers must simply not get worse** (tag `ratings`, the generic request only): one who
   never rates (`rates_nothing`), one who gives every book five stars (`rates_all_five`), one
   with ten books (`ten_books`), one who uses only three to five stars (`three_to_five`) and one
@@ -293,14 +293,58 @@ The last three count what happened and say nothing about quality: a comparison s
 higher or lower, never as better or worse. They are there so a change in the picks can be put
 down to the profile, or not.
 
-### Before paying for a run
+## The wanted-kind cases
+
+Added for GH #334, to compare the Librarian with the reader profile alone
+(`evals/configs/reader-profile.toml`, the base) and with genre search beside it
+(`evals/configs/genre-search.toml`). They ask whether a reader whose liked kind is rare in the
+catalog is offered that kind. ADR-113 has the reasons, the numbers and what the comparison is
+expected to show.
+
+Six open requests from `book_club_rare_kind` carry the tag `wanted_kind`. Three of them also carry
+`rare_kind`: those are the three the owner's switch-on criterion names, and no other case has that
+tag, so `report`'s table for it is the criterion's. The other three (`wanted-kind-*`) were added so
+that the row has an interval at all: a comparison gives none under five paired cases.
+
+Every one of the six carries two checks on the picks:
+
+- `must_not_have_genres` and `must_not_have_tropes`, `book_club_sff`'s check, judged by
+  `constraints_in_picks`: no pick at all may be science fiction or fantasy.
+- `must_have_genres = ["history", "biograph", "nonfiction"]`, judged by two scorers of its own. No
+  other case states a wanted kind: one that passes on both sides would only make a gain on these
+  harder to see.
+  - `wanted_kind_in_picks`, pass or fail: more than half of the picks have a wanted genre and none
+    of `must_not_have_genres`. "At least one" was the design's wording and is not used: with the
+    reader profile on and no genre search, a pick with a wanted genre was there in all nine
+    recorded repeats, in three of them only as a fantasy novel the catalog also files under History.
+  - `wanted_kind_share`, a rate: the share of the picks that are of the kind. It sees a gain of one
+    book that does not turn the verdict, so it is the row to read for an interval.
+  - *Limit:* both read the catalog's genres. About half of the works filed under History are
+    novels; one without a science fiction or fantasy genre passes.
+
+Three counts say whether the genres arrived. A comparison shows them as higher or lower, never
+better or worse. Which genres were named is in the rationale, for made-up readers only.
+
+- `genres_to_search`: the share of the Librarian's searches that named a genre, with in how many
+  of its answers the Analyst named one. *Limit:* 0 by construction on the side without genre
+  search, so only the level on the other side says something.
+- `critic_genres_to_search`: the same for the Critic's own searches. The Critic seldom searches,
+  so this rests on few cases.
+- `candidates_in_wanted_genres`: of the books the genre searches returned, the share that carry a
+  genre asked for. *Limit:* not checkable without genre search; and it takes the genre the agent
+  asked for, whether or not the reader wants it.
+
+## Before paying for a run
 
 `librarian-eval readers preflight --reader book_club_romantasy` (and the same for
-`book_club_sff`) is a free look, on the local
+`book_club_sff` and `book_club_rare_kind`) is a free look, on the local
 template, with no model call. It prints what the Analyst's two taste tools return for the
-reader and for their hold-out variant, and how each picks check of the reader's cases sorts
+reader and for their hold-out variant, the genres as the profile rates them with genre search
+on, the genres the Analyst may name, and how each picks check of the reader's cases sorts
 the reader's own books: how many of the books they rated low it would fail, how many of the
-books they liked it would fail, and which books go against their rating. It also lists the
+books they liked it would fail, and which books go against their rating; and, where the cases
+name a wanted kind, which of those books are of it. It reports a `PROBLEM` when no wanted genre
+is liked in the profile or on the Analyst's list: a run could then show nothing. It also lists the
 trope fragments that match no approved trope name in the template, and the real trope names
 on the low-rated books. Correct the fragments from it before any run. It is for made-up
 readers only. The steps, in order, are in `docs/project_notes/key_facts.md` ("Reader profile

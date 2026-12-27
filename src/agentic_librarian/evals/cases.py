@@ -69,6 +69,9 @@ class PickExpect(_Strict):
     """What the presented picks must satisfy."""
 
     count: int | None = Field(default=None, ge=0)
+    # The kind of book the reader wants: most picks must carry one of these genres and none of
+    # must_not_have_genres (GH #334).
+    must_have_genres: list[str] = []
     must_not_have_genres: list[str] = []
     must_not_have_tropes: list[str] = []
     must_not_have_styles: list[str] = []

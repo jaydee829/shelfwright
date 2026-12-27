@@ -271,6 +271,16 @@ def test_the_interval_is_the_percentiles_of_resampled_case_means() -> None:
 # --- directions -------------------------------------------------------------------------------
 
 
+_MECHANISM_COUNTS = (
+    "analyst_consulted",
+    "reader_profile_read",
+    "styles_to_search",
+    "genres_to_search",
+    "critic_genres_to_search",
+    "candidates_in_wanted_genres",
+)
+
+
 def test_every_scorer_and_measure_has_an_explicit_direction() -> None:
     measures = cost_and_speed(_record(_case("c0")), PRICES)
 
@@ -283,13 +293,15 @@ def test_every_scorer_and_measure_has_an_explicit_direction() -> None:
     assert compare.DIRECTIONS["no_unasked_exclusions"] == compare.HIGHER
     # Mechanism counts (GH #258): they say whether the profile was read and used, not whether
     # the picks were better, so a change is never called better or worse.
-    for count in ("analyst_consulted", "reader_profile_read", "styles_to_search"):
+    for count in _MECHANISM_COUNTS:
         assert count in compare.DIRECTIONS and compare.DIRECTIONS[count] is None, count
+    assert compare.DIRECTIONS["wanted_kind_in_picks"] == compare.HIGHER
+    assert compare.DIRECTIONS["wanted_kind_share"] == compare.HIGHER
     assert compare.direction_of("judge.fits") == compare.HIGHER
     assert compare.direction_of("someone_elses_scorer") is None
 
 
-@pytest.mark.parametrize("count", ["analyst_consulted", "reader_profile_read", "styles_to_search"])
+@pytest.mark.parametrize("count", _MECHANISM_COUNTS)
 def test_a_mechanism_count_that_moves_is_higher_or_lower_never_better_or_worse(count: str) -> None:
     cases = [f"c{i}" for i in range(8)]
     base = _side("b", {c: [0.0, 0.0] for c in cases}, scorer=count)

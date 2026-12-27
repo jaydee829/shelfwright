@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import threading
 import time
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import contextmanager
@@ -104,6 +105,29 @@ def _eval_runner() -> Runner:
     return runner
 
 
+# The list ``_load_genre_list`` last loaded. Compared by identity with what the cache serves.
+_genres_loaded: tuple[str, ...] | None = None
+# Cases open their turns in parallel threads: without it two first turns could each load, leave
+# one's list here and the other's in the cache, and so load again later in the run.
+_genres_lock = threading.Lock()
+
+
+def _load_genre_list() -> None:
+    """Load the run database's genre list for the Analyst, once per run database, or raise.
+
+    Not on every turn: a case can add a book to its run database, and a genre that reaches its
+    fifth work that way would change the Analyst's text in the middle of a run, away from the one
+    ``suite.run_suite`` recorded from the template. The cache serves one database's list, so a
+    list loaded for the previous repeat's copy is not reused. Blocking.
+    """
+    global _genres_loaded
+    from agentic_librarian.agents import genre_list
+
+    with _genres_lock:
+        if _genres_loaded is None or genre_list.current() is not _genres_loaded:
+            _genres_loaded = genre_list.load_strict()
+
+
 async def open_eval_conversation(request: TurnRequest) -> Any:
     """The web chat's opener (``api.main._open_conversation``) plus the model-facts callback.
 
@@ -113,7 +137,8 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
     the seed list when the load is slow or fails. A measurement must not, so the vocabulary
     of the run's database is loaded first, without that fallback; a failure raises and the
     step is recorded as failed. The run's suite records the same vocabulary
-    (``_template_vocabulary``).
+    (``_template_vocabulary``). With genre search on the genre list is loaded the same way
+    (``_load_genre_list``; the suite's is ``_template_genres``); off, it is not read.
 
     With ``CHAT_INTERACTIONS_API`` on (the "Interactions on" configuration), the turn continues
     from the conversation's newest Librarian interaction in this process's store, and the
@@ -128,7 +153,7 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
     """
     import asyncio
 
-    from agentic_librarian.agents import style_tags
+    from agentic_librarian.agents import style_tags, switches
     from agentic_librarian.agents.gemini_chat import GeminiChatBackend
     from agentic_librarian.agents.services import librarian_uses_interactions_api
     from agentic_librarian.chat import interactions
@@ -137,6 +162,8 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
     # retain what is sent); elsewhere the mesh ignores the variable.
     interactions.allow_interactions_api()
     await asyncio.to_thread(style_tags.load_strict)
+    if switches.genre_search_on():
+        await asyncio.to_thread(_load_genre_list)
     if not librarian_uses_interactions_api():
         return await GeminiChatBackend(build_runner=_eval_runner).open(request)
 

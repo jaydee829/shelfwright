@@ -100,7 +100,17 @@ def case(*steps: Step, reader: str = "cosy_detective") -> Case:
 
 
 # The rates count steps or calls instead of naming them; they have their own tests.
-_RATES = ("refusal_rate", "reasons_given", "analyst_consulted", "reader_profile_read", "styles_to_search")
+_RATES = (
+    "refusal_rate",
+    "reasons_given",
+    "wanted_kind_share",
+    "analyst_consulted",
+    "reader_profile_read",
+    "styles_to_search",
+    "genres_to_search",
+    "critic_genres_to_search",
+    "candidates_in_wanted_genres",
+)
 # Judges only the steps before a stated constraint, so the shared case below (which states one in
 # its first step) gives it nothing to judge; its errored-step tests are with its own.
 _BEFORE_A_CONSTRAINT = ("no_unasked_exclusions",)
@@ -120,6 +130,7 @@ def _everything_expected() -> Case:
         say(
             picks={
                 "count": 3,
+                "must_have_genres": ["history"],
                 "must_not_have_genres": ["horror"],
                 "must_have_format": "audiobook",
                 "new_authors_only": True,
@@ -833,6 +844,134 @@ def test_styles_to_search_leaves_errored_and_unrun_steps_out() -> None:
     assert "2 step" in score.rationale
 
 
+# --- genres_to_search, critic_genres_to_search, candidates_in_wanted_genres (GH #334) ----------
+
+
+def _found(*wanted: bool | None, unknown: list[str] | None = None, **kw) -> ToolCall:
+    """A candidate search and the rows it returned: in a wanted genre, not in one, or (None) the
+    row of a search that lifted no genre, which does not say."""
+    rows = [{"id": f"w{n}", **({} if w is None else {"in_wanted_genres": w})} for n, w in enumerate(wanted)]
+    return replace(_search(**kw), result={"candidates": rows, **({"unknown_genres": unknown} if unknown else {})})
+
+
+def test_genres_to_search_is_the_share_of_the_librarians_searches_that_named_a_genre() -> None:
+    calls = (
+        *_analyst("get_reader_profile", answer={**_TARGETS, "genres": ["History"]}),
+        _search(target_tropes=["Sworn Brotherhood"], target_genres=["History", "Nonfiction"]),
+        _search(target_tropes=["Sworn Brotherhood"]),
+        call("search_internal_database", target_tropes=["Sworn Brotherhood"], target_genres=["History"]),
+        _search(agent="Critic", target_genres=["War"]),
+        call("get_to_read_list", target_genres=["War"]),
+    )
+    r = record(step(1, tool_calls=calls))
+
+    librarian = scorers.genres_to_search(r, case(say()))
+    assert librarian.value == pytest.approx(2 / 3)
+    assert "2 of the Librarian's 3 searches named a genre (History, Nonfiction)" in librarian.rationale
+    assert "the Analyst named genres in 1 of 1 answer" in librarian.rationale
+    critic = scorers.critic_genres_to_search(r, case(say()))
+    assert critic.value == 1.0 and "1 of the Critic's 1 search named a genre (War)" in critic.rationale
+
+
+def test_a_genre_the_analyst_named_and_the_librarian_dropped_shows_in_the_rationale() -> None:
+    calls = (*_analyst(None, answer={**_TARGETS, "genres": ["History"]}), _search(target_tropes=["x"]))
+    score = scorers.genres_to_search(record(step(1, tool_calls=calls)), case(say()))
+    assert score.value == 0.0
+    assert "0 of the Librarian's 1 search named a genre;" in score.rationale
+    assert "the Analyst named genres in 1 of 1 answer" in score.rationale
+
+
+@pytest.mark.parametrize(
+    ("genres", "named"),
+    [([], False), (None, False), (["", "  "], False), ("[]", False), ("History", True), ('["History"]', True)],
+)
+def test_genres_to_search_reads_the_argument_as_the_search_does(genres: object, named: bool) -> None:
+    r = record(step(1, tool_calls=(_search(target_genres=genres),)))
+    assert scorers.genres_to_search(r, case(say())).value == float(named)
+
+
+def test_the_genre_counts_are_none_when_there_is_nothing_to_count_and_say_what_they_left_out() -> None:
+    raw = ToolCall("Librarian", "get_recommendation_candidates", "", {"_raw": "{"}, None)
+    nothing = record(step(1, tool_calls=(raw,)), step(2, error="boom", tool_calls=(_search(target_genres=["War"]),)))
+    for fn in (scorers.genres_to_search, scorers.critic_genres_to_search, scorers.candidates_in_wanted_genres):
+        score = fn(nothing, case(say(), say()))
+        assert score.value is None and "1 step" in score.rationale, fn.__name__
+    assert "1 search with unreadable arguments" in scorers.genres_to_search(nothing, case(say(), say())).rationale
+    assert scorers.critic_genres_to_search(record(step(1)), case(say())).value is None
+
+
+def test_candidates_in_wanted_genres_is_the_share_of_the_books_the_genre_searches_returned() -> None:
+    direct = replace(
+        call("search_internal_database", agent="Critic", target_genres=["History"]),
+        result={"result": [{"id": "a", "in_wanted_genres": True}, {"id": "b", "in_wanted_genres": False}]},
+    )
+    calls = (
+        _found(True, True, False, target_genres=["History"], unknown=["Cryptid Lore"]),
+        direct,
+        # Not asked for a genre: its books say nothing about the supply of one.
+        _found(None, None, None, None),
+    )
+    score = scorers.candidates_in_wanted_genres(record(step(1, tool_calls=calls)), case(say()))
+    assert score.value == pytest.approx(3 / 5)
+    assert "3 of the 5 books 2 genre searches returned" in score.rationale
+    assert "1 genre asked for is on no book" in score.rationale
+
+
+def test_a_genre_no_book_carries_supplies_no_wanted_book() -> None:
+    # The search found nothing under the name, ran without genres, and its rows do not say.
+    lost = _found(None, None, target_genres=["Cryptid Lore"], unknown=["Cryptid Lore"])
+    score = scorers.candidates_in_wanted_genres(record(step(1, tool_calls=(lost,))), case(say()))
+    assert score.value == 0.0 and "1 genre asked for is on no book" in score.rationale
+
+
+def test_a_genre_search_whose_result_is_empty_or_unreadable_is_not_a_share() -> None:
+    empty = _found(target_genres=["History"])
+    broken = replace(_search(target_genres=["History"]), result={"error": "boom"})
+    nothing = scorers.candidates_in_wanted_genres(record(step(1, tool_calls=(empty, broken))), case(say()))
+    assert nothing.value is None and "1 search with an unreadable result" in nothing.rationale
+    mixed = scorers.candidates_in_wanted_genres(
+        record(step(1, tool_calls=(empty, broken, _found(True, target_genres=["History"])))), case(say())
+    )
+    assert mixed.value == 1.0 and "1 search with an unreadable result" in mixed.rationale
+
+
+def test_with_genre_search_off_no_search_names_a_genre_and_the_supply_is_not_measured() -> None:
+    r = record(step(1, tool_calls=(*_analyst("get_reader_profile"), _found(None, None))))
+    off = scorers.genres_to_search(r, case(say()))
+    assert off.value == 0.0 and "the Analyst named genres in 0 of 1 answer" in off.rationale
+    assert scorers.candidates_in_wanted_genres(r, case(say())).value is None
+
+
+def test_the_genre_counts_name_no_genre_for_a_real_reader() -> None:
+    # What an agent asked for on a reader's behalf says what that reader likes.
+    calls = (
+        *_analyst(None, answer={**_TARGETS, "genres": ["Cryptid Lore"]}),
+        _found(True, target_genres=["Cryptid Lore"], unknown=["Cryptid Lore"]),
+        _search(agent="Critic", target_genres=["Cryptid Lore"]),
+    )
+    for reader in ("reader_a", "cosy_detective"):
+        r, c = record(step(1, tool_calls=calls), reader=reader), case(say(), reader=reader)
+        texts = [
+            fn(r, c).rationale
+            for fn in (scorers.genres_to_search, scorers.critic_genres_to_search, scorers.candidates_in_wanted_genres)
+        ]
+        assert any("Cryptid Lore" in text for text in texts) is (reader == "cosy_detective")
+
+
+def test_the_other_search_scorers_read_a_genre_search_as_they_read_any_other() -> None:
+    """The new argument is no exclusion, and the new fields do not hide the books returned."""
+    search = _found(True, False, target_genres=["History"], target_styles=["Dry"], unknown=["Cryptid Lore"])
+    r = record(
+        step(1, tool_calls=(*_analyst("get_reader_profile", answer={**_TARGETS, "genres": ["History"]}), search))
+    )
+    assert scorers.no_unasked_exclusions(r, case(say())).value is True
+    assert scorers.constraints_to_search(r, case(say(exclude_expected=["gor"]))).value is False
+    assert scorers.styles_to_search(r, case(say())).value == 1.0
+    assert scorers.analyst_consulted(r, case(say())).value == 1.0
+    assert scorers.reader_profile_read(r, case(say())).value == 1.0
+    assert scorers.candidate_ids(search) == ["w0", "w1"]
+
+
 def test_the_mechanism_counts_read_a_real_trace_of_todays_mesh() -> None:
     """On the recorded turn of the real mesh (switch off): the Analyst ran and read the trope
     list, not the profile, and the Librarian's one candidate search carried style targets."""
@@ -851,6 +990,9 @@ def test_the_mechanism_counts_read_a_real_trace_of_todays_mesh() -> None:
     assert scorers.reader_profile_read(r, case(say())).value == 0.0
     styles = scorers.styles_to_search(r, case(say()))
     assert styles.value == 1.0 and "1 of the Librarian's 1" in styles.rationale
+    assert scorers.genres_to_search(r, case(say())).value == 0.0
+    assert scorers.critic_genres_to_search(r, case(say())).value == 0.0
+    assert scorers.candidates_in_wanted_genres(r, case(say())).value is None
     # The reader of that turn asked for "nothing gory". A case that states it leaves this scorer
     # no step; a case that left it out would read the two agents' exclusions as unasked.
     assert scorers.no_unasked_exclusions(r, case(say(exclude_expected=["gor"]))).value is None
@@ -948,6 +1090,90 @@ def test_constraints_in_picks_none_without_must_not_have() -> None:
     assert (
         scorers.constraints_in_picks(record(step(1, picks=(pick("a"),))), case(say(picks={"count": 1}))).value is None
     )
+
+
+# --- wanted_kind_in_picks, wanted_kind_share (GH #334) ----------------------------------------
+
+_WANTS_HISTORY = {"must_have_genres": ["history", "biograph"], "must_not_have_genres": ["fantasy"]}
+_HISTORY = ("History", "War")
+# A fantasy novel the catalog also files under History.
+_BOTH = ("History", "Fantasy")
+
+
+def _kinds(*genres: tuple[str, ...], reader: str = "cosy_detective") -> tuple[CaseRecord, Case]:
+    picks = tuple(pick(f"w{n}", n, title=f"Book {n}", genres=g) for n, g in enumerate(genres))
+    return record(step(1, picks=picks), reader=reader), case(say(picks=_WANTS_HISTORY), reader=reader)
+
+
+@pytest.mark.parametrize(
+    ("genres", "most", "share"),
+    [
+        ((_HISTORY, _HISTORY, _HISTORY), True, 1.0),
+        ((_HISTORY, ("Biography & Autobiography",), ("Thriller",)), True, 2 / 3),
+        # One history book among three is what the search without genres already gives.
+        ((_HISTORY, ("Thriller",), ("Fantasy",)), False, 1 / 3),
+        ((_HISTORY, _BOTH, _BOTH), False, 1 / 3),
+        ((("Historical",), ("Autobiography",), ("Prehistory",)), False, 0.0),
+        # Half is not most.
+        ((_HISTORY, ("Thriller",)), False, 0.5),
+        ((_HISTORY,), True, 1.0),
+    ],
+    ids=["all", "two of three", "one of three", "also the unwanted kind", "near names", "half", "a single pick"],
+)
+def test_the_wanted_kind_is_most_of_the_picks_and_its_share_is_counted(
+    genres: tuple[tuple[str, ...], ...], most: bool, share: float
+) -> None:
+    r, c = _kinds(*genres)
+    assert scorers.wanted_kind_in_picks(r, c).value is most
+    assert scorers.wanted_kind_share(r, c).value == pytest.approx(share)
+
+
+def test_a_step_short_of_the_wanted_kind_names_the_picks_that_were_not() -> None:
+    r, c = _kinds(_HISTORY, _BOTH, ("Thriller",))
+    score = scorers.wanted_kind_in_picks(r, c)
+    assert "step 1" in score.rationale and "1 of 3 picks" in score.rationale
+    assert "'history', 'biograph'" in score.rationale
+    assert "Book 1" in score.rationale and "Book 2" in score.rationale and "Book 0" not in score.rationale
+    share = scorers.wanted_kind_share(r, c)
+    assert "1 of 3 picks" in share.rationale
+
+
+def test_a_pick_with_no_genres_counts_only_when_it_could_change_the_verdict() -> None:
+    assert scorers.wanted_kind_in_picks(*_kinds(_HISTORY, _HISTORY, ())).value is True
+    assert scorers.wanted_kind_in_picks(*_kinds(("Thriller",), ("Thriller",), ())).value is False
+    open_verdict = scorers.wanted_kind_in_picks(*_kinds(_HISTORY, ("Thriller",), ()))
+    assert open_verdict.value is None and "1 of 3 picks has no genres" in open_verdict.rationale
+    share = scorers.wanted_kind_share(*_kinds(_HISTORY, ("Thriller",), ()))
+    assert share.value == 0.5 and "1 pick with no genres left out" in share.rationale
+    assert scorers.wanted_kind_share(*_kinds((), ())).value is None
+
+
+def test_the_wanted_kind_is_judged_only_in_steps_that_state_one() -> None:
+    c = case(say(picks=_WANTS_HISTORY), say(picks={"must_not_have_genres": ["fantasy"]}), say(picks=_WANTS_HISTORY))
+    history, other = pick("a", genres=_HISTORY), pick("b", genres=("Thriller",))
+    r = record(step(1, picks=(history,)), step(2, picks=(other, other)), step(3, picks=(history, other, other)))
+    score = scorers.wanted_kind_in_picks(r, c)
+    assert score.value is False and "step 3" in score.rationale and "step 2" not in score.rationale
+    # Pooled over the picks of the two steps, not a mean of two shares.
+    assert scorers.wanted_kind_share(r, c).value == pytest.approx(2 / 4)
+    for fn in (scorers.wanted_kind_in_picks, scorers.wanted_kind_share):
+        assert fn(r, case(say(), say(), say())).value is None
+
+
+def test_no_pick_or_no_usable_step_is_no_verdict_on_the_wanted_kind() -> None:
+    c = case(say(picks=_WANTS_HISTORY))
+    errored = record(step(1, error="boom", picks=(pick("a", genres=_HISTORY),)))
+    for r in (record(step(1)), errored):
+        for fn in (scorers.wanted_kind_in_picks, scorers.wanted_kind_share):
+            assert fn(r, c).value is None
+    assert "1 step" in scorers.wanted_kind_share(errored, c).rationale
+
+
+def test_the_wanted_kind_scorers_name_no_title_for_a_real_reader() -> None:
+    r, c = _kinds(("Thriller",), _BOTH, _HISTORY, reader="reader_a")
+    for fn in (scorers.wanted_kind_in_picks, scorers.wanted_kind_share):
+        assert "Book" not in fn(r, c).rationale
+    assert "pick 1 (work w0)" in scorers.wanted_kind_in_picks(r, c).rationale
 
 
 # --- why_grounded -----------------------------------------------------------------------------

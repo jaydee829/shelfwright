@@ -16,7 +16,9 @@ from datetime import date
 from uuid import UUID
 
 import pytest
+from sqlalchemy import select
 
+from agentic_librarian.agents.genre_list import closed_list
 from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user
 from agentic_librarian.db.models import (
     TROPE_PROPOSED,
@@ -286,7 +288,7 @@ def test_the_tool_writes_nothing(manager):
 
 
 def test_the_preflight_reads_the_same_reader_on_read_only_sessions(manager, db_url):
-    """`librarian-eval readers preflight` (evals/preflight.py), executed. Its two tool calls,
+    """`librarian-eval readers preflight` (evals/preflight.py), executed. Its three tool calls,
     made on sessions the server holds read-only, return what the tools return through the app's
     own manager; its shelf is the reader's books with their titles, genres and approved tropes."""
     from agentic_librarian.evals import preflight
@@ -297,13 +299,18 @@ def test_the_preflight_reads_the_same_reader_on_read_only_sessions(manager, db_u
     with manager.get_session() as session:
         session.add(User(id=SHADOW_ID, email=template_email("made_up")))
     with as_user(DEFAULT_USER_ID):
-        through_the_app = (mcp_server.get_user_trope_preferences(), mcp_server.get_reader_profile())
+        through_the_app = (
+            mcp_server.get_user_trope_preferences(),
+            mcp_server.get_reader_profile(),
+            mcp_server.get_reader_profile_with_genres(),
+        )
 
-    old, profile = preflight.taste_tool_results(db_url, DEFAULT_USER_ID)
+    old, profile, rated = preflight.taste_tool_results(db_url, DEFAULT_USER_ID)
 
-    assert (old, profile) == through_the_app
+    assert (old, profile, rated) == through_the_app
+    assert rated["genres"] and all({"liked", "rated_low"} <= set(entry) for entry in rated["genres"])
     assert old and isinstance(old, list) and profile["books_read"] == DANA_PROFILE["books_read"]
-    lines, ok = preflight.taste_lines("made_up", old, profile)
+    lines, ok = preflight.taste_lines("made_up", old, profile, rated)
     assert ok is True and not any("PROBLEM" in line for line in lines)
     # The tools module has the test's manager back.
     assert mcp_server.db_manager is manager
@@ -312,8 +319,12 @@ def test_the_preflight_reads_the_same_reader_on_read_only_sessions(manager, db_u
         shelf, level = preflight.read_shelf(session, DEFAULT_USER_ID)
         names = preflight.approved_trope_names(session)
         users = preflight.template_user_ids(session, ["made_up", "made_up__holdout"])
+        listed = preflight.analyst_genres(session)
 
     assert users == {"made_up": SHADOW_ID}
+    # The list is read as the Analyst's is: what each work carries, through the same rule.
+    with manager.get_session() as session:
+        assert listed and listed == closed_list(session.scalars(select(Work.genres)).all())
     assert level == pytest.approx(4.0)  # Dana's baseline (test/reader_profile_fakes.py)
     assert len(shelf) == profile["books_read"]
     assert sum(1 for book in shelf if book.rating is not None) == profile["books_rated"]
