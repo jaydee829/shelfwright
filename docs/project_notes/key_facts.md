@@ -1073,9 +1073,11 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `must_have_genres` with the scorers `wanted_kind_in_picks` and `wanted_kind_share`; three counts
   (`genres_to_search`, `critic_genres_to_search`, `candidates_in_wanted_genres`). The case set is 65
   cases, 79 message steps, hash `9ca59891d040`. What each cannot tell is in `evals/cases/README.md`.
-- **The comparison has not run.** Before it is paid for, the owner has two things to settle
-  (ADR-113): which check says a `rare_kind` case passed, and whether to change the search first,
-  because a replay shows genres lifting the low-rated kind for `book_club_sff`. Then, each step with
+- **Known limit** (ADR-112, ADR-113): in a search that also names styles, genres move no book past one
+  that carries every style asked for (it is at distance 0, and the lift is a multiplication). A kind
+  that is rare among the books with those styles stays out.
+- **The comparison has not run.** Open with the owner: whether the search changes first (GH #334), and
+  which check says a `rare_kind` case passed (ADR-113 shows both). Then, each step with
   the owner's go-ahead, every command as `uv run librarian-eval` (from the host with
   `POSTGRES_HOST=localhost` when `.env` names the compose host):
   1. Nothing to seed: the reader and their hold-out variant are in the local template. A template
@@ -1091,18 +1093,24 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   5. The first look, estimate $0.29, on the genre side alone, since the other side is known from
      `reader-profile-1`: `run --config evals/configs/genre-search.toml --cases wanted_kind --repeats 1`.
      Then `report <run id>`: `genres_to_search` must be well above 0, or the genres never reached the
-     search and the comparison would measure nothing. Read which genres were named in the rationale,
-     and open one trace: the Analyst's answer has `genres`, and each candidate `in_wanted_genres`.
+     search and the comparison would measure nothing. `report` prints no rationale for a rate, so
+     read which genres were named in the MLflow UI: a trace's `genres_to_search` assessment names
+     them, the Analyst's answer has `genres`, and each candidate `in_wanted_genres`.
   6. The comparison, estimate $8.95 a side, $17.89 for both, under the $9 cap: `run --config
      evals/configs/reader-profile.toml --comparison genre-search-1 --role base`, then `run --config
      evals/configs/genre-search.toml --comparison genre-search-1`. **`--role base` is needed**: without
      it that run is tagged a candidate and `compare` finds no base. Nothing is edited in between.
-  7. `report <the run ids>`, `judge` and `compare --comparison genre-search-1`. The sides must differ in
+  7. `report <a side's run ids>` for each side, `judge <all the run ids>` (it takes run ids, not a
+     comparison's name) and `compare --comparison genre-search-1`. The sides must differ in
      `settings.CHAT_GENRE_SEARCH`, `env.CHAT_GENRE_SEARCH` and the configuration's name, nothing else.
-  8. Read it against the owner's criterion: the three `rare_kind` cases under "Tag: rare_kind" of each
-     side's report; the seven `rated_low` cases under their tag, and not from the
-     `constraints_in_picks` row, where a gain on the first can hide a loss on them; every other code
-     scorer from the comparison's table. The row to read for the gain itself is `wanted_kind_share`.
+  8. Read it against the owner's criterion: the three `rare_kind` cases one by one, since "pass in most
+     repeats" is a statement about each. The genre side's report lists every failure under "Failures"
+     by repeat and case: a case passed in most repeats when it is there for a check in at most one
+     of the three (a repeat that was not checkable is no pass; the tag's table counts those). The
+     "Tag: rare_kind" table pools the three and can hide one that failed. The seven `rated_low` cases
+     under their tag, and not from the `constraints_in_picks` row, where a gain on the first can hide
+     a loss on them; every other code scorer from the comparison's table. The row to read for the gain
+     itself is `wanted_kind_share`.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

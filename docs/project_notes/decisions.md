@@ -7516,6 +7516,13 @@ arm, genres as a filter, a map from tags to kinds.
 - **The exclusion rule is exact up to ties at the cut.** The trope statement without genres orders
   by score alone, so of several books with one score at the edge of the pool Postgres picks some.
   The copy run beside a genre search could pick others than a separate search would.
+- **Found after the merge (ADR-113): in a search that also names styles, genres move no book past one
+  that carries every style asked for.** The lift multiplies a book's distance, and that book is at
+  distance 0, so a wanted book can tie it and never pass it. The design states the mechanism and not
+  what follows from it: a kind that is rare among the books with those styles stays out. For the
+  made-up reader who likes history, both recorded searches with style targets return no history book
+  clear of science fiction and fantasy, with or without genres; two readers whose kinds are common do
+  gain. In that replay 10 of 32 searches named styles.
 - With a wrong or noisy tag a book of another kind moves up; about half of the works tagged History
   are novels. The factor is untuned.
 - With an exclusion a genre search can still return fewer books than asked for, but not fewer than
@@ -7565,9 +7572,12 @@ Numbering: ADR-112 is the highest on main when written; no open PR holds another
   has one of those genres and none of the step's `must_not_have_genres`. Two scorers judge it, both
   better when higher:
   - `wanted_kind_in_picks`, pass or fail: more than half of the picks. **This is not the design's
-    "at least one pick".** On the nine recorded repeats of the three cases with the profile on (the
-    base of this comparison; runs of `reader-profile-1`), a pick with a wanted genre was there in
-    nine of nine. That check stands at 100% before anything changes.
+    "at least one pick".** On the base of this comparison (the nine recorded repeats of the three
+    cases with the profile on, in `reader-profile-1`) one pick of the kind is there in 6 of 9, and in
+    3 of 6 of the open requests; most picks are in 3 of 9 and in none of the open ones. One such book
+    beside two of the kind the reader rated low is not what the reader wants, and the check for one
+    leaves less room to show a gain. (By the design's own words, a wanted genre and nothing about the
+    unwanted ones, it is 9 of 9: a fantasy novel filed under History would do.)
   - `wanted_kind_share`, the share of the picks, which also sees a gain of one book.
 - **Three counts**, with no better or worse: `genres_to_search` and `critic_genres_to_search` (the
   share of each agent's searches that named a genre) and `candidates_in_wanted_genres` (the share
@@ -7591,68 +7601,95 @@ rows as shipped; a unit test holds the first two):
   fall. The seven `rated_low` cases sit in the same row, so a gain on some can hide a loss on
   others, and three of them falling by two thirds reads "within noise". Read `rated_low` by its tag
   in `report`, not from this row.
-- **How likely "better" is**, by simulation. The base's picks were drawn at random from the
-  candidate lists the recorded searches returned, the other side's from the lists the same searches
-  return with History named. (Random is close to what happened: 9 picks of the kind recorded, 9.6
-  expected.) The lists come from replaying, on the template and read-only, the recorded searches
-  that had trope targets alone, all of them names of stored tropes, whose embeddings were used;
-  without genres the replay gave exactly the recorded books. 400 to 500 simulated comparisons each:
+- **How likely "better" is**, by simulation. Each pick is drawn from the candidate list of a search
+  this reader's recorded conversations made with the profile on: nine repeats, two of them with style
+  targets. The base side draws from the list without genres, the other side from the list the same
+  search returns with History and Nonfiction named. Two ways of picking bound it: at random (close
+  to what happened: 9 picks of the kind recorded, 9.6 expected), and marked books first
+  (`in_wanted_genres`). 3,000 simulated comparisons a cell:
 
-| Row | 5 cases | 6 cases (as shipped) |
+| Row | 5 cases: random, marked first | 6 cases, as shipped: random, marked first |
 |---|---|---|
-| `wanted_kind_share` | 95% | 98% |
-| `wanted_kind_in_picks` | 82% | 88% |
-| `constraints_in_picks` (with the eleven other cases unmoved) | 8% | 9%, or 30% if every pick is one the search marked as wanted |
-| `wanted_kind_share` when genres reach half of the searches | 51% | 58% |
-| `wanted_kind_share` when nothing changed (a false "better") | 7% | 7% |
+| `wanted_kind_share` | 50%, 77% | 53%, 82% |
+| `wanted_kind_in_picks` | 51%, 83% | 54%, 87% |
+| `constraints_in_picks`, its eleven other cases unmoved | 7%, 20% | 8%, 26% |
+| `wanted_kind_share` when genres reach half of the searches | | 24%, 41% |
+| `wanted_kind_share` when nothing changed (a false "better") | | 6% |
 
-- **The owner's criterion depends on which check says a `rare_kind` case passed, and he has not
-  been asked.** On the base side, the nine recorded repeats:
+  The first version of this table left the two searches with style targets out of the genre side
+  only, and read 98% and 88% for the first two rows. Corrected in review of PR #338.
+- **The owner's criterion does not say which check decides that a `rare_kind` case passed. That is
+  open, and both are shown.** With the profile on, over the nine recorded repeats:
 
-| Check | Base today | Three cases pass in two of three repeats, simulated |
+| Check | Base today | All three cases pass in two of three repeats: random, marked first |
 |---|---|---|
-| `constraints_in_picks`: no pick is science fiction or fantasy | 0 of 9 | 0%, or 13% if every pick is one the search marked as wanted |
-| `wanted_kind_in_picks`: most picks are history | 3 of 9 (all the hold-out case) | about 45%, or 96% |
+| `constraints_in_picks`: no pick is science fiction or fantasy | 0 of 9 | 0.2%, 4% |
+| `wanted_kind_in_picks`: most picks are of the wanted kind | 3 of 9 (all the hold-out case) | 14%, 48% |
 
-  The first is the only check these cases had when he set the criterion. It asks that all three
-  picks be clear, while with genres named 4 to 9 of the 10 candidates are; a fantasy novel filed
-  under History (*A Bond Undone*) is in every list, and first in half of them. Reading the criterion
-  on it makes a failure close to certain, even if genre search does what it was built for.
-- **The `rated_low` cases may well get worse, through the search and not only through the check.**
-  The same replay for the two readers who rated their most-read kind low, with the genres their
-  profile likes:
+  - `constraints_in_picks` is the only check these cases had when he set the criterion. It asks that
+    all three picks be clear. In the lists with genres named, 4 to 9 of 10 books are, and 3 of 5 in
+    the one short list. A fantasy novel filed under History (*A Bond Undone*) is in the list of every
+    search without style targets, and first in those of the four open ones.
+  - `wanted_kind_in_picks` lets things through that he may not want counted as a pass: one science
+    fiction or fantasy novel among three picks (each of the base's three passes holds one), crime
+    novels and thrillers the catalog files under History (*The Cuckoo's Calling*, *The Striker*), and
+    books that count only through Juvenile Nonfiction (*Who Was George Washington?*, *Death on the
+    Nile*).
+- **Named limit: in a search that also names styles, genres move no book past one that carries every
+  style asked for.** The lift multiplies a book's distance, and that book is at distance 0. A wanted
+  book can only tie it, by carrying every style too, so a kind that is rare among the books with those
+  styles stays out. In both searches of this reader with style targets, 18 and 36 books they could be
+  offered met every style, and the one wanted book among them is a fantasy novel: neither returns a
+  history book clear of science fiction and fantasy, with or without genres. For the other two readers
+  below, whose kinds are common, such searches do gain (liked kind 6 of 38 to 18 of 40, and 6 of 32 to
+  13 of 33). 10 of the 32 recorded searches named styles.
+- **What genre search does to the lists of three readers**, all 32 searches the Librarian made for
+  them with the profile on, replayed with and without the genres their profile likes:
 
-| Reader (searches replayed) | Candidates of the low-rated kind, no genres | With genres |
+| Reader, genres named, searches | Liked kind, clear of the kind rated low: without, with | Kind rated low: without, with |
 |---|---|---|
-| `book_club_romantasy` (9), Mystery, Thriller and Crime | 5 of 76 | 4 of 90 |
-| `book_club_sff` (5 of 9), Mystery and Thriller | 6 of 36 | 23 of 50 |
+| `book_club_rare_kind`, History and Nonfiction, 10 | 30 of 76 (39%), 56 of 95 (59%) | 32 of 76 (42%), 31 of 95 (33%) |
+| `book_club_sff`, Mystery and Thriller, 9 | 18 of 74 (24%), 45 of 90 (50%) | 24 of 74 (32%), 41 of 90 (46%) |
+| `book_club_romantasy`, Mystery, Thriller and Crime, 13 | 49 of 108 (45%), 99 of 123 (80%) | 11 of 108 (10%), 8 of 123 (7%) |
 
-  Naming Mystery or Thriller lifts every book with that tag, and 75 of the 198 Thriller works also
-  carry a fantasy or science fiction genre: for `book_club_sff`, who rated both low, urban fantasy
-  detectives rise to the top. Twenty of the 23 are such books; three are thrillers also filed under
-  Fantasy, which is the check's error. The other four of that reader's searches used style targets
-  and were not replayed. The lists, not the picks, were measured: the agents may still pass those
-  books over.
-  On the base side these three cases passed in 7 of 9.
+  - Every reader gets more of what they like. `book_club_sff` also gets more science fiction and
+    fantasy, all of it in the five searches without style targets (6 of 36, then 23 of 50; with
+    styles 18 of 38, then 18 of 40).
+  - Of those 23, 15 are urban fantasy detectives (*Moon over Soho*), 3 are thrillers also filed under
+    Fantasy, which is the check's error, and 5 are other science fiction and fantasy. Naming Mystery
+    or Thriller lifts every book with that tag, and 75 of the 198 Thriller works also carry a fantasy
+    or science fiction genre. The reader's 24 low-rated books are science fiction and epic fantasy;
+    none is urban fantasy, so whether they would mind is not known. The check fails those picks.
+  - So the `rated_low` part of the criterion is at risk for this reader, by an amount the lists do not
+    say. Three random picks would all be clear in 36% of repeats without genres and 16% with them;
+    but on the base side the agents passed 7 of 9, far better than random.
+- The lists were worked out from an export of the template, read-only, by a script that repeats the
+  search. It gives the recorded list, in order, for all 32 searches, and for the ten with style
+  targets the list the branch's own `search_catalog` gives, with and without genres. No model was
+  called: every target is the name of a stored trope or style tag.
 
 **Consequences / residuals (named limits):**
-- **The replays point to "do not switch on"**, by the second part of the criterion if not by the
-  first. A change that would remove the cause was replayed and is not built: not lifting a wanted
-  book that also carries a genre the reader's profile rates low. It gave 4 of 50 for
-  `book_club_sff` in place of 23, left the first reader as it is, and did no harm to the rare kind
-  (58 history books clear of fantasy and science fiction in 80 candidates,
-  against 56). It removes no book, so it keeps to the owner's rule that genres only move books. It
-  changes `mcp.server.search_catalog`, so it is his decision and a change of its own.
+- **A rule tried in the replay is not built and not recommended:** not lifting a wanted book that
+  also carries a genre the reader's profile rates low. For `book_club_sff` it takes the kind rated low
+  from 41 to 13 of 90 and the liked kind from 45 to 58. But it takes the liked kind of
+  `book_club_romantasy` from 99 to 77 of 123: that reader rated Fantasy low and likes urban fantasy
+  detectives. And it works against a reader who asks by name for a genre they rated low: with the
+  recorded targets of `book_club_rare_kind` and Science Fiction asked for, science fiction falls from
+  61 to 14 of 75 books over its eight distinct searches (in one of them from 8 to 2 of 10). With
+  science fiction tropes as the targets it changed nothing in three of four tries.
+- Whether the search changes before the comparison is paid for is the owner's question, on GH #334.
 - **The gain rests on one made-up reader.** Six requests from one reader show that the result
   holds over ways of asking, not over readers. A second reader whose liked kind is rare was looked
   for and not found: outside history, the made-up personas share at most 13 books of any kind that is
   rare without a fantasy or science fiction genre (literary, contemporary and classics together).
 - The simulation assumes what it could not measure: that the Analyst names History, that the
-  Librarian passes it on, and that targets stay as they were. `genres_to_search` says which failed.
+  Librarian passes it on, and that targets, and how often styles are among them, stay as they were.
+  `genres_to_search` says whether the genres arrived.
 - **A re-read counts.** Two or three history books this reader finished over two years ago are in
-  each list of the open requests. Offering one is allowed, and counts as the wanted kind.
+  each list of the open requests without style targets. Offering one is allowed, and counts as the
+  wanted kind.
 - `candidates_in_wanted_genres` and the two search counts say nothing on the base side.
-- An interval over six cases calls a change "better" about 7 times in 100 when nothing changed,
+- An interval over six cases calls a change "better" about 6 times in 100 when nothing changed,
   where 2.5 is what the percentages suggest.
 - **Cost by the suite's own estimate:** $8.95 a side, $17.89 for both, under the $9 cap and the $18
   ceiling. A fourth new case would have broken both. A first look at the six `wanted_kind` cases is
@@ -7663,5 +7700,6 @@ rows as shipped; a unit test holds the first two):
   `book_club_sff` (no `PROBLEM`; for the first, 19 of 19 liked books are of the wanted kind and 0 of
   24 rated low; the profile likes History and Nonfiction, the Analyst's list has 71 names); the
   replays and the simulation, by scripts that are not in the repository; the new scorers on the
-  recorded traces of that made-up reader. CI only: the preflight's statements
-  (`test_reader_profile_db.py`). Not executed anywhere: any run with genre search on.
+  recorded traces of that made-up reader. The replays and the simulation were done again after an
+  independent review of the PR found that the first ones left searches out. CI only: the preflight's
+  statements (`test_reader_profile_db.py`). Not executed anywhere: any run with genre search on.

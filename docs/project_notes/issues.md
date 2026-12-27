@@ -1242,6 +1242,8 @@ This file tracks work history and ticket references.
   configuration whose base is the reader profile, three more cases, two checks for the kind a reader
   wants, three counts of genres reaching the search, and shows the rated genres in the preflight.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/334
-- **Notes**: What the comparison can show was worked out first (ADR-113). Two things wait for the
-  owner: which check says a `rare_kind` case passed, and whether the search should stop lifting books
-  that also carry a genre the reader rated low, which a free replay shows it does for one reader.
+- **Notes**: What the comparison can show was worked out first (ADR-113), and corrected after an
+  independent review. Two limits of the search came out of it: in a search that also names styles,
+  genres do not bring in a kind that is rare among the books with those styles, and for one made-up
+  reader they also lift a kind that reader rated low. Open with the owner: whether the search changes
+  first, and which check says a `rare_kind` case passed.
