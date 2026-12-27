@@ -13,8 +13,8 @@ This file tracks work history and ticket references.
 ## Log
 
 ### 2026-12-26 - GH #334: genres in the catalog search (slice 1)
-- **Status**: PR #336, draft. Off by default. It merges after the reader-profile comparison (PR #324),
-  then the eval's own PR; switching it on is the owner's separate decision.
+- **Status**: Merged (PR #336), off by default. Next: the eval's own PR and its comparison; switching it
+  on is the owner's separate decision.
 - **Description**: With `CHAT_GENRE_SEARCH` and `CHAT_READER_PROFILE` on, the Analyst names genres from
   the reader's rated genres, and the search moves books of those genres up without removing any
   (ADR-112).
@@ -1224,15 +1224,13 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/300
 
 ### 2026-12-25 - GH #258: the Analyst's rating-aware reader profile, and the eval's side of it (ADR-103, ADR-108)
-- **Status**: First PR merged (#316: the tool, the prompt and the switch, off in production).
-  Second PR open (branch `feat/258-eval-reader-profile`): the eval's side. The paid comparison
-  has not been run and waits for the owner.
+- **Status**: Both PRs merged (#316, #324) and the paid comparison is done. On 2026-12-27 the owner
+  decided to switch it on for readers, knowing pass mark 1 is not met (ADR-108). The switch stays in
+  the code until genre search (GH #334) is settled.
 - **Description**: Behind `CHAT_READER_PROFILE` the Analyst reads one profile built from what
   the reader read and how they rated it. The eval now knows the switch, has a candidate
-  configuration, six made-up readers, nine more cases, four more scorers and a free look
+  configuration, eight made-up readers, fifteen more cases, four more scorers and a free look
   at a reader before a paid run (`librarian-eval readers preflight`).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/258
-- **Notes**: Next, all on the local template: seed the new personas, make the hold-out variant,
-  run the preflight and correct the picks check from it, then the paid first look, then both
-  sides (key_facts.md, "Reader profile for the Analyst"). The profile is switched on for
-  readers only if the comparison meets the pass mark in the design.
+- **Notes**: The result is in ADR-108 and the switch in key_facts.md ("Reader profile for the
+  Analyst"). A reader whose liked kind is rare in the catalog is not helped; that is GH #334's part.

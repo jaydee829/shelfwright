@@ -947,7 +947,9 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 
 ## Reader profile for the Analyst (ADR-103, GH #258)
 - **Switch**: `CHAT_READER_PROFILE=on` (read by `agents/switches.py` when the Analyst is built).
-  Off by default; production does not set it. On: the Analyst's one tool is
+  Off by default. Production takes it from the repo Variable `CHAT_READER_PROFILE` (`deploy.yml`;
+  unset is off), which the owner decided on 2026-12-27 to set to `on`. To undo: set the Variable to
+  `off` and run the deploy workflow. On: the Analyst's one tool is
   `get_reader_profile` (in place of `get_user_trope_preferences`) and its prompt is
   `analyst_profile.md`. The command-line Claude backend ignores the switch.
 - **Code**: `reader_profile/ranking.py` (pure arithmetic; the thresholds are constants at its
@@ -1046,7 +1048,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 
 ## Genre search (ADR-112, GH #334)
 - **Switch**: `CHAT_GENRE_SEARCH=on`, which counts only with `CHAT_READER_PROFILE=on`
-  (`switches.genre_search_on()`). Off by default; production sets neither. On: the search tools take
+  (`switches.genre_search_on()`). Off by default; production does not set it. On: the search tools take
   `target_genres`, the profile rates its genres, and the Analyst answers `TargetsWithGenres`. The
   command-line Claude backend ignores it.
 - **Code**: `mcp.server.search_catalog` (the one search; `GENRE_FACTOR`), the `*_with_genres` tools

@@ -6879,6 +6879,13 @@ one keeps 108.
     side; the `rare_kind` cases sit in the same row and cannot move. (2) Nothing else got
     worse beyond noise; (3) the `customized` judge is unchecked. The real readers' cases are
     counted only: across all checks, three case-checks became failing and three became passing.
+- **The owner's decision (2026-12-27): switch it on for readers,** knowing that pass mark 1 is not
+  met. The one made-up reader who could show the gain showed a large one, and nothing else read
+  worse beyond noise. `deploy.yml` takes `CHAT_READER_PROFILE` from the repo Variable of that name
+  and deploys `off` when it is unset. A setting made on the service by hand would be lost at the
+  next deploy, because `--set-env-vars` replaces the whole set. The switch stays in the code until
+  genre search (ADR-112) is settled, so this departs from the design's rollout step 6, which would
+  have made the new text the default and removed the switch.
 - **Named limit: a liked kind that is rare in the catalog cannot be reached.** The candidate
   search is led by tropes, and tropes cross genres. The snapshot holds about 48 history works
   with no fantasy or science fiction genre against about 598 science fiction and fantasy

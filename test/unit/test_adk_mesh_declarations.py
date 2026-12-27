@@ -5,7 +5,7 @@ tool declaration ADK sends to Gemini, as taken on main. A refactor that changes 
 is told about its tools fails here. The snapshot is frozen; regenerate it only when a change
 to the mesh is the point of the work.
 
-`CHAT_READER_PROFILE` (GH #258) is off in that snapshot, as in production. Switched on, only
+`CHAT_READER_PROFILE` (GH #258) is off in that snapshot. Switched on, only
 the Analyst changes; its entry is pinned by a second file beside the first. `CHAT_GENRE_SEARCH`
 (GH #334) switched on as well changes the Librarian, the Analyst and the Critic, pinned by a
 third; without the reader profile it changes nothing.
