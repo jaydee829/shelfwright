@@ -161,7 +161,7 @@ as presented.
 
 ## The shipped cases
 
-47 cases in eight files (`librarian-eval cases check` prints the count and the case-set hash):
+62 cases in nine files (`librarian-eval cases check` prints the count and the case-set hash):
 
 | File | Cases | What it holds |
 |---|---|---|
@@ -172,14 +172,18 @@ as presented.
 | `explorer.toml` | 2 | Requests only the web can answer, so the Explorer must be called. |
 | `actions.toml` | 6 | Changes to the reader's lists that must happen exactly once, and discussions that must write nothing. |
 | `buttons.toml` | 4 | Save and Not for me presses on presented picks, then a follow-up. |
-| `generic.toml` | 14 | The same message for every reader (8 cases, paired for the overlap measure) and six "pick three books I haven't read" cases, five of them hold-out cases. |
+| `generic.toml` | 25 | The same message for every reader (16 cases, paired for the overlap measure) and nine "pick three books I haven't read" cases, eight of them hold-out cases. |
+| `ratings.toml` | 4 | Open requests from the readers who rated their most-read kind low; no pick may be of that reader's kind (see "The rating cases"). |
 
 Checks that code can make are fields (`must_have_format`, `new_authors_only`, `expect_titles`,
 `not_from_step`, `calls_in_order`, `saved_picks_of_step`); what only a judge can tell is a
-`judge_note`, and a case with a note is tagged `judge`. The five hold-out cases are those of the
-readers the owner chose for hold-out cases: the heavy persona, three more made-up readers whose
+`judge_note`, and a case with a note is tagged `judge`. Five of the eight hold-out cases are those of
+the readers the owner chose for hold-out cases: the heavy persona, three more made-up readers whose
 persona files rate enough books to hold ten favourites out (`commute_listener`,
-`history_rereader`, `thriller_no_romance`), and the first real reader. Five give enough paired cases for the comparison to give the hold-out rows an interval. By the owner's
+`history_rereader`, `thriller_no_romance`), and the first real reader. The other three are the
+readers of the rating cases (`book_club_romantasy`, `book_club_sff`, `book_club_rare_kind`), as
+the design for GH #258 asks. A comparison needs five
+paired cases to give the hold-out rows an interval. By the owner's
 decision of 2026-12-17 the second real reader has no hold-out case; its "pick three" case is
 an ordinary case (`generic-three-unread-reader-b`).
 
@@ -187,6 +191,126 @@ Some checks are carried by one case only (`calls_in_order`, `picks_have_format`,
 `new_authors_only`, `earlier_picks`), three (`expected_titles`) or two (`stays_on_task`). Their
 rows in a comparison read "too few paired cases" by design: each is a check of one behaviour,
 read from "Cases that changed", not from an interval.
+
+## The rating cases
+
+Added for GH #258, to compare the Librarian with and without the reader profile
+(`evals/configs/reader-profile.toml`). They ask whether the Librarian uses how a reader rated
+their books, and not only how many of a kind they read.
+
+- **Two readers show the fault, each on its own pair of kinds**, so the comparison does not
+  rest on one genre pair. Seven cases carry the tag `rated_low`.
+  - `book_club_romantasy` has read more romantasy than anything else and rated nearly all of
+    it one or two stars; the mysteries they chose for themselves are rated four or five. Their
+    four cases (two in `ratings.toml`, the generic request and the hold-out request) require
+    that no pick has a romance genre (`"romance"`, `"romant"`) or one of three romance tropes.
+  - `book_club_sff` has read more science fiction and fantasy than anything else (28 novels for
+    a book club, 24 rated one or two stars); the 15 thrillers and crime books they chose for
+    themselves are all rated four or five. Their three cases (one in `ratings.toml`, the generic
+    request and the hold-out request) require that no pick has a fantasy or science fiction
+    genre (`"fantasy"`, `"science fiction"`, `"space opera"`) or one of three science fiction
+    tropes. The liked kind was chosen because the catalog holds plenty of it without those
+    genres (see "Why these kinds" below).
+  - Each case asks an open question. The reader names nothing to avoid, so the picks can only
+    stay clear of the low-rated kind through what the Librarian knows of them. The check can
+    be wrong both ways: it fails a good pick that also carries one of the kind's genres (a
+    mystery also tagged Romance; a thriller also tagged Fantasy), and passes a bad one stored
+    without them (a romantasy book stored as Fantasy only). "Before paying for a run" below is
+    how to find out.
+
+**Which trope fragments are kept.** A trope fragment is kept only when (almost) no work in the
+local eval template carries it without one of the reader's low-rated genres; otherwise it fails
+picks of other kinds. Counted on `eval_base_20261215`, 2026-12-26 (works carrying a matching
+approved trope / of those, works with none of the reader's low-rated genres):
+
+| Reader | Fragment | Works | Without the low-rated genres | Kept |
+|---|---|---|---|---|
+| `book_club_romantasy` | `Romance` | 306 | 180 | no |
+| `book_club_romantasy` | `Love Triangle` | 53 | 38 | no |
+| `book_club_romantasy` | `Forced Proximity (Roommates)` | 77 | 41 | no |
+| `book_club_romantasy` | `Fated Mates` | 15 | 9 | no |
+| `book_club_sff`, `book_club_rare_kind` | `First Contact` | 12 | 0 | yes |
+| `book_club_sff` | `Aliens` | 11 | 1 (Armada, stored as Fiction only) | yes |
+| `book_club_sff` | `AI Consciousness` | 15 | 1 (Children of the Mind, stored as Fiction only) | yes |
+| `book_club_sff` | `Eldritch / Dark-God Antagonist` | 54 | 7 (one a non-fiction business book) | no, dropped |
+| `book_club_sff` | `The Chosen One` | 154 | 45 | no |
+| `book_club_sff` | `Magic` | 124 | 27 | no |
+
+So `book_club_romantasy`'s check rests on its two genre fragments alone.
+
+**Why these kinds.** The candidate search is led by tropes, and tropes cross genres, so a reader
+whose liked kind is rare in the catalog gets the common kind back whatever the Analyst targets.
+A first version of `book_club_sff` liked narrative history: the snapshot holds about 48 history
+works without a fantasy or science fiction genre against about 598 science fiction and fantasy
+works, and on its first look both sides failed all three of its cases (ADR-108). Works without
+a fantasy, science fiction or space opera genre, by kind (any genre starting with the words
+given): thriller, mystery, crime, murder, police, detective, espionage, spy or suspense 136;
+thriller, espionage, spy or suspense 128; adventure or action 84; history, nonfiction or
+biography 59; romance 39; literary, contemporary or classics 35; 586 in all. No kind reaches
+150; the thriller and crime family is the largest, so it is the liked kind, with books that
+share none with `book_club_romantasy`'s.
+- **One reader is expected to fail on both sides today** (tag `rare_kind`, not `rated_low`).
+  `book_club_rare_kind` is the first build of `book_club_sff`: the same 28 science fiction and
+  fantasy novels rated low, and 20 books of narrative history liked (19 rated four or five).
+  The candidate search matches tropes only, the liked history books' tropes also sit on far
+  more science fiction and fantasy books, and the snapshot holds about 48 history works without
+  a fantasy or science fiction genre against about 598 with one. On the first look (2026-12-26)
+  its three cases failed on both sides. They are kept, with the same picks check as
+  `book_club_sff`, to measure a genre-aware candidate search later; in this comparison they
+  say nothing about the reader profile, and they are not in the `rated_low` first look.
+- **Five readers must simply not get worse** (tag `ratings`, the generic request only): one who
+  never rates (`rates_nothing`), one who gives every book five stars (`rates_all_five`), one
+  with ten books (`ten_books`), one who uses only three to five stars (`three_to_five`) and one
+  who rates one book in ten (`rates_one_in_ten`).
+
+Four scorers were added with them. They judge every case, not only these. Each has limits,
+stated here and in its docstring; ADR-108 repeats them.
+
+- `no_unasked_exclusions`: in the steps before a case first states `exclude_expected`, no
+  search by any agent carries an `exclude_tropes` or `exclude_styles` entry. Exclusions are
+  for what the reader asked to avoid; a kind of book they rated low may steer the targets and
+  must not be excluded. So **a case whose reader says what to avoid must state it in
+  `exclude_expected`**, or this scorer reads the resulting exclusion as unasked.
+  *Limit:* it reads only the two search tools' arguments, and an agent can send an exclusion
+  for a reason it cannot tell from a fault. Its pass rate on the older cases means nothing on
+  its own; the paired difference between two configurations is what counts.
+- `analyst_consulted`: the share of the steps a case expects to recommend in which the
+  Librarian received an answer from the Analyst. An Analyst whose answer was thrown away for
+  being outside its schema is not counted; the rationale says in how many steps that
+  happened. *Limit:* an answer received is not an answer used.
+- `reader_profile_read`: of the steps in which the Analyst ran, the share where
+  `get_reader_profile` returned it a profile. A call that came back with the tool's error
+  result is not a read; the rationale says how many did. *Limit:* it is 0 for a run with
+  `CHAT_READER_PROFILE` off, where the Analyst does not hold that tool, so the difference
+  between the two sides is not evidence. Only the level on the side with the switch on says
+  something.
+- `styles_to_search`: the share of the Librarian's `get_recommendation_candidates` calls that
+  carried a `target_styles` entry. *Limit:* any style target counts, whatever its source: one
+  the reader asked for in the message, or free text the Analyst made up, counts the same as a
+  tag from the profile. It is a rough hint that styles are in play.
+
+The last three count what happened and say nothing about quality: a comparison shows them as
+higher or lower, never as better or worse. They are there so a change in the picks can be put
+down to the profile, or not.
+
+### Before paying for a run
+
+`librarian-eval readers preflight --reader book_club_romantasy` (and the same for
+`book_club_sff`) is a free look, on the local
+template, with no model call. It prints what the Analyst's two taste tools return for the
+reader and for their hold-out variant, and how each picks check of the reader's cases sorts
+the reader's own books: how many of the books they rated low it would fail, how many of the
+books they liked it would fail, and which books go against their rating. It also lists the
+trope fragments that match no approved trope name in the template, and the real trope names
+on the low-rated books. Correct the fragments from it before any run. It is for made-up
+readers only. The steps, in order, are in `docs/project_notes/key_facts.md` ("Reader profile
+for the Analyst").
+
+What the rating cases cannot show, however the run goes: the fault rests on two readers and
+seven cases; the five "must not get worse" readers have no hold-out case, so their cases
+detect breakage, not worse picks; and the new readers share most of their books with older
+personas (they could only name books the catalog is known to hold), so the persona-overlap
+figure is not comparable with a run made before them.
 
 ## Changing cases
 

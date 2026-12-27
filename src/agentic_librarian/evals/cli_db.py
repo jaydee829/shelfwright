@@ -1,7 +1,7 @@
 """``librarian-eval``'s database and reader commands, and the settings and engines they use.
 
 ``db snapshot`` / ``restore`` / ``clone`` / ``drop`` and ``readers seed`` / ``copy`` /
-``holdout``. The parser, ``main`` and the other commands live in ``cli.py``, which imports
+``holdout`` / ``preflight``. The parser, ``main`` and the other commands live in ``cli.py``, which imports
 these back. The same rules hold here: settings come only from the environment, every engine
 hides bound parameters, only counts and synthetic data are printed, and a failure is shown
 through ``describe_error``.
@@ -370,6 +370,57 @@ def cmd_readers_holdout(args: argparse.Namespace) -> int:
                 f" all {report.held_out} held out"
             )
     return 1 if failures else 0
+
+
+def cmd_readers_preflight(args: argparse.Namespace) -> int:
+    """Show what the Analyst's two taste tools return for a made-up reader and its hold-out
+    variant, and how the picks checks of the reader's cases sort the reader's own books.
+
+    Reads the local template only, on read-only sessions for the tools; calls no model. Exits 1
+    when a result is one a comparison could not use (``preflight.taste_lines``) or the hold-out
+    variant is missing, after printing everything else.
+    """
+    from agentic_librarian.evals import preflight
+    from agentic_librarian.evals.holdout import HOLDOUT_COMMAND, HOLDOUT_SUFFIX
+
+    key = args.reader
+    personas = load_personas(args.personas_dir)
+    if key not in personas:
+        # Before any database setting is read. It prints trope names, genres and titles.
+        raise RefusedError(
+            f"refusing {key.removesuffix(HOLDOUT_SUFFIX)!r}: readers preflight prints a reader's tropes, genres and"
+            f" book titles, so it is for made-up readers only; name one of {', '.join(personas)}"
+        )
+    cases = load_cases(args.cases_dir, [*personas, *REAL_READERS])
+    variant = key + HOLDOUT_SUFFIX
+    url = _template_url(admin_url(), args.template)
+    with eval_session(url) as session:
+        users = preflight.template_user_ids(session, [key, variant])
+    if key not in users:
+        raise RefusedError(f"the template has no reader {key!r}: run `librarian-eval readers seed` first")
+
+    ok = True
+    for template_key in (key, variant):
+        if template_key not in users:
+            ok = False
+            print(f"{template_key}:")
+            print(f"  PROBLEM: {template_key} is not in the template; make it with `{HOLDOUT_COMMAND} --readers {key}`")
+            continue
+        lines, usable = preflight.taste_lines(template_key, *preflight.taste_tool_results(url, users[template_key]))
+        ok = ok and usable
+        for line in lines:
+            print(line)
+
+    with eval_session(url) as session:
+        books, level = preflight.read_shelf(session, users[key])
+        approved = preflight.approved_trope_names(session)
+    checks = preflight.picks_checks(cases, key)
+    if not checks:
+        print(f"No case of {key} names a must_not_have fragment: nothing to try on their {len(books)} books.")
+    for check in checks:
+        for line in preflight.shelf_lines(books, level=level, check=check, approved_tropes=approved):
+            print(line)
+    return 0 if ok else 1
 
 
 def cmd_readers_copy(args: argparse.Namespace) -> int:

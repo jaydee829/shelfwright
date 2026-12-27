@@ -28,7 +28,10 @@ HOLDOUT_TAG = "holdout"
 # given (agents/services.py). Kept literal because deriving them would mean importing google.adk
 # at import time; test_known_tool_names_match_the_mesh_building_code compares this set with the
 # names found in services.py so it cannot drift silently. ADK's ``set_model_response`` (its
-# output-schema mechanism) is deliberately absent: it is not something a case may name.
+# output-schema mechanism) is deliberately absent: it is not something a case may name. The
+# Analyst holds one of two taste tools, ``get_reader_profile`` with CHAT_READER_PROFILE on and
+# ``get_user_trope_preferences`` otherwise (GH #258); both are known, since a case is run under
+# either setting.
 KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "Librarian",
@@ -38,6 +41,7 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
         "add_book_to_history",
         "check_reading_history",
         "enrich_and_persist_work",
+        "get_reader_profile",
         "get_recommendation_candidates",
         "get_to_read_list",
         "get_user_trope_preferences",

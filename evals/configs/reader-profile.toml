@@ -1,0 +1,30 @@
+# One change from baseline.toml: the Analyst reads the rating-aware reader profile (CHAT_READER_PROFILE).
+# Today's production models: the Librarian and Explorer on gemini-3.5-flash-lite, the Analyst and
+# Critic on gemini-3.1-flash-lite. A run applies these through apply_config (evals/config.py).
+name = "reader-profile"
+backend = "adk"
+repeats = 3
+workers = 2
+max_usd = 9.0
+# A turn still running after this long is cancelled and recorded as timed out.
+turn_timeout_seconds = 300
+
+[models]
+librarian = "gemini-3.5-flash-lite"
+analyst = "gemini-3.1-flash-lite"
+critic = "gemini-3.1-flash-lite"
+explorer = "gemini-3.5-flash-lite"
+
+[settings]
+# ADK's ceiling on model calls per run (RunConfig.max_llm_calls, read from this variable
+# whenever a run starts; ADK's own default is 500). Prod does not set it. Each nested
+# AgentTool run gets its own count against the same ceiling, so one turn can make up to
+# 60 calls in the Librarian plus 60 in each sub-agent call.
+ADK_MAX_LLM_CALLS = "60"
+# The fast pass's web fallback (a grounded search plus an extraction call, made directly with
+# genai, outside any ADK span) when every catalog scout misses. Prod runs it on; the eval pins
+# it off so the measured cost stays traced. Where prod has it on, a book the catalog lacks
+# reaches prod's Librarian by the web and the eval's by nothing (ADR-095).
+WEB_FALLBACK_MODE = "off"
+# Off in production, where the Analyst keeps get_user_trope_preferences and analyst.md (ADR-103).
+CHAT_READER_PROFILE = "on"

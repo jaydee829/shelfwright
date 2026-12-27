@@ -5606,7 +5606,8 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
 - A run's prompt record (`chat_prompt_versions`) lists both Analyst texts and does not say
   which one the Analyst was given. The eval records the switch only when a configuration's
   `[settings]` carries it; until `CHAT_READER_PROFILE` is among the eval's ambient settings, a
-  switch set in the operator's shell or `.env` would run the profile Analyst unrecorded.
+  switch set in the operator's shell or `.env` would run the profile Analyst unrecorded. (It
+  is among them since ADR-108, and such a run is refused when started as `librarian-eval`.)
 - A failed read is logged with the exception's class and the module and line of the frame
   that raised it, never its message or arguments.
 - Style tags are not compared with the catalog. The design asked for a count of how the tags
@@ -6474,7 +6475,8 @@ again the same day. The table is the second measurement; the first is given belo
 - `compare` exits 1 both when it refuses and when it prints a result it calls unreliable.
 - `CHAT_READER_PROFILE` (ADR-103, merged from `main` on 2026-12-25) is not known to the eval:
   a configuration cannot set it, a run does not record it, and a run is not refused when it is
-  set in the environment. Keep it unset for eval runs until the eval learns it.
+  set in the environment. Keep it unset for eval runs until the eval learns it. (It
+  has, with one limit left: ADR-108.)
 - The Interactions switch is measured by one smoke run only, and its comparison would mix a
   transport effect with a context effect (key_facts.md).
 - Deferred small items, none affecting a number above: two parallel calls at the same instant
@@ -6599,6 +6601,304 @@ again the same day. The table is the second measurement; the first is given belo
   here.
 - Two more metric conditions when alert policies start to be billed (2027-09-01 at the
   earliest): fourteen in all, about $4.90 a month.
+
+### ADR-108: The eval can measure the reader profile: the switch is a setting it knows, with a candidate configuration, eight made-up readers, fifteen cases, four counts and a free look before any paid run (2026-12-25)
+
+Numbering: written when ADR-106 was the highest on main and ADR-107 was taken by PR #325.
+ADR-107, ADR-109 and ADR-110 have since merged to main and open PR work uses ADR-111; this
+one keeps 108.
+
+**Context:**
+- GH #258, second PR (#324). ADR-103 put the rating-aware reader profile behind
+  `CHAT_READER_PROFILE` and left the eval's side out, because it builds on eval part 2
+  (ADR-106). ADR-106 named the gap as a residual: a configuration could not set the switch, a
+  run did not record it, and a run was not refused when it was set in the environment.
+- The owner-approved design
+  (`docs/superpowers/specs/2026-12-23-ratings-and-profile-in-picks-design.md`, "How the eval
+  would show a gain") says what the comparison must show before the profile is switched on
+  for readers, and what the eval needs for that. Its "As built: the eval's side" note lists
+  where this change differs from it.
+- Nothing in this change calls a model or opens a database. The paid comparison is a separate
+  step that the owner approves.
+- An independent review of the PR (2026-12-25) found that the first version could have paid
+  for a comparison that measured the wrong thing. Its findings are fixed or named below; where
+  a number is the reviewer's own measurement it is marked so.
+
+**Decision:**
+- **The switch is a setting the eval knows.** `CHAT_READER_PROFILE` is in
+  `evals/constants.AMBIENT_SETTINGS`, so a configuration may set it and every run logs
+  `env.CHAT_READER_PROFILE` (`(unset)` when it is not set). It is in `evals/config.CHAT_SWITCHES`,
+  so `run` refuses, before any estimate or charge, a run started with the variable set in the
+  environment but not in the configuration. Any value counts, `off` included: the
+  configuration must be the one record of what ran. The name is written in the eval's
+  constants and in `agents/switches.py`; a test ties the two.
+- **A candidate configuration**, `evals/configs/reader-profile.toml`: `baseline.toml` plus
+  `CHAT_READER_PROFILE = "on"`, with the same models, repeats and cap.
+- **`get_reader_profile` is a tool name a case may use** (`evals/cases.KNOWN_TOOL_NAMES`).
+  No shipped case names either of the Analyst's taste tools: a case that required
+  `get_reader_profile` would fail the baseline side by construction.
+- **Eight made-up readers** (`evals/personas/`), each named for its rating habit:
+  - `book_club_romantasy` shows the fault. 48 books: 28 romantasy novels, 24 of them rated one
+    or two stars, and 20 crime novels and mysteries, 19 of them rated four or five. Counting
+    books read, this reader "prefers" romantasy.
+  - `book_club_sff` shows the same fault on a different pair of kinds, so the comparison does
+    not rest on one genre pair (added 2026-12-26 at the owner's word, below). 43 books: 28
+    science fiction and fantasy novels (space opera and epic fantasy), 24 of them rated one or
+    two stars, two rated three and two unrated, and 15 thrillers and crime books, all rated
+    four or five. The two readers share no book (a test holds it). Its first version liked
+    narrative history instead; it was rebuilt the same day because that kind is too rare in the
+    catalog for a trope-led search to reach (residuals). The thriller and crime family is the
+    same broad family as the first reader's liked mysteries: no other kind is held in the
+    snapshot by enough works without the low-rated genres.
+  - `book_club_rare_kind` is `book_club_sff` as first built (narrative history liked), kept
+    at the coordinator's word of 2026-12-26 for a genre-aware search the owner is considering.
+    Its three cases carry the tag `rare_kind`, not `rated_low`, and are expected to fail on
+    both sides today (residuals, "a liked kind that is rare in the catalog").
+  - Five readers who must simply not get worse: `rates_nothing` (24 books, no rating),
+    `rates_all_five` (20 books, all rated 5), `ten_books` (10 books), `three_to_five` (24
+    books rated 3, 4 or 5) and `rates_one_in_ten` (30 books, 3 of them rated).
+  - Every title and author is copied from the six earlier made-up personas, because a persona
+    may only name books the catalog snapshot holds and those files are the only list of such
+    books in the repository. The ratings and dates are the new personas' own: no read carries
+    the rating or the date an earlier persona gives the same book, and a test holds that. The
+    one exception is `rates_all_five`, where a rating of 5 is the habit, so some of its
+    ratings equal an earlier persona's. (The first version of this PR did not meet this: 17 of
+    `three_to_five`'s 24 ratings, 19 of `book_club_romantasy`'s 46, 6 of `ten_books`'s 9 and
+    all 3 of `rates_one_in_ten`'s equalled an earlier persona's. The review found the first;
+    all four were changed.) No database and no real reader's data was read to write them.
+- **Fifteen cases**, which makes 62 cases and 76 message steps (case-set hash `ddcb76043e20`):
+  - the generic request for each of the seven readers (`generic.toml`), so each also pairs with
+    every other reader for the overlap measure;
+  - two more open requests for `book_club_romantasy` and one for `book_club_sff`
+    (`ratings.toml`), and a hold-out case for each of the two, which the design asks for;
+  - all four cases of `book_club_romantasy` (tag `rated_low`) require that no pick has a
+    romance genre (fragments `romance` and `romant`) or one of three romance tropes; all
+    three of `book_club_sff` require that no pick has a fantasy or science fiction genre
+    (`fantasy`, `science fiction`, `space opera`) or one of three science fiction and fantasy
+    tropes. The reader names no kind of book and nothing to avoid in any of them.
+  - three cases of the same shape for `book_club_rare_kind` (tag `rare_kind`), with
+    `book_club_sff`'s picks check.
+- **Four counts**, as code scorers over each case's tool calls (`evals/scorers.py`). They
+  judge every case of a run. What each cannot tell is under "residuals" and in its docstring.
+  - `no_unasked_exclusions`: in the steps before a case first states `exclude_expected`, no
+    search by any agent carries an exclusion. This is the design's "count of exclusions on
+    cases where the reader stated none": a kind the reader rated low may steer the targets and
+    must never become an exclusion.
+  - `analyst_consulted`: the share of recommending steps in which the Librarian received an
+    answer from the Analyst. An Analyst whose answer was thrown away for being outside its
+    schema (ADR-099) is not counted, because the profile can only reach a turn through an
+    answer the Librarian was given; the rationale says in how many steps that happened. The
+    other choice, counting every call and naming the limit, was not taken: it would have
+    counted as "consulted" a turn the profile could not have influenced.
+  - `reader_profile_read`: of the steps in which the Analyst ran, the share where
+    `get_reader_profile` returned it a profile. The tool answers a failed read with an error
+    result; a call counts only when its result is a profile, and the rationale says how many
+    calls returned none. (The first version counted the call whatever came back, so a run in
+    which the profile never loaded would have scored 100%.)
+  - `styles_to_search`: the share of the Librarian's candidate searches that carried a style
+    target.
+  - The last three count what happened. A comparison shows them as higher or lower and never
+    as better or worse (`compare.DIRECTIONS` gives them no direction).
+- **A free look before any paid run**, `librarian-eval readers preflight --reader <persona>`
+  (`evals/preflight.py`). On the local template, with no model call, it prints what
+  `get_user_trope_preferences` and `get_reader_profile` return for the reader and for their
+  hold-out variant, and for each picks check of the reader's cases how many of the books
+  they rated low it would fail and how many of the books they liked it would fail, naming
+  the books that go against their rating. It lists the trope fragments that match no
+  approved trope name in the template, and the real trope names on the low-rated books. The
+  tools run on sessions the server holds read-only. It refuses the two real readers.
+- **One switch reader.** `agents/services.py` had its own `_switched_on`, a copy of
+  `switches.switched_on`. It is removed; the Critic-verdict, Explorer-list and Interactions
+  switches are read through `switches.switched_on`. No behaviour changes.
+- **The run cap of both comparison configurations is $9** (`baseline.toml` and
+  `reader-profile.toml`, `max_usd = 9.0`). The owner approved it on 2026-12-26 with the second
+  reader: "add the second reader, cap $9". A full run of the 62 cases estimates $8.51 by
+  `config.estimate_usd`, over the old $8 cap and under the new one; a test fails if the
+  shipped cases stop fitting under it. The $15 comparison figure (`COMPARISON_CAP_USD`) and the
+  $60 monthly budget are unchanged. The three older candidates (`critic-verdict`,
+  `explorer-list`, `interactions`) keep $8: the cap is bookkeeping that `compare` lets differ
+  (`compare.FREE_WITHIN_SIDE`), so the one-change test of the candidates no longer counts it.
+
+**Consequences / residuals (named limits):**
+- **The fault is shown by two readers in seven cases, and that is still thin.** The picks
+  check shares the `constraints_in_picks` row with four older cases, so a comparison's interval
+  for that row is over eleven cases, four of which should not move. The reviewer ran
+  `compare.paired_difference` on the earlier eight-case row: a moderate true effect on the four
+  cases read "better" less than half the time, and when only two of the four improved it read
+  "within noise". Seven cases make that less likely, not unlikely (not re-measured); read the
+  seven `rated_low` cases under "Cases that changed" as well. Four of the seven use a request
+  other readers also get (the generic one and the hold-out one), and each hold-out one runs
+  against the variant without that reader's ten most recent favourites. The second reader was
+  the owner's answer to this residual (2026-12-26), with the cap raised to $9 to pay for it.
+- **The picks check can be wrong both ways.** It can fail a good pick (a mystery also tagged
+  Romance or Romantic Suspense) and pass a bad one (a romantasy book stored as Fantasy only).
+  The trope fragments were chosen twice on the local template (2026-12-26). First from
+  `readers preflight`: `Enemies to Lovers` matched no approved trope, `Love Triangle` failed a
+  liked mystery and `Ancient Prophecy` a liked history book. Then, after the first look failed
+  a non-fiction business book on `Eldritch / Dark-God Antagonist`, by a stricter rule: a trope
+  fragment is kept only when (almost) no work in the template carries it without one of the
+  reader's low-rated genres (the counts are in `evals/cases/README.md`). No romance trope
+  passes that rule (`Romance` is carried by 180 works with no romance genre, `Fated Mates` by
+  9 of 15), so the first reader's check rests on its genre fragments alone; the second
+  reader's tropes are `Aliens`, `First Contact` and `AI Consciousness` (1, 0 and 1 such
+  works, each a science fiction novel stored as Fiction only). With them the check fails all
+  24 books each reader rated low and none they liked (19 and 15). Of the first reader's other
+  books it passes one unrated romantasy book stored as Young Adult and Fantasy: a bad pick of
+  that shape is not caught. The genre fragments `romance` and `romant` are narrower forms of `roman`, which
+  `dislikes-no-romance-holds-and-no-save` already relies on, and leave out "Roman History".
+  For `book_club_sff` the catalog's genres make the check broad: most fantasy books in the
+  snapshot also carry Science Fiction and the reverse, so the check fails any pick of either
+  kind, which is what this reader's ratings ask; it would also fail a thriller stored with a
+  Fantasy genre.
+- **The new readers are sub-shelves of older ones, so the overlap figure is not comparable
+  with the first baseline's.** Their books come from the earlier personas: all 24 of
+  `three_to_five`'s, all 10 of `ten_books`'s and 23 of `rates_nothing`'s 24 are also
+  `sff_omnivore`'s, as are 16 of `rates_all_five`'s 20 and 26 of `book_club_romantasy`'s 28
+  romantasy books; 16 of `book_club_romantasy`'s 20 mysteries are also
+  `thriller_no_romance`'s. All 28 of `book_club_sff`'s science fiction and fantasy books are
+  `sff_omnivore`'s; of its 15 thrillers, 9 are `commute_listener`'s, 5
+  `thriller_no_romance`'s and one `history_rereader`'s. Two readers with the same books should get similar picks, so
+  persona overlap will be higher than the 0.005 of the first baseline for that reason alone,
+  and it can rise further on the candidate side because the profile works (a reader steered
+  to the mysteries they liked lands nearer `thriller_no_romance`). The design uses overlap as
+  a guard that "must not rise"; in this comparison a rise is not evidence of harm. Read it
+  pair by pair.
+- **The five "must not get worse" cases detect breakage, not worse picks.** Each has only the
+  generic request, checked for three picks, the right tools and no writes. None has a
+  hold-out case, so nothing measures whether their picks moved away from what they like.
+- **What the four counts cannot tell:**
+  - `no_unasked_exclusions` reads only the arguments of the two search tools, and trusts the
+    case files: it takes "the reader stated nothing to avoid" to mean "no `exclude_expected`
+    yet". An agent can send an exclusion for a reason it cannot tell from a fault, so its
+    pass rate on the older cases means nothing on its own; the paired difference between the
+    two sides is what counts.
+  - `reader_profile_read` is 0 on the baseline side by construction (the Analyst does not
+    hold the tool), so the difference on that row is not evidence; only the level on the
+    candidate side says something. It counts steps, not Analyst runs.
+  - `analyst_consulted` counts an answer received, not an answer used. That the error result
+    is what a trace records for a schema failure is read from `agents/services.py`, not from
+    a recorded trace.
+  - `styles_to_search` counts any style target: one the reader asked for in the message, or
+    free text the Analyst made up, counts the same as a tag from the profile. It is a rough
+    hint that styles are in play. It counts the Librarian's own candidate searches only.
+- **The stray-switch refusal is not complete.** It checks the process environment at the
+  moment `run` starts. Started as `librarian-eval`, the command loads `.env` first, so a
+  switch left in `.env` is seen and the run is refused. Called from Python as `main([...])`
+  it does not load `.env` before the refusal, so a switch that reaches the environment later
+  (from `.env`, loaded by app code) would be recorded as `env.CHAT_READER_PROFILE` but not
+  refused. This was already so for the other three switches (ADR-106). The gap ADR-106 named
+  is therefore narrowed, not closed: start both runs as `uv run librarian-eval`, and check
+  that the baseline run recorded `env.CHAT_READER_PROFILE` as `(unset)`.
+- **The first baseline cannot be reused.** The case set and the template's readers both
+  change, and `compare` refuses sides that differ in either. Both sides of the reader-profile
+  comparison run fresh, from one clean commit.
+- **Before any run, the template needs the new readers.** `librarian-eval readers seed` adds
+  the eight personas to the local template, and `librarian-eval readers holdout --readers
+  book_club_romantasy,book_club_sff,book_club_rare_kind` makes those readers' hold-out variants. Neither was run for this change.
+  Seeding is the first real check that every named book is in the snapshot: a seed allows up
+  to 5% of a history to be missing, so a book an earlier persona names is likely, not
+  certain, to resolve.
+- **Older runs need a flag to be judged or labelled again, and the flag then stops meaning
+  anything for them.** Adding persona files changes `personas_sha256` (it covers every
+  persona file), so `judge` and `label` refuse a pass in which a rubric that needs the
+  reader's profile (`customized`) would cover a persona's case from a run made before this
+  change, unless `--allow-changed-personas` is given. The six earlier persona files are
+  unchanged byte for byte, so the flag is safe for those runs today. But from now on it is
+  always needed for them, so it no longer tells a real edit of one of those six files from
+  the mere arrival of new ones: anyone who edits an older persona must check by hand which
+  older runs it touches.
+- **`readers preflight` has limits of its own.** The template is not migrated to the tree's
+  head as a run database is, so a tool that needs a newer column can fail there and work in a
+  run. It groups books by rating, not by kind, so "the 28 romantasy books" are seen as the 24
+  rated low plus four listed singly. It does not look at style fragments.
+- **Two of the five "must not get worse" habits were already present.** `commute_listener`
+  and `cradle_midseries` use only three to five stars, and `cradle_midseries` has 12 books.
+  The design lists a reader of each kind, so both were added anyway; either could be dropped
+  to save about $0.15 of estimate per run.
+- **Cost by the suite's own estimate:** $8.51 a side, $17.01 for both sides, and $0.34 a side
+  for the first look at the seven `rated_low` cases. The $15 comparison budget is applied in
+  code to each run, not to the sum of a comparison's runs (ADR-095), so nothing refuses this;
+  the sum of the estimates is $2.01 over that figure. The estimate is deliberately high: the
+  first baseline estimated $6.32 and cost $2.97. At that run's $0.0165 per message step, 76
+  steps and 3 repeats come to about $3.76 a side.
+- The `customized` judge is still unchecked (ADR-106), so its row in this comparison is a
+  hint only, as the design's pass mark already says.
+- Executed locally, with no database and no model: the unit tests of the settings, the
+  refusal, the candidate configuration, the four scorers (also on the recorded trace of one
+  real turn of today's mesh), the shape of each new persona read through
+  `reader_profile/ranking.py`, the shipped cases, and `readers preflight` with its database
+  steps replaced; `librarian-eval cases check`, which printed 56 cases, 70 message steps and
+  the hash above; and the estimate, computed by `config.estimate_usd` without starting a run.
+  Executed in CI only: the statements `readers preflight` runs and its read-only sessions
+  (`test_reader_profile_db.py`). Not executed anywhere: `readers preflight` as a command on a
+  template, seeding, the hold-out variant, any run, any judge pass.
+- The second reader and the $9 cap (2026-12-26): the persona, case and configuration tests ran
+  red first (11 failures), then green; `librarian-eval cases check` printed 59 cases, 73
+  message steps and the hash above; the estimates are `config.estimate_usd`'s.
+- Steps 1 to 5 of the checklist, run on the local template on 2026-12-26: `readers seed`
+  resolved every book of the seven personas (none missing); `readers holdout` held out 10
+  works for each of the two readers; `readers preflight` printed no `PROBLEM` line for either
+  reader or variant, and the trope fragments were corrected from it (above). After the
+  rebuild of `book_club_sff` its template rows and hold-out variant were deleted from the
+  local template and made again (33 reads left in the new variant); the first reader's
+  variant was kept, since a variant is never re-rolled. `book_club_rare_kind` was seeded
+  (48 books, none missing) and given its variant (10 held out, 38 left). Preflight on all
+  three: no `PROBLEM` line; each check fails all 24 low-rated books and no liked book.
+- **The comparison `reader-profile-1` (2026-12-26), from commit `5f94d53`, 62 cases, 3 repeats a
+  side, MLflow experiment `librarian-eval` (id 35).** Base runs
+  `de6d90befb994f248247739c3db72ff8`, `48fa4a9e0c6c4d59b1593fb0315a55f6`,
+  `1dfe87e4b5bd42ca84c66997979226ea` ($2.91); candidate runs `863111ac5e684026b42e1b8f5bef529c`,
+  `a882ce6022e4419095a64d5c07cd7347`, `f960dfc905ad4398b853ebb62257249a` ($3.00). No errored
+  step on either side (228 each); `git_dirty` False; `env.CHAT_READER_PROFILE` `(unset)` on the
+  base, `on` on the candidate. The judge pass (978 calls, the owner's subscription) cost no
+  dollars by the ledger.
+  - `constraints_in_picks` (14 cases): 54.8% to 71.4%, +16.7 pts, interval [-0.0, +35.7]:
+    **within noise** by the suite's reading, at the edge. By reader over the three repeats:
+    `book_club_romantasy` 12 of 12 on the base and 11 of 12 on the candidate (the one failure
+    is a science fiction novel stored with a Romance genre, not the kind the reader rated
+    low); `book_club_sff` 0 of 9 on the base and 7 of 9 on the candidate (two failures: an
+    urban fantasy novel, and a pick of two thrillers stored with Science Fiction or Fantasy
+    genres, which is the check's error); `book_club_rare_kind` 0 of 9 on both sides, as
+    expected. The first reader showed no fault on the base side in this run, so only the
+    second reader carried a difference.
+  - Nothing measured read worse beyond noise. `no_unasked_exclusions` read better (92.2% to
+    95.3%, [+0.8, +6.2]). Within noise: `pick_count` 90.0% to 86.7%, `constraints_to_search`
+    88.9% to 83.3% (6 cases), `includes_new` 100% to 98.7%, `why_grounded` 77.0% to 83.3%, the
+    hold-out rows (in candidates 16.7% to 20.8%, presented 8.3% both, closeness 0.109 to
+    0.119), `judge.customized` 39.3% to 44.9% (judge unchecked, a hint only),
+    `judge.meets_case_note` 77.8% to 66.7% (9 cases), cost per step $0.0126 to $0.0129,
+    seconds per step 9.4 to 9.8. Persona overlap 0.009 to 0.010.
+  - Counts: `reader_profile_read` 0.000 to 1.000; `analyst_consulted` 0.973 to 0.967;
+    `styles_to_search` 0.207 to 0.171.
+  - Against the pass mark: (1) the fault is fixed for `book_club_sff` but the row reads
+    within noise, so pass mark 1 is not met in the suite's own terms. It could not have been
+    met in this run: only the three `book_club_sff` cases of the 14 could show this gain, and
+    `compare.paired_difference` on three cases going from 0 to 1 with nothing else moving
+    gives an interval that starts at 0.0 (within noise; four such cases read better). This was
+    seen after the run. A later comparison needs at least four cases that fail on the base
+    side; the `rare_kind` cases sit in the same row and cannot move. (2) Nothing else got
+    worse beyond noise; (3) the `customized` judge is unchecked. The real readers' cases are
+    counted only: across all checks, three case-checks became failing and three became passing.
+- **Named limit: a liked kind that is rare in the catalog cannot be reached.** The candidate
+  search is led by tropes, and tropes cross genres. The snapshot holds about 48 history works
+  with no fantasy or science fiction genre against about 598 science fiction and fantasy
+  works. On the first look (runs `1d62ca8f92e045d1abfbbb07149204f8` and
+  `9f3b0e5b4e88470b9caa406b9d1997a1`, 2026-12-26) the first `book_club_sff`, who liked
+  narrative history, failed all three of its cases on both sides: with the profile, the
+  Analyst targeted the tropes of the liked history books, and the search still returned
+  science fiction and fantasy, because the same tropes sit on far more books of that kind. So
+  when the kind a reader likes is rare in the catalog, the reader profile cannot fix the
+  picks; only a search that can target genres (or a work representation that carries them)
+  could. The reader was rebuilt on a liked kind the catalog holds plenty of; this limit
+  stays for any real reader whose liked kind is rare.
+- **Named limit: the switched-off list does not lead with the low-rated kind for either
+  reader as first built**, so the fault on the baseline side is weaker than the design
+  assumed. For `book_club_romantasy`, `get_user_trope_preferences` mixes romance and mystery
+  tropes from the first place down; for the history-liking `book_club_sff` its first places
+  were history tropes (First Contact 16th of 20). For the rebuilt `book_club_sff` it does lead
+  with science fiction tropes (First Contact 7th, the first places from the science fiction
+  books). The switched-on profile lists each reader's liked kind with `liked` above `rated
+  low`, and the low-rated kind's entries with `rated low` at about half their books or more.
 
 ### ADR-109: A work holding another book's details is rebuilt from a fresh scout under its own Author credits, through a reviewed report; contributors are never changed by it (2026-12-25)
 

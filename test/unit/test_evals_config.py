@@ -132,18 +132,85 @@ def test_unknown_setting_is_refused() -> None:
 
 def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
     from agentic_librarian.evals import suite
-    from agentic_librarian.evals.config import KNOWN_SETTINGS
+    from agentic_librarian.evals.config import CHAT_SWITCHES, KNOWN_SETTINGS
 
     assert set(suite.AMBIENT_SETTINGS) <= KNOWN_SETTINGS
-    assert {"CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API"} <= set(suite.AMBIENT_SETTINGS)
+    assert set(CHAT_SWITCHES) == {
+        "CHAT_CRITIC_VERDICT",
+        "CHAT_EXPLORER_LIST",
+        "CHAT_INTERACTIONS_API",
+        "CHAT_READER_PROFILE",
+    }
+    # A switch a run refuses when stray must also be one a configuration may set and a run records.
+    assert set(CHAT_SWITCHES) <= set(suite.AMBIENT_SETTINGS)
+    assert len(set(suite.AMBIENT_SETTINGS)) == len(suite.AMBIENT_SETTINGS)
     assert frozenset(suite.AMBIENT_SETTINGS) == KNOWN_SETTINGS
+
+
+def test_the_reader_profile_switch_is_the_setting_the_analyst_reads() -> None:
+    from agentic_librarian.agents.switches import READER_PROFILE_SETTING
+    from agentic_librarian.evals.config import CHAT_SWITCHES, KNOWN_SETTINGS
+
+    # constants.py imports nothing from the app, so the name is written twice; this ties them.
+    assert READER_PROFILE_SETTING == "CHAT_READER_PROFILE"
+    assert READER_PROFILE_SETTING in KNOWN_SETTINGS and READER_PROFILE_SETTING in CHAT_SWITCHES
+
+
+def test_a_configuration_that_sets_the_reader_profile_switch_turns_it_on_for_the_mesh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentic_librarian.agents import switches
+
+    for setting in (*MODEL_SETTINGS.values(), "CHAT_READER_PROFILE"):
+        monkeypatch.setenv(setting, "")  # monkeypatch restores what was there
+    assert switches.reader_profile_on() is False
+
+    apply_config(_config(settings={"CHAT_READER_PROFILE": "on"}))
+
+    assert os.environ["CHAT_READER_PROFILE"] == "on"
+    assert switches.reader_profile_on() is True
+
+
+@pytest.mark.parametrize(
+    "switch", ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE"]
+)
+def test_a_stray_chat_switch_is_refused_by_name_and_a_configured_one_is_not(switch: str) -> None:
+    from agentic_librarian.evals.config import refuse_stray_switches
+
+    with pytest.raises(EvalInputError) as raised:
+        refuse_stray_switches(_config(), {switch: "stray-value-913"})
+    message = str(raised.value)
+    assert switch in message and "stray-value-913" not in message
+    assert "'test'" in message and "[settings]" in message
+
+    # Even an "off" value around the run is refused: the configuration must be the one record.
+    with pytest.raises(EvalInputError, match=switch):
+        refuse_stray_switches(_config(), {switch: "off"})
+
+    refuse_stray_switches(_config(settings={switch: "on"}), {switch: "anything"})
+    refuse_stray_switches(_config(), {})
+
+
+def test_every_stray_chat_switch_is_named_in_one_refusal() -> None:
+    from agentic_librarian.evals.config import refuse_stray_switches
+
+    with pytest.raises(EvalInputError) as raised:
+        refuse_stray_switches(_config(), {"CHAT_READER_PROFILE": "on", "CHAT_EXPLORER_LIST": "on", "PATH": "x"})
+    message = str(raised.value)
+    assert "CHAT_EXPLORER_LIST, CHAT_READER_PROFILE are set" in message and "PATH" not in message
 
 
 @pytest.mark.parametrize("path", sorted((REPO_ROOT / "evals" / "configs").glob("*.toml")), ids=lambda p: p.name)
 def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) -> None:
     from agentic_librarian.evals.config import KNOWN_SETTINGS
 
-    assert path.name in {"baseline.toml", "critic-verdict.toml", "explorer-list.toml", "interactions.toml"}
+    assert path.name in {
+        "baseline.toml",
+        "critic-verdict.toml",
+        "explorer-list.toml",
+        "interactions.toml",
+        "reader-profile.toml",
+    }
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
 
@@ -157,7 +224,8 @@ def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> Non
         "critic": "gemini-3.1-flash-lite",
         "explorer": "gemini-3.5-flash-lite",
     }
-    assert config.max_usd == 8.0
+    # The owner raised the cap from $8 to $9 for the reader-profile comparison (ADR-108, 2026-12-26).
+    assert config.max_usd == 9.0
     for model in set(config.models.values()):
         price = prices.price_of(model)
         assert price.input_per_million_usd > 0 and price.output_per_million_usd > 0
@@ -579,12 +647,16 @@ CONFIGS_DIR = REPO_ROOT / "evals" / "configs"
 
 def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
     """What a candidate changes: each model that differs, each setting added, removed or
-    changed, and every other field except the name, which always differs."""
+    changed, and every other field except the name, which always differs, and the dollar cap.
+
+    The cap is bookkeeping, not something a run measures (``compare.FREE_WITHIN_SIDE``): the
+    owner raised it to $9 for the reader-profile comparison only (ADR-108), so the older
+    candidates keep $8 while the baseline holds $9."""
     found = [f"models.{a}" for a in baseline.models if candidate.models[a] != baseline.models[a]]
     for key in sorted(set(candidate.settings) | set(baseline.settings)):
         if candidate.settings.get(key) != baseline.settings.get(key):
             found.append(f"settings.{key}")
-    skipped = {"name", "models", "settings"}
+    skipped = {"name", "models", "settings", "max_usd"}
     found += [f for f in EvalConfig.model_fields if f not in skipped and getattr(candidate, f) != getattr(baseline, f)]
     return found
 
@@ -592,7 +664,12 @@ def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
 def test_each_candidate_config_differs_from_baseline_in_one_thing() -> None:
     baseline = load_config(CONFIGS_DIR / "baseline.toml")
     candidates = sorted(p for p in CONFIGS_DIR.glob("*.toml") if p.name != "baseline.toml")
-    assert {p.name for p in candidates} >= {"critic-verdict.toml", "explorer-list.toml", "interactions.toml"}
+    assert {p.name for p in candidates} == {
+        "critic-verdict.toml",
+        "explorer-list.toml",
+        "interactions.toml",
+        "reader-profile.toml",
+    }
     for path in candidates:
         candidate = load_config(path)
         assert candidate.name == path.stem != baseline.name, path.name
@@ -607,6 +684,26 @@ def test_the_candidates_change_what_their_names_say() -> None:
     assert load_config(CONFIGS_DIR / "explorer-list.toml").settings["CHAT_EXPLORER_LIST"] == "on"
     assert _differences(load_config(CONFIGS_DIR / "interactions.toml"), baseline) == ["settings.CHAT_INTERACTIONS_API"]
     assert load_config(CONFIGS_DIR / "interactions.toml").settings["CHAT_INTERACTIONS_API"] == "on"
+    assert _differences(load_config(CONFIGS_DIR / "reader-profile.toml"), baseline) == ["settings.CHAT_READER_PROFILE"]
+    assert load_config(CONFIGS_DIR / "reader-profile.toml").settings["CHAT_READER_PROFILE"] == "on"
+
+
+def test_the_reader_profile_candidate_costs_and_caps_what_the_baseline_does() -> None:
+    """Both arms of the comparison run the same cases under the same cap, at the same estimate."""
+    from agentic_librarian.evals.cases import load_cases
+    from agentic_librarian.evals.personas import load_personas
+
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    candidate = load_config(CONFIGS_DIR / "reader-profile.toml")
+    personas = load_personas(REPO_ROOT / "evals" / "personas")
+    cases = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+
+    assert candidate.models == baseline.models and candidate.max_usd == baseline.max_usd
+    assert candidate.max_usd == 9.0
+    assert estimate_usd(cases, candidate, prices) == estimate_usd(cases, baseline, prices)
+    # A full run of the shipped cases must fit under the configuration's own cap, or `run` refuses it.
+    assert estimate_usd(cases, candidate, prices) < min(candidate.max_usd, COMPARISON_CAP_USD)
 
 
 def test_the_one_change_check_catches_zero_and_two_differences() -> None:
@@ -625,3 +722,4 @@ def test_the_baseline_leaves_both_chat_switches_unset() -> None:
     settings = load_config(CONFIGS_DIR / "baseline.toml").settings
     assert "CHAT_CRITIC_VERDICT" not in settings and "CHAT_EXPLORER_LIST" not in settings
     assert "CHAT_INTERACTIONS_API" not in settings
+    assert "CHAT_READER_PROFILE" not in settings
