@@ -45,10 +45,11 @@ BLOCK_FOOTER = "[END]"
 _FOUND = "Books found this turn. Open one with get_work_details and its work_id:"
 _OFFERED = "Offered earlier in this chat, with the reader's reaction up to this message:"
 _NOT_AGAIN = "Do not suggest these again. They were offered earlier in this chat:"
-# The Explorer is also sent to look up one named book, which may well be one of those listed.
+# The Explorer is also sent to look up one named book, which may be one of those listed, or one that
+# has what the reader otherwise avoids.
 _EXPLORER_NOTE = (
-    "If the text above names a book or a series, find that one, even if it is listed here."
-    " These lines are for choosing between books."
+    "If the text above names a book or a series, find that one, whatever these lines say:"
+    " they are for choosing between books."
 )
 
 # The whole block. The limits below keep the lines that are not books well under it, so that only

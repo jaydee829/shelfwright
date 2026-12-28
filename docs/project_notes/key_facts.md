@@ -1046,6 +1046,25 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   for those runs today; but it is now always needed for them, so it no longer signals a real
   edit of an older persona file.
 
+## The brief for the helper agents (ADR-116, GH #182)
+- **Switch**: `CHAT_AGENT_BRIEF=on` (`switches.agent_brief_on()`), read when the agents are built, when a
+  turn is planned and when it starts. Off by default; production does not set it (it is not in
+  `deploy.yml`). It needs no other switch.
+- **On**: a block of the turn's facts follows every request the Librarian writes for the Critic, the
+  Explorer or the Analyst. The Critic's two searches also leave out what the Librarian's searches of the
+  turn left out. With genre search on as well, a wanted genre that names something the search is told to
+  avoid is not moved up. No prompt and no tool declaration differs.
+- **Code**: `chat/brief.py` (the record, the text and its limits, the two search wrappers). It is filled
+  and read through `core.turn_context.current_brief`; `chat/turn.py` starts it and returns it in
+  `TurnResult.brief`; `agents/services.py` holds the two ADK callbacks; the genre rule is
+  `etl.genre_match.without_avoided`. A new provider follows rule 6 of `chat/backend.py`.
+- **Rules to keep**: it never stops a turn (a failure sends the Librarian's own text); the log gets the
+  kind of an error and none of its text; every text in the block goes through `thread_note.clean_field`;
+  the Critic's searches only gain exclusions.
+- **To see what a helper gets**: the eval's trace holds the request with its block. What the Critic's
+  searches gained is only in `TurnResult.brief.searches`, because the trace shows what the model typed.
+- The eval does not know the switch yet, and the command-line Claude backend ignores it.
+
 ## Genre search (ADR-112, GH #334)
 - **Switch**: `CHAT_GENRE_SEARCH=on`, which counts only with `CHAT_READER_PROFILE=on`
   (`switches.genre_search_on()`). Off by default; production does not set it. On: the search tools take

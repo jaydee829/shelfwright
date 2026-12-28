@@ -147,8 +147,8 @@ def test_the_explorer_gets_the_words_what_to_avoid_and_what_not_to_suggest(turn:
         "Do not suggest these again. They were offered earlier in this chat:",
         '- "Dragons of Ash" by Fay Holt | marked Not for me, since the last reply',
         '- "The Tin Orchard" by Gus Penn | no response yet',
-        "If the text above names a book or a series, find that one, even if it is listed here."
-        " These lines are for choosing between books.",
+        "If the text above names a book or a series, find that one, whatever these lines say:"
+        " they are for choosing between books.",
     ]
 
 
@@ -195,6 +195,13 @@ def test_a_book_the_search_held_back_is_not_listed(turn: Brief) -> None:
     assert [b.title for b in turn_context.found_books()] == ["Read Last Month", "The Quiet Signal"]
     lines = "\n".join(block("Critic"))
     assert SIGNAL["id"] in lines and "Read Last Month" not in lines
+
+
+def test_a_candidate_without_a_title_on_record_costs_only_its_own_line(turn: Brief) -> None:
+    """Titles come from the turn's found books, so a search that does not note its finds has none."""
+    briefs.librarians_search(searching(candidates(HARBOUR, SIGNAL), found=(SIGNAL,)))(["x"])
+    listed = [line for line in block("Critic") if "work_id=" in line]
+    assert len(listed) == 1 and SIGNAL["id"] in listed[0]
 
 
 def test_books_looked_up_come_first_then_the_newest_search(turn: Brief) -> None:

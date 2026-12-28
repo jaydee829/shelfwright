@@ -1240,7 +1240,18 @@ This file tracks work history and ticket references.
 - **Description**: `get_work_details` opens the one book found in this turn that has the title it is
   given, and says so when it opens nothing. See bugs.md, 2026-12-27.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/182
-- **Notes**: The design is on draft PR #269. Its slices 1 and 2 are not started.
+- **Notes**: The design is on draft PR #269. Slice 1 is the next entry; slice 2 is not started.
+
+### 2026-12-28 - GH #182: every helper agent is told the turn's facts by code (slice 1 of the conversation-state design)
+- **Status**: In review (branch `feat/182-agent-brief`, on top of the entry above). Behind
+  `CHAT_AGENT_BRIEF`, off in production. No run has been made or paid for.
+- **Description**: A block of the turn's own records follows every request the Librarian writes for the
+  Critic, the Explorer or the Analyst; the Critic's searches also leave out what the Librarian's left
+  out; genre search does not move up a kind the search is told to avoid (ADR-116).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/182
+- **Notes**: Next is the eval's side, in a PR of its own: the switch and a configuration, the step
+  record with `TurnResult.brief`, the new counts, and the block's header for `no_note_leak`. Then the
+  comparison (the design estimates about $5), and the owner decides.
 
 ### 2026-12-27 - GH #334: genres in the catalog search, and the eval's side of it (ADR-112, ADR-113)
 - **Status**: The search merged behind `CHAT_GENRE_SEARCH`, off in production (#336). The eval's side

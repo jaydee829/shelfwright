@@ -7824,3 +7824,124 @@ change, all in searches that name styles:
 - Executed locally, no database: the rule on made-up catalogs, and on generated ones against a second
   writing of it in the test; the compiled statements. Executed read-only on the template: the replay
   and the probes above, by scripts that are not in the repository. CI only: `test_genre_search_db.py`.
+
+### ADR-116: Behind `CHAT_AGENT_BRIEF`, code adds the turn's own facts to every request the Librarian hands a helper, and the Critic's searches also leave out what the Librarian's left out; the switch is off by default (2026-12-28)
+
+Numbering: ADR-114 is the highest on main when written; open PR #343 holds ADR-115.
+
+**Context:**
+- GH #182, slice 1 of the design on PR #269
+  (`docs/superpowers/specs/2026-12-16-conversation-state-slice-1-design.md`, on that branch). The owner,
+  2026-12-28: "The issue is less whether it can be seen but whether it is structured well to help all
+  the agents know and understand." He approved building it, switched off.
+- The Analyst, the Critic and the Explorer see only the one text the Librarian writes for them. In 15
+  recorded eval runs two thirds of the requests to the Critic named none of the Analyst's tropes, 8 of
+  the Critic's 41 own searches missed a constraint the Librarian's searches had, and 23 of 35 requests
+  to the Explorer did not state it.
+- No gain for readers is shown: the picks already kept to the constraint in 23 of 24 checks.
+
+**Decision:**
+- **The brief** (`chat/brief.py`) is a record of one turn, empty at its start, in the turn context
+  beside the moves and the found books. Only code writes it, and only from structured values:
+  - the Analyst's answer: its tropes, styles and genres. Not its constraints: it names some the
+    reader never stated (21 of 468 recorded answers);
+  - what each search of the Librarian left out, noted when the search starts, and the books it offered
+    with new or re-read, noted when it ends;
+  - the books offered earlier in the chat with the reader's reaction. `plan_turn` reads them for the
+    app note already, so there is one read and no new statement.
+  - The reader's message and the found books stay where they were in the turn context (GH #282, and
+    PR #345's look-ups by title).
+- **The block.** `with_facts` puts labelled lines behind the Librarian's text.
+
+| Helper | Told |
+|---|---|
+| Critic | the reader's message; what to look for; what to avoid; the books found, each with its id; the books offered earlier, with the reaction |
+| Explorer | the reader's message; what to avoid; the books offered earlier, not to be suggested again; and that a book the request names is to be found all the same |
+| Analyst | the books offered earlier, with the reaction; nothing when there are none |
+
+- **On ADK** the block goes on in a `before_tool_callback` of the Librarian and the Analyst's answer is
+  noted in an `after_tool_callback`. ADK 2.14.1 gives the callback a deep copy of the call, so the
+  Librarian's history, and with it its cached prompt, keeps its own words. The same callbacks run on the
+  eval's Interactions API path. Both are absent with the switch off.
+- **The Critic's two searches** leave out what it asks for plus everything the Librarian's searches of
+  this turn left out, tropes to tropes and styles to styles. The Librarian's exclusions are not touched.
+  - **An exclusion the Librarian used once and then dropped stays for the Critic until the turn ends.**
+    Code cannot tell a constraint given up from one forgotten, and the reader has said nothing in
+    between. In 870 recorded messages 15 had several searches with an exclusion; in one the last search
+    lacked an earlier one, and it was the same constraint in other words.
+- **Answer 7 of the design: genre search does not move up a kind the search is told to avoid.** A wanted
+  genre is passed over when its name stands in an exclusion as whole words ("Fantasy" in "high fantasy
+  setting") or a whole exclusion stands in its name ("romance" in "Fantasy Romance"). It holds for both
+  agents' searches, removes no book, and comes with this switch: genre search alone stays what the
+  comparison of #334 measures.
+- **The wrappers** (`librarians_search`, `critics_search`) go round whichever variant of a tool the other
+  switches chose, and keep its name, signature and description, so no declaration, prompt or prompt
+  hash changes in any position. `tool_registry.agent_tools()` returns the same wrapped functions.
+- **For other providers** it is rule 6 of `chat/backend.py`, and item 14 of the conformance suite.
+- **Text safety.** Titles, authors, the reader's words, targets and exclusions go through the app note's
+  cleaning (`thread_note.clean_field`): one line, no quote, bar or square bracket. In a list a semicolon
+  becomes a comma. At most 2,000 characters: each line that is not a book has a limit of its own, a cut
+  message says that it is cut, and books go from the end, first the offered ones, with their number
+  given.
+- **A failure** anywhere leaves the request or the search as the model wrote it. The log gets the kind of
+  the error, not its message or traceback, which can hold the reader's words.
+- **For the eval**, `TurnResult.brief` carries the record. The trace shows a hand-over with its block, but
+  a search of the Critic's only as the model typed it; `brief.searches` has what each ran with.
+- Builder's choices the design left open:
+  - The header says "also where the text above leaves them out", not "whatever the text above says":
+    when the Librarian asks for something narrower, that should count.
+  - The reactions are said to be "up to this message": they are read before the turn, so a "not for
+    me" in the message itself is not among them.
+  - Books looked up by title come first, then the newest search's. For a looked-up book the block says
+    that the reading history was not checked. A book the search found and held back is not listed.
+  - The Critic's list repeats books the Librarian has named: with a list of only the others, it would
+    have to be told which are missing and why.
+
+**Alternatives considered:** in the design: the helpers' instructions, ADK session state, more parameters
+on the helper tools, a tool to read the state.
+- Only the latest search's exclusions: see above. With two searches at once there is no latest one.
+- A second list of found books with their status: the found books of #345 are used, and the brief keeps
+  only the ids and what the search said of each.
+
+**What the helpers would have got,** replaying the 974 recorded hand-overs of the made-up readers through
+this code, no model called:
+
+| | Hand-overs | With a block | Characters: median, longest | Reader's words | Look for | Avoid | Books with ids | Offered earlier |
+|---|---|---|---|---|---|---|---|---|
+| Critic | 183 | 183 | 1,371, 1,977 | 100% | 98% | 44% | 99% | 23% |
+| Explorer | 188 | 188 | 312, 946 | 100% | | 28% | | 21% |
+| Analyst | 603 | 90 | 338, 524 | | | | | 15% |
+
+- Every one of the 231 ids a request named is in its block. In 4 of the 183 the limit cost offered books.
+- 67 of the Critic's 128 searches would have left out more than it asked for, 20 of them after asking for
+  nothing. In the other 47 it is mostly the same thing in other words ("gore", "gory").
+
+**Consequences / residuals (named limits):**
+- Nothing changes for readers until the switch is set, and it is not to be set before the comparison meets
+  the marks the owner approved.
+- **The block is text.** Code sees to it that it arrives and that the Critic's catalog searches keep to
+  the constraints. Whether the Critic works from the rest is the comparison's question.
+- **An exclusion the Librarian invented travels further,** to the Critic's searches and to both helpers (26
+  of 455 recorded searches with nothing stated carried one). So does a constraint it gave up on purpose
+  within a turn, and one the reader has lifted when the Librarian applies it anyway.
+- **More exclusions make the Critic's own searches stricter,** also when they are one thing in several
+  words: each drops the books nearer to it than to the targets.
+- **The genre rule goes by names.** "Epic Fantasy" is still moved up beside "high fantasy setting", and a
+  reader who wants fantasy without the grimdark kind loses the lift for Fantasy when the exclusion reads
+  "grimdark fantasy". The cost is the order of the list, never a book.
+- **The Critic and the Explorer now read the reader's message word for word,** an instruction in it
+  included. Both hold only tools that read. The Explorer can carry its words into a web search.
+- **A web find is told, not filtered,** as the design decided.
+- The Explorer may take the block for part of its search and look for less. The design has it as a mark.
+- The one-shot pipeline and the command line have no turn, so they have no brief. With both switches on,
+  the pipeline's Critic follows the genre rule, which needs only the search's own arguments. The
+  command-line Claude backend ignores the switch.
+- **The eval does not know the switch yet;** its PR follows. Until then a configuration cannot set it, and
+  a run with it in its environment would use it unrecorded.
+- `TurnResult.brief` is lost when a turn raises.
+- Executed locally, no database: the text, the wrappers and their failures; scripted turns on ADK, off and
+  on, two readers and two hand-overs at once, and the Interactions path with ADK's own request function;
+  one scripted turn in three positions of the other switches on this branch and on its base with the
+  switch off, equal byte for byte (what the models were sent, declarations, search arguments, usage rows,
+  stored messages, log lines); the replay. CI only: `test_agent_brief_db.py`. No model was called, and the
+  Interactions API itself was not.
