@@ -1,0 +1,394 @@
+"""The reader's place in a series, and the refusal of later volumes, against Postgres (GH #300, ADR-118).
+
+CI only. The rule is pinned without a database in test/unit/test_series_place.py and the tool's decision
+in test/unit/test_later_volume.py; here the real statement feeds them, and every table the tool could
+touch is compared before and after a refusal (CLAUDE.md rule 1). Books, series and readers are invented.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy import event, select
+
+from agentic_librarian.core.turn_context import as_turn
+from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user
+from agentic_librarian.db.models import (
+    Author,
+    Edition,
+    ReadingHistory,
+    Series,
+    Suggestions,
+    ToRead,
+    User,
+    Work,
+    WorkContributor,
+    WorkSeries,
+)
+from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.enrichment import two_phase
+from agentic_librarian.mcp import server as mcp_server
+from agentic_librarian.series.place import NextVolume, SeriesPlace, read_places
+
+pytestmark = pytest.mark.db_integration
+
+ME = DEFAULT_USER_ID
+FRIEND = UUID("00000000-0000-4000-8000-0000000000f1")
+_WHY = "A slow siege and a crew worth rooting for."
+_LONG_AGO = date(2019, 5, 1)
+_TABLES = (Suggestions, ToRead, ReadingHistory, Series, WorkSeries, Work, Edition)
+
+
+@pytest.fixture
+def manager(db_url, monkeypatch) -> Iterator[DatabaseManager]:
+    m = DatabaseManager(db_url)
+    monkeypatch.setattr(mcp_server, "db_manager", m)
+    monkeypatch.setattr(two_phase, "db_manager", m)
+    with m.get_session() as s:
+        s.add(User(id=FRIEND, email="friend@example.test"))
+    yield m
+    m.engine.dispose()
+
+
+class Shelf:
+    """Seeds one author's books with their series links, as the series writer stores them."""
+
+    def __init__(self, manager: DatabaseManager) -> None:
+        self.manager = manager
+        self.author = uuid4()
+        with manager.get_session() as s:
+            s.add(Author(id=self.author, name="Ada Vane"))
+
+    def series(self, name: str, **columns) -> UUID:
+        """A series row. With no `order_*` value given it is as a lookup creates it: undecided."""
+        with self.manager.get_session() as s:
+            row = Series(name=name, match_key=name.lower(), **columns)
+            s.add(row)
+            s.flush()
+            return row.id
+
+    def book(self, title: str, *links: tuple, read_by: tuple[UUID, ...] = (), read_on: date = _LONG_AGO) -> UUID:
+        """A work with an edition and its links: (series id, position) or (series id, first, last)."""
+        with self.manager.get_session() as s:
+            work = Work(title=title)
+            s.add(work)
+            s.flush()
+            edition = Edition(work_id=work.id, format="ebook")
+            s.add_all([edition, WorkContributor(work_id=work.id, author_id=self.author, role="Author")])
+            s.flush()
+            for series_id, position, *last in links:
+                s.add(
+                    WorkSeries(
+                        work_id=work.id,
+                        series_id=series_id,
+                        position=None if position is None else Decimal(position),
+                        position_end=Decimal(last[0]) if last else None,
+                        is_compilation=bool(last),
+                        source="hardcover",
+                    )
+                )
+            for reader in read_by:
+                s.add(ReadingHistory(edition_id=edition.id, user_id=reader, date_completed=read_on))
+            return work.id
+
+
+@pytest.fixture
+def shelf(manager) -> Shelf:
+    return Shelf(manager)
+
+
+def _rows(manager) -> dict[str, list[tuple]]:
+    """Every row of every table the tool could touch."""
+    with manager.get_session() as s:
+        return {
+            model.__tablename__: sorted((tuple(row) for row in s.execute(select(model.__table__))), key=repr)
+            for model in _TABLES
+        }
+
+
+@contextmanager
+def _statements(manager) -> Iterator[list[str]]:
+    seen: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest) -> None:
+        seen.append(statement)
+
+    event.listen(manager.engine, "before_cursor_execute", record)
+    try:
+        yield seen
+    finally:
+        event.remove(manager.engine, "before_cursor_execute", record)
+
+
+def _pick(work_id: UUID, title: str, **extra) -> dict:
+    return {"work_id": str(work_id), "title": title, "justification": _WHY, **extra}
+
+
+def _present(*picks: dict, reader: UUID = ME, message: str | None = None, tool=None) -> dict:
+    with as_user(reader), as_turn(uuid4(), uuid4(), reader_message=message):
+        return (tool or mcp_server.present_recommendations_in_order)(list(picks))
+
+
+def _outcome(out: dict) -> tuple[list[str], list[tuple[str, str]]]:
+    assert "error" not in out, out
+    return [p["work_id"] for p in out["presented"]], [(r["work_id"], r["reason"]) for r in out["refused"]]
+
+
+def _places(manager, *work_ids: UUID, reader: UUID = ME) -> dict[UUID, tuple[SeriesPlace, ...]]:
+    with manager.get_session() as s:
+        return dict(read_places(s, user_id=reader, work_ids=work_ids))
+
+
+# --- the read --------------------------------------------------------------------------------------------
+
+
+def test_the_place_of_a_book_is_read_whole(manager, shelf) -> None:
+    brass = shelf.series("Brass Cycle", main_books_count=5)
+    shelf.book("Brass Rising", (brass, "1"), read_by=(ME,))
+    second = shelf.book("The Brass Tide", (brass, "2"))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+
+    assert _places(manager, third) == {
+        third: (
+            SeriesPlace(
+                series_id=brass,
+                series="Brass Cycle",
+                books=5,
+                order_matters=True,
+                position=Decimal("3.00"),
+                position_end=None,
+                highest_read=1,
+                next=NextVolume(2, second, "The Brass Tide", held_back=False),
+                is_next=False,
+                ahead=True,
+            ),
+        )
+    }
+
+
+def test_reads_count_by_link_and_reader(manager, shelf) -> None:
+    """An omnibus for its whole range, a duplicate work at one place, a novella for nothing, a re-read
+    once, and never another reader's."""
+    brass = shelf.series("Brass Cycle")
+    shelf.book("The Brass Omnibus", (brass, "1", "3"), read_by=(ME,))
+    shelf.book("Brass Interlude", (brass, "4.5"), read_by=(ME,))
+    shelf.book("Brass Four", (brass, "4"), read_by=(FRIEND,))
+    shelf.book("Brass Four (Brass Cycle, #4)", (brass, "4"))
+    shelf.book("A Book of No Known Place", (brass, None), read_by=(ME, FRIEND))
+    fifth = shelf.book("Brass Five", (brass, "5"))
+
+    mine, theirs = (_places(manager, fifth, reader=reader)[fifth][0] for reader in (ME, FRIEND))
+    assert (mine.highest_read, mine.next.number, mine.ahead) == (3, 4, True)
+    assert (theirs.highest_read, theirs.next.number, theirs.ahead, theirs.is_next) == (4, 5, False, True)
+    nobody = _places(manager, fifth, reader=uuid4())[fifth][0]
+    assert (nobody.highest_read, nobody.next.number) == (None, 1)
+
+
+def test_many_books_take_one_statement(manager, shelf) -> None:
+    works = []
+    for n in range(6):
+        series = shelf.series(f"Series {n}")
+        works += [shelf.book(f"Book {n}.{v}", (series, str(v))) for v in range(1, 5)]
+    alone = shelf.book("Harbour of Glass")
+    with manager.get_session() as s, _statements(manager) as seen:
+        found = read_places(s, user_id=ME, work_ids=[*works, alone])
+    assert len(seen) == 1
+    assert set(found) == set(works)
+    assert [found[work][0].ahead for work in works] == [False, True, True, True] * 6
+
+
+def test_a_row_ruled_not_a_series_says_nothing(manager, shelf) -> None:
+    """The ruling removes the links; one written at the same moment must not hold a book back."""
+    label = shelf.series("Best Of The Year", not_a_series_at=datetime.now(UTC))
+    book = shelf.book("Harbour of Glass", (label, "7"))
+    assert _places(manager, book) == {}
+    assert _outcome(_present(_pick(book, "Harbour of Glass"))) == ([str(book)], [])
+
+
+# --- the tool ------------------------------------------------------------------------------------------------
+
+
+def test_a_refused_volume_changes_no_table(manager, shelf) -> None:
+    brass = shelf.series("Brass Cycle")  # nobody has decided its order: "order matters"
+    first = shelf.book("Brass Rising", (brass, "1"))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    before = _rows(manager)
+
+    out = _present(_pick(third, "Brass at Dusk", because_title="Brass Rising"))
+
+    assert _outcome(out) == ([], [(str(third), "later_volume")])
+    message = out["refused"][0]["message"]
+    assert "volume 3 of 'Brass Cycle'" in message
+    assert f"volume 1, 'Brass Rising' (work_id {first})" in message
+    assert _rows(manager) == before
+
+
+def test_the_rest_of_the_call_is_recorded_as_before(manager, shelf) -> None:
+    brass = shelf.series("Brass Cycle")
+    shelf.book("Brass Rising", (brass, "1"), read_by=(ME,))
+    second = shelf.book("The Brass Tide", (brass, "2"))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    alone = shelf.book("Harbour of Glass")
+    before = _rows(manager)
+
+    out = _present(
+        _pick(third, "Brass at Dusk"),
+        _pick(second, "The Brass Tide", justification="It leads on to Brass at Dusk."),
+        _pick(alone, "Harbour of Glass"),
+    )
+
+    assert _outcome(out) == ([str(second), str(alone)], [(str(third), "later_volume")])
+    after = _rows(manager)
+    assert {name for name in after if after[name] != before[name]} == {"suggestions"}
+    with manager.get_session() as s:
+        pitched = s.execute(
+            select(Suggestions.work_id, Suggestions.turn_position, Suggestions.justification, Suggestions.status)
+            .where(Suggestions.user_id == ME)
+            .order_by(Suggestions.turn_position)
+        ).all()
+    assert [tuple(row) for row in pitched] == [
+        (second, 0, "It leads on to Brass at Dusk.", "Suggested"),
+        (alone, 1, _WHY, "Suggested"),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("order", "refused"),
+    [
+        ({}, True),
+        ({"order_matters": True, "order_decided_by": "scout"}, True),
+        ({"order_matters": False, "order_decided_by": "owner"}, False),
+    ],
+    ids=["undecided", "matters", "does_not_matter"],
+)
+def test_the_series_order_flag_decides(manager, shelf, order, refused) -> None:
+    series = shelf.series("Quiet Cases", **order)
+    book = shelf.book("Case Nine", (series, "9"))
+    presented, held = _outcome(_present(_pick(book, "Case Nine")))
+    assert (presented, held) == (([], [(str(book), "later_volume")]) if refused else ([str(book)], []))
+
+
+def test_ahead_in_one_of_two_series_is_enough(manager, shelf) -> None:
+    """Shaped like a universe list over its parts: with the list's order off the opener stands, and the
+    second book is refused by the part it is second in."""
+    whole = shelf.series("The Whole Shelf", main_books_count=41, order_matters=False, order_decided_by="data")
+    watch = shelf.series("The Night Shelf", main_books_count=8)
+    opener = shelf.book("Guarded Shelves", (whole, "8"), (watch, "1"))
+    second = shelf.book("Shelves at Arms", (whole, "15"), (watch, "2"))
+
+    out = _present(_pick(opener, "Guarded Shelves"), _pick(second, "Shelves at Arms"))
+    assert _outcome(out) == ([str(opener)], [(str(second), "later_volume")])
+    assert "volume 2 of 'The Night Shelf'" in out["refused"][0]["message"]
+    assert [p.series for p in _places(manager, second)[second]] == ["The Night Shelf", "The Whole Shelf"]
+
+
+@pytest.mark.parametrize("state", ["saved", "reading"])
+def test_a_later_volume_on_the_readers_list_is_refused_and_stays_there(manager, shelf, state) -> None:
+    brass = shelf.series("Brass Cycle")
+    first = shelf.book("Brass Rising", (brass, "1"))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    with manager.get_session() as s:
+        s.add(ToRead(user_id=ME, work_id=third, source="reader", state=state))
+    before = _rows(manager)
+    assert _outcome(_present(_pick(third, "Brass at Dusk"))) == ([], [(str(third), "later_volume")])
+    assert _rows(manager) == before
+    assert _outcome(_present(_pick(first, "Brass Rising"))) == ([str(first)], [])
+
+
+def test_a_volume_being_read_now_is_still_the_next_one(manager, shelf) -> None:
+    """Started is not finished: the book itself may be presented, the one after it may not yet."""
+    brass = shelf.series("Brass Cycle")
+    shelf.book("Brass Rising", (brass, "1"), read_by=(ME,))
+    second = shelf.book("The Brass Tide", (brass, "2"))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    with manager.get_session() as s:
+        s.add(ToRead(user_id=ME, work_id=second, source="reader", state="reading", format="ebook"))
+    out = _present(_pick(second, "The Brass Tide"), _pick(third, "Brass at Dusk"))
+    assert _outcome(out) == ([str(second)], [(str(third), "later_volume")])
+    assert out["presented"][0]["state"] == "reading"
+
+
+def test_a_reread_and_an_earlier_volume_are_presented(manager, shelf) -> None:
+    brass = shelf.series("Brass Cycle")
+    first = shelf.book("Brass Rising", (brass, "1"), read_by=(ME,))
+    second = shelf.book("The Brass Tide", (brass, "2"))
+    shelf.book("Brass at Dusk", (brass, "3"), read_by=(ME,))
+    out = _present(_pick(first, "Brass Rising"), _pick(second, "The Brass Tide"))
+    assert _outcome(out) == ([str(first), str(second)], [])
+    assert [item["re_read"] for item in out["presented"]] == [True, False]
+
+
+def test_a_volume_read_in_an_unlinked_copy_is_a_reread_not_a_later_volume(manager, shelf) -> None:
+    brass = shelf.series("Brass Cycle")
+    shelf.book("Brass Rising", (brass, "1"))
+    shelf.book("Brass at Dusk", read_by=(ME,))  # the copy they read, with no link
+    linked = shelf.book("Brass at Dusk", (brass, "3"))
+    out = _present(_pick(linked, "Brass at Dusk"))
+    assert _outcome(out) == ([str(linked)], [])
+    assert (out["presented"][0]["re_read"], out["presented"][0]["finished_on"]) == (True, _LONG_AGO.isoformat())
+
+
+def test_only_the_title_written_by_the_reader_lifts_it(manager, shelf) -> None:
+    brass = shelf.series("Brass Cycle")
+    shelf.book("Brass Rising", (brass, "1"))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    with manager.get_session() as s:
+        s.add(
+            Suggestions(
+                user_id=ME,
+                work_id=third,
+                status="Dismissed",
+                justification="An older reason.",
+                suggested_at=datetime.now(UTC) - timedelta(days=200),
+            )
+        )
+    before = _rows(manager)
+    asked = _pick(third, "Brass at Dusk", reader_asked=True)
+
+    unnamed = _present(asked, message="What comes after Brass Rising in the Brass Cycle?")
+    assert _outcome(unnamed) == ([], [(str(third), "later_volume")])
+    assert "reader_asked does not apply" in unnamed["refused"][0]["message"]
+    assert _rows(manager) == before  # the older Not for me is not taken back either
+
+    named = _present(asked, message="Tell me about Brass at Dusk, a friend loved it")
+    assert _outcome(named) == ([str(third)], [])
+    with manager.get_session() as s:
+        assert s.execute(select(Suggestions.status, Suggestions.justification)).all() == [("Suggested", _WHY)]
+
+
+def test_it_costs_one_statement_a_call_and_none_when_off(manager, shelf) -> None:
+    brass = shelf.series("Brass Cycle")
+    shelf.book("Brass Rising", (brass, "1"), read_by=(ME, FRIEND))
+    second = shelf.book("The Brass Tide", (brass, "2"))
+    others = [shelf.book(title) for title in ("Harbour of Glass", "The Quiet Signal")]
+    picks = [
+        _pick(second, "The Brass Tide"),
+        _pick(others[0], "Harbour of Glass"),
+        _pick(others[1], "The Quiet Signal"),
+    ]
+
+    with _statements(manager) as off:
+        plain = _present(*picks, reader=ME, tool=mcp_server.present_recommendations)
+    with _statements(manager) as on:
+        ordered = _present(*picks, reader=FRIEND)
+
+    assert plain == ordered  # the same books, the same reader's state: the same answer
+    assert len(plain["presented"]) == 3
+    assert [s for s in off if "work_series" in s] == []
+    extra = [s for s in on if "work_series" in s]
+    assert len(extra) == 1
+    assert [s for s in on if s not in extra] == off
+
+
+def test_off_a_later_volume_is_recorded_as_before(manager, shelf) -> None:
+    brass = shelf.series("Brass Cycle")
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    out = _present(_pick(third, "Brass at Dusk"), tool=mcp_server.present_recommendations)
+    assert _outcome(out) == ([str(third)], [])
+    with manager.get_session() as s:
+        assert s.execute(select(Suggestions.work_id, Suggestions.status)).all() == [(third, "Suggested")]
