@@ -724,6 +724,8 @@ This file tracks important project configuration, constants, and environment det
 - **`analyst_profile_genres.md`, `librarian_genres.md`, `critic_genres.md`** (ADR-112, GH #334) are
   copies used when `CHAT_GENRE_SEARCH` is on. `test_chat_prompt_files.py` holds the only changes
   allowed between each and its original: a change to an original goes into its copy too.
+- **`analyst_ideas.md`** (ADR-122, GH #347) is the new Analyst's text, rendered by `ideas/analyst.py` with the
+  catalog's trope names. No agent of the chat is given it yet, so `chat_prompt_versions()` does not list it.
 - **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
   (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
   `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
@@ -1185,6 +1187,20 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
      under their tag, and not from the `constraints_in_picks` row, where a gain on the first can hide
      a loss on them; every other code scorer from the comparison's table. The row to read for the gain
      itself is `wanted_kind_share`.
+
+## Ideas and a catalog search for each (ADR-122, GH #347, 2026-12-28)
+- **Not used by the chat yet.** The next PR adds the cycle, the tool `find_books` and the switch `CHAT_IDEAS`.
+- **What the cycle calls**, in this order, from a worker thread and with no session open during the model call:
+  1. `ideas.names.for_turn()`: the catalog's names, kept for five minutes. `ideas.names.prime()` at start-up saves
+     the first turn of a process the wait.
+  2. `ideas.analyst.think_up_ideas(IdeasRequest(message, reading, profile, offered), names, provider=...)`: a
+     `HelperAnswer`; `data` is a `Brainstorm`, or `problem` says why there is none. Never raises.
+  3. `ideas.search.search_for_ideas(session, user_id=..., brainstorm=..., names=...)`: one `IdeaResult` per idea
+     (`met`, `good`, `re_reads`, `nearest`, `left_out`) and what could not be checked (`unchecked`).
+- **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
+- **The model** is `ANALYST_MODEL`, or `gemini-3.5-flash-lite`; `GEMINI_MODEL` does not apply to it.
+- **Another provider** supplies one function, a `Run` (`agents/helpers.py`), and one line in `_PROVIDERS`.
+- **Count, do not reject:** `ideas.answer.goes_far_enough` says whether an idea leaves the reader's profile.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

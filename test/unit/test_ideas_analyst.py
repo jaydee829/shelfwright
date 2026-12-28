@@ -218,12 +218,12 @@ def test_the_model_is_the_trials_unless_the_setting_names_another(monkeypatch, s
 
 
 def test_without_names_to_copy_nothing_is_asked() -> None:
-    def run(_request: HelperRequest) -> HelperAnswer:
-        raise AssertionError("a call that could not be used was paid for")
+    asked: list[HelperRequest] = []
 
-    answer = analyst.think_up_ideas(IdeasRequest(message="Next?"), NO_NAMES, run=run)
+    answer = analyst.think_up_ideas(IdeasRequest(message="Next?"), NO_NAMES, run=asked.append)
 
-    assert (answer.data, answer.problem) == (None, "failed")
+    assert asked == []  # a call that could not be used would be paid for
+    assert (answer.data, answer.problem, answer.detail) == (None, "failed", "no names from the catalog")
 
 
 # --- the answer ------------------------------------------------------------------------------------------------------------

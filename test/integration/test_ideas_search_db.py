@@ -169,7 +169,7 @@ def catalog(db_url, monkeypatch) -> Iterator[Catalog]:
 
 
 def _search(catalog: Catalog, *ideas, reader: UUID = ME, **options) -> CatalogAnswer:
-    found_names = names.refresh()
+    found_names = names.for_turn()
     with catalog.manager.get_session() as session:
         return search_for_ideas(
             session,
@@ -200,7 +200,7 @@ def test_the_names_are_the_catalogs_own(catalog) -> None:
     catalog.book("Gilt", [HEIST], genres=["Thriller"], moods=None)
 
     with catalog.statements() as seen:
-        found = names.refresh()
+        found = names.for_turn()
 
     assert set(found.tropes) == {HEIST, CREW, MASK, WAR, FAMILY}
     assert found.trope_books == {HEIST: 2, CREW: 1}  # an unjustified link is no evidence
@@ -218,7 +218,7 @@ def test_a_search_answers_every_idea_in_one_pass_and_writes_nothing(catalog) -> 
     catalog.book("All Three", [HEIST, CREW, MASK])
     catalog.book("Siege", [WAR, MASK])
     before = catalog.rows()
-    names.refresh()
+    names.for_turn()
 
     with catalog.statements() as seen:
         answer = _search(catalog, WANTED, idea(WAR, MASK, "unheard of", reach="stretch"))
@@ -241,7 +241,7 @@ def test_a_story_element_asked_for_costs_one_statement_more(catalog) -> None:
     catalog.book("Vault", [HEIST, CREW])
     catalog.book("Ball", [CREW, MASK])
     catalog.book("Siege", [HEIST, CREW, WAR])
-    names.refresh()
+    names.for_turn()
 
     with catalog.statements() as seen:
         result = _first(catalog, asked_for=["with a heist in it"], avoid=["war books"])
@@ -392,7 +392,7 @@ def test_the_analysts_call_is_one_usage_row_of_the_reader_and_the_conversation(c
     monkeypatch.setattr(gemini_helper, "_client", lambda: client)
 
     with as_user(FRIEND), as_turn(conversation, uuid4(), reader_message="Next?", today=TODAY):
-        answer = analyst.think_up_ideas(IdeasRequest(message="Next?"), names.refresh())
+        answer = analyst.think_up_ideas(IdeasRequest(message="Next?"), names.for_turn())
 
     assert answer.data is not None and answer.data.ideas[0] == WANTED
     with catalog.manager.get_session() as session:

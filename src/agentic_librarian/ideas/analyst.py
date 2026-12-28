@@ -95,7 +95,7 @@ def think_up_ideas(
 
     Args:
         request: What it is told.
-        names: The catalog's names (`names.refresh`).
+        names: The catalog's names (`names.for_turn`).
         provider: Who answers: the provider of the conversation.
         run: A provider's function in place of the registered one.
 

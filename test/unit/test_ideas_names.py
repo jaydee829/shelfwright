@@ -136,19 +136,36 @@ def database(monkeypatch):
 
 
 def test_the_names_are_read_once_and_kept(database) -> None:
-    first, second = names.refresh(), names.refresh()
+    first, second = names.for_turn(), names.for_turn()
 
     assert first is second and database.opened == 1
+    assert "dictionary" in vars(first)  # worked out with the load, not in the turn that needs it first
     assert first.tropes == {"Heist": UUID(int=1), "Attics": UUID(int=2)} and first.trope_books == {"Heist": 14}
     assert (first.genres, first.moods, first.books) == ({"Fantasy": 576}, {"Funny": 317}, 1186)
-    assert names.current() is first
+
+
+def test_a_turn_that_finds_them_stale_does_not_wait(database, monkeypatch) -> None:
+    first = names.for_turn()
+    monkeypatch.setattr(names._CACHE, "_ttl", 0.0)
+
+    assert names.for_turn() is first
+    # The load it started in the background, or one after it: either way a later turn has new ones.
+    assert names._CACHE.start_refresh().result(timeout=30) is not first
+    assert database.opened >= 2
+
+
+def test_they_can_be_loaded_at_start_up(database) -> None:
+    names.prime()
+    names._CACHE.start_refresh().result(timeout=10)
+
+    assert names.for_turn().books == 1186 and database.opened == 1
 
 
 def test_a_database_that_does_not_answer_leaves_no_names_and_no_error(database, caplog) -> None:
     database.rows = RuntimeError("no connection")
 
     with caplog.at_level(logging.WARNING):
-        assert names.refresh() is NO_NAMES
+        assert names.for_turn() is NO_NAMES
 
     assert "names of the catalog" in caplog.text
 
@@ -156,4 +173,4 @@ def test_a_database_that_does_not_answer_leaves_no_names_and_no_error(database, 
 def test_a_catalog_without_a_story_element_is_no_answer(database) -> None:
     database.rows = [[], [], [], 0]
 
-    assert names.refresh() is NO_NAMES
+    assert names.for_turn() is NO_NAMES

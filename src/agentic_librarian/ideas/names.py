@@ -1,13 +1,12 @@
 """What the catalog calls things: its story elements, genres and moods (GH #347, ADR-122).
 
 The Analyst is given the trope names to copy from, and the search reads the Analyst's words against all
-three. They are loaded once per process and lifetime, as the style tags and the genre list are
-(`agents/loaded_cache.py`), so a turn pays no statement for them, and the text the Analyst is given stays
-the same from call to call, which is what lets the provider cache it.
+three. They are kept per process, as the style tags and the genre list are (`agents/loaded_cache.py`), so a
+turn pays no statement for them, and the text the Analyst is given stays the same from call to call, which is
+what lets the provider cache it.
 
-`current` never loads; `refresh` loads when the cache is stale and blocks, so call it off the event loop.
-While the database has never answered both give `NO_NAMES`, with which no idea can be thought up or looked
-for.
+A turn calls `for_turn`. Only the first of a process waits for the load, unless `prime` ran at start-up. While
+the database has never answered it gets `NO_NAMES`, with which no idea can be thought up or looked for.
 """
 
 from __future__ import annotations
@@ -21,6 +20,7 @@ from uuid import UUID
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
+from agentic_librarian.agents import loaded_cache
 from agentic_librarian.agents.loaded_cache import LoadedCache, bound_load, database_manager
 from agentic_librarian.db.models import TROPE_APPROVED, Trope, Work, WorkTrope
 from agentic_librarian.ideas.phrases import Dictionary, fold, says_little
@@ -142,9 +142,14 @@ def load_from_database() -> CatalogNames:
 
 
 def require_tropes(names: CatalogNames) -> CatalogNames:
-    """``names``, or ValueError when they hold no trope to list: no idea could then be looked for."""
+    """``names``, or ValueError when they hold no trope to list: no idea could then be looked for.
+
+    What is worked out from them is worked out here, where they are loaded, and not in a turn (the dictionary
+    takes about 0.2 s).
+    """
     if not names.listed:
         raise ValueError("the catalog holds no approved trope")
+    names.dictionary  # noqa: B018 - a cached property
     return names
 
 
@@ -161,11 +166,20 @@ _CACHE: LoadedCache[CatalogNames] = LoadedCache(
 )
 
 
-def current() -> CatalogNames:
-    """The cached names, or `NO_NAMES` before the first load. Never loads."""
-    return _CACHE.current()
+def for_turn() -> CatalogNames:
+    """The names for a chat turn. Never raises. It may block, so call it off the event loop.
+
+    What is cached is returned at once, a stale one while a new load runs in the background. Only with nothing
+    cached does it wait for the load.
+    """
+    if not _CACHE.is_cached():
+        return _CACHE.refresh()
+    names = _CACHE.current()
+    if not _CACHE.is_fresh():
+        _CACHE.start_refresh()
+    return names
 
 
-def refresh() -> CatalogNames:
-    """The names, loaded when the cache is stale. Blocking; never raises."""
-    return _CACHE.refresh()
+def prime() -> None:
+    """Start loading in the background, for app start-up. Never raises."""
+    loaded_cache.prime(_CACHE, what=_WHAT, log=logger)

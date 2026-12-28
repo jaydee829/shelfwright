@@ -1296,3 +1296,11 @@ This file tracks work history and ticket references.
   rating as well, and marks them; the Analyst's two profile prompts (version 2) read the mark (ADR-117).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/344
 - **Notes**: PR #343 has the same rule in `record.py` and is to use `ranking.is_disliked` instead.
+
+### 2026-12-28 - GH #347: three ideas from the Analyst and a catalog search for each (slice 1 of the agents' design, first PR)
+- **Status**: In review (branch `feat/347-ideas`, PR #359, on top of #353 and #354). Nothing in the chat uses it.
+- **Description**: The Analyst's new answer, its instruction and its call through a provider-neutral function; one
+  catalog search per idea that says whether we hold a good match (ADR-122).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/347
+- **Notes**: Next: the cycle, `find_books`, the Explorer for unmet ideas and `CHAT_IDEAS`. No model has run with the
+  instruction as it stands; it differs in four places from the one tried.

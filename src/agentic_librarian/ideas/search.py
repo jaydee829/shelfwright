@@ -229,7 +229,7 @@ def search_for_ideas(
         session: An open session. Nothing is written.
         user_id: The reader.
         brainstorm: The Analyst's answer.
-        names: The catalog's names (`names.refresh`).
+        names: The catalog's names (`names.for_turn`).
         today: The reader's date; the running turn's when omitted.
         reread_years: How long ago a book must have been finished to be offered again.
 
@@ -420,7 +420,7 @@ def _look_closer(
     for work_id in look_at:
         if work_id in finished and shelf.rules_out(work_id, finished[work_id]):
             why_not[work_id] = "already_read"
-        elif reading.standalone and (work_id in places or work_id in following):
+        elif reading.standalone and work_id in places:
             why_not[work_id] = "not_as_asked"
         elif work_id in ahead:
             why_not[work_id] = "later_volume"

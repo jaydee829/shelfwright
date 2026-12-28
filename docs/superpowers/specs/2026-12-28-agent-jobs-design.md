@@ -122,6 +122,9 @@ the profile, the books offered earlier with the reaction, and the names of our t
 
 ### 2.2 From ideas to books: one search per idea
 
+*Changed when it was built (ADR-122): a good match has two of four things, the three tropes and the kind; the
+numbers below were estimated from real books and are higher than what the model's own ideas reach.*
+
 - **A good match** carries at least two of the idea's three tropes and may be offered as new: not read, not on
   the To Read list, not marked "Not for me", not pitched lately. If the reader named a kind, it also carries
   that kind. Among good matches: more tropes first, then the nearest on each trope by itself.

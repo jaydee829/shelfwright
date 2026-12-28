@@ -50,7 +50,7 @@ GENRES = {
     "Short Stories": 3,
     "Fairy Tales": 1,
 }
-MOODS = ("Funny", "Lighthearted", "Dark", "Sad", "Slow Paced")
+MOODS = ("Funny", "Lighthearted", "Dark", "Sad", "Slow Paced", "Short")
 
 
 def _id(n: int) -> UUID:
@@ -152,7 +152,7 @@ def test_part_of_a_phrase_is_checked_and_the_rest_is_reported() -> None:
 
 @pytest.mark.parametrize("phrase", ["for a long flight", "nowhere to be", "short", "a quick read", "about the sea"])
 def test_what_no_name_says_rules_nothing_out_and_is_reported(phrase: str) -> None:
-    """ "Short" is about length: the genre "Short Stories" must not be asked for."""
+    """ "Short" is about length: one book has it for a mood, and must not be the only one left."""
     reading = _asked(phrase)
 
     assert _has(reading, _book("Fantasy"))
@@ -373,6 +373,14 @@ def test_a_true_story_is_told_from_a_novel(genres: tuple[str, ...], true: bool) 
 )
 def test_what_a_books_genres_say_of_an_ideas_kind(kind: str, genres: tuple[str, ...], says: str) -> None:
     assert read_kind(kind, NAMES).of(genres) == says
+
+
+def test_tags_in_other_scripts_are_not_taken_for_one_another() -> None:
+    """They fold to nothing by `genre_key`, all alike."""
+    names = Dictionary({"Русская проза": 9, "Фантастика": 9, "科幻小说": 9}, (), {}, books=100)
+
+    assert read_kind("Фантастика", names).of(("Фантастика",)) == "same"
+    assert read_kind("Фантастика", names).of(("Русская проза",)) == "other"
 
 
 def test_a_name_on_more_than_a_fifth_of_all_books_says_little() -> None:

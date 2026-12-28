@@ -136,7 +136,7 @@ class Dictionary:
         self, genres: Mapping[str, int], moods: Iterable[str], tropes: Mapping[str, UUID], books: int = 0
     ) -> None:
         # "Fantasyromance" is read as "Fantasy Romance", where some book spells it so.
-        spelled = {genre_key(tag): tag for tag in sorted(genres) if " " in tag}
+        spelled = {key: tag for tag in sorted(genres) if " " in tag and (key := genre_key(tag))}
         self.genre_books = dict(genres)
         self.books = books
         self.genres = {tag: frozenset(words(spelled.get(genre_key(tag), tag))) for tag in genres}

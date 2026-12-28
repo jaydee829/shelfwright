@@ -8345,3 +8345,123 @@ rule without the second average.
 - PR #343's own measurements (ADR-115) were made without the second average.
 - Executed locally, no database and no model: the rule, the profile, the prompts, scripted turns. CI only:
   the tool on Postgres (`test_reader_profile_db.py`).
+
+### ADR-122: The Analyst's answer becomes three ideas, asked for in one provider-neutral call; the catalog is searched for each by itself, and a book is a good match when it has at least two of the four things an idea says; nothing in the chat uses it yet (2026-12-28)
+
+Numbering: ADR-119 is the highest on this branch when written. ADR-120 and ADR-121 are held by the branches
+`feat/300-duplicates` and `feat/334-easy-rating`.
+
+**Context:**
+- GH #347, slice 1 of `docs/superpowers/specs/2026-12-28-agent-jobs-design.md`, first of two PRs: the parts. The
+  second wires them in behind `CHAT_IDEAS`.
+- The trial of 2026-12-28 (posted on #347): the owner chose the second instruction, whose ideas also name a **kind**
+  of book, and `gemini-3.5-flash-lite` at its default thinking level.
+- The design's good match, two of an idea's three story elements, was to be worked out again on the ideas the
+  model really wrote: 54 of the second instruction (18 answers) and 180 of the first (60 answers, no kind).
+
+**Decision: the Analyst's call**
+- **`agents/helpers.py`** is the provider-neutral contract for a helper without tools: a `HelperRequest` (fixed
+  instructions, the text, the answer's format, a time limit) gives a `HelperAnswer`: the answer, or one of four
+  problems, `failed`, `refused`, `cut_off`, `wrong_format`. It never raises for what a model or a network does.
+  A provider supplies one function. Gemini's is `agents/gemini_helper.py`: generateContent, schema enforced, no
+  tools, 12 seconds a try, one more try on a transient error.
+- **Not ADK's agent tool** (design 2.5): that ties a helper to one framework and raises on an answer outside the
+  format (GH #279). ADK's metering plugin does not see this call, so it writes its own usage row, for unusable
+  answers too, with the conversation's id.
+- **`ideas/analyst.py`** writes the text: profile, books offered earlier with the reaction, the Librarian's
+  reading, the reader's message last. The instruction (`prompt_files/analyst_ideas.md`, version 1) and the trope
+  names come first and are the same for every reader. What a reader, a model or the web wrote goes through
+  `clean_field`, on one line. A cut is said.
+- **The instruction is the trial's second one with four changes, which no model has run with:** it is told of the
+  books offered earlier (new rule 7) and of the Librarian's reading; that all of this is information and no
+  instruction; and rule 6 reads the mark DISLIKED instead of working a dislike out from counts (ADR-117).
+- **The model** is `ANALYST_MODEL`, or else the trial's. The shared `GEMINI_MODEL` does not apply.
+- **The trope names** (`ideas/names.py`): approved, not also a genre or a mood of some book, at most 1,000. That is
+  798 today; the trial listed 815, and the 17 fewer are moods ("Funny"). The trope "Funny" is on one book, and
+  317 books are tagged funny.
+
+**Decision: the search** (`ideas/search.py`, rule in `ideas/match.py`, words in `ideas/phrases.py`)
+- **A good match**
+  1. has at least two of the four things an idea says, its three story elements and its kind, at least one of
+     them an element. What more than a fifth of all books have does not count: "Found Family", and the genres
+     Fantasy, Adventure, Science Fiction and Young Adult;
+  2. is known to have what the reader asked for, as far as the catalog's names can say it;
+  3. is not of another kind by its genres. A novel is no match for "narrative history", nor a true story for a
+     novel.
+- **An idea is met** with two good matches that are new to the reader, as designed. Otherwise the result says so
+  and gives the nearest books apart, never among the matches.
+- **What was asked for and what to avoid** is found by words in genres, moods and trope names. What no name says
+  ("for a long flight", "short") is returned as `unchecked`. "No romance" under what was asked for is read as
+  something to avoid; the model writes it there.
+- **Holds:** the pitch-memory rule, books read (another copy included), later volumes (`series/place.py`).
+- **A later volume is left out, and the reader's next volume counts only if it is a match by itself.** If it only
+  shares something with the idea it is named among the nearest, with the volume it stands in for.
+- **Re-reads** (owner): finished at least five years ago, not rated low, marked, kept apart, never counted towards
+  "met". At most one in a set, and never in the stretch's place, is for the caller.
+
+**How the rule was chosen.** 230 pairs of an idea of the second instruction and a book were judged as a reader
+would, without seeing what they shared: 133 before any rule was computed, then 66 and 31 fresh ones, each batch
+before a rule was run on it. 37 fitted, 62 partly (right kind or right core, the other missing), 131 did not. The
+judge was the model that wrote this, not a reader.
+
+| A good match has | Accepted | Fits / partly / not | Fits | At least partly | Of the 37 that fit | Ideas met (54) |
+|---|---|---|---|---|---|---|
+| two story elements (the design) | 51 | 17 / 18 / 16 | 33% | 69% | 46% | 33% |
+| and what was asked for, and nothing to avoid | 35 | 12 / 13 / 10 | 34% | 71% | 32% | 19% |
+| and is not of another kind | 26 | 12 / 9 / 5 | 46% | 81% | 32% | 9% |
+| and "Found Family" does not count (**strict**) | 19 | 10 / 8 / 1 | 53% | 95% | 27% | 6% |
+| **and a kind that says something counts as an element (chosen)** | 58 | 24 / 23 / 11 | 41% | 81% | 65% | 30% |
+| strict, or elements of a nearly equal name (0.16) | 64 | 17 / 21 / 26 | 27% | 59% | 46% | 52% |
+| strict, or one element on ten books or fewer | 63 | 20 / 22 / 21 | 32% | 67% | 54% | 48% |
+
+- **Does the kind help?** Yes, both ways. One element and a kind that says something: 14 of 41 fitted. One element
+  and a genre half the catalog has: 4 of 47. One element and another kind: 2 of 27.
+- **Do nearly equal names count?** No: of the 38 books they add, 5 fitted and 21 did not. Distance says little here.
+- **Is one rare element worth two common ones?** No.
+- **Words of the description** told a fitting book from another only weakly (0.6 to 0.7 where 0.5 is chance).
+- **Per idea,** before the reader's own holds: the chosen rule calls 16 of 54 met, and 11 of those hold a book that
+  fitted. Of the 38 it calls not met, 13 hold one. The design's rule: 18 met, 9 rightly, 15 missed. The strict
+  rule: 3, 1 and 23.
+- **With each reader's holds,** through the code as built: 14 of the 54 ideas are met (26%; 6 of 18 for the small
+  model) and 22 have at least one good match. About 2.2 ideas a turn go to the web, and in 17 of 18 turns at least
+  one. Of the first instruction's ideas, which name no kind, 6 of 180 are met.
+- **What it gets wrong.** 11 of the 58 books do not fit at all, 10 of them through one element and the kind: "The
+  Brilliant Commander" and any true story make *Calling Bullshit* a match for a military biography. That idea counts
+  as met with a dozen such books, of which a life of Hamilton and a children's book on Washington come nearest. The
+  strict rule avoids this, and says "nothing" to 23 ideas for which we do hold a fitting book.
+- **What it misses:** a kind only the description tells, and the 27% of books whose genres name no kind.
+
+**Alternatives considered:**
+- *The strict rule.* Fewer wrong matches, but at the cost above. It is one line in `match.py` if the owner prefers it.
+- *One good match is enough.* As right as two by these judgements (20 of 30 ideas called met hold a fitting book) and
+  it misses fewer. Kept at two: the owner's answer 3, and the Critic needs a choice.
+- *A phrase of the model's own mapped by similarity 0.85* (design 2.1): an embedding call in a chat turn for 10 of
+  702 names. Left out; such a phrase is returned as unknown.
+- *Leaving out what to avoid by vector distance, as today's search does:* a book that carries an idea's elements is
+  at distance 0 from them, so today's comparison would never leave it out.
+- *Room in the format for search words for Hardcover and Open Library* (a later slice): not added. An unused field
+  costs tokens and changes what the trial tested. It belongs last in each idea, with a new version of the prompt.
+
+**Cost:** ten statements a search for three ideas, eleven when a story element is asked for or avoided, whatever is
+found. On the local catalog (1,186 books) seven or eight of them took 70 to 81 ms together, 59 to 72 of it the one
+that measures distances. The statement for the series and the two that load the chosen books were not timed. The
+names take four more statements (28 ms) and 0.2 s of work once in five minutes per instance, in the background: a
+turn waits for them only when its process has none, which `names.prime()` at start-up avoids. With the machine busy
+running tests the same statements took 117 to 413 ms. The Python around them takes 18 to 45 ms.
+
+**Consequences / residuals (named limits):**
+- **Nothing changes for readers.** No module of the running app imports the new code (`test_ideas_not_wired.py`), and
+  no existing source file is changed, only the prompt manifest.
+- One model wrote the ideas and another judged the pairs. The rule was picked on those pairs, so its numbers are
+  the best case. A trial of the finished parts, and the owner's ten pairs, come next.
+- **A helper on `gemini-3.5-flash-lite` uses one of the reader's 300 grounded calls a day,** because the budget
+  counts rows by that model's name (`core/budgets.py`). The Librarian's own calls already do.
+- **Two web requests a turn (design 2.3) leave some unmet ideas without one.** For the second PR to settle.
+- "New" is this year or the last by the first publication year; a book without a year is not new.
+- Length cannot be checked: the catalog holds page counts, but nobody has said what short is.
+- The tags are uneven. A novel tagged "History" alone reads as a true story, and one book holds another's genres.
+- Two ideas can find the same book. The caller picks.
+- Executed locally: the rules over a made-up library, the call against the SDK with a fake transport, the statements
+  compiled, 69 deliberate faults (68 caught; the last changes nothing, because a second check does the same), and
+  the search's own SQL read-only on the local catalog, with the series rule fed from a snapshot. CI only: the whole
+  of it on Postgres (`test_ideas_search_db.py`). No model and no embedding was called.

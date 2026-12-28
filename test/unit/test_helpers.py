@@ -120,6 +120,14 @@ def test_the_fixed_text_is_the_system_instruction_and_no_tool_is_offered(google,
     assert "models/gemini-3.5-flash-lite:generateContent" in google.sent[0]["url"]
 
 
+def test_what_the_model_thought_is_no_part_of_its_answer(google, usage) -> None:
+    body = _body()
+    body["candidates"][0]["content"]["parts"].insert(0, {"text": '{"words": ["a draft"]}', "thought": True})
+    google.replies = [body]
+
+    assert helpers.ask(_request()).data == Reply(words=["a"])
+
+
 def test_a_call_is_metered_like_every_other_with_its_conversation(google, usage) -> None:
     google.replies = [_body(modelVersion="gemini-3.5-flash-lite-001")]
     conversation = uuid4()

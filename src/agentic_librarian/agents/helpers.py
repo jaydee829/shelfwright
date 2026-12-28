@@ -51,7 +51,8 @@ class HelperRequest(Generic[T]):
         instructions: What the helper is and how it answers: the same for every reader.
         text: This request: who the reader is and what they want. Out of `repr`, and it stays out of logs.
         answer: The format of the answer.
-        timeout_seconds: How long one try may take.
+        timeout_seconds: How long one try may take. In the trial of 2026-12-28 the slowest answer of the small
+            model took 2.3 seconds, and of any model 9.3.
         max_output_tokens: The most the answer may cost, thinking included.
     """
 
@@ -60,7 +61,7 @@ class HelperRequest(Generic[T]):
     instructions: str = field(repr=False)
     text: str = field(repr=False)
     answer: type[T]
-    timeout_seconds: float = 20.0
+    timeout_seconds: float = 12.0
     max_output_tokens: int = 8192
 
 

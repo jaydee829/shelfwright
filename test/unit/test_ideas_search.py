@@ -288,6 +288,14 @@ def test_a_reread_is_marked_and_never_makes_an_idea_met(ask) -> None:
     assert not result.good[0].re_read
 
 
+def test_a_book_read_long_ago_is_not_named_as_near(ask) -> None:
+    library = Library([_one("Old Friend"), _one("Ladder")], read=[("Old Friend", date(2010, 1, 1), 5)])
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert titles(result.nearest) == ["Ladder"] and result.re_reads == ()
+
+
 def test_a_book_rated_low_is_not_offered_again(ask) -> None:
     read = [("Bore", date(2015, 1, 1), 2), ("Joy", date(2015, 1, 1), 4), ("Other", date(2016, 1, 1), 5)]
     library = Library([_two("Bore"), _two("Joy"), Book("Other", (WAR,))], read=read)
@@ -383,6 +391,25 @@ def test_the_volume_to_read_first_is_held_against_the_same_rules(ask, changes) -
 
     assert (result.good, result.nearest) == ((), ())
     assert result.left_out == {"later_volume": 1}
+
+
+def test_the_volume_to_read_first_is_not_named_when_another_series_holds_it_back(ask, monkeypatch) -> None:
+    """Said by the place of the later volume, for a next one that was not looked at itself."""
+    monkeypatch.setattr(search, "CHECKED_NEAREST", 0)
+    library = Library([_one("Case One", series=("Cases", 1)), _two("Case Nine", series=("Cases", 9))])
+    library.also_in["Case One"] = ("The Whole Shelf", 7)
+
+    assert _first(ask(library, brainstorm(WANTED))).nearest == ()
+
+
+def test_a_book_that_was_not_looked_at_closely_is_not_offered(ask, monkeypatch) -> None:
+    """Else a later volume, or a second copy, would come through behind the ones that were."""
+    monkeypatch.setattr(search, "CHECKED", 1)
+    library = Library([Book("All Three", (HEIST, CREW, MASK)), _two("Coast Nine", series=("Coast", 9))])
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert titles(result.good) == ["All Three"] and not result.met
 
 
 def test_a_later_volume_is_not_named_as_near_either(ask) -> None:

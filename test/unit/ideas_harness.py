@@ -60,6 +60,7 @@ class Library:
         gone: Titles deleted between the search and the loading of its books.
         near: {(story element, story element): distance}; any other two are 0.25 apart.
         broad: Story elements on so many books that sharing one says little.
+        also_in: {title: (another series, its position there)}.
         asked: The names of the statements issued, in their order.
     """
 
@@ -70,6 +71,7 @@ class Library:
     gone: Collection[str] = ()
     near: Mapping[tuple[str, str], float] = field(default_factory=dict)
     broad: Collection[str] = ()
+    also_in: dict[str, tuple[str, int]] = field(default_factory=dict)
     asked: list[str] = field(default_factory=list)
 
     def names(self) -> CatalogNames:
@@ -130,21 +132,22 @@ class Library:
         self.asked.append("places")
         assert user_id == READER
         finished = {title for title, _when, _rating in self.read}
+        links = [(book, book.series) for book in self.books if book.series]
+        links += [(book, self.also_in[book.title]) for book in self.books if book.title in self.also_in]
         rows = [
             SeriesRow(
-                series_id=key(book.series[0]),
-                series=book.series[0],
+                series_id=key(series),
+                series=series,
                 main_books=None,
                 order_matters=True,
                 work_id=key(book.title),
                 title=book.title,
-                position=Decimal(book.series[1]),
+                position=Decimal(position),
                 position_end=None,
                 is_compilation=False,
                 finished=book.title in finished,
             )
-            for book in self.books
-            if book.series
+            for book, (series, position) in links
         ]
         return places(rows, work_ids)
 

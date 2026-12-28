@@ -64,8 +64,8 @@ class Likeness:
 
     @property
     def shares_enough(self) -> bool:
-        """The first condition of a good match alone."""
-        return bool(self.shared) and self.things >= THINGS_NEEDED
+        """The first condition of a good match alone. The kind is one thing, so there is a story element."""
+        return self.things >= THINGS_NEEDED
 
     @property
     def is_good(self) -> bool:
