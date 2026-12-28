@@ -63,6 +63,11 @@ genres, moods and release dates, but we have not tried to search by them. Both g
   for a few rounds, the Critic asking for a substitute. They can, with code carrying the request: see 2.6.
 - **7: re-reads stay possible.** Only books finished at least five years ago, and at most one in a set, unless the
   reader asks for re-reads: see 2.2.
+- **3 was changed the same day, on PR #359: the web is searched for every idea of every turn that suggests books,**
+  whatever the catalog holds. The rule that was to decide it called 16 of 54 trial ideas met, and for 5 of those
+  16 the catalog held no fitting book: the web would not have been asked, and nobody would have noticed. He added
+  that the Critic, in its turn, should also cover the worry about offering things that were not asked for. See 2.2
+  and 2.3.
 - **The Analyst may use a stronger model**, for more creativity. The trial in slice 1, step A compares models.
 - **Scouts that find books by genre or mood** are wanted beside the web search: slice 3.
 
@@ -125,6 +130,9 @@ the profile, the books offered earlier with the reaction, and the names of our t
 *Changed when it was built (ADR-122): a good match has two of four things, the three tropes and the kind; the
 numbers below were estimated from real books and are higher than what the model's own ideas reach.*
 
+*Changed on 2026-12-28 by the owner: "met" no longer decides whether the web is searched (2.3). It only decides
+whether the nearest books are named. The columns below on ideas and turns "for the web" are history.*
+
 - **A good match** carries at least two of the idea's three tropes and may be offered as new: not read, not on
   the To Read list, not marked "Not for me", not pitched lately. If the reader named a kind, it also carries
   that kind. Among good matches: more tropes first, then the nearest on each trope by itself.
@@ -137,10 +145,13 @@ numbers below were estimated from real books and are higher than what the model'
     before, none between two and five [M].
   - **Why keep the limit of one with a Critic that ranks:** a book the reader is known to like looks like the
     best fit there is. A ranking by fit would favour it over every new book.
-- **An idea is met** when there are at least two good matches, so that the Critic has a choice.
-- **Not met:** the good matches there are, plus what the web finds. If the web finds nothing: the nearest books,
-  marked as "the nearest we have", and the Librarian says so.
-- What the reader asks to avoid is left out as today, and the Critic reads for the rest.
+- **An idea is met** when there are at least two good matches, so that the Critic has a choice. What the web finds
+  joins them either way.
+- **Not met:** the nearest books are given as well, marked as "the nearest we have". If the web finds nothing
+  either, the Librarian says so.
+- What the reader asks to avoid is left out where the catalog's names show it. Every refusal, and every wish, also
+  goes on to the Critic in the reader's words, with whether the names could say anything about it (`to_check`).
+  Until the Critic is a fixed step (slice 2, #360) the Librarian gets that list.
 
 **Calibration [M].** 600 ideas, each made of three tropes of one real catalog book. That book and all others by
 its authors were hidden. **The count is honest:** of the books that carry none, one, two or three of the tropes,
@@ -169,8 +180,11 @@ the bending this design ends.
 
 ### 2.3 The Explorer: when, and with which sources
 
-**When:** for each idea that is not met, and whenever the reader asks for new releases, because we cannot know
-those. One request per idea, at most two a turn, side by side. It gets `book_like`, `asked_for`, `avoid`, the
+**When:** for every idea, in every turn that suggests books: three requests, side by side. *(Changed on 2026-12-28 by
+the owner, from "for each idea that is not met, at most two a turn". Of 16 ideas that our rule called met, 5 had no
+fitting book in the catalog. At about two searches a request the 5,000 free ones cover some 800 turns a month, and
+a turn beyond them costs about 9 cents. To be looked at again when they run short, or when the Critic can say that
+the catalog is good enough.)* It gets `book_like`, `asked_for`, `avoid`, the
 books already offered, and **today's date**. It returns up to three books: title, author, year, and what the
 pages say the book is like.
 
@@ -357,7 +371,7 @@ The Critic leaves out *Skin Game*: a later volume of a series the reader has not
 | Slice | What | Shows | Comparison [E] |
 |---|---|---|---|
 | 0 | Today's date | The "this month" case asks for the right year | One case, three runs: about $0.15 |
-| **1** | **Three ideas, a search for each, the web for the unmet.** `CHAT_IDEAS`. The Critic stays a tool the Librarian may use, still with the old search | All counts in section 5 | **About $4.50** (32 message steps, 3 runs a side) |
+| **1** | **Three ideas, and for each a search of the catalog and of the web.** `CHAT_IDEAS`. The Critic stays a tool the Librarian may use, still with the old search | All counts in section 5 | **About $4.50** (32 message steps, 3 runs a side) |
 | 2 | The Critic in the cycle, with likes and dislikes, and the two rounds of 2.6. `CHAT_CYCLE_CRITIC`, only with slice 1 | Dislikes and constraints kept; stretches survive; how often a round is asked for, and what came of it | About $9 (45 steps) |
 | 3 | More scouts that find books. `CHAT_FINDING_SCOUTS`: Open Library for new releases; Hardcover by genre, mood and release date if its trial works | Finds of the right year that fit | A free trial of both, next to slice 1, then about $1.50 |
 | 4 | Clean-up: old tools, switches and instruction text out | Fewer tokens, nothing worse | At most $16 (all 79 steps) |

@@ -7,8 +7,8 @@ You get a profile of what the reader has read, the books offered to them earlier
 
 STEP 1. READ THE REQUEST
 The request is the reader's message. Where the message only makes sense with the chat before it ("yes, but shorter"), take the rest from the Librarian's reading. Where the two disagree, the message is right.
-- asked_for: what every book must have, taken from the request only: a kind of book, a subject, a mood, a length. One short phrase each. If the reader asks for nothing in particular, leave it empty. Never fill it from the profile.
-- avoid: what the request says they do not want. If it says nothing like that, leave it empty.
+- asked_for: what every book must have, taken from the request only: a kind of book, a subject, a mood, a length. One short phrase each, for one thing alone. If the reader asks for nothing in particular, leave it empty. Never fill it from the profile.
+- avoid: what the request says they do not want. One thing each, and the thing alone: "romance", not "no romance or horror". A refusal always goes here, never in asked_for. If it says nothing like that, leave it empty.
 - recent: true only when the request asks for new or recent books.
 
 STEP 2. THINK UP THREE IDEAS

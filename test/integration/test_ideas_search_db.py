@@ -162,6 +162,7 @@ def catalog(db_url, monkeypatch) -> Iterator[Catalog]:
     manager = DatabaseManager(db_url)
     monkeypatch.setattr(server, "db_manager", manager)
     monkeypatch.setattr(usage, "db_manager", manager)
+    monkeypatch.setattr(names, "WARM_WAIT_SECONDS", 60.0)  # a slow CI machine is not what is tested here
     names._CACHE.reset()
     yield Catalog(manager)
     names._CACHE.reset()
@@ -247,7 +248,8 @@ def test_a_story_element_asked_for_costs_one_statement_more(catalog) -> None:
         result = _first(catalog, asked_for=["with a heist in it"], avoid=["war books"])
 
     assert titles(result.good) == ["Vault"]
-    assert result.left_out == {"not_as_asked": 1, "to_avoid": 1}
+    assert [(book.title, book.not_known) for book in result.nearest] == [("Ball", ("with a heist in it",))]
+    assert result.left_out == {"to_avoid": 1}
     assert len(seen) == 11
 
 
@@ -347,6 +349,33 @@ def test_a_book_read_as_another_copy_is_not_new(catalog) -> None:
     result = _first(catalog)
 
     assert titles(result.good) == ["Namesake"] and result.left_out == {"already_read": 1}
+
+
+def test_one_book_stored_twice_is_one_match(catalog) -> None:
+    """Told by the authors that Postgres gathers with the facts, as the catalog holds them: spelled in two ways."""
+    _fill(catalog)
+    catalog.book("Fourth Vault", [HEIST, CREW], author="James S. A. Corey")
+    catalog.book("Fourth Vault (The Vaults, #1)", [HEIST, CREW, MASK], author="James S.A. Corey")
+    catalog.book("Fourth Vault: A Novel", [HEIST, CREW], author="Somebody Else")
+    with catalog.manager.get_session() as session:
+        nobody = Work(title="Fourth Vault", genres=None, moods=None)
+        session.add(nobody)
+        session.flush()
+        heist = session.scalars(select(Trope.id).where(Trope.name.in_((HEIST, CREW)))).all()
+        session.add_all(WorkTrope(work_id=nobody.id, trope_id=trope, justification="It is one.") for trope in heist)
+
+    result = _first(catalog)
+
+    assert [(book.title, book.authors) for book in result.good] == [
+        ("Fourth Vault (The Vaults, #1)", ("James S.A. Corey",)),
+        *sorted([("Fourth Vault: A Novel", ("Somebody Else",)), ("Fourth Vault", ())], key=lambda b: _id_of(result, b)),
+    ]
+    assert result.good_count == 3 and result.nearest == ()
+
+
+def _id_of(result: IdeaResult, book: tuple[str, tuple[str, ...]]) -> str:
+    """Equal matches are ordered by their id, which the database gave them."""
+    return next(str(found.work_id) for found in result.good if (found.title, found.authors) == book)
 
 
 def test_a_later_volume_gives_way_to_the_readers_next_one(catalog) -> None:

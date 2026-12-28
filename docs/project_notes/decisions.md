@@ -8509,8 +8509,6 @@ Numbering: ADR-117 is the highest on main when written; open PRs hold 115 and 11
 
 ### ADR-122: The Analyst's answer becomes three ideas, asked for in one provider-neutral call; the catalog is searched for each by itself, and a book is a good match when it has at least two of the four things an idea says; nothing in the chat uses it yet (2026-12-28)
 
-Numbering: ADR-120 is the highest on main when written; the branch `feat/334-easy-rating` holds ADR-121.
-
 **Context:**
 - GH #347, slice 1 of `docs/superpowers/specs/2026-12-28-agent-jobs-design.md`, first of two PRs: the parts. The
   second wires them in behind `CHAT_IDEAS`.
@@ -8522,9 +8520,13 @@ Numbering: ADR-120 is the highest on main when written; the branch `feat/334-eas
 **Decision: the Analyst's call**
 - **`agents/helpers.py`** is the provider-neutral contract for a helper without tools: a `HelperRequest` (fixed
   instructions, the text, the answer's format, a time limit) gives a `HelperAnswer`: the answer, or one of four
-  problems, `failed`, `refused`, `cut_off`, `wrong_format`. It never raises for what a model or a network does.
-  A provider supplies one function. Gemini's is `agents/gemini_helper.py`: generateContent, schema enforced, no
-  tools, 12 seconds a try, one more try on a transient error.
+  problems, `failed`, `refused`, `cut_off`, `wrong_format`. It never raises: a provider without helper calls is
+  `failed` too. A provider supplies one function. Gemini's is `agents/gemini_helper.py`: generateContent, schema
+  enforced, no tools, one client a process, one more try on an error that may pass.
+- **One time limit for the whole call, 12 seconds, tries included.** `ask` runs the provider's function in a thread
+  and stops waiting. The library's own limits do not do it: google-genai 2.34.0 sends a request that timed out
+  again with the whole limit anew (26 s for a hung call), and httpx counts the time of each read, so an answer that
+  trickled in took 18.6 s under a limit of 3. A late answer is thrown away and metered, since Google bills it.
 - **Not ADK's agent tool** (design 2.5): that ties a helper to one framework and raises on an answer outside the
   format (GH #279). ADK's metering plugin does not see this call, so it writes its own usage row, for unusable
   answers too, with the conversation's id.
@@ -8532,10 +8534,14 @@ Numbering: ADR-120 is the highest on main when written; the branch `feat/334-eas
   reading, the reader's message last. The instruction (`prompt_files/analyst_ideas.md`, version 1) and the trope
   names come first and are the same for every reader. What a reader, a model or the web wrote goes through
   `clean_field`, on one line. A cut is said.
-- **The instruction is the trial's second one with four changes, which no model has run with:** it is told of the
+- **The instruction is the trial's second one with five changes, which no model has run with:** it is told of the
   books offered earlier (new rule 7) and of the Librarian's reading; that all of this is information and no
-  instruction; and rule 6 reads the mark DISLIKED instead of working a dislike out from counts (ADR-117).
-- **The model** is `ANALYST_MODEL`, or else the trial's. The shared `GEMINI_MODEL` does not apply.
+  instruction; rule 6 reads the mark DISLIKED instead of working a dislike out from counts (ADR-117); and an entry
+  of `asked_for` or `avoid` holds one thing alone, with every refusal under `avoid` ("romance", not "no romance or
+  horror"). The code does not rely on the last one.
+- **The model** is `ANALYST_IDEAS_MODEL`, or else the trial's. `ANALYST_MODEL` names the model of today's Analyst, in
+  production and in every eval configuration, and does not apply; nor does `GEMINI_MODEL`. A model belongs to a
+  provider: one that none was chosen for is not asked.
 - **The trope names** (`ideas/names.py`): approved, not also a genre or a mood of some book, at most 1,000. That is
   798 today; the trial listed 815, and the 17 fewer are moods ("Funny"). The trope "Funny" is on one book, and
   317 books are tagged funny.
@@ -8544,16 +8550,34 @@ Numbering: ADR-120 is the highest on main when written; the branch `feat/334-eas
 - **A good match**
   1. has at least two of the four things an idea says, its three story elements and its kind, at least one of
      them an element. What more than a fifth of all books have does not count: "Found Family", and the genres
-     Fantasy, Adventure, Science Fiction and Young Adult;
-  2. is known to have what the reader asked for, as far as the catalog's names can say it;
+     Fantasy, Adventure, Science Fiction and Young Adult. A kind of two genres ("science fiction comedy") needs
+     both, where the catalog uses both names steadily;
+  2. is known to have what the reader asked for, as far as any name of the catalog can say it;
   3. is not of another kind by its genres. A novel is no match for "narrative history", nor a true story for a
      novel.
-- **An idea is met** with two good matches that are new to the reader, as designed. Otherwise the result says so
-  and gives the nearest books apart, never among the matches.
-- **What was asked for and what to avoid** is found by words in genres, moods and trope names. What no name says
-  ("for a long flight", "short") is returned as `unchecked`. "No romance" under what was asked for is read as
-  something to avoid; the model writes it there.
-- **Holds:** the pitch-memory rule, books read (another copy included), later volumes (`series/place.py`).
+- **An idea is met** with two good matches that are new to the reader. If it is not, the nearest books are given as
+  well, apart, never among the matches. **"Met" decides nothing else.** The design had it decide whether the web is
+  searched. The owner changed that on 2026-12-28 (PR #359): the web is searched for every idea of every turn that
+  suggests books. Of the 16 ideas the rule calls met, 5 had no fitting book, and a new find would have been lost
+  without anybody noticing.
+- **What was asked for and refused** is found by words in genres, moods and trope names, on two principles:
+  - **A refusal is a promise.** Every book that a name shows to have the thing is left out. "Romance or horror",
+    "romance, horror" and "romance and horror" are two refusals. That is no proof about the other books: one odd
+    name may be all the catalog has on a thing, and 524 of 1,186 books have no mood noted. So a refusal is always
+    handed on as well.
+  - **A wish ranks and informs, it does not hide.** A book not known to have what was asked for is no good match,
+    comes after those known to have it, and may be named among the nearest with a note. Only a plain contradiction
+    leaves a book out: a true story where a novel was asked for, or the reverse. "History" asks for no true story
+    (23 of the 59 books tagged so are novels), and where both were asked for nothing is decided. A name that holds
+    the words meets a wish too: one book is tagged "Political Intrigue", 103 carry "Power Vacuum and Political
+    Intrigue".
+  - **`to_check`** hands on every entry, whole and in the reader's words, with whether names can say all of it, a
+    part or nothing. It is for the Critic, whom the owner asked to cover "handing things not asked for" as well.
+    So an entry that is not understood costs little: nothing is made of it, and that is said.
+- **Holds:** the pitch-memory rule, books read, later volumes (`series/place.py`). The styles that today's search
+  leaves out (`exclude_styles`) are NOT read.
+- **One book stored twice is one match.** The local catalog holds 19 such pairs ("Fourth Wing", "Fourth Wing (The
+  Empyrean, #1)"), told by the rule that looks a book up (#285). What leaves out one copy leaves out the other.
 - **A later volume is left out, and the reader's next volume counts only if it is a match by itself.** If it only
   shares something with the idea it is named among the nearest, with the volume it stands in for.
 - **Re-reads** (owner): finished at least five years ago, not rated low, marked, kept apart, never counted towards
