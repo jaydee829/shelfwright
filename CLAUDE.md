@@ -1,5 +1,8 @@
 # CLAUDE.md — Shelfwright (agentic_librarian)
 
+**Read `docs/purpose.md` first**: what the project and each agent are for, in the owner's terms. Check
+every change to the agents, the candidate search or the eval against it.
+
 Institutional memory lives in `docs/project_notes/` (bugs, decisions/ADRs, key_facts,
 issues) — read AGENTS.md for the memory protocols. Testing fundamentals (TDD, pyramid,
 anti-hardcoding, dual-verification) live in `docs/testing_strategy.md`. This file adds the

@@ -2,6 +2,9 @@
 
 This project maintains institutional knowledge in `docs/project_notes/` for consistency across sessions.
 
+**Start with [docs/purpose.md](docs/purpose.md)**: what the project and each agent are for. It outranks
+older specs and ADRs where they disagree about an agent's job.
+
 ## Memory Files
 
 - **bugs.md** - Bug log with dates, solutions, and prevention notes
