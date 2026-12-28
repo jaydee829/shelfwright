@@ -69,6 +69,18 @@ def test_the_two_lists_differ_only_in_the_skip():
     assert skipped == unrated.replace("ranked.rating_skipped_at IS NULL", "ranked.rating_skipped_at IS NOT NULL")
 
 
+def test_every_rated_book_of_an_author_counts_as_a_turn():
+    """Counted per author over all of a rated book's authors, and added to the book's place among the
+    author's unrated ones; an author without a rated book has none to add."""
+    sql = _sql(STATEMENTS["unrated"])
+    assert "rated_by_author AS (SELECT work_contributors.author_id AS author_id, count(*) AS books" in sql
+    assert (
+        "WHERE work_contributors.role = 'Author' AND books.rated_reads > 0 GROUP BY work_contributors.author_id" in sql
+    )
+    assert "+ coalesce(rated_by_author.books, 0) AS turn" in sql
+    assert "LEFT OUTER JOIN rated_by_author ON rated_by_author.author_id = unrated.author" in sql
+
+
 def test_rating_a_book_that_was_never_skipped_writes_no_second_row():
     """Every star tap runs this statement; it must touch only rows that carry a skip."""
     assert _sql(STATEMENTS["unskip"]).endswith("AND reading_history.rating_skipped_at IS NOT NULL")

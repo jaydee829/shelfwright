@@ -8086,13 +8086,15 @@ Numbering: ADR-117 is the highest on main when written; open PRs hold 115 and 11
   5. The rating screen asks once, for the latest read; in History each read has its own stars.
 - **`GET /api/history/unrated`** gives the books in order, at most 50 a page, with three counts (`rated`,
   `unrated`, `skipped`); `limit=0` is the counts alone, one statement, which is what History asks for.
-  - Order: newest first, one book by each author before a second; an author with a rated book counts as
-    having had a first turn.
-  - **A skipped book keeps its turn in that count,** although it is not listed. The mock-up did not say: it
-    fixed the whole order on opening the screen. Fetched in pages, an order that forgot skips would move an
-    author's next book to the front as soon as the first was skipped.
+  - Order: newest first, one book by each author before a second, one before a third, and so on.
+  - **Every rated and every skipped book of an author counts as a turn** (the coordinator's decision after
+    the review of PR #358). The mock-up fixed the whole order on opening the screen and gave an author with
+    ratings one turn, however many. Fetched in pages, that would move an author's next book ahead as soon as
+    their second was rated; this way answering a book leaves the order of the ones after it as it was, and a
+    second page follows on from the first. So an author with many ratings comes up late.
   - A book by several authors takes its turn under one, the lowest author id: the catalog does not
-    record whose name comes first. A rated book counts for all of its authors.
+    record whose name comes first. Once rated it is a turn for each of its authors, so there the co-authors'
+    own books do move back by one.
 - **A skip is `reading_history.rating_skipped_at`** (migration `a3b4c5d6e7f8`), set by
   `POST /api/history/{id}/skip-rating` on every read the reader has of the book, so deleting the latest
   read does not bring the book up again. A read logged later has no mark: the book is asked about again.
@@ -8131,6 +8133,12 @@ Numbering: ADR-117 is the highest on main when written; open PRs hold 115 and 11
 - **The migration runs before the merge** (`docs/runbooks/easy-rating-rollout.md`).
 - **A rating that is not saved lives in the open page.** A reload loses it; nothing is stored on the device.
 - **Two tabs:** the last save wins, and a tab shows another's change only when it fetches the row again.
+- **"One request at a time" has two gaps.** A request given up on after 30 seconds may still reach the
+  server, so the next save can overlap with it. And the edit page's form is a request of its own: a star
+  tapped in the list before the form has been answered overlaps with it. Either way the older rating can
+  land last.
+- **A rating corrected while its first save is still running, with the page closed at once:** only the first
+  was sent. The correction waits for the first to be answered, and goes with the page.
 - **Undo after a dropped connection** sends the old rating too, since the server may have saved the new one;
   if that fails as well it is not reported, and History shows what the server has on its next load.
 - **"Hide" and whether the screen was used before are remembered per browser**, not per reader.

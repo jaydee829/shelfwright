@@ -156,6 +156,16 @@ def test_an_author_with_a_rating_comes_after_the_others(client, shelf):
     assert _titles(client) == ["Unknown, old", "Known, newest"]
 
 
+def test_every_rated_book_of_an_author_counts_as_a_turn(client, shelf):
+    shelf.read("Two rated", "Ines Calder", "2026-12-01")
+    shelf.read("Calder, rated", "Ines Calder", "2015-01-01", 2)
+    shelf.read("Calder, rated too", "Ines Calder", "2014-01-01", 5)
+    shelf.read("One rated", "Peregrine Holt", "2020-01-01")
+    shelf.read("Holt, rated", "Peregrine Holt", "2013-01-01", 4)
+    shelf.read("None rated", "Odile Varnay", "2001-01-01")
+    assert _titles(client) == ["None rated", "One rated", "Two rated"]
+
+
 def test_a_rated_book_by_two_authors_counts_for_both(client, shelf):
     """Which of two authors a book is filed under is arbitrary, so a rating must count for each."""
     shelf.read("Written together", ("Ines Calder", "Peregrine Holt"), "2026-12-02", 4)
@@ -184,18 +194,24 @@ def test_pages_follow_on_when_dates_are_equal(client, shelf):
     assert len({title for page in pages for title in page}) == 9
 
 
-def test_answering_a_book_does_not_reorder_the_ones_after_it(client, shelf):
-    """The screen fetches the next page after some answers; it must follow on from the first."""
-    shelf.read("Calder new", "Ines Calder", "2026-12-01")
-    shelf.read("Calder old", "Ines Calder", "2026-11-30")
-    shelf.read("Holt new", "Peregrine Holt", "2026-06-01")
-    shelf.read("Holt old", "Peregrine Holt", "2026-05-01")
-    shelf.read("Varnay", "Odile Varnay", "2020-01-01")
-    before = _ask(client)["books"]
-    assert [b["title"] for b in before] == ["Calder new", "Holt new", "Varnay", "Calder old", "Holt old"]
-    _skip(client, before[0]["id"])
-    _rate(client, before[1]["id"], 4)
-    assert _titles(client) == ["Varnay", "Calder old", "Holt old"]
+@pytest.mark.parametrize("answers", ["rate", "skip", "rate and skip in turn"])
+def test_answering_a_book_does_not_reorder_the_ones_after_it(client, shelf, answers):
+    """The screen fetches the next page after some answers; it must follow on from the first, for an
+    author's second and third book as for the first."""
+    for n in range(4, 0, -1):
+        shelf.read(f"Calder {n}", "Ines Calder", f"2026-12-0{n}")
+    for n in range(3, 0, -1):
+        shelf.read(f"Holt {n}", "Peregrine Holt", f"2020-0{n}-01")
+    shelf.read("Varnay", "Odile Varnay", "2010-01-01")
+    books = _ask(client)["books"]
+    order = [b["title"] for b in books]
+    assert order == ["Calder 4", "Holt 3", "Varnay", "Calder 3", "Holt 2", "Calder 2", "Holt 1", "Calder 1"]
+    for n, book in enumerate(books):
+        if answers == "rate" or (answers != "skip" and n % 2 == 0):
+            _rate(client, book["id"], 4)
+        else:
+            _skip(client, book["id"])
+        assert _titles(client) == order[n + 1 :]
 
 
 # --- books read more than once -------------------------------------------------------------------
@@ -274,7 +290,9 @@ def test_saving_the_same_rating_twice_is_harmless(client, shelf):
 def test_a_stored_zero_is_not_a_rating(client, shelf):
     shelf.read("Imported with a 0", "Peregrine Holt", "2024-05-06", 0)
     assert _counts(client) == (0, 1, 0)
-    assert _titles(client) == ["Imported with a 0"]
+    (book,) = _ask(client)["books"]
+    (row,) = client.get("/api/history").json()
+    assert (book["title"], book["rating"]) == (row["title"], row["rating"]) == ("Imported with a 0", None)
 
 
 def test_an_entry_deleted_meanwhile_is_a_404_and_nothing_is_written(client, shelf, manager):

@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from uuid import UUID
 
-from sqlalchemy import Select, Update, case, func, select, update
+from sqlalchemy import Select, Update, func, select, update
 from sqlalchemy.orm import Session
 
 from agentic_librarian.db.models import Edition, ReadingHistory, WorkContributor
@@ -67,14 +67,14 @@ def rating_counts_select(user_id: UUID) -> Select:
 def books_to_rate_select(user_id: UUID, *, skipped: bool, limit: int, offset: int) -> Select:
     """The ids of the reads to ask about, in order: each unrated book's latest read.
 
-    Newest first, but one book by each author before a second, and an author the reader has
-    already rated something by counts as having had a first turn. Skipped books keep their turn
-    in the count although they are not listed: otherwise skipping an author's newest book would
-    move their next one ahead of authors not yet asked about, and a page fetched later in the
-    same visit would not follow on from the one before.
+    Newest first, but one book by each author before a second, one before a third, and so on. Every
+    book of an author that is rated or skipped counts as a turn they have had. So answering a book
+    leaves the order of the books after it as it was, and a page fetched later in the same visit
+    follows on from the one before.
 
     A book with several authors takes its turn under one of them, the lowest author id: the
-    catalog does not record whose name comes first.
+    catalog does not record whose name comes first. Once rated it is a turn for each of them, so
+    there the co-authors' own books do move back by one.
     """
     books = _latest_reads(user_id)
     one_author = (
@@ -95,20 +95,27 @@ def books_to_rate_select(user_id: UUID, *, skipped: bool, limit: int, offset: in
         .where(books.c.rated_reads == 0)
         .cte("unrated")
     )
-    rated_authors = (
-        select(WorkContributor.author_id)
+    rated = (
+        select(WorkContributor.author_id, func.count().label("books"))
         .join(books, books.c.work_id == WorkContributor.work_id)
         .where(WorkContributor.role == "Author", books.c.rated_reads > 0)
+        .group_by(WorkContributor.author_id)
+        .cte("rated_by_author")
     )
+    # Among the author's unrated books, the skipped ones included.
     place = func.row_number().over(
         partition_by=unrated.c.author, order_by=(unrated.c.date_completed.desc(), unrated.c.id)
     )
-    ranked = select(
-        unrated.c.id,
-        unrated.c.date_completed,
-        unrated.c.rating_skipped_at,
-        (place + case((unrated.c.author.in_(rated_authors), 1), else_=0)).label("turn"),
-    ).cte("ranked")
+    ranked = (
+        select(
+            unrated.c.id,
+            unrated.c.date_completed,
+            unrated.c.rating_skipped_at,
+            (place + func.coalesce(rated.c.books, 0)).label("turn"),
+        )
+        .outerjoin(rated, rated.c.author_id == unrated.c.author)
+        .cte("ranked")
+    )
     mark = ranked.c.rating_skipped_at
     return (
         select(ranked.c.id)

@@ -56,6 +56,7 @@ from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_edition_completion
 from agentic_librarian.imports import worker as imports_worker
 from agentic_librarian.mcp import server as mcp_server
+from agentic_librarian.reader_profile.ranking import valid_rating
 from agentic_librarian.style_vocab import reads as style_reads
 from agentic_librarian.style_vocab import settings as style_settings
 
@@ -175,7 +176,8 @@ def _history_item(h, read: tuple[int, int] = (1, 1)) -> dict:
     """Serialize one ReadingHistory row to the /history payload shape (shared by GET + PATCH).
 
     `read` is which read of the book the row is and how many reads the book has
-    (`history_reads.read_numbers`)."""
+    (`history_reads.read_numbers`). A stored rating outside 1 to 5 (an import that wrote 0) is sent
+    as none, which is what the count of unrated books and the reader profile take it for."""
     work = h.edition.work
     top = _ranked_tropes(work.tropes)[:3]
     return {
@@ -183,7 +185,7 @@ def _history_item(h, read: tuple[int, int] = (1, 1)) -> dict:
         "title": work.title,
         "authors": [c.author.name for c in work.contributors if c.role == "Author"],
         "date_completed": h.date_completed.isoformat() if h.date_completed else None,
-        "rating": h.user_rating,
+        "rating": valid_rating(h.user_rating),
         "format": h.edition.format,
         "notes": h.user_notes,
         "genre": work.genres[0] if work.genres else None,
