@@ -19,7 +19,7 @@ from __future__ import annotations
 import logging
 import os
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from uuid import UUID
 
@@ -356,11 +356,11 @@ def messages_with_recommendations(ctx: TurnContext) -> list[dict]:
     return messages
 
 
-def thread_note(conversation_id: UUID) -> str:
-    """The app note for the next turn of this conversation (chat/thread_note.py): the
-    books pitched in it and what the reader did, marking what changed since the Librarian
-    last replied. "" for a conversation with no pitches."""
-    return build_note(thread_items(conversation_id))
+def thread_note(conversation_id: UUID, today: date) -> str:
+    """The app note for the next turn of this conversation (chat/thread_note.py): the date, and
+    the books pitched in it and what the reader did, marking what changed since the Librarian
+    last replied. The date alone for a conversation with no pitches."""
+    return build_note(thread_items(conversation_id), today)
 
 
 def thread_items(conversation_id: UUID) -> list[dict]:

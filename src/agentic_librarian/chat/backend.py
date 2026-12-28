@@ -11,8 +11,9 @@ to know which provider is behind a turn:
 2. Tools from one source: the tools a model may call come from one shared definition, not a
    per-provider copy, so a provider cannot drift from the others.
 3. Usage: every model call is metered into the same usage rows, whichever provider made it.
-4. Turn context: ``run_turn`` sets the reader, conversation and turn ContextVars before it
-   opens the backend (the request carries no turn id), and the backend runs every tool,
+4. Turn context: ``run_turn`` sets the reader, conversation, turn and date ContextVars before it
+   opens the backend (the request carries no turn id, and the history tools take the turn's
+   date for today), and the backend runs every tool,
    sub-agents' tools and parallel calls included, in a context that inherits them. Three of
    them are mutable: the turn's note of the cards it will move when its reply is stored
    (``core.turn_context.pending_moves``, GH #293) is a dict the tools write to and
@@ -29,8 +30,10 @@ to know which provider is behind a turn:
 6. The brief: a specialist gets ``brief.with_facts(name, request)`` in place of the text the
    Librarian wrote for it, inside the turn's context, and ``brief.note_answer(name, answer)`` is
    called with the Analyst's structured answer, as a mapping, before the Librarian gets it. The
-   Librarian's own history keeps the text it wrote. Both do nothing with ``CHAT_AGENT_BRIEF``
-   off; the rest of the brief comes with the tools (rule 2).
+   Librarian's own history keeps the text it wrote. With ``CHAT_AGENT_BRIEF`` off the first adds
+   only today's date, for the Explorer, and the second does nothing; the rest of the brief comes
+   with the tools (rule 2). The Librarian's own date is in the message ``asend`` is given (the
+   app note): a backend puts no date into the fixed instructions, which are cached.
 
 ``run_turn`` can only close what ``open`` returned, so an adapter releases whatever it
 acquired itself when ``open`` raises or is cancelled.

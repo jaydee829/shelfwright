@@ -12,6 +12,86 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-28 - A year the Librarian sent as text was refused, and a book was logged as read today
+- **Issue**: `update_reading_status(year="2025")` answered "year must be between 1900 and 2026; got
+  '2025'". The review of PR #352 counted 19 calls with a year in the recorded eval runs of the made-up
+  readers: all 19 sent text and were refused, and after one of them the book was logged as read today.
+- **Root Cause**: the check took only an `int`. The declaration says integer, but ADK does not convert what
+  the model sends. `api/to_read.py` already accepted a year in text; the chat tool did not.
+- **Solution**: `_as_year` reads four digits with or without spaces round them, and a whole float. Anything
+  else is refused and logs nothing, a blank included: taken for "not given" it would log a read of today.
+- **Not changed**: `add_book_to_history` has no `year`. ADK drops an argument a tool does not have, so a
+  year sent to it by mistake is lost without a word and the read is logged as today.
+- **Prevention**: a tool checks what models send, not what its declaration asks for (`_as_limit`, `_as_year`).
+
+### 2026-12-28 - No chat agent was told today's date
+- **Issue**: in all 15 recorded eval runs of "What new science fiction has come out this month?", made
+  in December 2026, the Librarian or the Explorer asked the web about 2025. The Librarian also had
+  nothing to turn "I finished it last week" into a date with.
+- **Root Cause**: the date was nowhere in what the models are sent: not in the instructions, not in the
+  app note (which a new chat did not even have), not in the Librarian's request to the Explorer. The
+  tools knew it (`date.today()`), the agents did not.
+- **Solution**: code tells it, with no switch, in one line (`thread_note.date_line`): "Today's date:
+  Monday, 28 December 2026 (2026-12-28)."
+  - To the Librarian as the first line of the app note, which every message now has, a chat's first one
+    included. When the books for it cannot be read the note says so: its instruction calls the note
+    the list of what it pitched, so a note without a list would mean that it pitched nothing.
+  - To the Explorer behind every request, in the block of `chat/brief.py`; with `CHAT_AGENT_BRIEF` off
+    the date is all the block says. The command line's Librarian and both one-shot backends get it too.
+  - Not in the instructions: they come first in every request, and the same bytes each time are what the
+    provider can cache. They and their hashes are unchanged.
+  - The turn plan reads the clock once per turn (`TurnPlan.today`), so a process that runs for days
+    tells the right day and a turn that runs past midnight keeps to one.
+- **Time zone, as first fixed** (the next change below made it the reader's own date in the web chat): the
+  server's date, in production UTC. The app did not know the reader's zone, and the
+  chat's two history tools refuse a date after the server's, so telling a later one would make "today" an
+  error. (So do adding a book by hand and editing the history; the To Read page allows one day more.)
+  - West of UTC it is tomorrow's date from the late afternoon on: from 16:00 in winter and 17:00 in summer
+    in Los Angeles, from 19:00 and 20:00 in New York. On a month's last evening "this month" is the next.
+  - East of UTC it is yesterday's date in the morning: until 11:00 in Sydney (10:00 in winter).
+- **What is logged, before and after.** Before, the Librarian passed no date and the tool took the server's.
+  After, it is expected to count back from the date it is told.
+
+  | The reader's clock | Says "finished it" | True day | Before | After |
+  |---|---|---|---|---|
+  | New York, 28 Dec, 12:00 | today | 28 Dec | right | right |
+  | | yesterday | 27 Dec | 1 day late | right |
+  | | last week | 21 Dec | 7 days late | right |
+  | New York, 28 Dec, 20:00 | today | 28 Dec | 1 day late | 1 day late |
+  | | yesterday | 27 Dec | 2 days late | 1 day late |
+  | | last week | 21 Dec | 8 days late | 1 day late |
+  | Sydney, 29 Dec, 08:00 | today | 29 Dec | 1 day early | 1 day early |
+  | | yesterday | 28 Dec | right, by chance | **1 day early** |
+  | | last week | 22 Dec | 6 days late | 1 day early |
+
+  - **One case gets worse**: "I finished it last night", said in the morning east of UTC. The server's date
+    happened to be the reader's yesterday; counting back from it goes one day too far.
+- **Then, the reader's own date**: the browser sends its time zone's name with each chat message, and the
+  turn runs on the date there (`core/reader_date.py`), for both agents and as the history tools' default
+  and upper limit. All nine rows of the table are then right. Without a zone, or with an unknown one, the
+  server's date holds as above. The history edit page takes one day more than the server's date, as the
+  To Read page did: it sends an entry's date back unchanged, and would have refused this morning's read.
+- **Residual**: no paid run has shown yet that the searches now name the right year. The Analyst and the
+  Critic are not told the date. The Claude command-line chat's Explorer gets it only if its Librarian
+  passes it on. The eval cannot check the year: its records keep the Explorer's search queries only as a
+  count, and a new expectation in the case file would change the case-set hash, so that recorded runs
+  could no longer be compared with new ones.
+- **Prevention**: `test_todays_date.py` reads what every agent is sent in a whole turn, on two days in
+  one process. A fact the tools take from the clock is one the model does not have until it is told.
+### 2026-12-28 - The Analyst could be told that a reader did not enjoy the kind they read most (GH #344)
+- **Issue**: with the reader profile on, a reader who gives mostly threes and fours could have their main
+  kind of book ruled out as a target. Found in a simulation; no reader's profile met the rule in
+  production when it was checked (2026-12-28).
+- **Root Cause**: "rated low" is half a star under the reader's own average, so whatever they read most has
+  many books under it. The instruction asked the Analyst to infer a dislike from those counts alone.
+- **Solution**: `ranking.is_disliked` also asks for an average rating half a star or more under their own, and
+  the profile marks the entry (ADR-117). The first version compared an average over all of a kind's books with
+  a usual of the last 50, so a reader who had become more generous still had their main kind marked; a review
+  found it before the merge. The average is now also held against everything they rated.
+- **Prevention**: a threshold measured against a reader's own average is tried on readers who like
+  everything they read, and on ones whose ratings have moved, not only on ones with a kind they dislike. Two
+  averages that are compared cover the same books. Arithmetic is done in code, not in a prompt.
+
 ### 2026-12-27 - The Critic judged books it could not open, and was not told (#182)
 - **Issue**: `get_work_details` returned `{}` for anything but a work id. In 15 recorded eval runs
   (made-up readers) 212 of the Critic's 463 look-ups came back empty, 22 of 81 with production's

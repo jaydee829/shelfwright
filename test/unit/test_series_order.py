@@ -455,3 +455,44 @@ def test_a_position_of_absurd_size_is_no_position():
 
     # Read as a number it would be a "main volume" whose text runs to a million digits.
     assert [v.position for v in books.volumes] == [None, Decimal(3)]
+
+
+# --- a new series is asked about once: the claim (GH #300, the task of a new series) -----------------
+
+
+def test_a_claim_takes_only_a_series_nobody_decided_ruled_out_or_is_asking_about():
+    sql = _sql(order.claim_statement(SERIES, "a-token"))
+    where = sql.split("WHERE", 1)[1]
+
+    assert sql.startswith("UPDATE series SET order_evidence=") and sql.count("order_evidence=") == 1
+    # Only the evidence is touched: a claim decides nothing.
+    for column in ("order_matters", "order_decided_by=", "order_decided_at", "order_reason"):
+        assert column not in sql
+    assert "series.order_decided_by IS NULL" in where and "series.not_a_series_at IS NULL" in where
+    # Free: no claim, or one older than the lease by the DATABASE's clock (two workers' own
+    # clocks may differ).
+    assert "IS NULL OR CAST(" in where and "AS TIMESTAMP WITH TIME ZONE) < now() - " in where
+
+
+def test_a_claim_is_added_beside_what_the_row_keeps_and_is_not_part_of_it():
+    """A row kept for the owner while it had no Hardcover id, or cleared by him, is asked again:
+    a claim that replaced the evidence would lose both answers, or the clear, to a crash."""
+    sql = _sql(order.claim_statement(SERIES, "a-token"))
+    assert "||" in sql and "jsonb_typeof(series.order_evidence)" in sql
+
+    kept = {"data": {"verdict": None}, "scout": {"answer": UNSURE}}
+    claimed = {**kept, order.ASKING: {"token": "a-token", "at": "2026-12-28T10:00:00+00:00"}}
+    assert order.without_claim(claimed) == kept
+    assert order.without_claim({order.ASKING: {"token": "t"}}) is None  # as a new row: nothing kept
+    assert order.without_claim(kept) == kept and order.without_claim(None) is None
+    assert claimed[order.ASKING]["token"] == "a-token", "the caller's evidence is not changed"
+
+
+def test_a_claim_is_released_only_by_the_one_who_holds_it_and_never_on_a_decided_row():
+    sql = _sql(order.release_statement(SERIES, "a-token"))
+    where = sql.split("WHERE", 1)[1]
+
+    assert sql.startswith("UPDATE series SET order_evidence=nullif(")
+    assert "order_matters" not in sql
+    assert "= %(param_" in where or "= %(order_evidence_" in where  # the holder's token
+    assert "series.order_decided_by IS NULL" in where

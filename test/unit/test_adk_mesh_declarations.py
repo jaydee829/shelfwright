@@ -155,7 +155,7 @@ def test_with_the_reader_profile_on_only_the_analysts_tool_and_instruction_chang
     assert (tool["class"], tool["name"]) == ("FunctionTool", "get_reader_profile")
     # No parameter at all: the model can name no reader and lift no cap.
     assert set(tool["declaration"]) == {"name", "description"}
-    assert "rated_low" in tool["declaration"]["description"]
+    assert "rated_low" in tool["declaration"]["description"] and "disliked" in tool["declaration"]["description"]
 
 
 @pytest.mark.parametrize("profile", [None, "off", "true"])

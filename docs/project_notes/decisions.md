@@ -5584,6 +5584,8 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
     kept 98%: the design's anti-goal "one low rating sinks a trope the reader has read many
     times", brought back by wording. The rule is now proportional: an entry is a dislike only
     when rated_low is more than liked AND about half of its books or more.
+    *Amended 2026-12-28 (GH #344):* code decides it, with the average rating as well, and marks
+    the entry; the prompt reads the mark (ADR-117).
   - Its `reads_only` point said the reader had rated too few books to show dislikes, which
     contradicted that rule for the entries that do carry ratings.
 
@@ -7864,7 +7866,9 @@ Numbering: ADR-114 is the highest on main when written; open PR #343 holds ADR-1
 - **On ADK** the block goes on in a `before_tool_callback` of the Librarian and the Analyst's answer is
   noted in an `after_tool_callback`. ADK 2.14.1 gives the callback a deep copy of the call, so the
   Librarian's history, and with it its cached prompt, keeps its own words. The same callbacks run on the
-  eval's Interactions API path. Both are absent with the switch off.
+  eval's Interactions API path. Both are absent with the switch off. (Later on 2026-12-28 the first
+  came to stay with the switch off too: it then tells the Explorer today's date and nothing else, see
+  bugs.md.)
 - **The Critic's two searches** leave out what it asks for plus everything the Librarian's searches of
   this turn left out, tropes to tropes and styles to styles. The Librarian's exclusions are not touched.
   - **An exclusion the Librarian used once and then dropped stays for the Critic until the turn ends.**
@@ -8139,3 +8143,205 @@ configurations), with the catalog snapshot of 2026-12-26 and the order decisions
   clause; it had 11, and the review found four that no test caught. They are among the 30.) The two statements
   were compiled locally and run in CI only (`test_later_volume_db.py`, `test_user_isolation.py`). No model was
   called.
+### ADR-119: A new series' order is decided by itself, once, in a task queued after the pass that stored it; the row itself holds the claim while it is asked about (2026-12-28)
+
+Numbering: ADR-116 is the highest on main when written. Open PR #343 holds ADR-115, and #350 and #351
+both hold ADR-117, so one of them moves to 118.
+
+**Context:**
+- GH #300. Every series stored before 2026-12-27 has its decision, from the order report (ADR-111). A
+  series that a new book brings had none, and counted as "order matters" until someone ran the report.
+- The design left this PR a note (`docs/superpowers/specs/2026-12-23-series-and-position-design.md`,
+  "How the flag is set", (b)): "in a task of its own requested after the pass that created the row, the
+  way the style scout is requested", with no model call in the fast pass and no session open during the
+  call; and it named "two tasks deciding the order of one new series at the same moment" as something
+  tests would not see. It is followed. One difference: with no queue configured the style scout runs
+  in-process, and this does not, because the fast pass runs inside chat turns.
+
+**Decision:**
+- **When.** `two_phase.enrich_fast`, below its write session, queues a task for each of the new book's
+  series that has no answer: rows this book created, and rows an earlier book left undecided. The task is
+  `POST /internal/series-order/{series_id}` on the enrichment queue, with the reader's id for metering.
+- **One task a series a day, and not during an import.** The task is due one to two hours after the book, at
+  random. Its name is the series and the UTC day it is due, and Cloud Tasks refuses a name in use, so the
+  other books of the series add none. Cloud Tasks keeps a name for up to 24 hours after its task ended (its
+  documentation, read 2026-12-28), which is why the day is in it: named by the series alone, a question put off
+  to the next day would be refused by the very task that puts it off, and lost. Numbers under Cost.
+- **What** (`enrichment/new_series_order.py`). Hardcover's series-side request, then the scout's question,
+  then the design's table and the write. All of it is the order report's own code (`etl/series_order.py`:
+  the request, the question, `plan_order`, `execute_plan`; `series/order.py`: the rule and the writer),
+  read for one series. The module adds the order of the steps, the claim and what each failure means.
+- **One book is enough.** The data rule reads Hardcover's list of the whole series, not our books, so it
+  has the same facts on the first book as later. When it cannot speak (a row known only from a title's
+  label, with no Hardcover id; fewer than four main volumes at Hardcover; no main-book count) the scout
+  decides alone, as the table says and as the report did for the 3 of the 395 series it asked that had no
+  Hardcover id. Waiting for more books was rejected: it leaves "order matters" in force on no better
+  ground, needs something to notice that enough have arrived, and most series never get a second book here.
+- **Once: a claim on the row.** Before asking, one UPDATE writes a token and the database's time into
+  `order_evidence.asking`, only on a row nobody decided, not ruled out and not claimed in the last hour. A
+  second task finds the claim and ends. The claim does not guard the write: that is planned against the row
+  as it is by then, under its lock, as the report's apply does, so an owner's ruling, a clear or a merge made
+  while the model answered wins. A claim is not evidence: the report drops it when it reads a row, so it
+  neither makes a reviewed apply refuse nor is stored with a ruling.
+- **One task pays for one question.** Before the question, a failure is free: Hardcover down, a table locked by
+  an operator's apply, a database error. Those answer 503 or 500, and the queue brings the task back five
+  times at most. From the question on, every outcome is final, with a `series_order` log line: no valid answer
+  (the call asked twice already), the scout failed (the call tried five times already), the row changed, or
+  the answer could not be written. A model that hangs outlasts the request (300 s), and the queue delivers the
+  task again; it finds its own claim, which stands for an hour against the 21 minutes such a call can take
+  (a test works that out from the timeouts in the code), and ends.
+- **Every failure** leaves the row as it was: order matters, no answer. Over budget: put off to the next day, as
+  the other tasks are.
+- **A lost question is found** by a new book of the series on a later day and by the next run of the order
+  report. No sweep was added.
+- **A series the owner cleared waits for the report.** `clear` undoes a decision on purpose, and the report shows
+  the next one before it is written. A new book of that series does not ask.
+- **The owner** finds a disagreement or an unsure scout in that report (`waiting_from_earlier_runs`), or
+  with one read-only query (runbook section 9). The report gained `decided_by_new_series_tasks`, the
+  design's "decisions made since the last report by lookups": nobody reviewed those before they were
+  written.
+- **Cost**, from the recorded run (395 calls, about 7 cents): about 0.02 cents a new series, 0.04 if the call
+  asks twice, and one Hardcover request. About 1.7 searches a question (the trial's rate), free within
+  5,000 a month and about 2.5 cents a series past them. One usage row an answered call, for the reader whose
+  book brought the series; it counts against that reader's and the global daily grounded budget. At worst a
+  failing model is tried ten times in one question; what Google bills for a call that never answered is not
+  known. A series that stays without an answer costs a question on each day a new book of it arrives.
+- **An import of 330 books**, the largest so far, scaled from the catalog of 2026-12-27 (1,178 books, 941 links,
+  415 series with a book) as if every book and series were new: 264 links to 116 series.
+
+  | | As first built | Now |
+  |---|---|---|
+  | Tasks | about 264, during the import | 116, from an hour after |
+  | Hardcover requests, all well | 116, beside the import's own 660 | 116, about 2 a minute |
+  | HTTP tries if Hardcover refuses every one | up to 6,336 | up to 2,784 |
+  | Tasks in the queue with the 330 deep passes (alert above 500) | 594 | 446 |
+
+  The 116 questions still count against the reader's grounded allowance (300 calls a day on the free plan),
+  once, beside the import's 330 deep passes and their style scouts. Over it, they are put off as those are.
+
+**Alternatives considered:**
+- Asking inside the deep pass, or after it: a deep pass that is redelivered, put off or empty would carry
+  the question with it, and its time budget is already spent.
+- Only the delay, without names: the later books' tasks would end free once the first has decided, but each of
+  them would ask again when it had not, and each would be put off again when over budget.
+- Names in place of the claim: Cloud Tasks may deliver one task twice, delivers it again when a slow run is cut
+  off, and knows nothing of a second day's task.
+- Bringing the task back when the scout failed: the style scout does not either, and a call that timed out may
+  be billed.
+- An advisory lock held while asking: it needs a session open during the model call.
+- A column for the claim: a migration for a value that lives for seconds.
+- A log-based alert for a series that waits for the owner: new cloud setup, for about one new series in
+  twenty.
+
+**Residuals:**
+- A decision is as of the first book. A series that later grows into a universe list, or gains a Hardcover
+  id after the scout decided it, keeps it until the owner clears it (ADR-111's residual, met more often
+  here: a series is youngest when its first book arrives).
+- The scout's answer is in force before the owner reads it. Nothing uses the flag yet.
+- A run that is killed while it asks, or whose answer cannot be written, loses the question until a book of a
+  later day or the report. A task and an operator's run that ask about one series at once both pay.
+- The endpoint's five redeliveries are fewer than the queue's twelve, and an outage longer than about five
+  minutes loses the task.
+- While Hardcover is down, five new series due in the same ten minutes make 25 failed attempts and page
+  `tasks-attempt-failures`; a large import's page `run-5xx-ratio` too (`docs/runbooks/monitoring-alerts.md`).
+- An import that takes longer than an hour still runs when its first questions are due. How long the largest one
+  allowed takes (2,000 rows) is not measured.
+- Books added across the boundary of a UTC day can give a series two tasks. The second finds the answer.
+- A 503 makes the queue slower for the deep passes on it too (the edition fill's residual, api/internal.py).
+- A new book's add makes one more short read and one more call to Cloud Tasks for each such series, in the
+  reader's request, also when the queue then refuses the name; the first one that fails ends it (5 s at most).
+  Google says a named create is slower and not by how much: not measured.
+- Series rows made by an operator's links backfill or ruling queue nothing: the order report follows them.
+- Executed locally: the unit tests, over an in-memory table. CI only: `test_new_series_order_db.py` (the
+  whole path, the claim's SQL, two workers, a table locked while the model answers, the report's command line
+  after it). Not executed: a real task on the queue (its name and its refusal are from the documentation), a
+  real Hardcover request or model call from the task, and the runbook's query.
+### ADR-117: Code decides which entries of the reader profile are a dislike and marks them; a dislike also needs a low average rating (2026-12-28)
+
+Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-115.
+
+**Context:**
+- GH #344. The reader profile (ADR-103) is on in production since 2026-12-27. Its instruction told the
+  Analyst, in words, that an entry is "something the reader read but did not enjoy" when more of its
+  books are rated low than liked and about half or more are rated low.
+- "Rated low" is measured against the reader's own average, so whatever they read most has many books
+  under it. A reader who gives mostly threes and fours can have their main kind held against them.
+- It was found while building the reader-aware Critic (PR #343, ADR-115), which has the fix in its own rule.
+
+**Decision:**
+- **One definition,** `ranking.is_disliked`, for this profile and for PR #343. All of this must hold:
+  - the entry is on five or more of the reader's books (`DISLIKE_MIN_BOOKS`);
+  - more of them are rated low than liked, and two in five or more are rated low (`ABOUT_HALF`);
+  - their average is half a star or more under the reader's baseline, or exactly 1 star and under it at
+    all. An unrated book counts at the baseline;
+  - the average of their ratings alone is that low against the average of everything the reader rated.
+- **Why two averages.** The baseline is of the last 50 books and an entry's average of all of its books. By
+  the baseline alone, a reader who has become more generous has the kind they always read held against them
+  for its old ratings: 150 Fantasy books of 170, 3 stars then and 4 now, were marked. An independent review
+  of the PR found it. Against everything they rated, a kind that is over seven eighths of it can never be
+  half a star low, unless they only ever gave it 1 star.
+- **Why ratings only in the second.** The review proposed the average over all books. Unrated books count as
+  3 stars there, so 400 books imported without a rating pull it down and hide a real dislike: a kind that
+  averages 2.8 beside fours and fives (`test_unrated_imports_do_not_hide_a_dislike`).
+- **The entry carries the mark:** `"disliked": true`, on tropes, style tags and rated genres. Other
+  entries carry nothing, so a profile without a dislike is byte for byte what it was.
+- **Only a profile that rests on ratings is marked** (`basis` is `ratings`: 15 books or more, five of
+  them rated), as in PR #343.
+- **The marks do not count toward the size cap.** They are added after it, 18 characters each. The made-up
+  `rare_kind` reader's profile has 2,367 of its 2,400 characters; inside the cap, two marks would have
+  cost it an entry.
+- **The prompts** `analyst_profile` and `analyst_profile_genres` are at version 2, which changes that one
+  point: a marked entry is not chosen as a target, and an unmarked one with more books rated low than liked
+  is mixed or thin evidence, which is not ruled out while others are preferred. A marked entry is still
+  never added to the session constraints. The tool's description names the mark.
+- One defect of PR #343's text is fixed on the way: an average exactly half a star under the baseline
+  counted or not by the last bit of a division (it did not at a baseline of 3.64). Now it counts.
+
+**What it does, on simulated readers.** 100 readers a row, with 70 books in a hundred of a main kind and the
+rest of another. `test_reader_profile_dislikes.py` pins every figure here (`FIGURES`). "By the counts" is the
+old wording with "about half" read as two in five; in brackets, as exactly half. "Recent usual only" is the
+rule without the second average.
+
+| Both kinds rated alike: books in a hundred given 5, 4, 3, 2, 1 stars | Main kind held against them, by the counts | Recent usual only | Marked |
+|---|---|---|---|
+| 20, 35, 35, 10, 0 | 66 (13) | 0 | 0 |
+| 10, 40, 40, 10, 0 | 44 (21) | 0 | 0 |
+| 25, 25, 40, 10, 0 | 77 (44) | 0 | 0 |
+| 45, 0, 55, 0, 0 | 74 (74) | 0 | 0 |
+| 20, 20, 20, 20, 20 | 46 (4) | 0 | 0 |
+| 45, 40, 15, 0, 0 in the last 50 books; the first row in the 150 before | 20 (1) | 14 | 0 |
+| the same, 350 before | 72 (1) | 64 | 0 |
+
+- The other kind, in the same seven: 36 to 74 by the counts, up to 48 by the recent usual only, none marked.
+- With the other kind really not enjoyed (0, 10, 20, 35, 35), in the first four rows and the last: it is held
+  against 100 of 100 by the counts (99 at exactly half in the first four) and marked for 100 of 100. The main
+  kind is marked for none.
+
+**Consequences / residuals (named limits):**
+- **No reader's profile gets a mark today,** going by the issue's read-only check of production (no entry
+  met the old rule). The reworded instruction does reach every reader, since the switch is on.
+- **No model has run with version 2.** The comparison `reader-profile-1` (ADR-108) measured version 1.
+- **Marks on tropes will be rare.** Few tropes are on five books: 2 of the 15 the `rare_kind` profile lists,
+  and none of them is marked. Style tags are only listed from five books, so they carry most marks; genres
+  carry theirs only with genre search on.
+- **Fewer entries are ruled out than before, also for real dislikes on thin evidence:** on fewer than five
+  books, or for a reader with fewer than 15 books or five ratings. For those the instruction only says to
+  prefer others.
+- **A main kind with more books rated low than liked is still not preferred,** by that same text, and
+  with genre search on it is not named as a wanted genre.
+- **Ratings are read against each other,** so four stars can be a dislike: a reader with 25 fantasies at 4
+  and 25 mysteries at 5 has Fantasy marked.
+- An unrated book counts at the baseline and toward "about half", so a kind that is mostly unrated is
+  seldom marked: with half the books unrated, 25 of 100 real dislikes were, and 28 by the counts.
+- For a reader who has become more generous, a kind they read little of since can still be marked for the
+  ratings of that time.
+- The genre tags that are no kind of book (Young Adult) can be marked here. PR #343 never lists them.
+- With the switch off the agents are unchanged: the declaration snapshot for that position, the other
+  prompts and `get_user_trope_preferences` are untouched. The command-line Claude backend never had the
+  profile. **The standalone MCP server** (`python -m agentic_librarian.mcp.server`, not part of the web
+  app) lists `get_reader_profile` whatever the switch says (ADR-103), so its description and result change
+  there in every position.
+- Recorded runs are read as before: nothing that reads one looks inside the profile's entries.
+- PR #343's own measurements (ADR-115) were made without the second average.
+- Executed locally, no database and no model: the rule, the profile, the prompts, scripted turns. CI only:
+  the tool on Postgres (`test_reader_profile_db.py`).

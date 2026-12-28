@@ -110,6 +110,11 @@ def inputs(reader: FakeReader) -> ProfileInputs:
     )
 
 
+def without_marks(profile: Mapping) -> dict:
+    """A profile with every ``disliked`` mark taken off (GH #344), its order kept."""
+    return json.loads(json.dumps(profile), object_hook=lambda d: {k: v for k, v in d.items() if k != "disliked"})
+
+
 def _numbered(prefix: str, numbers: Sequence[int]) -> list[str]:
     return [f"{prefix}{n}" for n in numbers]
 
@@ -229,14 +234,14 @@ def rare_kind() -> FakeReader:
 
 
 # Appendix A of the design, with the style tags in the order the ranking gives them (the
-# appendix calls its own order of them "for illustration only").
+# appendix calls its own order of them "for illustration only"), and with the marks of GH #344.
 DANA_PROFILE: dict = {
     "books_read": 100,
     "books_rated": 60,
     "basis": "ratings",
     "tropes": [
         {"trope": "Amateur Sleuth", "books": 15, "liked": 9, "rated_low": 0},
-        {"trope": "Enemies to Lovers", "books": 20, "liked": 0, "rated_low": 16},
+        {"trope": "Enemies to Lovers", "books": 20, "liked": 0, "rated_low": 16, "disliked": True},
         {"trope": "Found Family", "books": 30, "liked": 5, "rated_low": 5},
         {"trope": "Heist", "books": 1, "liked": 1, "rated_low": 0},
     ],
@@ -252,7 +257,7 @@ DANA_PROFILE: dict = {
             {"tag": "First-Person", "books": 18, "liked": 6, "rated_low": 8},
             {"tag": "Single POV", "books": 12, "liked": 9, "rated_low": 0},
             {"tag": "Atmospheric", "books": 11, "liked": 8, "rated_low": 1},
-            {"tag": "Dual POV", "books": 14, "liked": 0, "rated_low": 13},
+            {"tag": "Dual POV", "books": 14, "liked": 0, "rated_low": 13, "disliked": True},
         ],
     },
 }

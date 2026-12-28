@@ -161,8 +161,8 @@ def test_latest_today_is_one_day_ahead_of_utc(monkeypatch):
 
     monkeypatch.setattr(api, "datetime", _Clock)
 
-    assert api._latest_today() == date(2027, 1, 1)
-    completed, _, _ = api._resolve_finish(api.FinishRequest(year=2027), "ebook", api._latest_today())
+    assert api.latest_today() == date(2027, 1, 1)
+    completed, _, _ = api._resolve_finish(api.FinishRequest(year=2027), "ebook", api.latest_today())
     assert completed == date(2027, 1, 1)
 
 

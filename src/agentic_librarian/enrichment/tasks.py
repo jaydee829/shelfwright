@@ -16,8 +16,10 @@ Config (wired in prod in Stage 4; absent in local dev → enqueue is a logged no
 The same config env vars now also drive POST /internal/complete-edition/{work_id} (the
 edition-completion pass, enqueue_edition_completion: queued after a history format change,
 and since GH #304 by enrichment/edition_fill.py for an edition a Start reading or a logged
-read created, and re-queued by the endpoint itself when it defers an over-budget task)
-and POST /internal/style-scout/{work_id} (the evidence style scout, enqueue_style_scout)."""
+read created, and re-queued by the endpoint itself when it defers an over-budget task),
+POST /internal/style-scout/{work_id} (the evidence style scout, enqueue_style_scout) and
+POST /internal/series-order/{series_id} (whether a new series' order matters,
+enqueue_series_order; GH #300, enrichment/new_series_order.py)."""
 
 from __future__ import annotations
 
@@ -188,4 +190,56 @@ def enqueue_style_scout(
         task["schedule_time"] = schedule_time
     _client().create_task(parent=queue, task=task)
     logger.info("enqueued style scout for work %s (round %s)", work_id, round_number)
+    return True
+
+
+def enrichment_queue_configured() -> bool:
+    """Whether the enrichment queue's settings are present (they are not in local dev)."""
+    return all(os.environ.get(name) for name in ("CLOUD_TASKS_QUEUE", "ENRICH_TARGET_BASE_URL", "ENRICH_INVOKER_SA"))
+
+
+def enqueue_series_order(series_id: str, schedule_time: datetime, user_id: str | None = None) -> bool:
+    """Queue the one-time question whether a series' order matters, to be asked at
+    `schedule_time` (GH #300; enrichment/new_series_order.py). Returns True when the series has
+    a task for that day, this one or an earlier one; False if Cloud Tasks is not configured
+    (local dev). Whatever else the client raises, the caller handles.
+
+    ONE TASK A SERIES A DAY. The task is named by the series and the UTC day it is due, and
+    Cloud Tasks refuses a name that is in use, and keeps it for up to 24 hours after its task
+    ended (its CreateTaskRequest documentation, read 2026-12-28): the twentieth book of a new
+    series adds nothing. The day is in the name so that a question put off to tomorrow is not
+    refused by the very task that puts it off, and so that a series left without an answer can
+    be asked about again on a later day. The same page says that a named create is slower,
+    without saying how much, and asks for a random prefix, which a series id is.
+
+    create_task gets COMPLETION_ENQUEUE_TIMEOUT_SECONDS, because the fast pass calls this
+    inside a reader's request, and one try: a question that is not queued is not lost
+    (new_series_order, HOW A LOST QUESTION IS FOUND)."""
+    if not enrichment_queue_configured():
+        logger.info("series-order enqueue skipped — Cloud Tasks not configured (series %s)", series_id)
+        return False
+
+    path_url = f"{os.environ['ENRICH_TARGET_BASE_URL'].rstrip('/')}/internal/series-order/{series_id}"
+    url = f"{path_url}?user_id={quote(user_id)}" if user_id else path_url
+    # Audience excludes the query string, as for the other tasks.
+    audience = os.environ.get("ENRICH_OIDC_AUDIENCE") or path_url
+    queue = os.environ["CLOUD_TASKS_QUEUE"]
+    task = {
+        "name": f"{queue}/tasks/{series_id}-order-{schedule_time:%Y%m%d}",
+        "schedule_time": schedule_time,
+        "http_request": {
+            "http_method": "POST",
+            "url": url,
+            "oidc_token": {"service_account_email": os.environ["ENRICH_INVOKER_SA"], "audience": audience},
+        },
+    }
+    # Imported here for the reason tasks_v2 is imported in _client(): only where enqueue runs.
+    from google.api_core.exceptions import AlreadyExists
+
+    try:
+        _client().create_task(parent=queue, task=task, timeout=COMPLETION_ENQUEUE_TIMEOUT_SECONDS)
+    except AlreadyExists:
+        logger.info("the order question for series %s has its task for the day", series_id)
+        return True
+    logger.info("enqueued the order question for series %s", series_id)
     return True

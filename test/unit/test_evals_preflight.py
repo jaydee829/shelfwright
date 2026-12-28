@@ -259,6 +259,33 @@ def test_taste_lines_show_both_results_in_order() -> None:
     assert "genres: Mystery (20)" in text
 
 
+def test_taste_lines_show_which_entries_the_profile_marks_as_disliked() -> None:
+    """The mark is what the Analyst goes by (GH #344), so the free look shows it. A profile
+    without marks, as a run recorded before then holds, is shown as it was."""
+    before = "\n".join(preflight.taste_lines(READER, ["A"], _PROFILE, _RATED)[0])
+    assert "disliked" not in before
+
+    romance = {"books": 24, "liked": 0, "rated_low": 20, "disliked": True}
+    profile = {
+        **_PROFILE,
+        "tropes": [*_PROFILE["tropes"], {"trope": "Fated Mates", **romance}],
+        "style": {
+            "books_tagged": 30,
+            "usual": {},
+            "tags": [{"tag": "Single POV", "books": 9, "liked": 8, "rated_low": 0}, {"tag": "Dual POV", **romance}],
+        },
+    }
+    rated = {**_RATED, "genres": [_RATED["genres"][0], {"genre": "Romantasy", **romance}]}
+    lines, ok = preflight.taste_lines(READER, ["A"], profile, rated)
+    text = "\n".join(lines)
+    assert ok is True
+    assert "1. Amateur Sleuth (9 books, 8 liked, 0 rated low)" in text
+    assert "2. Fated Mates (24 books, 0 liked, 20 rated low, marked as disliked)" in text
+    assert "1. Mystery (20 books, 19 liked, 0 rated low)" in text
+    assert "2. Romantasy (24 books, 0 liked, 20 rated low, marked as disliked)" in text
+    assert "tags Single POV, Dual POV (marked as disliked)" in text
+
+
 @pytest.mark.parametrize(
     ("old", "profile", "needle"),
     [

@@ -95,7 +95,7 @@ describe('api client', () => {
       onError: () => {},
     })
     const [, init] = vi.mocked(fetch).mock.calls[0]
-    expect(JSON.parse(init!.body as string)).toEqual({ message: 'hi', conversation_id: 'c1' })
+    expect(JSON.parse(init!.body as string)).toEqual({ message: 'hi', conversation_id: 'c1', time_zone: expect.any(String) })
     expect(seen).toEqual([{ id: 'c9', startedNew: true, moved: false }])
     expect(text).toBe('Hi')
   })
@@ -127,7 +127,43 @@ describe('api client', () => {
     vi.mocked(fetch).mockResolvedValue(sseStream(['event: done\ndata: {}\n\n']))
     await streamChat('hi', { conversationId: null, onActivity: () => {}, onText: () => {}, onError: () => {} })
     const [, init] = vi.mocked(fetch).mock.calls[0]
-    expect(JSON.parse(init!.body as string)).toEqual({ message: 'hi' })
+    expect(JSON.parse(init!.body as string)).toEqual({ message: 'hi', time_zone: expect.any(String) })
+  })
+
+  describe('the time zone a message is sent with', () => {
+    const inZone = (timeZone: string | undefined) =>
+      vi
+        .spyOn(Intl, 'DateTimeFormat')
+        .mockReturnValue({ resolvedOptions: () => ({ timeZone }) } as unknown as Intl.DateTimeFormat)
+    const send = async () => {
+      const onError = vi.fn()
+      let text = ''
+      vi.mocked(fetch).mockResolvedValueOnce(
+        sseStream(['event: text\ndata: {"text":"Hi"}\n\nevent: done\ndata: {}\n\n']),
+      )
+      await streamChat('hi', { onActivity: () => {}, onText: (t) => (text += t), onError })
+      expect(onError).not.toHaveBeenCalled()
+      expect(text).toBe('Hi')
+      const [, init] = vi.mocked(fetch).mock.lastCall!
+      return JSON.parse(init!.body as string)
+    }
+    afterEach(() => vi.restoreAllMocks())
+
+    it("is the browser's at that moment, so a reader who travels sends the new one", async () => {
+      inZone('Australia/Sydney')
+      expect(await send()).toEqual({ message: 'hi', time_zone: 'Australia/Sydney' })
+      inZone('Europe/London')
+      expect(await send()).toEqual({ message: 'hi', time_zone: 'Europe/London' })
+    })
+
+    it('is left out when the browser does not say, and the message goes out all the same', async () => {
+      inZone(undefined)
+      expect(await send()).toEqual({ message: 'hi' })
+      vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(() => {
+        throw new RangeError('no time zone')
+      })
+      expect(await send()).toEqual({ message: 'hi' })
+    })
   })
 
   it('streamChat ignores a conversation frame without an id', async () => {

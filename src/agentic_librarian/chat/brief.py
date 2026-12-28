@@ -1,5 +1,8 @@
 """The brief: what the app knows in the running turn, told to every helper agent by code (GH #182).
 
+One fact has no switch: every request to the Explorer carries today's date. It searches the web for
+new books, and a model that is not told the date takes it for one in its training data.
+
 The Librarian hands work to the Analyst, the Critic and the Explorer, and each of them sees only
 the one text the Librarian writes for it: not the chat, not the app note. With `CHAT_AGENT_BRIEF`
 on, a short block of facts follows that text, whatever the Librarian wrote (ADR-116). The facts
@@ -29,7 +32,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from agentic_librarian.chat.thread_note import MAX_FIELD_CHARS, MAX_NOTE_ITEMS, clean_field
+from agentic_librarian.chat.thread_note import MAX_FIELD_CHARS, MAX_NOTE_ITEMS, clean_field, date_line
 from agentic_librarian.core import turn_context
 from agentic_librarian.etl.genre_match import without_avoided
 
@@ -136,21 +139,21 @@ class Brief:
 
 
 def with_facts(agent: str, request: Any) -> Any:
-    """The request a helper is handed: the Librarian's text, then the block of facts for it.
+    """The request a helper is handed: the Librarian's text, then the block of facts for it. Without a
+    brief that is the date, for the Explorer.
 
     Args:
         agent: The helper's name.
         request: The Librarian's text.
 
     Returns:
-        The request itself when the turn has no brief, there is nothing to tell this agent, the
-        request is no text, or anything fails.
+        The request itself when there is nothing to tell this agent, the request is no text, or
+        anything fails.
     """
-    brief = turn_context.current_brief.get()
-    if brief is None or not isinstance(request, str):
+    if not isinstance(request, str):
         return request
     try:
-        block = _block(agent, brief)
+        block = _block(agent, turn_context.current_brief.get())
     except Exception as error:  # noqa: BLE001 - the request goes out as the Librarian wrote it
         _log_failure("write the facts for a helper", error)
         return request
@@ -296,8 +299,11 @@ class _Books(NamedTuple):
     lines: list[str]
 
 
-def _block(agent: str, brief: Brief) -> str:
+def _block(agent: str, brief: Brief | None) -> str:
     """The facts for one helper, or "" when there are none for it."""
+    today = [date_line(turn_context.get_today())] if agent == EXPLORER else []
+    if brief is None:
+        return _fitted(today, [], [])
     offered = _offered_lines(brief)
     if agent == ANALYST:
         return _fitted([], [_Books(_OFFERED, offered)], [])
@@ -307,7 +313,8 @@ def _block(agent: str, brief: Brief) -> str:
     avoid = _line("Avoid (a book that matches one is out)", [text for kind in brief.left_out() for text in kind])
     if agent == EXPLORER:
         lines = [*message, *avoid]
-        return _fitted(lines, [_Books(_NOT_AGAIN, offered)], [_EXPLORER_NOTE] if lines or offered else [])
+        note = [_EXPLORER_NOTE] if lines or offered else []
+        return _fitted([*today, *lines], [_Books(_NOT_AGAIN, offered)], note)
     targets = brief.targets or Targets((), (), ())
     lines = [
         *message,
