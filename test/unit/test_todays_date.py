@@ -24,7 +24,7 @@ from agentic_librarian import cli
 from agentic_librarian.agents import genre_list, services, style_tags
 from agentic_librarian.agents.gemini_chat import GeminiChatBackend
 from agentic_librarian.agents.switches import AGENT_BRIEF_SETTING
-from agentic_librarian.chat import transcript, turn
+from agentic_librarian.chat import brief, transcript, turn
 from agentic_librarian.chat.thread_note import build_note, date_line
 from agentic_librarian.chat.transcript import TurnContext
 from agentic_librarian.core import turn_context
@@ -191,6 +191,23 @@ def test_the_interactions_path_gets_the_date_too(monkeypatch, mesh, continued) -
     assert previous == ("int-before" if continued else None)
     assert first.endswith(f"{build_note([], TODAY)}\n\n{MESSAGE}") and first.count("Today's date") == 1
     assert _parts(mesh, "Explorer")[0].count(date_line(TODAY)) == 1
+
+
+def test_a_date_that_cannot_be_written_for_the_explorer_does_not_break_the_turn(monkeypatch, mesh) -> None:
+    """With the brief off as well: the hand-over goes through the same code in every turn now."""
+
+    def fail(_day: date) -> str:
+        raise RuntimeError("no date")
+
+    monkeypatch.setattr(brief, "date_line", fail)
+    mesh.script("Librarian", [ASK_EXPLORER, Reply(REPLY, 10, 1)])
+    mesh.script("Explorer", [Reply("[]", 10, 1)])
+
+    result = _run(mesh)
+
+    assert result.reply == REPLY
+    assert _parts(mesh, "Explorer") == ["new science fiction, this month"]
+    assert [(role, content) for _id, role, content, _turn in mesh.stored] == [("user", MESSAGE), ("assistant", REPLY)]
 
 
 def test_a_reply_that_repeats_the_note_is_caught_and_cut_by_the_eval() -> None:

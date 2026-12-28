@@ -44,7 +44,8 @@ class TurnResult:
     """A finished turn: the reply, the book rows it presented, and the ids it ran under.
 
     `brief` is what code told the helpers from and added to the Critic's searches (chat/brief.py),
-    for the eval: a trace shows only what the model typed. None with CHAT_AGENT_BRIEF off."""
+    for the eval: a trace holds each request as the helper got it, but a search only as the model
+    typed it. None with CHAT_AGENT_BRIEF off."""
 
     reply: str
     items: list[dict]
@@ -55,16 +56,16 @@ class TurnResult:
 
 def _thread_note(conversation_id: UUID, today: date) -> tuple[str, tuple[dict, ...]]:
     """The app note for this turn and, with CHAT_AGENT_BRIEF on, the books it is made of. Failing
-    open: with the date alone the agents only lose sight of taps and earlier work ids for one turn,
-    which is better than refusing the turn."""
+    open: the note then gives the date and says that the books are missing. Losing sight of taps and
+    earlier work ids for one turn is better than refusing the turn."""
     try:
         if switches.agent_brief_on():
             items = transcript.thread_items(conversation_id)
             return build_note(items, today), tuple(items)
         return transcript.thread_note(conversation_id, today), ()
     except Exception:  # noqa: BLE001 - the budgets.chat_turn_allowed precedent
-        logger.warning("could not build the app note; sending the turn with the date alone", exc_info=True)
-        return build_note([], today), ()
+        logger.warning("could not read the app note's books; sending the turn without them", exc_info=True)
+        return build_note(None, today), ()
 
 
 def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> TurnPlan:

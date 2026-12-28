@@ -22,7 +22,8 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Solution**: code tells it, with no switch, in one line (`thread_note.date_line`): "Today's date:
   Monday, 28 December 2026 (2026-12-28)."
   - To the Librarian as the first line of the app note, which every message now has, a chat's first one
-    included and also when the books for it cannot be read.
+    included. When the books for it cannot be read the note says so: its instruction calls the note
+    the list of what it pitched, so a note without a list would mean that it pitched nothing.
   - To the Explorer behind every request, in the block of `chat/brief.py`; with `CHAT_AGENT_BRIEF` off
     the date is all the block says. The command line's Librarian and both one-shot backends get it too.
   - Not in the instructions: they come first in every request, and the same bytes each time are what the
@@ -30,10 +31,28 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   - The turn plan reads the clock once per turn (`TurnPlan.today`), so a process that runs for days
     tells the right day and a turn that runs past midnight keeps to one.
 - **Time zone**: the server's date, in production UTC. The app does not know the reader's zone, and the
-  history tools refuse a date after the server's, so telling a later one would make "today" an error.
-  A reader west of UTC is told tomorrow's date late in the evening (after 19:00 in New York in winter):
-  "yesterday" is then logged one day late, and on a month's last evening "this month" is the next one.
-  For a reader east of UTC it is yesterday's date in the morning.
+  chat's two history tools refuse a date after the server's, so telling a later one would make "today" an
+  error. (So do adding a book by hand and editing the history; the To Read page allows one day more.)
+  - West of UTC it is tomorrow's date from the late afternoon on: from 16:00 in winter and 17:00 in summer
+    in Los Angeles, from 19:00 and 20:00 in New York. On a month's last evening "this month" is the next.
+  - East of UTC it is yesterday's date in the morning: until 11:00 in Sydney (10:00 in winter).
+- **What is logged, before and after.** Before, the Librarian passed no date and the tool took the server's.
+  After, it is expected to count back from the date it is told.
+
+  | The reader's clock | Says "finished it" | True day | Before | After |
+  |---|---|---|---|---|
+  | New York, 28 Dec, 12:00 | today | 28 Dec | right | right |
+  | | yesterday | 27 Dec | 1 day late | right |
+  | | last week | 21 Dec | 7 days late | right |
+  | New York, 28 Dec, 20:00 | today | 28 Dec | 1 day late | 1 day late |
+  | | yesterday | 27 Dec | 2 days late | 1 day late |
+  | | last week | 21 Dec | 8 days late | 1 day late |
+  | Sydney, 29 Dec, 08:00 | today | 29 Dec | 1 day early | 1 day early |
+  | | yesterday | 28 Dec | right, by chance | **1 day early** |
+  | | last week | 22 Dec | 6 days late | 1 day early |
+
+  - **One case gets worse**: "I finished it last night", said in the morning east of UTC. The server's date
+    happened to be the reader's yesterday; counting back from it goes one day too far.
 - **Residual**: no paid run has shown yet that the searches now name the right year. The Analyst and the
   Critic are not told the date. The Claude command-line chat's Explorer gets it only if its Librarian
   passes it on. The eval cannot check the year: its records keep the Explorer's search queries only as a

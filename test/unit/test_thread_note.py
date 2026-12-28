@@ -31,6 +31,18 @@ def test_a_note_without_books_tells_the_date_alone():
     assert compose_agent_message("", "hello") == "hello"
 
 
+def test_a_note_whose_books_could_not_be_read_says_so():
+    """The Librarian's instruction says that the note lists the books it pitched. A note that lists none
+    would tell it that it pitched none, and the books are one tool call away (recall_pitches)."""
+    assert build_note(None, TODAY) == (
+        "[APP NOTE - written by the app, not by the reader. Never quote or mention it.]\n"
+        "Today's date: Monday, 28 December 2026 (2026-12-28).\n"
+        "The books you pitched in this conversation, if any, could not be read this time and are not listed.\n"
+        "[END APP NOTE]"
+    )
+    assert "could not be read" not in build_note([], TODAY) + build_note([_item()], TODAY)
+
+
 @pytest.mark.parametrize(
     ("day", "words"),
     [

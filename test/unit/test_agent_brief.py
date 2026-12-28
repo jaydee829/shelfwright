@@ -603,6 +603,20 @@ def test_a_failure_while_writing_the_block_sends_the_librarians_text(
     assert_only_the_kind_is_logged(log, 1)
 
 
+def test_without_a_brief_a_failing_date_line_sends_the_librarians_text(
+    log: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """What production runs: the switch is off and the date is all there is to write."""
+
+    def fail(_day: date) -> str:
+        raise RuntimeError(SECRET)
+
+    monkeypatch.setattr(briefs, "date_line", fail)
+    with as_turn(uuid4(), uuid4(), reader_message=MESSAGE, today=TODAY):
+        assert briefs.with_facts("Explorer", REQUEST) == REQUEST
+    assert_only_the_kind_is_logged(log, 1)
+
+
 def test_a_failure_while_noting_an_answer_is_only_logged(turn: Brief, log: pytest.LogCaptureFixture) -> None:
     briefs.note_answer("Analyst", {"tropes": Unreadable()})
     assert_only_the_kind_is_logged(log, 1)

@@ -600,7 +600,7 @@ def test_a_plan_whose_books_cannot_be_read_still_runs(monkeypatch, on) -> None:
         transcript, "get_or_create_active_conversation", lambda: TurnContext(conversation_id=CONVERSATION, history=[])
     )
     plan = turn.plan_turn(USER)
-    assert (plan.note, plan.offered) == (transcript.build_note([], plan.today), ())
+    assert (plan.note, plan.offered) == (transcript.build_note(None, plan.today), ())
 
 
 def test_every_helper_hears_of_the_offered_books_and_the_result_carries_the_brief(mesh, ran, on) -> None:

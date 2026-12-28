@@ -444,7 +444,7 @@ def test_note_failure_does_not_block_the_turn(pitching, monkeypatch):
     events = _send(client, "still works")
 
     assert [name for name, _ in events] == ["text", "done"]
-    assert pitching["received"] == [_dated("still works")]
+    assert pitching["received"] == [compose_agent_message(build_note(None, get_today()), "still works")]
 
 
 def test_a_refused_pick_in_a_later_turn_adds_no_row(pitching):

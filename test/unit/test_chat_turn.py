@@ -2,7 +2,7 @@
 
 import asyncio
 from dataclasses import replace
-from datetime import date
+from datetime import date, timedelta
 from uuid import UUID, uuid4
 
 import pytest
@@ -355,7 +355,32 @@ def test_plan_turn_tells_each_turn_its_own_day(monkeypatch):
         assert (plan.today, plan.note) == (day, build_note([book], day))
 
 
-def test_plan_turn_without_the_books_still_tells_the_date(monkeypatch):
+def test_a_plan_reads_the_clock_once(monkeypatch):
+    """Midnight can fall between two reads: the Librarian's note would then name one day and the turn,
+    from which the Explorer is told, the next."""
+    reads = []
+
+    class Ticking(date):
+        @classmethod
+        def today(cls):
+            reads.append(None)
+            return date(2026, 12, 30) + timedelta(days=len(reads))
+
+    monkeypatch.setattr(turn_context, "date", Ticking)
+    monkeypatch.setattr(
+        transcript,
+        "get_or_create_active_conversation",
+        lambda: transcript.TurnContext(conversation_id=_CONVERSATION, history=[]),
+    )
+    monkeypatch.setattr(transcript, "thread_items", lambda conversation_id: [])
+
+    plan = turn.plan_turn(_USER)
+
+    assert (len(reads), plan.today) == (1, date(2026, 12, 31))
+    assert plan.note == build_note([], date(2026, 12, 31))
+
+
+def test_plan_turn_without_the_books_tells_the_date_and_that_they_are_missing(monkeypatch):
     ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=[])
     _on(monkeypatch, _TODAY)
 
@@ -366,7 +391,7 @@ def test_plan_turn_without_the_books_still_tells_the_date(monkeypatch):
     monkeypatch.setattr(transcript, "thread_note", _boom)
 
     plan = turn.plan_turn(_USER)
-    assert (plan.ctx, plan.note, plan.today) == (ctx, build_note([], _TODAY), _TODAY)
+    assert (plan.ctx, plan.note, plan.today) == (ctx, build_note(None, _TODAY), _TODAY)
 
 
 def test_plan_turn_continues_the_conversation_the_reader_asked_for(monkeypatch):
