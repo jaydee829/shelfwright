@@ -268,6 +268,18 @@ This file tracks important project configuration, constants, and environment det
   AddToReadForm`; "new since last visit" key is `seen:toread`. The QC harness opens on To Read
   (`qc.html#/history` for another view, `?empty=1` for the empty state).
 
+## Rating past books (ADR-121, GH #334, 2026-12-28)
+- **Endpoints**: `GET /api/history/unrated?limit=&offset=&skipped=` (one row per book, in the order to ask;
+  counts of books `rated`, `unrated`, `skipped`; `limit=0` = counts only), `POST
+  /api/history/{id}/skip-rating`, and `PATCH /api/history/{id}` with `{"rating": n | null}`. History rows
+  carry `read_number` and `read_count`. Statements: `api/history_reads.py`.
+- **Column**: `reading_history.rating_skipped_at` (migration `a3b4c5d6e7f8`), `deferred` in the model: an
+  entity load does not have it, so name it explicitly in a statement that needs it.
+- **Frontend**: `components/StarRating` is the one star control; `lib/ratingStore` holds ratings on their
+  way to the server (`RatingsProvider` in `AppShell`; tests wrap a view in `test/withRatings`). A view that
+  writes a rating another way calls `store.whenSent(id)` before and `store.forget(id)` after.
+- **Browser storage**: `rating-line-hidden`, `rating-screen-used`.
+
 ## Why this rec (ADR-072, GH #68, 2026-12-10)
 - **Columns**: `suggestions.because_tropes` (JSONB list of catalog trope names, max 3, NULL
   never `[]`) and `suggestions.because_title` (a catalog title from the reader's history, or, if not in history, on their To Read list).

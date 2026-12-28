@@ -9,7 +9,7 @@ from uuid import UUID
 from fastapi import APIRouter, Body, Depends, FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, field_validator
-from sqlalchemy import exists, func, or_, text
+from sqlalchemy import exists, func, or_, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import joinedload, selectinload
 
@@ -18,7 +18,7 @@ from sqlalchemy.orm import joinedload, selectinload
 # ADK import, and a broken import would fail each turn instead of the deploy.
 import agentic_librarian.agents.gemini_chat  # noqa: F401
 from agentic_librarian.agents import genre_list, style_tags
-from agentic_librarian.api import analysis, auth
+from agentic_librarian.api import analysis, auth, history_reads
 from agentic_librarian.api import availability as availability_api
 from agentic_librarian.api import imports as imports_api
 from agentic_librarian.api import libraries as libraries_api
@@ -56,6 +56,7 @@ from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_edition_completion
 from agentic_librarian.imports import worker as imports_worker
 from agentic_librarian.mcp import server as mcp_server
+from agentic_librarian.reader_profile.ranking import valid_rating
 from agentic_librarian.style_vocab import reads as style_reads
 from agentic_librarian.style_vocab import settings as style_settings
 
@@ -171,8 +172,12 @@ def db_health_check(user: AuthenticatedUser = Depends(get_current_user)):  # noq
         return JSONResponse(status_code=503, content={"status": "error", "detail": str(e)})
 
 
-def _history_item(h) -> dict:
-    """Serialize one ReadingHistory row to the /history payload shape (shared by GET + PATCH)."""
+def _history_item(h, read: tuple[int, int] = (1, 1)) -> dict:
+    """Serialize one ReadingHistory row to the /history payload shape (shared by GET + PATCH).
+
+    `read` is which read of the book the row is and how many reads the book has
+    (`history_reads.read_numbers`). A stored rating outside 1 to 5 (an import that wrote 0) is sent
+    as none, which is what the count of unrated books and the reader profile take it for."""
     work = h.edition.work
     top = _ranked_tropes(work.tropes)[:3]
     return {
@@ -180,12 +185,21 @@ def _history_item(h) -> dict:
         "title": work.title,
         "authors": [c.author.name for c in work.contributors if c.role == "Author"],
         "date_completed": h.date_completed.isoformat() if h.date_completed else None,
-        "rating": h.user_rating,
+        "rating": valid_rating(h.user_rating),
         "format": h.edition.format,
         "notes": h.user_notes,
         "genre": work.genres[0] if work.genres else None,
         "tropes": [wt.trope.name for wt in top],
+        "read_number": read[0],
+        "read_count": read[1],
     }
+
+
+def _history_items(session, user_id: UUID, entries) -> list[dict]:
+    """The payload of several rows, in the order given."""
+    reads = history_reads.read_numbers(session, user_id, {h.edition.work_id for h in entries})
+    # A read deleted between the two statements is still shown, unnumbered.
+    return [_history_item(h, reads.get(h.id, (1, 1))) for h in entries]
 
 
 def _history_options():
@@ -274,7 +288,41 @@ def get_history(
             .limit(limit)
             .all()
         )
-        return [_history_item(h) for h in history_entries]
+        return _history_items(session, user.id, history_entries)
+
+
+@api_router.get("/history/unrated")
+def get_unrated_books(
+    limit: int = Query(20, ge=0, le=50),
+    offset: int = Query(0, ge=0),
+    skipped: bool = Query(False),
+    user: AuthenticatedUser = Depends(get_current_user),  # noqa: B008
+):
+    """The reader's books without a rating, in the order the rating screen asks about them
+    (GH #334): one entry per book, its latest read, in the /history shape.
+
+    `rated`, `unrated` and `skipped` count the reader's books, whatever page is asked for;
+    `limit=0` asks for the counts alone. `skipped=true` lists the skipped books instead.
+    """
+    with db_manager.get_session() as session:
+        counts = session.execute(history_reads.rating_counts_select(user.id)).one()
+        books: list[dict] = []
+        if limit:
+            ids = list(
+                session.scalars(
+                    history_reads.books_to_rate_select(user.id, skipped=skipped, limit=limit, offset=offset)
+                )
+            )
+            if ids:
+                found = (
+                    session.query(ReadingHistory)
+                    .filter(ReadingHistory.user_id == user.id, ReadingHistory.id.in_(ids))
+                    .options(*_history_options())
+                    .all()
+                )
+                place = {entry_id: n for n, entry_id in enumerate(ids)}
+                books = _history_items(session, user.id, sorted(found, key=lambda h: place[h.id]))
+        return {"rated": counts.rated, "unrated": counts.unrated, "skipped": counts.skipped, "books": books}
 
 
 class HistoryUpdate(BaseModel):
@@ -434,7 +482,14 @@ def update_history(
             session.flush()
         except IntegrityError as e:
             raise HTTPException(status_code=409, detail=collision_detail) from e
-        payload = _history_item(row)
+        if fields.get("rating") is not None:
+            # GH #334: a rating answers an earlier "Don't remember, skip", whichever read of the
+            # book it is on, so clearing the rating later puts the book back among the unrated.
+            session.execute(
+                history_reads.unskip_update(user.id, row.edition.work_id),
+                execution_options={"synchronize_session": False},
+            )
+        (payload,) = _history_items(session, user.id, [row])
 
     # After commit: best-effort enqueue in the POST /books style — a Cloud Tasks failure
     # must never fail the edit (the completion sweep-of-one can be retriggered by any
@@ -447,6 +502,23 @@ def update_history(
             logger.exception("edition-completion enqueue failed for work %s", work_id_str)
     payload["enrichment_enqueued"] = enqueued
     return payload
+
+
+@api_router.post("/history/{entry_id}/skip-rating")
+def skip_rating(entry_id: UUID, user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B008
+    """The reader does not remember this entry's book well enough to rate it (GH #334): the rating
+    screen leaves the book alone, on every device, until the reader asks for the skipped books
+    or logs another read of it. No rating is changed. Repeating it is harmless."""
+    with db_manager.get_session() as session:
+        work_id = session.scalar(
+            select(Edition.work_id)
+            .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+            .where(ReadingHistory.id == entry_id, ReadingHistory.user_id == user.id)  # only mine (ADR-048)
+        )
+        if work_id is None:
+            raise HTTPException(status_code=404, detail="history entry not found")
+        session.execute(history_reads.skip_update(user.id, work_id), execution_options={"synchronize_session": False})
+    return {"id": str(entry_id), "skipped": True}
 
 
 @api_router.get("/works")

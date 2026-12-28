@@ -272,6 +272,10 @@ class ReadingHistory(Base):
     date_completed: Mapped[date] = mapped_column(Date, nullable=False)
     user_rating: Mapped[int | None] = mapped_column(Integer, nullable=True)
     user_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # GH #334 (ADR-121): when the reader answered "Don't remember, skip" on the rating screen;
+    # NULL = never. Deferred so that an entity load does not select it: the works merge and the
+    # dedup gate load this model, by design also before the column's migration (a3b4c5d6e7f8).
+    rating_skipped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True, deferred=True)
 
     edition: Mapped["Edition"] = relationship(back_populates="reading_history")
 

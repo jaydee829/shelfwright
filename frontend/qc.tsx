@@ -17,8 +17,10 @@ import ChatView from './src/views/ChatView'
 import HistoryEditView from './src/views/HistoryEditView'
 import HistoryView from './src/views/HistoryView'
 import ImportView from './src/views/ImportView'
+import RateView from './src/views/RateView'
 import ToReadView from './src/views/ToReadView'
 import { CLOUD_SHAPES, EVEN_SHAPE, HEAVY_SHAPE, type CloudShape } from './src/test/cloudShapes'
+import { RatingShelf } from './src/test/ratingShelf'
 
 // ---- fixtures ----
 // One entry of every source and state the To Read tab can show. `?empty=1` starts with none.
@@ -107,6 +109,28 @@ const history = [
   { id: 'h5', title: 'Storm Front', authors: ['Jim Butcher'], date_completed: '2026-04-30', rating: 4, format: 'ebook', notes: null, genre: 'fantasy', tropes: ['wizard detective', 'urban fantasy'] },
   { id: 'h4', title: 'Babel', authors: ['R. F. Kuang'], date_completed: '2026-04-12', rating: 4, format: 'hardcover', notes: null, genre: 'historical', tropes: [] },
 ]
+
+// GH #334. `?ratings=many`: a History of 22 made-up reads, most without a rating, for the line
+// above the books and the rating screen (`#/history/rate`). `&rated=6&skipped=2` answers the first
+// books beforehand (a reader who comes back). `&ratefail=1` fails the first save, `&rateslow=4000`
+// answers every save that late, `&rategone=1` answers the first as if the entry had been deleted.
+const shelf = params.get('ratings') === 'many'
+  ? new RatingShelf(undefined, Number(params.get('rated') ?? 0), Number(params.get('skipped') ?? 0))
+  : new RatingShelf(history)
+if (params.has('rated')) localStorage.setItem('rating-screen-used', '1')
+let failSaves = Number(params.get('ratefail') ?? 0)
+let goneSaves = Number(params.get('rategone') ?? 0)
+const saved = (answer: () => Response): Promise<Response> =>
+  new Promise((resolve, reject) =>
+    setTimeout(
+      () => {
+        if (failSaves-- > 0) reject(new TypeError('Failed to fetch'))
+        else if (goneSaves-- > 0) resolve(json({ detail: 'history entry not found' }, 404))
+        else resolve(answer())
+      },
+      Number(params.get('rateslow') ?? 150),
+    ),
+  )
 
 const analysis = {
   snapshot: { total_read: 142, read_this_year: 31, average_rating: 4.2, distinct_authors: 96, formats: [{ name: 'audiobook', count: 71 }, { name: 'hardcover', count: 38 }, { name: 'ebook', count: 33 }] },
@@ -328,10 +352,21 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
       ? { entry: updated, history_id: `h${Date.now()}`, read_number: 1, already_logged: false }
       : updated))
   }
+  if (path === '/history/unrated') {
+    const ask = new URL(url, location.origin).searchParams
+    return Promise.resolve(json(shelf.ask(Number(ask.get('limit') ?? 20), Number(ask.get('offset') ?? 0), ask.get('skipped') === 'true')))
+  }
+  const entryPath = path.match(/^\/history\/([^/]+)(\/skip-rating)?$/)
+  if (entryPath && init?.method === 'DELETE') {
+    shelf.remove(entryPath[1])
+    return Promise.resolve(json({ id: entryPath[1], deleted: true }))
+  }
+  if (entryPath?.[2]) return saved(() => json({ id: entryPath[1], skipped: shelf.skip(entryPath[1]) }))
+  if (entryPath) return saved(() => json(shelf.rate(entryPath[1], body.rating ?? null)))
   if (path === '/history') {
     // Like the server: every whitespace-separated term must be in the title or an author name.
     const terms = (new URL(url, location.origin).searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean)
-    return Promise.resolve(json(history.filter((h) =>
+    return Promise.resolve(json(shelf.rows.filter((h) =>
       terms.every((t) => h.title.toLowerCase().includes(t) || h.authors.some((a) => a.toLowerCase().includes(t))))))
   }
   if (path === '/analysis') {
@@ -357,6 +392,7 @@ createRoot(document.getElementById('root')!).render(
           <Route element={<AppShell />}>
             <Route index element={<ChatView />} />
             <Route path="history" element={<HistoryView />} />
+            <Route path="history/rate" element={<RateView />} />
             <Route path="history/:id/edit" element={<HistoryEditView />} />
             <Route path="to-read" element={<ToReadView />} />
             <Route path="analysis" element={<AnalysisView />} />

@@ -64,6 +64,12 @@ operation; apply refuses if one would differ. test_series_pre_migration_db.py dr
 tables and runs plan + apply. The dedup gate (`plan_dedup`/`apply_dedup`) deletes author,
 narrator and edition rows, never a work, so it has no series statement.
 
+SAME INVARIANT, migration a3b4c5d6e7f8 (GH #334): it adds `reading_history.rating_skipped_at`.
+The model maps that column deferred, so the ReadingHistory entity loads here do not select it;
+never undefer it here, and never INSERT a ReadingHistory in this module. A read that is deleted
+as a duplicate takes its skip with it, which costs at most one repeated question.
+test_rating_skipped_pre_migration_db.py drops the column and runs plan + apply of both tools.
+
 The retired legacy style tables (`styles`, `author_styles`, `narrator_styles`, `work_styles`;
 ADR-087) are neither read nor written here. This code ships before migration 7178d520873c
 archives them, and in that window their link tables still hold foreign keys into works,

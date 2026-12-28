@@ -1,13 +1,16 @@
 import { useState, type FormEvent } from 'react'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router'
 import { ApiError, updateHistory, type HistoryItem } from '../api/client'
+import StarRating from '../components/StarRating'
+import { useRatings } from '../lib/useRatings'
 import './HistoryEditView.css'
 
 export default function HistoryEditView() {
   const { id } = useParams()
   const navigate = useNavigate()
   const row = (useLocation().state as HistoryItem | null) ?? null
-  const [rating, setRating] = useState(row?.rating != null ? String(row.rating) : '')
+  const { store } = useRatings()
+  const [rating, setRating] = useState(row?.rating ?? null)
   const [dateFinished, setDateFinished] = useState(row?.date_completed ?? '')
   const [notes, setNotes] = useState(row?.notes ?? '')
   const [format, setFormat] = useState(row?.format ?? '')
@@ -22,12 +25,18 @@ export default function HistoryEditView() {
     setError(null)
     try {
       const body: Parameters<typeof updateHistory>[1] = {
-        rating: rating ? Number(rating) : null,
+        rating,
         date_completed: dateFinished || null,
         notes: notes.trim() || null,
       }
       if (format && format !== row!.format) body.format = format
+      // A rating just given in the list may still be on its way, and must not land after this one.
+      await store.whenSent(id as string)
+      const before = store.get(id as string)
       await updateHistory(id as string, body)
+      // What the list remembers is older than this form, unless the reader has gone back there and
+      // rated the book since.
+      if (store.get(id as string) === before) store.forget(id as string)
       navigate('/history')
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) setError(err.detail)
@@ -57,15 +66,10 @@ export default function HistoryEditView() {
             <option value="hardcover">hardcover</option>
           </select>
         </label>
-        <label>
-          Rating
-          <select value={rating} onChange={(e) => setRating(e.target.value)}>
-            <option value="">—</option>
-            {[1, 2, 3, 4, 5].map((n) => (
-              <option key={n} value={n}>{'★'.repeat(n)}</option>
-            ))}
-          </select>
-        </label>
+        <div className="rating-field">
+          <span aria-hidden="true">Rating</span>
+          <StarRating label="Rating" value={rating} onPick={setRating} disabled={busy} />
+        </div>
         <label>
           Date finished
           <input

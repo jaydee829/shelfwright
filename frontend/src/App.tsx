@@ -10,6 +10,7 @@ import ChatView from './views/ChatView'
 import HistoryEditView from './views/HistoryEditView'
 import HistoryView from './views/HistoryView'
 import ImportView from './views/ImportView'
+import RateView from './views/RateView'
 import SettingsView from './views/SettingsView'
 import ToReadView from './views/ToReadView'
 
@@ -31,6 +32,7 @@ function Gate() {
         <Route element={<AppShell />}>
           <Route index element={<ChatView />} />
           <Route path="history" element={<HistoryView />} />
+          <Route path="history/rate" element={<RateView />} />
           <Route path="history/:id/edit" element={<HistoryEditView />} />
           <Route path="to-read" element={<ToReadView />} />
           {/* the Picks tab's old address: bookmarks and installed shortcuts still land */}

@@ -1,0 +1,41 @@
+/* The one star control (GH #334): History rows, the rating screen, and the rating field of the
+   finish step, Add a book and Edit read. */
+:root {
+  /* gold alone is too faint on cream to carry a shape, so the star's edge is a deeper gold */
+  --star-edge: color-mix(in srgb, var(--gilt) 62%, var(--text));
+  --star-empty: color-mix(in srgb, var(--text-muted) 75%, var(--surface));
+}
+
+.rate { display: inline-flex; }
+.star {
+  width: 44px; height: 44px; padding: 0; display: grid; place-items: center; flex: none;
+  background: none; border: none; border-radius: var(--radius); color: var(--star-empty);
+  touch-action: manipulation; -webkit-tap-highlight-color: transparent;
+}
+.star svg { display: block; }
+.star.on { color: var(--star-edge); }
+.star.on svg { fill: var(--star); }
+.star:focus-visible { outline: 2px solid var(--star-edge); outline-offset: -3px; }
+.star:disabled { opacity: .5; cursor: not-allowed; }
+/* not saved: the choice stays visible, but hatched rather than solid gold (RatingsProvider draws
+   the pattern once for the page) */
+.rate.is-failed .star.on svg { fill: url(#star-hatch); }
+.star-hatch { fill: var(--star-edge); }
+
+/* in a form, beside labels that sit above their fields */
+.rating-field { display: grid; font-size: var(--fs-sm); color: var(--text-muted); }
+.rating-field .rate { justify-self: start; margin-left: -9px; }
+
+@media (hover: hover) {
+  .rate:not(.still):hover .star:not(.on) { color: var(--star-edge); }
+  .rate:not(.still):hover .star:not(.on) svg { fill: color-mix(in srgb, var(--star) 32%, transparent); }
+  .rate:not(.still) .star:hover ~ .star:not(.on) { color: var(--star-empty); }
+  .rate:not(.still) .star:hover ~ .star:not(.on) svg { fill: none; }
+  .rate:not(.still) .star:hover ~ .star.on { opacity: .45; }
+}
+
+@keyframes star-press { 50% { transform: scale(1.18); } }
+.star.just svg { animation: star-press .18s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .star.just svg { animation: none; }
+}

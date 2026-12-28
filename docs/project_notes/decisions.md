@@ -8430,3 +8430,79 @@ them moves, to 121 or later.
   line for line apart from the new class; ISBNs and the duplicates feed were not part of it), and a mutant for
   each clause. CI only: the operator's round trip, list, promote, refuse the old report, merge
   (`test_works_merge_series_db.py`).
+
+### ADR-121: Rating past books: the server orders the unrated books, a skip is a mark on the book's reads, and one store in the browser sends each entry's ratings one at a time (2026-12-28)
+
+Numbering: ADR-117 is the highest on main when written; open PRs hold 115 and 118 to 120.
+
+**Context:**
+- GH #334. The reader profile (ADR-103) learns likes and dislikes from ratings, and most readers have
+  few: of 15 readers checked read-only on 2026-12-27, one had enough. An import often brings none.
+- Rating a book took four steps (menu, Edit, a drop-down, Save). The owner approved a clickable mock-up
+  on 2026-12-28: stars to tap in History, and a screen that asks about past books one at a time.
+
+**Decision:**
+- **A book is a work, a rating is on a read.** A book is unrated when no read of it has a rating from 1 to
+  5. The rating screen asks once, for the latest read; in History each read has its own stars.
+- **`GET /api/history/unrated`** gives the books in order, at most 50 a page, with three counts (`rated`,
+  `unrated`, `skipped`); `limit=0` is the counts alone, one statement, which is what History asks for.
+  - Order: newest first, one book by each author before a second, one before a third, and so on.
+  - **Every rated and every skipped book of an author counts as a turn** (the coordinator's decision after
+    the review of PR #358). The mock-up fixed the whole order on opening the screen and gave an author with
+    ratings one turn, however many. Fetched in pages, that would move an author's next book ahead as soon as
+    their second was rated; this way answering a book leaves the order of the ones after it as it was, and a
+    second page follows on from the first. So an author with many ratings comes up late.
+  - A book by several authors takes its turn under one, the lowest author id: the catalog does not
+    record whose name comes first. Once rated it is a turn for each of its authors, so there the co-authors'
+    own books do move back by one.
+- **A skip is `reading_history.rating_skipped_at`** (migration `a3b4c5d6e7f8`), set by
+  `POST /api/history/{id}/skip-rating` on every read the reader has of the book, so deleting the latest
+  read does not bring the book up again. A read logged later has no mark: the book is asked about again.
+  A rating on any read clears the marks; clearing that rating later makes the book unrated, not skipped.
+- **The column is mapped `deferred`.** The works merge and the dedup gate entity-load `ReadingHistory`, by
+  design also before a migration (CLAUDE.md rule 11); deferred, their SELECTs do not name it.
+- **One store in the browser** (`frontend/src/lib/ratingStore.ts`), shared by History, the rating screen
+  and the edit page, so a save outlives the page it was made on.
+  - One request in flight per entry; a rating changed meanwhile waits, and only the newest is sent. Two at
+    once could reach the server in either order and leave the older rating.
+  - A refused save, a dropped connection, a 5xx or 30 seconds without an answer is "Not saved", with Try
+    again and Undo. A 404 has no Try again: the entry was deleted elsewhere.
+  - Rows fetched after a save win over it (another tab changed the rating); rows asked for before it do not.
+- **One star control** (`components/StarRating.tsx`) in History, the rating screen, the finish step, Add a
+  book and Edit read. A second tap on the same star within 0.7 s is a slip and does not clear.
+
+**Why not:**
+- **A separate table for skips:** nothing else would be stored in it, and the works merge would have to
+  carry its rows; the mark moves with its read.
+- **All unrated books in one answer:** at some 300 bytes a book, 1,100 of them are about 300 kB, for a
+  reader who may rate five.
+- **Saving in the background after a failure:** the mock-up shows a reader what is not saved and lets them
+  decide; a silent queue would have to survive a reload to be honest.
+
+**Is "Ratings teach the Librarian what you like and what you do not" true?** Yes, as the app stands:
+`CHAT_READER_PROFILE` is on in production (ADR-117) and the profile is read from these rows at each request.
+- From the first rating that differs from the reader's usual (unrated books count as 3 stars), the tropes
+  of that book show it as liked or rated low, and the order moves. A first rating of 3 changes nothing.
+- With fewer than 15 books the profile says of itself that it is thin, and the Analyst leans on the
+  request. From 15 books and five ratings it rests on ratings, and only then can a kind be marked as
+  disliked, on five books of it or more (ADR-117).
+- **With the switch off the sentence would claim too much:** ratings would then only word the "Because you
+  loved" line and come with a re-read. Whoever turns the switch off has to look at the sentence.
+
+**Consequences / residuals (named limits):**
+- **The migration runs before the merge** (`docs/runbooks/easy-rating-rollout.md`).
+- **A rating that is not saved lives in the open page.** A reload loses it; nothing is stored on the device.
+- **Two tabs:** the last save wins, and a tab shows another's change only when it fetches the row again.
+- **"One request at a time" has two gaps.** A request given up on after 30 seconds may still reach the
+  server, so the next save can overlap with it. And the edit page's form is a request of its own: a star
+  tapped in the list before the form has been answered overlaps with it. Either way the older rating can
+  land last.
+- **A rating corrected while its first save is still running, with the page closed at once:** only the first
+  was sent. The correction waits for the first to be answered, and goes with the page.
+- **Undo after a dropped connection** sends the old rating too, since the server may have saved the new one;
+  if that fails as well it is not reported, and History shows what the server has on its next load.
+- **"Hide" and whether the screen was used before are remembered per browser**, not per reader.
+- A read by the same author logged or re-dated during a visit can change the order of later pages. A book
+  already shown is not shown twice, and one that moved ahead comes up on the next visit at the latest.
+- Going through hundreds of skipped books a second time re-reads the pages before the next one: they stay on
+  the server's list. A reader without a rating, but with 1,100 books, does not meet this.

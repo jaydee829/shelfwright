@@ -82,7 +82,7 @@ SEEDED_ON_KEY = "seeded_on"
 # Every Date/DateTime column of the copied tables (pinned by a unit test against the models,
 # so a new date column fails that test until someone decides whether a clone moves it).
 SHIFTED_COLUMNS: dict[str, tuple[str, ...]] = {
-    "reading_history": ("date_started", "date_completed"),
+    "reading_history": ("date_started", "date_completed", "rating_skipped_at"),
     "suggestions": ("suggested_at", "verdict_at"),
     "to_read": ("started_at", "resolved_at", "created_at", "updated_at"),
 }
@@ -494,7 +494,7 @@ READER_EMAIL_ENV: dict[str, str] = dict(zip(REAL_READERS, (EVAL_READER_A_EMAIL, 
 # What is read from prod, by name (CLAUDE.md rule 11: never entity-load a prod row). Left
 # out on purpose: ids and user_id (the copy gets new ones), the free text user_notes and
 # context, and conversation_id/turn_id, which point at prod conversations the template
-# does not have.
+# does not have; and rating_skipped_at, which only the rating screen reads (GH #334).
 _PROD_COLUMNS: dict[type, tuple[Any, ...]] = {
     ReadingHistory: (
         ReadingHistory.edition_id,

@@ -63,6 +63,18 @@ URL switches, for screenshots and for states the nav cannot reach:
 - `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 
+**Rating past books** (GH #334) needs `?ratings=many`: a History of 22 made-up reads, most without a
+rating, two books read twice. Routes: `#/history` (the line above the books) and `#/history/rate`.
+
+- `&rated=6&skipped=1` answers the first books beforehand: a reader who comes back. `&rated=12&skipped=1`
+  leaves four, to reach the end quickly.
+- `&ratefail=1` drops the connection on the first save ("Not saved."), `&rategone=1` answers it as if the
+  entry had been deleted, `&rateslow=4000` answers every save that late ("Saving…").
+- `&empty=1` leaves out the books in progress, so the first row is one with stars.
+
+The stub keeps state and orders the books as the server does (`src/test/ratingShelf.ts`). Check that the
+stars do not move from one book to the next, also when a save fails.
+
 **Chat** opens on a conversation whose two replies carry book rows in every state a reply can load
 with: undecided (Not for me / Save), On your list, Reading now, Finished and Not for me
 with Undo, including one long title beside the two choices and one beside a state label. The

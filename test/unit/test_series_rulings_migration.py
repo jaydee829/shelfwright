@@ -35,10 +35,11 @@ def _body(part: str) -> str:
     return {"upgrade": upgrade, "downgrade": downgrade}[part]
 
 
-def test_it_is_the_single_head_on_top_of_the_series_tables(migration):
+def test_it_sits_on_top_of_the_series_tables(migration):
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["f2a3b4c5d6e7"]
+    later = [r.revision for r in ScriptDirectory.from_config(config).walk_revisions("f2a3b4c5d6e7", "heads")][:-1]
+    assert later == ["a3b4c5d6e7f8"]  # the rating screen's skip mark (ADR-121)
     assert (migration.revision, migration.down_revision) == ("f2a3b4c5d6e7", "e1f2a3b4c5d6")
     # The new code reads the new columns, so this is migrate-then-deploy (ADR-058).
     assert getattr(migration, "POST_DEPLOY", False) is False

@@ -2,31 +2,11 @@ import { useId, useState, type FormEvent } from 'react'
 import type { BookFormat, FinishInput } from '../api/client'
 import { todayLocal } from '../lib/bookFormat'
 import { FormatChoices } from './FormatStep'
+import StarRating from './StarRating'
 import './steps.css'
 
 const NEED_A_DATE = 'A year is enough — add one, or pick the exact date.'
 const EARLIEST_YEAR = 1900
-
-function Stars({ value, onChange, disabled }: { value: number; onChange: (n: number) => void; disabled?: boolean }) {
-  return (
-    <span className="stars" role="group" aria-label="Rating">
-      {[1, 2, 3, 4, 5].map((n) => (
-        <button
-          key={n}
-          type="button"
-          className={n <= value ? 'on' : ''}
-          aria-label={`${n} star${n > 1 ? 's' : ''}`}
-          aria-pressed={n === value}
-          disabled={disabled}
-          // tapping the current rating clears it: the rating is optional
-          onClick={() => onChange(n === value ? 0 : n)}
-        >
-          ★
-        </button>
-      ))}
-    </span>
-  )
-}
 
 /** The date-and-rating step that ends a book, shared by To Read and History.
  *
@@ -53,7 +33,7 @@ export default function FinishStep({
   const ids = useId()
   const [date, setDate] = useState(mode === 'finished' ? todayLocal() : '')
   const [year, setYear] = useState('')
-  const [rating, setRating] = useState(0)
+  const [rating, setRating] = useState<number | null>(null)
   const [format, setFormat] = useState<BookFormat | null>(entryFormat)
   const [problem, setProblem] = useState<string | null>(null)
 
@@ -63,7 +43,7 @@ export default function FinishStep({
 
   function submit(e: FormEvent) {
     e.preventDefault()
-    const input: FinishInput = { rating: rating || null }
+    const input: FinishInput = { rating }
     const typedYear = year.trim()
     if (date) {
       // exact date wins over a year typed beside it
@@ -141,7 +121,7 @@ export default function FinishStep({
       <div className="step-row">
         <span className="step-inline">
           Rating <span className="opt">optional</span>
-          <Stars value={rating} onChange={setRating} disabled={busy} />
+          <StarRating label="Rating" value={rating} onPick={setRating} disabled={busy} />
         </span>
       </div>
       {asksFormat && (

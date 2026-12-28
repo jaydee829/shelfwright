@@ -12,6 +12,13 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-28 - GH #334: easy rating
+- **Status**: Draft PR; waits for the owner's look at the screenshots, then migration `a3b4c5d6e7f8`
+  BEFORE the merge (`docs/runbooks/easy-rating-rollout.md`).
+- **Description**: Stars to tap in each History row, and "Rate past books", a screen that asks about the
+  unrated books one at a time; skips are remembered on every device (ADR-121).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/334
+
 ### 2026-12-26 - GH #334: genres in the catalog search (slice 1)
 - **Status**: Merged (PR #336), off by default. Next: the eval's own PR and its comparison; switching it
   on is the owner's separate decision.

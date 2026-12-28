@@ -53,6 +53,17 @@ describe('AddBookView', () => {
     expect(await screen.findByText(/Enriching in the background/i)).toBeInTheDocument()
   })
 
+  it.each([
+    ['a rating', 4, 4],
+    ['none', null, null],
+  ])('sends %s chosen with the stars', async (_name, stars, rating) => {
+    vi.mocked(addBook).mockResolvedValueOnce(okResult)
+    renderView()
+    if (stars) await userEvent.click(screen.getByRole('radio', { name: `${stars} stars` }))
+    await fillAndSubmit()
+    expect(addBook).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'Dune', rating }))
+  })
+
   it('shows an error when the book is not found', async () => {
     vi.mocked(addBook).mockRejectedValueOnce(new Error('addBook → 404'))
     renderView()
