@@ -8173,6 +8173,7 @@ publication order. They are two books, so the clause is right.
 - Both facts are Hardcover's: a record with another book's place AND its title is believed. So is the record
   itself, as when a new work is made from it.
 - A set held under the series' name, at number 1 and not marked as a compilation, passes for the first book.
+- A listed pair that is two books stays on the list until one of its links is corrected: nothing records "no".
 - The Librarian that asks for "Rivers of London" is given the work titled "Midnight Riot". Presented under the
   title it asked for, the pick is refused once (`title_mismatch`, ADR-073) with the catalog's title. The
   reader's having written the other title does not lift `already_read`, and `check_reading_history` and "mark it

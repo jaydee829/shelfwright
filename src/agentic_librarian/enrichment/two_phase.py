@@ -640,7 +640,7 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
             # GH #95: works can't carry a cross-table unique (title+author spans tables) —
             # serialize concurrent same-book creators instead. xact-scoped: released on commit.
             # GH #300: and creators of one book under two titles, by its place in a series. All
-            # keys in one sorted order, so that no two creators wait for each other.
+            # keys in one sorted order, so two creators cannot deadlock.
             for key in sorted({*_creation_lock_keys(title, author), *same_volume.lock_keys(row)}):
                 session.execute(sa_text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
         existing_id = find_existing_work(session, title, author)  # dedup re-check (#94/#95)

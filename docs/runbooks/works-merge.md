@@ -90,6 +90,8 @@ Never applied (each section says so):
   - a `NOTE:` that a title names a part of a book: two halves of a long book, or a half and the whole,
     are not one book;
   - a `NOTE:` that the first-publication years differ.
+
+  A pair that is two books stays on the list until one of its links is corrected.
 - `works_same_isbn_title_mismatch`, `works_fuzzy_report_only`: triage lists.
 
 ### What to check on every applyable cluster
@@ -254,6 +256,8 @@ Cloud Logging keeps lines for 30 days unless the project says otherwise. An impo
 **Stop it.** Correct the held work's link to `series_id` (`series-links-backfill.md` section 7):
 `set <work_id> <series_id> <its right place>`, also when the stored place is right. The link is then the
 operator's, and the lookup takes Hardcover's links only: that work is never used for another title again.
+If it is the other book that Hardcover has at the wrong place, correct its link as well once it has a
+work of its own, or the two stay on the `works_same_series_position` list.
 
 **Undo it.** Look the missing book up again (Add a book, or an import): it now gets a work of its own. Then
 the reader's book has to move, and no tool does that:
