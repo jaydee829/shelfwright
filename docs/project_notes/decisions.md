@@ -8605,7 +8605,8 @@ on nearly equal names. They were judged blind, but which books were there to be 
   against the design's 46% comes from the batches that were drawn with it.
 - **Does the kind help?** Yes, both ways. One element and a kind that says something: 14 of 38 fitted. One element
   and a genre half the catalog has: 3 of 46. One element and another kind: 2 of 25.
-- **Do nearly equal names count?** No: of the 38 books they add, 5 fitted and 21 did not. Distance says little here.
+- **Do nearly equal names count?** No: of the 38 books they add to the chosen rule's, 2 fitted and 23 did not.
+  Distance says little here.
 - **Is one rare element worth two common ones?** No.
 - **Words of the description** told a fitting book from another only weakly (0.6 to 0.7 where 0.5 is chance).
 - **Per idea,** before the reader's own holds: the chosen rule calls 16 of 54 met, and 11 of those hold a book that
@@ -8635,12 +8636,12 @@ on nearly equal names. They were judged blind, but which books were there to be 
   costs tokens and changes what the trial tested. It belongs last in each idea, with a new version of the prompt.
 
 **Cost:** ten statements a search for three ideas, eleven when a story element is asked for or avoided, whatever is
-found. Reading the authors with the facts, to tell second copies, takes 9 ms more for 769 books. Before that, on the
-local catalog (1,186 books) seven or eight of them took 70 to 81 ms together, 59 to 72 of it the one
-that measures distances. The statement for the series and the two that load the chosen books were not timed. The
-names take four more statements (28 ms) and 0.2 s of work once in five minutes per instance, in the background: a
-turn waits for them only when its process has none, which `names.prime()` at start-up avoids. With the machine busy
-running tests the same statements took 117 to 413 ms. The Python around them takes 18 to 45 ms.
+found. On the local catalog (1,186 books) seven or eight of them took 70 to 81 ms together, 59 to 72 of it the one
+that measures distances; reading the authors with the facts, to tell second copies, has since added 9 ms for 769
+books. The statement for the series and the two that load the chosen books were not timed. The names take four more
+statements (28 ms) and 0.2 s of work once in five minutes per instance, in the background: a turn waits for them only
+when its process has none, two seconds at most, and `names.prime()` at start-up avoids that. With the machine busy
+running tests the same statements took 117 to 413 ms. The Python around them takes 13 to 32 ms.
 
 **Consequences / residuals (named limits):**
 - **Nothing changes for readers.** No module of the running app imports the new code (`test_ideas_not_wired.py`), and
@@ -8663,6 +8664,6 @@ running tests the same statements took 117 to 413 ms. The Python around them tak
 - The tags are uneven. A novel tagged "History" alone reads as a true story, and one book holds another's genres.
 - Two ideas can find the same book, or two copies of it. The caller picks.
 - Executed locally: the rules over a made-up library, the call against the SDK with a fake transport, the statements
-  compiled, 69 deliberate faults (68 caught; the last changes nothing, because a second check does the same), and
+  compiled, 105 deliberate faults (104 caught; the last changes nothing, because a second check does the same), and
   the search's own SQL read-only on the local catalog, with the series rule fed from a snapshot. CI only: the whole
   of it on Postgres (`test_ideas_search_db.py`). No model and no embedding was called.

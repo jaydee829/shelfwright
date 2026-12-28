@@ -169,7 +169,8 @@ class Dictionary:
 
     def is_name(self, text: str) -> bool:
         """Whether a text says what one name says, no word more and no word less."""
-        return any(_phrase(text) in name.readings for name in self._names)
+        said = _phrase(text)
+        return any(said in name.readings for name in self._names)
 
     def say(self, phrase: frozenset[str]) -> _Said | None:
         """What the names can say of a phrase, or None for nothing.
