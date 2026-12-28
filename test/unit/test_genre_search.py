@@ -349,9 +349,11 @@ def test_a_trope_candidate_of_today_is_not_saved_by_the_places_recent_reads_leav
     judged = _spy(monkeypatch)
     _search(**arguments)
     assert judged[-1].scores[F] == pytest.approx(0.80) and F not in judged[-1].kept
-    _search(**arguments, target_genres=["History"])
-    assert judged[-1].order[F] == pytest.approx(0.5)
-    assert judged[-1].scores[F] == pytest.approx(0.80) and F not in judged[-1].kept
+    judged.clear()
+    found = _ids(_search(**arguments, target_genres=["History"]))
+    assert judged[0].order[F] == pytest.approx(0.5)
+    assert judged[0].scores[F] == pytest.approx(0.80) and F not in judged[0].kept
+    assert F not in found
 
 
 # --- an exclusion that falls on the wanted books: the others fill the places left ---------------------------------
@@ -517,14 +519,17 @@ def test_on_generated_catalogs_everything_today_drops_for_an_exclusion_is_absent
         for targets in TARGETS:
             judged.clear()
             _search(limit=2, **STATED, **targets)
-            _search(limit=2, **STATED, **targets, target_genres=["History"])
+            found = _ids(_search(limit=2, **STATED, **targets, target_genres=["History"]))
             if len(judged) < 2:
                 continue
-            today, genres = judged
-            assert not today.dropped & set(genres.kept), (seed, targets)
-            # A candidate of today keeps today's score whatever the genres opened.
-            shared = today.scores.keys() & genres.scores.keys()
-            assert {w: genres.scores[w] for w in shared} == {w: today.scores[w] for w in shared}, (seed, targets)
+            # The second pass, where there is one, is over the books that make up the wanted share.
+            today, genres, *_share = judged
+            assert not today.dropped & set(found), (seed, targets)
+            for searched in judged[1:]:
+                assert not today.dropped & set(searched.kept), (seed, targets)
+                # A candidate of today keeps today's score whatever the genres opened.
+                shared = today.scores.keys() & searched.scores.keys()
+                assert {w: searched.scores[w] for w in shared} == {w: today.scores[w] for w in shared}, (seed, targets)
             dropped_in_all += len(today.dropped - recent)
             wanted_dropped += len(today.dropped & wanted & genres.scores.keys())
     # Not a vacuous pass: the sample is full of the books the rule is about.
