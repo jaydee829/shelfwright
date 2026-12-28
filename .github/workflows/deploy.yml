@@ -21,7 +21,10 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # A timeout cancels the job, and the rollback step below runs on a failure, not on a cancel. So
+    # a job cut off between the deploy and its live smoke leaves an unverified revision serving.
+    # The normal run was 18 to 19 minutes on 2026-12-27, most of it tests: keep this far above it.
+    timeout-minutes: 40
     if: github.ref == 'refs/heads/main'   # dispatch-from-branch must not deploy prod
     permissions:
       contents: read
