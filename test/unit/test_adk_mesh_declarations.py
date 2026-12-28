@@ -23,7 +23,7 @@ from google.adk.tools import AgentTool, FunctionTool
 from google.adk.tools.google_search_tool import GoogleSearchTool
 
 from agentic_librarian.agents import prompts, services
-from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING
+from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING, SERIES_ORDER_SETTING
 
 SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "chat" / "adk_mesh_declarations.json"
 # The Analyst's entry with CHAT_READER_PROFILE on; every other agent is as in SNAPSHOT.
@@ -43,7 +43,7 @@ _MODEL_SETTINGS = (
 )
 _SETTING_PREFIXES = ("ADK_", "GOOGLE_GENAI_")
 # Off-by-default switches that change which tools and prompt an agent is built with.
-_MESH_SWITCHES = (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING)
+_MESH_SWITCHES = (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING, SERIES_ORDER_SETTING)
 
 
 @pytest.fixture
@@ -155,7 +155,7 @@ def test_with_the_reader_profile_on_only_the_analysts_tool_and_instruction_chang
     assert (tool["class"], tool["name"]) == ("FunctionTool", "get_reader_profile")
     # No parameter at all: the model can name no reader and lift no cap.
     assert set(tool["declaration"]) == {"name", "description"}
-    assert "rated_low" in tool["declaration"]["description"]
+    assert "rated_low" in tool["declaration"]["description"] and "disliked" in tool["declaration"]["description"]
 
 
 @pytest.mark.parametrize("profile", [None, "off", "true"])

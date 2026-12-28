@@ -375,6 +375,60 @@ def test_update_reading_status_honors_year(mock_db_manager):
     assert "Successfully updated" in resp
 
 
+@pytest.mark.parametrize("year", ["2025", " 2025 ", 2025.0])
+def test_update_reading_status_takes_a_year_in_the_forms_a_model_sends_it(mock_db_manager, year):
+    """The declaration says integer, and models send text: every recorded call with a year sent it that
+    way and was refused, and one book was then logged as read today."""
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    _mock_work_lookup(session)
+
+    with patch("agentic_librarian.mcp.server.two_phase.add_read_event") as mock_add_read_event:
+        mock_add_read_event.return_value = {"read_number": 1, "already_logged": False}
+        resp = update_reading_status("Test Book", "Author", "read", year=year)
+
+    assert mock_add_read_event.call_args.kwargs["completed"] == date(2025, 1, 1)
+    assert resp == "Successfully updated status for 'Test Book' to read."
+
+
+@pytest.mark.parametrize(
+    "year",
+    [
+        "last year",
+        "",
+        " ",
+        "2025-06",
+        "20²",
+        "1899",
+        "9999",
+        1899,
+        2025.5,
+        float("inf"),
+        float("nan"),
+        True,
+        "True",
+        [2025],
+    ],
+)
+def test_update_reading_status_refuses_what_is_no_year_and_logs_nothing(mock_db_manager, year):
+    """A blank is refused too, as a blank date is: taken for "not given" it would log a read of today."""
+    with patch("agentic_librarian.mcp.server.two_phase.add_read_event") as mock_add_read_event:
+        resp = update_reading_status("Test Book", "Author", "read", year=year)
+    assert resp == f"Error: year must be between 1900 and {date.today().year}; got {year!r}."
+    mock_add_read_event.assert_not_called()
+
+
+def test_update_reading_status_takes_this_year_and_refuses_the_next(mock_db_manager):
+    session = mock_db_manager.get_session.return_value.__enter__.return_value
+    _mock_work_lookup(session)
+    this_year = date.today().year
+    with patch("agentic_librarian.mcp.server.two_phase.add_read_event") as mock_add_read_event:
+        mock_add_read_event.return_value = {"read_number": 1, "already_logged": False}
+        for year in (str(this_year), str(this_year + 1)):
+            resp = update_reading_status("Test Book", "Author", "read", year=year)
+    assert [call.kwargs["completed"] for call in mock_add_read_event.call_args_list] == [date(this_year, 1, 1)]
+    assert resp == f"Error: year must be between 1900 and {this_year}; got '{this_year + 1}'."
+
+
 def test_update_reading_status_rejects_bad_year(mock_db_manager):
     resp = update_reading_status("Test Book", "Author", "read", year=1200)
     assert "Error" in resp

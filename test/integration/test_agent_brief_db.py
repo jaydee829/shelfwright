@@ -88,6 +88,6 @@ def test_the_plan_lists_the_offered_books_of_the_readers_own_chat(manager, monke
     assert '- "The Tin Orchard" by Author of The Tin Orchard | no response yet' in told
     assert [book["title"] for book in plan.offered] == ["Dragons of Ash", "The Tin Orchard"]
     with as_user(DEFAULT_USER_ID):
-        assert plan.note == transcript.thread_note(conversation)  # one read, the same note
+        assert plan.note == transcript.thread_note(conversation, plan.today)  # one read, the same note
     with as_user(OTHER_USER):
         assert transcript.thread_items(conversation) == []

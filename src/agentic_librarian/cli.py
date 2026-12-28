@@ -9,7 +9,9 @@ import sys
 import time
 
 from agentic_librarian.agents.backends import get_backend
+from agentic_librarian.chat.thread_note import build_note, compose_agent_message
 from agentic_librarian.chat_recorder import ConversationRecorder
+from agentic_librarian.core.turn_context import get_today
 from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user
 
 _LOG_DIR = ".chat_logs"
@@ -273,7 +275,9 @@ def _run_repl(backend, args, recorder) -> int:
             t0 = time.monotonic()
             turn_t0 = t0
             try:
-                reply = conversation.send(line)
+                # No turn here, so nothing else tells the Librarian the date. Per message: a session can
+                # stay open over midnight.
+                reply = conversation.send(compose_agent_message(build_note([], get_today()), line))
             except KeyboardInterrupt:
                 print("(turn aborted)")
                 recorder.record_turn(line, "", list(turn_events), time.monotonic() - t0, error="aborted")

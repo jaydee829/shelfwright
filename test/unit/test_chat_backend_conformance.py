@@ -6,8 +6,8 @@ adds the Claude harness to `HARNESSES`. Item numbers are appendix H's.
 
 Items 1 and 2 run with `CHAT_READER_PROFILE` off and on (GH #258), and on together with
 `CHAT_GENRE_SEARCH` (GH #334): the switches change the agents' tools and instructions, so a
-backend must follow them in each position. Item 14 runs with `CHAT_AGENT_BRIEF` on (GH #182).
-Every other item runs with all of them off.
+backend must follow them in each position. Item 14 runs with `CHAT_AGENT_BRIEF` on (GH #182), item
+15 with it off and on. Every other item runs with all of them off.
 """
 
 from __future__ import annotations
@@ -27,7 +27,7 @@ from agentic_librarian.agents.switches import AGENT_BRIEF_SETTING, GENRE_SEARCH_
 from agentic_librarian.agents.tool_registry import WebSearchSpec, agent_tools, declaration
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError, TurnRequest
 from agentic_librarian.chat.brief import BLOCK_FOOTER, BLOCK_HEADER
-from agentic_librarian.chat.thread_note import compose_agent_message
+from agentic_librarian.chat.thread_note import compose_agent_message, date_line
 from agentic_librarian.core import usage as usage_mod
 from agentic_librarian.mcp import server
 from test.unit.chat_conformance import (
@@ -43,6 +43,7 @@ from test.unit.chat_conformance import (
     RENDERED_GENRE_SEARCH,
     RENDERED_READER_PROFILE,
     REPLY,
+    TODAY,
     TURN,
     USER,
     BackendHarness,
@@ -506,6 +507,31 @@ def test_14_the_helpers_are_told_the_turns_facts_and_the_critic_searches_within_
     ]
     assert not [part for part in librarian if BLOCK_HEADER in part]
     assert all(BLOCK_HEADER not in content for _, _, content, _ in outcome.stored)
+
+
+@pytest.mark.parametrize("brief_on", [False, True])
+def test_15_the_explorer_is_told_the_turns_date_on_every_request(
+    harness: BackendHarness, monkeypatch: pytest.MonkeyPatch, brief_on: bool
+) -> None:
+    """Rule 6 again: no switch turns the date off, and the brief does not say it a second time."""
+    if brief_on:
+        monkeypatch.setenv(AGENT_BRIEF_SETTING, "on")
+    asks = [CallTools(((helper, {"request": f"{helper}, go"}),), 10, 1) for helper in ("Critic", "Explorer")]
+    harness.script("Librarian", [*asks, asks[1], Reply(REPLY, 10, 1)])
+    harness.script("Critic", [Reply("1. The Lantern Keeper", 10, 1)])
+    harness.script("Explorer", [Reply("[]", 10, 1), Reply("[]", 10, 1)])
+
+    outcome = _turn(harness)
+
+    assert outcome.error is None and outcome.reply == REPLY
+    line = date_line(TODAY)
+    explorer = [r.contents[-1][1][-1] for r in harness.received() if r.agent == "Explorer"]
+    assert len(explorer) == 2
+    for request in explorer:
+        assert request.startswith(f"Explorer, go\n\n{BLOCK_HEADER}\n{line}\n") and request.count(line) == 1
+    others = [r for r in harness.received() if r.agent != "Explorer"]
+    assert not [part for r in others for _, parts in r.contents for part in parts if line in part]
+    assert not [r.agent for r in harness.received() if line in r.system_instruction]
 
 
 def test_the_shared_conformance_module_loads_no_adk() -> None:

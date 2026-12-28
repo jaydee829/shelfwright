@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
+from datetime import date
 from typing import Protocol
 from uuid import UUID
 
@@ -24,6 +25,7 @@ from agentic_librarian.chat.turn import TurnPlan, run_turn
 __all__ = [
     "ANALYST_ANSWER",
     "CONVERSATION",
+    "TODAY",
     "TURN",
     "USER",
     "BLOCK",
@@ -74,6 +76,7 @@ class ToolSeen:
 USER = UUID("00000000-0000-4000-8000-0000000000b1")
 CONVERSATION = UUID("00000000-0000-4000-8000-0000000000c1")
 TURN = UUID("00000000-0000-4000-8000-0000000000d1")
+TODAY = date(2026, 12, 28)
 
 NOTE = "[APP NOTE]\n- The Quiet Orchard\n[END APP NOTE]"
 MESSAGE = "Another like that?"
@@ -315,6 +318,7 @@ async def drive_turn(
         note=note,
         turn_id=turn_id,
         route=harness.route,
+        today=TODAY,
     )
 
     def snapshot() -> None:

@@ -572,6 +572,22 @@ This file tracks important project configuration, constants, and environment det
   trailing Duet/Duology/Trilogy/Quartet/Saga/Series at an EQUAL position agree
   (`compare.find_disputes`); nothing else uses that rule.
 
+### The reader's place, and later volumes refused as picks (ADR-118, 2026-12-28)
+- **Switch**: `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. Off by
+  default; production does not set it (it is not in `deploy.yml`). It needs no other switch. The eval does not
+  know it yet, and the command-line Claude backend ignores it.
+- **On**: `present_recommendations` refuses a book past the reader's next volume of a series whose order
+  matters (`later_volume`), and says so in its description. No instruction file changes.
+- **Before switching on**: link the unlinked volumes of ordered series in production, and have PR #353 (new
+  series get their order decision by themselves) deployed. ADR-118 has the list and the numbers.
+- **Code**: `series/place.py`: `read_places` (one statement for any number of books), `places` (pure),
+  `refusing` (the series to name, with the reader's next volume), `unplaced_reads` (finished books of the
+  author with no series link, one of which may be that volume). `mcp/server.py`:
+  `present_recommendations_in_order`, `_later_volume_message`.
+- **Rules to keep**: ask `place.py` whether a book is ahead, never work it out again; reads count by work id
+  and series link; the rule is on picks and never reads a reason or a reply; every refusal must leave a way on
+  that is not another volume; "no book linked at that place" is not "not in the catalog".
+
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
   `|| 'off'`), cap `WEB_FALLBACK_DAILY_CAP` (default 25 searches per UTC day). Change with the
@@ -970,7 +986,10 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `analyst_profile.md`. The command-line Claude backend ignores the switch.
 - **Code**: `reader_profile/ranking.py` (pure arithmetic; the thresholds are constants at its
   top), `reader_profile/reads.py` (the statements), `mcp.server.get_reader_profile` (the tool).
-- **Tests**: `test_reader_profile_{ranking,reads,tool,wiring}.py` (unit),
+- **A dislike** (ADR-117, GH #344) is decided in one place, `ranking.is_disliked`, and shown as
+  `"disliked": true` on the entry. The prompt reads the mark and does no arithmetic. A new reader of
+  the profile uses that function; it does not write the rule again.
+- **Tests**: `test_reader_profile_{ranking,dislikes,reads,tool,wiring}.py` (unit),
   `test/integration/test_reader_profile_db.py` (CI); made-up readers in
   `test/reader_profile_fakes.py`. Switched-on Analyst snapshot:
   `test/data/chat/adk_mesh_declarations_reader_profile.json`.
@@ -1008,8 +1027,11 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
        today's Analyst is not told this reader prefers romance, and the comparison has no
        fault to fix;
      - mystery and crime tropes appear in the `get_reader_profile (switch on)` list with
-       `liked` above `rated low`, and the romance tropes show `rated low` at about half of
-       their books or more (the Analyst's prompt treats only such an entry as a dislike).
+       `liked` above `rated low`, and the romance tropes the other way round. `marked as disliked`
+       (ADR-117; the only entries the Analyst's prompt rules out) is not to be expected on them:
+       a trope needs five of the reader's books for it, and most are on fewer. Look for it on the
+       style tags, and on the rated genres (`genre search on`). Not checked against the template
+       since the mark was added.
   4. In the same output, under "Picks check of ...", read how the check sorts each reader's own
      books (the counts below are the first reader's 48; `book_club_sff` has 43: 24 rated low,
      15 liked, and four others, two unrated and two three-star science fiction and fantasy
@@ -1069,6 +1091,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   Explorer or the Analyst. The Critic's two searches also leave out what the Librarian's searches of the
   turn left out. With genre search on as well, a wanted genre that the search is told to avoid is not
   moved up. No prompt and no tool declaration differs.
+- **Off**: the same block still follows every request to the Explorer, with today's date in it and
+  nothing else.
 - **Code**: `chat/brief.py` (the record, the text and its limits, the three tool wrappers). It is filled
   and read through `core.turn_context.current_brief`; `chat/turn.py` starts it and returns it in
   `TurnResult.brief`; `agents/services.py` holds the two ADK callbacks; the genre rule is
@@ -1079,6 +1103,23 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 - **To see what a helper gets**: the eval's trace holds the request with its block. What the Critic's
   searches gained is only in `TurnResult.brief.searches`, because the trace shows what the model typed.
 - The eval does not know the switch yet, and the command-line Claude backend ignores it.
+
+## The date a chat turn runs on (2026-12-28)
+- **One date per turn**, read when the turn is planned (`TurnPlan.today`), and one function that gives it:
+  `core.turn_context.get_today()`. The Librarian and the Explorer are told it, and `add_book_to_history` and
+  `update_reading_status` take it for today: their default, and the latest date they accept.
+- **In the web chat it is the reader's own.** The browser sends its zone's name with each message
+  (`time_zone` in `POST /api/chat`), and `core/reader_date.py` turns it into a date. Only the date goes on:
+  the name is not kept, stored or logged, because it says roughly where the reader is.
+- **Otherwise it is the server's** (UTC in production): no zone sent, an unknown one, the command line, the
+  eval, the one-shot backends.
+- **The zone database** comes with the Debian base image and with the `tzdata` package, which only `dagster`
+  brings in. Without either, every zone would be unknown and every reader back on the server's date, with
+  no error.
+- **Still on the server's or the UTC date**: the two-year re-read rule; the times `recall_pitches` and
+  `get_to_read_list` return (they carry their offset); the "re-read" mark of a chat card, which a book
+  misses when it is pitched on the morning it was logged, east of UTC; and adding a book by hand, whose form
+  starts on the UTC date and whose route refuses a later one.
 
 ## Genre search (ADR-112, GH #334)
 - **Switch**: `CHAT_GENRE_SEARCH=on`, which counts only with `CHAT_READER_PROFILE=on`

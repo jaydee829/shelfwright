@@ -13,11 +13,13 @@ from agentic_librarian.db.models import Author as AuthorModel
 from agentic_librarian.db.models import (
     Edition,
     ReadingHistory,
+    Series,
     Suggestions,
     Trope,
     User,
     Work,
     WorkContributor,
+    WorkSeries,
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
@@ -136,6 +138,35 @@ def test_present_recommendations_is_isolated(scoped_db):
     with mcp_server.db_manager.get_session() as session:
         rows = {r.user_id: r.justification for r in session.query(Suggestions).all()}
     assert rows == {DEFAULT_USER_ID: "for me", FRIEND_ID: "again, for friend"}
+
+
+def test_a_series_volume_is_judged_by_the_readers_own_history(scoped_db):
+    """GH #300: my friend's reads must neither hold a book back from me nor let one through."""
+    with mcp_server.db_manager.get_session() as session:
+        dune = session.query(Work).filter_by(title="Dune").one()
+        author = session.query(AuthorModel).filter_by(name="Frank Herbert").one()
+        works = {
+            title: Work(title=title, contributors=[WorkContributor(author=author, role="Author")])
+            for title in ("Dune Messiah", "Children of Dune")
+        }
+        series = Series(name="Dune", match_key="dune")
+        session.add_all([series, *works.values()])
+        session.flush()
+        for place, work in enumerate((dune, *works.values()), start=1):
+            session.add(WorkSeries(work_id=work.id, series_id=series.id, position=place, source="hardcover"))
+        messiah = Edition(work_id=works["Dune Messiah"].id, format="ebook")
+        session.add(messiah)
+        session.flush()
+        session.add(ReadingHistory(edition_id=messiah.id, user_id=FRIEND_ID, date_completed=date(2024, 7, 1)))
+        third = str(works["Children of Dune"].id)
+    pick = {"work_id": third, "title": "Children of Dune", "justification": "It closes the first arc."}
+    with as_user(FRIEND_ID):
+        theirs = mcp_server.present_recommendations_in_order([pick])
+    with as_user(DEFAULT_USER_ID):
+        mine = mcp_server.present_recommendations_in_order([pick])
+    assert ([p["work_id"] for p in theirs["presented"]], theirs["refused"]) == ([third], [])
+    assert (mine["presented"], [r["reason"] for r in mine["refused"]]) == ([], ["later_volume"])
+    assert "volume 2, 'Dune Messiah'" in mine["refused"][0]["message"]
 
 
 def test_get_user_trope_preferences_scoped(scoped_db):
