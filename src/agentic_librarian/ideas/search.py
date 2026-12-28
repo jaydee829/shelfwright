@@ -467,10 +467,10 @@ def _choose(
 ) -> _Chosen:
     # The books left out come first, then those read long ago: their second copies are neither new nor near.
     out = [like for like in likes if like.work_id in why_not]
-    ranked = best_first(like for like in likes if like.work_id in checked and like.is_good)
-    ranked.sort(key=lambda like: like.work_id not in may_reread)
-    near = nearest_first(like for like in likes if like.work_id in checked)
-    left = [like for like in _one_of_each([*out, *ranked, *near], facts) if like.work_id not in why_not]
+    looked_at = [like for like in likes if like.work_id in checked and like.work_id not in why_not]
+    rest = [*best_first(like for like in looked_at if like.is_good), *nearest_first(looked_at)]
+    rest.sort(key=lambda like: like.work_id not in may_reread)
+    left = [like for like in _one_of_each([*out, *rest], facts) if like.work_id not in why_not]
     good = [like for like in left if like.is_good and like.work_id not in may_reread]
     re_reads = [like for like in left if like.is_good and like.work_id in may_reread]
     left_out = Counter(

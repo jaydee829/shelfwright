@@ -171,6 +171,15 @@ def test_what_leaves_out_one_copy_of_a_book_leaves_out_the_other(ask, why) -> No
     assert titles(result.re_reads) == ([one.title] if why == "read long ago" else [])
 
 
+def test_a_copy_of_a_book_read_long_ago_is_not_new_though_it_matches_better(ask) -> None:
+    library = Library([_one("Fourth Vault (The Vaults, #4)"), _two("Fourth Vault")])
+    library.read = [("Fourth Vault (The Vaults, #4)", date(2010, 1, 1), 5)]
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert (result.good, result.re_reads, result.nearest) == ((), (), ())
+
+
 def test_the_elements_we_have_no_name_for_are_named(ask) -> None:
     library = Library([_two("Vault")])
 
