@@ -1,6 +1,8 @@
 # Conversation state: what every chat agent is told, by code (GH #182)
 
-Design. Status: draft for the owner. Rewritten after his answer of 2026-12-28:
+Design. Status: questions 1 and 2 approved by the owner on 2026-12-28 ("269: ok to 1 and 2", in the
+numbering of his comment: build slice 1 next, switched off, with the marks below; slice 2 waits). Step 0
+is PR #345. Rewritten after his words of 2026-12-28:
 
 > "The issue is less whether it can be seen but whether it is structured well to help all the agents
 > know and understand."
@@ -54,10 +56,12 @@ writes for it: not the chat, not the app note [V ADK `tools/agent_tool.py`].
      $13). If you want proof of a benefit for readers first, stop after step 0: that proof is unlikely
      to come.
 
-4. **A reader who asks for audiobooks does not get them. Take that up before the stored list?**
-   - In all 15 runs of "I need something to listen to", at least one book had no audiobook edition in our
-     catalog (36 of 44 books). No search result shows a book's formats, so no hand-over repairs this.
-   - **Recommended: yes, as its own issue:** let the candidate list say which formats the catalog holds.
+4. **Audiobook formats: withdrawn.** The first draft said that readers who want to listen do not get
+   audiobooks, because 36 of 44 suggested books had no audiobook edition in our catalog. That was a wrong
+   reading. The catalog keeps one edition for almost every work (1,155 of 1,186 in the template): the
+   format it was first added in. A missing audiobook edition does not say that no audiobook exists, and
+   offering only the books we hold as audio (130) would narrow what readers get. The eval check behind
+   the number (`must_have_format`) has the same fault and should go from that case.
 
 ## What goes wrong today
 
@@ -135,7 +139,7 @@ Facts the app records come first; a model's inference is stored only where nothi
 | What to avoid, for the whole chat | a model step, stored | all agents and searches | no failure seen; lifting unmeasured | 2 |
 
 **Left out, with the reason:**
-- **Wanted format:** no search result shows a format, so nobody could act on it (question 4).
+- **Wanted format:** the catalog does not know which formats exist (question 4), so nobody could act on it.
 - **Length, corrections, books talked about but not offered:** no recorded case lost one. The reader's
   own words carry them for the turn.
 - **The Analyst's targets are not stored between turns** (a later slice in the first version): it
