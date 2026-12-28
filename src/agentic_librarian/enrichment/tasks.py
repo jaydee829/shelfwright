@@ -198,14 +198,23 @@ def enrichment_queue_configured() -> bool:
     return all(os.environ.get(name) for name in ("CLOUD_TASKS_QUEUE", "ENRICH_TARGET_BASE_URL", "ENRICH_INVOKER_SA"))
 
 
-def enqueue_series_order(series_id: str, user_id: str | None = None, schedule_time: datetime | None = None) -> bool:
-    """Enqueue the one-time question whether a series' order matters (GH #300;
-    enrichment/new_series_order.py). Returns True if enqueued, False if Cloud Tasks is not
-    configured (local dev). Whatever the client raises, the caller handles.
+def enqueue_series_order(series_id: str, schedule_time: datetime, user_id: str | None = None) -> bool:
+    """Queue the one-time question whether a series' order matters, to be asked at
+    `schedule_time` (GH #300; enrichment/new_series_order.py). Returns True when the series has
+    a task for that day, this one or an earlier one; False if Cloud Tasks is not configured
+    (local dev). Whatever else the client raises, the caller handles.
 
-    On the enrichment queue. create_task gets COMPLETION_ENQUEUE_TIMEOUT_SECONDS, because the
-    fast pass calls this inside a reader's request, and one try: a question that is not
-    queued is not lost (new_series_order, HOW A LOST QUESTION IS FOUND)."""
+    ONE TASK A SERIES A DAY. The task is named by the series and the UTC day it is due, and
+    Cloud Tasks refuses a name that is in use, and keeps it for up to 24 hours after its task
+    ended (its CreateTaskRequest documentation, read 2026-12-28): the twentieth book of a new
+    series adds nothing. The day is in the name so that a question put off to tomorrow is not
+    refused by the very task that puts it off, and so that a series left without an answer can
+    be asked about again on a later day. The same page says that a named create is slower,
+    without saying how much, and asks for a random prefix, which a series id is.
+
+    create_task gets COMPLETION_ENQUEUE_TIMEOUT_SECONDS, because the fast pass calls this
+    inside a reader's request, and one try: a question that is not queued is not lost
+    (new_series_order, HOW A LOST QUESTION IS FOUND)."""
     if not enrichment_queue_configured():
         logger.info("series-order enqueue skipped — Cloud Tasks not configured (series %s)", series_id)
         return False
@@ -214,15 +223,23 @@ def enqueue_series_order(series_id: str, user_id: str | None = None, schedule_ti
     url = f"{path_url}?user_id={quote(user_id)}" if user_id else path_url
     # Audience excludes the query string, as for the other tasks.
     audience = os.environ.get("ENRICH_OIDC_AUDIENCE") or path_url
+    queue = os.environ["CLOUD_TASKS_QUEUE"]
     task = {
+        "name": f"{queue}/tasks/{series_id}-order-{schedule_time:%Y%m%d}",
+        "schedule_time": schedule_time,
         "http_request": {
             "http_method": "POST",
             "url": url,
             "oidc_token": {"service_account_email": os.environ["ENRICH_INVOKER_SA"], "audience": audience},
-        }
+        },
     }
-    if schedule_time is not None:
-        task["schedule_time"] = schedule_time
-    _client().create_task(parent=os.environ["CLOUD_TASKS_QUEUE"], task=task, timeout=COMPLETION_ENQUEUE_TIMEOUT_SECONDS)
+    # Imported here for the reason tasks_v2 is imported in _client(): only where enqueue runs.
+    from google.api_core.exceptions import AlreadyExists
+
+    try:
+        _client().create_task(parent=queue, task=task, timeout=COMPLETION_ENQUEUE_TIMEOUT_SECONDS)
+    except AlreadyExists:
+        logger.info("the order question for series %s has its task for the day", series_id)
+        return True
     logger.info("enqueued the order question for series %s", series_id)
     return True

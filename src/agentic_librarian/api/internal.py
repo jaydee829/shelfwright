@@ -417,12 +417,12 @@ def style_scout(
     return {**base, "status": "done", "requeued": requeued, **summary.to_dict()}
 
 
-# A series-order task comes back when a source or the scout failed, when it found a claim that
-# may be its own dead run's, or when it crashed or outran the request. Five redeliveries, for
-# the edition fill's reasons above; and at the queue's 10 s minimum backoff they span 310 s, so
-# the last one comes after the lease of a claim left by the first (order.CLAIM_LEASE_SECONDS;
-# pinned in test_new_series_order.py). Each run of an outage costs one Hardcover request, or
-# one request and a failed model call.
+# A series-order task comes back only when it failed BEFORE it asked the scout: Hardcover did not
+# answer, an operator's apply held the table, the database failed. Those runs cost no model call,
+# so five redeliveries are allowed, for the edition fill's reasons above; each asks Hardcover once
+# (up to four HTTP tries). From the question on, every outcome is final, and a task delivered again
+# because its request was cut off finds its own claim and ends: one task pays for one question
+# (enrichment/new_series_order.py).
 SERIES_ORDER_GIVE_UP_AFTER_RETRIES = 5
 
 
@@ -450,8 +450,7 @@ def series_order(
         search_log.log_series_order(series_id=series_id, status="gave_up")
         return {**base, "status": "gave_up"}
 
-    # Before the budget: the books of one new series each queue a task, and those with nothing
-    # left to ask must not each be put off to tomorrow.
+    # Before the budget: a task with nothing left to ask must not be put off to tomorrow.
     nothing_to_ask = new_series_order.settled(series_id, db_manager=two_phase.db_manager)
     if nothing_to_ask is not None:
         return {**base, "status": nothing_to_ask}
@@ -460,7 +459,7 @@ def series_order(
         when = budgets.next_utc_day_start_with_jitter()
         try:
             deferred = tasks.enqueue_series_order(
-                str(series_id), user_id=str(user_id) if user_id is not None else None, schedule_time=when
+                str(series_id), when, user_id=str(user_id) if user_id is not None else None
             )
         except Exception:  # noqa: BLE001 - deferral is best-effort; the order report is the backstop
             logger.exception("series order deferral failed for series %s", series_id)
@@ -472,7 +471,7 @@ def series_order(
 
     ctx = as_user(user_id) if user_id is not None else contextlib.nullcontext()
     with ctx:
-        outcome = new_series_order.decide(series_id, db_manager=two_phase.db_manager, redelivered=retry_count > 0)
+        outcome = new_series_order.decide(series_id, db_manager=two_phase.db_manager)
     status, reason = outcome.status, outcome.reason
     last_run = retry_count >= SERIES_ORDER_GIVE_UP_AFTER_RETRIES
     if outcome.retry and last_run:

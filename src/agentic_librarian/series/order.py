@@ -27,8 +27,8 @@ THE CLAIM (ADR-119). While the task of a new series asks, `order_evidence[ASKING
 token and the time, beside whatever the row kept, so that no second task asks about the series.
 It keeps others from ASKING, not from writing: a row is written under the rules above, claimed
 or not, and a write ends the claim with the rest of the old evidence. It is no part of what the
-deciders said: readers drop it (`without_claim`). One older than `CLAIM_LEASE_SECONDS` is a run
-that died, and the next task takes it over. The order report neither takes a claim nor heeds one.
+deciders said: readers drop it (`without_claim`). One older than `CLAIM_LEASE_SECONDS` was left
+by a run that died, and keeps nobody out. The order report neither takes a claim nor heeds one.
 
 THE DATA RULE ("is it a universe list?", the design's (a)), on Hardcover's series-side request
 (`etl/series_order.py`, checked live on 2026-12-26):
@@ -84,10 +84,12 @@ REASON_MAX = 300
 MAX_POSITION = Decimal(1_000_000)
 # The key of `order_evidence` an owner's clear writes (`clear_statement`).
 CLEARED_AT = "cleared_at"
-# The key a claim writes (`claim_statement`), and how long a claim keeps others out: the longest
-# a request can live on Cloud Run (its default 300 s, which deploy.yml leaves as it is).
+# The key a claim writes (`claim_statement`), and how long a claim keeps others out. Longer than
+# a question can take: a model that hangs on every try is given up after about 20 minutes, which
+# outlasts the request (300 s) that asks, and the queue then delivers the task again
+# (test_new_series_order.py works it out from the code's own timeouts).
 ASKING = "asking"
-CLAIM_LEASE_SECONDS = 300
+CLAIM_LEASE_SECONDS = 3600
 
 
 class OrderWriteError(ValueError):

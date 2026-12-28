@@ -13,7 +13,7 @@ import contextlib
 import copy
 import json
 import logging
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +22,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from google.api_core.exceptions import AlreadyExists
 from sqlalchemy.exc import OperationalError
 
 from agentic_librarian.api import internal as internal_mod
@@ -31,8 +32,9 @@ from agentic_librarian.enrichment import new_series_order as nso
 from agentic_librarian.enrichment import tasks, two_phase
 from agentic_librarian.etl import series_order as tool
 from agentic_librarian.etl.merge_repair import RepairRefusedError
+from agentic_librarian.llm_retry import GENAI_TIMEOUT_MS, RETRY_OPTIONS, backoff_delay
 from agentic_librarian.scouts.metadata_scout import HardcoverScout
-from agentic_librarian.series import order
+from agentic_librarian.series import order, service
 from agentic_librarian.series.order import DATA, DOES_NOT_MATTER, MATTERS, OWNER, SCOUT, UNSURE, ScoutAnswer
 
 client = TestClient(app)
@@ -41,6 +43,7 @@ FIXTURES = Path(__file__).resolve().parents[1] / "data" / "series_order_live"
 RECORDED = {1018: "discworld", 11094: "city_watch", 7744: "the_realm_of_the_elderlings"}
 SERIES_ID, READER, WORK_ID = UUID(int=1), UUID(int=77), UUID(int=101)
 QUEUE_ENV = ("CLOUD_TASKS_QUEUE", "ENRICH_TARGET_BASE_URL", "ENRICH_INVOKER_SA")
+TOMORROW = datetime(2026, 12, 29, 0, 5, tzinfo=UTC)
 UNDECIDED = {"order_matters": True, "decided_by": None, "reason": None, "evidence": None}
 
 
@@ -57,6 +60,7 @@ class Table:
         self.sessions_opened = 0
         self.locked = False  # another transaction holds the table (55P03 after the bounded wait)
         self.locks: list = []  # what the write locked, in order
+        self.due: list[datetime] = []  # when each queued question is to be asked
 
     def add(self, name="Discworld", hardcover_id: int | None = 1018, *, series_id=SERIES_ID, works=1, **more) -> dict:
         self.rows[series_id] = {
@@ -332,7 +336,7 @@ KEPT_WITHOUT_AN_ID = {
 }
 
 
-@pytest.mark.parametrize("evidence", [None, {order.CLEARED_AT: "t"}, KEPT_WITHOUT_AN_ID])
+@pytest.mark.parametrize("evidence", [None, KEPT_WITHOUT_AN_ID], ids=["a_new_row", "a_row_that_keeps_something"])
 def test_when_hardcover_does_not_answer_the_model_is_not_paid_and_the_task_comes_back(table, sources, evidence):
     table.add("Discworld", 1018, evidence=copy.deepcopy(evidence))
     sources.hardcover_says = {}
@@ -344,17 +348,19 @@ def test_when_hardcover_does_not_answer_the_model_is_not_paid_and_the_task_comes
     assert table.flag() == {**UNDECIDED, "evidence": evidence}
     # The claim went with the failure: the redelivery can ask at once.
     sources.hardcover_says = None
-    assert _decide(table, redelivered=True).status == nso.DECIDED
+    assert _decide(table).status == nso.DECIDED
 
 
-def test_when_the_scout_fails_the_task_comes_back_and_its_error_text_is_not_logged(table, sources, caplog):
+def test_when_the_scout_fails_the_task_ends_and_its_error_text_is_not_logged(table, sources, caplog):
+    """The provider was tried five times inside the call, and a call that timed out may be
+    billed: the queue must not ask again."""
     table.add("Discworld", 1018)
     sources.answer = RuntimeError("quota for key AIza-secret")
 
     with caplog.at_level(logging.WARNING):
         outcome = _decide(table)
 
-    assert (outcome.status, outcome.retry) == (nso.SCOUT_FAILED, True)
+    assert (outcome.status, outcome.retry) == (nso.SCOUT_FAILED, False)
     assert table.flag() == UNDECIDED
     assert str(SERIES_ID) in caplog.text and "RuntimeError" in caplog.text and "AIza" not in caplog.text
 
@@ -406,17 +412,44 @@ def test_a_table_locked_by_an_operators_apply_brings_the_task_back(table, source
     assert table.flag() == UNDECIDED
 
 
-def test_a_table_locked_while_the_model_answered_brings_the_task_back(table, sources):
+@pytest.mark.parametrize("fault", ["locked", "broken"])
+def test_an_answer_that_cannot_be_written_is_final_and_says_so(table, sources, monkeypatch, caplog, fault):
+    """It was paid for. Brought back, the task would ask, and pay, on each of six runs."""
     table.add("Discworld", 1018)
-    sources.meanwhile = lambda: setattr(table, "locked", True)
+    if fault == "locked":
+        sources.meanwhile = lambda: setattr(table, "locked", True)
+    else:
+        monkeypatch.setattr(tool, "execute_plan", MagicMock(side_effect=RuntimeError("the connection is gone")))
 
-    outcome = _decide(table)
+    with caplog.at_level(logging.ERROR):
+        outcome = _decide(table)
 
-    assert (outcome.status, outcome.retry) == (nso.SERIES_LOCKED, True)
+    kind = "OperationalError" if fault == "locked" else "RuntimeError"
+    assert (outcome.status, outcome.reason, outcome.retry) == (nso.NOT_STORED, kind, False)
+    assert str(SERIES_ID) in caplog.text
     flag = table.flag()
-    # Not even the release got through: the claim stays until its lease ends, deciding nothing.
     assert {**flag, "evidence": order.without_claim(flag["evidence"])} == UNDECIDED
-    assert _holder(flag["evidence"]) is not None
+    assert len(sources.questions) == 1
+
+
+def test_the_write_waits_for_its_locks_no_longer_than_every_other_writer(table, sources, monkeypatch):
+    """Unbounded, the task would hold a pooled connection (of seven) for as long as an
+    operator's apply holds the table."""
+    table.add("Discworld", 1018)
+    bounded: list[int] = []
+
+    @contextlib.contextmanager
+    def bound(session):
+        before = len(table.locks)
+        yield
+        bounded.append(len(table.locks) - before)
+
+    monkeypatch.setattr(service, "bounded_lock_wait", bound)
+
+    assert _decide(table).status == nso.DECIDED
+
+    # The claim's (its lock is the statement's own), then both of the write's.
+    assert bounded == [0, 2] and len(table.locks) == 2
 
 
 # --- once: redelivery, two workers, and what others do meanwhile ---------------------------------------
@@ -427,7 +460,7 @@ def test_a_task_delivered_again_after_it_finished_asks_nothing(table, sources):
     _decide(table)
     decided = table.flag()
 
-    outcome = _decide(table, redelivered=True)
+    outcome = _decide(table)
 
     assert (outcome.status, outcome.retry) == (nso.ALREADY_DECIDED, False)
     assert len(sources.questions) == 1 and sources.requests == [1018]
@@ -449,29 +482,23 @@ def test_two_workers_at_once_ask_one_question(table, sources):
     first = _decide(table)
 
     assert first.status == nso.DECIDED
-    # The holder's own task is still on the queue if it dies, so the second is simply done.
     assert [(o.status, o.retry) for o in second] == [(nso.BEING_ASKED, False)]
     assert len(sources.questions) == 1 and sources.requests == [1018]
     assert table.flag()["decided_by"] == DATA
 
 
-def test_a_redelivery_that_finds_a_claim_waits_for_it_instead_of_ending(table, sources):
-    """The claim may be this task's own, left by a run that was killed: answering "done" would
-    lose the question. (The lease that ends it is the database's: test_new_series_order_db.py.)"""
-    table.add("Discworld", 1018, evidence={order.ASKING: {"token": "a run that died", "at": "now"}})
+def test_no_second_task_can_ask_while_the_first_may_still_be_answered():
+    """A request is cut off at 300 s and its task delivered again some 10 s later, but the call
+    goes on: by the code's own timeouts a model that hangs on every try is given up only after
+    20 minutes. The claim must stand for all of it, or each delivery asks once more."""
+    tries = RETRY_OPTIONS.attempts
+    one_call = tries * GENAI_TIMEOUT_MS / 1000 + sum(backoff_delay(n, jitter=0) for n in range(tries - 1))
+    hardcover = 4 * 10 + 6  # four tries of 10 s, and the waits between them
 
-    outcome = _decide(table, redelivered=True)
+    longest = hardcover + tool.WORST_CALLS_PER_QUESTION * one_call
 
-    assert (outcome.status, outcome.retry) == (nso.BEING_ASKED, True)
-    assert sources.requests == [] and sources.questions == []
-
-
-def test_a_dead_runs_claim_ends_before_the_last_delivery_of_its_task():
-    """At the queue's shortest waits (10 s, doubling: infra/08-cloud-tasks.sh) the last delivery
-    the endpoint runs must come after the lease of a claim left by the first."""
-    waits = [10 * 2**n for n in range(internal_mod.SERIES_ORDER_GIVE_UP_AFTER_RETRIES)]
-
-    assert sum(waits) >= order.CLAIM_LEASE_SECONDS
+    assert longest > 300, "a question can outlast its request"
+    assert longest < order.CLAIM_LEASE_SECONDS
 
 
 def test_the_owners_ruling_made_while_the_model_answered_stands(table, sources):
@@ -481,10 +508,8 @@ def test_the_owners_ruling_made_while_the_model_answered_stands(table, sources):
 
     outcome = _decide(table)
 
-    assert (outcome.status, outcome.retry) == (nso.CHANGED_MEANWHILE, True)
+    assert (outcome.status, outcome.retry) == (nso.CHANGED_MEANWHILE, False)
     assert table.flag() == ruling
-    assert _decide(table, redelivered=True).status == nso.ALREADY_DECIDED
-    assert table.flag() == ruling and len(sources.questions) == 1
 
 
 def test_a_run_slower_than_its_claim_does_not_overwrite_the_one_that_took_over(table, sources):
@@ -494,7 +519,7 @@ def test_a_run_slower_than_its_claim_does_not_overwrite_the_one_that_took_over(t
     def taken_over():
         sources.meanwhile = lambda: None
         table.rows[SERIES_ID]["evidence"] = None  # the lease ended
-        assert _decide(table, redelivered=True).status == nso.DECIDED
+        assert _decide(table).status == nso.DECIDED
         sources.answer = MATTERS  # the slow run's own answer, a disagreement
 
     sources.meanwhile = taken_over
@@ -509,28 +534,24 @@ def test_an_answer_asked_before_the_owners_clear_is_not_stored(table, sources):
     table.add("Discworld", 1018)
     cleared = {**UNDECIDED, "evidence": {order.CLEARED_AT: "2026-12-28T10:00:00+00:00"}}
 
-    def clear():
-        sources.meanwhile = lambda: None
-        table.rows[SERIES_ID].update(copy.deepcopy(cleared))
+    sources.meanwhile = lambda: table.rows[SERIES_ID].update(copy.deepcopy(cleared))
 
-    sources.meanwhile = clear
+    outcome = _decide(table)
 
-    assert (outcome := _decide(table)).status == nso.CHANGED_MEANWHILE and outcome.retry
+    assert (outcome.status, outcome.retry) == (nso.CHANGED_MEANWHILE, False)
     assert table.flag() == cleared
-    # "Decide it afresh": the redelivery asks again.
-    assert _decide(table, redelivered=True).status == nso.DECIDED
-    assert len(sources.questions) == 2
 
 
 def test_an_answer_about_another_hardcover_id_is_not_stored(table, sources):
-    """A label's row took a Hardcover id while the scout answered: the rule can speak now."""
+    """A label's row took a Hardcover id while the scout answered: the rule could speak now."""
     table.add("Tide Tales", None)
     sources.meanwhile = lambda: table.rows[SERIES_ID].update(hardcover_id=1018)
 
     outcome = _decide(table)
 
-    assert (outcome.status, outcome.retry) == (nso.CHANGED_MEANWHILE, True)
+    assert (outcome.status, outcome.retry) == (nso.CHANGED_MEANWHILE, False)
     assert table.flag() == UNDECIDED
+    assert table.catalog().series[str(SERIES_ID)].needs_asking(), "the order tool still finds it"
 
 
 def test_a_series_merged_away_while_the_model_answered_is_gone(table, sources):
@@ -549,6 +570,8 @@ SETTLED = [
     ({"not_a_series": True}, nso.NOT_A_SERIES),
     ({"works": 0}, nso.NO_WORKS),
     ({"evidence": {"data": {"hardcover_series_id": 1018}, "scout": {}}}, nso.ANSWERS_KEPT),
+    # The owner undid a decision on purpose: the new one waits for a report he reviews.
+    ({"evidence": {order.CLEARED_AT: "2026-12-28T10:00:00+00:00"}}, nso.CLEARED),
 ]
 
 
@@ -580,8 +603,9 @@ def queue(monkeypatch, table):
         monkeypatch.setenv(name, "set")
     queued: list[tuple] = []
 
-    def _enqueue(series_id, user_id=None, schedule_time=None):
+    def _enqueue(series_id, schedule_time, user_id=None):
         queued.append((series_id, user_id, table.open_sessions))
+        table.due.append(schedule_time)
         return True
 
     monkeypatch.setattr(nso, "enqueue_series_order", _enqueue)
@@ -592,15 +616,59 @@ def queue(monkeypatch, table):
 def test_only_the_works_series_that_need_an_answer_are_queued_for_the_reader(table, queue):
     new, kept, decided = UUID(int=1), UUID(int=2), UUID(int=3)
     lost = UUID(int=4)  # stored by an earlier book whose task was lost
+    cleared = UUID(int=5)
     table.add("New", 1018, series_id=new)
     table.add("Waits", 7744, series_id=kept, evidence={"data": {}, "scout": {}})
     table.add("Decided", 11094, series_id=decided, decided_by=OWNER)
     table.add("Lost", None, series_id=lost)
+    table.add("Cleared", 1157, series_id=cleared, evidence={order.CLEARED_AT: "t"})
 
     assert nso.request_for_work(WORK_ID, db_manager=table, user_id=READER) == 2
 
     # With no session open: the enqueue is a network call.
     assert queue == [(str(new), str(READER), 0), (str(lost), str(READER), 0)]
+
+
+def test_the_question_waits_until_an_import_is_over_and_a_large_one_is_spread_out(table, queue):
+    """An import of 330 books takes minutes and needs Hardcover's whole allowance of 60 requests
+    a minute; its questions must come after it, and not together."""
+    table.add()
+    before = datetime.now(UTC)
+
+    for _ in range(200):
+        nso.request_for_work(WORK_ID, db_manager=table)
+
+    after = datetime.now(UTC)
+    assert min(table.due) >= before + timedelta(hours=1)
+    assert max(table.due) <= after + timedelta(hours=2)
+    assert max(table.due) - min(table.due) > timedelta(minutes=30)
+
+
+def test_twenty_books_of_a_new_series_are_one_task_and_a_second_series_is_not_held_back(table, queue, monkeypatch):
+    """Through the real enqueue, against a queue that keeps a used name as Cloud Tasks does."""
+    monkeypatch.setattr(nso, "enqueue_series_order", tasks.enqueue_series_order)
+    monkeypatch.setattr(nso, "_ask_after", lambda: TOMORROW)
+    held: dict[str, dict] = {}
+
+    class Queue:
+        def create_task(self, *, parent, task, timeout):
+            if task["name"] in held:
+                raise AlreadyExists("the task's name is in use")
+            held[task["name"]] = task
+
+    monkeypatch.setattr(tasks, "_client", Queue)
+    first, second = UUID(int=1), UUID(int=2)
+    table.add(series_id=first)
+    for _ in range(19):
+        nso.request_for_work(WORK_ID, db_manager=table, user_id=READER)
+    table.add("Other", None, series_id=second)
+
+    nso.request_for_work(WORK_ID, db_manager=table, user_id=READER)
+
+    assert [task["http_request"]["url"].rsplit("/", 1)[1] for task in held.values()] == [
+        f"{first}?user_id={READER}",
+        f"{second}?user_id={READER}",
+    ]
 
 
 def test_with_no_queue_configured_nothing_is_read_and_the_question_is_never_asked_in_process(
@@ -622,7 +690,7 @@ def test_a_queue_that_fails_is_tried_once_and_never_fails_the_book(table, queue,
     table.add("Other", None, series_id=UUID(int=2))
     tried = []
 
-    def boom(series_id, user_id=None, schedule_time=None):
+    def boom(series_id, schedule_time, user_id=None):
         tried.append(series_id)
         raise RuntimeError("Cloud Tasks is down")
 
@@ -806,6 +874,47 @@ def test_an_outage_brings_the_task_back(live, sources, capsys, retry_count):
     assert live.flag() == UNDECIDED
 
 
+@pytest.mark.parametrize("retry_count", [None, "1"])
+def test_a_task_that_finds_the_series_being_asked_about_ends_and_pays_nothing(live, sources, capsys, retry_count):
+    """Delivered again after its request was cut off, a task finds its own claim. The call it
+    left may still be answered, and is paid for: the queue is told the task is done."""
+    claimed = {order.ASKING: {"token": "the run that was cut off", "at": "now"}}
+    live.add("Discworld", 1018, evidence=copy.deepcopy(claimed))
+
+    response = _post(retry_count=retry_count, user_id=READER)
+
+    answer = {"series_id": str(SERIES_ID), "status": nso.BEING_ASKED}
+    assert (response.status_code, response.json()) == (200, answer)
+    assert _lines(capsys.readouterr().out) == [answer]
+    assert sources.requests == [] and sources.questions == []
+    assert live.flag() == {**UNDECIDED, "evidence": claimed}
+
+
+@pytest.mark.parametrize(
+    ("answer", "breaks", "status", "reason"),
+    [
+        (None, False, nso.NO_VALID_ANSWER, None),
+        (RuntimeError("quota"), False, nso.SCOUT_FAILED, None),
+        (DOES_NOT_MATTER, True, nso.NOT_STORED, "RuntimeError"),
+    ],
+)
+def test_one_task_pays_for_one_question_whatever_follows_it(
+    live, sources, monkeypatch, capsys, answer, breaks, status, reason
+):
+    live.add("Discworld", 1018)
+    sources.answer = answer
+    if breaks:
+        monkeypatch.setattr(tool, "execute_plan", MagicMock(side_effect=RuntimeError("gone")))
+
+    response = _post()
+
+    # 200 is what stops the queue; the line is what an operator can find it by.
+    said = {"series_id": str(SERIES_ID), "status": status, **({"reason": reason} if reason else {})}
+    assert (response.status_code, response.json()) == (200, said)
+    assert _lines(capsys.readouterr().out) == [said]
+    assert len(sources.questions) == 1 and live.flag() == UNDECIDED
+
+
 def test_the_last_run_of_an_outage_ends_the_task_and_says_why(live, sources, capsys):
     live.add("Discworld", 1018)
     sources.hardcover_says = {}
@@ -834,8 +943,7 @@ def test_a_task_that_keeps_crashing_is_not_run_a_seventh_time(live, sources, mon
 
 
 def test_a_finished_task_delivered_again_reads_no_budget_and_is_never_put_off(live, sources, monkeypatch, capsys):
-    """Twenty imported books of one new series queue up to twenty tasks. Over budget, the ones
-    with nothing left to ask must not each be put back for tomorrow."""
+    """Over budget, a task with nothing left to ask must not be put back for tomorrow."""
     live.add("Discworld", 1018, decided_by=SCOUT, reason="r")
     monkeypatch.setattr(
         internal_mod.budgets, "enrichment_allowed", lambda user_id: pytest.fail("nothing to ask, nothing to pay")
@@ -845,9 +953,6 @@ def test_a_finished_task_delivered_again_reads_no_budget_and_is_never_put_off(li
 
     assert (response.status_code, response.json()["status"]) == (200, nso.ALREADY_DECIDED)
     assert _lines(capsys.readouterr().out) == []
-
-
-TOMORROW = datetime(2026, 12, 29, 0, 5, tzinfo=UTC)
 
 
 def test_over_budget_the_question_is_put_off_until_the_budget_is_new(live, sources, monkeypatch, capsys):
@@ -867,7 +972,7 @@ def test_over_budget_the_question_is_put_off_until_the_budget_is_new(live, sourc
         {"series_id": str(SERIES_ID), "status": "deferred", "until": TOMORROW.isoformat()},
     )
     assert asked_for == [READER]
-    assert queued == [((str(SERIES_ID),), {"user_id": str(READER), "schedule_time": TOMORROW})]
+    assert queued == [((str(SERIES_ID), TOMORROW), {"user_id": str(READER)})]
     assert sources.requests == [] and sources.questions == [] and live.flag() == UNDECIDED
     assert _lines(capsys.readouterr().out) == []
 

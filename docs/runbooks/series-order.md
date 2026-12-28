@@ -273,9 +273,9 @@ print("waiting for the owner:", q("SELECT count(*) FROM series WHERE not_a_serie
 c.close()'
 ```
 
-Pass: each number equals the report's `summary.measures.after_apply` (series added since can
-only add to `nobody` and `order matters in force`), and `--settle-check` says 0. Not run
-anywhere yet.
+Pass: `--settle-check` says 0, and each number equals the report's `summary.measures.after_apply`
+once the series added since are taken off. Those can add to any of the numbers: they are decided as
+they arrive (section 9). Not run anywhere yet.
 
 ## 7. The owner's rulings
 
@@ -296,7 +296,8 @@ $RUN python scripts/decide_series_order.py --apply \
   (order matters, no decider), stamped with the time of the clear. The next dry run asks both
   deciders AGAIN, even with the same checkpoint: answers kept from before the clear are not
   reused, so it costs one Hardcover request and one question (up to two billed calls), and
-  its "Before asking" line counts it.
+  its "Before asking" line counts it. Nothing else asks: a new book of a cleared series does not
+  (section 9), so you see the next decision in a report before it is written.
 - A ruling already in force plans nothing; a series ruled twice in one run, a row that does
   not exist, or a row ruled not a series refuses before anything is asked (restore the row
   first, through the links backfill's rulings).
@@ -313,10 +314,11 @@ was kept with no Hardcover id and has one now.
 
 ## 9. New series, decided as they arrive (ADR-119)
 
-The pass that stores a new book queues one task for each of its series that has no answer
-(`POST /internal/series-order/<series_id>`, on the `librarian-enrich` queue). The task asks the same
-two deciders the same way as section 3, writes the same columns, and asks a series once. Nothing
-has to be started, and it needs no queue, permission or variable of its own.
+The pass that stores a new book queues a task for each of its series that has no answer
+(`POST /internal/series-order/<series_id>`, on the `librarian-enrich` queue): one a series a day,
+however many books arrive, due one to two hours later. The task asks the same two deciders the same
+way as section 3 and writes the same columns. Nothing has to be started, and it needs no queue,
+permission or variable of its own. A series you cleared (section 7) is left for section 3.
 
 **What the owner does:** now and then, run section 3. With nothing lost it asks nothing and costs
 nothing, and its report holds the two lists to read: `waiting_from_earlier_runs` (his to rule on,
@@ -340,8 +342,9 @@ for r in rows:
 c.close()'
 ```
 
-A series with "no answer yet" that is not minutes old, and that holds a book, lost its task: section 3
-asks it. So does the next new book of that series.
+A series with "no answer yet" that is more than two hours old, and that holds a book, lost its task, was
+put off to the next day (over budget), or was cleared: section 3 asks it. A new book of that series on a
+later day does too, unless it was cleared.
 
 **What one run did** is one log line (the series id and the result, no reader):
 `gcloud logging read 'jsonPayload.message="series_order"' --freshness=7d --limit=50 --format='value(timestamp,jsonPayload.series_id,jsonPayload.status,jsonPayload.reason)'`
@@ -350,13 +353,16 @@ asks it. So does the next new book of that series.
 | --- | --- | --- |
 | `decided` | decided by the rule or the scout | done |
 | `for_owner` | both answers kept, order matters, listed for the owner (`reason` says why) | done |
-| `no_valid_answer` | as it was | done; found again as above |
-| `not_configured` | as it was: a key is missing, or the backend does not enforce the answer shape | done; found again as above |
+| `hardcover_unavailable`, `series_locked` | as it was; the scout was not asked | comes back, at most five times |
+| `gave_up` | as it was; `reason` is what the last run met | done |
+| `no_valid_answer`, `scout_failed` | as it was | done: a task asks once |
+| `not_stored` | as it was: the answer could not be written (`reason`: the kind of error) | done |
+| `changed_meanwhile` | as someone else left it (a ruling, a clear, a Hardcover id) | done |
+| `being_asked` | another task is asking, or this one's request was cut off while it asked | done |
+| `not_configured` | as it was: a key is missing, or the backend does not enforce the answer shape | done |
 | `gone` | merged away while it was asked about | done |
-| `hardcover_unavailable`, `scout_failed`, `series_locked` | as it was | comes back, at most five times |
-| `changed_meanwhile` | as someone else left it (a ruling, a clear, a Hardcover id) | comes back, reads which |
-| `being_asked` | another task is asking | done, or comes back if this one was delivered before |
-| `gave_up` | as it was; `reason` is what the last run met | done; found again as above |
+
+Whatever is done and left the series as it was is found again as above.
 
 **With an operator's run at the same time:** a series both ask about is paid for twice (0.02 cents) and
 written once. If the task writes first, the apply of a report that names the series refuses; section 3

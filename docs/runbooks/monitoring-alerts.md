@@ -30,7 +30,7 @@ TS = <https://cloud.google.com/run/docs/troubleshooting>.
 | `run-memory` | p99 memory utilization > 90% for 5 min | `run.googleapis.com/container/memory/utilizations` (DELTA DISTRIBUTION, fraction of the limit) | The 2026-06 OOM storm (ADR-051). Four concurrent deep scouts are budgeted at ~½ GiB each in 2 GiB, so brief peaks are expected; five sustained minutes above 90% is the pre-OOM state. Tune after two weeks of data. | M-PZ |
 | `run-instance-terminated` | Cloud Run logs an instance killed for memory, or a request lost to a broken instance connection | log match on the two messages quoted in TS ("...found to be using too much memory and was terminated", "The request failed because either the HTTP response was malformed or connection to the instance had an error") | There is **no** restart/crash metric for Cloud Run services (checked: M-PZ lists none), so the documented log lines are the signal. Rate-limited to one email per 30 min. | TS; log-match policy shape from <https://cloud.google.com/logging/docs/alerting/log-based-alerts> |
 | `run-revision-failed` | a revision or a cold-starting instance fails to start | log match on the startup-failure messages quoted in TS, plus `MigrationMismatchError` (the ADR-058 guard's exception, raised in `db/migration_guard.py`) | The deploy job already goes red for this; the alert covers manual deploys and, more importantly, cold starts failing with no deploy in progress. | TS + our own code |
-| `tasks-queue-depth` | a queue holds > 500 tasks for 15 min | `cloudtasks.googleapis.com/queue/depth` (GAUGE INT64, `cloud_tasks_queue`) | The largest import so far was ~330 books. 500 waiting is either a stuck queue or roughly $10 of queued LLM spend - worth an email either way. | M-C |
+| `tasks-queue-depth` | a queue holds > 500 tasks for 15 min | `cloudtasks.googleapis.com/queue/depth` (GAUGE INT64, `cloud_tasks_queue`) | The largest import so far was ~330 books. 500 waiting is either a stuck queue or roughly $10 of queued LLM spend - worth an email either way. An import's new series wait here too, one task each for one to two hours (GH #300): about 116 for 330 books, so an import of about 370 new books reaches 500 (counting tasks that are not due yet, which the metric is assumed to do). | M-C |
 | `tasks-attempt-failures` | > 20 non-`ok` task attempts in 10 min on one queue | `cloudtasks.googleapis.com/queue/task_attempt_count` (DELTA INT64, label `response_code`) | A book the scouts cannot enrich fails 8 times by design, so two at once (16) stay under; a retry storm passes 20 within minutes, and each deep-enrichment retry is a paid LLM pass. Three or more hard books in the same 10 minutes will page - that is a tuning trade, not a guarantee. | M-C |
 | `sql-disk` | disk utilization > 80% for 10 min | `cloudsql.googleapis.com/database/disk/utilization` (GAUGE DOUBLE, fraction) | 10 GB disk; a full disk stops writes, and PITR logs share it. 80% leaves days, not hours. | M-C |
 | `sql-connections` | > 20 backends for 5 min | `cloudsql.googleapis.com/database/postgresql/num_backends` (GAUGE INT64, summed over databases) | The tier's default `max_connections` is 25 (<https://cloud.google.com/sql/docs/postgres/flags>, "tiny" row); the app is sized for 14 (2 instances x 7). | M-C |
@@ -435,7 +435,7 @@ registrar's (`docs/runbooks/shelfwright-launch.md`).
 2. All `/internal/enrich...` with 503: an enrichment retry storm, not a user-facing outage.
    See `tasks-attempt-failures`. All `/internal/complete-edition...` with 503: Hardcover is
    not answering edition fills (rate limit, outage or key); also there. All
-   `/internal/series-order...` with 503: the same for a new series' order question, or its scout.
+   `/internal/series-order...` with 503: the same for a new series' order question.
 3. User routes right after a deploy: roll back ([`rollback.md`](rollback.md) section 2).
 4. Together with `sql-connections` or `sql-cpu`: the database is the cause; start there.
 
@@ -492,9 +492,14 @@ Do NOT pause the queue for these: each fill makes no model call on such a run an
 gives up after its sixth, and if an edition sweep is running
 (`edition-fill-sweep-304.md`), a paused queue releases its scheduled fills together when
 resumed. Fix Hardcover, then apply the sweep's report again.
-503 on `/internal/series-order` (GH #300): Hardcover or the model did not answer the order question of
-a new series. Its `series_order` log line says which. The series stays "order matters", the task gives
-up after its sixth run, and nothing is lost (`series-order.md` section 9): do not pause the queue for it.
+503 on `/internal/series-order` (GH #300): Hardcover did not answer about a new series
+(`hardcover_unavailable` in its `series_order` log line), or an operator's apply held the series table
+(`series_locked`). No model is called on such a run, and each task gives up after its sixth. Five new
+series due in the same ten minutes are enough for this alert (25 failed attempts); a 330-book import whose
+questions meet a Hardcover outage makes about 100 every ten minutes for an hour, up to 4 HTTP tries each,
+and `run-5xx-ratio` fires too. They are due one to two hours after the import, so the import itself does
+not cause it. Find the cause as for the fills above. Do not pause the queue: the series stay "order matters"
+and are found again (`series-order.md` section 9).
 
 <a id="sql-disk"></a>
 ### sql-disk - disk filling

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from uuid import UUID, uuid4
 
 import pytest
@@ -119,7 +120,7 @@ def queued(manager, monkeypatch) -> list[tuple[str, str | None]]:
     tasks: list[tuple[str, str | None]] = []
     open_when_queued: list[int] = []
 
-    def _enqueue(series_id, user_id=None, schedule_time=None):
+    def _enqueue(series_id, schedule_time, user_id=None):
         open_when_queued.append(manager.engine.pool.checkedout())
         tasks.append((series_id, user_id))
         return True
@@ -328,16 +329,20 @@ def test_an_outage_leaves_the_row_as_it_was_and_the_order_report_picks_the_serie
 
 
 @pytest.mark.parametrize(
-    ("answer", "status_code"), [(None, 200), (RuntimeError("quota"), 503)], ids=["no_valid_answer", "scout_down"]
+    ("answer", "status"),
+    [(None, nso.NO_VALID_ANSWER), (RuntimeError("quota"), nso.SCOUT_FAILED)],
+    ids=["no_valid_answer", "scout_down"],
 )
 def test_a_scout_without_an_answer_stores_nothing_and_is_metered(
-    manager, queued, hardcover, model, monkeypatch, answer, status_code
+    manager, queued, hardcover, model, monkeypatch, answer, status
 ):
     model.answer = answer
     _add_book(monkeypatch, "Guards! Guards!", "Terry Pratchett", DISCWORLD)
 
-    assert _deliver(queued[0]).status_code == status_code
+    response = _deliver(queued[0])
 
+    # 200: the queue must not bring back a question that was paid for.
+    assert (response.status_code, response.json()["status"]) == (200, status)
     assert _flag(manager, queued[0][0]) == NEW_ROW
     assert _usage(manager) == [ONE_CALL]
 
@@ -355,6 +360,38 @@ def test_an_apply_that_holds_the_table_brings_the_task_back_within_seconds(
         assert nso.decide(UUID(series_id), db_manager=manager) == nso.Outcome(nso.SERIES_LOCKED, retry=True)
 
     assert _flag(manager, series_id) == NEW_ROW and model.prompts == [] and hardcover.asked == []
+
+
+def test_a_write_that_finds_the_table_locked_gives_up_within_seconds_and_for_good(
+    manager, queued, hardcover, model, monkeypatch
+):
+    """The apply starts while the model answers. Without the limit the task would hold one of the
+    service's seven connections until the apply is over; here it holds the lock for 30 s."""
+    _add_book(monkeypatch, "Guards! Guards!", "Terry Pratchett", DISCWORLD)
+    ((series_id, _reader),) = queued
+    apply = manager.engine.connect()
+    release = threading.Timer(30, apply.rollback)
+    model.meanwhile = lambda: apply.execute(text("LOCK TABLE series IN SHARE ROW EXCLUSIVE MODE"))
+    started = time.monotonic()
+    release.start()
+    try:
+        response = _deliver(queued[0])
+        waited = time.monotonic() - started
+    finally:
+        release.cancel()
+        apply.rollback()
+        apply.close()
+
+    # Two waits of `service.SERIES_LOCK_WAIT`, 3 s: the write's, and the release's after it.
+    assert waited < 20
+    said = {"series_id": series_id, "status": nso.NOT_STORED, "reason": "OperationalError"}
+    assert (response.status_code, response.json()) == (200, said)
+    matters, decided_by, decided, reason, evidence = _flag(manager, series_id)
+    assert (matters, decided_by, decided, reason) == (True, None, False, None)
+    assert order.without_claim(evidence) is None and _holder(evidence) is not None
+    # Its claim is left. Delivered again it asks nothing; the operator's report still can.
+    assert _deliver(queued[0], retry_count=1).json()["status"] == nso.BEING_ASKED
+    assert len(model.prompts) == 1 and _usage(manager) == [ONE_CALL]
 
 
 # --- once ---------------------------------------------------------------------------------------------------
@@ -381,7 +418,6 @@ def test_two_workers_at_once_ask_one_question(manager, queued, hardcover, model,
     try:
         assert asking.wait(timeout=30)
         assert nso.decide(series_id, db_manager=manager) == nso.Outcome(nso.BEING_ASKED)
-        assert nso.decide(series_id, db_manager=manager, redelivered=True) == nso.Outcome(nso.BEING_ASKED, retry=True)
     finally:
         answer_now.set()
         thread.join(timeout=30)
@@ -401,11 +437,33 @@ def test_a_reviewed_ruling_applies_while_the_model_is_answering_and_wins(
     applied: list[int] = []
     model.meanwhile = lambda: applied.append(_apply(tmp_path, "ruling.json"))
 
-    assert _deliver(queued[0]).status_code == 503
+    assert _deliver(queued[0]).json()["status"] == nso.CHANGED_MEANWHILE
 
     assert applied == [0]
     assert _flag(manager, series_id) == (True, OWNER, True, "Mine.", {"owner": {"value": "on", "reason": "Mine."}})
     assert _deliver(queued[0], retry_count=1).json()["status"] == nso.ALREADY_DECIDED
+
+
+def test_a_series_the_owner_cleared_waits_for_his_report(manager, queued, hardcover, model, monkeypatch, tmp_path):
+    """He undid the decision on purpose: a new book must not bring another one unreviewed."""
+    _add_book(monkeypatch, "Guards! Guards!", "Terry Pratchett", DISCWORLD)
+    ((series_id, _reader),) = queued
+    assert _deliver(queued[0]).json()["status"] == nso.DECIDED
+    _dry_run(tmp_path, "clear.json", "--rulings-only", "--set-order", series_id, "clear", "I want to see it again.")
+    assert _apply(tmp_path, "clear.json") == 0
+    cleared = _flag(manager, series_id)
+    assert cleared[:4] == NEW_ROW[:4] and set(cleared[4]) == {order.CLEARED_AT}
+
+    _add_book(monkeypatch, "Mort", "Terry Pratchett", {**DISCWORLD, "position": 4, "details": "4"})
+    assert len(queued) == 1
+    assert _deliver(queued[0], retry_count=1).json()["status"] == nso.CLEARED
+    assert _flag(manager, series_id) == cleared and len(model.prompts) == 1
+
+    report = _dry_run(tmp_path, "review.json")
+    assert [(token[0], token[1]) for token in report["operations"]] == [(tool.SET_ORDER, series_id)]
+    assert _flag(manager, series_id) == cleared, "nothing is decided before he approves the report"
+    assert _apply(tmp_path, "review.json") == 0
+    assert _flag(manager, series_id)[:3] == (False, DATA, True)
 
 
 # --- the claim's SQL ------------------------------------------------------------------------------------------
