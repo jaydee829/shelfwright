@@ -354,7 +354,7 @@ later day does too, unless it was cleared.
 | `decided` | decided by the rule or the scout | done |
 | `for_owner` | both answers kept, order matters, listed for the owner (`reason` says why) | done |
 | `hardcover_unavailable`, `series_locked` | as it was; the scout was not asked | comes back, at most five times |
-| `gave_up` | as it was; `reason` is what the last run met | done |
+| `gave_up` | as it was; `reason` is what the last run met (none: the runs before it crashed) | done |
 | `no_valid_answer`, `scout_failed` | as it was | done: a task asks once |
 | `not_stored` | as it was: the answer could not be written (`reason`: the kind of error) | done |
 | `changed_meanwhile` | as someone else left it (a ruling, a clear, a Hardcover id) | done |
