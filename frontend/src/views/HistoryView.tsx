@@ -400,7 +400,10 @@ export default function HistoryView() {
           </button>
         )}
       </div>
-      <UnsavedLine listed={awaitingResults ? null : new Set(items.map((h) => h.id))} />
+      <UnsavedLine
+        listed={awaitingResults ? null : new Set(items.map((h) => h.id))}
+        onRetry={() => heading.current?.focus({ preventScroll: true })}
+      />
       {input.trim() === '' && (
         <RatingLines
           counts={shelf.data.counts}

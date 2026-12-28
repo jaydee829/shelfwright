@@ -25,6 +25,8 @@ export interface RatingState {
   undone: boolean
   /** Given on the rating screen, which has its own words for what happened. */
   fromScreen: boolean
+  /** The reader has been told that the entry is gone. */
+  told?: boolean
 }
 
 export interface RatingApi {
@@ -91,7 +93,18 @@ export class RatingStore {
     return [...this.#states.values()].filter((s) => s.status === 'failed')
   }
 
+  /** Ratings lost because the entry was deleted elsewhere, until the reader has been told. */
+  lost(): RatingState[] {
+    return [...this.#states.values()].filter((s) => s.status === 'gone' && !s.skipped && !s.told)
+  }
+
+  /** The reader has been told of these lost ratings; without `ids`, of all. */
+  told(ids?: string[]): void {
+    for (const s of this.lost()) if (!ids || ids.includes(s.entry.id)) this.#set(s.entry.id, { ...s, told: true })
+  }
+
   rate(entry: HistoryItem, value: number | null, { fromScreen = false, undoing = false } = {}): void {
+    if (!fromScreen) this.told()
     const job = this.#job(entry)
     const now = this.#states.get(entry.id)
     // After a failure the choice on show never reached the server: Undo goes back past it.
@@ -167,8 +180,9 @@ export class RatingStore {
 
   /** Rows the server sent. A save that had settled before they were asked for (`since`) is older
    *  than they are, so where they differ the rows are right: the rating was changed on another
-   *  device or in another tab. */
-  absorb(rows: HistoryItem[], since: number): void {
+   *  device or in another tab. `toAsk`: the rows are the books still to ask about, so one that was
+   *  skipped here has been rated since, and the rating cleared. Other rows say nothing of skips. */
+  absorb(rows: HistoryItem[], since: number, toAsk = false): void {
     for (const row of rows) {
       const state = this.#states.get(row.id)
       const job = this.#jobs.get(row.id)
@@ -180,7 +194,7 @@ export class RatingStore {
           this.#set(row.id, { ...state, status: 'idle', undo: undefined })
         continue
       }
-      if (row.rating === state.value) continue
+      if (row.rating === state.value && !(toAsk && state.skipped)) continue
       if (this.lastId === row.id) this.lastId = null
       this.#set(row.id, {
         ...state, value: row.rating, skipped: false, status: 'idle', undo: undefined, undone: false,

@@ -36,6 +36,11 @@ export default function RatingsProvider({ children }: { children: ReactNode }) {
     if (!rating) ratings.store.setVisitRated(0)
   }, [rating, ratings])
 
+  // A book deleted elsewhere is named on one visit to History, not again on the next.
+  useEffect(() => {
+    if (pathname === '/history') return () => ratings.store.told()
+  }, [pathname, ratings])
+
   return (
     <RatingsContext value={ratings}>
       {children}
