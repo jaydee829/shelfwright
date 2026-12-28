@@ -42,7 +42,8 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
     provider can cache. They and their hashes are unchanged.
   - The turn plan reads the clock once per turn (`TurnPlan.today`), so a process that runs for days
     tells the right day and a turn that runs past midnight keeps to one.
-- **Time zone**: the server's date, in production UTC. The app does not know the reader's zone, and the
+- **Time zone, as first fixed** (the next change below made it the reader's own date in the web chat): the
+  server's date, in production UTC. The app did not know the reader's zone, and the
   chat's two history tools refuse a date after the server's, so telling a later one would make "today" an
   error. (So do adding a book by hand and editing the history; the To Read page allows one day more.)
   - West of UTC it is tomorrow's date from the late afternoon on: from 16:00 in winter and 17:00 in summer
@@ -65,6 +66,11 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
   - **One case gets worse**: "I finished it last night", said in the morning east of UTC. The server's date
     happened to be the reader's yesterday; counting back from it goes one day too far.
+- **Then, the reader's own date**: the browser sends its time zone's name with each chat message, and the
+  turn runs on the date there (`core/reader_date.py`), for both agents and as the history tools' default
+  and upper limit. All nine rows of the table are then right. Without a zone, or with an unknown one, the
+  server's date holds as above. The history edit page takes one day more than the server's date, as the
+  To Read page did: it sends an entry's date back unchanged, and would have refused this morning's read.
 - **Residual**: no paid run has shown yet that the searches now name the right year. The Analyst and the
   Critic are not told the date. The Claude command-line chat's Explorer gets it only if its Librarian
   passes it on. The eval cannot check the year: its records keep the Explorer's search queries only as a

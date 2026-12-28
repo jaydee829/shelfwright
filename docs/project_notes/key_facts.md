@@ -1073,6 +1073,23 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   searches gained is only in `TurnResult.brief.searches`, because the trace shows what the model typed.
 - The eval does not know the switch yet, and the command-line Claude backend ignores it.
 
+## The date a chat turn runs on (2026-12-28)
+- **One date per turn**, read when the turn is planned (`TurnPlan.today`), and one function that gives it:
+  `core.turn_context.get_today()`. The Librarian and the Explorer are told it, and `add_book_to_history` and
+  `update_reading_status` take it for today: their default, and the latest date they accept.
+- **In the web chat it is the reader's own.** The browser sends its zone's name with each message
+  (`time_zone` in `POST /api/chat`), and `core/reader_date.py` turns it into a date. Only the date goes on:
+  the name is not kept, stored or logged, because it says roughly where the reader is.
+- **Otherwise it is the server's** (UTC in production): no zone sent, an unknown one, the command line, the
+  eval, the one-shot backends.
+- **The zone database** comes with the Debian base image and with the `tzdata` package, which only `dagster`
+  brings in. Without either, every zone would be unknown and every reader back on the server's date, with
+  no error.
+- **Still on the server's or the UTC date**: the two-year re-read rule; the times `recall_pitches` and
+  `get_to_read_list` return (they carry their offset); the "re-read" mark of a chat card, which a book
+  misses when it is pitched on the morning it was logged, east of UTC; and adding a book by hand, whose form
+  starts on the UTC date and whose route refuses a later one.
+
 ## Genre search (ADR-112, GH #334)
 - **Switch**: `CHAT_GENRE_SEARCH=on`, which counts only with `CHAT_READER_PROFILE=on`
   (`switches.genre_search_on()`). Off by default; production does not set it. On: the search tools take

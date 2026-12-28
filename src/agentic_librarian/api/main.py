@@ -38,7 +38,7 @@ from agentic_librarian.api.to_read import router as to_read_router
 from agentic_librarian.api.tropes import ranked_tropes as _ranked_tropes
 from agentic_librarian.chat import backend, stream, transcript, turn
 from agentic_librarian.chat.backend import ChatConversation, TurnRequest
-from agentic_librarian.core import budgets, tiers, usage
+from agentic_librarian.core import budgets, reader_date, tiers, usage
 from agentic_librarian.core.formats import CANONICAL_FORMATS, canonical_format
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.db.get_or_create import get_or_create
@@ -300,7 +300,9 @@ class HistoryUpdate(BaseModel):
     @field_validator("date_completed")
     @classmethod
     def _not_future(cls, v: date | None) -> date | None:
-        if v is not None and v > date.today():
+        # Not the server's own date: the chat logs a read on the reader's, and the edit form sends an
+        # entry's date back unchanged.
+        if v is not None and v > to_read_api.latest_today():
             raise ValueError("date_completed cannot be in the future")
         return v
 
@@ -532,12 +534,14 @@ def chat(
     user: AuthenticatedUser = Depends(get_current_user),  # noqa: B008
     message: str = Body(..., embed=True),
     conversation_id: UUID | None = Body(None, embed=True),  # noqa: B008
+    time_zone: str | None = Body(None, embed=True),
 ):
     """One chat turn as an SSE stream. `conversation_id` is the conversation the client is
     showing (GH #264); the turn goes there while it is the reader's most recent and not
     expired; into the reader's newest conversation when the id is an older one of theirs and
     the newest is active (`moved`); otherwise into a new conversation. The stream's first
-    event says which."""
+    event says which. `time_zone` is the name of the client's zone, which gives the turn the
+    reader's own date; without it, or with an unknown one, the turn has the server's."""
     max_chars = tiers.chat_message_max_chars()
     if len(message) > max_chars:
         raise HTTPException(
@@ -548,7 +552,7 @@ def chat(
     if not allowed:
         # Must reject BEFORE the StreamingResponse exists — SSE cannot carry an HTTP 429.
         raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
-    plan = turn.plan_turn(user.id, continue_conversation=conversation_id)
+    plan = turn.plan_turn(user.id, continue_conversation=conversation_id, today=reader_date.today_in(time_zone))
     prior = None
     if plan.ctx.moved:
         # The thread the turn was moved into, with its book rows, for the opening event. A failure

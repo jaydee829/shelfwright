@@ -28,8 +28,9 @@ one the catalog holds.
 And, with CHAT_AGENT_BRIEF on, it carries the turn's brief (GH #182, chat/brief.py): what the
 helper agents are told by code. None in every other turn.
 
-And it carries the turn's date, so that the Explorer is told the day the Librarian was told, also
-in a turn that runs past midnight.
+And it carries the turn's date, the reader's own when their browser named its time zone
+(core/reader_date.py): the Explorer is told the day the Librarian was told, and the history tools
+go by it, also in a turn that runs past midnight.
 """
 
 from __future__ import annotations
@@ -121,11 +122,10 @@ def get_reader_message() -> str | None:
 
 
 def get_today() -> date:
-    """The date the agents are told: the running turn's, or the clock's outside a turn.
+    """What "today" is to the agents and to the history tools: the running turn's date, or the
+    server's outside a turn (in production the UTC one).
 
-    The server's own date, which in production is the UTC one: the app does not know the reader's
-    time zone, and the history tools refuse a date after the server's. Any later date told here,
-    the reader's own included, would be a "today" the tools call the future.
+    One function for both, so that the tools never call the day the Librarian was told the future.
     """
     return current_today.get() or date.today()
 

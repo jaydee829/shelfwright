@@ -11,8 +11,9 @@ to know which provider is behind a turn:
 2. Tools from one source: the tools a model may call come from one shared definition, not a
    per-provider copy, so a provider cannot drift from the others.
 3. Usage: every model call is metered into the same usage rows, whichever provider made it.
-4. Turn context: ``run_turn`` sets the reader, conversation and turn ContextVars before it
-   opens the backend (the request carries no turn id), and the backend runs every tool,
+4. Turn context: ``run_turn`` sets the reader, conversation, turn and date ContextVars before it
+   opens the backend (the request carries no turn id, and the history tools take the turn's
+   date for today), and the backend runs every tool,
    sub-agents' tools and parallel calls included, in a context that inherits them. Three of
    them are mutable: the turn's note of the cards it will move when its reply is stored
    (``core.turn_context.pending_moves``, GH #293) is a dict the tools write to and

@@ -68,7 +68,7 @@ def _thread_note(conversation_id: UUID, today: date) -> tuple[str, tuple[dict, .
         return build_note(None, today), ()
 
 
-def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> TurnPlan:
+def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None, today: date | None = None) -> TurnPlan:
     """Pick the conversation this turn goes into and build this turn's app note.
 
     Args:
@@ -80,11 +80,13 @@ def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> Tu
             The transcript decides whether the named conversation may still take the turn
             (`transcript.continue_conversation`); when it may not, the plan's
             `ctx.started_new` is True.
+        today: The reader's own date, when the client told enough to know it; the server's when
+            None. The agents are told it, and the history tools take it for today.
 
     Returns:
         The plan for one turn, with a fresh turn id.
     """
-    today = get_today()
+    today = today or get_today()
     with as_user(user_id):
         if continue_conversation is None:
             ctx = transcript.get_or_create_active_conversation()

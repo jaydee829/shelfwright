@@ -310,14 +310,13 @@ def test_the_claude_one_shot_tells_its_explorer_the_date(monkeypatch) -> None:
 
 @pytest.fixture
 def logged(monkeypatch: pytest.MonkeyPatch) -> list[date]:
-    """The day each read was logged on. The tools' clock is the one the agents' date comes from."""
+    """The day each read was logged on. The tools go by the date the agents are told."""
     days: list[date] = []
 
     def add_read_event(_work_id: object, *, completed: date, **_rest: object) -> dict:
         days.append(completed)
         return {"read_number": 1, "already_logged": False, "title": "Emberwing"}
 
-    monkeypatch.setattr(server, "date", Clock)
     monkeypatch.setattr(server, "get_required_user_id", lambda: USER)
     monkeypatch.setattr(server.two_phase, "enrich_fast", lambda *_args: ("work-1", False))
     monkeypatch.setattr(server.two_phase, "find_existing_work", lambda *_args: "work-1")
