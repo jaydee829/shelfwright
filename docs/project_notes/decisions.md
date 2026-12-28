@@ -7256,6 +7256,12 @@ Numbering: ADR-109 is the highest on main when written (PR #328); open PRs hold 
   find both.
 - The merge line a candidate list proposes picks a survivor by a fixed rule (Hardcover's row,
   else more works, else the lower id); the owner may write the line the other way round.
+- A merge chain cannot be extended at its head once applied: after "B into C", a new "A into B"
+  is refused (it names the row to keep through a merged id). The owner writes "A into C".
+- A `remove` of a work from the kept row drops the merged row's link of that work whatever its
+  source, also when the `remove` line is older than the merge. An operator's link is dropped too
+  when the line that wrote it is no longer in the file (while it is, the file is refused for two
+  lines about one link). The dry run names the `remove` line (`dropped_by`); nothing else warns.
 
 ### ADR-111: Whether a series' order matters is decided once per series by a data rule and a scout, through a reviewed report; the owner rules where they disagree (2026-12-26)
 

@@ -222,12 +222,20 @@ residuals). After a merge, a line that names the merged row (by row id or Hardco
   the other row. To rule on the survivor, name it by its own id.
 
 Merge lines that lead back to where they started (`merge A into B` with `merge B into A`)
-refuse the file, and so does a new merge line naming the row to keep through a merged id. Two
+refuse the file, and so does a new merge line naming the row to keep through a merged id. That
+is what happens to a chain extended at its head after it was applied: with `merge B into C`
+applied, a new line `merge A into B` is refused, because B now lives on in C. Write `merge A
+into C` instead. Extending it at its tail (`merge C into D`) needs nothing special. Two
 lines about one work's link to one row (`set`, `remove` or `link`) refuse the file, even when
 they agree, compared by the row each reaches once the file's merges are planned (an old `set`
 of the merged row and a new `link` to the survivor, say): the error names both lines; keep
 one. A `remove` of a work from the row a merge KEEPS wins over that merge: the merged row's
-link of that work is dropped, not moved in (`dropped_by` on the merge's link entry). The
+link of that work is dropped, not moved in (`dropped_by` on the merge's link entry). This
+holds for a `remove` line that has stood in the file for long too, and for every link, whatever
+its source. A link you wrote yourself is safe only while its `link` or `set` line is still in
+the file: the file is then refused for two lines about one link. With that line gone, the link
+is dropped like any other. So before adding a merge, look for `remove` lines naming the row it
+keeps, and read the dry run's `dropped_by` entries. The
 whole file is planned before any source is asked.
 
 ### B2. Dry run (read-only, asks no source)
