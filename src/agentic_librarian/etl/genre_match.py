@@ -16,7 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
 from agentic_librarian.etl.tag_cleaning import mapped_genres
@@ -141,3 +141,41 @@ def asked_genres(value: object) -> tuple[AskedGenre, ...]:
         genre = _asked(spelled, whole)
         asked.setdefault((genre.keys or genre.spelled, genre.passed_over), genre)
     return tuple(asked.values())
+
+
+def _words(text: str) -> str:
+    """`text` as words between spaces, so that a name is found only as whole words."""
+    return f" {' '.join(re.findall('[0-9a-z]+', text.lower()))} "
+
+
+def _named(text: str) -> list[str]:
+    """What a text says a kind of book by: its own words, and the genre the maps store it as."""
+    return [words for name in (text, *mapped_genres(text)) if (words := _words(name)).strip()]
+
+
+def without_avoided(wanted: object, avoided: Sequence[str]) -> tuple[object, tuple[str, ...]]:
+    """Leave out the wanted genres that name something the reader wants to avoid (GH #182).
+
+    A genre is one of them when its name stands in an exclusion as whole words ("Fantasy" in "high
+    fantasy setting"), or a whole exclusion in its name ("romance" in "Fantasy Romance").
+
+    Args:
+        wanted: The model-supplied genres, read as `asked_genres` reads them.
+        avoided: The search's exclusions.
+
+    Returns:
+        The genres to look for, ``wanted`` itself when none is left out, and those left out.
+    """
+    exclusions = [words for text in avoided for words in _named(text)]
+    kept: list[object] = []
+    dropped: list[str] = []
+    for entry in wanted if isinstance(wanted, (list, tuple)) else [wanted]:
+        genres = asked_genres(entry)
+        named = [g for g in genres if any(n in e or e in n for n in _named(g.spelled) for e in exclusions)]
+        if named:
+            dropped.extend(genre.spelled for genre in named)
+            # One passed over beside another genre would be looked for once it stands alone.
+            kept.extend(genre.spelled for genre in genres if genre not in named and not genre.passed_over)
+        else:
+            kept.append(entry)
+    return (kept if dropped else wanted), tuple(dropped)

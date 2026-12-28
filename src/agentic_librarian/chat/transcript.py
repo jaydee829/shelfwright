@@ -360,6 +360,12 @@ def thread_note(conversation_id: UUID) -> str:
     """The app note for the next turn of this conversation (chat/thread_note.py): the
     books pitched in it and what the reader did, marking what changed since the Librarian
     last replied. "" for a conversation with no pitches."""
+    return build_note(thread_items(conversation_id))
+
+
+def thread_items(conversation_id: UUID) -> list[dict]:
+    """What the app note is made of (pitches.service.thread_state). The turn's brief lists the
+    same books (chat/brief.py)."""
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
         last_reply_at = session.execute(
@@ -373,5 +379,4 @@ def thread_note(conversation_id: UUID) -> str:
             .order_by(Message.created_at.desc(), Message.id.desc())
             .limit(1)
         ).scalar_one_or_none()
-        items = pitches.thread_state(session, user_id=user_id, conversation_id=conversation_id, since=last_reply_at)
-    return build_note(items)
+        return pitches.thread_state(session, user_id=user_id, conversation_id=conversation_id, since=last_reply_at)

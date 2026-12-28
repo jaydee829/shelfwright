@@ -12,7 +12,13 @@ import logging
 import pytest
 
 from agentic_librarian.etl import genre_match, tag_maps
-from agentic_librarian.etl.genre_match import MAX_ASKED_GENRES, NOT_A_KIND, asked_genres, genre_key
+from agentic_librarian.etl.genre_match import (
+    MAX_ASKED_GENRES,
+    NOT_A_KIND,
+    asked_genres,
+    genre_key,
+    without_avoided,
+)
 from agentic_librarian.etl.tag_cleaning import clean_genres
 
 
@@ -256,3 +262,54 @@ def test_a_text_longer_than_any_genre_is_never_looked_for() -> None:
 def test_a_deeply_nested_text_does_not_fail_the_search(depth: int) -> None:
     nested = "[" * depth + '"History"' + "]" * depth
     assert [genre.keys for genre in asked_genres(nested)] == [("history",)]
+
+
+# --- a kind the reader wants to avoid (GH #182) ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("wanted", "exclusion"),
+    [
+        ("Fantasy", "high fantasy setting"),
+        ("Fantasy", "FANTASY"),
+        ("Science Fiction", "hard science-fiction ideas"),
+        ("Sci-Fi", "science fiction"),
+        ("Science Fiction", "sci-fi"),
+        ("Fantasy Romance", "romance"),
+        ("Dark Academia", "Dark"),
+    ],
+)
+def test_a_genre_and_an_exclusion_that_name_one_kind_are_told(wanted: str, exclusion: str) -> None:
+    """The genre's name in the exclusion, or the whole exclusion in the genre's name."""
+    assert without_avoided([wanted, "Travel"], ["gore", exclusion]) == (["Travel"], (wanted,))
+
+
+@pytest.mark.parametrize(
+    ("wanted", "exclusion"),
+    [
+        ("Fantasy", "phantasy elements"),
+        ("War", "warm tone"),
+        ("Science Fiction", "literary fiction"),
+        ("History", "historical setting"),
+        ("Epic Fantasy", "high fantasy setting"),  # a limit of the rule: neither name is in the other
+        ("Fantasy", ""),
+        ("Fantasy", "奇幻"),
+    ],
+)
+def test_other_genres_stay_as_they_were_given(wanted: str, exclusion: str) -> None:
+    given = [wanted]
+    kept, dropped = without_avoided(given, [exclusion])
+    assert kept is given and dropped == ()
+
+
+def test_of_an_entry_that_names_several_genres_the_others_stay() -> None:
+    assert without_avoided(["Fantasy/History", "Horror/War"], ["fantasy"]) == (["History", "Horror/War"], ("Fantasy",))
+    assert without_avoided('["Fantasy", "History"]', ["fantasy"]) == (["History"], ("Fantasy",))
+    assert without_avoided("Fantasy", ["fantasy"]) == ([], ("Fantasy",))
+    # Fiction was passed over beside a genre that says more; left alone it would lift every novel.
+    assert without_avoided(["Fiction, Fantasy"], ["fantasy"]) == ([], ("Fantasy",))
+
+
+@pytest.mark.parametrize("wanted", [None, [], 5, [None, 3]])
+def test_what_names_no_genre_is_left_alone(wanted: object) -> None:
+    assert without_avoided(wanted, ["fantasy"]) == (wanted, ())

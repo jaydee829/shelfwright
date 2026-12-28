@@ -6,8 +6,8 @@ adds the Claude harness to `HARNESSES`. Item numbers are appendix H's.
 
 Items 1 and 2 run with `CHAT_READER_PROFILE` off and on (GH #258), and on together with
 `CHAT_GENRE_SEARCH` (GH #334): the switches change the agents' tools and instructions, so a
-backend must follow them in each position. Every other item runs with both off, as production
-does.
+backend must follow them in each position. Item 14 runs with `CHAT_AGENT_BRIEF` on (GH #182).
+Every other item runs with all of them off.
 """
 
 from __future__ import annotations
@@ -22,12 +22,16 @@ from uuid import UUID
 
 import pytest
 
-from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING
+from agentic_librarian.agents import candidates
+from agentic_librarian.agents.switches import AGENT_BRIEF_SETTING, GENRE_SEARCH_SETTING, READER_PROFILE_SETTING
 from agentic_librarian.agents.tool_registry import WebSearchSpec, agent_tools, declaration
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError, TurnRequest
+from agentic_librarian.chat.brief import BLOCK_FOOTER, BLOCK_HEADER
 from agentic_librarian.chat.thread_note import compose_agent_message
 from agentic_librarian.core import usage as usage_mod
+from agentic_librarian.mcp import server
 from test.unit.chat_conformance import (
+    ANALYST_ANSWER,
     BLOCK,
     CONVERSATION,
     FOREVER,
@@ -435,6 +439,73 @@ def test_13_close_twice_is_harmless(harness: BackendHarness) -> None:
     conversation = asyncio.run(harness.backend().open(request))
     conversation.close()
     conversation.close()
+
+
+def test_14_the_helpers_are_told_the_turns_facts_and_the_critic_searches_within_them(
+    harness: BackendHarness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """GH #182, rule 6 of the contract. The tools are the shared ones, so the catalog search is
+    faked below them, where every backend's calls end up."""
+    monkeypatch.setenv(AGENT_BRIEF_SETTING, "on")
+    book = {"id": "11111111-aaaa-4aaa-8aaa-000000000001", "title": "The Lantern Keeper", "authors": ["A. Writer"]}
+    left_out: dict[str, tuple] = {}
+
+    def search_catalog(targets, _styles=None, _limit=10, exclude_tropes=None, exclude_styles=None, *_rest):
+        left_out[targets[0]] = (exclude_tropes, exclude_styles)
+        return server.CatalogSearch(rows=[dict(book)], unknown_genres=[])
+
+    monkeypatch.setattr(server, "search_catalog", search_catalog)
+    monkeypatch.setattr(candidates, "get_excluded_work_ids", lambda: set())
+    monkeypatch.setattr(candidates, "get_read_status", lambda _ids: {})
+    librarians = {"target_tropes": ["librarian"], "exclude_tropes": ["love triangle"], "exclude_styles": ["Bleak"]}
+    harness.script(
+        "Librarian",
+        [
+            CallTools((("Analyst", {"request": "gentle"}),), 10, 1),
+            CallTools((("get_recommendation_candidates", librarians),), 10, 1),
+            CallTools((("Critic", {"request": "rank"}), ("Explorer", {"request": "new ones"})), 10, 1),
+            Reply(REPLY, 10, 1),
+        ],
+    )
+    harness.script("Analyst", [Reply(ANALYST_ANSWER, 10, 1)])
+    harness.script(
+        "Critic",
+        [
+            CallTools((("search_internal_database", {"target_tropes": ["critic 1"]}),), 10, 1),
+            CallTools(
+                (("get_recommendation_candidates", {"target_tropes": ["critic 2"], "exclude_tropes": ["gore"]}),), 10, 1
+            ),
+            Reply("1. The Lantern Keeper", 10, 1),
+        ],
+    )
+    harness.script("Explorer", [Reply("[]", 10, 1)])
+
+    outcome = _turn(harness)
+
+    assert outcome.error is None and outcome.reply == REPLY
+    asked = {}
+    for call in harness.received():
+        asked.setdefault(call.agent, call.contents[-1][1][-1])  # what its first call ends with
+    assert asked["Analyst"] == "gentle"  # nothing was offered in this chat yet
+    for helper, request, told in (
+        ("Critic", "rank", ("Looking for: found family", book["id"])),
+        ("Explorer", "new ones", ()),
+    ):
+        assert asked[helper].startswith(f"{request}\n\n{BLOCK_HEADER}\n"), helper
+        assert asked[helper].endswith(f"\n{BLOCK_FOOTER}"), helper
+        for fact in (MESSAGE, "love triangle; Bleak", *told):
+            assert fact in asked[helper], (helper, fact)
+    assert left_out == {
+        "librarian": (["love triangle"], ["Bleak"]),
+        "critic 1": (["love triangle"], ["Bleak"]),
+        "critic 2": (["gore", "love triangle"], ["Bleak"]),
+    }
+    # The Librarian is not told that anything was added to what it wrote.
+    librarian = [
+        part for r in harness.received() if r.agent == "Librarian" for _, parts in r.contents for part in parts
+    ]
+    assert not [part for part in librarian if BLOCK_HEADER in part]
+    assert all(BLOCK_HEADER not in content for _, _, content, _ in outcome.stored)
 
 
 def test_the_shared_conformance_module_loads_no_adk() -> None:

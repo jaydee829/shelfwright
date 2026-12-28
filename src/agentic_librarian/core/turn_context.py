@@ -24,6 +24,9 @@ And it carries the books its searches found (GH #182). The Librarian often names
 Critic by its title alone, and get_work_details may then open the one book of this turn that
 has it. Only this turn's: a book from the web that the catalog lacks can share its title with
 one the catalog holds.
+
+And, with CHAT_AGENT_BRIEF on, it carries the turn's brief (GH #182, chat/brief.py): what the
+helper agents are told by code. None in every other turn.
 """
 
 from __future__ import annotations
@@ -31,8 +34,11 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import NamedTuple
+from typing import TYPE_CHECKING, NamedTuple
 from uuid import UUID
+
+if TYPE_CHECKING:
+    from agentic_librarian.chat.brief import Brief
 
 current_conversation_id: ContextVar[UUID | None] = ContextVar("current_conversation_id", default=None)
 current_turn_id: ContextVar[UUID | None] = ContextVar("current_turn_id", default=None)
@@ -59,25 +65,35 @@ class FoundBook(NamedTuple):
 # Shared by reference as the moves are. A list, only ever appended to, because calls of one turn
 # can overlap: reading it while another thread adds a book is safe, which it is not for a dict.
 current_found_books: ContextVar[list[FoundBook] | None] = ContextVar("current_found_books", default=None)
+# Shared by reference as well: the Librarian's tools and callbacks fill it, the Critic's read it.
+current_brief: ContextVar[Brief | None] = ContextVar("current_brief", default=None)
 
 
 @contextmanager
-def as_turn(conversation_id: UUID | None, turn_id: UUID | None, reader_message: str | None = None) -> Iterator[None]:
+def as_turn(
+    conversation_id: UUID | None,
+    turn_id: UUID | None,
+    reader_message: str | None = None,
+    brief: Brief | None = None,
+) -> Iterator[None]:
     """Run a block as one chat turn of one conversation.
 
     Args:
         conversation_id: The conversation the turn belongs to.
         turn_id: The turn's id.
         reader_message: The reader's own text of this turn, without the app note.
+        brief: The turn's brief; None when the turn keeps none.
     """
     conversation_token = current_conversation_id.set(conversation_id)
     turn_token = current_turn_id.set(turn_id)
     message_token = current_reader_message.set(reader_message)
     moves_token = current_pending_moves.set({})
     found_token = current_found_books.set([])
+    brief_token = current_brief.set(brief)
     try:
         yield
     finally:
+        current_brief.reset(brief_token)
         current_found_books.reset(found_token)
         current_pending_moves.reset(moves_token)
         current_reader_message.reset(message_token)

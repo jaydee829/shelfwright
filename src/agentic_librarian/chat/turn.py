@@ -13,9 +13,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
+from agentic_librarian.agents import switches
 from agentic_librarian.chat import transcript
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, Opener, Route, TurnRequest
-from agentic_librarian.chat.thread_note import compose_agent_message
+from agentic_librarian.chat.brief import Brief
+from agentic_librarian.chat.thread_note import build_note, compose_agent_message
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import as_user
 
@@ -24,32 +26,43 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class TurnPlan:
-    """What a turn needs before it runs: its conversation, the app note, its id, and its route."""
+    """What a turn needs before it runs: its conversation, the app note, its id, and its route.
+
+    With CHAT_AGENT_BRIEF on (GH #182), also the books the app note is made of, for the brief."""
 
     ctx: transcript.TurnContext
     note: str
     turn_id: UUID
     route: Route = GEMINI_APP_ROUTE
+    offered: tuple[dict, ...] = ()
 
 
 @dataclass(frozen=True)
 class TurnResult:
-    """A finished turn: the reply, the book rows it presented, and the ids it ran under."""
+    """A finished turn: the reply, the book rows it presented, and the ids it ran under.
+
+    `brief` is what code told the helpers from and added to the Critic's searches (chat/brief.py),
+    for the eval: a trace shows only what the model typed. None with CHAT_AGENT_BRIEF off."""
 
     reply: str
     items: list[dict]
     conversation_id: UUID
     turn_id: UUID
+    brief: Brief | None = None
 
 
-def _thread_note(conversation_id: UUID) -> str:
-    """The app note for this turn, failing open: without it the Librarian only loses sight
-    of taps and earlier work ids for one turn, which is better than refusing the turn."""
+def _thread_note(conversation_id: UUID) -> tuple[str, tuple[dict, ...]]:
+    """The app note for this turn and, with CHAT_AGENT_BRIEF on, the books it is made of. Failing
+    open: without them the agents only lose sight of taps and earlier work ids for one turn, which
+    is better than refusing the turn."""
     try:
-        return transcript.thread_note(conversation_id)
+        if switches.agent_brief_on():
+            items = transcript.thread_items(conversation_id)
+            return build_note(items), tuple(items)
+        return transcript.thread_note(conversation_id), ()
     except Exception:  # noqa: BLE001 - the budgets.chat_turn_allowed precedent
         logger.warning("could not build the app note; sending the turn without it", exc_info=True)
-        return ""
+        return "", ()
 
 
 def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> TurnPlan:
@@ -73,11 +86,11 @@ def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> Tu
             ctx = transcript.get_or_create_active_conversation()
         else:
             ctx = transcript.continue_conversation(continue_conversation)
-        note = _thread_note(ctx.conversation_id)
+        note, offered = _thread_note(ctx.conversation_id)
     # One id per turn (GH #163): the pitches the Librarian makes in this turn and the stored
     # assistant message both carry it, which is what ties book rows to a reply.
     # Every turn runs on Gemini on the app's key until routing exists (GH #190).
-    return TurnPlan(ctx=ctx, note=note, turn_id=uuid4(), route=GEMINI_APP_ROUTE)
+    return TurnPlan(ctx=ctx, note=note, turn_id=uuid4(), route=GEMINI_APP_ROUTE, offered=offered)
 
 
 async def run_turn(
@@ -108,16 +121,21 @@ async def run_turn(
         on_event: Receives the mesh's live activity as `(kind, detail)`.
 
     Returns:
-        The reply and the book rows the turn presented. A failure collecting the rows runs
-        after the reply is stored and costs only the rows (a reload shows them).
+        The reply and the book rows the turn presented, and its brief if it kept one. A failure
+        collecting the rows runs after the reply is stored and costs only the rows (a reload shows
+        them).
 
     Raises:
         Exception: Whatever opening, sending or storing raised. Nothing is stored when the
             send fails.
     """
     conv = None
+    brief = Brief(offered=plan.offered) if switches.agent_brief_on() else None
     try:
-        with as_user(user_id), as_turn(plan.ctx.conversation_id, plan.turn_id, reader_message=message):
+        with (
+            as_user(user_id),
+            as_turn(plan.ctx.conversation_id, plan.turn_id, reader_message=message, brief=brief),
+        ):
             # Opened here, not by the caller, so the open runs inside the event loop, not the
             # sync endpoint frame.
             # session_id = conversation_id.hex so usage rows (keyed off the ADK session uuid)
@@ -142,7 +160,9 @@ async def run_turn(
                 items = await asyncio.to_thread(transcript.turn_recommendations, plan.turn_id)
             except Exception:  # noqa: BLE001 - the reply is stored; rows reappear on reload
                 logger.warning("could not collect the turn's recommendations", exc_info=True)
-        return TurnResult(reply=reply, items=items, conversation_id=plan.ctx.conversation_id, turn_id=plan.turn_id)
+        return TurnResult(
+            reply=reply, items=items, conversation_id=plan.ctx.conversation_id, turn_id=plan.turn_id, brief=brief
+        )
     finally:
         if conv is not None:
             conv.close()

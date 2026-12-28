@@ -18,6 +18,10 @@ READER_PROFILE_SETTING = "CHAT_READER_PROFILE"
 # On, together with the reader profile: the catalog search can be asked for genres, and the
 # Analyst names them from the profile's rated genres (GH #334, ADR-112).
 GENRE_SEARCH_SETTING = "CHAT_GENRE_SEARCH"
+# On: code adds a block of the turn's own facts to every request the Librarian hands a helper, and
+# the Critic's searches also leave out what the Librarian's left out (GH #182, ADR-116). It stands
+# alone, except that not moving up a genre the reader asked to avoid needs genre search too.
+AGENT_BRIEF_SETTING = "CHAT_AGENT_BRIEF"
 
 
 def switched_on(setting: str) -> bool:
@@ -37,3 +41,8 @@ def genre_search_on() -> bool:
     the Analyst sees no genres to choose from (the owner's decision, 2026-12-26).
     """
     return reader_profile_on() and switched_on(GENRE_SEARCH_SETTING)
+
+
+def agent_brief_on() -> bool:
+    """Whether the helpers are told the turn's facts by code (``CHAT_AGENT_BRIEF=on``)."""
+    return switched_on(AGENT_BRIEF_SETTING)
