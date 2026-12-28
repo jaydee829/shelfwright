@@ -7978,3 +7978,117 @@ this code, no model called:
   switch off, equal byte for byte (what the models were sent, declarations, search arguments, usage rows,
   stored messages, log lines); the replay and the count of the genre rule. CI only:
   `test_agent_brief_db.py`. No model was called, nor the Interactions API itself.
+
+### ADR-118: Behind `CHAT_SERIES_ORDER`, a book past the reader's next volume of a series whose order matters is refused as a pick, by one function that places any number of books in their series; the switch is off by default (2026-12-28)
+
+Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-115 and open PR #350 ADR-117.
+
+**Context:**
+- GH #300, the part of slice (b) of `docs/superpowers/specs/2026-12-23-series-and-position-design.md` that
+  does not depend on the redesign of the agents
+  (`docs/superpowers/specs/2026-12-28-agent-jobs-design.md`). The owner, on how strict: "So strict then?
+  I agree with that. Books farther on can be mentioned as part of a justification, but shouldn't be offered
+  as a recommendation." On a book in several series: "it's an OR as opposed to an AND."
+- The catalog holds each book's series and position (ADR-104, ADR-105) and, since 2026-12-27, whether each
+  series' order matters (ADR-111). Nothing read them for a reader.
+- The Librarian's and the Critic's instructions already say never to offer a later volume. 18% of recorded
+  picks are one (below).
+
+**Decision:**
+- **The reader's place** is `series/place.py`. `places(rows, work_ids)` is pure; `read_places` feeds it with
+  one statement for any number of books. For a series whose order matters:
+  - *read*: the main volumes of the books the reader has finished, by work id and link, never by title. A
+    main volume is a whole position of 1 or more. An omnibus counts for every whole number in its range.
+  - *next*: the volume after the highest one read; 1 when none is read.
+  - *ahead*: a main volume past *next*. An omnibus is ahead when the first main volume it holds is.
+  - A series nobody has ruled on is stored as "order matters" and treated so. One whose order does not
+    matter has no next volume and never objects.
+- **The presenting tool enforces it** (`mcp/server.py`): a fourth refusal, `later_volume`. One series in
+  which the book is ahead is enough. Nothing is recorded for a refused pick: no pitch, no place under the
+  reply, and a Not for me on it stays.
+  - `reader_asked` lifts it only when the reader wrote the title, by the check that lifts `already_read`
+    (`names_title`).
+  - It reads the pick's work id. A reason may name a later volume.
+  - A To Read entry does not lift it, as it does not lift `already_read`. The entry is not touched.
+  - It is asked last, so a pick that was refused before keeps its reason: with the switch on, the only
+    picks that change are ones that would have been presented.
+  - **A book the reader has finished is never refused by it,** by the tool's own matcher (same title,
+    shared author). By the links alone it can look ahead, when the copy they read has no series link.
+- **Which series the message names** when several refuse: the smallest, unless only a larger one has a next
+  volume that may itself be offered. This differs from the design, which says the smallest. The owner has
+  ruled 13 umbrella series "order matters" whose parts are ordered too. The smallest alone would send the
+  model to the first book of a part, which the umbrella refuses in turn.
+- **No going round in a circle.** Every message ends in a way on that does not need the next volume: "a
+  different book". A next volume the catalog lacks is to be looked up, and given up on if it is not found.
+  One that is held back itself (two numberings of the same books) is named and not suggested.
+- **The reader's word against the history.** The message says "by their reading history", and that a reader
+  who has read further is to be offered to have those books logged. It does not tell the model to log them:
+  that would make a history write a way past the refusal.
+- **The switch.** `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. On,
+  the Librarian holds another function under the same tool name, as genre search does: the same body with
+  the rule on. Its description is the old one with a paragraph added, which gives the reason's name, what
+  the message holds, what lifts it, and that a reply or a reason may mention a later volume. No instruction
+  file, parameter or other tool differs, in any position of the other switches.
+- **Cost:** one more statement for a presenting call, whatever the number of books, inside the session the
+  tool already holds. For a later volume sent with `reader_asked`, also the conversation (once a call) and
+  that book's sibling titles, as `already_read` reads them. Off, nothing more.
+
+**For the redesign:** `read_places(session, user_id=..., work_ids=...)` gives each book's places, smallest
+series first: name, position, size, whether order matters, the highest volume read, the next volume (number,
+work id, title, and whether another series holds it back), `is_next` and `ahead`. `refusing(places)` gives
+the series that holds a book back, whose `next` is the book to put in its place.
+
+**Alternatives considered:**
+- Reading the switch inside the tool: the mesh and the registry could then disagree with what the tool does.
+- One statement for the books' links and one for the reads: the one statement also brings the next volume's
+  work and shows whether another series holds that one back.
+- Asking whether the next volume is dismissed or was pitched lately, so as not to suggest it: more
+  statements, to save a second refusal that says "a different book" itself.
+- The candidate search, the agents' new tool and the prompts: replaced by the redesign. The scorer: a later PR.
+
+**What it would have done to recorded picks** (2026-12-28; no model, no run, no production). The rule as built
+was run over the picks of 1,438 recorded cases of the 14 made-up readers (local MLflow, 2026-12-15 to 26, all
+configurations), with the catalog snapshot of 2026-12-26 and the order decisions applied to production on
+2026-12-27. The two real readers' cases were not opened. The local template database has no series tables.
+
+| | Picks | |
+|---|---|---|
+| Presented | 3,394 | |
+| Not in the snapshot, so not judged | 349 | |
+| **Would be refused** | **599** | 18% of all; 20% of the 3,045 judged |
+| of these, the reader has read nothing of the series | 483 | 81% |
+| of these, the next volume is in the catalog | 440 | 73% |
+| Were the reader's next volume in at least one series | 510 | |
+
+- 469 of the 1,269 turns with picks (37%) had one; in 26 every pick was one. The share is 17% to
+  21% of picks in every configuration but the smallest, which has 26 picks.
+- They are 65 books of 40 series: Rivers of London 157 and The Murderbot Diaries 131, then Skyward, The Last
+  Horizon, The Dresden Files and Children of Time. The cases repeat, so this is not 599 separate findings; 42
+  of the 49 pairs of reader and case with picks had at least one.
+- No book that a case expects would be refused. 19 of them were sent with `reader_asked` though the reader had
+  not written the title.
+- No refusal names a next volume that is held back itself. For a reader who has read nothing, seven series have
+  an opener that a larger series holds back (Wax & Wayne by The Mistborn Saga, for one), six by the owner's
+  rulings and Shift, in Silo, by the scout's. The larger one's opener may be offered each time, or is missing
+  from the catalog.
+- Limits: a book logged at any point of a turn counts as read for all of it, and what the model would do after
+  a refusal cannot be replayed.
+
+**Consequences / residuals (named limits):**
+- Nothing changes for readers until the switch is set. The eval does not know it yet, so a configuration
+  cannot set it, and a run with it in its environment would use it unrecorded.
+- **The search still offers later volumes.** Until the redesign, the model meets the rule only when it
+  presents, and a refusal costs it one more call.
+- **A read without a series link does not count**, a duplicate work or an omnibus logged under its first
+  novel. The volume after it is then refused, and the message names a volume the reader has read.
+- **A book being read now is not finished,** so the volume after it is refused until it is. "What comes after
+  the one I'm reading?" gets the book they are reading. Put to the owner on the PR.
+- A compilation whose range is not stored counts for its first volume alone.
+- A number that a series skips is still the next volume, and the catalog does not hold it.
+- **A wrong position or a wrong order flag refuses wrongly.** The message names what the catalog believes, and
+  the reader can write the title.
+- A read logged in the same moment as the presenting call may be missed; the call can be repeated.
+- `log_suggestion` (one-shot pipeline), `save_to_read` and the command-line Claude backend do not apply it.
+- Executed locally: the pure rule, the tool with a mocked session, the declarations in four positions of the
+  other switches, and one mutant for each clause of the rule. The statement was compiled locally and runs in
+  CI only (`test_later_volume_db.py`, `test_user_isolation.py`). No model was called.
