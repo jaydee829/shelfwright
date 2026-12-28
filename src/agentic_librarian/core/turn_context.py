@@ -19,6 +19,11 @@ The tool notes the move here instead, and chat/transcript.py makes it in the tra
 that stores the reply. The note lives only as long as the turn; a turn that dies takes it
 along, which is the point. The book rows themselves still come from the database alone
 (ADR-071): this holds where a row will go, never what is shown.
+
+And it carries the books its searches found (GH #182). The Librarian often names a book to the
+Critic by its title alone, and get_work_details may then open the one book of this turn that
+has it. Only this turn's: a book from the web that the catalog lacks can share its title with
+one the catalog holds.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import NamedTuple
 from uuid import UUID
 
 current_conversation_id: ContextVar[UUID | None] = ContextVar("current_conversation_id", default=None)
@@ -35,6 +41,19 @@ current_reader_message: ContextVar[str | None] = ContextVar("current_reader_mess
 # every context copied from the turn's frame (asyncio.to_thread, tasks), so a tool thread
 # writes where the turn reads.
 current_pending_moves: ContextVar[dict[UUID, int | None] | None] = ContextVar("current_pending_moves", default=None)
+
+
+class FoundBook(NamedTuple):
+    """A catalog book a search of the running turn returned, or a title was resolved to."""
+
+    work_id: str
+    title: str
+    authors: tuple[str, ...]
+
+
+# Shared by reference as the moves are. A list, only ever appended to, because calls of one turn
+# can overlap: reading it while another thread adds a book is safe, which it is not for a dict.
+current_found_books: ContextVar[list[FoundBook] | None] = ContextVar("current_found_books", default=None)
 
 
 @contextmanager
@@ -50,9 +69,11 @@ def as_turn(conversation_id: UUID | None, turn_id: UUID | None, reader_message: 
     turn_token = current_turn_id.set(turn_id)
     message_token = current_reader_message.set(reader_message)
     moves_token = current_pending_moves.set({})
+    found_token = current_found_books.set([])
     try:
         yield
     finally:
+        current_found_books.reset(found_token)
         current_pending_moves.reset(moves_token)
         current_reader_message.reset(message_token)
         current_turn_id.reset(turn_token)
@@ -77,3 +98,12 @@ def pending_moves() -> dict[UUID, int | None] | None:
         The turn's own dict, to read and to write; None outside a turn.
     """
     return current_pending_moves.get()
+
+
+def found_books() -> list[FoundBook] | None:
+    """The books found so far in the running turn, whichever agent looked (GH #182).
+
+    Returns:
+        The turn's own list, to read and to append to; None outside a turn.
+    """
+    return current_found_books.get()

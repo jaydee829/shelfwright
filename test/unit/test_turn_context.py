@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from agentic_librarian.agents.services import make_async_tool
 from agentic_librarian.core import turn_context
-from agentic_librarian.core.turn_context import as_turn, get_turn
+from agentic_librarian.core.turn_context import FoundBook, as_turn, get_turn
 
 
 def test_get_turn_outside_a_turn_is_none_and_never_raises():
@@ -139,3 +139,71 @@ def test_concurrent_turns_keep_their_own_pending_moves():
         return await asyncio.gather(*(_one(p) for p in pitch_ids))
 
     assert asyncio.run(_all()) == [{p: 0} for p in pitch_ids]
+
+
+# GH #182: the books the turn's searches found, so that one of them can be opened by its title.
+
+
+def _book(title: str) -> FoundBook:
+    return FoundBook(work_id=str(uuid4()), title=title, authors=("Someone",))
+
+
+def test_found_books_outside_a_turn_is_none():
+    assert turn_context.found_books() is None
+
+
+def test_each_turn_has_its_own_found_books_and_they_end_with_it():
+    book = _book("The Return")
+    with as_turn(uuid4(), uuid4()):
+        outer = turn_context.found_books()
+        assert outer == []
+        outer.append(book)
+        with as_turn(uuid4(), uuid4()):
+            assert turn_context.found_books() == []
+        assert turn_context.found_books() is outer
+        assert outer == [book]
+    assert turn_context.found_books() is None
+    with as_turn(uuid4(), uuid4()):
+        assert turn_context.found_books() == []
+
+
+def test_found_books_end_with_a_turn_that_fails():
+    try:
+        with as_turn(uuid4(), uuid4()):
+            turn_context.found_books().append(_book("The Return"))
+            raise ValueError("boom")
+    except ValueError:
+        pass
+    assert turn_context.found_books() is None
+
+
+def test_a_book_noted_in_one_tool_thread_is_seen_by_a_later_one_and_by_another_task():
+    """The Librarian's search runs in one thread, the Critic's look-up in another, inside a
+    nested run with a context of its own: both must hold the turn's own list."""
+    book = _book("The Return")
+    note = make_async_tool(lambda: turn_context.found_books().append(book))
+    read = make_async_tool(lambda: list(turn_context.found_books()))
+
+    async def _inside():
+        with as_turn(uuid4(), uuid4()):
+            await asyncio.create_task(note())
+            return await asyncio.create_task(read())
+
+    assert asyncio.run(_inside()) == [book]
+
+
+def test_concurrent_turns_keep_their_own_found_books():
+    books = [_book(f"Book {n}") for n in range(5)]
+    note = make_async_tool(lambda book: turn_context.found_books().append(book))
+    all_noted = asyncio.Barrier(len(books))
+
+    async def _one(book):
+        with as_turn(uuid4(), uuid4()):
+            await note(book)
+            await all_noted.wait()  # every turn has written before any of them reads
+            return await make_async_tool(lambda: list(turn_context.found_books()))()
+
+    async def _all():
+        return await asyncio.gather(*(_one(book) for book in books))
+
+    assert asyncio.run(_all()) == [[book] for book in books]

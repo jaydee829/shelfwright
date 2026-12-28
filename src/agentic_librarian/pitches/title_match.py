@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections import Counter
 from collections.abc import Iterable
 from itertools import islice
 from typing import NamedTuple
@@ -370,3 +371,53 @@ def names_title(texts: Iterable[object], catalog: object, siblings: Iterable[obj
 def titles_match(given: object, catalog: object) -> bool:
     """Whether `given` names the work titled `catalog` at all (`match_strength`)."""
     return match_strength(given, catalog) != NO_MATCH
+
+
+# --- is this the title of that one book, with or without its author? (GH #182) -----------------
+#
+# Used to open a book by its title. The checks above compare a title with a book whose id came
+# along; here the title is all there is, so it is stricter: only a series label the catalog
+# title carries itself and a subtitle that names no volume may differ. A cut at a colon or at any
+# bracket, as `match_strength` makes, would take "Dune" for "Dune: House Atreides".
+
+_KIND_SUBTITLE = r"a (?:novel|memoir|thriller)"
+_KIND_AT_END = re.compile(rf" {_KIND_SUBTITLE}$")
+_KIND_AT_START = re.compile(rf"^{_KIND_SUBTITLE}(?: |$)")
+_IS_NUMBER = re.compile(rf"^{_NUMBER}$")
+
+
+def _is_author(words: list[str], authors: Iterable[object]) -> bool:
+    """Whether `words` are all taken from the names of `authors`, each at most as often as it
+    stands there, and name somebody: an initial alone may be a volume number ("Vicious V")."""
+    names = Counter(word for author in authors for word in _fold(author, strip_article=False).split())
+    if Counter(words) - names:
+        return False
+    return any(len(word) > 1 and not _IS_NUMBER.match(word) for word in words)
+
+
+def is_title_of(given: object, catalog: object, authors: Iterable[object] = ()) -> bool:
+    """Whether `given` is the title of the book titled `catalog`, alone or followed by its author:
+    "Title", "Title by Author", "Title - Author", "Title (Author)", "title_author".
+
+    Args:
+        given: What the model sent for the book.
+        catalog: The book's title.
+        authors: The names of the people credited on the book.
+
+    Returns:
+        False when anything else follows the title, whoever it may be about, and for a blank,
+        over-long or non-string title on either side.
+    """
+    if not isinstance(given, str) or not isinstance(catalog, str):
+        return False
+    if len(given) > MAX_TITLE_CHARS or len(catalog) > MAX_TITLE_CHARS:
+        return False
+    asked, credited = fold_title(given), list(authors)
+    for title in (catalog, without_series_label(catalog)):
+        name = _KIND_AT_END.sub("", fold_title(title))
+        if not name or not f"{asked} ".startswith(f"{name} "):
+            continue
+        rest = _KIND_AT_START.sub("", asked[len(name) + 1 :]).split()
+        if not rest or _is_author(rest[1:] if rest[0] == "by" else rest, credited):
+            return True
+    return False
