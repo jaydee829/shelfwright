@@ -359,7 +359,10 @@ class LibrarianAgent(LlmAgent):
             instruction = ADK_LIBRARIAN_INSTRUCTION
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         look_up_tool = FunctionTool(make_async_tool(enrich_and_persist_work))
-        presenting = present_recommendations_in_order if switches.series_order_on() else present_recommendations
+        if switches.series_order_on():
+            presenting_tool = FunctionTool(make_async_tool(present_recommendations_in_order))
+        else:
+            presenting_tool = FunctionTool(make_async_tool(present_recommendations))
         around_tools: dict[str, Any] = {}
         if switches.agent_brief_on():
             candidates_tool = _wrapped(candidates_tool, brief.librarians_search)
@@ -385,7 +388,7 @@ class LibrarianAgent(LlmAgent):
                 look_up_tool,
                 FunctionTool(make_async_tool(update_reading_status)),
                 FunctionTool(make_async_tool(update_suggestion_status)),
-                FunctionTool(make_async_tool(presenting)),
+                presenting_tool,
                 FunctionTool(make_async_tool(recall_pitches)),
                 FunctionTool(make_async_tool(save_to_read)),
                 FunctionTool(make_async_tool(get_to_read_list)),
