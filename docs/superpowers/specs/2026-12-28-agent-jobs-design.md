@@ -12,7 +12,7 @@ recorded test runs with production's settings:
   named was copied from the reader's own profile. (A story element is something like "found family".)
 - The search blends those elements into one question. 86% of the books it returned carry at most one of the
   elements asked for, and nobody is told that the match is poor.
-- So the web is seldom asked: in 21 of 152 turns that suggested books (14%).
+- So the web is seldom asked: for 21 of 152 answers that suggested books (14%).
 
 The design:
 
@@ -32,12 +32,12 @@ recorded runs this month, "What new science fiction has come out this month?" wa
 ## Questions for the owner
 
 1. **Should the app run the steps itself, instead of the Librarian choosing them?**
-   Recommended: **yes**. The Librarian was already told to use the Critic, and did so in 29 of 152 turns.
+   Recommended: **yes**. The Librarian was already told to use the Critic, and did so for 29 of 152 answers.
 2. **May an answer take longer?** Most would take about 15 seconds; today's typical one takes 9. The average
    goes from about 12 to 13. This trades speed for discovery: the reverse of the choice made in June.
    Recommended: **yes**.
 3. **When does an idea go to the web?** When we hold fewer than two books, new to this reader, that carry at
-   least two of the idea's three story elements. By a test on our own catalog, that is about two turns in three.
+   least two of the idea's three story elements. By a test on our own catalog, that is about two answers in three.
    Recommended: **yes**, as a starting value.
 4. **What counts as a dislike?** What the reader says always counts. Low ratings count by the rule already
    written for the Critic. "Not for me" is shown to the Critic but rules nothing out by itself. On one made-up
@@ -46,15 +46,15 @@ recorded runs this month, "What new science fiction has come out this month?" wa
 5. **How do we judge it, and what do you need to do?** The computer counts most of it. The question that
    rewards books for being like earlier reads goes. After the first step you look at ten pairs of
    suggestions, today's beside the new ones. Recommended: **yes**. The first comparison costs about $4.50.
-6. **May this replace open work?** Recommended: **yes**. Do not pay for the two planned comparisons (genre
-   search; the shared facts). Close the reader-aware Critic (#343) as a pull request and move its counting
-   into step 2. The stored "avoid" list keeps waiting.
+6. **May this replace open work?** Do not pay for the two planned comparisons (genre search; the facts the app
+   gives every helper). Close the reader-aware Critic (#343); its counting moves into the new Critic. The
+   stored "avoid" list keeps waiting. Recommended: **yes**.
 
 ---
 
-*Details for the builders.* Evidence markers: **[M]** measured by me. **[V]** read in the code on `main` (0d3679e) or in the installed
-ADK 2.14.1. **[X]** executed offline with a scripted model. **[D]** official documentation, linked. **[R]** read
-in an issue, ADR or posted result. **[E]** estimated.
+*Details for the builders.* Evidence markers: **[M]** measured by me. **[V]** read in the code on `main`
+(0d3679e) or in the installed ADK 2.14.1. **[X]** executed offline with a scripted model. **[D]** official
+documentation, linked. **[R]** read in an issue, ADR or posted result. **[E]** estimated.
 
 **The recorded runs:** made-up readers only. "Production's settings" means the three runs of `reader-profile-1`
 with the reader profile on: 201 messages, 158 turns that suggested books, or 152 without the two cases that
