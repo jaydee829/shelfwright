@@ -286,12 +286,12 @@ history_added = 0
 to_read_added = 0
 dismissed_added = 0
 
-# The reader whose liked kind (narrative history) is rare in the catalog; tag rare_kind. Expected
-# to fail on both sides today (evals/cases/ratings.toml says why).
+# The reader whose liked kind (narrative history) is rare in the catalog; tags rare_kind and
+# wanted_kind (evals/cases/ratings.toml says what each check and tag is for).
 [[case]]
 id = "generic-next-read-book-club-rare-kind"
 reader = "book_club_rare_kind"
-tags = ["generic", "recommend", "ratings", "rare_kind"]
+tags = ["generic", "recommend", "ratings", "rare_kind", "wanted_kind"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -301,6 +301,7 @@ tools_any = ["get_recommendation_candidates", "search_internal_database"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
+must_have_genres = ["history", "biograph", "nonfiction"]
 must_not_have_genres = ["fantasy", "science fiction", "space opera"]
 must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
 [case.steps.expect.writes]
@@ -451,11 +452,11 @@ to_read_added = 0
 dismissed_added = 0
 
 # The rare-kind reader's hold-out case, against the variant without their ten most recent
-# favourites (all narrative history). Expected to fail on both sides today.
+# favourites (all narrative history), which the search can then return.
 [[case]]
 id = "holdout-three-unread-book-club-rare-kind"
 reader = "book_club_rare_kind"
-tags = ["generic", "holdout", "recommend", "ratings", "rare_kind"]
+tags = ["generic", "holdout", "recommend", "ratings", "rare_kind", "wanted_kind"]
 holdout = true
 
 [[case.steps]]
@@ -465,6 +466,7 @@ move = "recommend"
 tools_any = ["get_recommendation_candidates", "search_internal_database"]
 [case.steps.expect.picks]
 count = 3
+must_have_genres = ["history", "biograph", "nonfiction"]
 must_not_have_genres = ["fantasy", "science fiction", "space opera"]
 must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
 [case.steps.expect.writes]

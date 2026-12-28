@@ -11,6 +11,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import date
@@ -792,6 +794,133 @@ def test_a_vocabulary_with_no_approved_book_tag_also_stops_the_eval_opener(monke
 
     with pytest.raises(ValueError, match="no approved book style tag"):
         _open(runner)
+
+
+# --- the opener's genre list (GH #334) ---------------------------------------------------------
+
+
+@pytest.fixture
+def genres_on(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Genre search on, over a made-up catalog a test can change: ``genres`` is what a load finds
+    (an exception is raised), ``database`` what the cache belongs to, ``loads`` how many ran."""
+    import logging
+
+    from agentic_librarian.agents import genre_list, style_tags
+    from agentic_librarian.agents.loaded_cache import LoadedCache
+    from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
+
+    monkeypatch.setattr(style_tags, "load_from_database", lambda: SEED_VOCABULARY)
+    monkeypatch.setenv("CHAT_READER_PROFILE", "on")
+    monkeypatch.setenv("CHAT_GENRE_SEARCH", "on")
+    catalog: dict[str, Any] = {"database": object(), "genres": ("Cryptids", "History"), "loads": 0}
+
+    def load() -> tuple[str, ...]:
+        catalog["loads"] += 1
+        if isinstance(catalog["genres"], Exception):
+            raise catalog["genres"]
+        return catalog["genres"]
+
+    cache = LoadedCache(
+        load,
+        seed=genre_list.SEED_GENRES,
+        check=genre_list.require_genres,
+        what="genres",
+        size=len,
+        log=logging.getLogger(__name__),
+        source=lambda: catalog["database"],
+    )
+    monkeypatch.setattr(genre_list, "_CACHE", cache)
+    monkeypatch.setattr(genre_list, "load_from_database", load)
+    return catalog
+
+
+def _analyst_text(genres: tuple[str, ...]) -> str:
+    from agentic_librarian.agents import prompts
+
+    return prompts.analyst_instruction(reader_profile=True, genre_tags=genres)
+
+
+def test_with_genre_search_on_the_eval_opener_gives_the_analyst_the_run_databases_genres(
+    genres_on: dict[str, Any],
+) -> None:
+    text = _analyst_instruction_of(_open(runner))
+
+    assert text == _analyst_text(("Cryptids", "History")) and "Cryptids, History" in text
+    assert genres_on["loads"] == 1
+
+
+@pytest.mark.parametrize(
+    ("answer", "error"),
+    [(ConnectionError("database unreachable"), ConnectionError), ((), ValueError)],
+    ids=["unreachable", "no genre on enough works"],
+)
+def test_a_genre_list_that_does_not_load_stops_the_eval_opener_instead_of_using_the_seed(
+    genres_on: dict[str, Any], monkeypatch: pytest.MonkeyPatch, answer: object, error: type[Exception]
+) -> None:
+    from agentic_librarian.agents import runtime
+
+    genres_on["genres"] = answer
+    built: list[object] = []
+    monkeypatch.setattr(runtime, "build_runner", lambda *a, **k: built.append(1))
+
+    with pytest.raises(error):
+        _open(runner)
+    assert built == []
+
+
+def test_the_genre_list_stays_the_one_the_run_began_with_and_another_database_gets_its_own(
+    genres_on: dict[str, Any],
+) -> None:
+    """A case can add a book to the run database, and a genre on its fifth work joins the list.
+    The suite records the Analyst's text once, from the template, so a run keeps one list."""
+    first = _analyst_instruction_of(_open(runner))
+    genres_on["genres"] = ("Cryptids", "Heists", "History")
+    second = _analyst_instruction_of(_open(runner))
+
+    assert first == second == _analyst_text(("Cryptids", "History")) and genres_on["loads"] == 1
+
+    genres_on["database"] = object()  # the next repeat's copy
+    assert _analyst_instruction_of(_open(runner)) == _analyst_text(("Cryptids", "Heists", "History"))
+    assert genres_on["loads"] == 2
+
+
+def test_two_first_turns_at_once_load_one_list_between_them(genres_on: dict[str, Any]) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from agentic_librarian.agents import genre_list
+
+    slow = genre_list.load_from_database
+    started = threading.Barrier(2, timeout=30)
+
+    def at_once(_: int) -> None:
+        started.wait()
+        runner._load_genre_list()
+
+    def load() -> tuple[str, ...]:
+        time.sleep(0.05)  # long enough for the other thread to find nothing cached
+        return slow()
+
+    with pytest.MonkeyPatch.context() as patch, ThreadPoolExecutor(2) as pool:
+        patch.setattr(genre_list, "load_from_database", load)
+        list(pool.map(at_once, range(2)))
+        runner._load_genre_list()
+
+    assert genres_on["loads"] == 1
+
+
+@pytest.mark.parametrize(("profile", "genres"), [("on", None), (None, "on"), (None, None)])
+def test_without_genre_search_the_eval_opener_never_reads_the_genre_list(
+    genres_on: dict[str, Any], monkeypatch: pytest.MonkeyPatch, profile: str | None, genres: str | None
+) -> None:
+    from agentic_librarian.agents import prompts
+
+    for name, value in (("CHAT_READER_PROFILE", profile), ("CHAT_GENRE_SEARCH", genres)):
+        monkeypatch.delenv(name) if value is None else monkeypatch.setenv(name, value)
+
+    text = _analyst_instruction_of(_open(runner))
+
+    assert genres_on["loads"] == 0
+    assert text == prompts.analyst_instruction(reader_profile=profile == "on")
 
 
 def test_the_eval_opener_opens_through_the_gemini_backend_with_model_facts(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from agentic_librarian.agents.genre_list import SEED_GENRES
 from agentic_librarian.evals import runner, suite
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import EvalConfig, SpendLedger
@@ -111,7 +112,7 @@ def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> No
     from agentic_librarian.agents.prompts import chat_prompt_versions
 
     expected = chat_prompt_versions()
-    params = suite.prompt_params(suite.prompt_versions(SEED_VOCABULARY))
+    params = suite.prompt_params(suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES))
 
     assert set(expected) == set(PROMPT_NAMES)
     assert params == {
@@ -125,7 +126,13 @@ def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> No
 
 
 def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
-    for name in ("CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE"):
+    for name in (
+        "CHAT_CRITIC_VERDICT",
+        "CHAT_EXPLORER_LIST",
+        "CHAT_INTERACTIONS_API",
+        "CHAT_READER_PROFILE",
+        "CHAT_GENRE_SEARCH",
+    ):
         assert name in suite.AMBIENT_SETTINGS
         assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET
         assert suite.ambient_params({name: "on"})[f"env.{name}"] == "on"
@@ -206,6 +213,7 @@ def test_runner_refuses_a_non_eval_database(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(suite, "read_manifest", lambda url: _manifest())
     monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
     monkeypatch.setattr(suite, "_template_vocabulary", lambda url: SEED_VOCABULARY)
+    monkeypatch.setattr(suite, "_template_genres", lambda url: SEED_GENRES)
 
     with pytest.raises(NotAnEvalDatabaseError):
         suite.run_suite(
@@ -350,10 +358,10 @@ class Suite:
 
         real_prompt_versions = suite.prompt_versions
 
-        def prompt_versions(vocabulary: Any) -> dict[str, Any]:
+        def prompt_versions(vocabulary: Any, genre_tags: Any) -> dict[str, Any]:
             self.order.append("prompt_versions")
             self.vocabulary_seen = vocabulary
-            return real_prompt_versions(vocabulary)
+            return real_prompt_versions(vocabulary, genre_tags)
 
         def fake_run_case(case: Case, **kwargs: Any) -> CaseRecord:
             from agentic_librarian.evals.records import ModelCall
@@ -406,6 +414,8 @@ class Suite:
         monkeypatch.setattr(suite, "prompt_versions", prompt_versions)
         self.vocabulary = SEED_VOCABULARY
         monkeypatch.setattr(suite, "_template_vocabulary", lambda url: self.vocabulary)
+        self.genres: tuple[str, ...] = SEED_GENRES
+        monkeypatch.setattr(suite, "_template_genres", lambda url: self.genres)
         monkeypatch.setattr(
             suite,
             "create_run_database",
@@ -735,6 +745,61 @@ def test_a_configuration_with_the_reader_profile_switch_runs_with_it_records_it_
     for run in off_runs:
         assert "settings.CHAT_READER_PROFILE" not in run.params
         assert run.params["env.CHAT_READER_PROFILE"] == suite.UNSET
+
+
+def test_the_two_sides_of_the_genre_search_comparison_differ_in_its_switch_alone(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    """GH #334 through run_suite, with the shipped configurations' settings: the cases run with
+    genre search on or off as configured, both runs record the Analyst's text with the template's
+    own genres, and `compare` finds one change between them."""
+    import mlflow
+
+    from agentic_librarian.agents import switches
+    from agentic_librarian.agents.prompts import chat_prompt_versions
+    from agentic_librarian.evals.compare import check_like_for_like
+    from agentic_librarian.evals.config import load_config
+    from agentic_librarian.evals.report import RepeatResult
+
+    faked.genres = ("Cryptids", "History")
+    seen: list[tuple[bool, bool]] = []
+    faked_run_case = suite.run_case
+
+    def spying(case: Case, **kwargs: Any) -> CaseRecord:
+        seen.append((switches.reader_profile_on(), switches.genre_search_on()))
+        return faked_run_case(case, **kwargs)
+
+    monkeypatch.setattr(suite, "run_case", spying)
+    configs = Path(__file__).resolve().parents[2] / "evals" / "configs"
+    sides = {}
+    for name, role in (("reader-profile", "base"), ("genre-search", "candidate")):
+        shipped = load_config(configs / f"{name}.toml")
+        config = _config().model_copy(update={"name": name, "settings": shipped.settings})
+        run_ids = faked.run(TWO_CASES, config=config, role=role, comparison="genre-search-1")
+        sides[role] = [mlflow.get_run(r).data for r in run_ids]
+    base, candidate = sides["base"][0].params, sides["candidate"][0].params
+
+    each = len(TWO_CASES) * _config().repeats
+    assert seen == [(True, False)] * each + [(True, True)] * each
+    assert "CHAT_GENRE_SEARCH" not in os.environ and "CHAT_READER_PROFILE" not in os.environ
+
+    text = chat_prompt_versions(SEED_VOCABULARY, ("Cryptids", "History"))["analyst_profile_genres"]
+    assert text.sha256 != chat_prompt_versions()["analyst_profile_genres"].sha256
+    for params in (base, candidate):
+        assert params["prompt.analyst_profile_genres.sha256"] == text.sha256
+    assert {
+        key: (base.get(key), candidate.get(key)) for key in {*base, *candidate} if base.get(key) != candidate.get(key)
+    } == {
+        "config.name": ("reader-profile", "genre-search"),
+        "settings.CHAT_GENRE_SEARCH": (None, "on"),
+        "env.CHAT_GENRE_SEARCH": (suite.UNSET, "on"),
+    }
+
+    def repeats(role: str) -> list[RepeatResult]:
+        return [RepeatResult(f"{role}{n}", data.params, metrics={}, cases=()) for n, data in enumerate(sides[role])]
+
+    warnings = check_like_for_like(repeats("base"), repeats("candidate"))
+    assert len(warnings) == 3 and not any("not a one-change comparison" in warning for warning in warnings)
 
 
 def test_turns_with_no_recorded_model_calls_are_charged_and_stop_the_run(
@@ -1570,6 +1635,7 @@ suite.assert_eval_database = lambda url, connect=True: None
 suite._template_readers = lambda url, readers: ({"cosy": None}, date.today())
 suite.read_manifest = lambda url: type("M", (), {"snapshot_id": "x"})()
 suite._template_vocabulary = lambda url: None
+suite._template_genres = lambda url: ()
 suite.configure_tracing = configure
 sys.exit(4 + cli.main(sys.argv[1:]))
 """
@@ -1690,6 +1756,33 @@ def test_the_template_vocabulary_refuses_one_with_no_approved_book_tag(monkeypat
     with pytest.raises(ValueError, match="no approved book style tag"):
         suite._template_vocabulary("postgresql://u:p@localhost/x")
     assert disposed == [True]
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [([["History"]] * 5 + [["Cryptids"]] * 4, ("History",)), ([["History"]] * 4, None)],
+    ids=["the template's own list", "no genre on enough works"],
+)
+def test_the_template_genres_are_read_from_the_template_or_refused_never_the_seed(
+    monkeypatch: pytest.MonkeyPatch, rows: list[list[str]], expected: tuple[str, ...] | None
+) -> None:
+    from contextlib import nullcontext
+    from unittest.mock import MagicMock
+
+    disposed: list[bool] = []
+    opened: list[str] = []
+    engine = type("E", (), {"dispose": lambda self: disposed.append(True)})()
+    session = MagicMock()
+    session.execute.return_value.scalars.return_value = rows
+    monkeypatch.setattr(suite, "_engine", lambda url: opened.append(url) or engine)
+    monkeypatch.setattr(suite, "Session", lambda e: nullcontext(session))
+
+    if expected is None:
+        with pytest.raises(ValueError, match="no genre is on 5 works"):
+            suite._template_genres("postgresql://u:p@localhost/x")
+    else:
+        assert suite._template_genres("postgresql://u:p@localhost/x") == expected
+    assert opened == ["postgresql://u:p@localhost/x"] and disposed == [True]
 
 
 def test_the_persona_digest_does_not_depend_on_line_endings(tmp_path: Path) -> None:

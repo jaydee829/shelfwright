@@ -623,6 +623,24 @@ Three points of slice 1 differ from the text above. ADR-112 describes the result
    because the tags come from outside sources and the list goes into an instruction. All 71 names
    of the seed remain.
 
+### As built: the eval's side (ADR-113)
+
+Three points of "How it is measured" below differ. No run has been made.
+
+1. **`must_have_genres` asks for most of the picks, not for one,** and a pick with an unwanted genre
+   does not count. With the reader profile on and no genre search, one pick of the kind is there in 6
+   of 9 recorded repeats of the three cases, and most picks are in 3. A second scorer counts the
+   share.
+2. **Three more cases from the same reader.** The row of the three alone would have had no interval:
+   a comparison gives none under five paired cases. The estimate is $8.95 a side, $17.89 for both.
+3. **It came after slice 1, not before.**
+
+Replaying recorded searches on the template also showed two limits this design does not name.
+ADR-113 has the numbers.
+- "0 times the factor is 0" (under "The style arm") means that in a search that also names styles no
+  wanted book passes one that carries them all. A kind that is rare among those books stays out.
+- A liked genre can lift books of a kind the reader rated low, when they carry both.
+
 ## Slice 2: the Critic judges fit to the reader
 
 ### The division of roles

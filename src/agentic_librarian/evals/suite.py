@@ -272,7 +272,7 @@ def _environment_restored(names: Sequence[str], held: Callable[[], bool] = _noth
 PROMPT_ARTIFACT_DIR = "prompts"
 
 
-def prompt_versions(vocabulary: Any) -> dict[str, Any]:
+def prompt_versions(vocabulary: Any, genre_tags: Sequence[str]) -> dict[str, Any]:
     """The chat prompts as the web chat renders them (``agents.prompts.chat_prompt_versions``).
 
     Imported here, not at module load, so it runs after ``configure_tracing``.
@@ -281,10 +281,13 @@ def prompt_versions(vocabulary: Any) -> dict[str, Any]:
         vocabulary: The style vocabulary the run's database holds. The Analyst's prompt lists
             its approved tags (GH #220), so the recorded text and digest are the ones the
             agents receive, not the seed's rendering.
+        genre_tags: The genres the Analyst may name in that database (GH #334), listed in the
+            text an Analyst has with genre search on. Recorded whether the switch is on or off,
+            so the two sides of a comparison do not differ in a prompt neither changed.
     """
     from agentic_librarian.agents.prompts import chat_prompt_versions
 
-    return chat_prompt_versions(vocabulary)
+    return chat_prompt_versions(vocabulary, genre_tags)
 
 
 def _template_vocabulary(url: str) -> Any:
@@ -302,6 +305,23 @@ def _template_vocabulary(url: str) -> Any:
     try:
         with Session(engine) as session:
             return require_approved_book_tag(load_vocabulary(session))
+    finally:
+        engine.dispose()
+
+
+def _template_genres(url: str) -> tuple[str, ...]:
+    """The genres the Analyst may name, as the template database gives them.
+
+    Raises when the database cannot give one or no genre is on enough works, for the reason
+    ``_template_vocabulary`` does: the seed list would be recorded as what the agents were given.
+    The runner's opener loads the list of each run database, a copy of this one, the same way.
+    """
+    from agentic_librarian.agents.genre_list import read_genres, require_genres
+
+    engine = _engine(url)
+    try:
+        with Session(engine) as session:
+            return require_genres(read_genres(session))
     finally:
         engine.dispose()
 
@@ -746,8 +766,8 @@ def run_suite(
     ``template_readers_sha256`` (each case reader's template row counts), ``prices_sha256``
     (the prices file's bytes; both file digests read CRLF as LF, ``config.crlf_to_lf``), ``env.<NAME>`` for each ``AMBIENT_SETTINGS`` entry,
     ``gemini_key.source`` and ``gemini_key.sha256_8`` (never the key), and for
-    each chat prompt (``analyst``, ``explorer``, ``critic``, ``critic_verdict``,
-    ``librarian``) ``prompt.<name>.version`` and ``prompt.<name>.sha256``. Each prompt's
+    each chat prompt (every one ``agents.prompts.chat_prompt_versions`` lists, whichever the
+    switches give the agents) ``prompt.<name>.version`` and ``prompt.<name>.sha256``. Each prompt's
     rendered text is attached as the artifact ``prompts/<name>.v<version>.md`` before any
     case runs; a failure to attach stops the repeat there. Metrics: ``measured_usd``,
     ``steps_calls_not_traced``, ``steps_failed_before_model_call``,
@@ -820,7 +840,7 @@ def run_suite(
     import mlflow
 
     revision, dirty = _git_state()
-    versions = prompt_versions(_template_vocabulary(template_url))
+    versions = prompt_versions(_template_vocabulary(template_url), _template_genres(template_url))
     params = {
         "config.name": config.name,
         "config.backend": config.backend,

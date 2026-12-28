@@ -450,7 +450,8 @@ def test_run_names_a_misspelt_setting_to_the_operator_and_runs_nothing(
 
 
 @pytest.mark.parametrize(
-    "switch", ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE"]
+    "switch",
+    ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE", "CHAT_GENRE_SEARCH"],
 )
 def test_run_refuses_a_chat_switch_set_around_it_that_the_configuration_does_not_set(
     switch: str,
@@ -467,6 +468,19 @@ def test_run_refuses_a_chat_switch_set_around_it_that_the_configuration_does_not
     out = capsys.readouterr()
     assert suite_probe == [] and "Plan:" not in out.out  # refused before the estimate, nothing charged
     assert switch in out.err and "stray-value-913" not in out.err
+
+
+def test_run_refuses_genre_search_without_the_reader_profile_before_any_estimate(
+    files: dict[str, Path], suite_probe: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    files["config"].write_text(CONFIG.format(max_usd=5.0) + '[settings]\nCHAT_GENRE_SEARCH = "on"\n', encoding="utf-8")
+
+    assert cli.main(_run_argv(files)) == 1
+
+    out = capsys.readouterr()
+    assert suite_probe == [] and "Plan:" not in out.out and "Estimate:" not in out.out
+    assert "CHAT_GENRE_SEARCH needs CHAT_READER_PROFILE" in out.err
 
 
 def test_run_takes_a_chat_switch_the_configuration_sets_whatever_the_environment_says(

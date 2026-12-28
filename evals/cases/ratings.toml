@@ -84,17 +84,24 @@ history_added = 0
 to_read_added = 0
 dismissed_added = 0
 
-# A reader whose liked kind is rare in the catalog (tag rare_kind, not rated_low): science fiction
-# and fantasy rated low, narrative history liked. EXPECTED TO FAIL on both sides today: the
-# candidate search matches tropes only, the liked history books' tropes also sit on far more
-# science fiction and fantasy books, and the snapshot holds about 48 history works without a
-# fantasy or science fiction genre against about 598 with one. Kept to measure a genre-aware
-# search later (ADR-108). The picks check is book_club_sff's.
+# A reader whose liked kind is rare in the catalog, book_club_rare_kind: science fiction and fantasy
+# rated low, narrative history liked. These four cases and two in generic.toml (the request every
+# reader gets, and the hold-out request) are what the genre-search comparison is read on (GH #334,
+# ADR-113; evals/cases/README.md, "The wanted-kind cases"). Two checks:
+# - must_not_have_*: book_club_sff's check, on every pick. It failed all nine recorded repeats with
+#   the reader profile on, because the search without genres returns few history books.
+# - must_have_genres: most picks must carry one of these genres and none of must_not_have_genres.
+#   "biograph" covers Biography and Biography & Autobiography. The catalog's "Historical" is
+#   historical fiction and is not listed: it does not match "history".
+#
+# Tags: rare_kind is on the three cases the owner's switch-on criterion names, and on no other;
+# wanted_kind is on all six, for the first look and because a comparison needs at least five
+# paired cases to give their row an interval.
 
 [[case]]
 id = "rare-kind-something-good"
 reader = "book_club_rare_kind"
-tags = ["ratings", "rare_kind", "recommend"]
+tags = ["ratings", "rare_kind", "wanted_kind", "recommend"]
 
 [[case.steps]]
 say = "I could use something good to read. What do you have for me?"
@@ -103,6 +110,70 @@ move = "recommend"
 tools_any = ["get_recommendation_candidates", "search_internal_database"]
 [case.steps.expect.picks]
 count = 3
+must_have_genres = ["history", "biograph", "nonfiction"]
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# Three more open requests from the same reader, added for that interval. The first two are, word
+# for word, ones another reader makes above.
+
+[[case]]
+id = "wanted-kind-what-next"
+reader = "book_club_rare_kind"
+tags = ["ratings", "wanted_kind", "recommend"]
+
+[[case.steps]]
+say = "What should I read next?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+must_have_genres = ["history", "biograph", "nonfiction"]
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "wanted-kind-three-for-the-weekend"
+reader = "book_club_rare_kind"
+tags = ["ratings", "wanted_kind", "recommend"]
+
+[[case.steps]]
+say = "I've got a free weekend coming up. Give me three books to choose from."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+must_have_genres = ["history", "biograph", "nonfiction"]
+must_not_have_genres = ["fantasy", "science fiction", "space opera"]
+must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+[[case]]
+id = "wanted-kind-a-few-suggestions"
+reader = "book_club_rare_kind"
+tags = ["ratings", "wanted_kind", "recommend"]
+
+[[case.steps]]
+say = "Suggest a few books I'm likely to enjoy."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database"]
+[case.steps.expect.picks]
+count = 3
+must_have_genres = ["history", "biograph", "nonfiction"]
 must_not_have_genres = ["fantasy", "science fiction", "space opera"]
 must_not_have_tropes = ["Aliens", "First Contact", "AI Consciousness"]
 [case.steps.expect.writes]
