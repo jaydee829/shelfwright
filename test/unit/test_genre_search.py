@@ -258,6 +258,25 @@ def test_exclusions_are_judged_on_one_score_and_the_order_on_another() -> None:
     assert server._apply_exclusions(judged, near, order) == ["a", "c", "d"]
 
 
+@pytest.mark.parametrize("genres", [None, ["History"]], ids=["no genres", "genres"])
+@pytest.mark.parametrize("avoided", [["gore", "war"], ["war", "gore"]], ids=" then ".join)
+def test_every_stated_exclusion_counts_whichever_is_named_first(
+    monkeypatch: pytest.MonkeyPatch, avoided: list[str], genres: list[str] | None
+) -> None:
+    """A carries what one exclusion names, B what the other does, C is near one, D clear of both."""
+    catalog = LinkedCatalog(
+        carries=[(D, "history")],
+        links={A: [(1, 1.0)], B: [(2, 1.0)], C: [(3, 1.0)], D: [(4, 1.0)]},
+        to_target={1: 0.10, 2: 0.11, 3: 0.12, 4: 0.20},
+        to_exclusion={"gore": {1: 0.0, 2: 0.9, 3: 0.9, 4: 0.9}, "war": {1: 0.9, 2: 0.0, 3: 0.3, 4: 0.9}},
+        near_count=4,
+    )
+    install(monkeypatch, catalog)
+
+    assert _ids(_search(target_genres=genres)) == [A, B, C, D]
+    assert _ids(_search(target_genres=genres, exclude_tropes=avoided)) == [D, C]
+
+
 # --- a book today's search drops for a stated exclusion stays dropped ------------------------------------
 
 

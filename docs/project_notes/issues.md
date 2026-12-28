@@ -1248,5 +1248,6 @@ This file tracks work history and ticket references.
   reader they also lift a kind that reader rated low. Open with the owner: whether the search changes
   first, and which check says a `rare_kind` case passed.
 - **Then** (2026-12-27, owner: "334: improve first"): at least half of a genre search's list comes from
-  the wanted genres (ADR-114, PR #342), so a kind that is rare among exact
-  style matches appears. The reader-aware Critic is the next step.
+  the wanted genres (ADR-114, PR #342). A kind that is rare among exact style matches now appears when
+  it is asked for by itself. Beside a common kind ("a funny mystery") it still stays out: the share
+  counts both together. The reader-aware Critic is the next step.

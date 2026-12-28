@@ -643,11 +643,15 @@ ADR-113 has the numbers.
 
 ### As built: at least half of the list (ADR-114)
 
-The first of those two limits is closed (owner, 2026-12-27: "334: improve first"). When a list holds
-fewer wanted books than half of the limit, rounded up, the best wanted books that the pools left out
-take the last places. No book is ruled out for its genre, a list that holds the share is unchanged,
-and a near miss of a stated exclusion never takes the place of a book clear of it. So "0 times the
-factor is 0" still says how a book is scored, and no longer that a rare kind stays out.
+The first of those two limits is narrower now (owner, 2026-12-27: "334: improve first"). When a list
+holds fewer wanted books than half of the limit, rounded up, the best of the other wanted books take
+the last places, whether they were in the pool or past its cuts. No book is ruled out for its genre,
+a list that holds the share is unchanged, and a near miss of a stated exclusion never takes the place
+of a book clear of it.
+
+What is left of the limit: the share counts all the genres asked for together. A rare kind asked for
+by itself gets its places; asked for beside a common one ("a funny mystery") it can still stay out,
+because the common one meets the share.
 
 ## Slice 2: the Critic judges fit to the reader
 

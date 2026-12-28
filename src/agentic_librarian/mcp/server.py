@@ -580,9 +580,10 @@ def search_catalog(
             ranked_ids = _fill_up(ranked_ids, raw_scores, limit)
         ordered_ids = ranked_ids[:limit]
 
-        # 4. The wanted genres' share. Each arm cuts its pool before the share is known, and books
-        # that meet every style can fill it, so what the cuts left out is read here. A list that
-        # holds the share never comes this far, and costs nothing more.
+        # 4. The wanted genres' share. The books for it are often in the pool already, but each arm
+        # cut that before the share was known: for a rare genre, or styles alone, it can hold too few.
+        # So what the cuts left out is read as well. A list that holds the share never comes this
+        # far, and costs nothing more.
         if genres.wanted and _short_of_wanted(ordered_ids, genres.wanted, limit) > 0:
             all_scores = _merge_min(lifted_scores, {wid: score for wid, _raw, score in cut_by_style})
             all_raw = _merge_min(raw_scores, {wid: raw for wid, raw, _score in cut_by_style})

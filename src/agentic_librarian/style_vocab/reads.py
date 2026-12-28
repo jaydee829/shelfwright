@@ -453,8 +453,8 @@ class GenreStyleRank:
         lifted: ``(work id, raw distance, score)`` of the works this search ranks, by score. The
             raw distance is `rank_tagged_works`'s; the score is that times the factor for a
             wanted work.
-        cut_wanted: The wanted works the cut left out of ``lifted``, in the same form and order. A
-            list short of wanted works is made up from them.
+        cut_wanted: The wanted works the cut left out of ``lifted``, in the same form and order, for
+            a list that is short of wanted works.
         today: What `rank_tagged_works` returns for the same request and limit: the cut the
             search makes when it names no genre.
     """

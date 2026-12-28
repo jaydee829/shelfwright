@@ -165,6 +165,28 @@ def test_no_book_that_meets_nothing_is_brought_in(monkeypatch: pytest.MonkeyPatc
     assert found == [*FULL_MATCHES[:9], scored]
 
 
+def test_a_listed_book_keeps_its_place_though_its_other_score_is_better(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The wanted book is listed second on its trope, at 0.90 x 0.8 = 0.72. Its style score, 0.40, lies
+    past the style cut, which nine books fill that an exclusion then drops. The list is one short of
+    the share, so what the cuts left out is read; that score must not carry the book past the first."""
+    listed, ahead = _works(1, 2)
+    dropped = _works(101, 9)
+    catalog = LinkedCatalog(
+        carries=[(listed, "history")],
+        links={listed: [(1, 1.0)], ahead: [(2, 1.0)]},
+        to_target={1: 0.90, 2: 0.50},
+        style=[*_dry_and_fast(dropped), *((w, 3, "evidence") for w in dropped), *_dry([listed])],
+    )
+    harness = install(monkeypatch, catalog)
+    arguments = {"target_styles": BOTH_STYLES, "exclude_styles": ["Wry"], "limit": 3}
+
+    assert _as_built(monkeypatch, **arguments) == [ahead, listed]
+    harness.statements.clear()
+    assert _ids(_search(**arguments)) == [ahead, listed]
+    # It was read again: the genre statement went out twice, the second time without a limit.
+    assert ["LIMIT" in s.sql for s in harness.statements if "raw_score" in s.sql] == [True, False]
+
+
 # --- a list that holds the share already ----------------------------------------------------------------
 
 
@@ -243,9 +265,34 @@ def test_an_exclusion_drops_brought_in_books_and_the_next_best_take_their_places
     assert _ids(_search(**arguments, exclude_tropes=["gore"])) == [*FULL_MATCHES[:5], *clear[:5]]
 
 
-def test_a_near_miss_of_an_exclusion_takes_no_place_of_a_book_clear_of_it(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("avoided", [["gore", "war"], ["war", "gore"]], ids=" then ".join)
+def test_every_stated_exclusion_is_measured_on_the_brought_in_books(
+    monkeypatch: pytest.MonkeyPatch, avoided: list[str]
+) -> None:
+    """The three best wanted books each fall to one of two exclusions, and only the pass over the
+    books past the pool can see it: the 40 full matches fill both cuts."""
+    by_gore, by_war, near_war, clear = _works(1, 4)
+    catalog = _excluding(
+        {4: CARRIES_IT, 5: CLEAR, 6: CLEAR, 7: CLEAR},
+        wanted={by_gore: 4, by_war: 5, near_war: 6, clear: 7},
+        others={},
+    )
+    catalog.to_target = {**catalog.to_target, 7: 0.28}
+    catalog.to_exclusion = {**catalog.to_exclusion, "war": {1: 0.9, 4: CLEAR, 5: CARRIES_IT, 6: NEAR, 7: CLEAR}}
+    install(monkeypatch, catalog)
+    arguments = {"target_styles": BOTH_STYLES, "limit": 4}
+
+    assert _ids(_search(**arguments)) == [*FULL_MATCHES[:2], by_gore, by_war]
+    assert _ids(_search(**arguments, exclude_tropes=avoided)) == [*FULL_MATCHES[:3], clear]
+
+
+# The second is the farthest a near miss can be (`_EXCLUDE_DEMOTE_DISTANCE`).
+@pytest.mark.parametrize("nearness", [NEAR, 0.35])
+def test_a_near_miss_of_an_exclusion_takes_no_place_of_a_book_clear_of_it(
+    monkeypatch: pytest.MonkeyPatch, nearness: float
+) -> None:
     near, clear = _works(1, 6), _works(11, 2)
-    catalog = _excluding({4: NEAR, 6: CLEAR}, wanted=dict.fromkeys(near, 4) | dict.fromkeys(clear, 6), others={})
+    catalog = _excluding({4: nearness, 6: CLEAR}, wanted=dict.fromkeys(near, 4) | dict.fromkeys(clear, 6), others={})
     install(monkeypatch, catalog)
     arguments = {"target_styles": BOTH_STYLES}
 
