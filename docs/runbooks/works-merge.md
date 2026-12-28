@@ -80,6 +80,22 @@ Never applied (each section says so):
   A `deep_pass_redirect` row between the two does not: that cluster is listed under
   `works_conflict_blocked` until an operator promotes the pair (step 2).
   These pairs were listed under `works_fuzzy_report_only` before, with no reason.
+- `works_same_series_position` (GH #300, ADR-120): works of one author at the same main volume of one
+  series, and at different places in no series they share. It is a reason to look, not proof: one book
+  under two titles ("Midnight Riot" / "Rivers of London"), or a wrong position at the source. The
+  `why:` line gives the series, the position and where each link came from.
+  - **Do not promote "Ender's Game" + "Earth Unaware"** (both "The Enderverse" #1 at Hardcover; two
+    books). It was the only pair in production on 2026-12-28.
+  - Look both books up before promoting any pair. `[title_label / hardcover]` can be two numberings of
+    one series, so two books. A set, a play or half a volume listed beside the single book is not a
+    copy of it. A `NOTE:` says when the first-publication years differ, or when a title names a part
+    of a book (English words only).
+  - The check "at different places in another series" needs that other series. When a ruling dismisses
+    a "publication order" row (`series-rulings.md`), its links go, and two books it kept apart can
+    appear here.
+  - If they are one book: `--promote-pair` (step 2, its command), then a new dry run. If a position is
+    wrong: correct the link (`series-links-backfill.md` section 7). A pair that is two books stays on
+    the list until then.
 - `works_same_isbn_title_mismatch`, `works_fuzzy_report_only`: triage lists.
 
 ### What to check on every applyable cluster

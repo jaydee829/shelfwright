@@ -8240,6 +8240,8 @@ both hold ADR-117, so one of them moves to 118.
 - The scout's answer is in force before the owner reads it. Nothing uses the flag yet.
 - A run that is killed while it asks, or whose answer cannot be written, loses the question until a book of a
   later day or the report. A task and an operator's run that ask about one series at once both pay.
+- A question that outlasts its request (300 s) and fails before the redelivery, some 10 s later, is asked and
+  paid for again: the claim is gone by then and nothing records the attempt (Codex on #353).
 - The endpoint's five redeliveries are fewer than the queue's twelve, and an outage longer than about five
   minutes loses the task.
 - While Hardcover is down, five new series due in the same ten minutes make 25 failed attempts and page
@@ -8346,10 +8348,92 @@ rule without the second average.
 - Executed locally, no database and no model: the rule, the profile, the prompts, scripted turns. CI only:
   the tool on Postgres (`test_reader_profile_db.py`).
 
+### ADR-120: The works-merge plan lists works at the same volume of one series, and merges none; using a held work for a lookup under another title was built and taken out (2026-12-28)
+
+Numbering: written on top of ADR-119 (PR #353). #354 holds ADR-118; #350 and #351 both hold ADR-117, so one of
+them moves, to 121 or later.
+
+**Context:**
+- GH #300, "Slice (a): identity" of `docs/superpowers/specs/2026-12-23-series-and-position-design.md`, and the
+  owner's settled decision 5: works already in the catalog are listed and he promotes the pairs that are right; a
+  new lookup may use an existing work only when two facts agree.
+- Two copies of one book under two titles ("Midnight Riot" / "Rivers of London") split a reader's "already read"
+  and "not for me".
+
+**Decision:**
+- **A report-only class, `works_same_series_position`** (`etl/dedup_backfill.same_position_pairs`): two works that
+  share an Author credit, sit at the same main volume of one series row (a whole position of 1 or more, one book,
+  no range or compilation), and are apart in no series they share.
+- It is clustered by itself, holds no plan token, and takes no pair from another class's list; a pair that is
+  merging anyway is not listed. The owner promotes a right pair with `--promote-pair`, and the normal dry run and
+  apply merge it. The `why:` line says where each link came from. Two notes: the first-publication years differ; a
+  title names a part of a book (in English words).
+- "Main volume" is the links backfill's definition (`etl/series_backfill._main_volume`), used as it is. Its own
+  list for a reviewer, `same_position_candidates`, differs in two ways: it reads the catalog as its plan would leave
+  it, and it does not count a compilation beside a single volume elsewhere as "apart". The works merge refuses
+  such a pair, so here it would be listed for nothing.
+- **The live service is unchanged:** no module it loads differs by a byte. What was built for the lookup is below.
+
+**What the list holds:**
+- **In production, one pair, and it is wrong** (counted 2026-12-28): "Ender's Game" and "Earth Unaware", which
+  Hardcover both files as The Enderverse #1. They are two books: do not promote it.
+- In the local catalog copy of 2026-12-26 the same two were kept apart by the Enderverse's publication order, #1
+  and #13. The owner's rulings have changed that row since, and no series the two share now has them at different
+  places. **So "apart in no series they share" is only as good as the series rows kept: a ruling that dismisses a
+  "publication order" row removes its links, and the evidence with them.** The place is a reason to look, not proof.
+
+**Built and taken out before the merge: using the held work for a lookup under another title** (branch
+`parked/300-reuse-under-other-title`, e739185):
+- `enrich_fast` returned a held work in place of a new one when two facts agreed: the same main volume of the same
+  Hardcover series by the author asked for, and the held title among the other titles of the Hardcover record.
+- **Why it is out.** Nothing checked that the record IS the book asked for. The record guard may accept a record
+  because the title asked for is in the record's list of other titles. The second fact read the same list, and the
+  place came with the same record, so the two facts were often one: the list PR #306 was taken out for.
+- **Replayed on 1,748 recorded Hardcover records**, the rule would have put these requests on the wrong work (the
+  search was a stand-in; the lists are Hardcover's own):
+
+  | Asked for | Answered with |
+  |---|---|
+  | The Bourne Trilogy | The Bourne Identity |
+  | The Hobbit and The Lord of the Rings | The Hobbit |
+  | The Farther Adventures of Robinson Crusoe | Robinson Crusoe |
+  | Mort: The Play | Mort |
+  | Wolf Hall & Bring Up the Bodies | Wolf Hall |
+  | The Hitchhiker's Trilogy | The Hitchhiker's Guide to the Galaxy |
+  | Red Rising - Das Dunkle Zeitalter Teil 1 | Teil 2 of the same book |
+
+- **What it would have gained:** production holds no real duplicate of this kind. **What a wrong one costs:** a
+  reader's book sits on another work, and no tool moves it back. A duplicate that does arise is listed here.
+- **What it would need first:**
+  1. a check that the record is the asked book by the record's OWN title, not by its list;
+  2. refusal of sets, plays, ranges and half volumes, also when they are named in other languages, on either side;
+  3. refusal when two held works match, not a choice between them;
+  4. "apart" when a record has two places in one series row (two Hardcover series merged into one), not the first;
+  5. a start that only logs what it would have done, behind a switch, read against real requests.
+- **The lesson:** two facts read from one record are one fact when the record itself is in question.
+
+**Alternatives considered:**
+- Keeping the reuse behind an off switch: code in the live path that must not be switched on as it stands.
+- Applying the pairs whose titles Hardcover lists together: the same list, and a merge is harder to take back.
+- Leaving the Enderverse pair out by name: the next wrong position would need the same, and it is one line to read.
+
+**Consequences / residuals (named limits):**
+- A listed pair that is two books stays on the list until one of its links is corrected: nothing records "no".
+- A set, a play or half a volume that was stored from the single book's record carries that book's place, and is
+  then listed beside it. It is not a duplicate.
+- The list sees the links as stored. When two of Hardcover's series were merged into one row and a new book is in
+  both, the writer keeps the first link (`service.plan_writes`), and a second place is not seen. A stored work
+  cannot have two places in one row: the table's key forbids it, and a series merge refuses a work at two
+  contradicting places.
+- A book Hardcover files in no series, or at no whole position, is never listed.
+- Executed locally: the unit tests, a comparison of the report before and after on the local catalog copy (the same
+  line for line apart from the new class; ISBNs and the duplicates feed were not part of it), and a mutant for
+  each clause. CI only: the operator's round trip, list, promote, refuse the old report, merge
+  (`test_works_merge_series_db.py`).
+
 ### ADR-122: The Analyst's answer becomes three ideas, asked for in one provider-neutral call; the catalog is searched for each by itself, and a book is a good match when it has at least two of the four things an idea says; nothing in the chat uses it yet (2026-12-28)
 
-Numbering: ADR-119 is the highest on this branch when written. ADR-120 and ADR-121 are held by the branches
-`feat/300-duplicates` and `feat/334-easy-rating`.
+Numbering: ADR-120 is the highest on main when written; the branch `feat/334-easy-rating` holds ADR-121.
 
 **Context:**
 - GH #347, slice 1 of `docs/superpowers/specs/2026-12-28-agent-jobs-design.md`, first of two PRs: the parts. The

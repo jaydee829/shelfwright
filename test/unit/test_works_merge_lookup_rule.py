@@ -678,6 +678,7 @@ def test_the_summary_names_every_class_when_empty():
         "works_lookup_rule_other_label": 0,
         "works_conflict_blocked": 0,
         "works_detected_duplicates": 0,
+        "works_same_series_position": 0,
         "works_fuzzy_report_only": 0,
         "ignored_self_detections": 0,
     }

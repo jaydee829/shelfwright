@@ -1297,8 +1297,17 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/344
 - **Notes**: PR #343 has the same rule in `record.py` and is to use `ranking.is_disliked` instead.
 
+### 2026-12-28 - GH #300: works at the same volume of one series are listed (slice (a), identity)
+- **Status**: In review (branch `feat/300-duplicates`, on top of #353). No migration, no switch; the live lookup is
+  unchanged.
+- **Description**: The works-merge plan lists works of one author at the same volume of one series, for the
+  owner to promote or leave (ADR-120).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: The slice's second half, using the held work for a lookup under another title, was built and taken out
+  after review: `parked/300-reuse-under-other-title`. ADR-120 says why, and what it would need first.
+
 ### 2026-12-28 - GH #347: three ideas from the Analyst and a catalog search for each (slice 1 of the agents' design, first PR)
-- **Status**: In review (branch `feat/347-ideas`, PR #359, on top of #353 and #354). Nothing in the chat uses it.
+- **Status**: In review (branch `feat/347-ideas`, PR #359). Nothing in the chat uses it.
 - **Description**: The Analyst's new answer, its instruction and its call through a provider-neutral function; one
   catalog search per idea that says whether we hold a good match (ADR-122).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/347

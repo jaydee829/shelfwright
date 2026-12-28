@@ -45,6 +45,7 @@ def test_empty_db_plan_is_empty(db_url):
             "works_lookup_rule_other_label": 0,
             "works_conflict_blocked": 0,
             "works_detected_duplicates": 0,
+            "works_same_series_position": 0,
             "works_fuzzy_report_only": 0,
             "ignored_self_detections": 0,
         }
@@ -137,6 +138,7 @@ def test_beware_of_chicken_2_sequel_is_never_a_pair(db_url):
             "works_lookup_rule_other_label": 0,
             "works_conflict_blocked": 0,
             "works_detected_duplicates": 0,
+            "works_same_series_position": 0,
             "works_fuzzy_report_only": 0,
             "ignored_self_detections": 0,
         }
