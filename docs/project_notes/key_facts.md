@@ -1165,7 +1165,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `book_club_rare_kind` (the owner's three keep the tag `rare_kind`); the case field
   `must_have_genres` with the scorers `wanted_kind_in_picks` and `wanted_kind_share`; three counts
   (`genres_to_search`, `critic_genres_to_search`, `candidates_in_wanted_genres`). The case set is 65
-  cases, 79 message steps, hash `9ca59891d040`. What each cannot tell is in `evals/cases/README.md`.
+  cases, 79 message steps, hash `4bdaada1d7ca` (`9ca59891d040` until ADR-123 tagged seven of them). What each
+  cannot tell is in `evals/cases/README.md`.
 - **Known limit** (ADR-112, ADR-113): in a search that also names styles, genres move no book past one
   that carries every style asked for (it is at distance 0, and the lift is a multiplication). A kind
   that is rare among the books with those styles stays out.
