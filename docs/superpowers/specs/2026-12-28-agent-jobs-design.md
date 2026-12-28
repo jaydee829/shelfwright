@@ -9,7 +9,8 @@ Today our suggestions lean towards what we already hold, and towards what the re
 recorded test runs with production's settings:
 
 - On an open request ("what next?") the Analyst adds nothing. In 75 of 75 answers, every story element it
-  named was copied from the reader's own profile. (A story element is something like "found family".)
+  named was copied from the reader's own profile, as its instruction tells it to. (A story element is
+  something like "found family".)
 - The search blends those elements into one question. 86% of the books it returned carry at most one of the
   elements asked for, and nobody is told that the match is poor.
 - So the web is seldom asked: for 21 of 152 answers that suggested books (14%).
@@ -19,8 +20,8 @@ The design:
 1. **The Analyst brainstorms.** It returns three different ideas, at least one of them a stretch.
 2. **We search for each idea by itself** and say honestly whether we hold a good match. **An idea we do not
    meet goes to the web.** It is not bent to fit the nearest book.
-3. **The Critic checks quality:** what the reader asked for, asked to avoid, and has shown they dislike.
-   Being unfamiliar is never a reason to reject a book.
+3. **The Critic checks quality and ranks:** what the reader asked for, likes, asked to avoid, and has shown
+   they dislike. Being unfamiliar is never a reason to reject a book or to rank it lower.
 4. **The app runs these steps itself, in this order, every time.** The Librarian talks with the reader,
    decides when suggestions are wanted, and presents them.
 
@@ -49,6 +50,12 @@ recorded runs this month, "What new science fiction has come out this month?" wa
 6. **May this replace open work?** Do not pay for the two planned comparisons (genre search; the facts the app
    gives every helper). Close the reader-aware Critic (#343); its counting moves into the new Critic. The
    stored "avoid" list keeps waiting. Recommended: **yes**.
+7. **Offer a book the reader has already read only when they ask for a re-read?** Today a set may mix new books
+   and re-reads (your decision of June), and 31 of 426 suggested books were re-reads. Recommended: **yes**.
+
+**Fewer scouts look for books than you described, at first.** Most of ours can only look up a book by its title.
+Only the web search can take an idea in words. Open Library can list new releases by subject. Hardcover has
+genres, moods and release dates, but we have not tried to search by them. Both get a free trial next to slice 1.
 
 ---
 
@@ -156,7 +163,7 @@ or series.
 |---|---|---|---|
 | Web search (today) | By description, any idea | 5,000 searches a month free, then $14 per 1,000 [R `prices.toml`] | Keep as the main one |
 | Open Library | By subject and first year of publication ([search help](https://openlibrary.org/search/howto)) [D]. Tried: English science fiction of 2026, most-shelved first, gave *Platform Decay*, *A Parade of Horribles* and *Operation Bounce House* in 1.2 s. "Locked room" since 2023 gave nothing [M] | Free, no key. 3 requests a second when identified; not meant as "high-traffic commercial infrastructure" ([API page](https://openlibrary.org/developers/api)) [D]. The "most-shelved" order works but is not on the [search page](https://openlibrary.org/dev/docs/api/search) | **Second source, for new releases** (slice 3) |
-| Hardcover | Each book has genres, moods, tags and a release date. The search can sort and choose fields, not filter ([docs source](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/guides/Searching.mdx)) [D] | Beta; 60 requests a minute, 5,000 a day on the free plan. A public website may not use readers' lists, prompts or "vibes" (its ready-made recommendations) ([docs source](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/Getting-Started.mdx)) [D] | Later, after a free trial with our key. Not tried |
+| Hardcover | Not tried. Each book has genres, moods, tags and a release date. The search can sort and choose fields, not filter ([docs source](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/guides/Searching.mdx)) [D] | Beta; 60 requests a minute, 5,000 a day on the free plan. A public website may not use readers' lists, prompts or "vibes" (its ready-made recommendations) ([docs source](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/Getting-Started.mdx)) [D] | **Third source if a free trial with our key works** (slice 3) |
 | Google Books | `subject:` and newest first; no date range ([docs](https://developers.google.com/books/docs/v1/using)) [D] | No fee to users without an agreement ([terms](https://developers.google.com/books/terms)); no databases or permanent copies of content ([Google API terms](https://developers.google.com/terms)) [D] | Not for finding |
 
 ADK brings no book source, and mixes its web search with our own tools only through a workaround ([limits](https://github.com/google/adk-docs/blob/main/docs/tools/limitations.md))
@@ -166,8 +173,9 @@ there is no new dependency.
 ### 2.4 The Critic: quality control
 
 One model call, without tools. Code gives it all books of the turn (about ten), each with its idea and what is
-known, plus `asked_for`, `avoid`, the reader's words and the dislikes. That also ends the failed look-ups: 212
-of 463 before #345 [R]. For each book it answers keep or leave out, and one sentence for the reader.
+known, plus `asked_for`, `avoid`, the reader's words, their likes and their dislikes. That also ends the failed look-ups: 212
+of 463 before #345 [R]. For each book it answers keep or leave out, a place in the ranking, and one sentence
+for the reader.
 
 - **Five reasons to leave a book out, and no others:** not what was asked; has what the reader wants to avoid; a
   kind they have shown they dislike; a later volume of a series they have not reached; the facts do not show
@@ -184,8 +192,11 @@ of 463 before #345 [R]. For each book it answers keep or leave out, and one sent
 | Low ratings | #343's rule, counted by code: a kind on five or more books, mostly rated low, average at least half a star under the reader's usual. Today this fires for no real reader [R #334] |
 | "Not for me" | Shown with the title, the kind and any reason given. It may lower a book, not remove it. As a rule by kind it would have removed 25 of 72 suggestions for one made-up reader, 17 of them *The Tainted Cup*, *Leviathan Wakes* and *Sweet Silver Blues* [M] |
 
-**Code makes the order**, not the model: the best kept book of each idea in turn. So a stretch the Critic kept
-is not crowded out. If fewer books are kept than asked for, the reader gets fewer.
+**The Critic ranks, and code keeps the spread.** The Critic ranks the books it keeps by how well each would suit
+this reader: what they asked for, what they like and dislike, and how well the book carries out its idea. A
+book's being unfamiliar, or little known to us, does not lower it. Code then offers the highest-ranked book of
+each idea in turn, so three safe picks cannot crowd out a stretch the Critic kept. If fewer books are kept than
+asked for, the reader gets fewer.
 
 ### 2.5 Who runs the cycle: a mix
 
@@ -302,7 +313,7 @@ The Critic leaves out *Skin Game*: a later volume of a series the reader has not
 | 0 | Today's date | The "this month" case asks for the right year | One case, three runs: about $0.15 |
 | **1** | **Three ideas, a search for each, the web for the unmet.** `CHAT_IDEAS`. The Critic stays a tool the Librarian may use, still with the old search | All counts in section 5 | **About $4.50** (32 message steps, 3 runs a side) |
 | 2 | The Critic in the cycle, with the dislikes. `CHAT_CYCLE_CRITIC`, only with slice 1 | Dislikes and constraints kept; stretches survive | About $9 (45 steps) |
-| 3 | Open Library as a source for new releases. `CHAT_NEW_RELEASES` | Finds of the right year that fit | A free trial first, then about $1.50 |
+| 3 | More scouts that find books. `CHAT_FINDING_SCOUTS`: Open Library for new releases; Hardcover by genre, mood and release date if its trial works | Finds of the right year that fit | A free trial of both, next to slice 1, then about $1.50 |
 | 4 | Clean-up: old tools, switches and instruction text out | Fewer tokens, nothing worse | At most $16 (all 79 steps) |
 
 - **Basis:** $0.0149 a step today and $0.0313 with slice 1, from section 4, two searches charged for each web
@@ -321,8 +332,9 @@ The Critic leaves out *Skin Game*: a later volume of a series the reader has not
 ## 8. What speaks against this
 
 - **No real reader has shown that they want it.** The numbers are from made-up readers.
-- **The small model may not brainstorm.** It copied the profile 301 times out of 301. It could meet the new rule
-  by adding one random trope. Step A and the ten pairs are the guards. **This is the weakest assumption.**
+- **The small model may not brainstorm.** We do not know: until now it was told to build from the profile, so
+  its copying says nothing about its ability. It could meet the new rule by adding one random trope. Step A and
+  the ten pairs are the guards. **This is the weakest assumption.**
 - **"A good match" is modest evidence.** Two shared tropes raise the chance of a shared genre from 45% to 64%.
   The tropes were written by a model, about eight a book.
 - **New finds are judged on little,** so some will disappoint. Those nobody chooses still fill the catalog and
