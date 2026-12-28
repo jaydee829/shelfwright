@@ -39,7 +39,8 @@ interface Job {
   wanted: Answer
   /** The rating the server is known to hold. */
   saved: number | null
-  /** The last request failed in a way that leaves open whether the server applied it. */
+  /** A request failed in a way that leaves open whether the server applied it, and none has
+   *  succeeded since. */
   doubt: boolean
   /** The clock when the last request settled. */
   settledAt: number
@@ -50,7 +51,7 @@ interface Job {
  *
  *  Each entry has at most one request in flight. A rating changed meanwhile waits for it, and
  *  only the newest is sent then: two requests in flight could reach the server in either order
- *  and leave the older rating.
+ *  and leave the older rating. (Not after a time-out: the request given up on may still arrive.)
  *
  *  Nothing here outlives a reload: a rating that was not saved is lost with the page. */
 export class RatingStore {
@@ -231,6 +232,8 @@ export class RatingStore {
         if (answer !== 'skip') job.saved = answer.rating
         this.saves++
       }
+      // A refusal says nothing about the request before it, whose answer was lost.
+      job.doubt = failure !== null && (job.doubt || isTransient(failure))
       const forgotten = this.#jobs.get(id) !== job
       if (!forgotten && job.wanted !== answer) continue
       this.#running.delete(id)
@@ -245,7 +248,6 @@ export class RatingStore {
 
   #settle(id: string, job: Job, failure: unknown): void {
     const state = this.#states.get(id)
-    job.doubt = failure !== null && isTransient(failure)
     // Not 'saving' only after an Undo of a failure, which has already said all there is to say.
     if (state?.status === 'saving') {
       if (failure === null) {

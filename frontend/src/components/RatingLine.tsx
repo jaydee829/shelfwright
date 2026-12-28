@@ -8,8 +8,28 @@ import LineIcon from './LineIcon'
 /** The line is for "many": below this the stars in the list are enough. */
 const MANY = 5
 
-/** The quiet lines above the books: ratings from the rating screen that did not save, what the
- *  reader has just rated there, or how many books have no rating and the way to rate them. */
+/** Ratings that did not save and that no row says so of: those from the rating screen, and those
+ *  given in a row that is no longer in the list, because a search was cleared or begun, or because
+ *  the reader left the page and the row is on a later one. */
+export function UnsavedLine({ listed }: {
+  /** The entries whose rows are on show; null while the list is being fetched. */
+  listed: ReadonlySet<string> | null
+}) {
+  const store = useRatingStore()
+  const stuck = store.unsaved().filter((s) => s.fromScreen || (listed !== null && !listed.has(s.entry.id)))
+  if (stuck.length === 0) return null
+  return (
+    <p className="rate-line rate-problem" role="alert">
+      {notSavedYet(stuck)}
+      <button type="button" className="link-btn" onClick={() => store.retry(stuck.map((s) => s.entry.id))}>
+        Try again
+      </button>
+    </p>
+  )
+}
+
+/** The quiet line above the books: what the reader has just rated on the rating screen, or how many
+ *  books have no rating and the way to rate them. */
 export function RatingLines({
   counts,
   hidden,
@@ -21,20 +41,12 @@ export function RatingLines({
   onHide: () => void
 }) {
   const store = useRatingStore()
-  const stuck = store.unsaved().filter((s) => s.fromScreen)
   // The server still counts a book whose answer it has not got; to the reader it is done.
-  const left = Math.max(0, (counts?.unrated ?? 0) - stuck.length)
+  const stuck = store.unsaved().filter((s) => s.fromScreen).length
+  const left = Math.max(0, (counts?.unrated ?? 0) - stuck)
   const done = store.visitRated
   return (
     <>
-      {stuck.length > 0 && (
-        <p className="rate-line rate-problem" role="alert">
-          {notSavedYet(stuck)}
-          <button type="button" className="link-btn" onClick={() => store.retry(stuck.map((s) => s.entry.id))}>
-            Try again
-          </button>
-        </p>
-      )}
       {done > 0 ? (
         <div className="rate-line">
           <p>

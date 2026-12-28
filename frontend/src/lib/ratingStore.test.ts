@@ -154,6 +154,48 @@ describe('RatingStore: undo', () => {
   )
 })
 
+describe('RatingStore: whether the server has a rating that failed', () => {
+  // The first request may have been applied, its answer lost. A refusal of the next says nothing
+  // about that, so taking the rating back must still reach the server.
+  it('is still in doubt after a second failure that was a refusal', async () => {
+    store.rate(book({ rating: 2 }), 5)
+    calls[0].answer.reject(offline())
+    await flush()
+    store.retry(['a'])
+    calls[1].answer.reject(httpError(401))
+    await flush()
+    store.undo('a')
+    expect(store.get('a')).toMatchObject({ value: 2, status: 'idle' })
+    expect(sent()).toEqual(['rate 5', 'rate 5', 'rate 2'])
+  })
+
+  it('also when the rating was changed while the first request was failing', async () => {
+    store.rate(book({ rating: 2 }), 5)
+    store.rate(book({ rating: 2 }), 4)
+    calls[0].answer.reject(offline())
+    await flush()
+    calls[1].answer.reject(httpError(401))
+    await flush()
+    store.undo('a')
+    expect(sent()).toEqual(['rate 5', 'rate 4', 'rate 2'])
+  })
+
+  it('is settled by the next request that succeeds', async () => {
+    store.rate(book({ rating: 2 }), 5)
+    calls[0].answer.reject(offline())
+    await flush()
+    store.retry(['a'])
+    calls[1].answer.resolve({})
+    await flush()
+    store.rate(book({ rating: 2 }), 1)
+    calls[2].answer.reject(httpError(422))
+    await flush()
+    store.undo('a')
+    expect(store.get('a')).toMatchObject({ value: 5, status: 'idle' })
+    expect(sent()).toEqual(['rate 5', 'rate 5', 'rate 1'])
+  })
+})
+
 describe('RatingStore: failures', () => {
   it('keeps the choice on show, marked as not saved, and saves it on a retry', async () => {
     store.rate(book({ rating: 1 }), 4)

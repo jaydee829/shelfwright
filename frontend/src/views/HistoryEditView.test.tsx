@@ -89,6 +89,19 @@ describe('HistoryEditView', () => {
     expect(store.get('h1')).toBeUndefined()
   })
 
+  it('leaves alone a rating given in the list after the form was sent', async () => {
+    const form = deferred<HistoryItem>()
+    vi.mocked(client.updateHistory).mockClear().mockReturnValueOnce(form.promise)
+    renderAt({ ...row, rating: 2 })
+    await save()
+    // The reader has gone back to the list meanwhile, and rated the book there: that save fails.
+    vi.mocked(client.updateHistory).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await act(async () => store.rate({ ...row, rating: 2 }, 5))
+    await act(async () => form.resolve(row))
+    expect(store.get('h1')).toMatchObject({ value: 5, status: 'failed' })
+    expect(store.unsaved()).toHaveLength(1)
+  })
+
   it('settles a rating that had failed in the list', async () => {
     vi.mocked(client.updateHistory).mockClear().mockRejectedValueOnce(new TypeError('Failed to fetch'))
     renderAt({ ...row, rating: 5 })

@@ -23,17 +23,45 @@ export const NEXT_BOOK_MS = 700
 /** An answer this soon after a book appears was meant for the one before: a double tap would
  *  otherwise rate, or skip, a book the reader has not seen. */
 export const SETTLE_MS = 300
+/** How often to go through a list that does not add up before taking its end for the end. Bounded,
+ *  so that a count that is wrong for good cannot keep the app asking. */
+const MAX_LOOKS = 3
 /** How long to wait for answers still being saved before asking for a list they change. */
 const SAVES_GRACE_MS = 2000
 
 /** Rate past books, one at a time (GH #334). */
 export default function RateView() {
-  const [visit, setVisit] = useState({ n: 0, again: false })
-  return <Visit key={visit.n} again={visit.again} onAgain={() => setVisit((v) => ({ n: v.n + 1, again: true }))} />
+  const { store } = useRatings()
+  const [run, setRun] = useState({ n: 0, again: false, done: NOTHING_DONE })
+  useEffect(() => {
+    store.setVisitRated(0)
+    store.forgetLast()
+  }, [store])
+  return (
+    <Run
+      key={run.n}
+      again={run.again}
+      before={run.done}
+      onAgain={(done) => setRun((r) => ({ n: r.n + 1, again: true, done }))}
+    />
+  )
+}
+
+/** What the reader has done in this visit, carried from one run to the next. */
+interface Done {
+  rated: ReadonlySet<string>
+  skipped: ReadonlySet<string>
+}
+const NOTHING_DONE: Done = { rated: new Set(), skipped: new Set() }
+
+interface RunProps {
+  again: boolean
+  before: Done
+  onAgain: (done: Done) => void
 }
 
 /** One run through the books without a rating or, with `again`, through the skipped ones. */
-function Visit({ again, onAgain }: { again: boolean; onAgain: () => void }) {
+function Run({ again, before, onAgain }: RunProps) {
   const { store } = useRatings()
   const load = useLoad(
     useCallback(async () => {
@@ -42,14 +70,10 @@ function Visit({ again, onAgain }: { again: boolean; onAgain: () => void }) {
       return getBooksToRate(PAGE, 0, again)
     }, [store, again]),
   )
-  useEffect(() => {
-    store.setVisitRated(0)
-    store.forgetLast()
-  }, [store])
 
   if (load.failed) return <LoadError what="the books to rate" onRetry={load.retry} />
   if (load.data === null) return <p>Loading…</p>
-  return <Deck first={load.data} again={again} onAgain={onAgain} />
+  return <Deck first={load.data} again={again} before={before} onAgain={onAgain} />
 }
 
 /** The rating to show for a book: the one given here, saved or not, before the server's. */
@@ -66,14 +90,23 @@ const unanswered = (store: RatingStore, books: HistoryItem[], again: boolean) =>
  *
  *  Answered books leave the server's list, so the next ones are at its start. Books passed over a
  *  second time (`again`) do not, nor do those whose answer is not saved yet: then a page can hold
- *  nothing new, and the one after it is asked for. */
+ *  nothing new, and the one after it is asked for.
+ *
+ *  An answer saved between two of these requests moves every later book up by one, past the edge of
+ *  the page just fetched. So the end counts as the end only when as many books were passed as the
+ *  list held at the start; otherwise the list is gone through again. */
 async function booksAfter(queue: HistoryItem[], store: RatingStore, again: boolean) {
   const known = new Set(queue.map((b) => b.id))
-  for (let offset = 0; ; offset += PAGE) {
-    const { books } = await getBooksToRate(PAGE, offset, again)
-    const fresh = unanswered(store, books, again).filter((b) => !known.has(b.id))
-    const complete = books.length < PAGE
+  let held = 0
+  let looks = 0
+  for (let offset = 0; ; ) {
+    const page = await getBooksToRate(PAGE, offset, again)
+    if (offset === 0) held = again ? page.skipped : page.unrated
+    const fresh = unanswered(store, page.books, again).filter((b) => !known.has(b.id))
+    const atEnd = page.books.length < PAGE
+    const complete = atEnd && (offset + page.books.length === held || ++looks === MAX_LOOKS)
     if (fresh.length > 0 || complete) return { fresh, complete }
+    offset = atEnd ? 0 : offset + PAGE
   }
 }
 
@@ -102,7 +135,7 @@ interface DeckState {
 const having = (set: ReadonlySet<string>, id: string) => new Set(set).add(id)
 const without = (set: ReadonlySet<string>, id: string) => new Set([...set].filter((x) => x !== id))
 
-function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; onAgain: () => void }) {
+function Deck({ first, again, before, onAgain }: RunProps & { first: BooksToRate }) {
   const { say } = useRatings()
   const store = useRatingStore()
   const navigate = useNavigate()
@@ -110,7 +143,7 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
   const [deck, setDeck] = useState<DeckState>(() => {
     const queue = unanswered(store, first.books, again)
     return {
-      queue, at: 0, came: 0, started: false, line: null, rated: new Set(), skippedHere: new Set(),
+      queue, at: 0, came: 0, started: false, line: null, rated: before.rated, skippedHere: before.skipped,
       skipped: new Set(again ? queue.map((b) => b.id) : []), held: null, complete: first.books.length < PAGE,
     }
   })
@@ -126,7 +159,9 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
   const skipped = book !== undefined && rating === null && deck.skipped.has(book.id)
   const { hasRating, answered } = held ?? { hasRating: rating !== null, answered: rating !== null || skipped }
 
-  const ratedHere = [...deck.rated].filter((id) => store.get(id)?.status !== 'gone').length
+  /** Deleted on another device before the answer arrived: nothing was saved. */
+  const isGone = (id: string) => store.get(id)?.status === 'gone'
+  const ratedHere = [...deck.rated].filter((id) => !isGone(id)).length
   useEffect(() => store.setVisitRated(ratedHere), [store, ratedHere])
 
   useEffect(() => () => clearTimeout(timer.current), [])
@@ -168,8 +203,9 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
 
   const seen = () => deck.came === 0 || Date.now() - shownAt.current >= SETTLE_MS
 
-  function rate(value: number | null) {
-    if (!book || !seen()) return
+  /** Returns false when it was too soon to be an answer about this book. */
+  function rate(value: number | null): boolean {
+    if (!book || !seen()) return false
     clearTimeout(timer.current)
     rememberRatingScreenUsed()
     store.rate(book, value, { fromScreen: true })
@@ -178,13 +214,14 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
         ...d, started: true, held: null, line: { book, what: 'cleared' }, rated: without(d.rated, book.id),
       }))
       say(`${book.title}: rating cleared.`)
-      return
+      return true
     }
     setDeck((d) => ({
       ...d, rated: having(d.rated, book.id), skipped: without(d.skipped, book.id),
       skippedHere: without(d.skippedHere, book.id), held: { hasRating, answered },
     }))
     timer.current = setTimeout(() => step(1, 'rated'), NEXT_BOOK_MS)
+    return true
   }
 
   function skip() {
@@ -198,17 +235,26 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
   // ---- a book has come up ----
   const ended = !book && deck.complete
   const heading = useRef<HTMLHeadingElement>(null)
+  const waited = useRef(false)
   useLayoutEffect(() => {
     shownAt.current = Date.now()
     window.scrollTo(0, 0)
-    if (ended || deck.came === 0) heading.current?.focus({ preventScroll: true })
-    if (ended || !book || deck.came === 0) return
+    const hadNoBook = waited.current
+    waited.current = !book && !ended
+    // The screen has just opened, or there is no book: it has ended, or the reader is ahead of the
+    // next page. What had the focus is gone.
+    if (!book || deck.came === 0) return heading.current?.focus({ preventScroll: true })
     const focused = document.activeElement
     // The stars stay where they are, but the focus belongs on the new book's rating, or on its
-    // first star; and a button that has just been disabled cannot keep it.
-    if (focused?.closest('.rate') || (at === 0 && !focused?.closest('.quick-buttons button:enabled'))) stars.current?.focus()
-    const before = line ? `${sentence(line.what, line.book, store)}${deck.came > 0 ? ' Next: ' : ' '}` : ''
-    say(`${before}${book.title} by ${book.authors.join(' and ')}.`)
+    // first star; and a button that has just been disabled, or a wait that is over, cannot keep it.
+    if (
+      focused?.closest('.rate') ||
+      (hadNoBook && (focused === heading.current || focused === document.body)) ||
+      (at === 0 && !focused?.closest('.quick-buttons button:enabled'))
+    )
+      stars.current?.focus()
+    const last = line ? `${sentence(line.what, line.book, store)}${deck.came > 0 ? ' Next: ' : ' '}` : ''
+    say(`${last}${book.title} by ${book.authors.join(' and ')}.`)
     // One announcement and one look at the focus per book, not per change of what is shown of it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at, ended, book?.id])
@@ -225,26 +271,38 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
   )
 
   if (ended) {
-    const open = queue.filter((b) => ratingOf(store, b) === null && !deck.skipped.has(b.id)).length
-    const skippedInQueue = queue.filter((b) => ratingOf(store, b) === null && deck.skipped.has(b.id)).length
+    const unrated = queue.filter((b) => ratingOf(store, b) === null && !isGone(b.id))
+    const skippedInQueue = unrated.filter((b) => deck.skipped.has(b.id)).length
     return (
       <End
         heading={heading}
         empty={queue.length === 0}
         rated={ratedHere}
-        skipped={deck.skippedHere.size}
-        open={open}
+        skipped={[...deck.skippedHere].filter((id) => !isGone(id)).length}
+        open={unrated.length - skippedInQueue}
         skippedInAll={first.skipped - (again ? queue.length : 0) + skippedInQueue}
-        unsaved={unsaved}
+        unsaved={
+          <>
+            {unsaved}
+            <Deleted books={queue.filter((b) => isGone(b.id))} />
+          </>
+        }
         onDone={done}
         onBack={() => setDeck((d) => ({ ...d, at: d.queue.length - 1, came: 0, line: null }))}
-        onAgain={onAgain}
+        onAgain={() => onAgain({ rated: deck.rated, skipped: deck.skippedHere })}
       />
     )
   }
 
   return (
-    <section className="quick quick--one">
+    <section
+      className="quick quick--one"
+      onKeyDown={(e) => {
+        // One press is one answer. A held Enter key clicks again and again, on whatever book has
+        // come up since. (StarRating does the same for its own keys.)
+        if (e.repeat && (e.key === 'Enter' || e.key === ' ')) e.preventDefault()
+      }}
+    >
       <header className="view-head">
         <h2 ref={heading} className="view-title" tabIndex={-1}>
           Rate past books
@@ -290,7 +348,8 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
                   type="button"
                   className="btn btn--ghost"
                   onClick={() => {
-                    flushSync(() => rate(null)) // the focus goes to the first star, not the one cleared
+                    // the focus goes to the first star, not to the one cleared
+                    flushSync(() => void rate(null))
                     stars.current?.focus()
                   }}
                 >
@@ -344,6 +403,16 @@ function Introduction({ again, ratedBefore }: { again: boolean; ratedBefore: num
       </p>
       <p>Recent books come first, with one by each author before a second.</p>
     </>
+  )
+}
+
+/** Books that no longer exist, so that no answer about them was saved. */
+function Deleted({ books }: { books: HistoryItem[] }) {
+  if (books.length === 0) return null
+  return (
+    <p className="is-problem" role="alert">
+      Not saved: {books.length === 1 ? `${books[0].title} is` : `${books.length} books are`} no longer in your History.
+    </p>
   )
 }
 

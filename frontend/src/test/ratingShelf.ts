@@ -82,13 +82,13 @@ export class RatingShelf {
     this.rows = this.rows.filter((r) => r.id !== id)
   }
 
-  /** The order of `api/history_reads.py`: newest first, one by each author before a second, an
-   *  author with a rating later, and a skipped book keeping its turn. */
+  /** The order of `api/history_reads.py`: newest first, one by each author before a second, where
+   *  every rated and every skipped book of an author counts as a turn. */
   ask(limit: number, offset = 0, skipped = false): BooksToRate {
     const latest = this.rows.filter((r) => this.#reads(r)[0].id === r.id)
     const isRated = (r: HistoryItem) => this.#reads(r).some((other) => other.rating !== null)
     const turns = new Map<string, number>()
-    for (const r of latest) if (isRated(r)) turns.set(r.authors[0], 1)
+    for (const r of latest) if (isRated(r)) for (const a of r.authors) turns.set(a, (turns.get(a) ?? 0) + 1)
     const open = latest
       .filter((r) => !isRated(r))
       .map((r) => {

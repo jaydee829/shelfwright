@@ -12,16 +12,14 @@ const MOVES: Record<string, number> = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1
 
 interface Tap {
   star: number
+  itemKey: string | undefined
   at: number
 }
 
-/** Whether a tap is one more of the run of taps on the same star. Counted from the last tap, not
- *  the first, so a held key or a run of taps stays one tap. */
-function isSlip(last: { current: Tap }, star: number): boolean {
-  const now = Date.now()
-  const slip = last.current.star === star && now - last.current.at < DOUBLE_TAP_MS
-  last.current = { star, at: now }
-  return slip
+/** Whether a tap is one more of a run of taps on the same star of the same thing. Counted from the
+ *  last tap, not the first, so a long run stays one tap. */
+function isSlip(last: Tap | null, star: number, itemKey: string | undefined): boolean {
+  return last !== null && last.star === star && last.itemKey === itemKey && Date.now() - last.at < DOUBLE_TAP_MS
 }
 
 export interface StarRatingHandle {
@@ -43,7 +41,8 @@ export default function StarRating({
 }: {
   label: string
   value: number | null
-  onPick: (value: number | null) => void
+  /** False when the choice was not taken: the tap then counts for nothing, nor as a first tap. */
+  onPick: (value: number | null) => boolean | void
   /** The rating shown is not saved. */
   failed?: boolean
   disabled?: boolean
@@ -52,7 +51,7 @@ export default function StarRating({
   ref?: Ref<StarRatingHandle>
 }) {
   const stars = useRef<(HTMLButtonElement | null)[]>([])
-  const lastTap = useRef<Tap>({ star: 0, at: 0 })
+  const lastTap = useRef<Tap | null>(null)
   // The star the arrow keys have reached; null while the focus is elsewhere.
   const [reached, setReached] = useState<number | null>(null)
   const [pressed, setPressed] = useState<{ star: number; itemKey?: string } | null>(null)
@@ -64,19 +63,23 @@ export default function StarRating({
   const focusStar = (star: number) => stars.current[star - 1]?.focus()
   useImperativeHandle(ref, () => ({ focus: () => stars.current[home - 1]?.focus() }), [home])
 
-  function pick(next: number | null) {
+  function pick(next: number | null): boolean {
+    if (onPick(next) === false) return false
     setPressed(next === null ? null : { star: next, itemKey })
-    onPick(next)
+    return true
   }
 
   function onKeyDown(e: KeyboardEvent) {
     if (disabled || e.ctrlKey || e.metaKey || e.altKey) return
+    // A held Enter key clicks again and again, also when the focus came here only while it was down.
+    if (e.repeat && (e.key === 'Enter' || e.key === ' ')) return e.preventDefault()
     if (e.key in MOVES) focusStar(((tabStop - 1 + MOVES[e.key] + 5) % 5) + 1)
     else if (e.key === 'Home') focusStar(1)
     else if (e.key === 'End') focusStar(5)
     else if (/^[1-5]$/.test(e.key)) {
       const star = Number(e.key)
-      if (star !== value) {
+      // One press is one rating, also when the group has gone on to another book since.
+      if (star !== value && !e.repeat) {
         focusStar(star)
         pick(star)
       }
@@ -115,7 +118,8 @@ export default function StarRating({
             disabled={disabled}
             onFocus={() => setReached(star)}
             onClick={() => {
-              if (!isSlip(lastTap, star)) pick(star === value ? null : star)
+              if (isSlip(lastTap.current, star, itemKey) || pick(star === value ? null : star))
+                lastTap.current = { star, itemKey, at: Date.now() }
             }}
           >
             <LineIcon name="star" size={26} />

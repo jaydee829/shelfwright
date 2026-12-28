@@ -32,8 +32,11 @@ export default function HistoryEditView() {
       if (format && format !== row!.format) body.format = format
       // A rating just given in the list may still be on its way, and must not land after this one.
       await store.whenSent(id as string)
+      const before = store.get(id as string)
       await updateHistory(id as string, body)
-      store.forget(id as string)
+      // What the list remembers is older than this form, unless the reader has gone back there and
+      // rated the book since.
+      if (store.get(id as string) === before) store.forget(id as string)
       navigate('/history')
     } catch (err) {
       if (err instanceof ApiError && err.status === 409) setError(err.detail)

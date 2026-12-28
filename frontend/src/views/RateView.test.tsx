@@ -182,6 +182,54 @@ describe('the rating screen: rating', () => {
     expect(saves()).toEqual([['a', 3], ['b', 5]])
   })
 
+  /** What a browser does while a key is held: one press, a pause, then a repeat every 33 ms. A
+   *  repeat of Enter clicks the focused button unless its keydown is refused. */
+  async function hold(key: string, ms: number) {
+    const down = (repeat: boolean) => {
+      const go = fireEvent.keyDown(document.activeElement!, { key, repeat })
+      if (go && key === 'Enter') fireEvent.click(document.activeElement!)
+    }
+    down(false)
+    await pass(500)
+    for (let held = 500; held < ms; held += 33) {
+      down(true)
+      await pass(33)
+    }
+  }
+
+  it.each([
+    ['Enter on skip', 'Enter', () => button("Don't remember, skip"), [['a'], []]],
+    ['Enter on a star', 'Enter', () => star(4), [[], [['a', 4]]]],
+    ['a number', '4', () => star(1), [[], [['a', 4]]]],
+  ])('one press is one answer, however long it is held: %s', async (_name, key, on, answers) => {
+    await open()
+    act(() => on().focus())
+    await hold(key, 3000)
+    expect([skips(), saves()]).toEqual(answers)
+    expect(title()).toBe('Ashfall')
+  })
+
+  it('takes every tap that is not a slip, also on the star just used', async () => {
+    await open()
+    fireEvent.click(star(4))
+    await pass(NEXT_BOOK_MS)
+    await pass(SETTLE_MS - 50)
+    fireEvent.click(star(4)) // too soon after the book came up: not an answer, and not a first tap either
+    await pass(100)
+    fireEvent.click(star(4))
+    expect(saves()).toEqual([['a', 4], ['b', 4]])
+  })
+
+  it('a double tap is on one book: the same star is free again on the next', async () => {
+    await open()
+    fireEvent.click(star(4))
+    await pass(100)
+    fireEvent.click(button("Don't remember, skip")) // goes on at once instead of waiting
+    await pass(SETTLE_MS)
+    fireEvent.click(star(4))
+    expect([title(), saves()]).toEqual(['Ashfall', [['a', 4], ['b', 4]]])
+  })
+
   it('says a save is slow without stopping the reader', async () => {
     vi.mocked(client.updateHistory).mockReturnValueOnce(deferred<client.HistoryItem>().promise)
     await open()
@@ -354,6 +402,25 @@ describe('the rating screen: saves that fail', () => {
     expect(screen.queryByText(/You rated/)).not.toBeInTheDocument()
   })
 
+  it.each([
+    ['rating', () => rate(4)],
+    ['skip', async () => {
+      fireEvent.click(button("Don't remember, skip"))
+      await pass(SETTLE_MS)
+    }],
+  ])('says at the end that the last book was deleted, whatever the answer: %s', async (_name, give) => {
+    const gone = Object.assign(new Error('404'), { status: 404 })
+    vi.mocked(client.updateHistory).mockRejectedValueOnce(gone)
+    vi.mocked(client.skipRating).mockRejectedValueOnce(gone)
+    await open(answer([saltglass]))
+    await give()
+    expect(screen.getByRole('heading', { name: 'That was the last book' })).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('Not saved: Saltglass is no longer in your History.')
+    expect(screen.getByText('You rated no books this time.')).toBeInTheDocument()
+    expect(screen.queryByText(/up again next time/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /skipped book/ })).not.toBeInTheDocument()
+  })
+
   it('does not ask again about a book whose rating is still unsaved', async () => {
     vi.mocked(client.getRatingCounts).mockResolvedValue({ rated: 0, unrated: 2, skipped: 0 })
     vi.mocked(client.updateHistory).mockRejectedValueOnce(offline())
@@ -396,11 +463,36 @@ describe('the rating screen: more books than one page', () => {
   it('looks further when a whole page is already here', async () => {
     await open(answer(many(0, PAGE)))
     vi.mocked(client.getBooksToRate)
-      .mockResolvedValueOnce(answer(many(0, PAGE)))
-      .mockResolvedValueOnce(answer(many(PAGE, 2)))
+      .mockResolvedValueOnce(answer(many(0, PAGE), { unrated: PAGE + 2 }))
+      .mockResolvedValueOnce(answer(many(PAGE, 2), { unrated: PAGE + 2 }))
     for (let i = 0; i < PAGE; i++) await skipOne()
     expect(vi.mocked(client.getBooksToRate).mock.calls.slice(1)).toEqual([[PAGE, 0, false], [PAGE, PAGE, false]])
     expect(title()).toBe(`Book ${PAGE}`)
+  })
+
+  it('keeps the focus when the reader gets ahead of the next page', async () => {
+    await open(answer(many(0, PAGE)))
+    const slow = deferred<client.BooksToRate>()
+    vi.mocked(client.getBooksToRate).mockReturnValueOnce(slow.promise)
+    for (let i = 0; i < PAGE; i++) {
+      act(() => button("Don't remember, skip").focus())
+      await skipOne()
+    }
+    expect(screen.getByText('Loading more books…')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Rate past books' })).toHaveFocus() // the buttons are gone
+    await act(async () => slow.resolve(answer(many(PAGE, 2))))
+    await pass(100)
+    expect(title()).toBe(`Book ${PAGE}`)
+    expect(star(1)).toHaveFocus()
+    expect(said()).toContain(`Next: Book ${PAGE} by Ines Calder.`)
+  })
+
+  it('stops asking when the count and the list never agree', async () => {
+    await open(answer(many(0, PAGE)))
+    vi.mocked(client.getBooksToRate).mockClear().mockResolvedValue(answer([], { unrated: 5 }))
+    for (let i = 0; i < PAGE; i++) await skipOne()
+    expect(screen.getByRole('heading', { name: 'That was the last book' })).toBeInTheDocument()
+    expect(client.getBooksToRate).toHaveBeenCalledTimes(3)
   })
 
   it('does not call it the last book when the rest cannot be loaded', async () => {
@@ -465,6 +557,65 @@ describe('the rating screen: its end, and coming back', () => {
     await rate(3)
     expect(saves()).toEqual([['b', 3]])
     expect(button('See the skipped book again')).toBeInTheDocument()
+  })
+
+  it('goes on counting from the same visit when the skipped books are shown again', async () => {
+    await open()
+    await rate(5)
+    await rate(4)
+    fireEvent.click(button("Don't remember, skip"))
+    await pass(SETTLE_MS)
+    expect(screen.getByText('You rated 2 books and skipped 1.')).toBeInTheDocument()
+
+    vi.mocked(client.getBooksToRate).mockResolvedValueOnce(answer([lantern], { unrated: 0, skipped: 1 }))
+    fireEvent.click(button('See the skipped book again'))
+    await pass()
+    fireEvent.click(button('Next book'))
+    await pass(SETTLE_MS)
+    expect(screen.getByText('You rated 2 books and skipped 1.')).toBeInTheDocument()
+
+    vi.mocked(client.getBooksToRate).mockResolvedValueOnce(answer([lantern], { unrated: 0, skipped: 1 }))
+    fireEvent.click(button('See the skipped book again'))
+    await pass()
+    await rate(3)
+    expect(screen.getByText('You rated 3 books.')).toBeInTheDocument()
+    fireEvent.click(button('Back to History'))
+    await pass()
+    expect(screen.getByText(/^You rated 3 books\./)).toBeInTheDocument()
+  })
+
+  it('misses no skipped book when a rating lands between two pages of one look for more', async () => {
+    let list = Array.from({ length: PAGE + 5 }, (_, i) => book(`n${i}`, `Book ${i}`))
+    const page = (limit: number, offset = 0) =>
+      answer(list.slice(offset, offset + limit), { unrated: 0, skipped: list.length })
+    await open(answer([], { skipped: list.length }))
+    vi.mocked(client.getBooksToRate).mockImplementation(async (limit, offset) => page(limit, offset))
+    fireEvent.click(button(/skipped books again/))
+    await pass()
+    const next = async () => {
+      fireEvent.click(button('Next book'))
+      await pass(SETTLE_MS)
+    }
+    for (let i = 0; i < 14; i++) await next()
+    // Rating Book 14 brings up the look for more. The server takes the rating after its first page
+    // and before its second, so every book after it moves up by one place, past the page's edge.
+    let landed = false
+    vi.mocked(client.getBooksToRate).mockImplementation(async (limit, offset = 0) => {
+      const answered = page(limit, offset)
+      if (!landed) list = list.filter((b) => b.id !== 'n14')
+      landed = true
+      return answered
+    })
+    await rate(3)
+    const seen = new Set([title()])
+    while (title()) {
+      await next()
+      seen.add(title())
+    }
+    expect([...seen].filter(Boolean).sort()).toEqual(
+      Array.from({ length: 10 }, (_, i) => `Book ${PAGE - 5 + i}`).sort(),
+    )
+    expect(screen.getByRole('heading', { name: 'That was the last book' })).toBeInTheDocument()
   })
 
   it('waits for the last skip to be saved before it asks for the skipped books', async () => {

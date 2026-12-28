@@ -79,6 +79,31 @@ describe('StarRating', () => {
     expect(star(4)).toHaveAttribute('aria-checked', 'true')
   })
 
+  it('takes a held number key as one press', () => {
+    const onPick = vi.fn()
+    // The parent moves on to another book, as the rating screen does, so the value is empty again.
+    const props = { label: 'Rating', value: null, onPick }
+    const { rerender } = render(<StarRating {...props} itemKey="a" />)
+    act(() => star(1).focus())
+    fireEvent.keyDown(star(1), { key: '4' })
+    rerender(<StarRating {...props} itemKey="b" />)
+    expect(fireEvent.keyDown(star(4), { key: '4', repeat: true })).toBe(false)
+    expect(onPick.mock.calls).toEqual([[4]])
+    // Moving with a held arrow key is as it was.
+    fireEvent.keyDown(star(4), { key: 'ArrowRight', repeat: true })
+    expect(star(5)).toHaveFocus()
+  })
+
+  it('a tap the parent refuses does not count as the first of two', () => {
+    vi.useFakeTimers()
+    const onPick = vi.fn().mockReturnValueOnce(false)
+    render(<StarRating label="Rating" value={null} onPick={onPick} />)
+    fireEvent.click(star(4))
+    vi.advanceTimersByTime(50)
+    fireEvent.click(star(4))
+    expect(onPick.mock.calls).toEqual([[4], [4]])
+  })
+
   it('arrows, Home and End move the focus and save nothing', async () => {
     const onPick = vi.fn()
     render(<Held start={2} onPick={onPick} />)

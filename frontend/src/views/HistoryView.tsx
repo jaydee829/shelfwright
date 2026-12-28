@@ -18,7 +18,7 @@ import FinishStep from '../components/FinishStep'
 import HistoryRow from '../components/HistoryRow'
 import LineIcon from '../components/LineIcon'
 import LoadError from '../components/LoadError'
-import { RatingButton, RatingLines } from '../components/RatingLine'
+import { RatingButton, RatingLines, UnsavedLine } from '../components/RatingLine'
 import { formatLabel, localDate } from '../lib/bookFormat'
 import { isRatingLineHidden, rememberRatingLineHidden } from '../lib/ratingPrefs'
 import type { RatingStore } from '../lib/ratingStore'
@@ -400,6 +400,7 @@ export default function HistoryView() {
           </button>
         )}
       </div>
+      <UnsavedLine listed={awaitingResults ? null : new Set(items.map((h) => h.id))} />
       {input.trim() === '' && (
         <RatingLines
           counts={shelf.data.counts}

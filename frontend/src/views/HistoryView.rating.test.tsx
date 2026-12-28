@@ -1,8 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Route, Routes, useLocation } from 'react-router'
+import { Link, Route, Routes, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as client from '../api/client'
+import { DOUBLE_TAP_MS } from '../components/StarRating'
 import { deferred } from '../test/deferred'
 import { withRatings } from '../test/withRatings'
 import HistoryView from './HistoryView'
@@ -104,6 +105,22 @@ describe('stars in a History row', () => {
     expect(vi.mocked(client.updateHistory).mock.calls.map(([, body]) => body)).toEqual([{ rating: 5 }, { rating: 5 }])
   })
 
+  it('Enter held on Try again saves the rating, and does not go on to press the star it lands on', async () => {
+    await open([book('a', 'Saltglass')])
+    vi.mocked(client.updateHistory).mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    await userEvent.click(star('Saltglass', 5))
+    await screen.findByRole('alert')
+    await new Promise((r) => setTimeout(r, DOUBLE_TAP_MS)) // past the time in which a tap is a slip
+    act(() => screen.getByRole('button', { name: 'Try again: Saltglass' }).focus())
+    for (const repeat of [false, true, true]) {
+      // what a browser does: Enter clicks the focused button, at each repeat too, unless refused
+      if (fireEvent.keyDown(document.activeElement!, { key: 'Enter', repeat })) fireEvent.click(document.activeElement!)
+    }
+    expect(await within(row('Saltglass')).findByText('Saved')).toBeInTheDocument()
+    expect(rated('Saltglass')).toBe(5)
+    expect(vi.mocked(client.updateHistory).mock.calls.map(([, body]) => body.rating)).toEqual([5, 5])
+  })
+
   it('Undo of a failed save shows the rating the server still has', async () => {
     await open([book('a', 'Saltglass', { rating: 1 })])
     vi.mocked(client.updateHistory).mockRejectedValueOnce(refused(422))
@@ -175,6 +192,77 @@ describe('stars in a History row', () => {
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'salt' } })
     await waitFor(() => expect(rated('Saltglass')).toBe(2))
     expect(screen.queryByText('Saved')).not.toBeInTheDocument()
+  })
+})
+
+describe('a rating that fails when its row is not on show', () => {
+  const NOT_SAVED = /1 rating is not saved yet\./
+  /** Rate Ashfall; its save fails only when the returned function is called. */
+  function rateAshfall() {
+    const save = deferred<client.HistoryItem>()
+    vi.mocked(client.updateHistory).mockReturnValueOnce(save.promise)
+    fireEvent.click(star('Ashfall', 4))
+    return () => act(async () => save.reject(new TypeError('Failed to fetch')))
+  }
+  async function search(text: string, found: client.HistoryItem[]) {
+    vi.mocked(client.getHistory).mockResolvedValueOnce(found)
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: text } })
+    await screen.findByText(found[0].title)
+  }
+
+  it('is said above the books once the search that found it is cleared, and can be tried again', async () => {
+    await open([book('a', 'Saltglass')])
+    await search('ash', [book('b', 'Ashfall')])
+    const fail = rateAshfall()
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    await screen.findByText('Saltglass')
+    expect(screen.queryByText(NOT_SAVED)).not.toBeInTheDocument()
+    await fail()
+    const line = screen.getByText(NOT_SAVED)
+    expect(line).toHaveAttribute('role', 'alert')
+    await userEvent.click(within(line).getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.queryByText(NOT_SAVED)).not.toBeInTheDocument())
+    expect(vi.mocked(client.updateHistory).mock.calls.map(([id, body]) => [id, body.rating])).toEqual([['b', 4], ['b', 4]])
+  })
+
+  it('is said while a search hides the row, and by the row itself when it is back', async () => {
+    await open([book('a', 'Saltglass'), book('b', 'Ashfall')])
+    const fail = rateAshfall()
+    await search('salt', [book('a', 'Saltglass')])
+    await waitFor(() => expect(screen.queryByText('Ashfall')).not.toBeInTheDocument())
+    await fail()
+    expect(screen.getByText(NOT_SAVED)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    await screen.findByText('Ashfall')
+    // Once is enough: the row has its own words and its own Try again.
+    expect(screen.queryByText(NOT_SAVED)).not.toBeInTheDocument()
+    expect(within(row('Ashfall')).getByRole('alert')).toHaveTextContent('Not saved.')
+  })
+
+  it('is said on the way back to History when the row is on a later page', async () => {
+    const page = Array.from({ length: 50 }, (_, i) => book(`p${i}`, `Book ${i}`))
+    vi.mocked(client.getHistory)
+      .mockResolvedValueOnce(page)
+      .mockResolvedValueOnce([book('b', 'Ashfall')])
+      .mockResolvedValueOnce(page)
+    vi.mocked(client.getRatingCounts).mockResolvedValue(counts(0))
+    render(
+      <Routes>
+        <Route path="/history" element={<HistoryView />} />
+        <Route path="/import" element={<Link to="/history">Back</Link>} />
+      </Routes>,
+      { wrapper: withRatings() },
+    )
+    await screen.findByText('Book 0')
+    fireEvent.click(screen.getByText('Load more'))
+    await screen.findByText('Ashfall')
+    const fail = rateAshfall()
+    fireEvent.click(screen.getByText('Import history'))
+    await fail()
+    fireEvent.click(screen.getByText('Back'))
+    await screen.findByText('Book 0')
+    expect(screen.queryByText('Ashfall')).not.toBeInTheDocument()
+    expect(screen.getByText(NOT_SAVED)).toBeInTheDocument()
   })
 })
 
