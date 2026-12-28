@@ -22,6 +22,9 @@ GENRE_SEARCH_SETTING = "CHAT_GENRE_SEARCH"
 # the Critic's searches also leave out what the Librarian's left out (GH #182, ADR-116). It stands
 # alone, except that not moving up a genre the reader asked to avoid needs genre search too.
 AGENT_BRIEF_SETTING = "CHAT_AGENT_BRIEF"
+# On: the Librarian's presenting tool refuses a book further on in a series than the reader's next
+# volume, where the series' order matters (GH #300, ADR-118). It stands alone.
+SERIES_ORDER_SETTING = "CHAT_SERIES_ORDER"
 
 
 def switched_on(setting: str) -> bool:
@@ -46,3 +49,8 @@ def genre_search_on() -> bool:
 def agent_brief_on() -> bool:
     """Whether the helpers are told the turn's facts by code (``CHAT_AGENT_BRIEF=on``)."""
     return switched_on(AGENT_BRIEF_SETTING)
+
+
+def series_order_on() -> bool:
+    """Whether later volumes are refused as picks (``CHAT_SERIES_ORDER=on``)."""
+    return switched_on(SERIES_ORDER_SETTING)

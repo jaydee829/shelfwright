@@ -6,13 +6,20 @@ from fastapi.testclient import TestClient
 from agentic_librarian.api import auth
 from agentic_librarian.api import main as api_main
 from agentic_librarian.chat import transcript
+from agentic_librarian.chat.thread_note import NOTE_FOOTER, build_note, compose_agent_message, date_line
 from agentic_librarian.core import budgets
 from agentic_librarian.core import usage as usage_mod
+from agentic_librarian.core.turn_context import get_today
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
 from agentic_librarian.db.models import Conversation, Message, User
 from agentic_librarian.db.session import DatabaseManager
 
 pytestmark = pytest.mark.db_integration
+
+
+def _dated(message: str) -> str:
+    """What the agent is sent when the note lists no book: today's date, then the message."""
+    return compose_agent_message(build_note([], get_today()), message)
 
 
 @pytest.fixture
@@ -31,7 +38,10 @@ def client(db_url, monkeypatch):
 
     class _FakeConv:
         async def asend(self, message):
-            return f"echo:{message}"
+            # Answers the reader's words, as the Librarian does: every message has the app note in front.
+            note, _, typed = message.partition(f"{NOTE_FOOTER}\n\n")
+            assert date_line(get_today()) in note
+            return f"echo:{typed}"
 
         def close(self): ...
 
@@ -325,7 +335,7 @@ def test_a_failed_turns_pitches_give_no_rows_and_no_note_lines(pitching):
     assert client.get("/api/conversations/current").json()["messages"] == []
     events = _send(client, "try again")
     assert [name for name, _ in events] == ["text", "done"]
-    assert pitching["received"][-1] == "try again"  # no note: the orphan is not in it
+    assert pitching["received"][-1] == _dated("try again")  # the orphan is not in the note
     assert mcp_server.get_excluded_work_ids() == {str(work_id)}
 
 
@@ -337,7 +347,7 @@ def test_note_reaches_agent_but_is_not_stored(pitching):
     first, second = _works(manager, "First Pick", "Second Pick")
     pitching["script"] = [[first, second], []]
     _send(client, "recommend something")
-    assert pitching["received"] == ["recommend something"]  # a new conversation: no note
+    assert pitching["received"] == [_dated("recommend something")]  # a new conversation: no books
 
     with manager.get_session() as s:
         toread.save(s, user_id=DEFAULT_USER_ID, work_id=second, source="chat")
@@ -350,6 +360,7 @@ def test_note_reaches_agent_but_is_not_stored(pitching):
     sent = pitching["received"][-1]
     assert sent == (
         "[APP NOTE - written by the app, not by the reader. Never quote or mention it.]\n"
+        f"{date_line(get_today())}\n"
         "The titles are the catalog titles of the books that were presented. When the reader names a book,"
         " match it by title, not by position; a book that is not listed here has no work_id here.\n"
         "Books you pitched in this conversation and what the reader did, newest first:\n"
@@ -387,7 +398,7 @@ def test_the_note_marks_only_what_changed_since_the_last_reply(pitching):
     assert "| marked Not for me\n" in pitching["received"][-1]  # still listed, no longer news
 
 
-def test_new_conversation_note_is_empty(pitching):
+def test_new_conversation_note_is_the_date_alone(pitching):
     client, manager = pitching["client"], pitching["manager"]
     (work_id,) = _works(manager, "Earlier Thread")
     pitching["script"] = [[work_id], []]
@@ -396,7 +407,7 @@ def test_new_conversation_note_is_empty(pitching):
     client.post("/api/conversations")
     _send(client, "fresh start")
 
-    assert pitching["received"][-1] == "fresh start"
+    assert pitching["received"][-1] == _dated("fresh start")
 
 
 def test_the_note_never_carries_another_readers_pitches(pitching, monkeypatch):
@@ -415,7 +426,7 @@ def test_the_note_never_carries_another_readers_pitches(pitching, monkeypatch):
 
     _send(client, "hello from someone else")
 
-    assert pitching["received"][-1] == "hello from someone else"
+    assert pitching["received"][-1] == _dated("hello from someone else")
     assert client.get("/api/conversations/current").json()["messages"] == [
         {"role": "user", "content": "hello from someone else"},
         {"role": "assistant", "content": "Here are some books."},
@@ -425,7 +436,7 @@ def test_the_note_never_carries_another_readers_pitches(pitching, monkeypatch):
 def test_note_failure_does_not_block_the_turn(pitching, monkeypatch):
     client = pitching["client"]
 
-    def _boom(conversation_id):
+    def _boom(conversation_id, today):
         raise RuntimeError("note query failed")
 
     monkeypatch.setattr(transcript, "thread_note", _boom)
@@ -433,7 +444,7 @@ def test_note_failure_does_not_block_the_turn(pitching, monkeypatch):
     events = _send(client, "still works")
 
     assert [name for name, _ in events] == ["text", "done"]
-    assert pitching["received"] == ["still works"]
+    assert pitching["received"] == [compose_agent_message(build_note(None, get_today()), "still works")]
 
 
 def test_a_refused_pick_in_a_later_turn_adds_no_row(pitching):

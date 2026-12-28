@@ -19,6 +19,7 @@ from agentic_librarian.agents.candidates import (
     extract_discovery_pairs,
     extract_verdict,
 )
+from agentic_librarian.chat import brief
 from agentic_librarian.core.usage import record_llm_call
 from agentic_librarian.core.user_context import current_user_id
 from agentic_librarian.mcp.server import enrich_and_persist_work, log_suggestion
@@ -85,7 +86,7 @@ async def _arun(prompt: str) -> str:
     )
     candidate_ids = extract_candidate_ids(state)
     state["discoveries"] = await _ask(
-        f"{prompt}\nTarget vibes: {coerce_schema_value(state['targets'])}",
+        brief.with_facts(brief.EXPLORER, f"{prompt}\nTarget vibes: {coerce_schema_value(state['targets'])}"),
         system=prompts.EXPLORER_INSTRUCTION
         + '\nRespond with ONLY a JSON object: {"books":[{"title": "", "author": "", "why": ""}]}.',
         # "WebSearch" is Claude Code's built-in web-search tool (allowed_tools uses CLI tool names,

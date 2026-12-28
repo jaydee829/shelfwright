@@ -15,6 +15,7 @@ from agentic_librarian.agents.metering import metered_runner, metering_conversat
 from agentic_librarian.agents.pipeline import create_recommendation_pipeline
 from agentic_librarian.agents.runtime import APP_NAME, _ensure_adk_credentials
 from agentic_librarian.agents.runtime import start_conversation as _runtime_start_conversation
+from agentic_librarian.chat import brief
 
 
 class ADKBackend:
@@ -31,7 +32,8 @@ class ADKBackend:
         runner = self.build_runner()
         session_id = uuid.uuid4().hex
         await runner.session_service.create_session(app_name=APP_NAME, user_id=user_id, session_id=session_id)
-        content = types.Content(role="user", parts=[types.Part(text=prompt)])
+        # One session for the whole pipeline: today's date, which the Explorer needs, reaches all three.
+        content = types.Content(role="user", parts=[types.Part(text=brief.with_facts(brief.EXPLORER, prompt))])
         # The runner's UsageMeteringPlugin writes one row per model call; the rows keep the
         # session id as their conversation id, as this pipeline always has.
         with metering_conversation(UUID(session_id)):

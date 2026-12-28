@@ -492,6 +492,17 @@ export interface ChatHandlers {
 
 const GENERIC_CHAT_ERROR = 'The Librarian hit a problem. Please try again.'
 
+/** The browser's time zone by name, sent with each message so that "today" and "last night" are
+ *  the reader's days and not the server's. Undefined when the browser does not say: the message
+ *  must go out all the same, and the server then goes by its own date. */
+function timeZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone
+  } catch {
+    return undefined
+  }
+}
+
 /** POST a chat turn and consume the SSE stream (EventSource cannot POST or set headers,
  *  so we use fetch + a streaming reader). Parses event frames split on a blank line and
  *  buffers across network chunk boundaries. Events: conversation (first), activity, text,
@@ -502,9 +513,12 @@ export async function streamChat(message: string, handlers: ChatHandlers): Promi
     res = await authedFetchRaw('/chat', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(
-        handlers.conversationId ? { message, conversation_id: handlers.conversationId } : { message },
-      ),
+      // A field that is undefined is left out of the JSON.
+      body: JSON.stringify({
+        message,
+        conversation_id: handlers.conversationId || undefined,
+        time_zone: timeZone(),
+      }),
       signal: handlers.signal,
     })
   } catch {

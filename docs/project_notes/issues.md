@@ -52,6 +52,17 @@ This file tracks work history and ticket references.
   section per alert). Found and not fixed: a failed Google Books request prints its URL,
   which carries that key.
 
+### 2026-12-28 - GH #300: the reader's place in a series, and later volumes refused as picks (part of slice (b))
+- **Status**: In review (branch `feat/300-later-volume`). Behind `CHAT_SERIES_ORDER`, off in production. No
+  run has been made or paid for.
+- **Description**: One function says what a reader has read of a series, which volume is next and what is
+  ahead, for any number of books at once. The presenting tool uses it to refuse a later volume (ADR-118). It
+  would have refused 18% of the recorded picks of the made-up readers.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: Left to the redesign (`2026-12-28-agent-jobs-design.md`): the candidate search and the agents'
+  tools. Next is the eval's side, in a PR of its own: the switch, the scorer and the cases. Before it is
+  switched on: volumes without a series link are linked in production, and PR #353 is deployed (ADR-118).
+
 ### 2026-12-24 - GH #300: store a book's series and its position (slice 1, first PR)
 - **Status**: PR open; the prod migration (`e1f2a3b4c5d6`) and the merge each wait for the owner.
 - **Description**: Two new tables (`series`, `work_series`) and their one writer; the scouts
@@ -1277,6 +1288,14 @@ This file tracks work history and ticket references.
   it is asked for by itself. Beside a common kind ("a funny mystery") it still stays out: the share
   counts both together. The reader-aware Critic is the next step.
 
+### 2026-12-28 - GH #300: a new series gets its order decision by itself (slice 1, last PR)
+- **Status**: In review (branch `feat/300-new-series-order`). No migration, no new cloud setup, no switch.
+- **Description**: The pass that stores a new book queues one task for each of its series with no answer;
+  the task asks the data rule and the scout once and stores what they say, or keeps both answers for the
+  owner (ADR-119). The order report lists what was decided that way.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: Nothing a reader sees changes: no agent reads the flag yet (slice (b)). Runbook
+  `docs/runbooks/series-order.md` section 9.
 ### 2026-12-28 - GH #344: a reader's main kind of book could count as one they did not enjoy
 - **Status**: In review (branch `fix/344-dislike-rule`). It changes the live Analyst's instruction
   (`CHAT_READER_PROFILE` is on). No model has run with it.
@@ -1284,3 +1303,12 @@ This file tracks work history and ticket references.
   rating as well, and marks them; the Analyst's two profile prompts (version 2) read the mark (ADR-117).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/344
 - **Notes**: PR #343 has the same rule in `record.py` and is to use `ranking.is_disliked` instead.
+
+### 2026-12-28 - GH #300: works at the same volume of one series are listed (slice (a), identity)
+- **Status**: In review (branch `feat/300-duplicates`, on top of #353). No migration, no switch; the live lookup is
+  unchanged.
+- **Description**: The works-merge plan lists works of one author at the same volume of one series, for the
+  owner to promote or leave (ADR-120).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: The slice's second half, using the held work for a lookup under another title, was built and taken out
+  after review: `parked/300-reuse-under-other-title`. ADR-120 says why, and what it would need first.

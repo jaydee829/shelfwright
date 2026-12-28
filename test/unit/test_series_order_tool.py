@@ -950,3 +950,121 @@ def test_the_report_states_how_many_series_are_left_to_ask_once_it_is_applied():
     # no work is never asked.
     assert plan.measures["still_to_ask_after_apply"] == 25
     assert "Series still to ask after this report is applied: 25" in so.format_summary(plan, "db", None)
+
+
+# --- what the task of a new series shares with this tool (enrichment/new_series_order.py) ------------
+
+
+class _RowsSession:
+    """Answers the three reads of `load_catalog` in their order, and keeps their SQL."""
+
+    def __init__(self, *, authors=(), links=(), series=()):
+        self._answers = [authors, links, series]
+        self.sql: list[str] = []
+
+    def execute(self, statement):
+        from sqlalchemy.dialects import postgresql
+
+        self.sql.append(str(statement.compile(dialect=postgresql.dialect())))
+        return self._answers[len(self.sql) - 1]
+
+
+def _series_row(evidence) -> SimpleNamespace:
+    return SimpleNamespace(
+        id=DISCWORLD,
+        name="Discworld",
+        hardcover_series_id=1018,
+        alias_hardcover_ids=None,
+        not_a_series_at=None,
+        order_matters=True,
+        order_decided_by=None,
+        order_reason=None,
+        order_evidence=evidence,
+    )
+
+
+def test_the_catalog_of_named_series_reads_only_their_rows():
+    session = _RowsSession(series=[_series_row(None)])
+
+    catalog = so.load_catalog(session, [DISCWORLD])
+
+    assert set(catalog.series) == {str(DISCWORLD)}
+    authors, links, series = session.sql
+    assert "work_series.series_id IN" in authors and "work_series.series_id IN" in links
+    assert "series.id IN" in series
+    whole = _RowsSession()
+    so.load_catalog(whole)
+    assert all(" IN (" not in sql for sql in whole.sql)
+
+
+def test_a_claim_on_a_row_is_no_part_of_the_row_the_plan_reads():
+    """A claim taken or left behind between a dry run and its apply is not a decision: the
+    reviewed report must still apply, and a ruling must not store the claim with the owner's
+    word."""
+    kept = {"cleared_at": ASKED_AT}
+    claimed = {**kept, order.ASKING: {"token": "t", "at": ASKED_AT}}
+
+    plain = so.load_catalog(_RowsSession(series=[_series_row(kept)])).series[str(DISCWORLD)]
+    asking = so.load_catalog(_RowsSession(series=[_series_row(claimed)])).series[str(DISCWORLD)]
+    fresh = so.load_catalog(_RowsSession(series=[_series_row(None)])).series[str(DISCWORLD)]
+    only_claimed = so.load_catalog(
+        _RowsSession(series=[_series_row({order.ASKING: {"token": "t", "at": ASKED_AT}})])
+    ).series[str(DISCWORLD)]
+
+    assert asking == plain and asking.row_state() == plain.row_state() and asking.cleared_at == ASKED_AT
+    assert only_claimed == fresh and only_claimed.row_state() == fresh.row_state()
+
+
+def test_one_question_becomes_the_record_a_plan_reads():
+    volumes = [Volume("1", "Guards! Guards!")]
+    scout = FakeOrderScout({"Discworld": _answer(DOES_NOT_MATTER)})
+
+    record = so.ask_scout(scout, DISCWORLD_ROW, volumes, question="q", asked_by=so.NEW_SERIES_TASK, now=lambda: "then")
+
+    assert scout.asked == [("Discworld", ("An Author",), tuple(volumes))]
+    assert (record.status, record.question_sha256, record.asked_at, record.usage) == (so.VALID, "q", "then", ())
+    assert record.answer.answer == DOES_NOT_MATTER and record.answer.reason == "A reason."
+    assert dict(record.answer.evidence) == {
+        "model": "fake-model",
+        "prompt_version": 1,
+        "asked_at": "then",
+        "asked_by": so.NEW_SERIES_TASK,
+    }
+
+
+@pytest.mark.parametrize(
+    ("given", "status", "detail"),
+    [(None, so.NO_VALID_ANSWER, "no valid answer"), (RuntimeError("quota"), so.FAILED, "RuntimeError: quota")],
+)
+def test_a_question_with_no_usable_reply_is_a_record_without_an_answer(given, status, detail):
+    record = so.ask_scout(FakeOrderScout({"Discworld": given}), DISCWORLD_ROW, [], question="q")
+
+    assert (record.status, record.answer, record.detail) == (status, None, detail)
+
+
+def test_the_report_lists_what_the_new_series_tasks_decided_for_the_owner_to_strike():
+    """No report was reviewed before such a decision, so the next one must show it (the
+    design's "the decisions made since the last report by lookups")."""
+
+    def decided(series_id, name, *, matters, at, asked_by=so.NEW_SERIES_TASK, **more):
+        scout = {"answer": MATTERS if matters else DOES_NOT_MATTER, "reason": "r", "asked_at": at}
+        if asked_by:
+            scout["asked_by"] = asked_by
+        return _state(
+            series_id,
+            name,
+            None,
+            **{"decided_by": SCOUT, "order_matters": matters, "reason": "r", "evidence": {"scout": scout}, **more},
+        )
+
+    older = decided(DISCWORLD, "Older", matters=False, at="2026-12-28T10:00:00+00:00")
+    newer = decided(CITY_WATCH, "Newer", matters=True, at="2026-12-29T10:00:00+00:00")
+    by_report = decided(POIROT, "From a report", matters=False, at=ASKED_AT, asked_by=None)
+    ruled = decided(ELDERLINGS, "Ruled since", matters=False, at=ASKED_AT, decided_by=OWNER)
+
+    section = _plan(_catalog(older, newer, by_report, ruled)).sections["decided_by_new_series_tasks"]
+
+    assert [(e["series_id"], e["order_matters"], e["decided_by"], e["reason"], e["asked_at"]) for e in section] == [
+        (str(CITY_WATCH), True, SCOUT, "r", "2026-12-29T10:00:00+00:00"),
+        (str(DISCWORLD), False, SCOUT, "r", "2026-12-28T10:00:00+00:00"),
+    ]

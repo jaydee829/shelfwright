@@ -17,6 +17,9 @@ go-ahead with the trial's numbers in front of him (section 2).
   `f2a3b4c5d6e7` and refuses without either.
 - Only the dry run talks to Hardcover and the model. The apply re-plans from the answers
   recorded in the report and calls nothing.
+- **A series that a new book brings is decided by itself** (section 9, ADR-119). This tool is then
+  for the owner's rulings, for reading what was decided that way, and for the few series whose
+  task was lost.
 
 > **NOT EXECUTED against any database but CI's test database.** What has run:
 > - the unit tests (`test_series_order.py`, `test_series_order_scout.py`,
@@ -200,6 +203,9 @@ asks them again. To ask a few named series only: `--only <series id> ...` or `--
   (`data` or `scout`) and the reason. The owner strikes the wrong ones with a ruling (`on`):
   set "off" wrongly, a later volume is offered to a reader. `already_does_not_matter`: rows
   already stored as off.
+- `decided_by_new_series_tasks`: every series decided as it arrived (section 9), newest first,
+  with the flag, who decided and why. **No report was reviewed before these**, so read the new
+  ones here and strike a wrong one with a ruling. A series the owner rules on leaves the list.
 - `sample_order_matters`: 20 of the series the scout marked "order matters" (the same 20 for
   the same answers), for the other direction: a universe list wrongly left on refuses good
   entry points.
@@ -267,9 +273,9 @@ print("waiting for the owner:", q("SELECT count(*) FROM series WHERE not_a_serie
 c.close()'
 ```
 
-Pass: each number equals the report's `summary.measures.after_apply` (series added since can
-only add to `nobody` and `order matters in force`), and `--settle-check` says 0. Not run
-anywhere yet.
+Pass: `--settle-check` says 0, and each number equals the report's `summary.measures.after_apply`
+once the series added since are taken off. Those can add to any of the numbers: they are decided as
+they arrive (section 9). Not run anywhere yet.
 
 ## 7. The owner's rulings
 
@@ -290,7 +296,8 @@ $RUN python scripts/decide_series_order.py --apply \
   (order matters, no decider), stamped with the time of the clear. The next dry run asks both
   deciders AGAIN, even with the same checkpoint: answers kept from before the clear are not
   reused, so it costs one Hardcover request and one question (up to two billed calls), and
-  its "Before asking" line counts it.
+  its "Before asking" line counts it. Nothing else asks: a new book of a cleared series does not
+  (section 9), so you see the next decision in a report before it is written.
 - A ruling already in force plans nothing; a series ruled twice in one run, a row that does
   not exist, or a row ruled not a series refuses before anything is asked (restore the row
   first, through the links backfill's rulings).
@@ -299,10 +306,67 @@ $RUN python scripts/decide_series_order.py --apply \
 
 ## 8. Later runs
 
-Run section 3 again (same checkpoint) to ask the series added since, the ones whose answer was
-not valid, the ones whose request failed, and the ones the owner cleared. A series is never
+Run section 3 again (same checkpoint) to ask the series nobody has answered yet: those whose own
+task was lost (section 9), the ones whose answer was not valid, the ones whose request failed, and
+the ones the owner cleared. A series is never
 asked twice once both answers are stored, whatever they were, except after a `clear` or when it
 was kept with no Hardcover id and has one now.
+
+## 9. New series, decided as they arrive (ADR-119)
+
+The pass that stores a new book queues a task for each of its series that has no answer
+(`POST /internal/series-order/<series_id>`, on the `librarian-enrich` queue): one a series a day,
+however many books arrive, due one to two hours later. The task asks the same two deciders the same
+way as section 3 and writes the same columns. Nothing has to be started, and it needs no queue,
+permission or variable of its own. A series you cleared (section 7) is left for section 3.
+
+**What the owner does:** now and then, run section 3. With nothing lost it asks nothing and costs
+nothing, and its report holds the two lists to read: `waiting_from_earlier_runs` (his to rule on,
+section 7) and `decided_by_new_series_tasks`. In the full run 18 of 415 series needed a ruling, all of
+them umbrellas made of smaller series.
+
+**Without a run**, read-only and free (not run anywhere yet):
+
+```bash
+$RUN python -c '
+from sqlalchemy import create_engine, text
+from agentic_librarian.db.session import resolve_database_url
+c = create_engine(resolve_database_url()).connect()
+rows = c.execute(text("SELECT id, name, order_evidence FROM series WHERE order_decided_by IS NULL AND not_a_series_at IS NULL ORDER BY name"))
+for r in rows:
+    said = r.order_evidence or {}
+    if "scout" in said and "data" in said:
+        print("RULE ON", r.id, r.name, "| rule:", said["data"]["reason"], "| scout:", said["scout"]["answer"], "-", said["scout"]["reason"])
+    else:
+        print("no answer yet", r.id, r.name)
+c.close()'
+```
+
+A series with "no answer yet" that is more than two hours old, and that holds a book, lost its task, was
+put off to the next day (over budget), or was cleared: section 3 asks it. A new book of that series on a
+later day does too, unless it was cleared.
+
+**What one run did** is one log line (the series id and the result, no reader):
+`gcloud logging read 'jsonPayload.message="series_order"' --freshness=7d --limit=50 --format='value(timestamp,jsonPayload.series_id,jsonPayload.status,jsonPayload.reason)'`
+
+| `status` | The series | The task |
+| --- | --- | --- |
+| `decided` | decided by the rule or the scout | done |
+| `for_owner` | both answers kept, order matters, listed for the owner (`reason` says why) | done |
+| `hardcover_unavailable`, `series_locked` | as it was; the scout was not asked | comes back, at most five times |
+| `gave_up` | as it was; `reason` is what the last run met (none: the runs before it crashed) | done |
+| `no_valid_answer`, `scout_failed` | as it was | done: a task asks once |
+| `not_stored` | as it was: the answer could not be written (`reason`: the kind of error) | done |
+| `changed_meanwhile` | as someone else left it (a ruling, a clear, a Hardcover id) | done |
+| `being_asked` | another task is asking, or this one's request was cut off while it asked | done |
+| `not_configured` | as it was: a key is missing, or the backend does not enforce the answer shape | done |
+| `gone` | merged away while it was asked about | done |
+
+Whatever is done and left the series as it was is found again as above.
+
+**With an operator's run at the same time:** a series both ask about is paid for twice (0.02 cents) and
+written once. If the task writes first, the apply of a report that names the series refuses; section 3
+plans it again from the checkpoint, free. A task that is only asking does not make an apply refuse.
 
 ## Undo
 
@@ -315,7 +379,4 @@ needed, and none touches anything but the five order columns. Restoring the back
 
 ## Not in this tool
 
-- Deciding the order of a series first stored by a lookup, in a task of its own after the pass
-  that created it (#300's live path, the next PR). Until then such a series has no decision,
-  which counts as "order matters", until the next run of this tool.
 - Using the flag: the Librarian's tools (slice (b)) read it later, behind their own switch.

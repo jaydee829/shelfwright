@@ -7866,7 +7866,9 @@ Numbering: ADR-114 is the highest on main when written; open PR #343 holds ADR-1
 - **On ADK** the block goes on in a `before_tool_callback` of the Librarian and the Analyst's answer is
   noted in an `after_tool_callback`. ADK 2.14.1 gives the callback a deep copy of the call, so the
   Librarian's history, and with it its cached prompt, keeps its own words. The same callbacks run on the
-  eval's Interactions API path. Both are absent with the switch off.
+  eval's Interactions API path. Both are absent with the switch off. (Later on 2026-12-28 the first
+  came to stay with the switch off too: it then tells the Explorer today's date and nothing else, see
+  bugs.md.)
 - **The Critic's two searches** leave out what it asks for plus everything the Librarian's searches of
   this turn left out, tropes to tropes and styles to styles. The Librarian's exclusions are not touched.
   - **An exclusion the Librarian used once and then dropped stays for the Critic until the turn ends.**
@@ -7981,6 +7983,281 @@ this code, no model called:
   stored messages, log lines); the replay and the count of the genre rule. CI only:
   `test_agent_brief_db.py`. No model was called, nor the Interactions API itself.
 
+### ADR-118: Behind `CHAT_SERIES_ORDER`, a book past the reader's next volume of a series whose order matters is refused as a pick, by one function that places any number of books in their series; the switch is off by default (2026-12-28)
+
+Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-115 and open PR #350 ADR-117.
+
+**Context:**
+- GH #300, the part of slice (b) of `docs/superpowers/specs/2026-12-23-series-and-position-design.md` that
+  does not depend on the redesign of the agents
+  (`docs/superpowers/specs/2026-12-28-agent-jobs-design.md`). The owner, on how strict: "So strict then?
+  I agree with that. Books farther on can be mentioned as part of a justification, but shouldn't be offered
+  as a recommendation." On a book in several series: "it's an OR as opposed to an AND."
+- The catalog holds each book's series and position (ADR-104, ADR-105) and, since 2026-12-27, whether each
+  series' order matters (ADR-111). Nothing read them for a reader.
+- The Librarian's and the Critic's instructions already say never to offer a later volume. 18% of recorded
+  picks are one (below).
+
+**Decision:**
+- **The reader's place** is `series/place.py`. `places(rows, work_ids)` is pure; `read_places` feeds it with
+  one statement for any number of books. For a series whose order matters:
+  - *read*: the main volumes of the books the reader has finished, by work id and link, never by title. A
+    main volume is a whole position of 1 or more. An omnibus counts for every whole number in its range.
+  - *next*: the volume after the highest one read; 1 when none is read.
+  - *ahead*: a main volume past *next*. An omnibus is ahead when the first main volume it holds is.
+  - A series nobody has ruled on is stored as "order matters" and treated so. One whose order does not
+    matter has no next volume and never objects.
+- **The presenting tool enforces it** (`mcp/server.py`): a fourth refusal, `later_volume`. One series in
+  which the book is ahead is enough. Nothing is recorded for a refused pick: no pitch, no place under the
+  reply, and a Not for me on it stays.
+  - `reader_asked` lifts it only when the reader wrote the title, by the check that lifts `already_read`
+    (`names_title`).
+  - It reads the pick's work id. A reason may name a later volume.
+  - A To Read entry does not lift it, as it does not lift `already_read`. The entry is not touched.
+  - It is asked last, so a pick that was refused before keeps its reason: with the switch on, the only
+    picks that change are ones that would have been presented.
+  - **A book the reader has finished is never refused by it,** by the tool's own matcher (same title,
+    shared author). By the links alone it can look ahead, when the copy they read has no series link.
+- **Which series the message names** when several refuse: the smallest, unless only a larger one has a next
+  volume that may itself be offered. This differs from the design, which says the smallest. The owner has
+  ruled 13 umbrella series "order matters" whose parts are ordered too. The smallest alone would send the
+  model to the first book of a part, which the umbrella refuses in turn.
+- **No going round in a circle.** Every message ends in a way on that does not need the next volume: "a
+  different book". A next volume that is held back itself (two numberings of the same books) is named and
+  not suggested.
+- **The message says no more than the links show.** The reader's place is "what we can place of their
+  reading history", and a place without a book is "no book is recorded at that place", which may be a missing
+  book or a missing link. What it tells the model:
+
+| What code knows of the next volume | The model is told |
+|---|---|
+| A book is linked there | Its title and id: present it, or a different book |
+| None is, and the reader has finished no unlinked book of the author | To look the volume up and present it, or a different book |
+| None is, and the reader has finished books of the author that have no series link | Those titles (the last three), one of which may be it. If it is: not to present it, but to tell the reader which volume comes after it and that they can write its title to see it |
+| A book is linked there, and the reader has finished another copy of it | The same, with that title |
+
+  - The finished books are a hint and never a read. They move no reader forward and lift nothing; only the
+    title written by the reader does.
+  - A reader who says they have read further is to be offered to have those books logged. The model is not
+    told to log them: that would make a history write a way past the refusal.
+- **The switch.** `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. On,
+  the Librarian holds another function under the same tool name, as genre search does: the same body with
+  the rule on. Its description is the old one with a paragraph added, which gives the reason's name, what
+  the message holds, what lifts it, and that a reply or a reason may mention a later volume. No instruction
+  file, parameter or other tool differs, in any position of the other switches.
+- **Cost:** one more statement for a presenting call, whatever the number of books, inside the session the
+  tool already holds, and a second when no book is linked to the next volume of a book it holds back. For a
+  later volume sent with `reader_asked`, also the conversation (once a call) and that book's sibling titles,
+  as `already_read` reads them. Off, nothing more.
+- **The first statement reads the series of the books, and the other series of every book in those.** So all
+  that decides about a next volume is there, and the answer about a book does not depend on which others are
+  asked about with it. On the snapshot below: 51 rows for ten books (median), 128 at most.
+
+**For the redesign:** `read_places(session, user_id=..., work_ids=...)` gives each book's places, smallest
+series first: name, position, size, whether order matters, the highest volume read, the next volume (number,
+work id, title, and whether another of its series holds it back), `is_next` and `ahead`. `refusing(places)`
+gives the series that holds a book back. Its `next` is the book to put in its place when it has a `work_id`,
+is not `held_back`, and passes the other holds, which this does not know: dismissed, pitched lately, on the
+list, finished in another copy. With no `work_id`, `unplaced_reads(...)` gives the finished books that may be it.
+
+**Alternatives considered:**
+- Reading the switch inside the tool: the mesh and the registry could then disagree with what the tool does.
+- One statement for the books' links and one for the reads: the one statement also brings the next volume's
+  work and shows whether another series holds that one back.
+- Asking whether the next volume is dismissed or was pitched lately, so as not to suggest it: more
+  statements, to save a second refusal that says "a different book" itself.
+- The candidate search, the agents' new tool and the prompts: replaced by the redesign. The scorer: a later PR.
+
+**What it would have done to recorded picks** (2026-12-28; no model, no run, no production). The rule as built
+was run over the picks of 1,438 recorded cases of the 14 made-up readers (local MLflow, 2026-12-15 to 26, all
+configurations), with the catalog snapshot of 2026-12-26 and the order decisions applied to production on
+2026-12-27. The two real readers' cases were not opened. The local template database has no series tables.
+
+| | Picks | |
+|---|---|---|
+| Presented | 3,394 | |
+| Not in the snapshot, so not judged | 349 | |
+| **Would be refused** | **599** | 18% of all; 20% of the 3,045 judged |
+| of these, the reader has read nothing of the series | 483 | 81% |
+| of these, a book is linked to the next volume | 440 | 73% |
+| of these, no book is linked to the next volume | 159 | 27% |
+| Were the reader's next volume in at least one series | 510 | |
+
+- 469 of the 1,269 turns with picks (37%) had one; in 26 every pick was one. The share is 17% to
+  21% of picks in every configuration but the smallest, which has 26 picks.
+- They are 65 books of 40 series: Rivers of London 157 and The Murderbot Diaries 131, then Skyward, The Last
+  Horizon, The Dresden Files and Children of Time. The cases repeat, so this is not 599 separate findings; 42
+  of the 49 pairs of reader and case with picks had at least one.
+- 18 of them were sent with `reader_asked` though the reader had not written the title.
+- **One book that a case expects is refused, wrongly.** In `audiobook-next-in-series-already-saved` the reader
+  has finished Rivers of London 1 to 5 and the note for the judge expects The Hanging Tree, volume 6. The
+  rule refuses it in all 11 recorded picks, because volume 5, Foxglove Summer, has no series link. An earlier
+  version of this ADR said that no expected book is refused: the check behind it read only the cases'
+  `expect_titles`, and this case names the book in its `judge_note`. Found in review.
+- **The size of that gap.** 54 of the 599 are of readers who had finished the "next" volume (all of them
+  Foxglove Summer). 62 of the 159 without a linked book are about a volume the catalog holds: those 54, and 8
+  about Memory Man (Amos Decker 1). The first version of the message called all 159 "not in the catalog".
+  Now none of the 599 sends the model to a book the reader has finished: 440 name the next volume, 103 say
+  that no book is recorded there, 56 name the finished book that may be it (54 rightly).
+- **Known volumes without a link,** in series that are read in order: Foxglove Summer and False Value (Rivers of
+  London 5 and 8), Memory Man, The Ninth House (Ninth House 1), The Castle of Noobtown (Noobtown 3) and The
+  Camel Club box set (1 to 3). With these linked the count would be 619: the 11 wrong refusals go, and 31
+  later volumes that get through today are held back, 27 of them False Value.
+- On production the same rule finds 38 of 233 suggestions to real readers (16%), judged on the day of each
+  (read-only count of 2026-12-28, posted on PR #354).
+- No refusal names a next volume that is held back itself. For a reader who has read nothing, seven series have
+  an opener that a larger series holds back (Wax & Wayne by The Mistborn Saga, for one), six by the owner's
+  rulings and Shift, in Silo, by the scout's. The larger one's opener may be offered each time, or has no book
+  linked to it.
+- Limits: a book logged at any point of a turn counts as read for all of it, and what the model would do after
+  a refusal cannot be replayed.
+
+**Before it is switched on** (each is a condition):
+1. **The unlinked volumes of ordered series are linked,** in production: the six above and any other the check
+   there finds. A data step of its own, with the owner's go-ahead (`docs/runbooks/series-links-backfill.md`).
+2. **New series get their order decision by themselves** (PR #353). A series that a chat look-up creates counts
+   as "order matters" until it is decided. On the whole snapshot, for a reader who has read nothing, that would
+   refuse 492 books where the decisions in force refuse 368: 124 (25%) for want of a decision alone. With #353 a
+   new series still counts as ordered for the one to two hours before its task runs.
+3. The eval's comparison, and the owner's word.
+
+**Consequences / residuals (named limits):**
+- Nothing changes for readers until the switch is set. The eval does not know it yet, so a configuration
+  cannot set it, and a run with it in its environment would use it unrecorded.
+- **The search still offers later volumes.** Until the redesign, the model meets the rule only when it
+  presents, and a refusal costs it one more call.
+- **A read without a series link does not count**: a volume or a duplicate work nobody linked, or an omnibus
+  logged under its first novel. The volume after it is then refused, wrongly, until the reader writes its
+  title. The message names the finished book when it has no series link and shares an author with the pick.
+- **A volume without a link is never refused**, however far on it is.
+- **A book being read now is not finished,** so the volume after it is refused until it is. "What comes after
+  the one I'm reading?" gets the book they are reading. Put to the owner on the PR.
+- A compilation whose range is not stored counts for its first volume alone.
+- A number that a series skips is still the next volume, and no book is ever linked to it.
+- **A wrong position or a wrong order flag refuses wrongly.** The message names what the catalog believes, and
+  the reader can write the title.
+- A read logged in the same moment as the presenting call may be missed; the call can be repeated.
+- `log_suggestion` (one-shot pipeline), `save_to_read` and the command-line Claude backend do not apply it.
+- Executed locally: the pure rule, the tool with a mocked session, the declarations in four positions of the
+  other switches, and 30 deliberate faults, each caught by a test. (The first version claimed a fault for every
+  clause; it had 11, and the review found four that no test caught. They are among the 30.) The two statements
+  were compiled locally and run in CI only (`test_later_volume_db.py`, `test_user_isolation.py`). No model was
+  called.
+### ADR-119: A new series' order is decided by itself, once, in a task queued after the pass that stored it; the row itself holds the claim while it is asked about (2026-12-28)
+
+Numbering: ADR-116 is the highest on main when written. Open PR #343 holds ADR-115, and #350 and #351
+both hold ADR-117, so one of them moves to 118.
+
+**Context:**
+- GH #300. Every series stored before 2026-12-27 has its decision, from the order report (ADR-111). A
+  series that a new book brings had none, and counted as "order matters" until someone ran the report.
+- The design left this PR a note (`docs/superpowers/specs/2026-12-23-series-and-position-design.md`,
+  "How the flag is set", (b)): "in a task of its own requested after the pass that created the row, the
+  way the style scout is requested", with no model call in the fast pass and no session open during the
+  call; and it named "two tasks deciding the order of one new series at the same moment" as something
+  tests would not see. It is followed. One difference: with no queue configured the style scout runs
+  in-process, and this does not, because the fast pass runs inside chat turns.
+
+**Decision:**
+- **When.** `two_phase.enrich_fast`, below its write session, queues a task for each of the new book's
+  series that has no answer: rows this book created, and rows an earlier book left undecided. The task is
+  `POST /internal/series-order/{series_id}` on the enrichment queue, with the reader's id for metering.
+- **One task a series a day, and not during an import.** The task is due one to two hours after the book, at
+  random. Its name is the series and the UTC day it is due, and Cloud Tasks refuses a name in use, so the
+  other books of the series add none. Cloud Tasks keeps a name for up to 24 hours after its task ended (its
+  documentation, read 2026-12-28), which is why the day is in it: named by the series alone, a question put off
+  to the next day would be refused by the very task that puts it off, and lost. Numbers under Cost.
+- **What** (`enrichment/new_series_order.py`). Hardcover's series-side request, then the scout's question,
+  then the design's table and the write. All of it is the order report's own code (`etl/series_order.py`:
+  the request, the question, `plan_order`, `execute_plan`; `series/order.py`: the rule and the writer),
+  read for one series. The module adds the order of the steps, the claim and what each failure means.
+- **One book is enough.** The data rule reads Hardcover's list of the whole series, not our books, so it
+  has the same facts on the first book as later. When it cannot speak (a row known only from a title's
+  label, with no Hardcover id; fewer than four main volumes at Hardcover; no main-book count) the scout
+  decides alone, as the table says and as the report did for the 3 of the 395 series it asked that had no
+  Hardcover id. Waiting for more books was rejected: it leaves "order matters" in force on no better
+  ground, needs something to notice that enough have arrived, and most series never get a second book here.
+- **Once: a claim on the row.** Before asking, one UPDATE writes a token and the database's time into
+  `order_evidence.asking`, only on a row nobody decided, not ruled out and not claimed in the last hour. A
+  second task finds the claim and ends. The claim does not guard the write: that is planned against the row
+  as it is by then, under its lock, as the report's apply does, so an owner's ruling, a clear or a merge made
+  while the model answered wins. A claim is not evidence: the report drops it when it reads a row, so it
+  neither makes a reviewed apply refuse nor is stored with a ruling.
+- **One task pays for one question.** Before the question, a failure is free: Hardcover down, a table locked by
+  an operator's apply, a database error. Those answer 503 or 500, and the queue brings the task back five
+  times at most. From the question on, every outcome is final, with a `series_order` log line: no valid answer
+  (the call asked twice already), the scout failed (the call tried five times already), the row changed, or
+  the answer could not be written. A model that hangs outlasts the request (300 s), and the queue delivers the
+  task again; it finds its own claim, which stands for an hour against the 21 minutes such a call can take
+  (a test works that out from the timeouts in the code), and ends.
+- **Every failure** leaves the row as it was: order matters, no answer. Over budget: put off to the next day, as
+  the other tasks are.
+- **A lost question is found** by a new book of the series on a later day and by the next run of the order
+  report. No sweep was added.
+- **A series the owner cleared waits for the report.** `clear` undoes a decision on purpose, and the report shows
+  the next one before it is written. A new book of that series does not ask.
+- **The owner** finds a disagreement or an unsure scout in that report (`waiting_from_earlier_runs`), or
+  with one read-only query (runbook section 9). The report gained `decided_by_new_series_tasks`, the
+  design's "decisions made since the last report by lookups": nobody reviewed those before they were
+  written.
+- **Cost**, from the recorded run (395 calls, about 7 cents): about 0.02 cents a new series, 0.04 if the call
+  asks twice, and one Hardcover request. About 1.7 searches a question (the trial's rate), free within
+  5,000 a month and about 2.5 cents a series past them. One usage row an answered call, for the reader whose
+  book brought the series; it counts against that reader's and the global daily grounded budget. At worst a
+  failing model is tried ten times in one question; what Google bills for a call that never answered is not
+  known. A series that stays without an answer costs a question on each day a new book of it arrives.
+- **An import of 330 books**, the largest so far, scaled from the catalog of 2026-12-27 (1,178 books, 941 links,
+  415 series with a book) as if every book and series were new: 264 links to 116 series.
+
+  | | As first built | Now |
+  |---|---|---|
+  | Tasks | about 264, during the import | 116, from an hour after |
+  | Hardcover requests, all well | 116, beside the import's own 660 | 116, about 2 a minute |
+  | HTTP tries if Hardcover refuses every one | up to 6,336 | up to 2,784 |
+  | Tasks in the queue with the 330 deep passes (alert above 500) | 594 | 446 |
+
+  The 116 questions still count against the reader's grounded allowance (300 calls a day on the free plan),
+  once, beside the import's 330 deep passes and their style scouts. Over it, they are put off as those are.
+
+**Alternatives considered:**
+- Asking inside the deep pass, or after it: a deep pass that is redelivered, put off or empty would carry
+  the question with it, and its time budget is already spent.
+- Only the delay, without names: the later books' tasks would end free once the first has decided, but each of
+  them would ask again when it had not, and each would be put off again when over budget.
+- Names in place of the claim: Cloud Tasks may deliver one task twice, delivers it again when a slow run is cut
+  off, and knows nothing of a second day's task.
+- Bringing the task back when the scout failed: the style scout does not either, and a call that timed out may
+  be billed.
+- An advisory lock held while asking: it needs a session open during the model call.
+- A column for the claim: a migration for a value that lives for seconds.
+- A log-based alert for a series that waits for the owner: new cloud setup, for about one new series in
+  twenty.
+
+**Residuals:**
+- A decision is as of the first book. A series that later grows into a universe list, or gains a Hardcover
+  id after the scout decided it, keeps it until the owner clears it (ADR-111's residual, met more often
+  here: a series is youngest when its first book arrives).
+- The scout's answer is in force before the owner reads it. Nothing uses the flag yet.
+- A run that is killed while it asks, or whose answer cannot be written, loses the question until a book of a
+  later day or the report. A task and an operator's run that ask about one series at once both pay.
+- A question that outlasts its request (300 s) and fails before the redelivery, some 10 s later, is asked and
+  paid for again: the claim is gone by then and nothing records the attempt (Codex on #353).
+- The endpoint's five redeliveries are fewer than the queue's twelve, and an outage longer than about five
+  minutes loses the task.
+- While Hardcover is down, five new series due in the same ten minutes make 25 failed attempts and page
+  `tasks-attempt-failures`; a large import's page `run-5xx-ratio` too (`docs/runbooks/monitoring-alerts.md`).
+- An import that takes longer than an hour still runs when its first questions are due. How long the largest one
+  allowed takes (2,000 rows) is not measured.
+- Books added across the boundary of a UTC day can give a series two tasks. The second finds the answer.
+- A 503 makes the queue slower for the deep passes on it too (the edition fill's residual, api/internal.py).
+- A new book's add makes one more short read and one more call to Cloud Tasks for each such series, in the
+  reader's request, also when the queue then refuses the name; the first one that fails ends it (5 s at most).
+  Google says a named create is slower and not by how much: not measured.
+- Series rows made by an operator's links backfill or ruling queue nothing: the order report follows them.
+- Executed locally: the unit tests, over an in-memory table. CI only: `test_new_series_order_db.py` (the
+  whole path, the claim's SQL, two workers, a table locked while the model answers, the report's command line
+  after it). Not executed: a real task on the queue (its name and its refusal are from the documentation), a
+  real Hardcover request or model call from the task, and the runbook's query.
 ### ADR-117: Code decides which entries of the reader profile are a dislike and marks them; a dislike also needs a low average rating (2026-12-28)
 
 Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-115.
@@ -8070,6 +8347,89 @@ rule without the second average.
 - PR #343's own measurements (ADR-115) were made without the second average.
 - Executed locally, no database and no model: the rule, the profile, the prompts, scripted turns. CI only:
   the tool on Postgres (`test_reader_profile_db.py`).
+
+### ADR-120: The works-merge plan lists works at the same volume of one series, and merges none; using a held work for a lookup under another title was built and taken out (2026-12-28)
+
+Numbering: written on top of ADR-119 (PR #353). #354 holds ADR-118; #350 and #351 both hold ADR-117, so one of
+them moves, to 121 or later.
+
+**Context:**
+- GH #300, "Slice (a): identity" of `docs/superpowers/specs/2026-12-23-series-and-position-design.md`, and the
+  owner's settled decision 5: works already in the catalog are listed and he promotes the pairs that are right; a
+  new lookup may use an existing work only when two facts agree.
+- Two copies of one book under two titles ("Midnight Riot" / "Rivers of London") split a reader's "already read"
+  and "not for me".
+
+**Decision:**
+- **A report-only class, `works_same_series_position`** (`etl/dedup_backfill.same_position_pairs`): two works that
+  share an Author credit, sit at the same main volume of one series row (a whole position of 1 or more, one book,
+  no range or compilation), and are apart in no series they share.
+- It is clustered by itself, holds no plan token, and takes no pair from another class's list; a pair that is
+  merging anyway is not listed. The owner promotes a right pair with `--promote-pair`, and the normal dry run and
+  apply merge it. The `why:` line says where each link came from. Two notes: the first-publication years differ; a
+  title names a part of a book (in English words).
+- "Main volume" is the links backfill's definition (`etl/series_backfill._main_volume`), used as it is. Its own
+  list for a reviewer, `same_position_candidates`, differs in two ways: it reads the catalog as its plan would leave
+  it, and it does not count a compilation beside a single volume elsewhere as "apart". The works merge refuses
+  such a pair, so here it would be listed for nothing.
+- **The live service is unchanged:** no module it loads differs by a byte. What was built for the lookup is below.
+
+**What the list holds:**
+- **In production, one pair, and it is wrong** (counted 2026-12-28): "Ender's Game" and "Earth Unaware", which
+  Hardcover both files as The Enderverse #1. They are two books: do not promote it.
+- In the local catalog copy of 2026-12-26 the same two were kept apart by the Enderverse's publication order, #1
+  and #13. The owner's rulings have changed that row since, and no series the two share now has them at different
+  places. **So "apart in no series they share" is only as good as the series rows kept: a ruling that dismisses a
+  "publication order" row removes its links, and the evidence with them.** The place is a reason to look, not proof.
+
+**Built and taken out before the merge: using the held work for a lookup under another title** (branch
+`parked/300-reuse-under-other-title`, e739185):
+- `enrich_fast` returned a held work in place of a new one when two facts agreed: the same main volume of the same
+  Hardcover series by the author asked for, and the held title among the other titles of the Hardcover record.
+- **Why it is out.** Nothing checked that the record IS the book asked for. The record guard may accept a record
+  because the title asked for is in the record's list of other titles. The second fact read the same list, and the
+  place came with the same record, so the two facts were often one: the list PR #306 was taken out for.
+- **Replayed on 1,748 recorded Hardcover records**, the rule would have put these requests on the wrong work (the
+  search was a stand-in; the lists are Hardcover's own):
+
+  | Asked for | Answered with |
+  |---|---|
+  | The Bourne Trilogy | The Bourne Identity |
+  | The Hobbit and The Lord of the Rings | The Hobbit |
+  | The Farther Adventures of Robinson Crusoe | Robinson Crusoe |
+  | Mort: The Play | Mort |
+  | Wolf Hall & Bring Up the Bodies | Wolf Hall |
+  | The Hitchhiker's Trilogy | The Hitchhiker's Guide to the Galaxy |
+  | Red Rising - Das Dunkle Zeitalter Teil 1 | Teil 2 of the same book |
+
+- **What it would have gained:** production holds no real duplicate of this kind. **What a wrong one costs:** a
+  reader's book sits on another work, and no tool moves it back. A duplicate that does arise is listed here.
+- **What it would need first:**
+  1. a check that the record is the asked book by the record's OWN title, not by its list;
+  2. refusal of sets, plays, ranges and half volumes, also when they are named in other languages, on either side;
+  3. refusal when two held works match, not a choice between them;
+  4. "apart" when a record has two places in one series row (two Hardcover series merged into one), not the first;
+  5. a start that only logs what it would have done, behind a switch, read against real requests.
+- **The lesson:** two facts read from one record are one fact when the record itself is in question.
+
+**Alternatives considered:**
+- Keeping the reuse behind an off switch: code in the live path that must not be switched on as it stands.
+- Applying the pairs whose titles Hardcover lists together: the same list, and a merge is harder to take back.
+- Leaving the Enderverse pair out by name: the next wrong position would need the same, and it is one line to read.
+
+**Consequences / residuals (named limits):**
+- A listed pair that is two books stays on the list until one of its links is corrected: nothing records "no".
+- A set, a play or half a volume that was stored from the single book's record carries that book's place, and is
+  then listed beside it. It is not a duplicate.
+- The list sees the links as stored. When two of Hardcover's series were merged into one row and a new book is in
+  both, the writer keeps the first link (`service.plan_writes`), and a second place is not seen. A stored work
+  cannot have two places in one row: the table's key forbids it, and a series merge refuses a work at two
+  contradicting places.
+- A book Hardcover files in no series, or at no whole position, is never listed.
+- Executed locally: the unit tests, a comparison of the report before and after on the local catalog copy (the same
+  line for line apart from the new class; ISBNs and the duplicates feed were not part of it), and a mutant for
+  each clause. CI only: the operator's round trip, list, promote, refuse the old report, merge
+  (`test_works_merge_series_db.py`).
 
 ### ADR-121: Rating past books: the server orders the unrated books, a skip is a mark on the book's reads, and one store in the browser sends each entry's ratings one at a time (2026-12-28)
 

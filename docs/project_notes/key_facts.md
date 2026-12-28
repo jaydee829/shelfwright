@@ -494,6 +494,11 @@ This file tracks important project configuration, constants, and environment det
   (`works_conflict_blocked`), nor a compilation with a single volume of one series, placed
   or not ("a compilation beside a single volume"). Report token block `v3`; a link token
   carries both links.
+- **One book under two titles** (ADR-120): the works-merge plan lists works of one author at the same main
+  volume of one series (`works_same_series_position`, report only; `--promote-pair` merges a pair).
+  Production held one pair on 2026-12-28, a wrong one: "Ender's Game" / "Earth Unaware"; do not promote it. A
+  lookup never uses a held work under another title: that was built and taken out (branch
+  `parked/300-reuse-under-other-title`).
 - **Log lines**: `series dispute(s) left open` (a book stored without series, or without one
   series), `series links not stored for work` (the write failed or the tables are missing;
   the book was kept).
@@ -546,7 +551,17 @@ This file tracks important project configuration, constants, and environment det
   is what its answers cost, reused ones included (no usage rows: an operator run has no user).
   `clear` asks afresh (kept answers from before it are not reused). Gemini enforces the answer
   shape; another backend needs `--allow-prompt-json-scout`. Series with no work are not asked.
-  The live path (a new series decided after the pass that stored it) is not built yet.
+- **A new series' order is decided by itself** (ADR-119, GH #300; runbook section 9):
+  `two_phase.enrich_fast` queues `POST /internal/series-order/{series_id}` (enrichment queue, no new
+  setup) for each series of a new book that has no answer, after the commit: one task a series a UTC day
+  (by its name), due 1 to 2 hours later. The task (`enrichment/new_series_order.py`) claims the row
+  (`order_evidence.asking`, one hour), asks with no session open through the order report's own request,
+  question and plan, and writes through `series/order.py`. A failure before the question comes back (503,
+  five redeliveries); from the question on every outcome is final, so one task pays for one question. Any
+  failure leaves the row as it was, and the order report or a book of a later day asks. A series the owner
+  cleared waits for the report. About 0.02 cents a series, one usage row an answered call for the reader
+  whose book it was. One `series_order` log line a run. The report lists what it decided
+  (`decided_by_new_series_tasks`) and what waits for the owner (`waiting_from_earlier_runs`).
 - **Hardcover limits** (its docs, read 2026-12-24, not measured): 60 requests a minute,
   5,000 a day on the free plan, shared by the app and every operator tool on the same key.
   The backfill paces at 1.2 s (about 50 of the 60 a minute while it runs) and stops at
@@ -568,6 +583,22 @@ This file tracks important project configuration, constants, and environment det
   deletes a row). A book's label and Hardcover's series for it that differ only by a
   trailing Duet/Duology/Trilogy/Quartet/Saga/Series at an EQUAL position agree
   (`compare.find_disputes`); nothing else uses that rule.
+
+### The reader's place, and later volumes refused as picks (ADR-118, 2026-12-28)
+- **Switch**: `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. Off by
+  default; production does not set it (it is not in `deploy.yml`). It needs no other switch. The eval does not
+  know it yet, and the command-line Claude backend ignores it.
+- **On**: `present_recommendations` refuses a book past the reader's next volume of a series whose order
+  matters (`later_volume`), and says so in its description. No instruction file changes.
+- **Before switching on**: link the unlinked volumes of ordered series in production, and have PR #353 (new
+  series get their order decision by themselves) deployed. ADR-118 has the list and the numbers.
+- **Code**: `series/place.py`: `read_places` (one statement for any number of books), `places` (pure),
+  `refusing` (the series to name, with the reader's next volume), `unplaced_reads` (finished books of the
+  author with no series link, one of which may be that volume). `mcp/server.py`:
+  `present_recommendations_in_order`, `_later_volume_message`.
+- **Rules to keep**: ask `place.py` whether a book is ahead, never work it out again; reads count by work id
+  and series link; the rule is on picks and never reads a reason or a reply; every refusal must leave a way on
+  that is not another volume; "no book linked at that place" is not "not in the catalog".
 
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
@@ -1072,6 +1103,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   Explorer or the Analyst. The Critic's two searches also leave out what the Librarian's searches of the
   turn left out. With genre search on as well, a wanted genre that the search is told to avoid is not
   moved up. No prompt and no tool declaration differs.
+- **Off**: the same block still follows every request to the Explorer, with today's date in it and
+  nothing else.
 - **Code**: `chat/brief.py` (the record, the text and its limits, the three tool wrappers). It is filled
   and read through `core.turn_context.current_brief`; `chat/turn.py` starts it and returns it in
   `TurnResult.brief`; `agents/services.py` holds the two ADK callbacks; the genre rule is
@@ -1082,6 +1115,23 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 - **To see what a helper gets**: the eval's trace holds the request with its block. What the Critic's
   searches gained is only in `TurnResult.brief.searches`, because the trace shows what the model typed.
 - The eval does not know the switch yet, and the command-line Claude backend ignores it.
+
+## The date a chat turn runs on (2026-12-28)
+- **One date per turn**, read when the turn is planned (`TurnPlan.today`), and one function that gives it:
+  `core.turn_context.get_today()`. The Librarian and the Explorer are told it, and `add_book_to_history` and
+  `update_reading_status` take it for today: their default, and the latest date they accept.
+- **In the web chat it is the reader's own.** The browser sends its zone's name with each message
+  (`time_zone` in `POST /api/chat`), and `core/reader_date.py` turns it into a date. Only the date goes on:
+  the name is not kept, stored or logged, because it says roughly where the reader is.
+- **Otherwise it is the server's** (UTC in production): no zone sent, an unknown one, the command line, the
+  eval, the one-shot backends.
+- **The zone database** comes with the Debian base image and with the `tzdata` package, which only `dagster`
+  brings in. Without either, every zone would be unknown and every reader back on the server's date, with
+  no error.
+- **Still on the server's or the UTC date**: the two-year re-read rule; the times `recall_pitches` and
+  `get_to_read_list` return (they carry their offset); the "re-read" mark of a chat card, which a book
+  misses when it is pitched on the morning it was logged, east of UTC; and adding a book by hand, whose form
+  starts on the UTC date and whose route refuses a later one.
 
 ## Genre search (ADR-112, GH #334)
 - **Switch**: `CHAT_GENRE_SEARCH=on`, which counts only with `CHAT_READER_PROFILE=on`
