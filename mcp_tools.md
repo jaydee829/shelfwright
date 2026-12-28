@@ -32,3 +32,5 @@ The following tools are exposed by the MCP server to allow the Agent Mesh (Libra
     - *Purpose*: Provides the "Evidence" for the Analyst and Critic agents.
 *   **`get_work_details(work_id: UUID)`**:
     - Returns full metadata and linked Tropes for Grounded RAG.
+    - In a chat turn it also takes the title (alone or with the author) of the one book this turn's
+      searches found under it, and says when it opened nothing.

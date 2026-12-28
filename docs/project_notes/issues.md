@@ -1235,6 +1235,13 @@ This file tracks work history and ticket references.
 - **Notes**: The result is in ADR-108 and the switch in key_facts.md ("Reader profile for the
   Analyst"). A reader whose liked kind is rare in the catalog is not helped; that is GH #334's part.
 
+### 2026-12-27 - GH #182: the Critic can open a book by its title (step 0 of the conversation-state design)
+- **Status**: In review (branch `fix/182-critic-lookups`). No switch.
+- **Description**: `get_work_details` opens the one book found in this turn that has the title it is
+  given, and says so when it opens nothing. See bugs.md, 2026-12-27.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/182
+- **Notes**: The design is on draft PR #269. Its slices 1 and 2 are not started.
+
 ### 2026-12-27 - GH #334: genres in the catalog search, and the eval's side of it (ADR-112, ADR-113)
 - **Status**: The search merged behind `CHAT_GENRE_SEARCH`, off in production (#336). The eval's side
   is in review (branch `feat/334-eval-genre-search`). No run has been made or paid for.

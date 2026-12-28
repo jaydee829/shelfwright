@@ -42,7 +42,7 @@ from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.etl.genre_match import AskedGenre, asked_genres
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
-from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength, names_title
+from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, is_title_of, match_strength, names_title
 from agentic_librarian.reader_profile import ranking as reader_profile_ranking
 from agentic_librarian.reader_profile import reads as reader_profile_reads
 from agentic_librarian.scouts.trope_manager import TropeManager
@@ -102,6 +102,24 @@ def _normalize_status(value, allowed: tuple[str, ...]) -> str | None:
         if canonical.lower() == needle:
             return canonical
     return None
+
+
+def _found_by_title(given) -> UUID | None:
+    """The id of the one book found in this turn whose title `given` is, alone or with its author.
+
+    None when no such book or more than one was found, and outside a turn. The rest of the catalog
+    is not looked at: the caller may mean a book from the web that has the same title. For the same
+    reason a title looked up without getting an id counts as one more book, unless it was the found
+    book that was looked up.
+    """
+    named = [book for book in turn_context.found_books() or () if is_title_of(given, book.title, book.authors)]
+    found = [book for book in named if book.work_id]
+    for sought in (book for book in named if not book.work_id):
+        in_full = f"{sought.title} by {' and '.join(sought.authors)}"
+        if not any(is_title_of(in_full, book.title, book.authors) for book in found):
+            return None
+    ids = {book.work_id for book in found}
+    return _parse_uuid(ids.pop()) if len(ids) == 1 else None
 
 
 @mcp.tool()
@@ -659,7 +677,9 @@ def search_internal_database(
     Results never include books on the reader's To Read list, books they marked
     Not for me, or books pitched to them recently.
     """
-    return search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles).rows
+    rows = search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles).rows
+    turn_context.note_found(rows)
+    return rows
 
 
 # --- Tools offered only with CHAT_GENRE_SEARCH on (GH #334, ADR-112) -------------------------------
@@ -694,7 +714,9 @@ def search_internal_database_with_genres(
     exclude_styles: list[str] = None,
     target_genres: list[str] | None = None,
 ) -> list[dict]:
-    return search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles, target_genres).rows
+    rows = search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles, target_genres).rows
+    turn_context.note_found(rows)
+    return rows
 
 
 def _as_limit(value, default: int) -> int:
@@ -2251,6 +2273,14 @@ def get_reader_profile_with_genres() -> dict:
     return _read_reader_profile(rated_genres=True)
 
 
+# An empty answer read like a book about which nothing is known, and the Critic judged it as one (GH #182).
+_NOT_OPENED_REPLY = (
+    "No book was opened, so this says nothing about the book. What you passed is neither the id of a catalog"
+    " book nor the title of exactly one book found in this turn. Pass the book's id exactly as a search returned it."
+    " If it has none, say that the book could not be opened; do not keep trying."
+)
+
+
 @mcp.tool()
 def get_work_details(work_id: str) -> dict:
     """Returns metadata, tropes and the style profile of a work.
@@ -2259,18 +2289,21 @@ def get_work_details(work_id: str) -> dict:
     {"pacing": ["Fast-Paced"], "tone": ["Dark", "Gritty"], "humor_style": []}: these are the
     book's own values, an empty list means nothing is known for that field, and nothing is
     filled in from the author. A book not style-tagged yet has every field empty."""
-    # Web-discovered candidates have no DB id; an agent may pass a title instead of a
-    # UUID. Guard the lookup so a bad work_id returns no details rather than crashing the
-    # run (the psycopg2 UUID cast would otherwise raise). Resolving discoveries to DB
-    # works / enriching new ones is Spec 4.
+    # An agent may pass a title instead of a UUID: the Librarian names books to the Critic by
+    # title, and a book from the web may have no id at all. Anything that names no book must
+    # open none rather than crash the run (the psycopg2 UUID cast would otherwise raise).
     uuid_obj = _parse_uuid(work_id)
+    by_title = uuid_obj is None
+    if by_title:
+        uuid_obj = _found_by_title(work_id)
+    not_opened = {} if turn_context.found_books() is None else {"error": _NOT_OPENED_REPLY}
     if uuid_obj is None:
-        return {}
+        return not_opened
 
     with db_manager.get_session() as session:
         work = session.query(Work).filter_by(id=uuid_obj).first()
         if not work:
-            return {}
+            return not_opened
 
         tropes = [
             {
@@ -2286,7 +2319,10 @@ def get_work_details(work_id: str) -> dict:
         # The work's own tags per field, with no author overlay (GH #72); none when untagged.
         styles = style_reads.names_by_field(style_reads.work_style_tags(session, [work.id]).get(work.id, {}))
 
+        # Says which book the title opened: the caller sent no id to hold the answer against.
+        opened = {"work_id": str(work.id), "authors": [c.author.name for c in work.contributors]} if by_title else {}
         return {
+            **opened,
             "title": work.title,
             "description": work.description,
             "genres": work.genres,
@@ -2314,6 +2350,8 @@ def enrich_and_persist_work(title: str, author: str, format: str = "ebook") -> s
     if not _valid_name(author):
         logger.warning("enrich_and_persist_work rejected invalid author %r", author)
         return None
+    # Before the look-up, so that it stands however that ends, and while it still runs.
+    turn_context.note_found([{"id": None, "title": title, "authors": [author]}])
     fmt = canonical_format(format) if format is not None and str(format).strip() else "ebook"
     if fmt is None:
         logger.warning("enrich_and_persist_work rejected unrecognised format %r", format)
@@ -2328,6 +2366,8 @@ def enrich_and_persist_work(title: str, author: str, format: str = "ebook") -> s
                 enqueue_enrichment(str(work_id), user_id=_current_user_id_or_none())
             except Exception:  # noqa: BLE001 - deep pass is best-effort; fast data already persisted
                 logger.exception("deep-enrichment enqueue failed for work %s", work_id)
+        # Under the title the model used, which is the one it will repeat, not the catalog's.
+        turn_context.note_found([{"id": str(work_id), "title": title, "authors": [author]}])
         return str(work_id)
     except Exception:  # noqa: BLE001 - degrade gracefully, never crash the agent loop
         logger.exception("enrich_and_persist_work failed for %r by %r", title, author)

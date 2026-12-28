@@ -26,8 +26,9 @@ Run this pass during each spec's review and record any findings below.
   `filter`/`filter_by`. No `text()`, no f-string/`.format()` SQL, no raw cursor. Hostile
   strings (titles, agent args) bind as literals, never execute. The only `execute()` is
   `session.execute(select(1))` (a literal health check).
-- **Crash-on-malformed-input** — `get_work_details` validates `work_id` as a UUID and
-  returns `{}` on bad input (see bugs.md 2026-05-31). Mutating tools wrap in try/except
+- **Crash-on-malformed-input** — `get_work_details` never casts what is not a UUID: such input is
+  only compared with the titles found in the same turn (GH #182) and otherwise opens nothing
+  (`{}`, or an error result in a chat turn; see bugs.md 2026-05-31). Mutating tools wrap in try/except
   and return error strings.
 - **Secret handling** — lazy DB cred init (ADR-006); keys live in `.env`, not source.
 - **Write-tool validation (SEC-002, 2026-06-05)** — every mutating tool validates upfront:

@@ -19,13 +19,19 @@ The tool notes the move here instead, and chat/transcript.py makes it in the tra
 that stores the reply. The note lives only as long as the turn; a turn that dies takes it
 along, which is the point. The book rows themselves still come from the database alone
 (ADR-071): this holds where a row will go, never what is shown.
+
+And it carries the books its searches found (GH #182). The Librarian often names a book to the
+Critic by its title alone, and get_work_details may then open the one book of this turn that
+has it. Only this turn's: a book from the web that the catalog lacks can share its title with
+one the catalog holds.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from typing import NamedTuple
 from uuid import UUID
 
 current_conversation_id: ContextVar[UUID | None] = ContextVar("current_conversation_id", default=None)
@@ -35,6 +41,24 @@ current_reader_message: ContextVar[str | None] = ContextVar("current_reader_mess
 # every context copied from the turn's frame (asyncio.to_thread, tasks), so a tool thread
 # writes where the turn reads.
 current_pending_moves: ContextVar[dict[UUID, int | None] | None] = ContextVar("current_pending_moves", default=None)
+
+
+class FoundBook(NamedTuple):
+    """A book the running turn met: one a search returned, or one looked up by its title.
+
+    `work_id` is None for a title that was looked up and got no id, or has none yet. No book can
+    be opened from that, but it says that a book of this title and author was meant, so the title
+    alone no longer means a found book by somebody else.
+    """
+
+    work_id: str | None
+    title: str
+    authors: tuple[str, ...]
+
+
+# Shared by reference as the moves are. A list, only ever appended to, because calls of one turn
+# can overlap: reading it while another thread adds a book is safe, which it is not for a dict.
+current_found_books: ContextVar[list[FoundBook] | None] = ContextVar("current_found_books", default=None)
 
 
 @contextmanager
@@ -50,9 +74,11 @@ def as_turn(conversation_id: UUID | None, turn_id: UUID | None, reader_message: 
     turn_token = current_turn_id.set(turn_id)
     message_token = current_reader_message.set(reader_message)
     moves_token = current_pending_moves.set({})
+    found_token = current_found_books.set([])
     try:
         yield
     finally:
+        current_found_books.reset(found_token)
         current_pending_moves.reset(moves_token)
         current_reader_message.reset(message_token)
         current_turn_id.reset(turn_token)
@@ -77,3 +103,24 @@ def pending_moves() -> dict[UUID, int | None] | None:
         The turn's own dict, to read and to write; None outside a turn.
     """
     return current_pending_moves.get()
+
+
+def found_books() -> list[FoundBook] | None:
+    """The books met so far in the running turn, whichever agent looked (GH #182).
+
+    Returns:
+        The turn's own list, to read and to append to; None outside a turn.
+    """
+    return current_found_books.get()
+
+
+def note_found(rows: Iterable[Mapping]) -> None:
+    """Add books to the running turn's found books. Outside a turn, nothing.
+
+    Args:
+        rows: The books as the search tools return them, with `id`, `title` and `authors`; `id`
+            is None for a title that was looked up and has no id.
+    """
+    found = found_books()
+    if found is not None:
+        found.extend(FoundBook(r.get("id"), r.get("title"), tuple(r.get("authors") or ())) for r in rows)

@@ -12,6 +12,7 @@ from agentic_librarian.pitches.title_match import (
     MAX_TITLE_CHARS,
     NO_MATCH,
     fold_title,
+    is_title_of,
     match_strength,
     names_title,
     titles_match,
@@ -395,3 +396,133 @@ def test_a_pathological_title_is_cheap_to_strip(title):
     started = time.perf_counter()
     without_series_label(title)
     assert time.perf_counter() - started < 0.5
+
+
+# --- is this the title of that one book, with or without its author? (GH #182) -----------------
+#
+# Used to open a book when no id came with the title, so nothing else checks which book it is.
+
+COREY = ("James S. A. Corey",)
+# As the catalog credits it: one record that mixes Nesbø's book with another of the same title.
+KINGDOM = ("Clive Cussler", "Grant Blackwood", "Jo Nesbø")
+OMENS = ("Neil Gaiman", "Terry Pratchett")
+
+
+@pytest.mark.parametrize(
+    "given,catalog,authors",
+    [
+        ("Cibola Burn", "Cibola Burn", COREY),
+        # as the Critic wrote titles in the recorded runs
+        ("Cibola Burn by James S. A. Corey", "Cibola Burn", COREY),
+        ("Cibola Burn - James S. A. Corey", "Cibola Burn", COREY),
+        ("Cibola Burn-James S.A. Corey", "Cibola Burn", COREY),
+        ("Cibola Burn (James S. A. Corey)", "Cibola Burn", COREY),
+        ("cibola-burn-james-s-a-corey", "Cibola Burn", COREY),
+        ("cibola_burn_corey", "Cibola Burn", COREY),
+        ("the_cornwalls_are_gone_dubois_patterson", "The Cornwalls Are Gone", ("James Patterson", "Brendan DuBois")),
+        ("The Kingdom by Jo Nesbø", "The Kingdom", KINGDOM),
+        ("mondays-not-coming-jackson", "Monday's Not Coming", ("Tiffany D. Jackson",)),
+        # two authors, with and without a joining word; one credit can hold both names
+        ("Good Omens by Neil Gaiman and Terry Pratchett", "Good Omens", OMENS),
+        ("Good Omens by Terry Pratchett & Neil Gaiman", "Good Omens", OMENS),
+        ("Good Omens - Gaiman and Pratchett", "Good Omens", OMENS),
+        ("Good Omens by Neil Gaiman, Terry Pratchett", "Good Omens", OMENS),
+        ("The Return by A. Ash, B. Birch and C. Cole", "The Return", ("A. Ash", "B. Birch", "C. Cole")),
+        ("Relic by Preston and Child", "Relic", ("Douglas Preston and Lincoln Child",)),
+        # case, punctuation, stray spaces
+        ("the BOOK that wouldnt burn", "The Book That Wouldn't Burn ", ("Mark Lawrence",)),
+        ("Dear Girls - Intimate Tales", "Dear Girls: Intimate Tales", ("Ali Wong",)),
+        # the catalog's own series label, given or left off
+        ("The Final Gambit", "The Final Gambit (The Inheritance Games, #3)", ("Jennifer Lynn Barnes",)),
+        (
+            "The Final Gambit (Jennifer Lynn Barnes)",
+            "The Final Gambit (The Inheritance Games, #3)",
+            ("Jennifer Lynn Barnes",),
+        ),
+        ("The Final Gambit (The Inheritance Games, #3)", "The Final Gambit (The Inheritance Games, #3)", ()),
+        # a subtitle that only says what kind of book it is, on either side
+        ("First Lie Wins", "First Lie Wins: A Novel", ("Ashley Elston",)),
+        ("First Lie Wins: A Novel", "First Lie Wins", ("Ashley Elston",)),
+        ("First Lie Wins: A Novel by Ashley Elston", "First Lie Wins", ("Ashley Elston",)),
+        ("First Lie Wins (A Novel)", "First Lie Wins", ("Ashley Elston",)),
+        ("First Lie Wins: A Novel - Ashley Elston", "First Lie Wins: A Novel", ("Ashley Elston",)),
+        ("first-lie-wins-a-novel", "First Lie Wins: A Novel", ("Ashley Elston",)),
+        ("Legends & Lattes", "Legends & Lattes: A Novel (Legends & Lattes, #1)", ("Travis Baldree",)),
+        # a title with "by" in it, and one that is a number
+        ("Stand by Me", "Stand by Me", ("Judi Curtin",)),
+        ("1984 by George Orwell", "1984", ("George Orwell",)),
+    ],
+)
+def test_is_title_of_the_book_it_names(given, catalog, authors):
+    assert is_title_of(given, catalog, authors) is True
+
+
+@pytest.mark.parametrize(
+    "given,catalog,authors",
+    [
+        # the same title by somebody else
+        ("The Return by Nicholas Sparks", "The Return", ("Rachel Harrison",)),
+        ("The Return by Rachel Caine", "The Return", ("Rachel Harrison",)),
+        ("The Return by Rachel Harrison", "The Return", ()),
+        # a series name, or another volume: what a cut at the colon would let through
+        ("Mistborn", "Mistborn: Secret History", ("Brandon Sanderson",)),
+        ("Dune", "Dune: House Atreides", ("Brian Herbert",)),
+        ("Something Is Killing the Children", "Something Is Killing the Children: Hope Is a Knife", ()),
+        ("Red Rising: Golden Son", "Red Rising", ("Pierce Brown",)),
+        ("Impact Winter: Season 2", "Impact Winter", ()),
+        # a bracket that numbers the title itself
+        ("Saga", "Saga (Volume 2)", ()),
+        ("Saga", "Saga (Saga, #2)", ()),
+        ("Mistborn", "Mistborn (Mistborn, #1-3)", ()),
+        # a label the catalog title does not carry: "Insatiable" is also another author's book
+        ("Insatiable (The Edge of Darkness, #1)", "Insatiable", ("Meg Cabot",)),
+        # a longer title that starts with this one, whatever the author is called
+        ("Dune Messiah", "Dune", ("Frank Herbert",)),
+        ("Dune Messiah by Frank Herbert", "Dune", ("Frank Herbert",)),
+        ("Throne of Glass Stories", "Throne of Glass", ("Sarah J. Maas",)),
+        ("Now or Never", "Now", ("Antoine Laurain",)),
+        # a volume number that is also one of the author's initials, or a part of the name
+        ("Vicious V", "Vicious", ("V. E. Schwab",)),
+        ("Vicious V - V. E. Schwab", "Vicious", ("V. E. Schwab",)),
+        ("Vicious II", "Vicious", ("Henry Adams II",)),
+        # another title made of this one and a word of the author's name
+        ("Emma Jane by Austen", "Emma", ("Jane Austen",)),
+        ("Love, Grace and Hope", "Love", ("Grace Hope",)),
+        # "and" joins two credited people, nothing else
+        ("Good Omens by Neil Gaiman and", "Good Omens", OMENS),
+        ("Good Omens and Terry Pratchett", "Good Omens", OMENS),
+        ("Good Omens by Neil and Gaiman", "Good Omens", OMENS),
+        ("Good Omens by Neil Gaiman and and Terry Pratchett", "Good Omens", OMENS),
+        ("Dune by Frank Herbert and Brian Herbert", "Dune", ("Frank Herbert",)),
+        # two different kinds of book
+        ("Insatiable: A Memoir", "Insatiable: A Novel", ()),
+        ("Insatiable: A Memoir by Meg Cabot", "Insatiable: A Novel", ("Meg Cabot",)),
+        ("Insatiable: A Thriller", "Insatiable: A Novel (The Edge, #1)", ()),
+        # a title that ends in a kind: no mark sets it off, so it is no subtitle
+        ("How to Write", "How to Write a Novel", ()),
+        ("How to Write a Novel", "How to Write", ()),
+        ("how-to-write-a-novel", "How to Write", ()),
+        ("This Is Not a Memoir", "This Is Not a Novel", ("David Markson",)),
+        ("Hunger: A Novel Approach", "Hunger", ()),
+        # words nobody can vouch for
+        ("cold-days-dresden-14", "Cold Days", ("Jim Butcher",)),
+        ("The-Captain-UUID", "The Captain", ("Will Wight",)),
+        # nothing after "by", an id, blanks, and what is no text at all
+        ("Cibola Burn by", "Cibola Burn", COREY),
+        ("7a810f84-1809-467a-a681-37f2a136ec26", "Cibola Burn", COREY),
+        ("", "Cibola Burn", COREY),
+        ("???", "???", ()),
+        ("Cibola Burn", "", COREY),
+        (None, "Cibola Burn", COREY),
+        ("Cibola Burn", None, COREY),
+        (["Cibola Burn"], "Cibola Burn", COREY),
+        ("x" * (MAX_TITLE_CHARS + 1), "x" * (MAX_TITLE_CHARS + 1), ()),
+    ],
+)
+def test_is_title_of_refuses_what_may_be_another_book(given, catalog, authors):
+    assert is_title_of(given, catalog, authors) is False
+
+
+def test_is_title_of_ignores_an_author_that_is_no_text():
+    assert is_title_of("Cibola Burn by Corey", "Cibola Burn", (None, 7, *COREY)) is True
+    assert is_title_of("Cibola Burn by None", "Cibola Burn", (None,)) is False
