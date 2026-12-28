@@ -4,19 +4,19 @@ THE RULE. An idea says four things of a book: its three story elements and its k
 
 1. it has at least two of the four, at least one of them a story element. One that more than a fifth of all
    books have does not count ("Found Family", "Fantasy"): sharing it says too little;
-2. it is known to have everything the reader asked for that the catalog's names can say; and
+2. it is known to have everything the reader asked for that some name in the catalog can say; and
 3. its genres do not say that it is another kind of book. So a novel is no match for "narrative history",
    whatever it shares.
 
 An idea is **met** when two such books may be offered to the reader as new, so that whoever ranks them has a
-choice. An idea that is not met goes to the web. It is never bent to fit the nearest book: that is returned
-apart, and called the nearest.
+choice. If it is not, the nearest books are named, apart and as such: an idea is never bent to fit them. Whether
+the web is searched does not depend on it.
 
-HOW IT WAS CHOSEN. 230 pairs of an idea and a book were judged as a reader would, without seeing what they
-shared, each batch before a rule was run on it. Of the books this rule accepts, 41% fitted and 81% fitted at
-least partly; of those with two of the three story elements and nothing else asked, 33% and 69%. It finds 24 of
-the 37 that fitted, and that one 17. Also tried and worse: one rare story element, and elements of a nearly
-equal name. ADR-122 has the numbers, and what the rule gets wrong.
+HOW IT WAS CHOSEN. 230 pairs of an idea and a book were judged as a reader would, without seeing what they shared.
+Of the books this rule accepts, 42% fitted and 82% fitted at least partly; of those with two of the three story
+elements and nothing else asked, 33% and 69%. **What it finds is not much more than that simpler rule.** Two of the
+three batches were drawn with nearly this rule, or with it, and favour it. On the one batch that was not, it finds
+11 of 18 fitting books and the simpler rule 10. ADR-122 has the numbers, and what the rule gets wrong.
 
 Pure: no database, no model.
 """
@@ -47,8 +47,7 @@ class Likeness:
         shared: The idea's story elements that it carries, by id, without those that say too little.
         distances: For each story element of the idea, the distance to the nearest the book carries.
         kind: What its genres say of the idea's kind.
-        not_known: What the reader asked for and nobody has noted about this book. A book known NOT to have
-            it is left out before anything is compared.
+        not_known: What the reader asked for and is not known of this book.
     """
 
     work_id: UUID
@@ -88,10 +87,16 @@ def best_first(likenesses: Iterable[Likeness]) -> list[Likeness]:
 
 
 def nearest_first(likenesses: Iterable[Likeness]) -> list[Likeness]:
-    """The books that are no good match but may be named as the nearest: never one of another kind, and the
-    surer the kind the earlier."""
+    """The books that are no good match but may be named as the nearest: never one of another kind. Those known to
+    have what was asked for come first, then the surer the kind the earlier."""
     near = [like for like in likenesses if like.kind != "other" and not like.is_good]
     return sorted(
         near,
-        key=lambda like: (_SUREST_FIRST.index(like.kind), -len(like.shared), like.distance, str(like.work_id)),
+        key=lambda like: (
+            len(like.not_known),
+            _SUREST_FIRST.index(like.kind),
+            -len(like.shared),
+            like.distance,
+            str(like.work_id),
+        ),
     )

@@ -60,7 +60,7 @@ def test_equal_books_keep_one_order_whatever_order_they_came_in() -> None:
     assert [b.work_id.int for b in best_first(books)] == [b.work_id.int for b in best_first(books[::-1])] == [1, 2, 3]
 
 
-def test_nearest_first_leaves_out_matches_and_other_kinds_and_puts_the_surer_kind_first() -> None:
+def test_nearest_first_goes_by_what_is_known_of_the_wishes_then_by_the_kind_and_names_no_match() -> None:
     books = [
         _like(1, 1, "unknown", far=0.1),
         _like(2, 1, "broadly", far=0.3),
@@ -70,7 +70,7 @@ def test_nearest_first_leaves_out_matches_and_other_kinds_and_puts_the_surer_kin
         _like(6, 2, "same", not_known=("light",)),
     ]
 
-    assert [book.work_id.int for book in nearest_first(books)] == [6, 3, 2, 1]
+    assert [book.work_id.int for book in nearest_first(books)] == [3, 2, 1, 6]
 
 
 def test_an_element_that_cannot_be_measured_is_far_away() -> None:

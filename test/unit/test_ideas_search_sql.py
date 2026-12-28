@@ -58,5 +58,7 @@ def test_the_facts_name_their_columns() -> None:
     sql = _flat(search.facts_select(TELLING))
 
     assert sql.startswith(
-        "SELECT works.id, works.title, works.genres, works.moods, works.original_publication_year FROM works WHERE"
+        "SELECT works.id, works.title, (SELECT array_agg(authors.name) AS array_agg_1 FROM work_contri"
     )
+    assert "WHERE work_contributors.work_id = works.id) AS anon_1, works.genres, works.moods, works.orig" in sql
+    assert " FROM works WHERE works.id IN (" in sql

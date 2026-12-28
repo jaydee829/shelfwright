@@ -46,6 +46,7 @@ class Book:
     moods: tuple[str, ...] = ()
     year: int | None = 2015
     series: tuple[str, int] | None = None
+    authors: tuple[str, ...] = ("Ada Vane",)
 
 
 @dataclass
@@ -116,7 +117,14 @@ class Library:
 
     def facts(self, trope_ids: Collection[UUID]) -> list[tuple]:
         return [
-            (key(book.title), book.title, list(book.genres) or None, list(book.moods) or None, book.year)
+            (
+                key(book.title),
+                book.title,
+                list(book.authors) or None,
+                list(book.genres) or None,
+                list(book.moods) or None,
+                book.year,
+            )
             for book in self._carriers(trope_ids)
         ]
 
@@ -168,7 +176,7 @@ class Library:
                 genres=list(book.genres),
                 description=f"About {book.title}.",
                 contributors=[
-                    SimpleNamespace(role="Author", author=SimpleNamespace(name="Ada Vane")),
+                    *(SimpleNamespace(role="Author", author=SimpleNamespace(name=name)) for name in book.authors),
                     SimpleNamespace(role="Narrator", author=SimpleNamespace(name="Bo Reader")),
                 ],
                 tropes=[],

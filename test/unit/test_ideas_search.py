@@ -11,6 +11,7 @@ import pytest
 
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.ideas import search
+from agentic_librarian.ideas.phrases import ToCheck
 from test.unit.ideas_harness import TODAY, Book, Library, brainstorm, idea, searcher, titles
 
 HEIST, CREW, MASK, WAR, FAMILY = "The Heist / Long Con", "Assembling the Crew", "The Masquerade", "War", "Found Family"
@@ -62,7 +63,7 @@ def test_each_idea_is_answered_by_itself_and_in_order(ask) -> None:
 
 
 def test_an_unmet_idea_says_so_and_its_nearest_books_are_kept_apart(ask) -> None:
-    """What is near must never read as a match: an unmet idea goes to the web."""
+    """What is near must never read as a match."""
     library = Library([_two("Vault"), _one("Ladder"), _one("Rope"), _one("Lamp"), _one("Glove"), Book("Peace", (WAR,))])
 
     result = _first(ask(library, brainstorm(WANTED)))
@@ -105,7 +106,8 @@ def test_a_kind_that_half_the_catalog_is_of_does_not_count(ask) -> None:
     result = _first(ask(library, brainstorm(idea(HEIST, CREW, MASK, kind="epic fantasy"))))
 
     assert result.good == ()
-    assert [(book.title, book.of_kind) for book in result.nearest] == [("Dragon", True), ("Plain", None)]
+    # "Fantasy" does not tell whether the book is an epic one.
+    assert [(book.title, book.of_kind) for book in result.nearest] == [("Dragon", None), ("Plain", None)]
 
 
 def test_the_best_match_comes_first(ask) -> None:
@@ -133,6 +135,42 @@ def test_more_good_matches_than_are_returned_are_counted(ask) -> None:
     assert result.good_count == 9 and len(result.good) == search.GOOD_PER_IDEA
 
 
+@pytest.mark.parametrize("copy", ["Fourth Vault (The Vaults, #1)", "Fourth Vault: A Novel", "The Fourth Vault"])
+def test_one_book_stored_twice_is_one_match_and_no_choice(ask, copy) -> None:
+    library = Library([_two("Fourth Vault"), Book(copy, (HEIST, CREW, MASK), authors=("ada vane",))])
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert titles(result.good) == [copy]  # the better of the two
+    assert result.good_count == 1 and not result.met and result.nearest == ()
+
+
+def test_two_books_of_one_title_are_two(ask) -> None:
+    library = Library([_two("Vault"), _two("Vault (Poems)", authors=("Bo Reed",)), _two("vault", authors=("Cy Reed",))])
+
+    assert _first(ask(library, brainstorm(WANTED))).good_count == 3
+
+
+@pytest.mark.parametrize("why", ["read", "read long ago", "held", "refused", "later volume"])
+def test_what_leaves_out_one_copy_of_a_book_leaves_out_the_other(ask, why) -> None:
+    """The reader refused the book, or has read it, whichever row says so."""
+    one, other = _two("Fourth Vault (The Vaults, #4)"), _two("Fourth Vault")
+    library = Library([one, other])
+    if why.startswith("read"):
+        library.read = [(one.title, date(2010, 1, 1) if why == "read long ago" else date(2026, 1, 1), 5)]
+    elif why == "held":
+        library.held = {one.title}
+    elif why == "refused":
+        one.genres = ("Romance",)
+    else:
+        one.series = ("Vaults", 4)
+
+    result = _first(ask(library, brainstorm(WANTED, avoid=["romance"])))
+
+    assert (result.good, result.nearest) == ((), ())
+    assert titles(result.re_reads) == ([one.title] if why == "read long ago" else [])
+
+
 def test_the_elements_we_have_no_name_for_are_named(ask) -> None:
     library = Library([_two("Vault")])
 
@@ -150,7 +188,7 @@ def test_ideas_we_know_no_word_of_cost_no_statement(ask) -> None:
 
     assert library.asked == []
     assert [(result.met, result.good, result.nearest) for result in answer.ideas] == [(False, (), ())] * 3
-    assert answer.unchecked == ("for a long flight",)
+    assert answer.to_check == (ToCheck("for a long flight", False, "nothing"),)
 
 
 def test_a_book_comes_with_what_the_librarian_needs_to_present_it(ask) -> None:
@@ -178,7 +216,8 @@ def test_a_book_deleted_meanwhile_is_passed_over(ask) -> None:
 # --- what the reader asked for ----------------------------------------------------------------------------------------
 
 
-def test_what_is_asked_for_holds_for_every_idea(ask) -> None:
+def test_what_is_asked_for_goes_with_every_idea(ask) -> None:
+    """A wish ranks and informs: a book not known to be a mystery is no match, and is named with that note."""
     library = Library(
         [
             _two("Vault", genres=("Mystery",)),
@@ -190,9 +229,31 @@ def test_what_is_asked_for_holds_for_every_idea(ask) -> None:
     answer = ask(library, brainstorm(WANTED, idea(WAR, "Last Stand", MASK), asked_for=["a mystery"]))
 
     assert [titles(result.good) for result in answer.ideas[:2]] == [["Vault"], []]
-    # Not even as the nearest: the reader said what every book must have.
-    assert [result.nearest for result in answer.ideas[:2]] == [(), ()]
-    assert [dict(result.left_out) for result in answer.ideas[:2]] == [{"not_as_asked": 1}, {"not_as_asked": 1}]
+    assert [[(book.title, book.not_known) for book in result.nearest] for result in answer.ideas[:2]] == [
+        [("Gilt", ("a mystery",))],
+        [("Siege", ("a mystery",))],
+    ]
+    assert [dict(result.left_out) for result in answer.ideas[:2]] == [{}, {}]
+
+
+def test_a_book_known_to_have_what_was_asked_for_is_nearer_than_one_that_shares_more(ask) -> None:
+    library = Library([_two("Rich Romance", genres=("Romance",)), _one("Thin Mystery", genres=("Mystery",))])
+
+    result = _first(ask(library, brainstorm(WANTED, asked_for=["a mystery"])))
+
+    assert [(book.title, book.not_known) for book in result.nearest] == [
+        ("Thin Mystery", ()),
+        ("Rich Romance", ("a mystery",)),
+    ]
+
+
+def test_a_true_story_is_left_out_when_a_novel_was_asked_for(ask) -> None:
+    library = Library([_two("Vault", genres=("Thriller",)), _two("True Vault", genres=("Memoir",)), _two("Bare")])
+
+    result = _first(ask(library, brainstorm(idea(HEIST, CREW, MASK, kind="caper"), asked_for=["a novel"])))
+
+    assert titles(result.good) == ["Vault"] and result.left_out == {"not_as_asked": 1}
+    assert [(book.title, book.not_known) for book in result.nearest] == [("Bare", ("a novel",))]
 
 
 def test_a_story_element_can_be_asked_for_and_avoided(ask) -> None:
@@ -203,20 +264,23 @@ def test_a_story_element_can_be_asked_for_and_avoided(ask) -> None:
     answer = ask(library, brainstorm(idea(CREW, MASK, "x"), asked_for=["with a heist in it"], avoid=["war books"]))
 
     assert titles(_first(answer).good) == ["Vault"]
-    assert _first(answer).left_out == {"not_as_asked": 1, "to_avoid": 1}
+    assert titles(_first(answer).nearest) == ["Ball"] and _first(answer).left_out == {"to_avoid": 1}
     assert "asked" in library.asked
 
 
-def test_a_book_whose_moods_nobody_noted_is_no_match_for_a_mood_but_may_be_near(ask) -> None:
+def test_a_book_not_known_to_have_a_mood_is_no_match_for_it_but_may_be_near(ask) -> None:
     library = Library([_two("Feather", moods=("Lighthearted",)), _two("Stone", moods=("Dark",)), _two("Box")])
 
     result = _first(ask(library, brainstorm(WANTED, asked_for=["something light"])))
 
     assert titles(result.good) == ["Feather"]
-    assert [(book.title, book.not_known) for book in result.nearest] == [("Box", ("something light",))]
+    assert {(book.title, book.not_known) for book in result.nearest} == {
+        ("Box", ("something light",)),
+        ("Stone", ("something light",)),
+    }
 
 
-def test_new_means_this_year_or_the_last_and_an_unknown_year_is_not_new(ask) -> None:
+def test_new_means_this_year_or_the_last_and_an_unknown_year_is_not_known_to_be(ask) -> None:
     library = Library(
         [_two("Now", year=2026), _two("Just", year=2025), _two("Old", year=2024), _two("When", year=None)]
     )
@@ -224,7 +288,11 @@ def test_new_means_this_year_or_the_last_and_an_unknown_year_is_not_new(ask) -> 
     result = _first(ask(library, brainstorm(WANTED, recent=True)))
 
     assert sorted(titles(result.good)) == ["Just", "Now"]
-    assert result.left_out == {"not_new": 2}
+    assert result.left_out == {"not_new": 1}
+
+    library.books[0].year = 2024
+    (near,) = _first(ask(library, brainstorm(WANTED, recent=True))).nearest
+    assert (near.title, near.not_known) == ("When", ("a new book",))
 
 
 def test_a_standalone_is_in_no_series(ask) -> None:
