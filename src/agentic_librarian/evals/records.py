@@ -17,7 +17,7 @@ import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, fields
 from datetime import date, datetime
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 from uuid import UUID
 
 from sqlalchemy import func, select
@@ -34,6 +34,9 @@ from agentic_librarian.db.models import (
     WorkContributor,
     WorkTrope,
 )
+
+if TYPE_CHECKING:
+    from agentic_librarian.chat.brief import Brief
 
 logger = logging.getLogger(__name__)
 
@@ -89,6 +92,46 @@ def called_before(first: ToolCall, second: ToolCall) -> bool | None:
     if second_end <= first_start:  # type: ignore[operator]
         return False
     return None
+
+
+@dataclass(frozen=True)
+class RanSearch:
+    """What one catalog search of a turn ran with, as the turn's brief noted it (``chat.brief.Search``).
+
+    With ``CHAT_AGENT_BRIEF`` on, code adds to the exclusions the Critic typed and can take out a
+    genre an agent asked for. Both happen inside the tool, so a ``ToolCall`` holds only what the
+    model typed (GH #182, ADR-116).
+
+    Attributes:
+        agent: Whose search it was, the Librarian's or the Critic's.
+        tool: The tool's name.
+        exclude_tropes: The tropes it left out, those code added included.
+        exclude_styles: The styles it left out, likewise.
+        not_moved_up: Genres the agent asked for that were passed over because the search left
+            that kind out.
+    """
+
+    agent: str
+    tool: str
+    exclude_tropes: tuple[str, ...]
+    exclude_styles: tuple[str, ...]
+    not_moved_up: tuple[str, ...]
+
+
+def searches_of(brief: Brief | None) -> tuple[RanSearch, ...] | None:
+    """The searches a turn's brief noted, in the order they started; None for a turn without a brief."""
+    if brief is None:
+        return None
+    return tuple(
+        RanSearch(
+            agent=search.agent,
+            tool=search.tool,
+            exclude_tropes=tuple(search.exclude_tropes),
+            exclude_styles=tuple(search.exclude_styles),
+            not_moved_up=tuple(search.not_moved_up),
+        )
+        for search in list(brief.searches)
+    )
 
 
 @dataclass(frozen=True)
@@ -198,7 +241,10 @@ MESSAGE_ERROR_KINDS = tuple(kind for kind in ERROR_KINDS if kind != PRESS_FAILED
 class StepRecord:
     """One step of a case: a chat message or a button press, and what it did.
 
-    ``error_kind`` is one of ``ERROR_KINDS`` when ``error`` is set, else None.
+    ``error_kind`` is one of ``ERROR_KINDS`` when ``error`` is set, else None. ``searches`` is what
+    the turn's catalog searches ran with (``searches_of``); None when the turn kept no brief: a
+    press, a turn with ``CHAT_AGENT_BRIEF`` off, one that raised, or a record stored before
+    2026-12-28.
     """
 
     index: int
@@ -216,6 +262,7 @@ class StepRecord:
     error: str | None
     applicable: bool
     error_kind: str | None = None
+    searches: tuple[RanSearch, ...] | None = None
 
 
 def error_kind_of(step: StepRecord) -> str | None:
@@ -326,11 +373,17 @@ def _holdout(data: Mapping[str, Any] | None) -> HoldoutTruth | None:
     )
 
 
+def _ran_search(data: Mapping[str, Any]) -> RanSearch:
+    return RanSearch(**{key: tuple(value) if isinstance(value, list) else value for key, value in data.items()})
+
+
 def _step(data: Mapping[str, Any]) -> StepRecord:
+    searches = data.get("searches")
     return StepRecord(
         **{
             "error_kind": None,
             **data,
+            "searches": None if searches is None else tuple(_ran_search(s) for s in searches),
             "tool_calls": tuple(ToolCall(**c) for c in data["tool_calls"]),
             "model_calls": tuple(ModelCall(**c) for c in data["model_calls"]),
             "picks": tuple(_pick(p) for p in data["picks"]),

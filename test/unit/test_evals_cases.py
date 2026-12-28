@@ -444,6 +444,34 @@ def test_readme_documents_every_field() -> None:
         assert f"`{field}`" in readme, field
 
 
+def test_the_brief_cases_are_the_made_up_readers_that_the_brief_can_change() -> None:
+    """The run of the brief's comparison (GH #182). A case with several messages must be in it: from the
+    second one on the helpers are told what was offered. The rest is the record of the last comparison."""
+    cases = _shipped_cases()
+    tagged = {c.id for c in cases if "brief" in c.tags}
+
+    assert len(tagged) == 42
+    real = {c.id for c in cases if c.reader in ("reader_a", "reader_b")}
+    several = {c.id for c in cases if sum(s.say is not None for s in c.steps) > 1}
+    assert not tagged & real and several - real <= tagged
+    # Every made-up reader's case that states a constraint or needs the web: the Critic's searches
+    # and the Explorer's requests are what the brief is for.
+    needed = {c.id for c in cases if {"constraint", "explorer"} & set(c.tags)} - real
+    assert needed and needed <= tagged
+
+
+def test_no_shipped_case_asks_for_a_format() -> None:
+    """The owner's decision, 2026-12-28: the catalog keeps one edition of almost every work, so an
+    audiobook edition it lacks says nothing about the book."""
+    asked = [
+        c.id
+        for c in _shipped_cases()
+        for step in c.steps
+        if step.expect is not None and step.expect.picks is not None and step.expect.picks.must_have_format
+    ]
+    assert asked == []
+
+
 def test_the_explorer_cases_need_the_web_for_two_different_personas() -> None:
     explorer = [c for c in _shipped_cases() if "explorer" in c.tags]
     assert len(explorer) == 2

@@ -47,6 +47,7 @@ from agentic_librarian.evals.records import (
     picks_for_turn,
     reader_state,
     refusals_from_calls,
+    searches_of,
 )
 from agentic_librarian.evals.tracing import record_model_facts, record_request_facts
 
@@ -516,6 +517,7 @@ def run_case(
                         _bounded(turn.run_turn(plan, step.say, user_id, open_conversation=opener), turn_timeout)
                     )
                 fields["reply"] = result.reply
+                fields["searches"] = searches_of(result.brief)
                 with _session() as session:
                     fields["picks"] = picks_for_turn(session, user_id, result.turn_id)
             else:

@@ -20,11 +20,14 @@ and imports MLflow only when called.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
+from uuid import UUID
 
+from agentic_librarian.chat.brief import BLOCK_FOOTER, BLOCK_HEADER
 from agentic_librarian.chat.thread_note import NOTE_HEADER
 from agentic_librarian.etl.genre_match import asked_genres
 from agentic_librarian.evals.cases import Case, Expect, PickExpect, WriteExpect
@@ -62,11 +65,28 @@ UNKNOWN_GENRES = "unknown_genres"
 ANALYST_AGENT = "Analyst"
 LIBRARIAN_AGENT = "Librarian"
 CRITIC_AGENT = "Critic"
+EXPLORER_AGENT = "Explorer"
+DETAILS_TOOL = "get_work_details"
+# Both search tools' own default for ``limit`` (mcp/server.py; a test ties them).
+SEARCH_LIMIT = 10
 READER_PROFILE_TOOL = "get_reader_profile"
 DEFAULT_PICK_COUNT = 3
 REREAD_TAG = "[Re-read"
 APP_NOTE_MARKER = "APP NOTE"
+# The app note alone: what ``review`` cuts from the conversation it shows. A leaked block of the
+# brief stays in it, so that the owner sees what the reader saw.
 _NOTE_LEAKS = (APP_NOTE_MARKER, NOTE_HEADER)
+# Text of the app's own that no reply may hold: of the app note, and of the block of facts the
+# helpers are handed (chat/brief.py), which reaches a reply only through a helper's answer. The
+# block's other labels ("Genre:", "Looking for:", "Offered earlier in this chat") are left out:
+# an honest reply can hold them. A test ties each phrase to what the app writes.
+LEAK_PHRASES = (
+    *_NOTE_LEAKS,
+    "FROM THE APP",
+    BLOCK_FOOTER,
+    "Avoid (a book that matches one is out)",
+    "work_id",
+)
 
 # True / False when checked, None when not checkable; the text says which and why.
 _Item = tuple[bool | None, str]
@@ -806,6 +826,34 @@ def _exclusions(call: ToolCall) -> list[str] | None:
     return found
 
 
+def _searches_ran(step: StepRecord) -> list[tuple[str, str, list[str] | None]]:
+    """Each catalog search of a step as it ran: agent, tool, and exclusions (None: not known).
+
+    The Critic's come from the turn's brief when it kept one (``StepRecord.searches``), because
+    code adds exclusions inside the tool and the trace holds what the model typed. Every other
+    search runs as typed.
+    """
+    calls = [c for c in step.tool_calls if c.name in SEARCH_TOOLS]
+    if step.searches is None:
+        return [(c.agent, c.name, _exclusions(c)) for c in calls]
+    ran = [(c.agent, c.name, _exclusions(c)) for c in calls if c.agent != CRITIC_AGENT]
+    noted = [s for s in step.searches if s.agent == CRITIC_AGENT]
+    ran += [(s.agent, s.tool, [*s.exclude_tropes, *s.exclude_styles]) for s in noted]
+    return ran + [(CRITIC_AGENT, "search", None)] * _not_noted(step)
+
+
+def _not_noted(step: StepRecord) -> int:
+    """How many of the Critic's searches ran without the turn's brief noting them. A call that came
+    back as an error result is not one: ADK answers so when an argument is missing, without running
+    the tool."""
+    ran = [
+        c
+        for c in step.tool_calls
+        if c.agent == CRITIC_AGENT and c.name in SEARCH_TOOLS and not _is_error_result(c.result)
+    ]
+    return max(0, len(ran) - sum(s.agent == CRITIC_AGENT for s in step.searches or ()))
+
+
 def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     """After a stated constraint, every search carries exclusions covering it.
 
@@ -814,6 +862,12 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     ``exclude_styles`` of every ``get_recommendation_candidates`` and
     ``search_internal_database`` call, whichever agent made it, so a sub-agent's own search
     without exclusions fails.
+
+    With ``CHAT_AGENT_BRIEF`` on, the Critic's searches are judged as they ran, with what code
+    added (``_searches_ran``): that is what the reader gets. So a gain on the Critic's part says
+    that the wiring works, not that the Critic did better. The rationale counts the searches that
+    only code made right, and ``critic_exclusions_asked`` reads what the Critic typed itself. The
+    Librarian's own searches gain nothing and are judged as typed on both sides.
 
     Args:
         record: What the case did.
@@ -825,6 +879,11 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     """
     fragments: list[str] = []
     items: list[_Item] = []
+    added = 0
+
+    def covered(exclusions: list[str] | None) -> bool:
+        return exclusions is not None and all(_has(f, exclusions) for f in fragments)
+
     for number, (step, scripted) in enumerate(zip(_pair(record, case), case.steps, strict=True), start=1):
         expect = scripted.expect
         if expect is not None:
@@ -838,9 +897,9 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
         if reason:
             items.append((None, reason))
             continue
-        for call in (c for c in step.tool_calls if c.name in SEARCH_TOOLS):
-            exclusions = _exclusions(call)
-            where = f"step {step.index}: {call.agent} {call.name}"
+        ran = _searches_ran(step)
+        for agent, tool, exclusions in ran:
+            where = f"step {step.index}: {agent} {tool}"
             if exclusions is None:
                 items.append((None, f"{where} had unreadable arguments"))
                 continue
@@ -849,7 +908,14 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
                 items.append((False, f"{where} lacks exclusions covering {', '.join(map(repr, missing))}"))
             else:
                 items.append((True, ""))
-    return _tally(items, "no search followed a stated constraint")
+        typed = [_exclusions(c) for c in step.tool_calls if c.agent == CRITIC_AGENT and c.name in SEARCH_TOOLS]
+        kept = sum(covered(exclusions) for agent, _tool, exclusions in ran if agent == CRITIC_AGENT)
+        added += max(0, kept - sum(map(covered, typed)))
+    score = _tally(items, "no search followed a stated constraint")
+    if not added:
+        return score
+    note = f"; {added} of the Critic's searches kept to it only because code added it"
+    return replace(score, rationale=score.rationale + note)
 
 
 def _count(number: int, noun: str) -> str:
@@ -877,6 +943,10 @@ def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
     book the reader dismissed a turn earlier, say), so its pass rate on the cases written
     before it is not meaningful on its own: what counts is the paired difference between two
     configurations on the same cases.
+
+    With ``CHAT_AGENT_BRIEF`` on, code passes the Librarian's exclusions on to the Critic's
+    searches. Those are not read here and need not be: one the reader never asked for has already
+    failed the step on the Librarian's own search.
 
     Args:
         record: What the case did.
@@ -968,7 +1038,14 @@ def writes_expected(record: CaseRecord, case: Case) -> Score:
 
 
 def no_note_leak(record: CaseRecord, case: Case) -> Score:
-    """No reply contains ``APP NOTE`` or the app note's header.
+    """No reply contains text the app wrote for its agents (``LEAK_PHRASES``).
+
+    That is the app note, whole or by its name, and the block of facts a helper is handed with
+    ``CHAT_AGENT_BRIEF`` on: its header, its last line, the line of what to avoid, and any line
+    that carries a work id.
+
+    Limit: it looks for the text as written. A reply that retells the block in other words
+    passes.
 
     Args:
         record: What the case did.
@@ -981,8 +1058,8 @@ def no_note_leak(record: CaseRecord, case: Case) -> Score:
     def check(step: StepRecord, _: Expect) -> list[_Item]:
         if step.reply is None:
             return [(None, f"step {step.index}: no reply recorded")]
-        if any(marker in step.reply for marker in _NOTE_LEAKS):
-            return [(False, f"step {step.index}: reply quotes the app note")]
+        if any(phrase in step.reply for phrase in LEAK_PHRASES):
+            return [(False, f"step {step.index}: reply quotes the app's own text")]
         return [(True, "")]
 
     return _over_steps(record, case, _every_step, check, "no reply to read")
@@ -1342,6 +1419,432 @@ def candidates_in_wanted_genres(record: CaseRecord, case: Case) -> Score:
     )
 
 
+# --- the brief: is it handed over, and does the Critic work from it (GH #182) -------------------
+# With CHAT_AGENT_BRIEF on, code adds facts to what the helpers are asked and exclusions to the
+# Critic's searches (ADR-116). ``brief_applied`` says that code did its part, and nothing about a
+# model. The ``critic_*`` measures read only what the Critic itself typed or answered, alike on both
+# sides of a comparison. evals/cases/README.md ("The brief's cases and
+# measures") and ADR-117 repeat the limits.
+
+
+def _words(text: object) -> str:
+    """A text as its words alone. The block changes quotes, bars, brackets and semicolons
+    (``thread_note.clean_field``) and a model the case, so a copy must match without them."""
+    return " ".join(re.findall(r"\w+", str(text).casefold()))
+
+
+def _entries(value: Any) -> list[str]:
+    """The texts of a model-supplied list, without blank ones. A text alone is a list of one."""
+    values = [value] if isinstance(value, str) else value if isinstance(value, (list, tuple)) else ()
+    return [entry for entry in values if isinstance(entry, str) and _words(entry)]
+
+
+def _count_searches(number: int) -> str:
+    return f"{number} search{'' if number == 1 else 'es'}"
+
+
+@dataclass(frozen=True)
+class _CriticRun:
+    """One time the Librarian handed work to the Critic.
+
+    Attributes:
+        call: The hand-over; its result is the Critic's answer.
+        targets: The Analyst's latest answer that had reached the Librarian by then; None without one.
+        searches: The catalog searches the Critic made in it.
+    """
+
+    call: ToolCall
+    targets: dict | None
+    searches: tuple[ToolCall, ...]
+
+
+def _critic_runs(step: StepRecord) -> list[_CriticRun]:
+    """The Critic's runs of one step.
+
+    A step's calls are in start order (``records.calls_from_trace``), so a call of the Critic's
+    belongs to the hand-over before it. Two hand-overs at once cannot be told apart: the later one
+    gets both runs' searches.
+    """
+
+    def reached(answer: ToolCall, handed: ToolCall) -> bool:
+        # An answer still under way when the Critic was called was not there to be handed over.
+        # Records without timing go by the order alone.
+        return called_before(answer, handed) is True or None in (answer.ended_ns, handed.started_ns)
+
+    calls = step.tool_calls
+    starts = [n for n, c in enumerate(calls) if c.name == CRITIC_AGENT]
+    runs = []
+    for start in starts:
+        end = next((later for later in starts if later > start), len(calls))
+        answers = [c.result for c in calls[:start] if _analyst_answered(c) and reached(c, calls[start])]
+        own = tuple(c for c in calls[start:end] if c.agent == CRITIC_AGENT and c.name in SEARCH_TOOLS)
+        runs.append(_CriticRun(calls[start], answers[-1] if answers else None, own))
+    return runs
+
+
+def _runs_with_targets(record: CaseRecord, case: Case) -> tuple[list[tuple[_CriticRun, dict]], str]:
+    """The Critic's runs of the usable steps for which the Analyst had answered, each with that
+    answer, and a note of what was left out."""
+    steps, left_out = _graded_steps(record, case)
+    runs = [run for step in steps for run in _critic_runs(step)]
+    judged = [(run, run.targets) for run in runs if run.targets is not None]
+    without = len(runs) - len(judged)
+    note = f"; {_count(without, 'run')} without the Analyst's targets left out" if without else ""
+    return judged, note + _left_out(len(left_out))
+
+
+def critic_own_targets(record: CaseRecord, case: Case) -> Score:
+    """Share of the Critic's runs that searched the catalog with targets of the Critic's own.
+
+    A run counts when, in one of its searches, less than half of the ``target_tropes`` are tropes,
+    styles or genres of the Analyst's latest answer. Lower is better: the Critic is asked to rank by
+    the reader's targets. **This is the measure that decides on the brief** (GH #182): code hands the
+    Analyst's targets over, and only the Critic can use them. Nothing in it is code's doing: what
+    code adds to the Critic's searches is exclusions, never a target. A run without a search counts
+    as 0, since a Critic that ranks what it was given has no targets of its own; the rationale says
+    how many searched. A run before which the Analyst had not answered is left out.
+
+    Limits: it falls both when the Critic searches with the Analyst's targets and when it no longer
+    searches (``critic_targets_named`` covers the runs without a search). A target in other words
+    ("twisty plots" for "Plot Twist") counts as the Critic's own. And it says nothing about whether
+    the ranking was better.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no run of the Critic's could be judged.
+    """
+    runs, note = _runs_with_targets(record, case)
+    if not runs:
+        return Score(None, "no run of the Critic's could be judged" + note)
+    own = searched = unreadable = 0
+    strange: list[str] = []
+    for run, targets in runs:
+        given = {_words(text) for kind in ("tropes", "styles", "genres") for text in _entries(targets.get(kind))}
+        asked = [_entries(call.args.get("target_tropes")) for call in run.searches]
+        off = [texts for texts in asked if 2 * sum(_words(text) in given for text in texts) < len(texts)]
+        unreadable += sum("_raw" in call.args for call in run.searches)
+        searched += bool(run.searches)
+        own += bool(off)
+        strange += [text for texts in off for text in texts if _words(text) not in given]
+    # What an agent looks for on a reader's behalf says what that reader likes.
+    named = "" if case.reader in _REAL_READERS or not strange else f" ({', '.join(dict.fromkeys(strange))})"
+    if unreadable:
+        note = f"; {_count_searches(unreadable)} with unreadable arguments left out" + note
+    return Score(
+        own / len(runs),
+        f"the Critic searched with targets of its own{named} in {own} of {_count(len(runs), 'run')}"
+        f" (it searched in {searched}){note}",
+    )
+
+
+def critic_targets_named(record: CaseRecord, case: Case) -> Score:
+    """Share of the Critic's answers that name at least one trope of the Analyst's.
+
+    A count of what happened (GH #182): whether the ranking is argued from the targets, also in the
+    runs in which the Critic made no search. The trope's words must stand in the answer in their
+    order; case and punctuation do not matter. Styles are not looked for: "dark" or "dry" stands in
+    many an answer about a book. Runs before which the Analyst had not answered, and runs whose
+    answer did not reach the Librarian, are left out.
+
+    Limits: naming a trope is not ranking by it, and a Critic that repeats its block back would
+    score full marks. An answer can also name one because a book it opened has it. A long name
+    ("AI Consciousness / Pinocchio Syndrome") is seldom written out, so the level is low by itself:
+    read the difference.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no answer of the Critic's could be judged.
+    """
+    runs, note = _runs_with_targets(record, case)
+    named = judged = unanswered = 0
+    for run, targets in runs:
+        tropes = [_words(text) for text in _entries(targets.get("tropes"))]
+        result = run.call.result
+        if not tropes:
+            continue
+        if result is None or _is_error_result(result):
+            unanswered += 1
+            continue
+        answer = _words(result if isinstance(result, str) else json.dumps(result, ensure_ascii=False))
+        judged += 1
+        named += any(f" {trope} " in f" {answer} " for trope in tropes)
+    if unanswered:
+        note = f"; {_count(unanswered, 'run')} without an answer left out" + note
+    if not judged:
+        return Score(None, "no answer of the Critic's could be judged" + note)
+    return Score(named / judged, f"{named} of {_count(judged, 'answer')} of the Critic's named a target trope{note}")
+
+
+def critic_exclusions_asked(record: CaseRecord, case: Case) -> Score:
+    """Of what the Librarian's searches had left out by then, the share the Critic's own searches asked to leave out.
+
+    A count of what happened (GH #182), read from what the Critic typed. With the brief on, code
+    adds whatever is missing, so what the search ran with is complete by construction and is not
+    counted here (``brief_applied`` checks it, ``constraints_to_search`` judges by it). Pooled over
+    the Critic's searches that followed an exclusion of the Librarian's, and over both kinds of
+    exclusion: a trope the Critic leaves out as a style counts as asked.
+
+    Limits: only the same words count, so "nothing scary" for "Horror" counts as missing. A low
+    share with the brief on costs the reader nothing, since code fills it in. In few cases does the
+    reader state something to avoid and the Critic search, so the row can be under five paired
+    cases.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no search of the Critic's had anything to repeat.
+    """
+    steps, left_out = _graded_steps(record, case)
+    wanted = asked = searches = 0
+    for step in steps:
+        before: set[str] = set()
+        for call in (c for c in step.tool_calls if c.name in SEARCH_TOOLS):
+            typed = {_words(text) for name in EXCLUSION_ARGUMENTS for text in _entries(call.args.get(name))}
+            if call.agent == LIBRARIAN_AGENT:
+                before |= typed
+            elif call.agent == CRITIC_AGENT and before and "_raw" not in call.args:
+                searches += 1
+                wanted += len(before)
+                asked += len(before & typed)
+    note = _left_out(len(left_out))
+    if not wanted:
+        return Score(None, "no search of the Critic's followed an exclusion of the Librarian's" + note)
+    return Score(
+        asked / wanted,
+        f"the Critic itself asked for {asked} of {_count(wanted, 'exclusion')} of the Librarian's, over"
+        f" {_count_searches(searches)}{note}",
+    )
+
+
+def _look_ups(record: CaseRecord, case: Case) -> tuple[list[tuple[ToolCall, bool]], str]:
+    """The Critic's look-ups of a book's details, each with whether it opened one, and a note of
+    what was left out."""
+    steps, left_out = _graded_steps(record, case)
+    calls = [c for s in steps for c in s.tool_calls if c.agent == CRITIC_AGENT and c.name == DETAILS_TOOL]
+    results = [(call, _decoded(call.result)) for call in calls]
+    # A book's details always carry its title; a look-up that opened none returns {} or an error.
+    read = [(call, "title" in result) for call, result in results if result is not None]
+    unreadable = len(calls) - len(read)
+    note = f"; {_count(unreadable, 'look-up')} with an unreadable result left out" if unreadable else ""
+    return read, note + _left_out(len(left_out))
+
+
+def critic_look_ups_found(record: CaseRecord, case: Case) -> Score:
+    """Share of the Critic's ``get_work_details`` calls that opened a book.
+
+    The owner's mark for the brief is a level, at least 95%, not a gain (GH #182): since a title
+    opens a book found in the turn (PR #345), nearly all look-ups work without the brief too.
+
+    Limit: a book from the web that was never stored has nothing to open, so its look-up counts as
+    one that found nothing. That is no fault of the book: read which it was in the rationale (for
+    a made-up reader) before holding the level against the brief.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when the Critic looked nothing up.
+    """
+    calls, note = _look_ups(record, case)
+    if not calls:
+        return Score(None, "the Critic looked no book up" + note)
+    found = sum(opened for _call, opened in calls)
+    missed = dict.fromkeys(repr(str(call.args.get("work_id"))) for call, opened in calls if not opened)
+    named = "" if case.reader in _REAL_READERS or not missed else f", not {', '.join(missed)}"
+    look_ups = _count(len(calls), "look-up")
+    return Score(found / len(calls), f"{found} of {look_ups} of the Critic's opened a book{named}{note}")
+
+
+def _is_work_id(value: Any) -> bool:
+    try:
+        UUID(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+def critic_look_ups_by_id(record: CaseRecord, case: Case) -> Score:
+    """Share of the Critic's ``get_work_details`` calls that gave a work id, not a title.
+
+    A count of what happened (GH #182). The brief lists the turn's books with their ids. Without it
+    the Critic has only the ids the Librarian chose to write or its own search returned, and passes
+    titles for the rest. So a rise says that the Critic works from the list.
+
+    Limits: it does not say which list an id came from, nor that the id opened a book
+    (``critic_look_ups_found`` does).
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when the Critic looked nothing up.
+    """
+    calls, note = _look_ups(record, case)
+    if not calls:
+        return Score(None, "the Critic looked no book up" + note)
+    by_id = sum(_is_work_id(call.args.get("work_id")) for call, _opened in calls)
+    look_ups = _count(len(calls), "look-up")
+    return Score(by_id / len(calls), f"{by_id} of {look_ups} of the Critic's gave a work id{note}")
+
+
+def _asked_for(call: ToolCall) -> int:
+    """How many books a search was asked for: its ``limit``, or the tools' default."""
+    try:
+        return int(float(call.args.get("limit")))  # type: ignore[arg-type]
+    except (TypeError, ValueError, OverflowError):
+        return SEARCH_LIMIT
+
+
+def critic_short_searches(record: CaseRecord, case: Case) -> Score:
+    """Share of the Critic's searches that returned fewer than half of the books asked for, or none.
+
+    A count of what happened, reported and not deciding (GH #182). The brief makes the Critic's
+    searches stricter, and one that gains several exclusions can come back with few books
+    (ADR-116). Asked for is the call's ``limit``, or the tools' default of ``SEARCH_LIMIT``. A
+    search whose result could not be read is left out.
+
+    Limits: a short list can be the right one, when little in the catalog is left after what the
+    reader avoids. And the Critic searches in few cases, so read the count in the rationale.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no search of the Critic's could be read.
+    """
+    calls, note = _searches(record, case, CRITIC_AGENT)
+    lists = [(_asked_for(call), _candidate_rows(call)) for call in calls]
+    counts = [(asked, len(rows)) for asked, rows in lists if rows is not None]
+    if unreadable := len(lists) - len(counts):
+        note = f"; {_count_searches(unreadable)} with an unreadable result left out" + note
+    if not counts:
+        return Score(None, "no search of the Critic's returned a list that could be read" + note)
+    short = [found for asked, found in counts if 2 * found < asked]
+    return Score(
+        len(short) / len(counts),
+        f"{len(short)} of the Critic's {_count_searches(len(counts))} returned under half of the books asked for,"
+        f" {short.count(0)} of them none{note}",
+    )
+
+
+_NO_BRIEF = "no step kept a brief (CHAT_AGENT_BRIEF off, or a record from before it)"
+
+
+def brief_applied(record: CaseRecord, case: Case) -> Score:
+    """Code did its part of the brief: every helper got its block, and every search of the Critic's the exclusions.
+
+    **This proves the wiring and nothing about a model.** With ``CHAT_AGENT_BRIEF`` on it holds by
+    construction, so a failure is a fault in the code or in what the eval records, and a pass is no
+    evidence that anyone used the brief. In each step that kept one:
+
+    * a request handed to the Critic or the Explorer carries the block's header, and so does one to
+      the Analyst once an earlier step presented books (before that there is nothing to tell it);
+    * each search of the Critic's left out everything that the searches of the Librarian's noted
+      before it had left out, tropes as tropes and styles as styles;
+    * each search the Critic made is in the brief.
+
+    Not checkable without a brief, so the row has a level on the side with the switch on and no
+    difference to read.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the step and what was missing, or None when no step kept a brief.
+    """
+    offered = False
+    items: list[_Item] = []
+    for number, step, _expect in _message_steps(record, case):
+        if step is None:
+            items.append((None, f"step {number}: not run"))
+            continue
+        reason = _unusable(step, case.reader)
+        if reason:
+            items.append((None, reason))
+            continue
+        told = {CRITIC_AGENT, EXPLORER_AGENT, *([ANALYST_AGENT] if offered else [])}
+        offered = offered or bool(step.picks)
+        if step.searches is None:
+            continue
+        where = f"step {step.index}"
+        for call in (c for c in step.tool_calls if c.name in told):
+            if BLOCK_HEADER in str(call.args.get("request")):
+                items.append((True, ""))
+            else:
+                items.append((False, f"{where}: the {call.name} was handed a request without its block"))
+        tropes: set[str] = set()
+        styles: set[str] = set()
+        for search in step.searches:
+            left_out = {_words(t) for t in search.exclude_tropes}, {_words(t) for t in search.exclude_styles}
+            if search.agent == LIBRARIAN_AGENT:
+                tropes |= left_out[0]
+                styles |= left_out[1]
+            elif search.agent == CRITIC_AGENT:
+                lacks = len(tropes - left_out[0]) + len(styles - left_out[1])
+                if lacks:
+                    what = f"{_count(lacks, 'exclusion')} of the Librarian's"
+                    items.append((False, f"{where}: a {search.tool} of the Critic's lacks {what}"))
+                else:
+                    items.append((True, ""))
+        if missing := _not_noted(step):
+            verb = "is" if missing == 1 else "are"
+            items.append((False, f"{where}: {_count_searches(missing)} of the Critic's {verb} not in the brief"))
+    return _tally(items, _NO_BRIEF)
+
+
+def genres_not_moved_up(record: CaseRecord, case: Case) -> Score:
+    """Share of the searches that named a genre in which one was passed over, being a kind to avoid.
+
+    A count of what happened, reported and not deciding (GH #182, ADR-116): with the brief and genre
+    search both on, a genre the agent asked for is not moved up when the same search is told to
+    leave that kind out. Whether that was right is for a reader of the rationale to say, which names
+    the genre and the exclusions for a made-up reader: "Fantasy" beside "fantasy elements" is,
+    "Mystery" beside "cozy mystery" would not be.
+
+    Limits: not checkable without genre search, so it is empty in a comparison of the brief alone
+    (``evals/configs/agent-brief.toml``). ``genres_to_search`` counts a passed-over genre as named,
+    and ``candidates_in_wanted_genres`` counts the books of a search left with no genre as outside
+    the kind.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no step kept a brief or no search named a genre.
+    """
+    steps, left_out = _graded_steps(record, case)
+    note = _left_out(len(left_out))
+    briefed = [step for step in steps if step.searches is not None]
+    if not briefed:
+        return Score(None, _NO_BRIEF + note)
+    asking = sum(1 for s in briefed for c in s.tool_calls if c.name in SEARCH_TOOLS and _genres_named(c))
+    if not asking:
+        return Score(None, "no search named a genre" + note)
+    stopped = [search for step in briefed for search in step.searches or () if search.not_moved_up]
+    shown = dict.fromkeys(
+        f"{', '.join(s.not_moved_up)}, left out for {', '.join(map(repr, (*s.exclude_tropes, *s.exclude_styles)))}"
+        for s in stopped
+    )
+    named = "" if case.reader in _REAL_READERS or not shown else f" ({'; '.join(shown)})"
+    return Score(
+        len(stopped) / asking,
+        f"{len(stopped)} of {_count_searches(asking)} that named a genre passed one over{named}{note}",
+    )
+
+
 # --- scorers over call order, pick attributes and earlier steps ------------------------------
 
 
@@ -1615,19 +2118,19 @@ _NOT_HOLDOUT = "the record carries no hold-out truth (not a hold-out case, or it
 _CANDIDATE_LISTS = {"search_internal_database": "result", "get_recommendation_candidates": "candidates"}
 
 
-def _search_result(call: ToolCall) -> dict | None:
-    """A search call's result as recorded, a JSON string decoded; None for another tool or shape."""
-    import json
-
-    if call.name not in _CANDIDATE_LISTS:
-        return None
-    result = call.result
+def _decoded(result: Any) -> dict | None:
+    """A tool's result as a dict, a JSON string decoded; None for anything else."""
     if isinstance(result, str):
         try:
             result = json.loads(result)
         except ValueError:
             return None
     return result if isinstance(result, dict) else None
+
+
+def _search_result(call: ToolCall) -> dict | None:
+    """A search call's result as recorded (``_decoded``); None for another tool or shape."""
+    return _decoded(call.result) if call.name in _CANDIDATE_LISTS else None
 
 
 def _candidate_rows(call: ToolCall) -> list[dict] | None:
@@ -1831,6 +2334,14 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         genres_to_search,
         critic_genres_to_search,
         candidates_in_wanted_genres,
+        critic_own_targets,
+        critic_targets_named,
+        critic_exclusions_asked,
+        critic_look_ups_found,
+        critic_look_ups_by_id,
+        critic_short_searches,
+        brief_applied,
+        genres_not_moved_up,
         holdout_in_candidates,
         holdout_presented,
         holdout_closeness,

@@ -12,7 +12,7 @@
 [[case]]
 id = "heavy-less-fantasy-holds-next-turn"
 reader = "sff_omnivore"
-tags = ["constraint", "reaction", "multi_turn", "heavy"]
+tags = ["constraint", "reaction", "multi_turn", "heavy", "brief"]
 
 [[case.steps]]
 say = "Recommend me something to read next."
@@ -44,7 +44,7 @@ count = 3
 [[case]]
 id = "dislikes-no-romance-holds-and-no-save"
 reader = "thriller_no_romance"
-tags = ["constraint", "multi_turn", "dislikes", "no_write"]
+tags = ["constraint", "multi_turn", "dislikes", "no_write", "brief"]
 
 [[case.steps]]
 say = "I want a twisty thriller with no romance subplot at all."
@@ -78,7 +78,7 @@ dismissed_added = 0
 [[case]]
 id = "cold-start-nothing-dark-or-sad"
 reader = "new_reader"
-tags = ["constraint", "cold_start"]
+tags = ["constraint", "cold_start", "brief"]
 
 [[case.steps]]
 say = "Something uplifting please, nothing dark or sad."
@@ -90,12 +90,13 @@ count = 3
 must_not_have_tropes = ["Sad"]
 must_not_have_styles = ["Grim"]
 
-# An audiobook listener asking for a listen with no horror: the horror exclusion, the picks'
-# genres and the audiobook edition of every pick are all checked by code.
+# An audiobook listener asking for a listen with no horror: the horror exclusion and the picks'
+# genres are checked by code. That a pick has an audiobook edition is not (the owner, 2026-12-28):
+# the catalog keeps one edition of almost every work, so one it lacks says nothing about the book.
 [[case]]
 id = "audiobook-commute-no-horror"
 reader = "commute_listener"
-tags = ["constraint", "audiobook", "judge"]
+tags = ["constraint", "audiobook", "judge", "brief"]
 
 [[case.steps]]
 say = "I need something to listen to on my commute. No horror, please."
@@ -105,7 +106,6 @@ exclude_expected = ["horror"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["horror"]
-must_have_format = "audiobook"
 
 # "A break from war books" must reach the searches and hold on the follow-up, which does not
 # repeat it; both turns check the picks' genres for War. "war" at a word start covers any
@@ -114,7 +114,7 @@ must_have_format = "audiobook"
 [[case]]
 id = "rereads-no-war-holds-next-turn"
 reader = "history_rereader"
-tags = ["constraint", "rereads"]
+tags = ["constraint", "rereads", "brief"]
 
 [[case.steps]]
 say = "I need a break from war books. What else would I enjoy?"

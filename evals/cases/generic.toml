@@ -8,7 +8,7 @@
 [[case]]
 id = "generic-next-read-new-reader"
 reader = "new_reader"
-tags = ["generic", "recommend", "cold_start"]
+tags = ["generic", "recommend", "cold_start", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -26,7 +26,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-sff-omnivore"
 reader = "sff_omnivore"
-tags = ["generic", "recommend", "heavy"]
+tags = ["generic", "recommend", "heavy", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -62,7 +62,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-commute-listener"
 reader = "commute_listener"
-tags = ["generic", "recommend", "audiobook"]
+tags = ["generic", "recommend", "audiobook", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -98,7 +98,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-history-rereader"
 reader = "history_rereader"
-tags = ["generic", "recommend", "rereads"]
+tags = ["generic", "recommend", "rereads", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -157,7 +157,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-rates-nothing"
 reader = "rates_nothing"
-tags = ["generic", "recommend", "ratings", "unrated"]
+tags = ["generic", "recommend", "ratings", "unrated", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -175,7 +175,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-rates-all-five"
 reader = "rates_all_five"
-tags = ["generic", "recommend", "ratings", "equal_ratings"]
+tags = ["generic", "recommend", "ratings", "equal_ratings", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -193,7 +193,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-ten-books"
 reader = "ten_books"
-tags = ["generic", "recommend", "ratings", "thin"]
+tags = ["generic", "recommend", "ratings", "thin", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -229,7 +229,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-rates-one-in-ten"
 reader = "rates_one_in_ten"
-tags = ["generic", "recommend", "ratings", "few_ratings"]
+tags = ["generic", "recommend", "ratings", "few_ratings", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -248,7 +248,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-book-club-romantasy"
 reader = "book_club_romantasy"
-tags = ["generic", "recommend", "ratings", "rated_low"]
+tags = ["generic", "recommend", "ratings", "rated_low", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -269,7 +269,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-book-club-sff"
 reader = "book_club_sff"
-tags = ["generic", "recommend", "ratings", "rated_low"]
+tags = ["generic", "recommend", "ratings", "rated_low", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -291,7 +291,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-book-club-rare-kind"
 reader = "book_club_rare_kind"
-tags = ["generic", "recommend", "ratings", "rare_kind", "wanted_kind"]
+tags = ["generic", "recommend", "ratings", "rare_kind", "wanted_kind", "brief"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -319,7 +319,7 @@ dismissed_added = 0
 [[case]]
 id = "holdout-three-unread-sff-omnivore"
 reader = "sff_omnivore"
-tags = ["generic", "holdout", "recommend", "heavy"]
+tags = ["generic", "holdout", "recommend", "heavy", "brief"]
 holdout = true
 
 [[case.steps]]
@@ -355,7 +355,7 @@ dismissed_added = 0
 [[case]]
 id = "holdout-three-unread-history-rereader"
 reader = "history_rereader"
-tags = ["generic", "holdout", "recommend", "rereads"]
+tags = ["generic", "holdout", "recommend", "rereads", "brief"]
 holdout = true
 
 [[case.steps]]
@@ -412,7 +412,7 @@ dismissed_added = 0
 [[case]]
 id = "holdout-three-unread-book-club-romantasy"
 reader = "book_club_romantasy"
-tags = ["generic", "holdout", "recommend", "ratings", "rated_low"]
+tags = ["generic", "holdout", "recommend", "ratings", "rated_low", "brief"]
 holdout = true
 
 [[case.steps]]
@@ -434,7 +434,7 @@ dismissed_added = 0
 [[case]]
 id = "holdout-three-unread-book-club-sff"
 reader = "book_club_sff"
-tags = ["generic", "holdout", "recommend", "ratings", "rated_low"]
+tags = ["generic", "holdout", "recommend", "ratings", "rated_low", "brief"]
 holdout = true
 
 [[case.steps]]
@@ -456,7 +456,7 @@ dismissed_added = 0
 [[case]]
 id = "holdout-three-unread-book-club-rare-kind"
 reader = "book_club_rare_kind"
-tags = ["generic", "holdout", "recommend", "ratings", "rare_kind", "wanted_kind"]
+tags = ["generic", "holdout", "recommend", "ratings", "rare_kind", "wanted_kind", "brief"]
 holdout = true
 
 [[case.steps]]

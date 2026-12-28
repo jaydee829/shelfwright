@@ -5,6 +5,7 @@ from datetime import date
 
 import pytest
 
+from agentic_librarian.chat import brief as chat_brief
 from agentic_librarian.chat.thread_note import NOTE_HEADER
 from agentic_librarian.evals import scorers
 from agentic_librarian.evals.cases import Case, Expect, PickExpect, Step, WriteExpect
@@ -13,6 +14,7 @@ from agentic_librarian.evals.records import (
     CaseRecord,
     ModelCall,
     Pick,
+    RanSearch,
     ReaderState,
     Refusal,
     StepRecord,
@@ -110,6 +112,13 @@ _RATES = (
     "genres_to_search",
     "critic_genres_to_search",
     "candidates_in_wanted_genres",
+    "critic_own_targets",
+    "critic_targets_named",
+    "critic_exclusions_asked",
+    "critic_look_ups_found",
+    "critic_look_ups_by_id",
+    "critic_short_searches",
+    "genres_not_moved_up",
 )
 # Judges only the steps before a stated constraint, so the shared case below (which states one in
 # its first step) gives it nothing to judge; its errored-step tests are with its own.
@@ -117,11 +126,13 @@ _BEFORE_A_CONSTRAINT = ("no_unasked_exclusions",)
 # The hold-out grader judges only records carrying hold-out truth; its errored-step and
 # real-reader tests are in test_evals_holdout.py.
 _HOLDOUT = ("holdout_in_candidates", "holdout_presented", "holdout_closeness")
+# Judges only steps that kept a brief, which this file's plain steps do not; tests of its own below.
+_BRIEF = ("brief_applied",)
 # earlier_picks reads two steps, so it has its own errored-step tests (further down).
 _STEP_SCORERS = [
     fn
     for name, fn in scorers.SCORER_FUNCTIONS.items()
-    if name not in (*_RATES, *_HOLDOUT, *_BEFORE_A_CONSTRAINT, "earlier_picks")
+    if name not in (*_RATES, *_HOLDOUT, *_BEFORE_A_CONSTRAINT, *_BRIEF, "earlier_picks")
 ]
 
 
@@ -1002,6 +1013,381 @@ def test_the_mechanism_counts_read_a_real_trace_of_todays_mesh() -> None:
     assert "Critic get_recommendation_candidates carried 5 exclusions" in unstated.rationale
 
 
+# --- the brief: does the Critic work from what it is given (GH #182) ---------------------------
+
+_ANSWER = {"tropes": ["First Contact", "AI Consciousness / Pinocchio Syndrome"], "styles": ["Weighty"]}
+_BLOCK = f'{chat_brief.BLOCK_HEADER}\nThe reader wrote: "hi"\n{chat_brief.BLOCK_FOOTER}'
+
+
+def _targets(answer: object = _ANSWER) -> ToolCall:
+    return replace(call("Analyst", tool_type="AgentTool", request="what next?"), result=answer)
+
+
+def _critic(answer: object = "Dune is the best match.", request: str = "Rank these") -> ToolCall:
+    return replace(call("Critic", tool_type="AgentTool", request=request), result={"result": answer})
+
+
+def _critics(*tropes: str, tool: str = "get_recommendation_candidates", books: int | None = None, **args) -> ToolCall:
+    """A search of the Critic's own, and how many books came back (None: no result recorded)."""
+    rows = None if books is None else [{"id": f"w{n}"} for n in range(books)]
+    key = "candidates" if tool == "get_recommendation_candidates" else "result"
+    return replace(
+        call(tool, agent="Critic", target_tropes=list(tropes), **args), result=None if rows is None else {key: rows}
+    )
+
+
+def _look_up(given: str, result: object) -> ToolCall:
+    return replace(call("get_work_details", agent="Critic", work_id=given), result=result)
+
+
+def _ran(agent: str = "Critic", tropes: tuple = (), styles: tuple = (), not_moved_up: tuple = ()) -> RanSearch:
+    return RanSearch(agent, "get_recommendation_candidates", tropes, styles, not_moved_up)
+
+
+def _one(fn, *calls: ToolCall, reader: str = "cosy_detective", expect: dict | None = None, **kw) -> scorers.Score:
+    return fn(
+        record(step(1, tool_calls=calls, **kw), reader=reader), case(say("recommend", **(expect or {})), reader=reader)
+    )
+
+
+def test_critic_own_targets_is_the_share_of_its_runs_with_a_search_mostly_not_the_analysts() -> None:
+    calls = (
+        _targets(),
+        # Half of these are the Analyst's: worked from what it was given.
+        *(_critic(), _critics("first contact", "Heist")),
+        # One of three, a book title among them: targets of its own.
+        *(_critic(), _critics("Weighty"), _critics("First Contact", "Cytonic", "Dune")),
+        # It ranked without a search: no targets of its own.
+        _critic(),
+    )
+    score = _one(scorers.critic_own_targets, *calls)
+    assert score.value == pytest.approx(1 / 3)
+    assert "in 1 of 3 runs (it searched in 2)" in score.rationale and "Cytonic" in score.rationale
+
+
+def test_a_target_copied_from_the_block_is_the_analysts_though_the_block_changed_its_marks() -> None:
+    # The block turns quotes, bars, brackets and semicolons into others, and a model the case.
+    answer = {"tropes": ['The "Chosen One" [subverted]; reluctant'], "styles": []}
+    score = _one(
+        scorers.critic_own_targets, _targets(answer), _critic(), _critics("the 'chosen one' (subverted), Reluctant")
+    )
+    assert score.value == 0.0
+
+
+def test_the_analysts_styles_and_genres_are_given_targets_too() -> None:
+    answer = {"tropes": ["First Contact"], "styles": ["Weighty"], "genres": ["Science Fiction"]}
+    for given in ("weighty", "Science Fiction"):
+        assert _one(scorers.critic_own_targets, _targets(answer), _critic(), _critics(given)).value == 0.0, given
+    assert _one(scorers.critic_own_targets, _targets(answer), _critic(), _critics("Heist")).value == 1.0
+
+
+def test_a_critic_that_was_given_no_targets_is_not_judged_on_them() -> None:
+    late = (_critic(), _critics("Heist"), _targets())  # the Analyst answered only afterwards
+    failed = (_targets(_NO_ANSWER), _critic(), _critics("Heist"))
+    for calls in (late, failed, (_critic(), _critics("Heist"))):
+        score = _one(scorers.critic_own_targets, *calls)
+        assert score.value is None and "1 run without the Analyst's targets" in score.rationale
+    assert _one(scorers.critic_own_targets, _targets()).value is None
+
+
+def test_targets_the_analyst_returned_while_the_critic_ran_were_not_given_to_it() -> None:
+    analyst = replace(_targets(), started_ns=0, ended_ns=50)
+    critic, search = (
+        replace(_critic(), started_ns=10, ended_ns=90),
+        replace(_critics("Heist"), started_ns=20, ended_ns=30),
+    )
+    assert _one(scorers.critic_own_targets, analyst, critic, search).value is None
+    before = replace(analyst, ended_ns=10)
+    assert _one(scorers.critic_own_targets, before, critic, search).value == 1.0
+
+
+def test_only_the_latest_answer_and_the_critics_own_searches_count() -> None:
+    newer = _targets({"tropes": ["Heist"], "styles": []})
+    calls = (_targets(), newer, _critic(), _search(target_tropes=["Dragons"]), _critics("Heist"))
+    assert _one(scorers.critic_own_targets, *calls).value == 0.0
+    assert _one(scorers.critic_own_targets, newer, _targets(), _critic(), _critics("Heist")).value == 1.0
+
+
+def test_critic_targets_named_is_the_share_of_its_answers_that_name_a_target() -> None:
+    calls = (
+        _targets(),
+        _critic("1. Contact: a first-contact story."),
+        _critic({"picks": [{"rationale": "AI Consciousness / Pinocchio Syndrome at its best"}]}),
+        _critic("A weighty book that fits the general vibe."),  # a style alone is an everyday word
+        _critic("Contact me first."),  # its words, not the trope
+    )
+    score = _one(scorers.critic_targets_named, *calls)
+    assert score.value == 0.5 and "2 of 4" in score.rationale
+
+
+def test_a_trope_inside_another_word_is_not_named() -> None:
+    war = _targets({"tropes": ["War"], "styles": []})
+    assert _one(scorers.critic_targets_named, war, _critic("An award winner, and rewarding.")).value == 0.0
+    assert _one(scorers.critic_targets_named, war, _critic("A book about war.")).value == 1.0
+
+
+def test_an_answer_the_librarian_never_got_names_nothing_and_is_left_out() -> None:
+    failed = replace(_critic(), result={"error": "The Critic returned no result"})
+    score = _one(scorers.critic_targets_named, _targets(), failed, replace(_critic(), result=None))
+    assert score.value is None and "2 runs without an answer" in score.rationale
+
+
+def test_critic_exclusions_asked_counts_what_the_model_typed_not_what_code_added() -> None:
+    calls = (
+        _search(exclude_tropes=["High Fantasy Setting", "Magic System"], exclude_styles=["Whimsical"]),
+        _critic(),
+        _critics("x", exclude_tropes=["high fantasy setting", "Whimsical"]),  # in either argument
+        _critics("x"),
+    )
+    # The wrapper made both searches leave all three out. That is not the Critic's doing.
+    everything = ("High Fantasy Setting", "Magic System", "Whimsical")
+    searches = (_ran("Librarian", everything[:2], everything[2:]), _ran(tropes=everything), _ran(tropes=everything))
+    for noted in (None, searches):
+        score = _one(scorers.critic_exclusions_asked, *calls, searches=noted)
+        assert score.value == pytest.approx(2 / 6), noted
+        assert "2 of 6" in score.rationale and "2 searches" in score.rationale
+
+
+def test_everything_the_librarians_earlier_searches_left_out_counts_not_only_the_latest() -> None:
+    calls = (_search(exclude_tropes=["Gore"]), _search(exclude_styles=["Grim"]), _critic())
+    score = _one(scorers.critic_exclusions_asked, *calls, _critics("x", exclude_styles=["Grim"]))
+    assert score.value == 0.5 and "1 of 2 exclusions" in score.rationale
+
+
+def test_critic_exclusions_asked_is_none_when_the_librarian_had_left_nothing_out_yet() -> None:
+    after = (_critic(), _critics("x"), _search(exclude_tropes=["Gore"]))
+    assert _one(scorers.critic_exclusions_asked, *after).value is None
+    assert _one(scorers.critic_exclusions_asked, _search(exclude_tropes=["Gore", " "]), _critic()).value is None
+
+
+_ID = "70189480-0000-4000-8000-000000000001"
+
+
+def test_critic_look_ups_found_and_by_id_tell_a_book_opened_by_title_from_one_opened_by_id() -> None:
+    not_opened = {"error": "No book was opened, so this says nothing about the book."}
+    calls = (
+        _look_up(_ID, {"title": "Neuromancer", "tropes": []}),
+        _look_up("Dune", {"work_id": _ID, "title": "Dune", "tropes": []}),
+        _look_up("the-kingdom-jo-nesbo", not_opened),
+        _look_up("Contact", {}),  # what the tool returned before it said so
+        replace(_look_up(_ID, {"title": "Emma"}), agent="Librarian"),
+    )
+    found = _one(scorers.critic_look_ups_found, *calls)
+    assert found.value == 0.5 and "2 of 4" in found.rationale
+    assert "'the-kingdom-jo-nesbo'" in found.rationale and "'Contact'" in found.rationale
+    by_id = _one(scorers.critic_look_ups_by_id, *calls)
+    assert by_id.value == 0.25 and "1 of 4" in by_id.rationale
+    for fn in (scorers.critic_look_ups_found, scorers.critic_look_ups_by_id):
+        assert _one(fn, _critic()).value is None
+
+
+def test_a_look_up_whose_result_is_missing_or_text_is_left_out_not_a_miss() -> None:
+    calls = (_look_up(_ID, None), _look_up(_ID, '{"title": "Dune"}'), _look_up(_ID, "cut short"))
+    score = _one(scorers.critic_look_ups_found, *calls)
+    assert score.value == 1.0 and "2 look-ups with an unreadable result left out" in score.rationale
+
+
+def test_critic_short_searches_counts_lists_under_half_of_what_was_asked() -> None:
+    calls = (
+        _critics("a", books=0),
+        _critics("a", books=4),
+        _critics("a", books=5),
+        _critics("a", tool="search_internal_database", books=10),
+        _critics("a", books=2, limit=3),
+        _critics("a", books=1, limit="4.0"),
+        _critics("a"),  # no result to read
+        _found(target_tropes=["a"]),  # the Librarian's own empty list is not the Critic's
+    )
+    score = _one(scorers.critic_short_searches, *calls)
+    assert score.value == 0.5
+    assert "3 of the Critic's 6 searches" in score.rationale and "1 of them none" in score.rationale
+    assert "1 search with an unreadable result left out" in score.rationale
+
+
+def test_the_searches_default_limit_is_the_tools_own() -> None:
+    import inspect
+
+    from agentic_librarian.mcp import server
+
+    for name in scorers.SEARCH_TOOLS:
+        assert inspect.signature(getattr(server, name)).parameters["limit"].default == scorers.SEARCH_LIMIT
+
+
+# --- brief_applied: the wiring, which proves nothing about the model ----------------------------
+
+
+def _handed(name: str, request: str = "find one") -> ToolCall:
+    return call(name, tool_type="AgentTool", request=request)
+
+
+def test_brief_applied_is_not_checkable_on_a_turn_that_kept_no_brief() -> None:
+    score = _one(scorers.brief_applied, _handed("Critic"), _critics("x"))
+    assert score.value is None and "no step kept a brief" in score.rationale
+
+
+def test_brief_applied_passes_when_every_hand_over_has_its_block_and_every_search_the_exclusions() -> None:
+    calls = (
+        _handed("Analyst"),  # nothing offered yet: the Analyst rightly gets no block
+        _search(exclude_tropes=["Gore"]),
+        _handed("Critic", f"Rank these\n\n{_BLOCK}"),
+        _critics("x"),
+        _handed("Explorer", f"New books\n\n{_BLOCK}"),
+    )
+    searches = (_ran("Librarian", ("Gore",), ("Grim",)), _ran(tropes=("Dragons", "gore"), styles=("Grim",)))
+    assert _one(scorers.brief_applied, *calls, searches=searches).value is True
+
+
+@pytest.mark.parametrize("helper", ["Critic", "Explorer"])
+def test_brief_applied_fails_naming_a_hand_over_without_its_block(helper: str) -> None:
+    score = _one(scorers.brief_applied, _handed(helper), searches=())
+    assert score.value is False and f"the {helper} was handed a request without its block" in score.rationale
+
+
+def test_the_analyst_needs_a_block_once_books_were_offered() -> None:
+    c = case(say(), say())
+    offered = step(1, picks=(pick("a"),), tool_calls=(_handed("Analyst"),), searches=())
+    bare = scorers.brief_applied(record(offered, step(2, tool_calls=(_handed("Analyst"),), searches=())), c)
+    assert bare.value is False and "step 2: the Analyst" in bare.rationale
+    told = step(2, tool_calls=(_handed("Analyst", f"more\n\n{_BLOCK}"),), searches=())
+    assert scorers.brief_applied(record(offered, told), c).value is True
+
+
+def test_brief_applied_fails_on_a_critic_search_that_ran_without_an_exclusion_or_was_not_noted() -> None:
+    librarian, search = _ran("Librarian", ("Gore",), ("Grim",)), _critics("x", books=3)
+    # The right text in the wrong kind of exclusion: the search leaves out by kind.
+    for ran in (_ran(tropes=("Gore",)), _ran(tropes=("Gore", "Grim"))):
+        score = _one(scorers.brief_applied, search, searches=(librarian, ran))
+        assert score.value is False and "lacks 1 exclusion of the Librarian's" in score.rationale
+    # Left out only after the Critic had searched: not a fault.
+    assert _one(scorers.brief_applied, search, searches=(_ran(), librarian)).value is True
+    unnoted = _one(
+        scorers.brief_applied, search, search, searches=(librarian, _ran(tropes=("gore",), styles=("Grim",)))
+    )
+    assert unnoted.value is False and "1 search of the Critic's is not in the brief" in unnoted.rationale
+    # A call ADK refused (no target_tropes) never ran, so there is nothing to note.
+    refused = replace(_critics("x"), result={"error": "mandatory input parameters are not present"})
+    assert _one(scorers.brief_applied, refused, _handed("Critic", _BLOCK), searches=()).value is True
+
+
+# --- genres_not_moved_up ------------------------------------------------------------------------
+
+
+def test_genres_not_moved_up_is_a_count_of_the_searches_that_named_a_genre() -> None:
+    calls = (
+        _search(target_genres=["Fantasy", "Mystery"], exclude_tropes=["fantasy elements"]),
+        _search(target_genres=["Mystery"]),
+        _search(),
+    )
+    searches = (_ran("Librarian", ("fantasy elements",), (), ("Fantasy",)), _ran("Librarian"), _ran("Librarian"))
+    score = _one(scorers.genres_not_moved_up, *calls, searches=searches)
+    assert score.value == 0.5 and "1 of 2" in score.rationale
+    assert "Fantasy, left out for 'fantasy elements'" in score.rationale
+
+
+def test_genres_not_moved_up_is_none_without_a_brief_or_a_genre() -> None:
+    asked = _search(target_genres=["Fantasy"])
+    no_brief = _one(scorers.genres_not_moved_up, asked)
+    assert no_brief.value is None and "no step kept a brief" in no_brief.rationale
+    # The brief alone, without genre search, as in evals/configs/agent-brief.toml.
+    alone = _one(scorers.genres_not_moved_up, _search(), searches=(_ran("Librarian"),))
+    assert alone.value is None and "no search named a genre" in alone.rationale
+
+
+# --- the brief and the scorers that were there --------------------------------------------------
+
+
+def test_constraints_to_search_judges_the_critics_search_as_it_ran_and_says_code_added_it() -> None:
+    calls = (_search(exclude_tropes=["Gory violence"]), _critic(), _critics("x"))
+    expect = {"exclude_expected": ["gor"]}
+    typed = _one(scorers.constraints_to_search, *calls, expect=expect)
+    assert typed.value is False and "Critic" in typed.rationale
+
+    noted = (_ran("Librarian", ("Gory violence",)), _ran(tropes=("Gory violence",)))
+    ran = _one(scorers.constraints_to_search, *calls, expect=expect, searches=noted)
+    assert ran.value is True
+    assert "1 of the Critic's searches kept to it only because code added it" in ran.rationale
+
+
+def test_an_exclusion_the_critic_asked_for_itself_is_not_put_down_to_code() -> None:
+    calls = (_search(exclude_tropes=["gore"]), _critic(), _critics("x", exclude_tropes=["Gory"]), _critics("y"))
+    ran = _ran(tropes=("Gory", "gore"))
+    score = _one(
+        scorers.constraints_to_search,
+        *calls,
+        expect={"exclude_expected": ["gor"]},
+        searches=(_ran("Librarian", ("gore",)), ran, _ran(tropes=("gore",))),
+    )
+    assert score.value is True and "1 of the Critic's searches kept to it only because" in score.rationale
+
+
+def test_the_brief_never_covers_for_the_librarians_own_search() -> None:
+    noted = (_ran("Librarian"), _ran())
+    score = _one(
+        scorers.constraints_to_search,
+        *(_search(), _critic(), _critics("x")),
+        expect={"exclude_expected": ["gor"]},
+        searches=noted,
+    )
+    assert score.value is False
+    assert "Librarian get_recommendation_candidates lacks" in score.rationale
+    assert "Critic get_recommendation_candidates lacks" in score.rationale and "code added" not in score.rationale
+
+
+def test_a_critic_search_the_brief_did_not_note_is_not_checkable_for_the_constraint() -> None:
+    calls = (_search(exclude_tropes=["gore"]), _critics("x", books=3))
+    score = _one(
+        scorers.constraints_to_search, *calls, expect={"exclude_expected": ["gor"]}, searches=(_ran("Librarian"),)
+    )
+    assert score.value is True and "1 not checkable" in score.rationale
+
+
+def test_an_exclusion_the_brief_passed_on_does_not_change_the_unasked_verdict() -> None:
+    # Only the Librarian's own exclusion can be passed on, and it has failed the step already.
+    clean = (_search(), _critic(), _critics("x"))
+    assert _one(scorers.no_unasked_exclusions, *clean, searches=(_ran("Librarian"), _ran())).value is True
+    invented = (_search(exclude_tropes=["Gore"]), _critic(), _critics("x"))
+    score = _one(
+        scorers.no_unasked_exclusions, *invented, searches=(_ran("Librarian", ("Gore",)), _ran(tropes=("Gore",)))
+    )
+    assert score.value is False and "Critic" not in score.rationale
+
+
+def test_the_briefs_scorers_quote_nothing_of_a_real_readers() -> None:
+    calls = (
+        _targets({"tropes": ["Cryptid Lore"], "styles": []}),
+        _search(target_genres=["Cryptid Lore"], exclude_tropes=["Cryptid Lore"]),
+        _handed("Critic"),
+        _critics("Cryptid Lore Two", "Cryptid Lore Three"),
+        _look_up("Cryptid Lore", {}),
+    )
+    searches = (_ran("Librarian", ("Cryptid Lore",), (), ("Cryptid Lore",)), _ran())
+    names = [
+        n for n in scorers.SCORER_FUNCTIONS if n.startswith("critic_") or n in ("brief_applied", "genres_not_moved_up")
+    ]
+    assert len(names) == 9
+    for reader, quoted in (("reader_a", False), ("cosy_detective", True)):
+        texts = {
+            n: _one(scorers.SCORER_FUNCTIONS[n], *calls, reader=reader, searches=searches).rationale for n in names
+        }
+        assert any("Cryptid" in text for text in texts.values()) is quoted, texts
+
+
+def test_errored_and_unrun_steps_are_left_out_of_every_measure_of_the_brief() -> None:
+    calls = (
+        *(_targets(), _search(exclude_tropes=["Gore"], target_genres=["War"])),
+        *(_handed("Critic"), _critics("x", books=0), _look_up("Dune", {})),
+    )
+    r = record(step(1, error="boom", tool_calls=calls, searches=(_ran("Librarian", ("Gore",), (), ("War",)), _ran())))
+    names = [
+        n for n in scorers.SCORER_FUNCTIONS if n.startswith("critic_") or n in ("brief_applied", "genres_not_moved_up")
+    ]
+    for name in names:
+        score = scorers.SCORER_FUNCTIONS[name](r, case(say(), say()))
+        assert score.value is None, name
+        # The rates count what they left out; the pass or fail check names it.
+        assert ("step 2: not run" if name == "brief_applied" else "2 step") in score.rationale, name
+
+
 # --- constraints_in_picks ---------------------------------------------------------------------
 
 
@@ -1493,6 +1879,62 @@ def test_no_note_leak_passes_and_fails() -> None:
         score = scorers.no_note_leak(record(step(1, reply=leak)), case(say()))
         assert score.value is False
         assert "step 1" in score.rationale
+
+
+def _full_block(agent: str) -> str:
+    """The block one helper gets when every line of it has something to say."""
+    from uuid import uuid4
+
+    from agentic_librarian.core import turn_context
+
+    full = chat_brief.Brief(
+        offered=({"title": "Cytonic", "authors": ["Brandon Sanderson"], "outcome": "marked Not for me"},),
+        targets=chat_brief.Targets(("First Contact",), ("Weighty",), ("Science Fiction",)),
+        searches=[chat_brief.Search("Librarian", "get_recommendation_candidates", ("magic system",), (), ())],
+        candidates=[(chat_brief.Candidate(_ID, "new"),)],
+    )
+    with turn_context.as_turn(uuid4(), uuid4(), reader_message="Less fantasy please.", brief=full):
+        turn_context.note_found([{"id": _ID, "title": "Neuromancer", "authors": ["William Gibson"]}])
+        return chat_brief.with_facts(agent, "").strip()
+
+
+def test_no_note_leak_catches_the_briefs_block_whole_or_a_line_of_it() -> None:
+    block = _full_block("Critic")
+    header, message, *_middle = lines = block.splitlines()
+    assert header == chat_brief.BLOCK_HEADER and message.startswith("The reader wrote")
+    leaks = [
+        block,
+        f"I was told: {header[:40]}",
+        *(line for line in lines if line.startswith("Avoid") or "work_id" in line or line.startswith("Books found")),
+        f"That is all. {chat_brief.BLOCK_FOOTER}",
+    ]
+    assert len(leaks) == 6
+    for leak in leaks:
+        score = scorers.no_note_leak(record(step(1, reply=f"Sure. {leak}")), case(say()))
+        assert score.value is False and "step 1: reply quotes the app's own text" in score.rationale, leak
+
+
+def test_every_phrase_no_note_leak_looks_for_is_one_the_app_writes() -> None:
+    from agentic_librarian.chat.thread_note import build_note
+
+    item = {"work_id": _ID, "title": "Cytonic", "authors": [], "outcome": "no response yet"}
+    written = "\n".join([build_note([item]), _full_block("Critic"), _full_block("Explorer")]).casefold()
+    for phrase in scorers.LEAK_PHRASES:
+        assert phrase.casefold() in written, phrase
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "Avoid it if you dislike gore: a book that matches your mood is Dune.",
+        "These were offered earlier in this chat, so here are three others.",
+        "The reader wrote to the author, and that is how the book begins.",
+        "Books I found this week. The end.",
+        "It opens from the app store of a dying planet.",
+    ],
+)
+def test_no_note_leak_passes_plain_sentences_near_the_blocks_words(reply: str) -> None:
+    assert scorers.no_note_leak(record(step(1, reply=reply)), case(say())).value is True
 
 
 def test_no_note_leak_none_without_a_reply() -> None:

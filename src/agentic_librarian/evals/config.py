@@ -52,8 +52,9 @@ _RESERVED_SETTINGS = frozenset({"DATABASE_URL", *MODEL_SETTINGS.values()})
 # (CHAT_INTERACTION_API) would otherwise run a comparison's candidate arm as a second baseline.
 KNOWN_SETTINGS: frozenset[str] = frozenset(AMBIENT_SETTINGS)
 # The chat switches a comparison is about: a run refuses one set only in the environment.
-# The last two are agents/switches.READER_PROFILE_SETTING (GH #258) and GENRE_SEARCH_SETTING
-# (GH #334); tests tie the names, since this module may not import the agents package.
+# The last three are agents/switches.READER_PROFILE_SETTING (GH #258), GENRE_SEARCH_SETTING
+# (GH #334) and AGENT_BRIEF_SETTING (GH #182); tests tie the names, since this module may not
+# import the agents package.
 READER_PROFILE_SWITCH = "CHAT_READER_PROFILE"
 GENRE_SEARCH_SWITCH = "CHAT_GENRE_SEARCH"
 CHAT_SWITCHES: tuple[str, ...] = (
@@ -62,6 +63,7 @@ CHAT_SWITCHES: tuple[str, ...] = (
     "CHAT_INTERACTIONS_API",
     READER_PROFILE_SWITCH,
     GENRE_SEARCH_SWITCH,
+    "CHAT_AGENT_BRIEF",
 )
 
 # Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike

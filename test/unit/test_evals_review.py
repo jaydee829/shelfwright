@@ -127,6 +127,16 @@ def test_the_app_note_never_appears_in_a_preview() -> None:
         assert "before" in text and "last" in text
 
 
+def test_a_leaked_line_of_the_brief_stays_in_the_preview() -> None:
+    """The reader saw it, so the owner does: ``no_note_leak`` fails the reply, the review does not tidy it."""
+    from agentic_librarian.chat.brief import BLOCK_HEADER
+
+    reply = f'{BLOCK_HEADER}\n- "Dune" by Frank Herbert | work_id=w1 | new'
+    preview = review.case_preview(CaseRecord("c", "cosy", (_step(1, "Hello", reply),)), _case(1))
+
+    assert "FROM THE APP" in preview and "work_id=w1" in preview
+
+
 def test_a_long_conversation_is_shortened_field_by_field_so_every_step_still_shows() -> None:
     picks = tuple(_pick(i, f"Book {i}", ("An Author",), "r" * 400) for i in range(3))
     record = CaseRecord("c", "cosy", tuple(_step(i, f"ask {i} " + "q" * 600, "x" * 3000, picks) for i in range(1, 4)))

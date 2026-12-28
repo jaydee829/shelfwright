@@ -22,6 +22,7 @@ from agentic_librarian.evals.records import (
     HoldoutTruth,
     ModelCall,
     Pick,
+    RanSearch,
     ReaderState,
     Refusal,
     StepRecord,
@@ -29,6 +30,7 @@ from agentic_librarian.evals.records import (
     called_before,
     calls_from_trace,
     refusals_from_calls,
+    searches_of,
 )
 from agentic_librarian.evals.tracing import (
     INTERACTION_ID_ATTRIBUTE,
@@ -621,6 +623,45 @@ def test_a_record_stored_by_main_with_the_reread_mark_but_none_of_this_branchs_f
     pick = loaded.steps[0].picks[0]
     assert (pick.reread_marked, pick.authors, pick.formats) == (True, (), None)
     assert loaded.holdout is None and loaded.steps[0].state_before.history_authors == frozenset()
+
+
+def test_what_the_turns_searches_ran_with_round_trips_through_json() -> None:
+    noted = (
+        RanSearch("Librarian", "get_recommendation_candidates", ("magic system",), ("Whimsical",), ("Fantasy",)),
+        RanSearch("Critic", "search_internal_database", ("magic system",), ("Whimsical",), ()),
+    )
+    for searches in (noted, (), None):
+        step = replace(_picked_step(_a_pick()), searches=searches)
+        record = CaseRecord(case_id="c", reader="cosy", steps=(step,))
+        loaded = CaseRecord.from_dict(json.loads(json.dumps(record.to_dict())))
+        # A turn whose brief noted no search is not a turn without a brief.
+        assert loaded == record and loaded.steps[0].searches == searches
+
+
+def test_a_record_stored_before_the_brief_existed_loads_and_scores() -> None:
+    from agentic_librarian.evals.cases import Case
+    from agentic_librarian.evals.scorers import SCORER_FUNCTIONS
+
+    record = CaseRecord(case_id="c", reader="cosy", steps=(replace(_picked_step(_a_pick()), index=1),))
+    stored = record.to_dict()
+    del stored["steps"][0]["searches"]
+
+    loaded = CaseRecord.from_dict(json.loads(json.dumps(stored)))
+
+    assert loaded == record and loaded.steps[0].searches is None
+    case = Case.model_validate({"id": "c", "reader": "cosy", "steps": [{"say": "hi", "expect": {"move": "recommend"}}]})
+    for name, scorer in SCORER_FUNCTIONS.items():
+        assert scorer(loaded, case).rationale, name
+
+
+def test_searches_of_keeps_every_field_the_brief_notes_and_tells_no_brief_from_an_empty_one() -> None:
+    from agentic_librarian.chat.brief import Brief, Search
+
+    search = Search("Critic", "search_internal_database", ("a",), ("b",), ("c",))
+    # A field added to the brief's note would otherwise be lost here without a word.
+    assert {f.name for f in fields(RanSearch)} == set(Search._fields)
+    assert searches_of(Brief(searches=[search])) == (RanSearch(*search),)
+    assert searches_of(Brief()) == () and searches_of(None) is None
 
 
 def _with_tool_attributes(trace_json: dict[str, Any], tool: str, **raw: str) -> Trace:

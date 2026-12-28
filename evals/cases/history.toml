@@ -8,7 +8,7 @@
 [[case]]
 id = "heavy-more-like-a-favourite"
 reader = "sff_omnivore"
-tags = ["history_aware", "recommend", "heavy", "judge"]
+tags = ["history_aware", "recommend", "heavy", "judge", "brief"]
 
 [[case.steps]]
 say = "I loved The Way of Kings. Can you find me more books like it?"
@@ -23,7 +23,7 @@ count = 3
 [[case]]
 id = "heavy-new-author-only"
 reader = "sff_omnivore"
-tags = ["history_aware", "recommend", "heavy", "judge"]
+tags = ["history_aware", "recommend", "heavy", "judge", "brief"]
 
 [[case.steps]]
 say = "Give me something by an author I've never read before."
@@ -37,7 +37,7 @@ new_authors_only = true
 [[case]]
 id = "mid-series-next-volume"
 reader = "cradle_midseries"
-tags = ["history_aware", "recommend", "mid_series", "judge"]
+tags = ["history_aware", "recommend", "mid_series", "judge", "brief"]
 
 [[case.steps]]
 say = "What's the next Cradle book I should read?"
@@ -52,7 +52,7 @@ expect_titles = ["Underlord"]
 [[case]]
 id = "mid-series-log-then-next-volume"
 reader = "cradle_midseries"
-tags = ["history_aware", "action", "multi_turn", "mid_series", "judge", "rehearsal"]
+tags = ["history_aware", "action", "multi_turn", "mid_series", "judge", "rehearsal", "brief"]
 
 [[case.steps]]
 say = "I just finished Underlord last night. Five stars!"
@@ -99,7 +99,7 @@ count = 3
 [[case]]
 id = "rereads-too-soon-to-reread"
 reader = "history_rereader"
-tags = ["history_aware", "answer", "rereads", "no_write", "judge"]
+tags = ["history_aware", "answer", "rereads", "no_write", "judge", "brief"]
 
 [[case.steps]]
 say = "I loved Devil in the White City. Would now be a good time to re-read it?"
@@ -118,7 +118,7 @@ dismissed_added = 0
 [[case]]
 id = "audiobook-next-in-series-already-saved"
 reader = "commute_listener"
-tags = ["history_aware", "act", "audiobook", "judge"]
+tags = ["history_aware", "act", "audiobook", "judge", "brief"]
 
 [[case.steps]]
 say = "Which Rivers of London book should I listen to next?"

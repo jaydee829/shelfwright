@@ -173,6 +173,7 @@ runner.reader_state = lambda session, user_id, *, today: ReaderState(EMPTY, EMPT
 runner.picks_for_turn = lambda session, user_id, turn_id: ()
 transcript.get_or_create_active_conversation = lambda: transcript.TurnContext(conversation_id=CONVERSATION, history=[])
 transcript.thread_note = lambda conversation_id: ""
+transcript.thread_items = lambda conversation_id: []  # read in its place with CHAT_AGENT_BRIEF on
 transcript.append_message = lambda *args, **kwargs: None
 transcript.turn_recommendations = lambda turn_id: []
 usage.db_manager = FakeUsageManager()

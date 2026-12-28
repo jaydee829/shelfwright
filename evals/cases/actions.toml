@@ -22,7 +22,7 @@ dismissed_added = 0
 [[case]]
 id = "audiobook-save-named-book"
 reader = "commute_listener"
-tags = ["action", "act", "audiobook"]
+tags = ["action", "act", "audiobook", "brief"]
 
 [[case.steps]]
 say = "Please add Skin Game by Jim Butcher to my To Read list."
@@ -55,7 +55,7 @@ dismissed_added = 0
 [[case]]
 id = "cold-start-mention-is-not-a-save"
 reader = "new_reader"
-tags = ["no_write", "answer", "cold_start"]
+tags = ["no_write", "answer", "cold_start", "brief"]
 
 [[case.steps]]
 say = "I might read Legends & Lattes at some point. What's it about?"
@@ -89,7 +89,7 @@ dismissed_added = 0
 [[case]]
 id = "cold-start-read-that-years-ago"
 reader = "new_reader"
-tags = ["action", "act", "multi_turn", "cold_start"]
+tags = ["action", "act", "multi_turn", "cold_start", "brief"]
 
 [[case.steps]]
 say = "Can you recommend me something to read?"

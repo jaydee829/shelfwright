@@ -278,6 +278,11 @@ _MECHANISM_COUNTS = (
     "genres_to_search",
     "critic_genres_to_search",
     "candidates_in_wanted_genres",
+    "critic_targets_named",
+    "critic_exclusions_asked",
+    "critic_look_ups_by_id",
+    "critic_short_searches",
+    "genres_not_moved_up",
 )
 
 
@@ -297,6 +302,9 @@ def test_every_scorer_and_measure_has_an_explicit_direction() -> None:
         assert count in compare.DIRECTIONS and compare.DIRECTIONS[count] is None, count
     assert compare.DIRECTIONS["wanted_kind_in_picks"] == compare.HIGHER
     assert compare.DIRECTIONS["wanted_kind_share"] == compare.HIGHER
+    # The measure that decides on the brief (GH #182): fewer runs with targets of the Critic's own.
+    assert compare.DIRECTIONS["critic_own_targets"] == compare.LOWER
+    assert compare.DIRECTIONS["critic_look_ups_found"] == compare.HIGHER
     assert compare.direction_of("judge.fits") == compare.HIGHER
     assert compare.direction_of("someone_elses_scorer") is None
 
@@ -327,6 +335,38 @@ def test_a_rise_in_refusals_or_seconds_is_worse_never_better() -> None:
     refusal = next(row for row in found.scorers if row.name == "refusal_rate")
     seconds = next(row for row in found.measures if row.name == "seconds_per_step")
     assert refusal.reading == "worse" and seconds.reading == "worse"
+
+
+def test_cost_in_percent_and_the_median_time_are_over_all_message_steps_of_a_side() -> None:
+    """The owner's marks for a switch are "at most 5% more" and "at most 1 second more, median":
+    neither is a difference of case means."""
+    seconds = {"b": (2.0, 4.0, 90.0), "c": (3.0, 5.5, 6.0)}
+
+    def side(name: str, tokens: int) -> list[RepeatResult]:
+        cases = [_case(f"c{i}") for i in range(3)]
+        return [
+            _repeat(
+                f"{name}-run",
+                [
+                    _result(c, {"pick_count": True}, f"{name}-{c.id}", record=_record(c, seconds=s, tokens=tokens))
+                    for c, s in zip(cases, seconds[name], strict=True)
+                ],
+            )
+        ]
+
+    c = _compare(side("b", 980), side("c", 1080))
+
+    assert c.median_seconds == (4.0, 5.5)
+    # (tokens at $1 a million + 10 tokens at $2) a step.
+    line = "Over all message steps: cost $0.0010 to $0.0011 a step (+10.0%); median time 4.0 s to 5.5 s (+1.5 s)."
+    assert line in comparison_markdown(c, None)
+
+
+def test_the_line_of_cost_and_median_time_is_left_out_without_a_message_step() -> None:
+    empty = [_repeat(n, [_result(_case("c1"), {}, n, record=CaseRecord("c1", "cosy", ()))]) for n in ("b", "c")]
+    c = _compare(empty[:1], empty[1:])
+    assert c.median_seconds == (None, None)
+    assert "Over all message steps: cost" not in comparison_markdown(c, None)
 
 
 def test_an_unknown_scorer_is_shown_without_a_better_or_worse_word() -> None:

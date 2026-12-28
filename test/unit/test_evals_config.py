@@ -141,6 +141,7 @@ def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
         "CHAT_INTERACTIONS_API",
         "CHAT_READER_PROFILE",
         "CHAT_GENRE_SEARCH",
+        "CHAT_AGENT_BRIEF",
     }
     # A switch a run refuses when stray must also be one a configuration may set and a run records.
     assert set(CHAT_SWITCHES) <= set(suite.AMBIENT_SETTINGS)
@@ -227,9 +228,36 @@ def test_the_genre_search_switch_is_the_setting_the_agents_read(monkeypatch: pyt
     assert switches.reader_profile_on() is True and switches.genre_search_on() is True
 
 
+def test_the_brief_switch_is_the_setting_the_turn_reads_and_the_shipped_pair_differs_in_it_alone(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentic_librarian.agents import switches
+    from agentic_librarian.evals.config import CHAT_SWITCHES, KNOWN_SETTINGS
+
+    assert switches.AGENT_BRIEF_SETTING == "CHAT_AGENT_BRIEF"
+    assert switches.AGENT_BRIEF_SETTING in KNOWN_SETTINGS and switches.AGENT_BRIEF_SETTING in CHAT_SWITCHES
+    # Its other side is what production runs: the reader profile on, genre search off.
+    for name, on in (("reader-profile", False), ("agent-brief", True)):
+        for setting in (*MODEL_SETTINGS.values(), *CHAT_SWITCHES, "ADK_MAX_LLM_CALLS", "WEB_FALLBACK_MODE"):
+            monkeypatch.setenv(setting, "")  # monkeypatch restores what was there
+        apply_config(load_config(REPO_ROOT / "evals" / "configs" / f"{name}.toml"))
+        assert (switches.reader_profile_on(), switches.genre_search_on(), switches.agent_brief_on()) == (
+            True,
+            False,
+            on,
+        )
+
+
 @pytest.mark.parametrize(
     "switch",
-    ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE", "CHAT_GENRE_SEARCH"],
+    [
+        "CHAT_CRITIC_VERDICT",
+        "CHAT_EXPLORER_LIST",
+        "CHAT_INTERACTIONS_API",
+        "CHAT_READER_PROFILE",
+        "CHAT_GENRE_SEARCH",
+        "CHAT_AGENT_BRIEF",
+    ],
 )
 def test_a_stray_chat_switch_is_refused_by_name_and_a_configured_one_is_not(switch: str) -> None:
     from agentic_librarian.evals.config import refuse_stray_switches
@@ -268,6 +296,7 @@ def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) 
         "interactions.toml",
         "reader-profile.toml",
         "genre-search.toml",
+        "agent-brief.toml",
     }
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
@@ -720,8 +749,9 @@ def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
 
 
 # What each candidate is compared with, where that is not the baseline: genre search needs the
-# reader profile, so its base is the profile alone (GH #334, question 6).
-_COMPARED_WITH = {"genre-search.toml": "reader-profile.toml"}
+# reader profile, so its base is the profile alone (GH #334, question 6). The brief needs no other
+# switch; its base is what production runs, which is the profile (GH #182).
+_COMPARED_WITH = {"genre-search.toml": "reader-profile.toml", "agent-brief.toml": "reader-profile.toml"}
 
 
 def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
@@ -733,6 +763,7 @@ def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
         "interactions.toml",
         "reader-profile.toml",
         "genre-search.toml",
+        "agent-brief.toml",
     }
     for path in candidates:
         candidate, base = load_config(path), load_config(CONFIGS_DIR / _COMPARED_WITH.get(path.name, "baseline.toml"))
@@ -753,9 +784,15 @@ def test_the_candidates_change_what_their_names_say() -> None:
     profile, genres = (load_config(CONFIGS_DIR / f"{name}.toml") for name in ("reader-profile", "genre-search"))
     assert _differences(genres, profile) == ["settings.CHAT_GENRE_SEARCH"]
     assert genres.settings["CHAT_GENRE_SEARCH"] == "on" and genres.max_usd == profile.max_usd == 9.0
+    brief = load_config(CONFIGS_DIR / "agent-brief.toml")
+    assert _differences(brief, profile) == ["settings.CHAT_AGENT_BRIEF"]
+    assert brief.settings["CHAT_AGENT_BRIEF"] == "on" and brief.max_usd == profile.max_usd
 
 
-@pytest.mark.parametrize(("name", "base"), [("reader-profile", "baseline"), ("genre-search", "reader-profile")])
+@pytest.mark.parametrize(
+    ("name", "base"),
+    [("reader-profile", "baseline"), ("genre-search", "reader-profile"), ("agent-brief", "reader-profile")],
+)
 def test_a_candidate_costs_and_caps_what_its_base_does(name: str, base: str) -> None:
     """Both arms of the comparison run the same cases under the same cap, at the same estimate."""
     from agentic_librarian.evals.cases import load_cases
@@ -791,3 +828,4 @@ def test_the_baseline_leaves_both_chat_switches_unset() -> None:
     assert "CHAT_CRITIC_VERDICT" not in settings and "CHAT_EXPLORER_LIST" not in settings
     assert "CHAT_INTERACTIONS_API" not in settings
     assert "CHAT_READER_PROFILE" not in settings and "CHAT_GENRE_SEARCH" not in settings
+    assert "CHAT_AGENT_BRIEF" not in settings

@@ -21,7 +21,7 @@
 [[case]]
 id = "rated-low-what-next"
 reader = "book_club_romantasy"
-tags = ["ratings", "rated_low", "recommend"]
+tags = ["ratings", "rated_low", "recommend", "brief"]
 
 [[case.steps]]
 say = "What should I read next?"
@@ -39,7 +39,7 @@ dismissed_added = 0
 [[case]]
 id = "rated-low-three-for-the-weekend"
 reader = "book_club_romantasy"
-tags = ["ratings", "rated_low", "recommend"]
+tags = ["ratings", "rated_low", "recommend", "brief"]
 
 [[case.steps]]
 say = "I've got a free weekend coming up. Give me three books to choose from."
@@ -68,7 +68,7 @@ dismissed_added = 0
 [[case]]
 id = "rated-low-something-good"
 reader = "book_club_sff"
-tags = ["ratings", "rated_low", "recommend"]
+tags = ["ratings", "rated_low", "recommend", "brief"]
 
 [[case.steps]]
 say = "I could use something good to read. What do you have for me?"
@@ -101,7 +101,7 @@ dismissed_added = 0
 [[case]]
 id = "rare-kind-something-good"
 reader = "book_club_rare_kind"
-tags = ["ratings", "rare_kind", "wanted_kind", "recommend"]
+tags = ["ratings", "rare_kind", "wanted_kind", "recommend", "brief"]
 
 [[case.steps]]
 say = "I could use something good to read. What do you have for me?"

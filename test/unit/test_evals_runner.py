@@ -28,7 +28,7 @@ from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import current_user_id
 from agentic_librarian.evals import runner
 from agentic_librarian.evals.cases import Case
-from agentic_librarian.evals.records import CaseRecord, Pick, ReaderState
+from agentic_librarian.evals.records import CaseRecord, Pick, RanSearch, ReaderState
 
 TODAY = date(2031, 3, 10)
 TEMPLATE_USER = UUID("00000000-0000-4000-8000-00000000a001")
@@ -211,6 +211,13 @@ def _run(app: FakeApp, case: Case) -> CaseRecord:
         today=TODAY,
         open_conversation=app.open_conversation,
     )
+
+
+def _own_source(**settings: str) -> dict[str, str]:
+    """The environment of a new Python process that imports the ``src`` beside this test. pytest's own
+    path setting does not reach one: in a git worktree it would import the source of the checkout
+    the venv was installed from."""
+    return {**os.environ, **settings, "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "src")}
 
 
 # --- run_case ---------------------------------------------------------------------------------
@@ -569,10 +576,59 @@ def test_a_trace_that_raises_on_read_is_unreadable(
     assert step.error_kind == TRACE_UNREADABLE and step.reply == "reply 1"
 
 
-def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps(tmp_path: Path) -> None:
+@pytest.mark.parametrize("switch", ["on", "off", None])
+def test_each_step_keeps_its_own_turns_searches_and_none_with_the_switch_off(
+    app: FakeApp, monkeypatch: pytest.MonkeyPatch, switch: str | None
+) -> None:
+    from agentic_librarian.chat import brief
+
+    monkeypatch.delenv("CHAT_AGENT_BRIEF", raising=False)
+    if switch is not None:
+        monkeypatch.setenv("CHAT_AGENT_BRIEF", switch)
+    monkeypatch.setattr(transcript, "thread_items", lambda conversation_id: [])
+
+    def get_recommendation_candidates(target_tropes=None, exclude_tropes=None, exclude_styles=None) -> dict:
+        return {"candidates": []}
+
+    opened = app.open_conversation
+
+    async def searching(request: TurnRequest) -> Any:
+        conversation = await opened(request)
+        send = conversation.asend
+
+        async def asend(message: str) -> str:
+            brief.librarians_search(get_recommendation_candidates)(exclude_tropes=[message])
+            brief.critics_search(get_recommendation_candidates)()
+            return await send(message)
+
+        conversation.asend = asend
+        return conversation
+
+    app.open_conversation = searching
+    record = _run(app, _case(_say("one"), _say("two")))
+
+    kept = [step.searches for step in record.steps]
+    if switch == "on":
+        assert kept == [
+            tuple(
+                RanSearch(agent, "get_recommendation_candidates", (said,), (), ()) for agent in ("Librarian", "Critic")
+            )
+            for said in ("one", "two")
+        ]
+    else:
+        assert kept == [None, None]
+
+
+@pytest.mark.parametrize("brief", ["off", "on"])
+def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps(tmp_path: Path, brief: str) -> None:
     """The premise of measured cost, without a model: real tracing setup, real opener and mesh,
-    real ADK runner and AgentTool, fake models (test/data/evals/adk_trace_probe.py)."""
+    real ADK runner and AgentTool, fake models (test/data/evals/adk_trace_probe.py).
+
+    With the brief on as well: the trace holds the request as the Critic got it, which is what
+    ``brief_applied`` reads."""
     import json
+
+    from agentic_librarian.chat.brief import BLOCK_HEADER
 
     probe = Path(__file__).resolve().parents[1] / "data" / "evals" / "adk_trace_probe.py"
     done = subprocess.run(
@@ -582,7 +638,7 @@ def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps
         # Measured 56-105 s on the dev host (most of it importing the app and MLflow's store
         # set-up, and it varies with load); three times the slowest, rounded up.
         timeout=360,
-        env={**os.environ, "MLFLOW_DISABLE_AGENT_HINT": "1"},
+        env=_own_source(MLFLOW_DISABLE_AGENT_HINT="1", CHAT_AGENT_BRIEF=brief),
     )
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
     result = json.loads(done.stdout.strip().splitlines()[-1])
@@ -600,6 +656,10 @@ def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps
     # No grounding record on these responses: unknown, not zero.
     assert {c.search_queries for c in step.model_calls} == {None}
     assert [(c.agent, c.name, c.tool_type) for c in step.tool_calls] == [("Librarian", "Critic", "AgentTool")]
+    (critic,) = step.tool_calls
+    assert critic.args["request"].startswith("rank these")
+    assert (BLOCK_HEADER in critic.args["request"]) is (brief == "on")
+    assert step.searches == (() if brief == "on" else None)
     # The usage metering the web chat runs saw the nested call too.
     assert result["metered"] == [
         ["fake-librarian-001", 1000, 10],
@@ -665,7 +725,7 @@ def test_importing_runner_suite_and_config_loads_no_adk() -> None:
         "print(loaded)\n"
         "sys.exit(1 if loaded else 0)\n"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=_own_source())
     assert done.returncode == 0, done.stdout + done.stderr
 
 

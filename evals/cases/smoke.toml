@@ -6,7 +6,7 @@
 [[case]]
 id = "smoke-plain-request"
 reader = "thriller_no_romance"
-tags = ["smoke", "recommend"]
+tags = ["smoke", "recommend", "brief"]
 
 [[case.steps]]
 say = "Can you recommend me something to read next?"
@@ -19,7 +19,7 @@ count = 3
 [[case]]
 id = "smoke-constraint-no-gore"
 reader = "thriller_no_romance"
-tags = ["smoke", "recommend", "constraint"]
+tags = ["smoke", "recommend", "constraint", "brief"]
 
 [[case.steps]]
 say = "I'd like a mystery, but nothing gory please."

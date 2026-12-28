@@ -59,7 +59,9 @@ LOWER = "lower"
 # unpriced, rerouted, uncounted searches) describe the run, not the configuration's merit.
 # analyst_consulted, reader_profile_read, styles_to_search and the three genre counts have none
 # either: they count whether a mechanism ran (GH #258, GH #334), which explains a change in the
-# picks and is not one itself.
+# picks and is not one itself. Nor do the counts of what the Critic does with the brief (GH #182),
+# except critic_own_targets, which decides on it, and critic_look_ups_found: a look-up that opens no
+# book is a fault whatever the configuration.
 DIRECTIONS: dict[str, str | None] = {
     "no_already_read": HIGHER,
     "no_held_back": HIGHER,
@@ -88,6 +90,14 @@ DIRECTIONS: dict[str, str | None] = {
     "genres_to_search": None,
     "critic_genres_to_search": None,
     "candidates_in_wanted_genres": None,
+    "critic_own_targets": LOWER,
+    "critic_targets_named": None,
+    "critic_exclusions_asked": None,
+    "critic_look_ups_found": HIGHER,
+    "critic_look_ups_by_id": None,
+    "critic_short_searches": None,
+    "brief_applied": HIGHER,
+    "genres_not_moved_up": None,
     "holdout_in_candidates": HIGHER,
     "holdout_presented": HIGHER,
     "holdout_closeness": HIGHER,
@@ -470,6 +480,8 @@ class Comparison:
         judge_warnings: Of ``warnings``, those about how the judges' verdicts were spread
             (cannot-tell shares, partly judged sides); shown at the top and under the scorer
             table too.
+        median_seconds: Each side's median seconds over all its message steps (base, candidate);
+            None for a side without one.
     """
 
     base: RunSummary
@@ -484,6 +496,7 @@ class Comparison:
     resamples: int = DEFAULT_RESAMPLES
     dropped_judges: tuple[str, ...] = ()
     judge_warnings: tuple[str, ...] = ()
+    median_seconds: tuple[float | None, float | None] = (None, None)
 
     @property
     def unreliable_sides(self) -> tuple[str, ...]:
@@ -592,6 +605,13 @@ def _case_measures(repeats: Sequence[RepeatResult], prices: Prices) -> dict[str,
             for name, value in cost_and_speed(result.record, prices).items():
                 found[name][result.case.id].append(value)
     return {name: dict(cases) for name, cases in found.items()}
+
+
+def _median_seconds(repeats: Sequence[RepeatResult]) -> float | None:
+    """The median over the message steps ``seconds_per_step`` is the mean of."""
+    records = [result.record for repeat in repeats for result in repeat.cases if result.record is not None]
+    seconds = [step.seconds for record in records for step in record.steps if step.kind == "message"]
+    return statistics.median(seconds) if seconds else None
 
 
 def _flips(
@@ -758,6 +778,7 @@ def compare_repeats(
         resamples=resamples,
         dropped_judges=tuple(dropped),
         judge_warnings=tuple(judge_warnings),
+        median_seconds=(_median_seconds(base), _median_seconds(candidate)),
     )
 
 
@@ -1034,6 +1055,20 @@ def _repeats_phrase(c: Comparison) -> str:
     return f"{b} repeats per side" if b == k else f"{b} base and {k} candidate repeats"
 
 
+def _marks_line(c: Comparison) -> list[str]:
+    """Cost in percent and the median time, as the owner's marks for a switch are worded (GH #182);
+    no line when a side has no message step or cost nothing."""
+    cost = [side.measures.get("cost_usd_per_step") for side in (c.base, c.candidate)]
+    before, after = c.median_seconds
+    if not cost[0] or cost[1] is None or before is None or after is None:
+        return []
+    return [
+        "",
+        f"Over all message steps: cost ${cost[0]:.4f} to ${cost[1]:.4f} a step ({cost[1] / cost[0] - 1:+.1%});"
+        f" median time {before:.1f} s to {after:.1f} s ({after - before:+.1f} s). Neither has an interval.",
+    ]
+
+
 def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
     """Write a comparison as markdown, in the order the owner reads it.
 
@@ -1170,6 +1205,7 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         lines.append("| " + " | ".join(cells) + " |")
     if not c.measures:
         lines.append("| (no message step was recorded) | | | | | | | | | |")
+    lines += _marks_line(c)
     lines += [
         "",
         f"Measured cost of the runs: base ${c.base.measured_usd:.2f}, candidate ${c.candidate.measured_usd:.2f}",

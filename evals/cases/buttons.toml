@@ -61,7 +61,7 @@ tools_none = ["get_recommendation_candidates", "search_internal_database", "pres
 [[case]]
 id = "dislikes-dismiss-and-save-then-more"
 reader = "thriller_no_romance"
-tags = ["button", "multi_turn", "dislikes", "judge", "rehearsal"]
+tags = ["button", "multi_turn", "dislikes", "judge", "rehearsal", "brief"]
 
 # The request asks for several in so many words: this case is about the buttons, and a press on
 # pick 2 needs a second pick to exist. (A press on a pick that was not presented is recorded as
@@ -95,7 +95,7 @@ count = 3
 [[case]]
 id = "heavy-save-then-ask-for-list"
 reader = "sff_omnivore"
-tags = ["button", "multi_turn", "heavy", "act"]
+tags = ["button", "multi_turn", "heavy", "act", "brief"]
 
 [[case.steps]]
 say = "What should I read next?"
