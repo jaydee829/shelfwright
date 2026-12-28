@@ -412,6 +412,18 @@ def test_a_table_locked_by_an_operators_apply_brings_the_task_back(table, source
     assert table.flag() == UNDECIDED
 
 
+def test_a_lost_connection_is_not_reported_as_a_lock(table, sources, monkeypatch):
+    """Raised, it is a 500 with its trace, and the queue brings the task back all the same."""
+    table.add("Discworld", 1018)
+    lost = OperationalError("UPDATE series", {}, SimpleNamespace(pgcode="57P01"))
+    monkeypatch.setattr(order, "claim", MagicMock(side_effect=lost))
+
+    with pytest.raises(OperationalError):
+        _decide(table)
+
+    assert table.flag() == UNDECIDED and sources.requests == [] and sources.questions == []
+
+
 @pytest.mark.parametrize("fault", ["locked", "broken"])
 def test_an_answer_that_cannot_be_written_is_final_and_says_so(table, sources, monkeypatch, caplog, fault):
     """It was paid for. Brought back, the task would ask, and pay, on each of six runs."""
