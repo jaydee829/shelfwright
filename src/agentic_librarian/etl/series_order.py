@@ -99,8 +99,12 @@ Residuals, named so nobody assumes otherwise:
   are KEPT undecided is); `clear` asks it afresh.
 - Hardcover's main-book counts and lists are as of the dry run; nothing refreshes a decision
   when Hardcover changes. `clear` and a new run ask again.
-- A new series stored by a lookup after this tool runs has no decision ("order matters")
-  until the next run of this tool (the live path, PR 2 of #300, is not built here).
+- A series a lookup stores is decided by a task of its own (enrichment/new_series_order.py,
+  ADR-119), which uses this module's request, question, plan and writes. A series whose task
+  was lost has no decision ("order matters") until the next run of this tool asks. A run and a
+  task that ask about one series at the same moment both pay; one of them writes: the task's
+  answer is dropped, or this tool's whole apply refuses and is planned again (free, from the
+  checkpoint).
 - Under `AGENT_BACKEND=claude` (only with `--allow-prompt-json-scout`) the answer is validated
   against the shape after the fact, not enforced by the provider; the evidence and the
   question key say which backend answered.
@@ -202,6 +206,10 @@ HARDCOVER_STATUSES = (FOUND, NO_SERIES, FAILED)
 VALID = "valid"
 NO_VALID_ANSWER = "no_valid_answer"
 SCOUT_STATUSES = (VALID, NO_VALID_ANSWER, FAILED)
+
+# What the scout's evidence says asked, when it was not this tool.
+ASKED_BY = "asked_by"
+NEW_SERIES_TASK = "new_series_task"
 
 SET_ORDER = "set_order"
 KEEP_ANSWERS = "keep_answers"
@@ -479,9 +487,10 @@ class Catalog:
     series: Mapping[str, SeriesState]
 
 
-def catalog_statements() -> dict[str, Any]:
-    """The reads a plan is made from; every one names its columns."""
-    return {
+def catalog_statements(series_ids: Sequence[UUID] | None = None) -> dict[str, Any]:
+    """The reads a plan is made from; every one names its columns. `series_ids` keeps the named
+    series, their links and their works' credits (None: the whole catalog)."""
+    statements = {
         "series": select(
             SERIES.c.id,
             SERIES.c.name,
@@ -507,11 +516,15 @@ def catalog_statements() -> dict[str, Any]:
         .where(WorkContributor.role == AUTHOR_ROLE)
         .distinct(),
     }
+    if series_ids is None:
+        return statements
+    keys = {"series": SERIES.c.id, "links": WORK_SERIES.c.series_id, "authors": WORK_SERIES.c.series_id}
+    return {name: statement.where(keys[name].in_(list(series_ids))) for name, statement in statements.items()}
 
 
-def load_catalog(session: Session) -> Catalog:
-    """Read the rows a plan is made from."""
-    statements = catalog_statements()
+def load_catalog(session: Session, series_ids: Sequence[UUID] | None = None) -> Catalog:
+    """Read the rows a plan is made from: all, or the named series'."""
+    statements = catalog_statements(series_ids)
     authors: dict[UUID, set[str]] = defaultdict(set)
     for row in session.execute(statements["authors"]):
         if isinstance(row.name, str) and row.name.strip():
@@ -533,7 +546,8 @@ def load_catalog(session: Session) -> Catalog:
             order_matters=bool(row.order_matters),
             decided_by=row.order_decided_by,
             reason=row.order_reason,
-            evidence=row.order_evidence,
+            # A claim is a task asking right now, not a change to the row (series/order.py).
+            evidence=order.without_claim(row.order_evidence),
             works=tuple(held),
             authors=tuple(sorted({name for work in held for name in authors[work.work_id]})),
         )
@@ -647,6 +661,12 @@ def _plan_rulings(catalog: Catalog, rulings: Sequence[OwnerRuling], plan: Plan) 
                 plan.measures["owner_reversals_planned"] += 1
         plan.sections["owner_rulings"].append(entry)
     return ruled
+
+
+def _asked_by(evidence: object) -> str | None:
+    """What put the kept question to the scout (`ASKED_BY`); None for this tool."""
+    scout = evidence.get("scout") if isinstance(evidence, dict) else None
+    return scout.get(ASKED_BY) if isinstance(scout, dict) else None
 
 
 def _reverses(evidence: object, value: bool) -> bool:
@@ -794,6 +814,22 @@ def plan_order(catalog: Catalog, inputs: PlanInputs) -> Plan:
         for key, s in sorted(catalog.series.items())
         if s.decided_by is None and order.put_to_both(s.evidence) and not s.not_a_series
     ]
+    # No report was reviewed before these were written: the owner reads them here.
+    plan.sections["decided_by_new_series_tasks"] = sorted(
+        (
+            {
+                **_summary_of(s),
+                "order_matters": s.order_matters,
+                "decided_by": s.decided_by,
+                "reason": s.reason,
+                "asked_at": s.evidence["scout"].get("asked_at"),
+            }
+            for s in catalog.series.values()
+            if s.decided_by in order.MODEL_DECIDERS and _asked_by(s.evidence) == NEW_SERIES_TASK
+        ),
+        key=lambda entry: (entry["asked_at"] or "", entry["series_id"]),
+        reverse=True,
+    )
     plan.sections["shared_books"] = shared_books_pairs(catalog)
     answered = {answers.series_id for answers in inputs.answers}
     plan.sections["no_works_not_asked"] = [
@@ -926,6 +962,31 @@ def scout_volumes(state: SeriesState, hardcover: HardcoverSeriesAnswer | None) -
             if v.title
         ]
     return [Volume(w.position_text, w.title) for w in state.works[:MAX_CATALOG_TITLES] if w.title]
+
+
+def ask_scout(
+    order_scout,
+    state: SeriesState,
+    volumes: Sequence[Volume],
+    *,
+    question: str,
+    asked_by: str | None = None,
+    now: Callable[[], str] = _now,
+) -> ScoutRecord:
+    """One question to the scout (up to `WORST_CALLS_PER_QUESTION` billed calls). Call with no
+    session open. Whatever the provider raised is a FAILED record; the caller adds the usage,
+    when it is the one that counts it."""
+    try:
+        answer = order_scout.ask(state.name, state.authors, volumes)
+    except Exception as error:  # noqa: BLE001 - one series' failure is recorded, not fatal
+        return ScoutRecord(FAILED, None, question, f"{type(error).__name__}: {error}"[:300], now())
+    if answer is None:
+        return ScoutRecord(NO_VALID_ANSWER, None, question, "no valid answer", now())
+    asked_at = now()
+    evidence = {**dict(answer.evidence), "asked_at": asked_at}
+    if asked_by is not None:
+        evidence[ASKED_BY] = asked_by
+    return ScoutRecord(VALID, ScoutAnswer(answer.answer, answer.reason, evidence), question, "", asked_at)
 
 
 HARDCOVER_SOURCE = "hardcover_series"
@@ -1139,25 +1200,14 @@ def collect_answers(
                 break
             questions_asked += 1
             with capture_usage() as per_question:
-                try:
-                    answer = order_scout.ask(state.name, state.authors, volumes)
-                except Exception as error:  # noqa: BLE001 - one series' failure is recorded, not fatal
-                    answer, failure = None, f"{type(error).__name__}: {error}"[:300]
-                else:
-                    failure = None
+                record = ask_scout(order_scout, state, volumes, question=question)
             cost = tuple(_usage_of(per_question))
+            record = replace(record, usage=cost)
             # A call that failed before reporting usage may still have been billed.
             billed += max(1, sum(row["calls"] for row in cost))
             this_run.extend(cost)
-            if failure is not None:
-                record = ScoutRecord(FAILED, None, question, failure, _now(), cost)
-            elif answer is None:
-                record = ScoutRecord(NO_VALID_ANSWER, None, question, "no valid answer", _now(), cost)
-            else:
-                asked_at = _now()
-                answer = ScoutAnswer(answer.answer, answer.reason, {**dict(answer.evidence), "asked_at": asked_at})
-                searches += len(answer.evidence.get("search_queries") or [])
-                record = ScoutRecord(VALID, answer, question, "", asked_at, cost)
+            if record.answer is not None:
+                searches += len(record.answer.evidence.get("search_queries") or [])
             checkpoint.add_scout(key, record, cleared_at=cleared)
             scout_failures = scout_failures + 1 if record.status == FAILED else 0
         else:
