@@ -12,6 +12,36 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-28 - No chat agent was told today's date
+- **Issue**: in all 15 recorded eval runs of "What new science fiction has come out this month?", made
+  in December 2026, the Librarian or the Explorer asked the web about 2025. The Librarian also had
+  nothing to turn "I finished it last week" into a date with.
+- **Root Cause**: the date was nowhere in what the models are sent: not in the instructions, not in the
+  app note (which a new chat did not even have), not in the Librarian's request to the Explorer. The
+  tools knew it (`date.today()`), the agents did not.
+- **Solution**: code tells it, with no switch, in one line (`thread_note.date_line`): "Today's date:
+  Monday, 28 December 2026 (2026-12-28)."
+  - To the Librarian as the first line of the app note, which every message now has, a chat's first one
+    included and also when the books for it cannot be read.
+  - To the Explorer behind every request, in the block of `chat/brief.py`; with `CHAT_AGENT_BRIEF` off
+    the date is all the block says. The command line's Librarian and both one-shot backends get it too.
+  - Not in the instructions: they come first in every request, and the same bytes each time are what the
+    provider can cache. They and their hashes are unchanged.
+  - The turn plan reads the clock once per turn (`TurnPlan.today`), so a process that runs for days
+    tells the right day and a turn that runs past midnight keeps to one.
+- **Time zone**: the server's date, in production UTC. The app does not know the reader's zone, and the
+  history tools refuse a date after the server's, so telling a later one would make "today" an error.
+  A reader west of UTC is told tomorrow's date late in the evening (after 19:00 in New York in winter):
+  "yesterday" is then logged one day late, and on a month's last evening "this month" is the next one.
+  For a reader east of UTC it is yesterday's date in the morning.
+- **Residual**: no paid run has shown yet that the searches now name the right year. The Analyst and the
+  Critic are not told the date. The Claude command-line chat's Explorer gets it only if its Librarian
+  passes it on. The eval cannot check the year: its records keep the Explorer's search queries only as a
+  count, and a new expectation in the case file would change the case-set hash, so that recorded runs
+  could no longer be compared with new ones.
+- **Prevention**: `test_todays_date.py` reads what every agent is sent in a whole turn, on two days in
+  one process. A fact the tools take from the clock is one the model does not have until it is told.
+
 ### 2026-12-27 - The Critic judged books it could not open, and was not told (#182)
 - **Issue**: `get_work_details` returned `{}` for anything but a work id. In 15 recorded eval runs
   (made-up readers) 212 of the Critic's 463 look-ups came back empty, 22 of 81 with production's

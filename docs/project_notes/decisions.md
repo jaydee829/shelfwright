@@ -7864,7 +7864,9 @@ Numbering: ADR-114 is the highest on main when written; open PR #343 holds ADR-1
 - **On ADK** the block goes on in a `before_tool_callback` of the Librarian and the Analyst's answer is
   noted in an `after_tool_callback`. ADK 2.14.1 gives the callback a deep copy of the call, so the
   Librarian's history, and with it its cached prompt, keeps its own words. The same callbacks run on the
-  eval's Interactions API path. Both are absent with the switch off.
+  eval's Interactions API path. Both are absent with the switch off. (Later on 2026-12-28 the first
+  came to stay with the switch off too: it then tells the Explorer today's date and nothing else, see
+  bugs.md.)
 - **The Critic's two searches** leave out what it asks for plus everything the Librarian's searches of
   this turn left out, tropes to tropes and styles to styles. The Librarian's exclusions are not touched.
   - **An exclusion the Librarian used once and then dropped stays for the Critic until the turn ends.**
