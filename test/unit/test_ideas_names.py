@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from contextlib import contextmanager
 from uuid import UUID
 
@@ -152,6 +154,31 @@ def test_a_turn_that_finds_them_stale_does_not_wait(database, monkeypatch) -> No
     # The load it started in the background, or one after it: either way a later turn has new ones.
     assert names._CACHE.start_refresh().result(timeout=30) is not first
     assert database.opened >= 2
+
+
+def test_a_first_turn_does_not_wait_for_a_slow_database(database, monkeypatch, caplog) -> None:
+    """It goes on without ideas, and a later turn finds the names."""
+    answer = threading.Event()
+    load = database.get_session
+
+    @contextmanager
+    def hangs():
+        answer.wait(timeout=10)
+        with load() as session:
+            yield session
+
+    monkeypatch.setattr(database, "get_session", hangs)
+    monkeypatch.setattr(names, "WARM_WAIT_SECONDS", 0.1)
+    began = time.monotonic()
+
+    with caplog.at_level(logging.WARNING):
+        turns = [names.for_turn(), names.for_turn()]
+
+    assert all(turn is NO_NAMES for turn in turns) and time.monotonic() - began < 2
+    assert "still loading" in caplog.text
+    answer.set()
+    assert names._CACHE.start_refresh().result(timeout=10).books == 1186
+    assert names.for_turn().books == 1186 and database.opened == 1
 
 
 def test_they_can_be_loaded_at_start_up(database) -> None:

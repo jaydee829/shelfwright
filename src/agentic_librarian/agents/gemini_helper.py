@@ -8,11 +8,17 @@ the plugin of `agents/metering.py`, which sees only what ADK runs. The two canno
 The row carries the answering model's name, as the chat's other rows do (ADR-089). `gemini-3.5-flash-lite` is
 also the grounding model, whose rows the daily grounded budgets count (`core/budgets.py`), so a helper on it
 uses one of a reader's 300 a day although it searches nothing. The Librarian's own calls already do.
+
+The SDK's retry is not used (google-genai 2.34.0, `_api_client.retry_args`): it sends a request that timed out
+again, and each try has the whole limit anew, so a hung call took twice as long. Its limit is httpx's, one for each
+read. The limit on the whole call is kept by `helpers.ask`.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
+import time
 from functools import lru_cache
 from typing import Any
 
@@ -25,21 +31,20 @@ from agentic_librarian.core.api_keys import GEMINI_KEY_ENV, gemini_api_key
 from agentic_librarian.core.provider_errors import status_code_of
 from agentic_librarian.core.search_log import response_model_version, warn_if_rerouted
 from agentic_librarian.core.usage import record_llm_call
-from agentic_librarian.llm_retry import RETRY_OPTIONS
+from agentic_librarian.llm_retry import is_retryable
 from agentic_librarian.scouts.grounded_llm import gemini_token_counts
 
 logger = logging.getLogger(__name__)
 
 # One more try, soon: a reader is waiting, and the caller has something to fall back on. (The scouts try five
 # times over half a minute, `llm_retry`.)
-_RETRY = types.HttpRetryOptions(
-    attempts=2, initial_delay=0.5, max_delay=2.0, http_status_codes=RETRY_OPTIONS.http_status_codes
-)
+_PAUSE_SECONDS = 0.5
+
+_MAKING_THE_CLIENT = threading.Lock()
 
 
 @lru_cache(maxsize=1)
 def _shared_client() -> genai.Client:
-    """One client a process, so that a turn does not open a new connection for each helper."""
     key = gemini_api_key()
     if not key:
         raise ValueError(f"{GEMINI_KEY_ENV} is not set")
@@ -47,7 +52,10 @@ def _shared_client() -> genai.Client:
 
 
 def _client() -> genai.Client:
-    return _shared_client()
+    """One client a process, so that a turn does not open a new connection for each helper. `lru_cache` alone lets
+    simultaneous first calls make one each."""
+    with _MAKING_THE_CLIENT:
+        return _shared_client()
 
 
 def _config(request: HelperRequest[Any]) -> types.GenerateContentConfig:
@@ -57,22 +65,33 @@ def _config(request: HelperRequest[Any]) -> types.GenerateContentConfig:
         response_mime_type="application/json",
         response_json_schema=request.answer.model_json_schema(),
         max_output_tokens=request.max_output_tokens,
-        http_options=types.HttpOptions(timeout=int(request.timeout_seconds * 1000), retry_options=_RETRY),
+        http_options=types.HttpOptions(timeout=int(request.timeout_seconds * 1000)),
     )
 
 
 def run(request: HelperRequest[T]) -> HelperAnswer[T]:
     """Send one request to Gemini (a `helpers.Run`)."""
     try:
-        response = _client().models.generate_content(
-            model=request.model, contents=request.text, config=_config(request)
-        )
+        response = _send(request)
     except Exception as error:  # noqa: BLE001 - rule 4 of `helpers`: a problem, not an exception
         # Never the message: Google's can quote the request, and an error about a key the key.
         status = status_code_of(error)
         return HelperAnswer(problem="failed", detail=" ".join(filter(None, (type(error).__name__, _text(status)))))
     _meter(request, response)
     return _read(request, response)
+
+
+def _send(request: HelperRequest[Any]) -> types.GenerateContentResponse:
+    """The response, after one more try if the first failed in a way that may pass and there is time left."""
+    over = time.monotonic() + request.timeout_seconds
+    client = _client()  # held in a name: a client nobody holds closes its connections, also under a running call
+    try:
+        return client.models.generate_content(model=request.model, contents=request.text, config=_config(request))
+    except Exception as error:
+        if not is_retryable(error) or time.monotonic() + _PAUSE_SECONDS >= over:
+            raise
+    time.sleep(_PAUSE_SECONDS)
+    return client.models.generate_content(model=request.model, contents=request.text, config=_config(request))
 
 
 def _read(request: HelperRequest[T], response: types.GenerateContentResponse) -> HelperAnswer[T]:

@@ -208,13 +208,24 @@ def test_the_instruction_has_one_blank_for_the_names_and_its_examples_are_valid_
 @pytest.mark.parametrize(
     ("setting", "model"), [(None, "gemini-3.5-flash-lite"), ("", "gemini-3.5-flash-lite"), ("other", "other")]
 )
-def test_the_model_is_the_trials_unless_the_setting_names_another(monkeypatch, setting, model) -> None:
-    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")  # as production has it, for today's Analyst
-    monkeypatch.delenv("ANALYST_MODEL", raising=False)
+def test_the_model_is_the_trials_unless_its_own_setting_names_another(monkeypatch, setting, model) -> None:
+    # As production and every eval configuration set them, for the Analyst of today's chat.
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.setenv("ANALYST_MODEL", "gemini-3.1-flash-lite")
+    monkeypatch.delenv("ANALYST_IDEAS_MODEL", raising=False)
     if setting is not None:
-        monkeypatch.setenv("ANALYST_MODEL", setting)
+        monkeypatch.setenv("ANALYST_IDEAS_MODEL", setting)
 
-    assert analyst.model_name() == model
+    assert analyst.model_name("gemini") == model
+
+
+def test_no_provider_is_asked_for_a_model_of_another(monkeypatch) -> None:
+    monkeypatch.setenv("ANALYST_IDEAS_MODEL", "gemini-other")
+    asked: list[HelperRequest] = []
+
+    answer = analyst.think_up_ideas(IdeasRequest(message="Next?"), NAMES, provider="claude", run=asked.append)
+
+    assert asked == [] and (answer.problem, answer.detail) == ("failed", "no model for provider 'claude'")
 
 
 def test_without_names_to_copy_nothing_is_asked() -> None:

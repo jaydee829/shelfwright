@@ -27,9 +27,10 @@ from agentic_librarian.ideas.names import CatalogNames
 
 HELPER = "Analyst"
 PROMPT = "analyst_ideas"
-# The owner's choice after the trial of 2026-12-28, at the model's own default thinking level. The shared
-# GEMINI_MODEL does not apply: it names the model today's Analyst runs on, which the trial did not try.
-DEFAULT_MODEL = "gemini-3.5-flash-lite"
+# For each provider the setting that names this Analyst's model, and the model without it: a model belongs to the
+# provider that runs it. Gemini's is the owner's choice after the trial of 2026-12-28, at the model's own default
+# thinking level. ANALYST_MODEL and GEMINI_MODEL do not apply: they name the model of the Analyst in today's chat.
+MODELS = {"gemini": ("ANALYST_IDEAS_MODEL", "gemini-3.5-flash-lite")}
 
 MAX_MESSAGE_CHARS = 2000
 MAX_READING_CHARS = 1000
@@ -60,9 +61,12 @@ class IdeasRequest:
     offered: Sequence[Mapping[str, Any]] = field(default=(), repr=False)
 
 
-def model_name() -> str:
-    """The Analyst's model: ANALYST_MODEL, or the one the trial chose. Read at every call."""
-    return os.environ.get("ANALYST_MODEL") or DEFAULT_MODEL
+def model_name(provider: str) -> str | None:
+    """The Analyst's model at a provider, read at every call. None: no model has been chosen for that provider."""
+    if provider not in MODELS:
+        return None
+    setting, default = MODELS[provider]
+    return os.environ.get(setting) or default
 
 
 def instructions(names: CatalogNames, version: int | None = None) -> str:
@@ -101,13 +105,17 @@ def think_up_ideas(
 
     Returns:
         The answer, or a problem to carry on without (`helpers.HelperAnswer`). With no trope name to copy
-        nothing is asked: the catalog could not be read, and could not be searched for the ideas either.
+        nothing is asked: the catalog could not be read, and could not be searched for the ideas either. Nor is
+        a provider that no model was chosen for.
     """
     if not names.listed:
         return HelperAnswer(problem="failed", detail="no names from the catalog")
+    model = model_name(provider)
+    if model is None:
+        return HelperAnswer(problem="failed", detail=f"no model for provider {provider!r}")
     question = HelperRequest(
         helper=HELPER,
-        model=model_name(),
+        model=model,
         instructions=instructions(names),
         text=request_text(request),
         answer=Brainstorm,

@@ -12,6 +12,9 @@ import logging
 import os
 import subprocess
 import sys
+import threading
+import time
+from collections.abc import Iterator
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -23,7 +26,7 @@ from pydantic import BaseModel
 
 from agentic_librarian.agents import gemini_helper, helpers
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
-from agentic_librarian.core.turn_context import as_turn
+from agentic_librarian.core.turn_context import as_turn, get_turn
 
 REPO = Path(__file__).resolve().parents[2]
 SECRET = "the reader wrote: my divorce"
@@ -85,7 +88,7 @@ def google(monkeypatch):
         return genai.Client(api_key="not-a-key", http_options=types.HttpOptions(httpx_client=http))
 
     monkeypatch.setattr(gemini_helper, "_client", client)
-    monkeypatch.setattr(gemini_helper, "_RETRY", types.HttpRetryOptions(attempts=2, initial_delay=0.0, max_delay=0.0))
+    monkeypatch.setattr(gemini_helper, "_PAUSE_SECONDS", 0.0)
     return fake
 
 
@@ -198,12 +201,145 @@ def test_a_refused_key_is_not_tried_again_and_its_message_is_not_logged(google, 
     assert "AIzaSECRET" not in caplog.text
 
 
-def test_a_hung_call_ends_and_is_a_failure(google, usage) -> None:
-    google.replies = [httpx.ReadTimeout("slow"), httpx.ReadTimeout("slow")]
+def test_a_lost_connection_is_tried_once_more(google, usage) -> None:
+    google.replies = [httpx.ConnectError("reset"), _body()]
 
-    answer = helpers.ask(_request())
+    assert helpers.ask(_request()).data == Reply(words=["a"]) and len(google.sent) == 2
 
-    assert (answer.problem, answer.detail) == ("failed", "ReadTimeout")
+
+# --- one time limit, tries included ----------------------------------------------------------------------------
+
+
+class _Trickle(httpx.SyncByteStream):
+    """An answer that comes a few bytes at a time, each well within any limit on a single read."""
+
+    def __init__(self, body: dict, every: float) -> None:
+        self.text, self.every, self.over = json.dumps(body).encode(), every, threading.Event()
+
+    def __iter__(self) -> Iterator[bytes]:
+        for start in range(0, len(self.text), 20):
+            time.sleep(self.every)
+            yield self.text[start : start + 20]
+        self.over.set()
+
+
+@pytest.fixture
+def slow_google(monkeypatch):
+    """``slow_google(reply)`` has Google answer every request with ``reply()``."""
+    sent: list[float] = []
+
+    def answering(reply) -> list[float]:
+        def handle(_request: httpx.Request) -> httpx.Response:
+            sent.append(time.monotonic())
+            return reply()
+
+        http = httpx.Client(transport=httpx.MockTransport(handle))
+        client = genai.Client(api_key="not-a-key", http_options=types.HttpOptions(httpx_client=http))
+        monkeypatch.setattr(gemini_helper, "_client", lambda: client)
+        return sent
+
+    return answering
+
+
+def _timed(request: HelperRequest) -> tuple[HelperAnswer, float]:
+    began = time.monotonic()
+    return helpers.ask(request), time.monotonic() - began
+
+
+def test_an_answer_that_trickles_in_ends_at_the_limit_and_is_still_metered(slow_google, usage) -> None:
+    """A read limit starts anew with every byte: under one of 3 seconds such an answer took 18."""
+    trickle = _Trickle(_body(), every=0.1)
+    slow_google(lambda: httpx.Response(200, stream=trickle))
+    conversation = uuid4()
+
+    with as_turn(conversation, uuid4()):
+        answer, took = _timed(_request(timeout_seconds=0.3))
+
+    assert (answer.data, answer.problem, answer.detail) == (None, "failed", "TimeoutError")
+    assert took < 1.0 < len(trickle.text) / 20 * trickle.every
+    # Google bills the answer that nobody waited for.
+    assert trickle.over.wait(timeout=10)
+    deadline = time.monotonic() + 5
+    while not usage and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert [row["conversation_id"] for row in usage] == [conversation]
+
+
+def test_a_hung_call_ends_at_the_limit_and_is_not_sent_again(slow_google, usage) -> None:
+    ended = threading.Event()
+
+    def hang() -> httpx.Response:
+        time.sleep(0.5)
+        ended.set()
+        raise httpx.ReadTimeout("slow")
+
+    sent = slow_google(hang)
+
+    answer, took = _timed(_request(timeout_seconds=0.3))
+
+    assert (answer.problem, answer.detail) == ("failed", "TimeoutError") and took < 0.5
+    assert ended.wait(timeout=5)
+    time.sleep(0.1)  # a second try would come now
+    assert len(sent) == 1
+
+
+def test_a_second_try_does_not_get_a_limit_of_its_own(slow_google, usage, monkeypatch) -> None:
+    monkeypatch.setattr(gemini_helper, "_PAUSE_SECONDS", 0.05)
+    replies = [lambda: httpx.Response(503, json={"error": {"code": 503}}), lambda: time.sleep(0.6)]
+    sent = slow_google(lambda: replies.pop(0)())
+
+    answer, took = _timed(_request(timeout_seconds=0.4))
+
+    assert answer.problem == "failed" and len(sent) == 2 and took < 0.6
+
+
+# --- one client --------------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def clients(monkeypatch) -> list[genai.Client]:
+    """The real way to the client, with every client made on record. Each closes its connections when it goes."""
+    made: list[genai.Client] = []
+    real = genai.Client
+
+    def handle(_request: httpx.Request) -> httpx.Response:
+        time.sleep(0.05)
+        return httpx.Response(200, json=_body())
+
+    def make(**options) -> genai.Client:
+        time.sleep(0.05)  # as long as making one takes, so that simultaneous first calls overlap
+        made.append("a client")
+        return real(http_options=types.HttpOptions(client_args={"transport": httpx.MockTransport(handle)}), **options)
+
+    monkeypatch.setenv("GEMINI_API_KEY", "not-a-key")
+    monkeypatch.setattr(gemini_helper.genai, "Client", make)
+    gemini_helper._shared_client.cache_clear()
+    yield made
+    gemini_helper._shared_client.cache_clear()
+
+
+def test_simultaneous_first_calls_share_one_client_and_all_succeed(clients, usage) -> None:
+    """Three of four failed: each thread made a client, and those not kept were closed under their own calls."""
+    together, answers = threading.Barrier(4), []
+
+    def call() -> None:
+        together.wait()
+        answers.append(helpers.ask(_request()))
+
+    threads = [threading.Thread(target=call) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert [answer.problem for answer in answers] == [None] * 4
+    assert len(clients) == 1 and len(usage) == 4
+
+
+def test_a_client_nobody_else_holds_stays_open_for_the_length_of_its_call(clients, usage, monkeypatch) -> None:
+    monkeypatch.setattr(gemini_helper, "_client", lambda: gemini_helper.genai.Client(api_key="not-a-key"))
+
+    assert helpers.ask(_request()).problem is None
 
 
 def test_a_missing_key_is_a_failure_like_any_other(monkeypatch, usage) -> None:
@@ -221,7 +357,7 @@ def test_the_time_limit_goes_with_the_request(google, usage) -> None:
 
     config = gemini_helper._config(_request(timeout_seconds=7.5))
     assert config.http_options.timeout == 7500
-    assert config.http_options.retry_options.attempts == 2
+    assert config.http_options.retry_options is None  # the SDK's own retry knows no common limit
 
 
 # --- any provider -----------------------------------------------------------------------------------------------
@@ -251,9 +387,28 @@ def test_a_provider_that_raises_is_a_failure_and_its_message_stays_out_of_the_lo
     assert SECRET not in caplog.text and "Analyst" in caplog.text
 
 
-def test_an_unknown_provider_is_a_programming_error() -> None:
-    with pytest.raises(ValueError, match="'nobody'"):
-        helpers.ask(_request(), provider="nobody")
+def test_a_provider_without_helper_calls_is_a_failure_like_any_other(caplog) -> None:
+    """The caller falls back on today's search, as for any other problem."""
+    with caplog.at_level(logging.WARNING):
+        answer = helpers.ask(_request(), provider="nobody")
+
+    assert (answer.data, answer.problem, answer.detail) == (None, "failed", "no helper calls for provider 'nobody'")
+    assert "'nobody'" in caplog.text
+
+
+def test_a_provider_runs_in_the_readers_turn() -> None:
+    """In a thread of its own, or the time limit could not hold; with the context, or the usage row has no reader."""
+    seen: list = []
+
+    def run(request: HelperRequest[Reply]) -> HelperAnswer[Reply]:
+        seen.append((get_turn(), threading.current_thread() is threading.main_thread()))
+        return HelperAnswer(data=Reply(words=[]))
+
+    turn = (uuid4(), uuid4())
+    with as_turn(*turn):
+        helpers.ask(_request(), run=run)
+
+    assert seen == [(turn, False)]
 
 
 def test_neither_the_request_nor_the_answer_prints_the_readers_words() -> None:

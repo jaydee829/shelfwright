@@ -5,8 +5,9 @@ three. They are kept per process, as the style tags and the genre list are (`age
 turn pays no statement for them, and the text the Analyst is given stays the same from call to call, which is
 what lets the provider cache it.
 
-A turn calls `for_turn`. Only the first of a process waits for the load, unless `prime` ran at start-up. While
-the database has never answered it gets `NO_NAMES`, with which no idea can be thought up or looked for.
+A turn calls `for_turn`. Only the first of a process waits for the load, two seconds at most, unless `prime` ran at
+start-up. While the database has never answered it gets `NO_NAMES`, with which no idea can be thought up or looked
+for.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session
 
 from agentic_librarian.agents import loaded_cache
-from agentic_librarian.agents.loaded_cache import LoadedCache, bound_load, database_manager
+from agentic_librarian.agents.loaded_cache import WARM_WAIT_SECONDS, LoadedCache, bound_load, database_manager
 from agentic_librarian.db.models import TROPE_APPROVED, Trope, Work, WorkTrope
 from agentic_librarian.ideas.phrases import Dictionary, fold, says_little
 
@@ -170,10 +171,15 @@ def for_turn() -> CatalogNames:
     """The names for a chat turn. Never raises. It may block, so call it off the event loop.
 
     What is cached is returned at once, a stale one while a new load runs in the background. Only with nothing
-    cached does it wait for the load.
+    cached does it wait for the load, as long as the other lists do (`loaded_cache.awarm`): past that this turn has
+    no names, and the load goes on for a later one.
     """
     if not _CACHE.is_cached():
-        return _CACHE.refresh()
+        try:
+            return _CACHE.start_refresh().result(timeout=WARM_WAIT_SECONDS)
+        except TimeoutError:
+            logger.warning("%s still loading after %.1f s; this turn goes without", _WHAT, WARM_WAIT_SECONDS)
+            return NO_NAMES
     names = _CACHE.current()
     if not _CACHE.is_fresh():
         _CACHE.start_refresh()
