@@ -217,6 +217,8 @@ def _store(series_id: UUID, token: str, answers: tool.SeriesAnswers, db_manager:
     """Write what the answers decide, if the row is still the one they were asked about."""
     with db_manager.get_session() as session:
         with service.bounded_lock_wait(session):
+            # The table, then the row: the order tool's LOCK_SERIES says why.
+            session.execute(tool.LOCK_SERIES)
             row = session.execute(order.lock_rows_statement([series_id])).one_or_none()
         if row is None:
             return Outcome(GONE)

@@ -7978,3 +7978,84 @@ this code, no model called:
   switch off, equal byte for byte (what the models were sent, declarations, search arguments, usage rows,
   stored messages, log lines); the replay and the count of the genre rule. CI only:
   `test_agent_brief_db.py`. No model was called, nor the Interactions API itself.
+
+### ADR-119: A new series' order is decided by itself, once, in a task queued after the pass that stored it; the row itself holds the claim while it is asked about (2026-12-28)
+
+Numbering: ADR-116 is the highest on main when written. Open PR #343 holds ADR-115, and #350 and #351
+both hold ADR-117, so one of them moves to 118.
+
+**Context:**
+- GH #300. Every series stored before 2026-12-27 has its decision, from the order report (ADR-111). A
+  series that a new book brings had none, and counted as "order matters" until someone ran the report.
+- The design left this PR a note (`docs/superpowers/specs/2026-12-23-series-and-position-design.md`,
+  "How the flag is set", (b)): "in a task of its own requested after the pass that created the row, the
+  way the style scout is requested", with no model call in the fast pass and no session open during the
+  call; and it named "two tasks deciding the order of one new series at the same moment" as something
+  tests would not see. It is followed. One difference: with no queue configured the style scout runs
+  in-process, and this does not, because the fast pass runs inside chat turns.
+
+**Decision:**
+- **When.** `two_phase.enrich_fast`, below its write session, queues one task for each of the new book's
+  series that has no answer: rows this book created, and rows an earlier book left undecided. The task is
+  `POST /internal/series-order/{series_id}` on the enrichment queue, with the reader's id for metering.
+- **What** (`enrichment/new_series_order.py`). Hardcover's series-side request, then the scout's question,
+  then the design's table and the write. All of it is the order report's own code (`etl/series_order.py`:
+  the request, the question, `plan_order`, `execute_plan`; `series/order.py`: the rule and the writer),
+  read for one series. The module adds the order of the steps, the claim and what each failure means.
+- **One book is enough.** The data rule reads Hardcover's list of the whole series, not our books, so it
+  has the same facts on the first book as later. When it cannot speak (a row known only from a title's
+  label, with no Hardcover id; fewer than four main volumes at Hardcover; no main-book count) the scout
+  decides alone, as the table says and as the report did for the 3 of the 395 series it asked that had no
+  Hardcover id. Waiting for more books was rejected: it leaves "order matters" in force on no better
+  ground, needs something to notice that enough have arrived, and most series never get a second book here.
+- **Once: a claim on the row.** Before asking, one UPDATE writes a token and the database's time into
+  `order_evidence.asking`, only on a row nobody decided, not ruled out and not claimed in the last 300 s (the
+  longest a request can live). A second task finds the claim and ends; the write happens only while the
+  claim that asked still stands. So two workers ask once, and an owner's ruling, a clear or a merge made
+  while the model answered wins. A claim is not evidence: the report drops it when it reads a row, so it
+  neither makes a reviewed apply refuse nor is stored with a ruling.
+- **Failures** leave the row as it was (order matters, no answer) and release the claim. Hardcover or the
+  scout down, a table locked by an operator's apply, or a row that changed: 503, so the queue brings the
+  task back, five times at most; the sixth run ends it. At the queue's shortest waits those span 310 s, so a
+  run that was killed does not hold its claim past its own task's last delivery (pinned by a test). No
+  valid answer is final: the call asked twice already. Over budget: put off to the next day, as the other
+  tasks are.
+- **A lost task is found** by the next new book of the series and by the next run of the order report. No
+  sweep was added.
+- **The owner** finds a disagreement or an unsure scout in that report (`waiting_from_earlier_runs`), or
+  with one read-only query (runbook section 9). The report gained `decided_by_new_series_tasks`, the
+  design's "decisions made since the last report by lookups": nobody reviewed those before they were
+  written.
+- **Cost**, from the recorded run (395 calls, about 7 cents): about 0.02 cents a new series, 0.04 if the call
+  asks twice, and one Hardcover request. About 1.7 searches a question (the trial's rate), free within
+  5,000 a month and about 2.5 cents a series past them. One usage row a call, for the reader whose book
+  brought the series; it counts against that reader's and the global daily grounded budget.
+
+**Alternatives considered:**
+- Asking inside the deep pass, or after it: a deep pass that is redelivered, put off or empty would carry
+  the question with it, and its time budget is already spent.
+- A named Cloud Task per series, so the queue refuses a second one: it does not stop a redelivery beside a
+  slow first run, and a name cannot be used again for a while after its task ends, which would block the
+  retry by the next book.
+- An advisory lock held while asking: it needs a session open during the model call.
+- A column for the claim: a migration for a value that lives for seconds.
+- A log-based alert for a series that waits for the owner: new cloud setup, for about one new series in
+  twenty.
+
+**Residuals:**
+- A decision is as of the first book. A series that later grows into a universe list, or gains a Hardcover
+  id after the scout decided it, keeps it until the owner clears it (ADR-111's residual, met more often
+  here: a series is youngest when its first book arrives).
+- The scout's answer is in force before the owner reads it. Nothing uses the flag yet.
+- An answer that cannot be written (a lost connection, a request cut off at 300 s) is asked and paid for
+  again. A task and an operator's run that ask about one series at once both pay.
+- The endpoint's five redeliveries are fewer than the queue's twelve, and an outage longer than about five
+  minutes loses the task. An import that brings many series adds one Hardcover request each to a limit of
+  60 a minute.
+- A 503 makes the queue slower for the deep passes on it too (the edition fill's residual, api/internal.py).
+- A new book's add makes one more short read and one more call to Cloud Tasks for each such series, in the
+  reader's request; the first one that fails ends it (5 s at most).
+- Series rows made by an operator's links backfill or ruling queue nothing: the order report follows them.
+- Executed locally: the unit tests, over an in-memory table. CI only: `test_new_series_order_db.py` (the
+  whole path, the claim's SQL, two workers, the report's command line after it). Not executed: a real task
+  on the queue, a real Hardcover request or model call from the task, and the runbook's query.

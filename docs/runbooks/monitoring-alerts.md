@@ -434,7 +434,8 @@ registrar's (`docs/runbooks/shelfwright-launch.md`).
 1. Which route? `gcloud logging read 'resource.type="cloud_run_revision" AND httpRequest.status>=500' --freshness=30m --limit=30 --format='value(timestamp,httpRequest.status,httpRequest.requestUrl)'`
 2. All `/internal/enrich...` with 503: an enrichment retry storm, not a user-facing outage.
    See `tasks-attempt-failures`. All `/internal/complete-edition...` with 503: Hardcover is
-   not answering edition fills (rate limit, outage or key); also there.
+   not answering edition fills (rate limit, outage or key); also there. All
+   `/internal/series-order...` with 503: the same for a new series' order question, or its scout.
 3. User routes right after a deploy: roll back ([`rollback.md`](rollback.md) section 2).
 4. Together with `sql-connections` or `sql-cpu`: the database is the cause; start there.
 
@@ -491,6 +492,9 @@ Do NOT pause the queue for these: each fill makes no model call on such a run an
 gives up after its sixth, and if an edition sweep is running
 (`edition-fill-sweep-304.md`), a paused queue releases its scheduled fills together when
 resumed. Fix Hardcover, then apply the sweep's report again.
+503 on `/internal/series-order` (GH #300): Hardcover or the model did not answer the order question of
+a new series. Its `series_order` log line says which. The series stays "order matters", the task gives
+up after its sixth run, and nothing is lost (`series-order.md` section 9): do not pause the queue for it.
 
 <a id="sql-disk"></a>
 ### sql-disk - disk filling

@@ -52,6 +52,7 @@ class Table:
         self.open_sessions = 0
         self.sessions_opened = 0
         self.locked = False  # another transaction holds the table (55P03 after the bounded wait)
+        self.locks: list = []  # what the write locked, in order
 
     def add(self, name="Discworld", hardcover_id: int | None = 1018, *, series_id=SERIES_ID, works=1, **more) -> dict:
         self.rows[series_id] = {
@@ -91,9 +92,12 @@ class Table:
         if self.locked:
             raise OperationalError("UPDATE series", {}, SimpleNamespace(pgcode="55P03"))
 
-    def _locked_row(self, series_ids):  # `order.lock_rows_statement` is patched to give its ids
+    def _locked_row(self, statement):  # `order.lock_rows_statement` is patched to give its ids
+        self.locks.append(statement)
         self._wait()
-        row = self.rows.get(series_ids[0])
+        if not isinstance(statement, list):
+            return None
+        row = self.rows.get(statement[0])
         found = None if row is None else SimpleNamespace(order_evidence=row["evidence"])
         return SimpleNamespace(one_or_none=lambda: found)
 
@@ -255,6 +259,17 @@ def test_a_new_series_is_decided_by_the_rule_and_the_scout_with_no_session_open(
     assert len(sources.questions[0][2]) > 1
     assert sources.open_sessions == [0, 0]
     assert table.open_sessions == 0
+
+
+def test_the_write_locks_the_table_before_the_row_like_every_other_writer(table, sources):
+    """Row first, table second is a deadlock with the links backfill's apply, which holds the
+    table and then updates rows: Postgres would abort one of the two, perhaps the operator's
+    (etl/series_order.py, LOCK_SERIES)."""
+    table.add("Discworld", 1018)
+
+    _decide(table)
+
+    assert table.locks == [tool.LOCK_SERIES, [SERIES_ID]]
 
 
 def test_the_rule_says_nothing_so_the_scout_decides_alone(table, sources):

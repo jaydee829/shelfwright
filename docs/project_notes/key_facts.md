@@ -534,7 +534,15 @@ This file tracks important project configuration, constants, and environment det
   is what its answers cost, reused ones included (no usage rows: an operator run has no user).
   `clear` asks afresh (kept answers from before it are not reused). Gemini enforces the answer
   shape; another backend needs `--allow-prompt-json-scout`. Series with no work are not asked.
-  The live path (a new series decided after the pass that stored it) is not built yet.
+- **A new series' order is decided by itself** (ADR-119, GH #300; runbook section 9):
+  `two_phase.enrich_fast` queues `POST /internal/series-order/{series_id}` (enrichment queue, no new
+  setup) for each series of a new book that has no answer, after the commit; the task
+  (`enrichment/new_series_order.py`) claims the row (`order_evidence.asking`, a 300 s lease), asks with no
+  session open through the order report's own request, question and plan, and writes through
+  `series/order.py`. 503 for an outage, given up after 5 redeliveries; any failure leaves the row as it
+  was, and the order report or the next book of the series asks. About 0.02 cents a series, one usage row
+  a call for the reader whose book it was. One `series_order` log line a run. The report lists what it
+  decided (`decided_by_new_series_tasks`) and what waits for the owner (`waiting_from_earlier_runs`).
 - **Hardcover limits** (its docs, read 2026-12-24, not measured): 60 requests a minute,
   5,000 a day on the free plan, shared by the app and every operator tool on the same key.
   The backfill paces at 1.2 s (about 50 of the 60 a minute while it runs) and stops at

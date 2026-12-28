@@ -1269,3 +1269,12 @@ This file tracks work history and ticket references.
   the wanted genres (ADR-114, PR #342). A kind that is rare among exact style matches now appears when
   it is asked for by itself. Beside a common kind ("a funny mystery") it still stays out: the share
   counts both together. The reader-aware Critic is the next step.
+
+### 2026-12-28 - GH #300: a new series gets its order decision by itself (slice 1, last PR)
+- **Status**: In review (branch `feat/300-new-series-order`). No migration, no new cloud setup, no switch.
+- **Description**: The pass that stores a new book queues one task for each of its series with no answer;
+  the task asks the data rule and the scout once and stores what they say, or keeps both answers for the
+  owner (ADR-119). The order report lists what was decided that way.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: Nothing a reader sees changes: no agent reads the flag yet (slice (b)). Runbook
+  `docs/runbooks/series-order.md` section 9.
