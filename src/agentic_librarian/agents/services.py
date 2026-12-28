@@ -321,9 +321,10 @@ def _specialist_schema_failure(
 
 
 def _tell_the_helper(tool: BaseTool, args: dict[str, Any], tool_context: ToolContext) -> None:
-    """The Librarian's ``before_tool_callback`` with ``CHAT_AGENT_BRIEF`` on: the turn's facts go on
-    the request before a specialist gets it (GH #182). ``args`` is ADK's own copy of the call, so
-    the Librarian's history keeps the text it wrote. Returns None, so that the tool runs."""
+    """The Librarian's ``before_tool_callback``: the turn's facts go on the request before a
+    specialist gets it (GH #182), with ``CHAT_AGENT_BRIEF`` off only today's date for the Explorer.
+    ``args`` is ADK's own copy of the call, so the Librarian's history keeps the text it wrote.
+    Returns None, so that the tool runs."""
     if isinstance(tool, AgentTool) and "request" in args:
         args["request"] = brief.with_facts(tool.name, args["request"])
 
@@ -347,7 +348,8 @@ class LibrarianAgent(LlmAgent):
 
     With ``CHAT_GENRE_SEARCH`` on (GH #334) its candidate search takes genres. With
     ``CHAT_AGENT_BRIEF`` on (GH #182) that search and the look-up by title are noted in the turn's
-    brief, and what the specialists are asked carries the brief's facts for them."""
+    brief, and what the specialists are asked carries the brief's facts for them. Whatever the
+    switches, what the Explorer is asked carries today's date."""
 
     def __init__(self, analyst, explorer, critic):
         if switches.genre_search_on():
@@ -357,11 +359,11 @@ class LibrarianAgent(LlmAgent):
             instruction = ADK_LIBRARIAN_INSTRUCTION
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         look_up_tool = FunctionTool(make_async_tool(enrich_and_persist_work))
-        around_tools: dict[str, Any] = {}
+        around_tools: dict[str, Any] = {"before_tool_callback": _tell_the_helper}
         if switches.agent_brief_on():
             candidates_tool = _wrapped(candidates_tool, brief.librarians_search)
             look_up_tool = _wrapped(look_up_tool, brief.librarians_look_up)
-            around_tools = {"before_tool_callback": _tell_the_helper, "after_tool_callback": _note_the_answer}
+            around_tools["after_tool_callback"] = _note_the_answer
         super().__init__(
             model=(
                 _interactions_gemini(model_for("librarian"))

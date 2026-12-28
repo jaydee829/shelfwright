@@ -27,6 +27,10 @@ one the catalog holds.
 
 And, with CHAT_AGENT_BRIEF on, it carries the turn's brief (GH #182, chat/brief.py): what the
 helper agents are told by code. None in every other turn.
+
+And it carries the turn's date, the reader's own when their browser named its time zone
+(core/reader_date.py): the Explorer is told the day the Librarian was told, and the history tools
+go by it, also in a turn that runs past midnight.
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from datetime import date
 from typing import TYPE_CHECKING, NamedTuple
 from uuid import UUID
 
@@ -67,6 +72,7 @@ class FoundBook(NamedTuple):
 current_found_books: ContextVar[list[FoundBook] | None] = ContextVar("current_found_books", default=None)
 # Shared by reference as well: the Librarian's tools and callbacks fill it, the Critic's read it.
 current_brief: ContextVar[Brief | None] = ContextVar("current_brief", default=None)
+current_today: ContextVar[date | None] = ContextVar("current_today", default=None)
 
 
 @contextmanager
@@ -75,6 +81,7 @@ def as_turn(
     turn_id: UUID | None,
     reader_message: str | None = None,
     brief: Brief | None = None,
+    today: date | None = None,
 ) -> Iterator[None]:
     """Run a block as one chat turn of one conversation.
 
@@ -83,6 +90,7 @@ def as_turn(
         turn_id: The turn's id.
         reader_message: The reader's own text of this turn, without the app note.
         brief: The turn's brief; None when the turn keeps none.
+        today: The turn's date; None leaves `get_today` to the clock.
     """
     conversation_token = current_conversation_id.set(conversation_id)
     turn_token = current_turn_id.set(turn_id)
@@ -90,9 +98,11 @@ def as_turn(
     moves_token = current_pending_moves.set({})
     found_token = current_found_books.set([])
     brief_token = current_brief.set(brief)
+    today_token = current_today.set(today)
     try:
         yield
     finally:
+        current_today.reset(today_token)
         current_brief.reset(brief_token)
         current_found_books.reset(found_token)
         current_pending_moves.reset(moves_token)
@@ -109,6 +119,15 @@ def get_turn() -> tuple[UUID | None, UUID | None]:
 def get_reader_message() -> str | None:
     """The reader's own text of the running turn; None outside a turn or when not given."""
     return current_reader_message.get()
+
+
+def get_today() -> date:
+    """What "today" is to the agents and to the history tools: the running turn's date, or the
+    server's outside a turn (in production the UTC one).
+
+    One function for both, so that the tools never call the day the Librarian was told the future.
+    """
+    return current_today.get() or date.today()
 
 
 def pending_moves() -> dict[UUID, int | None] | None:

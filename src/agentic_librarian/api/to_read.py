@@ -213,7 +213,7 @@ def _format(value: Any) -> str | None:
     return normalized
 
 
-def _latest_today() -> date:
+def latest_today() -> date:
     """The latest calendar date it can be anywhere right now. The server runs in UTC and a
     reader east of it is already on tomorrow's date for part of every day; judging "the
     future" by the server's own date would refuse their honest "finished today"."""
@@ -389,7 +389,7 @@ def finish(
             raise _http(service.InvalidTransition(entry.state))
         work_id, entry_format = entry.work_id, entry.format
 
-    completed, rating, fmt = _resolve_finish(req, entry_format, _latest_today())
+    completed, rating, fmt = _resolve_finish(req, entry_format, latest_today())
 
     with as_user(user.id):
         event = two_phase.add_read_event(work_id, completed=completed, rating=rating, notes=None, fmt=fmt)

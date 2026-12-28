@@ -28,6 +28,7 @@ from test.reader_profile_fakes import (
     dana,
     days_ago,
     inputs,
+    without_marks,
 )
 
 DAY = date(2026, 6, 1)
@@ -653,7 +654,7 @@ def test_a_reader_who_rates_everything_1_or_2_has_the_2s_as_their_better_books()
     # Baseline 1.5: a 2 is half a star above it, a 1 half a star below.
     assert profile["tropes"] == [
         {"trope": "Cozy", "books": 10, "liked": 10, "rated_low": 0},
-        {"trope": "Grimdark", "books": 10, "liked": 0, "rated_low": 10},
+        {"trope": "Grimdark", "books": 10, "liked": 0, "rated_low": 10, "disliked": True},
     ]
 
 
@@ -708,9 +709,11 @@ def _strings(value: object) -> list[str]:
     return []
 
 
-def test_the_profile_holds_one_trope_list_and_only_names_and_counts():
+def test_the_profile_holds_one_trope_list_and_only_names_counts_and_marks():
     reader = dana()
-    profile = ranking.build_profile(inputs(reader))
+    whole = ranking.build_profile(inputs(reader))
+    assert [t["disliked"] for t in whole["tropes"] + whole["style"]["tags"] if "disliked" in t] == [True] * 2
+    profile = without_marks(whole)
     assert list(profile) == ["books_read", "books_rated", "basis", "tropes", "genres", "style"]
     assert list(profile["style"]) == ["books_tagged", "usual", "tags"]
     assert all(list(t) == ["trope", "books", "liked", "rated_low"] for t in profile["tropes"])

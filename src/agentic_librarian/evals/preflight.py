@@ -260,6 +260,11 @@ def _profile_problem(tool: str, profile: object) -> str | None:
     return None if profile.get("tropes") else f"{tool} returned no trope"
 
 
+def _marked(entry: dict[str, Any], text: str) -> str:
+    """``text`` when the profile marks the entry as disliked (GH #344), nothing otherwise."""
+    return text if entry.get("disliked") else ""
+
+
 def _rated_genre_lines(profile: dict[str, Any], wanted: Sequence[str]) -> tuple[list[str], list[str]]:
     """The genres of a profile that rates them, as lines, and what is wrong with them."""
     tropes, genres = profile.get("tropes") or [], profile.get("genres") or []
@@ -272,7 +277,7 @@ def _rated_genre_lines(profile: dict[str, Any], wanted: Sequence[str]) -> tuple[
         return lines, [f"{RATED_TOOL} did not rate its genres"]
     lines += [
         f"    {n}. {_plain(entry['genre'])} ({entry['books']} books, {entry['liked']} liked,"
-        f" {entry['rated_low']} rated low)"
+        f" {entry['rated_low']} rated low{_marked(entry, ', marked as disliked')})"
         for n, entry in enumerate(genres, start=1)
     ]
     # What the Analyst's instruction tells it to choose from when the request leaves the kind open.
@@ -354,7 +359,7 @@ def taste_lines(
         tropes = profile.get("tropes") or []
         lines.extend(
             f"    {n}. {_plain(entry.get('trope'))} ({entry.get('books')} books, {entry.get('liked')} liked,"
-            f" {entry.get('rated_low')} rated low)"
+            f" {entry.get('rated_low')} rated low{_marked(entry, ', marked as disliked')})"
             for n, entry in enumerate(tropes, start=1)
         )
         genres = profile.get("genres") or []
@@ -363,7 +368,9 @@ def taste_lines(
         )
         style = profile.get("style") or {}
         usual = ", ".join(f"{_plain(field)} {_plain(tag)}" for field, tag in (style.get("usual") or {}).items())
-        tags = ", ".join(_plain(tag.get("tag")) for tag in style.get("tags") or [])
+        tags = ", ".join(
+            _plain(tag.get("tag")) + _marked(tag, " (marked as disliked)") for tag in style.get("tags") or []
+        )
         lines.append(
             f"    style: {style.get('books_tagged')} books tagged; usual {usual or 'none'}; tags {tags or 'none'}"
         )
