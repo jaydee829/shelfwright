@@ -1235,20 +1235,22 @@ def update_reading_status(
             return f"Error: format must be one of {FORMAT_CHOICES}; got {format!r}."
 
     # date resolution (GH #112): date_completed > year (Jan 1 convention) > today-fallback.
+    # "Today" is the turn's, the day the Librarian was told: the reader's own when it is known.
+    today = turn_context.get_today()
     assumed_today = False
-    completed = date.today()
+    completed = today
     if canonical == "read":
         if date_completed is not None:
             try:
                 completed = date.fromisoformat(str(date_completed))
             except ValueError:
                 return f"Error: date_completed must be ISO YYYY-MM-DD; got {date_completed!r}."
-            if completed > date.today():
+            if completed > today:
                 return f"Error: date_completed {completed.isoformat()} is in the future."
         elif year is not None:
             finished_in = _as_year(year)
-            if finished_in is None or not 1900 <= finished_in <= date.today().year:
-                return f"Error: year must be between 1900 and {date.today().year}; got {year!r}."
+            if finished_in is None or not 1900 <= finished_in <= today.year:
+                return f"Error: year must be between 1900 and {today.year}; got {year!r}."
             completed = date(finished_in, 1, 1)  # convention: unknown month/day -> Jan 1 (documented)
         else:
             assumed_today = True
@@ -1324,14 +1326,15 @@ def add_book_to_history(
         return "Error: title must be a non-empty string of at most 500 characters."
     if not _valid_name(author):
         return "Error: author must be a non-empty string of at most 500 characters."
+    today = turn_context.get_today()  # the day the Librarian was told, as in update_reading_status
     if date_completed is None:
-        completed = date.today()
+        completed = today
     else:
         try:
             completed = date.fromisoformat(str(date_completed))
         except ValueError:
             return f"Error: date_completed must be ISO YYYY-MM-DD; got {date_completed!r}."
-        if completed > date.today():
+        if completed > today:
             return f"Error: date_completed {completed.isoformat()} is in the future."
     # bool is an int subclass — reject it explicitly so rating=True can't slip in as 1.
     if rating is not None and (isinstance(rating, bool) or not isinstance(rating, int) or not 1 <= rating <= 5):
