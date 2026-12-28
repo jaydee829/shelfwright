@@ -1,8 +1,8 @@
 """The reader profile with rated genres, for genre search (GH #334).
 
 Without `rated_genres` the profile is main's: the made-up `rare_kind` reader's was taken from
-main at 12150a2 before this was built and is compared whole, and Dana's is
-`test_reader_profile_ranking.py`'s.
+main at 12150a2 before this was built and is compared whole, apart from the marks that came after
+it (GH #344, `test_reader_profile_dislikes.py`), and Dana's is `test_reader_profile_ranking.py`'s.
 """
 
 from __future__ import annotations
@@ -20,7 +20,15 @@ from agentic_librarian.core.user_context import as_user, current_user_id
 from agentic_librarian.mcp import server
 from agentic_librarian.reader_profile import ranking, reads
 from agentic_librarian.reader_profile.ranking import Catalog, ProfileInputs, build_profile
-from test.reader_profile_fakes import DANA_PROFILE, SCALE_FIELDS, TAG_FIELDS, dana, inputs, rare_kind
+from test.reader_profile_fakes import (
+    DANA_PROFILE,
+    SCALE_FIELDS,
+    TAG_FIELDS,
+    dana,
+    inputs,
+    rare_kind,
+    without_marks,
+)
 
 BEFORE = Path(__file__).resolve().parents[1] / "data" / "reader_profile" / "rare_kind_profile_before_genres.json"
 READER = UUID("00000000-0000-4000-8000-0000000000a1")
@@ -35,7 +43,7 @@ def _size(profile: dict) -> int:
 
 def test_the_profile_without_rated_genres_is_the_one_main_builds() -> None:
     before = json.loads(BEFORE.read_text(encoding="utf-8"))
-    built = build_profile(inputs(rare_kind()))
+    built = without_marks(build_profile(inputs(rare_kind())))
     assert built == before
     # Equal as dicts could still differ in order, which the model reads.
     assert json.dumps(built) == json.dumps(before)
@@ -50,26 +58,26 @@ def test_the_rare_kind_readers_genres_are_ranked_and_rated_and_every_trope_stays
 
     assert rated["genres"] == [
         {"genre": "History", "books": 21, "liked": 19, "rated_low": 1},
-        {"genre": "Adventure", "books": 26, "liked": 3, "rated_low": 20},
+        {"genre": "Adventure", "books": 26, "liked": 3, "rated_low": 20, "disliked": True},
         {"genre": "War", "books": 20, "liked": 6, "rated_low": 13},
-        {"genre": "Fantasy", "books": 28, "liked": 0, "rated_low": 24},
-        {"genre": "Science Fiction", "books": 27, "liked": 0, "rated_low": 23},
-        {"genre": "Space", "books": 19, "liked": 0, "rated_low": 16},
+        {"genre": "Fantasy", "books": 28, "liked": 0, "rated_low": 24, "disliked": True},
+        {"genre": "Science Fiction", "books": 27, "liked": 0, "rated_low": 23, "disliked": True},
+        {"genre": "Space", "books": 19, "liked": 0, "rated_low": 16, "disliked": True},
         {"genre": "Nonfiction", "books": 7, "liked": 7, "rated_low": 0},
-        {"genre": "Young Adult", "books": 12, "liked": 1, "rated_low": 10},
+        {"genre": "Young Adult", "books": 12, "liked": 1, "rated_low": 10, "disliked": True},
     ]
     assert len(rated["tropes"]) == 15
     # Only the genres differ: the larger cap leaves every other list as long as it was.
     assert {k: v for k, v in rated.items() if k != "genres"} == {k: v for k, v in plain.items() if k != "genres"}
-    assert ranking.MAX_PROFILE_CHARS < _size(rated) <= ranking.MAX_RATED_GENRES_PROFILE_CHARS
+    assert ranking.MAX_PROFILE_CHARS < _size(without_marks(rated)) <= ranking.MAX_RATED_GENRES_PROFILE_CHARS
 
 
 def test_genres_are_ranked_as_tropes_are_but_not_against_the_catalog() -> None:
     """Dana: Mystery on 38 books, 9 liked; Fantasy on 31, 6 liked; Romance on 22, 16 rated low."""
     genres = build_profile(inputs(dana()), rated_genres=True)["genres"]
     assert [entry["genre"] for entry in genres] == ["Mystery", "Fantasy", "Romance"]
-    assert all(list(entry) == ["genre", "books", "liked", "rated_low"] for entry in genres)
-    assert genres[2] == {"genre": "Romance", "books": 22, "liked": 2, "rated_low": 16}
+    assert all(list(entry) == ["genre", "books", "liked", "rated_low"] for entry in genres[:2])
+    assert genres[2] == {"genre": "Romance", "books": 22, "liked": 2, "rated_low": 16, "disliked": True}
 
 
 def _one_genre_each(genres_by_book: dict) -> ProfileInputs:
@@ -112,7 +120,7 @@ def test_the_tool_with_genres_returns_the_rated_genres_and_the_plain_one_does_no
     with as_user(READER):
         rated, plain = server.get_reader_profile_with_genres(), server.get_reader_profile()
     assert rated == build_profile(inputs(rare_kind()), rated_genres=True)
-    assert json.dumps(plain) == json.dumps(json.loads(BEFORE.read_text(encoding="utf-8")))
+    assert json.dumps(plain) == json.dumps(build_profile(inputs(rare_kind())))
     read_as.get_session.return_value.__enter__.return_value.commit.assert_not_called()
 
 

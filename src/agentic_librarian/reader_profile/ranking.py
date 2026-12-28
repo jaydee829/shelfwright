@@ -20,11 +20,17 @@ Items on two or more books come first, by score; items on a single book come aft
 score. Nothing is removed because of a rating: a low average only moves an item down, and its
 entry shows the counts (on N books, M liked, K rated low).
 
+An entry the reader read but did not enjoy is marked ``disliked`` (``is_disliked``). The counts
+alone cannot say it (GH #344, ADR-117): the baseline is the reader's own average, so whatever they
+read most has many books under it, however content they are. Its average rating must be low too,
+against the baseline and against everything the reader rated.
+
 What this does not do, named so nobody assumes otherwise:
 
 * It cannot say "this reader liked nothing": ratings are read against each other.
 * The baseline moves with the last 50 books, so an old rating is measured against today's
-  baseline, not the one of its time.
+  baseline, not the one of its time. For a reader who has become more generous, a kind they read
+  little of since can be marked as disliked for it.
 * Books that share a finish date at the edge of the 50 are taken in the order of their keys:
   stable from call to call, but arbitrary.
 * Style tags are not compared with the catalog, so a tag most books carry ranks high for
@@ -58,6 +64,11 @@ MAX_TROPES = 15
 MAX_GENRES = 6
 MAX_STYLE_TAGS = 8
 STYLE_MIN_BOOKS = 5
+# A dislike (``is_disliked``) rests on at least this many books, the least a style tag is listed on.
+DISLIKE_MIN_BOOKS = STYLE_MIN_BOOKS
+# "About half" of an item's books rated low. 13 rated low and 2 liked of 28 is a dislike, which a
+# limit at exactly half would miss.
+ABOUT_HALF = 0.4
 SCALE_MIN_WEIGHT_SHARE = 0.5
 # About 600 tokens, read once per Analyst run.
 MAX_PROFILE_CHARS = 2400
@@ -114,6 +125,7 @@ class RankedItem:
         unusual: The reader's share of books with it over the catalog's share; the reader's
             share alone when nothing was compared.
         rating: The average rating modifier of its books; 1 when none is rated.
+        stars: The average of the ratings its books have; None when none is rated.
     """
 
     name: str
@@ -122,6 +134,7 @@ class RankedItem:
     rated_low: int
     unusual: float
     rating: float
+    stars: float | None = None
 
     @property
     def score(self) -> float:
@@ -200,6 +213,16 @@ def baseline(books: Mapping[Hashable, Book], window: int = BASELINE_WINDOW) -> f
     return sum(UNRATED_STARS if book.rating is None else book.rating for _, book in recent) / len(recent)
 
 
+def average_rating(books: Mapping[Hashable, Book]) -> float:
+    """The average of every rating the reader gave, however long ago; 3 when they gave none.
+
+    Unlike ``baseline`` it leaves unrated books out. Counted as 3 stars, a few hundred imported
+    without a rating would pull it down until hardly any kind could average under it.
+    """
+    ratings = [book.rating for book in books.values() if book.rating is not None]
+    return sum(ratings) / len(ratings) if ratings else float(UNRATED_STARS)
+
+
 def rating_modifier(rating: int | None, baseline: float) -> float:
     """How much one book counts: its rating over the baseline, and 1 when it is unrated."""
     return 1.0 if rating is None else rating / baseline
@@ -216,11 +239,53 @@ def is_liked(rating: int | None, baseline: float) -> bool:
     return rating >= baseline + LIKED_MARGIN or (rating == TOP_RATING and rating > baseline)
 
 
-def is_rated_low(rating: int | None, baseline: float) -> bool:
-    """Whether a rating is clearly below the reader's baseline (the mirror of ``is_liked``)."""
+def is_rated_low(rating: float | None, baseline: float) -> bool:
+    """Whether a rating, or an average of ratings, is clearly below the reader's baseline (the
+    mirror of ``is_liked``)."""
     if rating is None:
         return False
     return rating <= baseline - LIKED_MARGIN or (rating == BOTTOM_RATING and rating < baseline)
+
+
+def _average_is_low(average: float, usual: float) -> bool:
+    """``is_rated_low`` for a computed average, whose last bits are a rounding error.
+
+    Without the rounding an average of all 1-star books, and without the allowance one at exactly
+    half a star under ``usual``, would be low or not by the last bit of a division. An average of
+    whole ratings is never this near the line without being on it, short of thousands of books.
+    """
+    return is_rated_low(round(average, 6), usual + 1e-6)
+
+
+def is_disliked(item: RankedItem, baseline: float, overall: float) -> bool:
+    """Whether the reader read an item's books but did not enjoy them.
+
+    On ``DISLIKE_MIN_BOOKS`` books or more, with more of them rated low than liked, about half of
+    them or more rated low, and an average rating that is half a star or more under the reader's
+    own, or exactly 1 star and under it at all. The average must be that low twice:
+
+    * against ``baseline``, with an unrated book counted at the baseline;
+    * against ``overall``, by its ratings alone. The baseline is of the last 50 books and the item
+      of all of its books, so by the first alone a reader who has become more generous would have
+      the kind they always read held against them, for its old ratings. Against everything they
+      rated, a kind that is over seven eighths of it can never be half a star low.
+
+    This is the one definition of a dislike. It says nothing for a reader whose profile does not
+    rest on ratings (``basis``), which the caller checks.
+
+    Args:
+        item: The item, as ``rank_items`` counted it against ``baseline``.
+        baseline: The reader's baseline.
+        overall: The average of all their ratings (``average_rating``).
+    """
+    return (
+        item.books >= DISLIKE_MIN_BOOKS
+        and item.rated_low > item.liked
+        and item.rated_low >= ABOUT_HALF * item.books
+        and _average_is_low(item.rating * baseline, baseline)
+        and item.stars is not None
+        and _average_is_low(item.stars, overall)
+    )
 
 
 def rank_items(
@@ -256,6 +321,7 @@ def rank_items(
         if not ratings:
             continue
         count = len(ratings)
+        given = [rating for rating in ratings if rating is not None]
         # Add-one smoothing, as today: a trope the catalog barely has cannot divide by almost
         # nothing. With no catalog the reader's share stands as it is.
         catalog_share = 1.0 if catalog is None else (catalog.counts.get(name, 0) + 1) / (catalog.books + 1)
@@ -268,6 +334,7 @@ def rank_items(
                 unusual=(count / population) / catalog_share,
                 # fsum: the same books in another order must give the same score to the last bit.
                 rating=math.fsum(rating_modifier(r, baseline) for r in ratings) / count,
+                stars=sum(given) / len(given) if given else None,
             )
         )
     ranked.sort(key=lambda item: (item.books < ESTABLISHED_MIN_BOOKS, -item.score, -item.books, item.name))
@@ -338,6 +405,16 @@ def _entry(key: str, item: RankedItem) -> dict:
     return {key: item.name, "books": item.books, "liked": item.liked, "rated_low": item.rated_low}
 
 
+def _mark_dislikes(
+    entries: Iterable[dict], key: str, ranked: Iterable[RankedItem], baseline: float, overall: float
+) -> None:
+    """Add ``"disliked": True`` to each entry whose item is one; the others get nothing."""
+    names = {item.name for item in ranked if is_disliked(item, baseline, overall)}
+    for entry in entries:
+        if entry[key] in names:
+            entry["disliked"] = True
+
+
 def _size(profile: Mapping) -> int:
     return len(json.dumps(profile, ensure_ascii=False))
 
@@ -374,7 +451,7 @@ def cap_size(profile: Mapping, max_chars: int = MAX_PROFILE_CHARS) -> dict:
 
 def _rated_genres(
     genres_by_book: Mapping[Hashable, Iterable[object] | None], books: Mapping[Hashable, Book], baseline: float
-) -> list[dict]:
+) -> list[RankedItem]:
     """The reader's genres, ranked and counted like tropes but not compared with the catalog.
 
     Compared with it, tags the catalog barely has would come first (GH #334). A genre read
@@ -385,12 +462,12 @@ def _rated_genres(
         for genre in genres or ():
             if _usable(genre) and genre.strip():
                 carriers.setdefault(genre, set()).add(book)
-    ranked = rank_items(carriers, books, baseline, population=len(books))
-    return [_entry("genre", item) for item in ranked[:MAX_RATED_GENRES]]
+    return rank_items(carriers, books, baseline, population=len(books))
 
 
 def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
-    """The reader's profile: names and counts only, at most ``MAX_PROFILE_CHARS`` characters.
+    """The reader's profile: names and counts only, at most ``MAX_PROFILE_CHARS`` characters
+    before its marks.
 
     Args:
         inputs: What the tool's queries returned. Anything about a book that is not in the
@@ -403,7 +480,10 @@ def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
         ``books_read``, ``books_rated``, ``basis``, ``tropes`` (at most 15, ranked),
         ``genres`` (at most 6, by count) and ``style``: ``books_tagged``, ``usual`` (the
         usual tag per scale) and ``tags`` (at most 8 other tags on five or more books,
-        ranked like tropes over the tagged books). No title, author or date.
+        ranked like tropes over the tagged books). No title, author or date. When ``basis`` is
+        ``ratings``, an entry with counts that the reader did not enjoy also has ``disliked``:
+        True (``is_disliked``). The marks are added after the size cap, 18 characters each, so
+        that no entry is dropped for one.
     """
     books = collapse_reads(inputs.reads)
     base = baseline(books)
@@ -416,8 +496,10 @@ def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
     tropes = rank_items(trope_carriers, books, base, population=len(books), catalog=inputs.catalog)
 
     genres_by_book = {b: g for b, g in inputs.genres_by_book.items() if b in books}
+    ranked_genres: list[RankedItem] = []
     if rated_genres:
-        genres = _rated_genres(genres_by_book, books, base)
+        ranked_genres = _rated_genres(genres_by_book, books, base)
+        genres = [_entry("genre", item) for item in ranked_genres[:MAX_RATED_GENRES]]
     else:
         counted = [(genre, count) for genre, count in genre_counts(genres_by_book) if _usable(genre)]
         genres = [{"genre": genre, "books": count} for genre, count in counted[:MAX_GENRES]]
@@ -432,7 +514,7 @@ def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
     listed = {tag: on for tag, on in tag_carriers.items() if len(on) >= STYLE_MIN_BOOKS}
     tags = rank_items(listed, books, base, population=len(styled))
 
-    return cap_size(
+    profile = cap_size(
         {
             "books_read": len(books),
             "books_rated": rated,
@@ -447,6 +529,12 @@ def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
         },
         MAX_RATED_GENRES_PROFILE_CHARS if rated_genres else MAX_PROFILE_CHARS,
     )
+    if profile["basis"] == BASIS_RATINGS:
+        overall = average_rating(books)
+        _mark_dislikes(profile["tropes"], "trope", tropes, base, overall)
+        _mark_dislikes(profile["genres"], "genre", ranked_genres, base, overall)
+        _mark_dislikes(profile["style"]["tags"], "tag", tags, base, overall)
+    return profile
 
 
 def _usable(name: object) -> bool:
