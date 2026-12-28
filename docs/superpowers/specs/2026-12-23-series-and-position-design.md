@@ -1085,6 +1085,10 @@ the same.
 
 Same author, same series, same position means the same book.
 
+> **As built (2026-12-28, ADR-120).** Both parts as written below. For a new lookup more is refused than the
+> two facts ask: a set, an excerpt, an adaptation, a part, a title that numbers itself as another volume, and
+> past volume 1 the series' own name, each of which Hardcover's lists of titles also hold.
+
 **For works already in the catalog: a report, never an automatic merge.** The works-merge
 plan gains a report-only class, like its fuzzy-title class [V `dedup_backfill.py:966-990`]:
 two works that share an Author-credited author (PR #295's fold) and are linked to the same

@@ -14,7 +14,7 @@ The schema before the migration is test_series_pre_migration_db.py's."""
 from __future__ import annotations
 
 import importlib.util
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -22,7 +22,8 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy import insert, text
 
-from agentic_librarian.db.models import Author, Edition, Work, WorkContributor
+from agentic_librarian.core.user_context import DEFAULT_USER_ID
+from agentic_librarian.db.models import Author, Edition, ReadingHistory, ToRead, Work, WorkContributor
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import dedup_backfill as db_
 from agentic_librarian.series import service
@@ -408,3 +409,119 @@ def test_a_position_conflict_that_appears_after_the_review_merges_nothing(manage
     assert (applied["delete_work"], applied["move_series_link"]) == (0, 0)
     assert applied["skipped_stale"] == len(reviewed)
     assert _snapshot(manager) == changed
+
+
+# --- one book under two titles (GH #300, "Slice (a): identity") ---------------------------------------------
+
+
+def _seed_two_titles(manager: DatabaseManager) -> dict[str, UUID]:
+    """One book stored under its two titles, each copy at number 1 of the series. The reader has read
+    one copy and wants to read the other, which is what the duplicate costs them."""
+    with manager.get_session() as session:
+        author = Author(name="Ben Aaronovitch")
+        riot = Work(title="Midnight Riot", deep_enriched_at=datetime(2026, 6, 12, tzinfo=UTC))
+        rivers = Work(title="Rivers of London")
+        session.add_all([author, riot, rivers])
+        session.flush()
+        ebook, audiobook = Edition(work_id=riot.id, format="ebook"), Edition(work_id=rivers.id, format="audiobook")
+        session.add_all(
+            [
+                WorkContributor(work_id=riot.id, author_id=author.id, role="Author"),
+                WorkContributor(work_id=rivers.id, author_id=author.id, role="Author"),
+                ebook,
+                audiobook,
+            ]
+        )
+        session.flush()
+        session.add_all(
+            [
+                ReadingHistory(edition_id=audiobook.id, user_id=DEFAULT_USER_ID, date_completed=date(2024, 5, 1)),
+                ToRead(user_id=DEFAULT_USER_ID, work_id=rivers.id, source="reader", state="saved"),
+            ]
+        )
+        ids = {"riot": riot.id, "rivers": rivers.id, "series": uuid4(), "audiobook": audiobook.id}
+        session.execute(
+            insert(service.SERIES).values(
+                id=ids["series"], name="Rivers of London", match_key="rivers of london", hardcover_series_id=2002
+            )
+        )
+    _link(manager, ids["riot"], ids["series"], 1)
+    _link(manager, ids["rivers"], ids["series"], 1)
+    return ids
+
+
+def _readers_rows(manager: DatabaseManager) -> dict[str, list[tuple]]:
+    with manager.engine.connect() as connection:
+        return {
+            "reads": [tuple(r) for r in connection.execute(text("SELECT edition_id, date_completed FROM reading_history"))],
+            "wishes": [tuple(r) for r in connection.execute(text("SELECT work_id, state FROM to_read"))],
+            "feed": [tuple(r) for r in connection.execute(text("SELECT work_id_a, work_id_b, source FROM detected_duplicates"))],
+        }  # fmt: skip
+
+
+def test_one_book_under_two_titles_is_listed_then_promoted_then_merged(manager, reports, capsys):
+    """The owner's whole path. Listed: nothing is applied. Promoted: the report from before the
+    promotion is refused. Then the normal dry run and apply merge the pair."""
+    ids = _seed_two_titles(manager)
+    riot, rivers = ids["riot"], ids["rivers"]
+    seeded, readers = _snapshot(manager), _readers_rows(manager)
+    first, second = sorted((riot, rivers), key=str)
+
+    listed_path, out, plan = _dry_run(reports, capsys)
+
+    assert {name: n for name, n in _counts(plan, "summary:").items() if n} == {"works_same_series_position": 1}
+    why = (
+        f"    why: {first} + {second}: works_same_series_position (both #1 of 'Rivers of London' "
+        "[hardcover / hardcover]; author 'Ben Aaronovitch')"
+    )
+    assert why in plan.splitlines() and why in out.splitlines()
+    assert db_.parse_works_merge_report(plan) == set()
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", listed_path]) == 0
+    assert not any(_counts(capsys.readouterr().out, "applied:").values())
+    assert (_snapshot(manager), _readers_rows(manager)) == (seeded, readers)
+
+    assert clean_catalog.main(["--promote-pair", str(riot), str(rivers), "--yes"]) == 0
+    promoted = _readers_rows(manager)
+    assert promoted == {**readers, "feed": [(riot, rivers, "operator")]}
+    capsys.readouterr()
+    # What the owner reviewed did not hold this merge.
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", listed_path]) == 1
+    assert f"  delete_work:{rivers}" in capsys.readouterr().out.splitlines()
+    assert (_snapshot(manager), _readers_rows(manager)) == (seeded, promoted)
+
+    printed_path, _out, plan = _dry_run(reports, capsys)
+    assert {name: n for name, n in _counts(plan, "summary:").items() if n} == {"works_detected_duplicates": 1}
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", printed_path]) == 0
+    applied = _counts(capsys.readouterr().out, "applied:")
+
+    assert (applied["delete_work"], applied["drop_series_link"], applied["skipped_stale"]) == (1, 1, 0)
+    after = _snapshot(manager)
+    assert after["works"] == {(riot, "Midnight Riot")}
+    assert {(row[1], row[2]) for row in after["editions"]} == {(riot, "ebook"), (riot, "audiobook")}
+    assert after["work_series"] == {row for row in seeded["work_series"] if row[0] == riot}
+    assert after["series"] == seeded["series"]
+    assert _readers_rows(manager) == {
+        "reads": [(ids["audiobook"], date(2024, 5, 1))],
+        "wishes": [(riot, "saved")],
+        "feed": [],
+    }
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param("UPDATE work_series SET position = 1.5, position_text = '1.5'", id="novellas at a half position"),
+        pytest.param("UPDATE work_series SET position_end = 3, is_compilation = true", id="omnibuses"),
+        pytest.param("UPDATE work_series SET position = 2 WHERE work_id = :rivers", id="two volumes"),
+        pytest.param("DELETE FROM work_series WHERE work_id = :rivers", id="one is in no series"),
+        pytest.param("UPDATE work_contributors SET role = 'Narrator' WHERE work_id = :rivers", id="no shared author"),
+    ],
+)
+def test_works_that_are_not_at_one_main_volume_are_not_listed(manager, reports, capsys, change):
+    ids = _seed_two_titles(manager)
+    with manager.engine.begin() as connection:
+        connection.execute(text(change), {"rivers": ids["rivers"]} if ":rivers" in change else {})
+
+    _path, _out, plan = _dry_run(reports, capsys)
+
+    assert not any(_counts(plan, "summary:").values())

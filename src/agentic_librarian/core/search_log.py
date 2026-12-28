@@ -27,6 +27,11 @@ Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse
 * ``series_order`` (INFO), one per run of a new series' order question (GH #300, ADR-119): the
   series id, the status (enrichment/new_series_order.py names them; ``gave_up`` when the
   endpoint will not run the task again) and, where there is one, the reason. No reader.
+* ``work_reused`` (INFO), one per lookup answered with a work the catalog holds under another
+  title of the same book (GH #300, ADR-120; enrichment/same_volume.py). It is how a wrong one
+  is found afterwards (docs/runbooks/works-merge.md, section 5): the work and its title, the
+  series and position both facts met on, and Hardcover's id and title of the record found.
+  Never the title that was asked for, nor who asked.
 * ``scout_request_failed`` (WARNING), one per request made through
   ``APIScout._make_request`` that got no usable answer, after the HTTP retries: the
   ``source`` (the scout's class name), the ``kind`` of failure (``scouts/metadata_scout.py``
@@ -40,8 +45,8 @@ Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse
 
 The lines are written directly, not through ``logging``: the app configures no logging, and
 a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
-duplicate nor silence them. Nothing here logs prompt text, query text or reader data; only the
-discard line carries a title, the catalog title of the book being enriched.
+duplicate nor silence them. Nothing here logs prompt text, query text or reader data; the titles in
+the discard line and the reuse line are the catalog's and Hardcover's.
 """
 
 from __future__ import annotations
@@ -56,6 +61,7 @@ MODEL_REROUTED = "gemini_model_rerouted"
 AUDIOBOOK_DISCARDED = "audiobook_answer_discarded_no_search"
 EDITION_COMPLETION = "edition_completion"
 SERIES_ORDER = "series_order"
+WORK_REUSED = "work_reused"
 SCOUT_REQUEST_FAILED = "scout_request_failed"
 
 _write_lock = threading.Lock()
@@ -148,6 +154,43 @@ def log_series_order(*, series_id: object, status: str, reason: str | None = Non
         if reason is not None:
             fields["reason"] = reason
         _emit("INFO", SERIES_ORDER, fields)
+
+
+def log_work_reused(
+    *,
+    work_id: object,
+    title: str,
+    series_id: object,
+    hardcover_series_id: int,
+    position: int,
+    hardcover_book_id: int | None,
+    hardcover_title: str | None,
+) -> None:
+    """Write one ``work_reused`` line. Never raises.
+
+    Args:
+        work_id: The held work the lookup was answered with.
+        title: Its catalog title.
+        series_id: The series row both books are in.
+        hardcover_series_id: That series at Hardcover.
+        position: The main volume both are at.
+        hardcover_book_id: The Hardcover record the book asked for was found as.
+        hardcover_title: That record's title.
+    """
+    with contextlib.suppress(Exception):  # the line must not fail the lookup it describes
+        _emit(
+            "INFO",
+            WORK_REUSED,
+            {
+                "work_id": str(work_id),
+                "title": title,
+                "series_id": str(series_id),
+                "hardcover_series_id": hardcover_series_id,
+                "position": position,
+                "hardcover_book_id": hardcover_book_id,
+                "hardcover_title": hardcover_title,
+            },
+        )
 
 
 def log_scout_request_failed(*, source: str, kind: str, status: int | None) -> None:

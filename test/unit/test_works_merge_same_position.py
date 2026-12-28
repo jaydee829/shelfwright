@@ -1,7 +1,7 @@
 """GH #300 ("Slice (a): identity"): the works-merge plan lists works that sit at the same main
 volume of one series, for the owner to judge. The class is report only: no merge comes of it
-until `--promote-pair`. Pure; the round trip an operator runs is
-test/integration/test_works_merge_same_position_db.py (CI)."""
+until `--promote-pair`. Pure; the round trip an operator runs is in
+test/integration/test_works_merge_series_db.py (CI)."""
 
 from __future__ import annotations
 

@@ -8092,3 +8092,100 @@ both hold ADR-117, so one of them moves to 118.
   whole path, the claim's SQL, two workers, a table locked while the model answers, the report's command line
   after it). Not executed: a real task on the queue (its name and its refusal are from the documentation), a
   real Hardcover request or model call from the task, and the runbook's query.
+
+### ADR-120: One book under two titles: for works already held, the works-merge plan lists those at the same volume of one series and merges none; a new lookup uses the held work only when the place and Hardcover's list of titles agree (2026-12-28)
+
+Numbering: written on top of ADR-119 (PR #353). #354 holds ADR-118; #350 and #351 both hold ADR-117, so one of
+them moves, to 121 or later.
+
+**Context:**
+- GH #300, "Slice (a): identity" of `docs/superpowers/specs/2026-12-23-series-and-position-design.md`, and the
+  owner's settled decision 5: works already in the catalog are listed and he promotes the pairs that are right; a
+  new lookup may use an existing work only when two facts agree.
+- The catalog holds "Midnight Riot" at Rivers of London #1. Asked for "Rivers of London", it made a second work,
+  and the reader's "already read" and "not for me" do not reach a second work.
+- Finding a book by Hardcover's alternative titles alone was built in PR #306 and taken out: three review rounds
+  each found a way for it to attach a request to another book (`bugs.md`, 2026-12-23).
+
+**Decision:**
+- **One definition of "the same place"** (`series/identity.py`): the same main volume (a whole position of 1 or
+  more, one book, no range or compilation) of one series row, and apart in no series the two share. The report,
+  the reuse and the links backfill's `same_position_candidates` use it. The backfill's list differs in two ways:
+  it reads the catalog as its plan would leave it, and it does not count a compilation beside a single volume
+  elsewhere as "apart". The works merge refuses such a pair, so there it would be listed for nothing.
+- **Part 1: `works_same_series_position`** (`etl/dedup_backfill.same_position_pairs`), a report-only class of the
+  works-merge plan. Its works share an Author credit too. It is clustered by itself, holds no plan token, and takes
+  no pair from another class's list; a pair that is merging anyway is not listed. The `why:` line says where each
+  link came from. Two notes: the first-publication years differ; a title names a part of a book.
+- **Part 2: the reuse** (`enrichment/same_volume.py`), asked by `enrich_fast` under the creation lock, after its
+  second look by title and before it stores a new work. Both facts, from one Hardcover record:
+  1. a work by the author asked for is at the same place, by Hardcover's own link on both sides;
+  2. that work's title is one of the record's other titles, in full or without its series label.
+- **What else the list of titles holds is refused** even when the place agrees: a kind-of-book label, a set, an
+  excerpt, an adaptation, a part, a title that numbers itself as another volume, and past volume 1 the series' own
+  name. Each comes from PR #306's faults or from a recorded answer. A refusal means a new work, as before, and a
+  line in part 1's report.
+- **At the same moment.** Two lookups under two titles share no title key, so the place is a creation-lock key
+  too, sorted with the others. The held row is then locked against deletion (`FOR KEY SHARE SKIP LOCKED`): one a
+  works merge is deleting is passed over and not waited for.
+- **Callers.** The answer is the one for any book already held: its id, and not new. The read, its edition in the
+  format read, the To Read entry, the import row (`linked`) and the absent deep pass follow from that.
+  `POST /books` now answers with the stored title when it is another title than the one typed.
+- **Cost.** No request: the search already returns the other titles, and the merge of the records now keeps them
+  (`series_record`). No statement unless the new book has a main volume at Hardcover and such a list.
+- **Every reuse is one `work_reused` log line**: the work, the series and position, and Hardcover's id and title of
+  the record. Not the title asked for, nor who asked. Finding, stopping and undoing a wrong one:
+  `docs/runbooks/works-merge.md`, section 5.
+- **No switch.** Off by default it would never be seen working: no eval case reaches it, and the catalog of
+  2026-12-26 holds no pair it would have joined. It changes no row of the catalog, one wrong case is stopped
+  for good by an operator's link, and a fault in the rule itself needs a corrected rule, not a setting.
+
+**The design's risks, and where each is tested** (`test_series_identity.py`, `test_works_merge_same_position.py`,
+`test_same_volume.py`):
+
+| Risk | For held works | For a new lookup |
+|---|---|---|
+| Two numberings of one series | listed, with each link's source | both links must be Hardcover's |
+| One book split in two | listed, with a note | refused by the title |
+| Novellas at .5 | not a main volume | not a main volume |
+| A compilation | not a main volume | not a main volume |
+| A series and its sub-series | another row | another row |
+| A wrong entry at the source | the owner reads the list | the title is not in the list |
+| Same-named series by two authors | no shared author | another Hardcover id, and no shared author |
+
+**What it finds in the catalog of 2026-12-26** (the local catalog-only snapshot, by the code itself; taken before
+the owner's series rulings): 1,178 works, 956 links at a main volume, **no pair**. One pair is kept out by "apart in
+no series they share": "Ender's Game" and "Earth Unaware", both number 1 of The Enderverse, and 1 and 13 of its
+publication order. They are two books, so the clause is right.
+
+**Alternatives considered:**
+- Hardcover's own book id as the identity: not stored on works (the design's question 10).
+- The record's own title as the second fact: the owner's rule names the alternative titles. Hardcover repeats the
+  own title in that list in 195 of the 207 recorded search results; PR #306 found a fault in taking it by itself
+  ("Mistborn", with "Secret History" as a subtitle).
+- An operator's or a settled label's link as the first fact: the design asks for Hardcover's on both sides, and it
+  is what lets an operator's link stop a wrong reuse.
+- Waiting for a merge that is deleting the held work: the pass runs inside chat turns.
+- Using the lookup's result to add the new title, edition or link to the held work: a lookup that finds a work
+  writes nothing (ADR-104).
+
+**Consequences / residuals (named limits):**
+- Both facts are Hardcover's: a record with another book's place AND its title is believed. So is the record
+  itself, as when a new work is made from it.
+- A set held under the series' name, at number 1 and not marked as a compilation, passes for the first book.
+- The Librarian that asks for "Rivers of London" is given the work titled "Midnight Riot". Presented under the
+  title it asked for, the pick is refused once (`title_mismatch`, ADR-073) with the catalog's title. The
+  reader's having written the other title does not lift `already_read`, and `check_reading_history` and "mark it
+  as read" still do not know the other title.
+- A book Hardcover files in no series, at no whole position, or under a disputed label is never recognised.
+- The lock covers creators that come through `enrich_fast`. A work whose series links could not be stored is not
+  found by its place.
+- After the pass has committed, a merge can still delete the work before the caller writes to it, as for a work
+  found by title: the foreign key refuses the caller's row.
+- The log line is the only trace of a reuse from the web or the chat, for as long as Cloud Logging keeps it (its
+  default is 30 days; this project's setting was not checked). An import keeps the title it asked for
+  (`import_rows.raw_title`).
+- Executed locally: the unit tests, one mutant for each clause of the rules, and the count above. CI only: the SQL,
+  the locks, the callers and the operator's round trip (`test_same_volume_db.py`,
+  `test_works_merge_series_db.py`). Not executed: a live Hardcover answer for a book with two titles, and the
+  runbook's log query.

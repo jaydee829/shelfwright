@@ -88,9 +88,11 @@ def add_book(req: AddBookRequest, user: AuthenticatedUser = Depends(get_current_
         except Exception:  # noqa: BLE001 - enqueue is best-effort; deep pass can be retried later
             logger.exception("deep-enrichment enqueue failed for work %s", work_id)
 
+    # GH #300: the book can be held under another title, and the reader's History shows that one.
+    stored = event.get("title")
     return {
         "work_id": str(work_id),
-        "title": req.title,
+        "title": req.title if not stored or two_phase.title_match(req.title, stored) else stored,
         "read_number": event["read_number"],
         "already_logged": event["already_logged"],
         "pick_resolved": event["pick_resolved"],

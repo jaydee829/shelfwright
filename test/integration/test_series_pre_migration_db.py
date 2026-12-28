@@ -132,7 +132,7 @@ class _FakeManager:
         return dict(self._result)
 
 
-def test_the_fast_pass_adds_a_labelled_book_on_the_pre_migration_schema(pre_migration, monkeypatch):
+def test_the_fast_pass_adds_a_labelled_book_on_the_pre_migration_schema(pre_migration, monkeypatch, caplog):
     """The whole lookup as an import row runs it: scouts (replaced), the series plan, persist."""
     monkeypatch.setattr(two_phase, "db_manager", pre_migration)
     scouted = {
@@ -142,6 +142,11 @@ def test_the_fast_pass_adds_a_labelled_book_on_the_pre_migration_schema(pre_migr
         "moods": [],
         "source_priority": ["HardcoverScout"],
         "series_links": [DISCWORLD],
+        "series_record": {
+            "hardcover_book_id": 1,
+            "title": "Guards! Guards!",
+            "alternative_titles": ["Guards! Guards!"],
+        },
     }
     monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _FakeManager(scouted))
     title = "Guards! Guards! (Discworld, #8)"
@@ -152,6 +157,8 @@ def test_the_fast_pass_adds_a_labelled_book_on_the_pre_migration_schema(pre_migr
     assert _scalar(pre_migration, "SELECT title FROM works") == title
     assert two_phase.enrich_fast("Guards! Guards!", "Terry Pratchett", "ebook") == (work_id, False)
     assert _scalar(pre_migration, "SELECT count(*) FROM works") == 1
+    # The look for a held work under another title asked nothing of tables that are not there.
+    assert "could not be looked for" not in caplog.text
 
 
 def _seed_pair(manager: DatabaseManager) -> tuple:

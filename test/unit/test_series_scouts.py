@@ -370,6 +370,50 @@ def test_the_merge_keeps_hardcovers_links_and_open_librarys_series_and_work_key(
     assert merged["source_priority"] == ["HardcoverScout", "GoogleBooksScout", "OpenLibraryScout"]
 
 
+def test_the_merge_keeps_the_other_titles_of_the_record_the_links_came_from():
+    """The reuse of a held work compares both facts of ONE record (enrichment/same_volume.py)."""
+    merged = _manager(
+        _StubScout(
+            "HardcoverScout",
+            _record(series_links=LINKS, alternative_titles=["Wachen! Wachen!", None, 7], hardcover_book_id=446212),
+        ),
+        _StubScout("OpenLibraryScout", _record(alternative_titles=["Another list"])),
+    ).enrich(TITLE, AUTHOR, format="paperback")
+
+    assert merged["series_record"] == {
+        "hardcover_book_id": 446212,
+        "title": TITLE,
+        "alternative_titles": ["Wachen! Wachen!"],
+    }
+
+
+@pytest.mark.parametrize("links", [None, "Discworld"])
+def test_a_record_not_heard_on_series_leaves_its_other_titles_out(links):
+    record = _record(series_links=links, alternative_titles=["Wachen! Wachen!"], hardcover_book_id=446212)
+
+    assert "series_record" not in _manager(_StubScout("HardcoverScout", record)).enrich(TITLE, AUTHOR)
+
+
+@pytest.mark.parametrize("others", [None, "Wachen! Wachen!"])
+def test_a_record_with_no_usable_list_of_other_titles_has_an_empty_one(others):
+    record = _record(series_links=LINKS, alternative_titles=others)
+
+    merged = _manager(_StubScout("HardcoverScout", record)).enrich(TITLE, AUTHOR)
+
+    assert merged["series_record"] == {"hardcover_book_id": None, "title": TITLE, "alternative_titles": []}
+
+
+def test_the_other_titles_come_with_the_search_and_add_no_request(monkeypatch):
+    search = _search_response()
+    search["data"]["search"]["results"]["hits"][0]["document"]["alternative_titles"] = ["Wachen! Wachen!"]
+    scout, recorder = _hardcover(monkeypatch, search, _book_response(_link(DISCWORLD, 8)))
+
+    merged = _manager(scout).enrich(TITLE, AUTHOR, format="paperback")
+
+    assert merged["series_record"]["alternative_titles"] == ["Wachen! Wachen!"]
+    assert len(recorder.requests) == 2  # the search and the book, as before
+
+
 def test_a_refused_records_series_never_reach_the_row():
     """Another book's record contributes nothing: not its links, not its Open Library series."""
     other = "Men at Arms"
@@ -383,7 +427,7 @@ def test_a_refused_records_series_never_reach_the_row():
     ).enrich(TITLE, AUTHOR, format="paperback")
 
     assert merged["source_priority"] == ["GoogleBooksScout"]
-    assert "series_links" not in merged
+    assert "series_links" not in merged and "series_record" not in merged
     assert "open_library_series" not in merged
     assert "open_library_key" not in merged
 

@@ -1278,3 +1278,10 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/300
 - **Notes**: Nothing a reader sees changes: no agent reads the flag yet (slice (b)). Runbook
   `docs/runbooks/series-order.md` section 9.
+
+### 2026-12-28 - GH #300: one book under two titles (slice (a), identity)
+- **Status**: In review (branch `feat/300-duplicates`, on top of #353). No migration, no new cloud setup, no switch.
+- **Description**: The works-merge plan lists works of one author at the same volume of one series, for the
+  owner to promote; a new lookup uses the held work when the place and Hardcover's other titles agree (ADR-120).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: The local catalog of 2026-12-26 holds no such pair; the count in production is the owner's to run.

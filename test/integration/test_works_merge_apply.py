@@ -664,6 +664,7 @@ def test_beware_shaped_full_e2e_through_apply(db_url):
             "works_lookup_rule_other_label": 0,
             "works_conflict_blocked": 0,
             "works_detected_duplicates": 0,
+            "works_same_series_position": 0,
             "works_fuzzy_report_only": 0,
             "ignored_self_detections": 0,
         }
@@ -759,6 +760,7 @@ def test_fuzzy_only_cluster_never_consumes_tokens_through_apply(db_url):
             "works_lookup_rule_other_label": 0,
             "works_conflict_blocked": 0,
             "works_detected_duplicates": 0,
+            "works_same_series_position": 0,
             "works_fuzzy_report_only": 1,
             "ignored_self_detections": 0,
         }
@@ -1301,6 +1303,7 @@ _NO_CLUSTERS = {
     "works_lookup_rule_other_label": 0,
     "works_conflict_blocked": 0,
     "works_detected_duplicates": 0,
+    "works_same_series_position": 0,
     "works_fuzzy_report_only": 0,
     "ignored_self_detections": 0,
 }
