@@ -363,10 +363,13 @@ def test_on_a_generated_catalog_what_today_drops_for_an_exclusion_is_absent_with
             judged.clear()
             _titles(**arguments)
             found = {catalog.ids[title] for title in _titles(["History"], **arguments)}
-            today, genres = judged
-            assert not today.dropped & set(genres.kept), (limit, angle)
-            shared = today.scores.keys() & genres.scores.keys()
-            assert {w: genres.scores[w] for w in shared} == {w: today.scores[w] for w in shared}
+            # The second pass, where there is one, is over the books that make up the wanted share.
+            today, *passes = judged
+            assert len(passes) in (1, 2)
+            for genres in passes:
+                assert not today.dropped & set(genres.kept), (limit, angle)
+                shared = today.scores.keys() & genres.scores.keys()
+                assert {w: genres.scores[w] for w in shared} == {w: today.scores[w] for w in shared}
             survivors = set(today.kept) - recent
             assert len(found) >= min(limit, len(survivors)), (limit, angle)
             assert not found & (today.dropped | recent), (limit, angle)
@@ -390,6 +393,181 @@ def _spy(monkeypatch: pytest.MonkeyPatch) -> list[_Judged]:
 
     monkeypatch.setattr(server, "_apply_exclusions", recorded)
     return calls
+
+
+# --- at least half of the list from the wanted genres (ADR-114) -------------------------------------------
+
+DRY = {"humor_style": ["Dry"]}
+DRY_AND_FAST = {"humor_style": ["Dry"], "pacing": ["Fast-Paced"]}
+BOTH_STYLES = {"target_styles": ["Dry", "Fast-Paced"]}
+
+
+def _as_built(monkeypatch: pytest.MonkeyPatch, genres: list[str], **arguments: object) -> list[str]:
+    """The list before the share is seen to: the one ADR-112 describes."""
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "WANTED_SHARE", 0.0)
+        return _titles(genres, **arguments)
+
+
+def _full_matches(catalog: Catalog, count: int, links: Sequence[tuple[str, float]] = ()) -> set[str]:
+    """``count`` books outside the genre that carry both styles: distance 0."""
+    titles = {f"Full Match {n}" for n in range(count)}
+    for title in titles:
+        catalog.work(title, links, genres=["Fantasy"], style=DRY_AND_FAST)
+    return titles
+
+
+def test_wanted_books_behind_a_pool_of_full_style_matches_get_half_of_the_list(
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """limit 4 makes the pool 12, and 14 books are at distance 0, which no factor can beat."""
+    full = _full_matches(catalog, 14)
+    history = {f"History {n}" for n in range(3)}
+    for title in history:
+        catalog.work(title, genres=["History"], style=DRY)
+    arguments = {"target_tropes": [], **BOTH_STYLES, "limit": 4}
+
+    as_built = _as_built(monkeypatch, ["History"], **arguments)
+    assert len(as_built) == 4 and set(as_built) <= full
+    rows = server.search_catalog(**arguments, target_genres=["History"]).rows
+
+    assert [row["title"] for row in rows[:2]] == as_built[:2]
+    assert len({row["title"] for row in rows[2:]} & history) == 2
+    assert [row["in_wanted_genres"] for row in rows] == [False, False, True, True]
+    # The search without genres is not touched.
+    assert _titles(**arguments) == as_built
+
+
+def test_the_trope_arm_alone_reads_past_its_pool(catalog: Catalog, monkeypatch: pytest.MonkeyPatch) -> None:
+    catalog.fill_the_nearest(18)
+    catalog.trope("Close", _angle(0.05))
+    for n in range(8):
+        catalog.work(f"Fits {n}", [("Close", 1.0)], genres=["Fantasy"])
+    for title, distance in (("Far", 0.70), ("Nearer", 0.50), ("Near", 0.30)):
+        catalog.trope(f"Trope Of {title}", _angle(distance))
+        catalog.work(title, [(f"Trope Of {title}", 1.0)], genres=["History"])
+
+    as_built = _as_built(monkeypatch, ["History"], limit=2)
+    assert all(title.startswith("Fits") for title in as_built)
+    assert _titles(["History"], limit=2) == [as_built[0], "Near"]
+    assert _titles(["History"], limit=3)[1:] == ["Near", "Nearer"]
+    # Room for all: nobody gives up a place.
+    assert len(_titles(["History"], limit=20)) == 11
+
+
+def test_with_both_arms_each_wanted_book_is_ranked_on_its_better_score(
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog.trope("Close", _angle(0.05))
+    catalog.trope("Middling", _angle(0.40))
+    catalog.trope("Distant", _angle(0.80))
+    _full_matches(catalog, 14, [("Close", 1.0)])
+    catalog.work("By Both", [("Middling", 1.0)], genres=["History"], style=DRY)  # 0.40 and 0.50
+    catalog.work("By Style", [("Distant", 1.0)], genres=["History"], style=DRY)  # 0.80 and 0.50
+    catalog.work("By Trope", [("Distant", 1.0)], genres=["History"])  # 0.80
+    arguments = {**BOTH_STYLES, "limit": 4}
+
+    as_built = _as_built(monkeypatch, ["History"], **arguments)
+    assert all(title.startswith("Full Match") for title in as_built)
+    assert _titles(["History"], **arguments) == [*as_built[:2], "By Both", "By Style"]
+    assert _titles(["History"], **{**arguments, "limit": 6})[3:] == ["By Both", "By Style", "By Trope"]
+
+
+def test_an_exclusion_is_measured_on_the_books_brought_in(catalog: Catalog, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three wanted books past the pool, in the order of their scores; the full matches are clear
+    of both exclusions below."""
+    catalog.trope("Close", -_angle(0.10))
+    catalog.trope("Excluded", _angle(0.20))
+    catalog.trope("Next To It", _angle(0.21))
+    catalog.trope("Opposite", -_angle(0.25))
+    full = _full_matches(catalog, 14, [("Close", 1.0)])
+    catalog.work("Carries It", [("Excluded", 1.0)], genres=["History"])
+    catalog.work("Close To It", [("Next To It", 1.0)], genres=["History"])
+    catalog.work("Clear Of It", [("Opposite", 1.0)], genres=["History"])
+    arguments = {**BOTH_STYLES, "limit": 4}
+
+    without = _titles(["History"], **arguments)
+    assert set(without[:2]) <= full and without[2:] == ["Carries It", "Close To It"]
+
+    # At a distance of nothing and next to nothing, both are nearer to it than to the target.
+    found = _titles(["History"], **arguments, **_avoid(catalog, _angle(0.20)))
+    assert set(found[:3]) <= full and found[3:] == ["Clear Of It"]
+
+    # 0.30 from the second and 0.31 from the first: kept as near misses, and no book clear of the
+    # exclusion gives its place to either.
+    judged = _spy(monkeypatch)
+    found = _titles(["History"], **arguments, **_avoid(catalog, _angle(0.21) + _angle(0.30)))
+    assert set(found[:3]) <= full and found[3:] == ["Clear Of It"]
+    assert judged[-1].kept[-2:] == [catalog.ids["Carries It"], catalog.ids["Close To It"]]
+
+
+def test_a_book_dropped_without_genres_is_not_brought_in_on_its_style_score(catalog: Catalog) -> None:
+    """limit 1 makes each cut 3, which three full matches fill. The book is a trope candidate at
+    0.80, dropped by an exclusion at 0.75; its style score of 0.50 is seen only past the cut."""
+    catalog.trope("Far", _angle(0.80))
+    full = _full_matches(catalog, 3)
+    catalog.work("Dropped", [("Far", 1.0)], genres=["History"], style=DRY)
+    arguments = {**BOTH_STYLES, "limit": 1}
+    stated = _avoid(catalog, _angle(0.80) - _angle(0.75))
+
+    assert _titles(["History"], **arguments) == ["Dropped"]
+    (kept,) = _titles(["History"], **arguments, **stated)
+    assert kept in full
+
+
+def test_recent_reads_and_books_on_the_list_are_not_brought_in(catalog: Catalog) -> None:
+    catalog.trope("Close", _angle(0.05))
+    catalog.trope("Shared", _angle(0.30))
+    full = _full_matches(catalog, 14, [("Close", 1.0)])
+    linked = [("Shared", 1.0)]
+    catalog.work("Read Yesterday", linked, genres=["History"], style=DRY, finished=YESTERDAY)
+    catalog.work("On The List", linked, genres=["History"], style=DRY, on_list=True)
+    catalog.work("Read Long Ago", linked, genres=["History"], style=DRY, finished=LONG_AGO)
+    for arguments in ({}, BOTH_STYLES, {"target_tropes": [], **BOTH_STYLES}):
+        found = _titles(["History"], **arguments, limit=4)
+        assert set(found[:3]) <= full and found[3:] == ["Read Long Ago"], arguments
+
+
+def test_on_a_generated_catalog_only_a_list_short_of_wanted_books_changes(
+    catalog: Catalog, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rng = random.Random(114)
+    names = [catalog.trope(f"T{n}", rng.choice([-1, 1]) * _angle(rng.uniform(0.05, 0.9))) for n in range(30)]
+    for n in range(45):
+        rare = rng.random() < 0.25
+        catalog.work(
+            f"Book {n}",
+            [(t, rng.choice([0.2, 0.6, 1.0])) for t in rng.sample(names, rng.randint(1, 3))],
+            genres=["History"] if rare else ["Fantasy"],
+            style=rng.choice([None, DRY, DRY] if rare else [DRY, DRY_AND_FAST, DRY_AND_FAST]),
+            finished=rng.choice([None, None, None, YESTERDAY]),
+        )
+    changed = 0
+    for limit in (1, 2, 3, 6):
+        for stated in ({}, _avoid(catalog, 0.5), _avoid(catalog, -0.9)):
+            arguments = {**BOTH_STYLES, "limit": limit, **stated}
+            as_built = _marked_titles(monkeypatch, 0.0, arguments)
+            rows = _marked_titles(monkeypatch, server.WANTED_SHARE, arguments)
+            before, after = [title for title, _ in as_built], [title for title, _ in rows]
+            held, now = sum(wanted for _, wanted in as_built), sum(wanted for _, wanted in rows)
+            if held >= math.ceil(limit / 2):
+                assert after == before, (limit, stated)
+                continue
+            assert held <= now <= math.ceil(limit / 2), (limit, stated)
+            assert len(before) <= len(after) == len(set(after)) <= limit, (limit, stated)
+            # What is new is wanted, what left was not, and what stayed kept its order.
+            assert all(wanted for title, wanted in rows if title not in before), (limit, stated)
+            assert not any(wanted for title, wanted in as_built if title not in after), (limit, stated)
+            assert [t for t in after if t in before] == [t for t in before if t in after], (limit, stated)
+            changed += after != before
+    assert changed >= 3
+
+
+def _marked_titles(monkeypatch: pytest.MonkeyPatch, share: float, arguments: dict) -> list[tuple[str, bool]]:
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "WANTED_SHARE", share)
+        rows = server.search_catalog([TARGET], **arguments, target_genres=["History"]).rows
+    return [(row["title"], row["in_wanted_genres"]) for row in rows]
 
 
 # --- what is held back, and the tools ------------------------------------------------------------------
