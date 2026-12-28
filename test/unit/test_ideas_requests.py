@@ -114,7 +114,6 @@ def test_a_refusal_under_what_was_asked_for_reaches_every_thing_joined_by_or(req
         "no romance",
         "no romance subplot at all",
         "without romance",
-        "romance-free",
         "zero romance",
         "minimal romance",
         "little romance",
@@ -123,14 +122,11 @@ def test_a_refusal_under_what_was_asked_for_reaches_every_thing_joined_by_or(req
         "light on romance",
         "skip the romance",
         "cannot have romance",
-        "can't stand romance",
-        "do not like romance",
+        "don’t like romance",
         "doesn't have any romance",
         "anything but romance",
-        "any genre but romance",
         "something other than romance",
         "a break from romance",
-        "tired of romance",
         "anything except romance",
     ],
 )
@@ -146,13 +142,16 @@ def test_a_refusal_is_never_read_as_a_wish(request_books, asked) -> None:
     "asked",
     [
         "leave romance out",
+        "tired of romance",
+        "any genre but romance",
+        "can't stand romance",
         "romance is a no-go",
         "romance is not for me",
         "romance: none",
         "the opposite of romance",
         "enough romance for now",
         "hates romance",
-        "a romance- and horror-free book",
+        "a romance-free book",
         "romance free",
         "fewer romances",
     ],
@@ -161,25 +160,20 @@ def test_a_refusal_we_cannot_place_offers_no_romances_and_is_handed_on(request_b
     """What is refused may stand before the word that refuses it. Nothing is made of the entry."""
     outcome = request_books(asked_for=[asked])
 
-    assert outcome.offered >= ALL - ROMANCES - {"Horror"}
-    assert asked in {check.said for check in outcome.to_check if check.names_say != "all" or check.refused}
+    assert outcome.offered == ALL
+    assert [(check.said, check.names_say) for check in outcome.to_check] == [(asked, "nothing")]
 
 
 @pytest.mark.parametrize(
-    ("asked", "wanted", "refused"),
-    [
-        ("a thriller with no romance", {"Thriller"}, ROMANCES),
-        ("a romance-free thriller", {"Thriller"}, ROMANCES),
-        ("a mystery or thriller, but no romance", {"Thriller", "Mystery", "Murder Mystery"}, ROMANCES),
-        ("a thriller, minimal romance", {"Thriller"}, ROMANCES),
-        ("fantasy, nothing with war", {"Fantasy"}, {"War"}),
-    ],
+    "asked",
+    ["a thriller with no romance", "a thriller, minimal romance", "funny but no romance"],
 )
-def test_a_wish_and_a_refusal_in_one_entry_are_both_heard(request_books, asked, wanted, refused) -> None:
+def test_of_an_entry_that_refuses_something_only_the_refusal_is_heard(request_books, asked) -> None:
+    """What it wishes for besides is handed on with it."""
     outcome = request_books(asked_for=[asked])
 
-    assert (outcome.offered, outcome.left_out) == (wanted, refused)
-    assert outcome.to_check == (ToCheck(asked, True, "all"), ToCheck(asked, False, "all"))
+    assert outcome.left_out == ROMANCES and outcome.offered == ALL - ROMANCES
+    assert outcome.to_check == (ToCheck(asked, True, "all"),)
 
 
 def test_what_follows_a_refusal_and_may_be_a_wish_hides_nothing(request_books) -> None:
@@ -232,6 +226,35 @@ def test_a_name_that_holds_both_does_not_stand_for_either(request_books) -> None
     outcome = request_books(shelf, avoid=["romance and fantasy"])
 
     assert outcome.left_out == {*ROMANCES, "Fantasy", "Dragon Kiss"}
+
+
+@pytest.mark.parametrize(
+    "request_", [{"asked_for": ["a standalone"]}, {"asked_for": ["not another series"]}, {"avoid": ["a series"]}]
+)
+def test_a_standalone_is_asked_for_in_three_ways(monkeypatch, request_) -> None:
+    library = Library([Book("Alone", (HEIST, CREW)), Book("Part One", (HEIST, CREW), series=("Coast", 1))])
+
+    answer = searcher(monkeypatch)(library, brainstorm(idea(HEIST, CREW, MASK), **request_))
+
+    assert [book.title for book in (*answer.ideas[0].good, *answer.ideas[0].nearest)] == ["Alone"]
+    # A book can be in a series that nobody has linked it to.
+    assert [check.names_say for check in answer.to_check] == ["part"]
+
+
+def test_one_series_refused_by_its_name_is_not_every_series(monkeypatch) -> None:
+    library = Library([Book("Part One", (HEIST, CREW), series=("Coast", 1))])
+
+    answer = searcher(monkeypatch)(library, brainstorm(idea(HEIST, CREW, MASK), avoid=["the Marrow Coast series"]))
+
+    assert [book.title for book in answer.ideas[0].good] == ["Part One"]
+    assert answer.to_check == (ToCheck("the Marrow Coast series", True, "nothing"),)
+
+
+def test_an_empty_request_asks_nothing(request_books) -> None:
+    outcome = request_books(asked_for=["", "  "], avoid=[""])
+
+    assert outcome == Outcome(ALL, set(), ())
+    assert request_books(asked_for=["a book"], avoid=["nothing"]).offered == ALL
 
 
 def test_no_science_is_not_no_science_fiction(request_books) -> None:
@@ -300,8 +323,7 @@ def test_what_no_name_says_changes_nothing_and_is_handed_on(request_books) -> No
 def test_a_book_named_to_compare_with_is_no_wish_whatever_its_title_says(request_books, asked) -> None:
     outcome = request_books(asked_for=[asked])
 
-    assert outcome.offered == ({"Comedy"} if asked.startswith("funny") else ALL)
-    assert outcome.to_check[0].said == asked and outcome.to_check[0].names_say != "all"
+    assert outcome.offered == ALL and outcome.to_check == (ToCheck(asked, False, "nothing"),)
 
 
 # --- true stories and novels ----------------------------------------------------------------------------------------------
@@ -347,7 +369,7 @@ def test_a_novel_and_a_true_story_at_once_is_not_for_us_to_settle(request_books,
     assert outcome.to_check == tuple(ToCheck(said, False, "nothing") for said in asked)
 
 
-def test_no_fiction_asks_for_true_stories_and_no_historical_fiction_does_not(request_books) -> None:
-    assert request_books(avoid=["fiction"]).offered == TRUE_STORIES
-    assert request_books(avoid=["non-fiction"]).left_out == TRUE_STORIES
+def test_no_fiction_and_no_nonfiction_are_refused_by_name_alone(request_books) -> None:
+    assert request_books(avoid=["fiction"]).to_check == (ToCheck("fiction", True, "nothing"),)
+    assert request_books(avoid=["non-fiction"]).left_out == {"Popular Science"}
     assert request_books(avoid=["historical fiction"]).offered == ALL
