@@ -1,5 +1,7 @@
 # Python development environment for book recommendation system
-FROM python:3.11
+# The official image, pulled through Google's mirror of Docker Hub (GH #286): the same image,
+# without depending on Docker Hub's sign-in service from a CI runner.
+FROM mirror.gcr.io/library/python:3.11
 
 # Set environment variables
 ENV PYTHONDONTWRITEBYTECODE=1 \
