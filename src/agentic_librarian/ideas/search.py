@@ -47,7 +47,7 @@ from agentic_librarian.db.models import TROPE_APPROVED, Trope, Work, WorkContrib
 from agentic_librarian.ideas.answer import Brainstorm, Idea
 from agentic_librarian.ideas.match import MATCHES_NEEDED, Likeness, best_first, nearest_first
 from agentic_librarian.ideas.names import CatalogNames
-from agentic_librarian.ideas.phrases import Kind, Reading, Tags, read_kind, read_request
+from agentic_librarian.ideas.phrases import Kind, Reading, Tags, ToCheck, read_kind, read_request
 from agentic_librarian.mcp.server import tool_trope_names
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.reader_profile.ranking import Book as ReadBook
@@ -150,7 +150,7 @@ class CatalogAnswer:
     """
 
     ideas: tuple[IdeaResult, ...]
-    unchecked: tuple[str, ...]
+    to_check: tuple[ToCheck, ...]
 
 
 # --- the statements ----------------------------------------------------------------------------------------------
@@ -241,7 +241,7 @@ def search_for_ideas(
     wanted = [_Wanted.of(idea, names) for idea in brainstorm.ideas]
     looked_for = {trope_id for want in wanted for trope_id in want.telling}
     if not looked_for:
-        return CatalogAnswer(tuple(_result(want, _Chosen(), {}, {}, {}) for want in wanted), reading.unchecked)
+        return CatalogAnswer(tuple(_result(want, _Chosen(), {}, {}, {}) for want in wanted), reading.to_check)
 
     carried: dict[UUID, set[UUID]] = defaultdict(set)
     distances: dict[UUID, dict[UUID, float | None]] = defaultdict(dict)
@@ -278,7 +278,7 @@ def search_for_ideas(
     chosen = [_choose(likes, checked, why_not, shelf.may_reread, ahead) for likes in compared]
     books = _load(session, {like.work_id for lists in chosen for like in lists.all()})
     results = [_result(want, lists, books, facts, shelf.may_reread) for want, lists in zip(wanted, chosen, strict=True)]
-    return CatalogAnswer(tuple(results), reading.unchecked)
+    return CatalogAnswer(tuple(results), reading.to_check)
 
 
 @dataclass(frozen=True)
@@ -337,9 +337,9 @@ def _tags(values: Iterable[object] | None) -> frozenset[str]:
 
 def _unsuitable(book: _Facts, reading: Reading, recent: bool, today: date) -> WhyNot | None:
     """Why the request itself leaves a book out."""
-    if reading.has_what_to_avoid(book.tags):
+    if reading.has_what_is_refused(book.tags):
         return "to_avoid"
-    if reading.lacks_what_is_asked(book.tags):
+    if reading.contradicts(book.tags):
         return "not_as_asked"
     if recent and (book.year or 0) < today.year - _NEW_FOR_YEARS:
         return "not_new"
