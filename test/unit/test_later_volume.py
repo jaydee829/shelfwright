@@ -64,7 +64,7 @@ def _pick(work: UUID, **extra) -> dict:
     return {"work_id": str(work), "title": TITLES[work], "justification": "why", **extra}
 
 
-def _call(tool, picks, rows=(), *, completions=None, block=None, reader_texts=(), siblings=()):
+def _call(tool, picks, rows=(), *, completions=None, block=None, reader_texts=(), siblings=(), unplaced=None):
     """Run a presenting tool against a mocked session; returns (result, mocks)."""
 
     def _record(_session, **kw):
@@ -82,12 +82,13 @@ def _call(tool, picks, rows=(), *, completions=None, block=None, reader_texts=()
         patch.object(server, "db_manager") as db,
         patch.object(server, "advisory_xact_lock"),
         patch.object(server, "_next_turn_position", return_value=0),
-        patch.object(server, "_latest_completions", return_value=completions or {}),
+        patch.object(server, "_latest_completions", return_value=completions or {}) as latest,
         patch.object(
             server.series_place,
             "read_places",
             side_effect=lambda _session, *, user_id, work_ids: places(list(rows), work_ids),
         ) as read_places,
+        patch.object(server.series_place, "unplaced_reads", return_value=unplaced or {}) as unplaced_reads,
         patch.object(server.pitches, "block_reason", return_value=block) as block_reason,
         patch.object(server.pitches, "clear_dismissal") as clear_dismissal,
         patch.object(server.pitches, "validate_because", return_value=([], None)) as validate_because,
@@ -101,6 +102,8 @@ def _call(tool, picks, rows=(), *, completions=None, block=None, reader_texts=()
         out = tool(picks)
     return out, SimpleNamespace(
         read_places=read_places,
+        unplaced_reads=unplaced_reads,
+        latest=latest,
         block_reason=block_reason,
         clear_dismissal=clear_dismissal,
         validate_because=validate_because,
@@ -153,6 +156,7 @@ def test_off_a_later_volume_is_presented_as_before_and_no_series_is_read() -> No
     out, mocks = _call(server.present_recommendations, [_pick(THIRD)], _brass())
     assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
     mocks.read_places.assert_not_called()
+    mocks.unplaced_reads.assert_not_called()
     mocks.texts.assert_not_called()
 
 
@@ -247,7 +251,7 @@ def test_a_later_volume_is_refused_with_the_series_its_place_and_the_readers_nex
     assert f"volume 2, 'The Brass Tide' (work_id {SECOND})" in message
     assert "reader_asked=true" in message and "wrote this book's title" in message
     # a reader whose earlier reads are not in the app is not told they are wrong
-    assert "by their reading history" in message and "offer to log those books" in message
+    assert "what we can place of their reading history" in message and "offer to log those books" in message
     _wrote_nothing(mocks)
     mocks.validate_because.assert_not_called()
 
@@ -277,6 +281,19 @@ def test_the_series_are_read_once_however_many_books_are_picked() -> None:
     mocks.read_places.assert_called_once()
     asked = mocks.read_places.call_args.kwargs
     assert asked["user_id"] == ME and set(asked["work_ids"]) == {FIRST, SECOND, THIRD, ALONE}
+
+
+def test_no_more_books_are_looked_at_than_a_call_may_present() -> None:
+    more = [{"work_id": str(uuid4()), "title": "Another Book", "justification": "why"} for _ in range(12)]
+    _out, mocks = _on([_pick(THIRD), *more], _brass())
+    assert len(mocks.read_places.call_args.kwargs["work_ids"]) == server.MAX_PICKS_PER_CALL
+
+
+def test_a_later_volume_sent_twice_in_a_call_is_refused_twice() -> None:
+    """As every refused id is: the second is not dropped without a word."""
+    out, mocks = _on([_pick(THIRD), _pick(THIRD)], _brass())
+    assert _refused(out) == [(str(THIRD), "later_volume")] * 2
+    _wrote_nothing(mocks)
 
 
 def test_the_rule_never_reads_the_reason() -> None:
@@ -312,11 +329,71 @@ def test_the_opener_of_one_series_is_refused_by_another_it_is_ahead_in() -> None
 # --- on: what the message sends the model to ------------------------------------------------------------------
 
 
-def test_a_next_volume_the_catalog_lacks_is_to_be_looked_up() -> None:
-    out, _ = _on([_pick(THIRD)], _brass(FIRST, without=[SECOND]))
+def test_a_next_volume_no_book_is_linked_to_is_to_be_looked_up_and_not_called_missing() -> None:
+    """The catalog may lack it, or hold it without its series: only the second was true of 62 of the 159
+    recorded refusals that said "not in the catalog"."""
+    out, mocks = _on([_pick(THIRD)], _brass(FIRST, without=[SECOND]))
     message = out["refused"][0]["message"]
-    assert "volume 2, which is not in the catalog" in message
+    assert "next is volume 2." in message and "No book is recorded at that place" in message
+    assert "missing from the catalog or here without its series" in message
     assert "enrich_and_persist_work" in message and "a different book" in message
+    mocks.unplaced_reads.assert_called_once()
+    assert mocks.unplaced_reads.call_args.kwargs == {"user_id": ME, "work_ids": [THIRD]}
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_finished_book_that_may_be_the_next_volume_is_named_and_not_sent_for(asked) -> None:
+    """Finished volumes 1 and 2, and 2 has no link: the refusal must not send the model to it."""
+    rows = _brass(FIRST, without=[SECOND])
+    out, mocks = _on([_pick(THIRD, reader_asked=asked)], rows, unplaced={THIRD: ("The Brass Tide",)})
+    message = out["refused"][0]["message"]
+    assert _refused(out) == [(str(THIRD), "later_volume")]
+    assert "They have also finished 'The Brass Tide'" in message and "that may be volume 2" in message
+    assert "If they have read volume 2, do not present it" in message
+    assert "tell the reader which volume comes after it" in message
+    assert "write its title" in message and "a different book" in message
+    for sent in ("enrich_and_persist_work", "Present that volume", "offer to log"):
+        assert sent not in message
+    _wrote_nothing(mocks)
+
+
+def test_the_way_on_from_there_is_the_title_written_by_the_reader() -> None:
+    """The next turn of the same talk: the rule is not weakened, and the right book is reached."""
+    out, _ = _on(
+        [_pick(THIRD, reader_asked=True)],
+        _brass(FIRST, without=[SECOND]),
+        unplaced={THIRD: ("The Brass Tide",)},
+        reader_texts=["Brass at Dusk then", "What comes next in the Brass Cycle?"],
+    )
+    assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
+
+
+def test_only_the_last_few_finished_books_are_named() -> None:
+    many = tuple(f"Brass Tale {n}" for n in range(9))
+    out, _ = _on([_pick(THIRD)], _brass(FIRST, without=[SECOND]), unplaced={THIRD: many})
+    message = out["refused"][0]["message"]
+    assert "'Brass Tale 0', 'Brass Tale 1', 'Brass Tale 2'" in message and "Brass Tale 3" not in message
+
+
+def test_a_next_volume_finished_in_another_copy_is_not_sent_for() -> None:
+    """The tool's own matcher (same title, shared author) finds the read that the links do not."""
+    out, mocks = _on([_pick(THIRD)], _brass(FIRST), completions={SECOND: date.today() - timedelta(days=1100)})
+    message = out["refused"][0]["message"]
+    assert "They have also finished 'The Brass Tide'" in message and "do not present it" in message
+    assert "Present that volume" not in message and str(SECOND) not in message
+    # asked in the one history statement the tool makes anyway, and only for a book it would name
+    mocks.latest.assert_called_once()
+    assert list(mocks.latest.call_args.args[2]) == [THIRD, SECOND]
+    assert mocks.unplaced_reads.call_args.kwargs["work_ids"] == []
+
+
+def test_finished_books_without_a_place_are_looked_up_once_and_only_when_needed() -> None:
+    _out, mocks = _on([_pick(SECOND), _pick(THIRD), _pick(ALONE)], _brass(without=[FIRST]))
+    mocks.unplaced_reads.assert_called_once()
+    assert set(mocks.unplaced_reads.call_args.kwargs["work_ids"]) == {SECOND, THIRD}
+    for rows in (_brass(), _brass(FIRST, SECOND)):  # the next volume is known; nothing is ahead
+        _out, mocks = _on([_pick(THIRD)], rows)
+        assert mocks.unplaced_reads.call_args.kwargs["work_ids"] == []  # which runs no statement
 
 
 def test_a_next_volume_that_is_held_back_itself_is_not_suggested() -> None:
@@ -328,10 +405,11 @@ def test_a_next_volume_that_is_held_back_itself_is_not_suggested() -> None:
     assert "Present that volume" not in message
 
 
-@pytest.mark.parametrize("rows", [_brass(FIRST), _brass(FIRST, without=[SECOND])], ids=["in_catalog", "not_in_catalog"])
-def test_every_message_has_a_way_out_that_does_not_need_the_next_volume(rows) -> None:
+@pytest.mark.parametrize("unplaced", [None, {THIRD: ("The Brass Tide",)}], ids=["none_finished", "one_finished"])
+@pytest.mark.parametrize("rows", [_brass(FIRST), _brass(FIRST, without=[SECOND])], ids=["linked", "not_linked"])
+def test_every_message_has_a_way_out_that_does_not_need_the_next_volume(rows, unplaced) -> None:
     for asked in (False, True):
-        out, _ = _on([_pick(THIRD, reader_asked=asked)], rows)
+        out, _ = _on([_pick(THIRD, reader_asked=asked)], rows, unplaced=unplaced)
         message = out["refused"][0]["message"]
         assert "a different book" in message and "Nothing was recorded" in message
 

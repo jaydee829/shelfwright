@@ -33,7 +33,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.mcp import server as mcp_server
-from agentic_librarian.series.place import NextVolume, SeriesPlace, read_places
+from agentic_librarian.series.place import NextVolume, SeriesPlace, read_places, unplaced_reads
 
 pytestmark = pytest.mark.db_integration
 
@@ -72,14 +72,31 @@ class Shelf:
             s.flush()
             return row.id
 
-    def book(self, title: str, *links: tuple, read_by: tuple[UUID, ...] = (), read_on: date = _LONG_AGO) -> UUID:
-        """A work with an edition and its links: (series id, position) or (series id, first, last)."""
+    def someone_else(self, name: str) -> UUID:
+        with self.manager.get_session() as s:
+            row = Author(name=name)
+            s.add(row)
+            s.flush()
+            return row.id
+
+    def book(
+        self,
+        title: str,
+        *links: tuple,
+        read_by: tuple[UUID, ...] = (),
+        read_on: date = _LONG_AGO,
+        credits: tuple[tuple[UUID, str], ...] = (),
+    ) -> UUID:
+        """A work with an edition and its links: (series id, position) or (series id, first, last). By the
+        shelf's author unless `credits`, (author id, role) each, says otherwise."""
         with self.manager.get_session() as s:
             work = Work(title=title)
             s.add(work)
             s.flush()
             edition = Edition(work_id=work.id, format="ebook")
-            s.add_all([edition, WorkContributor(work_id=work.id, author_id=self.author, role="Author")])
+            s.add(edition)
+            for author, role in credits or ((self.author, "Author"),):
+                s.add(WorkContributor(work_id=work.id, author_id=author, role=role))
             s.flush()
             for series_id, position, *last in links:
                 s.add(
@@ -200,6 +217,40 @@ def test_many_books_take_one_statement(manager, shelf) -> None:
     assert len(seen) == 1
     assert set(found) == set(works)
     assert [found[work][0].ahead for work in works] == [False, True, True, True] * 6
+
+
+def test_the_place_of_a_book_does_not_depend_on_the_books_asked_about_with_it(manager, shelf) -> None:
+    """The next volume is held back by a series that only it is in, not the book asked about."""
+    brass, whole = shelf.series("Brass Cycle"), shelf.series("The Whole Shelf")
+    first = shelf.book("Brass Rising", (brass, "1"), (whole, "9"))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    opener = shelf.book("Shelf Zero", (whole, "1"))
+
+    alone = _places(manager, third)[third]
+    assert alone[0].next == NextVolume(1, first, "Brass Rising", held_back=True)
+    for beside in ((first,), (opener,), (first, opener)):
+        assert _places(manager, third, *beside)[third] == alone
+    message = _present(_pick(third, "Brass at Dusk"))["refused"][0]["message"]
+    assert "held back too" in message and "Present that volume" not in message
+
+
+def test_unplaced_reads_are_this_readers_finished_books_of_the_author_with_no_series(manager, shelf) -> None:
+    brass, coast = shelf.series("Brass Cycle"), shelf.series("Marrow Coast")
+    other, narrator = shelf.someone_else("Ben Okoro"), shelf.someone_else("A Narrator")
+    third = shelf.book("Brass at Dusk", (brass, "3"), credits=((shelf.author, "Author"), (narrator, "Narrator")))
+    shelf.book("An Early Tale", read_by=(ME,), read_on=date(2018, 1, 1))
+    shelf.book("The Brass Tide", read_by=(ME,), read_on=date(2024, 1, 1))
+    # none of these: linked somewhere, not finished, the friend's, by somebody else, by the same narrator
+    shelf.book("Tide Out", (coast, "1"), read_by=(ME,))
+    shelf.book("Not Yet Read")
+    shelf.book("Read by a Friend", read_by=(FRIEND,))
+    shelf.book("Harbour of Glass", read_by=(ME,), credits=((other, "Author"),))
+    shelf.book("Read Aloud", read_by=(ME,), credits=((other, "Author"), (narrator, "Narrator")))
+
+    with manager.get_session() as s, _statements(manager) as seen:
+        found = unplaced_reads(s, user_id=ME, work_ids=[third, uuid4()])
+    assert found == {third: ("The Brass Tide", "An Early Tale")}  # the last one finished first
+    assert len(seen) == 1
 
 
 def test_a_row_ruled_not_a_series_says_nothing(manager, shelf) -> None:
@@ -359,6 +410,45 @@ def test_only_the_title_written_by_the_reader_lifts_it(manager, shelf) -> None:
     assert _outcome(named) == ([str(third)], [])
     with manager.get_session() as s:
         assert s.execute(select(Suggestions.status, Suggestions.justification)).all() == [("Suggested", _WHY)]
+
+
+def test_a_finished_volume_nobody_linked_is_named_and_the_right_one_is_reached_by_its_title(manager, shelf) -> None:
+    """The gap found in review: volumes 1 and 2 finished, 2 without a link, and 3 asked for by its series."""
+    brass = shelf.series("Brass Cycle")
+    shelf.book("Brass Rising", (brass, "1"), read_by=(ME,))
+    shelf.book("The Brass Tide", read_by=(ME,))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    before = _rows(manager)
+    pick = _pick(third, "Brass at Dusk", reader_asked=True)
+
+    refused = _present(pick, message="Which Brass Cycle book is next?")
+    assert _outcome(refused) == ([], [(str(third), "later_volume")])
+    message = refused["refused"][0]["message"]
+    assert "They have also finished 'The Brass Tide'" in message and "enrich_and_persist_work" not in message
+    assert _rows(manager) == before
+
+    assert _outcome(_present(pick, message="Brass at Dusk, please")) == ([str(third)], [])
+
+
+def test_a_next_volume_finished_in_an_unlinked_copy_is_not_sent_for(manager, shelf) -> None:
+    brass = shelf.series("Brass Cycle")
+    first = shelf.book("Brass Rising", (brass, "1"))
+    shelf.book("Brass Rising", read_by=(ME,))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    message = _present(_pick(third, "Brass at Dusk"))["refused"][0]["message"]
+    assert "They have also finished 'Brass Rising'" in message
+    assert str(first) not in message and "Present that volume" not in message
+
+
+def test_a_refusal_with_no_book_at_the_next_place_costs_one_statement_more(manager, shelf) -> None:
+    picks = []
+    for n in range(4):
+        series = shelf.series(f"Series {n}")
+        picks.append(_pick(shelf.book(f"Late Book {n}", (series, "5")), f"Late Book {n}"))
+    with _statements(manager) as seen:
+        out = _present(*picks)
+    assert [reason for _work, reason in _outcome(out)[1]] == ["later_volume"] * 4
+    assert len([s for s in seen if "work_series" in s]) == 2
 
 
 def test_it_costs_one_statement_a_call_and_none_when_off(manager, shelf) -> None:

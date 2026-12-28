@@ -17,16 +17,19 @@ has ruled on is stored as "order matters" and is treated so.
 A book in several series is judged in each on its own, and one series is enough to refuse it (`refusing`).
 
 `places` is pure and takes any number of books; `read_places` feeds it with ONE statement whatever their
-number. Neither knows about picks, refusals or the chat: the presenting tool is the first caller.
+number. `unplaced_reads` is one more, for a refusal that cannot name the next volume. None of them knows
+about picks, refusals or the chat: the presenting tool is the first caller.
 
 Reads only. Every statement names its columns (CLAUDE.md rule 11), and it does need the two series tables
 and the rulings' columns (migration f2a3b4c5d6e7), so no tool that can run before them may import it.
 
 Residuals:
-- A read of a book that has no link to the series does not count: a duplicate work nobody linked, or an
-  omnibus bought under the first novel's title.
+- A read of a book that has no link to the series does not count, so the reader's place stays behind it: a
+  volume or a duplicate work nobody linked, or an omnibus bought under the first novel's title.
+- A volume with no link is never ahead: a book in no series is never refused.
+- "No book at the next place" (`NextVolume.work_id` None) says that none is linked there, not that the
+  catalog lacks it. A number the series skips looks the same.
 - A compilation whose range the source did not give counts for its first volume alone.
-- A number the series skips is still the next volume, and the catalog then does not hold it.
 - A book the reader is reading now is not finished, so it is still their next.
 """
 
@@ -39,10 +42,11 @@ from decimal import Decimal
 from typing import NamedTuple
 from uuid import UUID
 
-from sqlalchemy import Select, select
+from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session, aliased
 
-from agentic_librarian.db.models import Edition, ReadingHistory, Series, Work, WorkSeries
+from agentic_librarian.db.models import Edition, ReadingHistory, Series, Work, WorkContributor, WorkSeries
+from agentic_librarian.series.service import AUTHOR_ROLE
 
 
 class SeriesRow(NamedTuple):
@@ -71,9 +75,10 @@ class NextVolume(NamedTuple):
 
     Attributes:
         number: Its number in the series.
-        work_id: The catalog's book at that place; None when the catalog holds none.
+        work_id: The catalog's book linked to that place; None when none is, which does not say that the
+            catalog lacks the volume.
         title: That book's title.
-        held_back: Whether that book is itself ahead in another series of the books asked about.
+        held_back: Whether that book is itself ahead in another of its series.
     """
 
     number: int
@@ -86,8 +91,8 @@ class SeriesPlace(NamedTuple):
     """Where one book stands in one of its series, for one reader.
 
     Attributes:
-        books: The size of the series: the source's count of main books, or else the number of main
-            volumes the catalog links.
+        books: The size of the series: the source's count of main books, or else (none, or 0) the number
+            of main volumes the catalog links.
         highest_read: The highest main volume the reader has finished. None when there is none, and in
             a series whose order does not matter.
         next: The reader's next volume; None in a series whose order does not matter.
@@ -127,9 +132,7 @@ class _Standing(NamedTuple):
 def _standing(rows: Sequence[SeriesRow]) -> _Standing:
     """The reader's standing in one series, from all of its rows."""
     volumes = [(row, held) for row in rows if (held := volumes_held(row.position, row.position_end))]
-    books = rows[0].main_books
-    if books is None:
-        books = len({held[0] for _row, held in volumes})
+    books = rows[0].main_books or len({held[0] for _row, held in volumes})
     if not rows[0].order_matters:
         return _Standing(books, None, None)
     highest = max((held[1] for row, held in volumes if row.finished), default=None)
@@ -145,7 +148,9 @@ def places(rows: Iterable[SeriesRow], work_ids: Collection[UUID]) -> dict[UUID, 
     """Where each of these books stands in each of its series, for the reader the rows are about.
 
     Args:
-        rows: Every book of every series the books are in (`series_rows_select`).
+        rows: Every book of every series the books are in, and of the other series those are in
+            (`series_rows_select`). Without the second part, `NextVolume.held_back` misses a series that
+            only the next volume is in.
         work_ids: The books asked about.
 
     Returns:
@@ -229,13 +234,19 @@ def refusing(book_places: Sequence[SeriesPlace]) -> SeriesPlace | None:
 
 
 def series_rows_select(user_id: UUID, work_ids: Collection[UUID]) -> Select:
-    """Every book of every series the given books are in, as `SeriesRow` columns.
+    """Every book of every series the given books are in, and of every other series THOSE books are in, as
+    `SeriesRow` columns.
+
+    The second step makes the answer about a book the same whichever others are asked about with it: the
+    reader's next volume of a series is one of its books, so all of that volume's own series are here too.
 
     The only thing read about the reader is whether they finished each book. A row the owner ruled "not a
     series" is left out: its links are removed by that ruling, and one written at the same moment must not
     hold a book back.
     """
-    asked = aliased(WorkSeries)
+    asked, beside, also = aliased(WorkSeries), aliased(WorkSeries), aliased(WorkSeries)
+    their_series = select(asked.series_id).where(asked.work_id.in_(list(work_ids)))
+    books_in_them = select(beside.work_id).where(beside.series_id.in_(their_series))
     finished = (
         select(Edition.work_id)
         .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
@@ -258,7 +269,7 @@ def series_rows_select(user_id: UUID, work_ids: Collection[UUID]) -> Select:
         .join(Series, Series.id == WorkSeries.series_id)
         .join(Work, Work.id == WorkSeries.work_id)
         .where(
-            WorkSeries.series_id.in_(select(asked.series_id).where(asked.work_id.in_(list(work_ids)))),
+            WorkSeries.series_id.in_(select(also.series_id).where(also.work_id.in_(books_in_them))),
             Series.not_a_series_at.is_(None),
         )
     )
@@ -282,3 +293,47 @@ def read_places(
         return {}
     rows = session.execute(series_rows_select(user_id, wanted)).all()
     return places((SeriesRow(*row) for row in rows), wanted)
+
+
+def unplaced_reads_select(user_id: UUID, work_ids: Collection[UUID]) -> Select:
+    """(work id asked about, title) of the books its authors wrote that this reader has finished and that
+    are linked to no series at all, the last one finished first."""
+    asked, theirs = aliased(WorkContributor), aliased(WorkContributor)
+    return (
+        select(asked.work_id, Work.title)
+        .select_from(asked)
+        .join(theirs, theirs.author_id == asked.author_id)
+        .join(Work, Work.id == theirs.work_id)
+        .join(Edition, Edition.work_id == Work.id)
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(
+            asked.work_id.in_(list(work_ids)),
+            asked.role == AUTHOR_ROLE,
+            theirs.role == AUTHOR_ROLE,
+            Work.id != asked.work_id,
+            ReadingHistory.user_id == user_id,
+            ~select(WorkSeries.work_id).where(WorkSeries.work_id == Work.id).exists(),
+        )
+        .group_by(asked.work_id, Work.id, Work.title)
+        .order_by(func.max(ReadingHistory.date_completed).desc(), Work.title, Work.id)
+    )
+
+
+def unplaced_reads(session: Session, *, user_id: UUID, work_ids: Collection[UUID]) -> dict[UUID, tuple[str, ...]]:
+    """Titles the reader has finished that may be the volume a series seems to lack, for each of these books:
+    by an author of the book, and linked to no series.
+
+    Ask it about a book whose next volume has no `work_id`. It is a hint and never a read: whether a title is
+    that volume is not known, so it moves no reader forward. One statement for any number of books, none for
+    no book.
+
+    Returns:
+        `{work id: titles, the last one finished first}`; a book with none is absent.
+    """
+    wanted = list(dict.fromkeys(work_ids))
+    if not wanted:
+        return {}
+    found: dict[UUID, list[str]] = defaultdict(list)
+    for work_id, title in session.execute(unplaced_reads_select(user_id, wanted)).all():
+        found[work_id].append(title)
+    return {work_id: tuple(titles) for work_id, titles in found.items()}

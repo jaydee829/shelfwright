@@ -201,6 +201,9 @@ def test_the_size_is_the_volumes_the_catalog_links_when_hardcover_gave_none() ->
         *(_row(WORLD, str(n), order_matters=False) for n in (1, 2)),
     ]
     assert [(p.series_id, p.books) for p in places(rows, [book])[book]] == [(BRASS, 2), (WORLD, 3)]
+    # a count of 0 is no count (`series/order.py` reads it so too), not the smallest series of all
+    zero = [row._replace(main_books=0) if row.series_id == WORLD else row for row in rows]
+    assert [(p.series_id, p.books) for p in places(zero, [book])[book]] == [(BRASS, 2), (WORLD, 3)]
 
 
 # --- the reader's next volume ------------------------------------------------------------------------------
@@ -225,6 +228,15 @@ def test_the_next_volume_is_the_single_book_before_an_omnibus_that_begins_there(
     assert _one([omnibus], _row(BRASS, "4")).next.work_id == omnibus.work_id
     # one that began earlier is not offered as the next volume
     assert _one([_read(BRASS, "1"), omnibus], _row(BRASS, "4")).next == NextVolume(2, None, None, False)
+
+
+@pytest.mark.parametrize("free_first", [True, False])
+def test_of_two_works_at_the_next_place_the_one_that_can_be_offered_is_named(free_first) -> None:
+    """A split edition or a wrong link: two works at one place, one of them far on in another series."""
+    titles = ("A Brass Start", "Brass Rising") if free_first else ("Brass Rising", "A Brass Start")
+    free, held = _row(BRASS, "1", title=titles[0]), _row(BRASS, "1", title=titles[1])
+    found = _one([free, held, _row(WORLD, "9", work=held.work_id)], _row(BRASS, "3"))
+    assert found.next == NextVolume(1, free.work_id, titles[0], held_back=False)
 
 
 def test_the_next_volume_does_not_depend_on_the_order_of_the_rows() -> None:
@@ -319,10 +331,13 @@ def test_the_reads_sql() -> None:
         " JOIN reading_history ON reading_history.edition_id = editions.id"
         " WHERE reading_history.user_id = %(user_id_1)s) AS finished FROM work_series"
     )
-    # the series of the books asked about, from an alias: every book in them, not only those asked about
+    # every book of the asked books' series, and every other series those are in: a next volume's own
+    # series are then all here, whichever books were asked about
     assert (
         "work_series.series_id IN (SELECT work_series_1.series_id FROM work_series AS work_series_1"
-        " WHERE work_series_1.work_id IN (__[POSTCOMPILE_work_id_1]))" in sql
+        " WHERE work_series_1.work_id IN (SELECT work_series_2.work_id FROM work_series AS work_series_2"
+        " WHERE work_series_2.series_id IN (SELECT work_series_3.series_id FROM work_series AS work_series_3"
+        " WHERE work_series_3.work_id IN (__[POSTCOMPILE_work_id_1]))))" in sql
     )
     assert "series.not_a_series_at IS NULL" in sql
     assert compiled.params["user_id_1"] == reader and compiled.params["work_id_1"] == [book]
@@ -330,3 +345,38 @@ def test_the_reads_sql() -> None:
         "series_id", "name", "main_books_count", "order_matters", "work_id", "title", "position", "position_end",
         "is_compilation", "finished",
     ]  # fmt: skip
+
+
+# --- finished books that have no place ---------------------------------------------------------------------------------
+
+
+def test_unplaced_reads_are_given_per_book_as_the_statement_orders_them() -> None:
+    first, second = uuid4(), uuid4()
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [(first, "Brass Late"), (second, "Tide"), (first, "Brass Early")]
+    found = place.unplaced_reads(session, user_id=uuid4(), work_ids=[first, second, uuid4()])
+    assert found == {first: ("Brass Late", "Brass Early"), second: ("Tide",)}
+    session.execute.assert_called_once()
+
+
+def test_unplaced_reads_of_no_book_read_nothing() -> None:
+    session = MagicMock()
+    assert place.unplaced_reads(session, user_id=uuid4(), work_ids=[]) == {}
+    session.execute.assert_not_called()
+
+
+def test_the_unplaced_reads_sql() -> None:
+    reader, book = uuid4(), uuid4()
+    compiled = place.unplaced_reads_select(reader, [book]).compile(dialect=postgresql.dialect())
+    sql = " ".join(str(compiled).split()).replace("::UUID", "")
+    assert sql.startswith(
+        "SELECT work_contributors_1.work_id, works.title FROM work_contributors AS work_contributors_1"
+    )
+    assert "work_contributors_2.author_id = work_contributors_1.author_id" in sql
+    assert "reading_history.user_id = %(user_id_1)s" in sql
+    # linked to no series at all: a book of the author's other series is no candidate
+    assert "NOT (EXISTS (SELECT work_series.work_id FROM work_series WHERE work_series.work_id = works.id))" in sql
+    assert "works.id != work_contributors_1.work_id" in sql
+    assert "max(reading_history.date_completed) DESC" in sql  # the last one read is the likeliest
+    assert compiled.params["user_id_1"] == reader and compiled.params["work_id_1"] == [book]
+    assert [value for name, value in compiled.params.items() if name.startswith("role")] == ["Author", "Author"]

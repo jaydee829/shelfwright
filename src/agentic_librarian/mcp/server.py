@@ -1801,9 +1801,9 @@ _LATER_VOLUME_DOC = """
 
 "later_volume" is one more reason: in a series that is read in order, the book is further on
 than the reader's next volume. The message names the series and that next volume, with its
-work_id when the catalog has it: present that one, or a different book. reader_asked lifts
-this refusal only when the reader wrote the book's title in this conversation. The rule is on
-the books you present: your reply and a justification may mention a later volume."""
+work_id when it is known, and says what to do instead. reader_asked lifts this refusal only
+when the reader wrote the book's title in this conversation. The rule is on the books you
+present: your reply and a justification may mention a later volume."""
 
 
 @_offered_as(present_recommendations, inspect.getdoc(present_recommendations) + _LATER_VOLUME_DOC)
@@ -1816,28 +1816,53 @@ def _number(value) -> str:
     return f"{value.normalize():f}"
 
 
-def _later_volume_message(place: series_place.SeriesPlace, *, asked: bool) -> str:
+# A hint, not a list to work through: the last few the reader finished are the likeliest.
+_MAX_FINISHED_NAMED = 3
+
+
+def _later_volume_message(place: series_place.SeriesPlace, *, asked: bool, finished: Sequence[str] = ()) -> str:
     """Why a pick is refused as "later_volume", and what to do instead.
 
-    Always with a way on that does not need the next volume, which another rule may hold back, the
-    catalog may lack or a look-up may not find: otherwise the model could go on presenting volumes.
-    A reader whose earlier reads were never logged is to be offered that, not to have them logged
-    unasked as a way past the refusal.
+    Always with a way on that does not need the next volume, which another rule may hold back or a look-up
+    may not find: otherwise the model could go on presenting volumes. It says no more than is known. The
+    reader's place is what their LINKED reads show, and a place with no book is not a book we lack.
+
+    Args:
+        place: The series that refuses the pick, and the pick's place in it.
+        asked: Whether the pick came with reader_asked, without the title written by the reader.
+        finished: Books the reader has finished that may be the next volume. The model is then not sent to
+            that volume. The volume after it is the right one to talk about, and its title, written by the
+            reader, is what brings it up: a guess of ours never lifts the refusal.
     """
     at = _number(place.position)
     at = f"volume {at}" if place.position_end is None else f"volumes {at}-{_number(place.position_end)}"
     following = place.next
-    if following.work_id is None:
-        next_one = f"volume {following.number}, which is not in the catalog"
+    further = " If the reader says they have read further, offer to log those books first."
+    if finished:
+        titles = ", ".join(f"'{_echo(title)}'" for title in finished[:_MAX_FINISHED_NAMED])
+        known = (
+            f"volume {following.number}. They have also finished {titles}, not placed in this series here, and that"
+            f" may be volume {following.number}"
+        )
+        instead = (
+            f"If they have read volume {following.number}, do not present it: tell the reader which volume comes"
+            " after it, and that they can write its title to see it. If not, recommend a different book."
+        )
+        further = ""
+    elif following.work_id is None:
+        known = (
+            f"volume {following.number}. No book is recorded at that place: it may be missing from the catalog or"
+            " here without its series"
+        )
         instead = (
             "Get that volume's id with enrich_and_persist_work and present that, or recommend a different book."
             " If it cannot be found, or is refused as well, recommend a different book."
         )
     else:
-        next_one = f"volume {following.number}, '{_echo(following.title)}' (work_id {following.work_id})"
+        known = f"volume {following.number}, '{_echo(following.title)}' (work_id {following.work_id})"
         instead = "Present that volume or a different book. If that one is refused as well, recommend a different book."
         if following.held_back:
-            next_one += ", which is held back too: it is further on in another of its series"
+            known += ", which is held back too: it is further on in another of its series"
             instead = "Recommend a different book."
     lifted = (
         "The reader has not written this book's title in this conversation, so reader_asked does not apply."
@@ -1846,9 +1871,9 @@ def _later_volume_message(place: series_place.SeriesPlace, *, asked: bool) -> st
         " reader_asked=true."
     )
     return (
-        f"This book is {at} of '{_echo(place.series)}', a series to be read in order, and by their reading history"
-        f" the reader's next is {next_one}. Nothing was recorded for this pick. {instead} If the reader says they"
-        f" have read further, offer to log those books first. {lifted}"
+        f"This book is {at} of '{_echo(place.series)}', a series to be read in order, and by what we can place of"
+        f" their reading history the reader's next is {known}. Nothing was recorded for this pick. {instead}{further}"
+        f" {lifted}"
     )
 
 
@@ -1858,8 +1883,8 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
     Args:
         picks: The books, as the model sent them.
         series_order: Whether a book past the reader's next volume is refused (`later_volume`). It costs
-            one more statement a call, and the conversation and one look-up of sibling titles for a book
-            that is sent with reader_asked, as "already_read" does.
+            one more statement a call, and a second when no book is linked to that next volume. A book sent
+            with reader_asked costs the conversation and its sibling titles, as "already_read" does.
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
@@ -1902,8 +1927,21 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
             position = _next_turn_position(session, user_id, turn_id, pending)
             parsed = [_parse_uuid(raw_id) for raw_id, *_rest in coerced[:MAX_PICKS_PER_CALL]]
             candidate_ids = [wid for wid in parsed if wid is not None]
-            last_read = _latest_completions(session, user_id, candidate_ids)
-            places = series_place.read_places(session, user_id=user_id, work_ids=candidate_ids) if series_order else {}
+            too_far: dict[UUID, series_place.SeriesPlace] = {}
+            unplaced: Mapping[UUID, Sequence[str]] = {}
+            if series_order:
+                places = series_place.read_places(session, user_id=user_id, work_ids=candidate_ids)
+                refusing = {wid: series_place.refusing(its_places) for wid, its_places in places.items()}
+                too_far = {wid: place for wid, place in refusing.items() if place is not None}
+                unplaced = series_place.unplaced_reads(
+                    session,
+                    user_id=user_id,
+                    work_ids=[wid for wid, place in too_far.items() if place.next.work_id is None],
+                )
+            # The next volumes a refusal would name ride along: one of them may be finished in another
+            # copy, which the series links do not show.
+            next_ids = [place.next.work_id for place in too_far.values() if place.next.work_id is not None]
+            last_read = _latest_completions(session, user_id, [*candidate_ids, *next_ids])
             reader_texts: list[str] | None = None  # read once, only if a pick needs it
             seen: set[UUID] = set()
             for index, (raw_id, given, justification, reader_asked, raw_tropes, raw_title) in enumerate(coerced):
@@ -1935,13 +1973,17 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                 recently_read = work_id in last_read and not reread_eligibility(last_read[work_id])[0]
                 # GH #300, by the same reasoning, list entry included. Never for a book they have
                 # finished: a copy without a series link can hide that read from the series.
-                too_far = None if work_id in last_read else series_place.refusing(places.get(work_id, ()))
-                if reader_asked and (recently_read or too_far is not None):
+                held_by = None if work_id in last_read else too_far.get(work_id)
+                finished = unplaced.get(work_id, ())
+                if held_by is not None and held_by.next.work_id in last_read:
+                    finished = [held_by.next.title]
+                if reader_asked and (recently_read or held_by is not None):
                     if reader_texts is None:
                         reader_texts = _reader_texts(session, user_id, conversation_id)
                     if not names_title(reader_texts, title, _sibling_titles(session, work_id)):
-                        if too_far is not None:
-                            _refuse(raw_id, "later_volume", _later_volume_message(too_far, asked=True))
+                        if held_by is not None:
+                            message = _later_volume_message(held_by, asked=True, finished=finished)
+                            _refuse(raw_id, "later_volume", message)
                         else:
                             _refuse(raw_id, "already_read", _UNNAMED_READ)
                         continue
@@ -1961,8 +2003,9 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                     if reason is not None:
                         _refuse(raw_id, reason)
                         continue
-                    if too_far is not None:
-                        _refuse(raw_id, "later_volume", _later_volume_message(too_far, asked=False))
+                    if held_by is not None:
+                        message = _later_volume_message(held_by, asked=False, finished=finished)
+                        _refuse(raw_id, "later_volume", message)
                         continue
                 seen.add(work_id)
                 rationale, problem = check_justification(justification, tool="present_recommendations")
