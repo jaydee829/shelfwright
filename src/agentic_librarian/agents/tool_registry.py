@@ -13,7 +13,9 @@ The order of each tuple matters: it is the order the model sees its tools in, an
 asks ``agent_tools()``, which follows ``CHAT_READER_PROFILE`` as the mesh does (GH #258): on,
 the Analyst holds ``get_reader_profile`` in place of ``get_user_trope_preferences``. With
 ``CHAT_GENRE_SEARCH`` on as well (GH #334) the search tools take genres and the profile rates
-them: other functions under the same names.
+them: other functions under the same names. With ``CHAT_AGENT_BRIEF`` on (GH #182) the search
+tools of the Librarian and the Critic are wrapped, whichever of those they are, and so is the
+Librarian's look-up by title.
 
 This module imports no ADK, so the evaluation and a Claude backend can load it without it.
 """
@@ -26,6 +28,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from agentic_librarian.agents import switches
+from agentic_librarian.chat import brief
 from agentic_librarian.mcp.server import (
     add_book_to_history,
     check_reading_history,
@@ -138,8 +141,22 @@ def _with_genres(spec: ToolSpec) -> ToolSpec:
     return FunctionToolSpec(_WITH_GENRES.get(spec.fn, spec.fn)) if isinstance(spec, FunctionToolSpec) else spec
 
 
+# With CHAT_AGENT_BRIEF on: which tools are wrapped, by agent and tool name, and in what.
+_WITH_BRIEF: Mapping[tuple[str, str], Callable[[Callable[..., Any]], Callable[..., Any]]] = {
+    (brief.LIBRARIAN, "get_recommendation_candidates"): brief.librarians_search,
+    (brief.LIBRARIAN, "enrich_and_persist_work"): brief.librarians_look_up,
+    (brief.CRITIC, "get_recommendation_candidates"): brief.critics_search,
+    (brief.CRITIC, "search_internal_database"): brief.critics_search,
+}
+
+
+def _with_brief(agent: str, spec: ToolSpec) -> ToolSpec:
+    wrap = _WITH_BRIEF.get((agent, spec.name)) if isinstance(spec, FunctionToolSpec) else None
+    return FunctionToolSpec(wrap(spec.fn)) if wrap else spec
+
+
 def agent_tools(
-    reader_profile: bool | None = None, genre_search: bool | None = None
+    reader_profile: bool | None = None, genre_search: bool | None = None, agent_brief: bool | None = None
 ) -> Mapping[str, tuple[ToolSpec, ...]]:
     """The tools each agent holds, as the mesh is built.
 
@@ -148,11 +165,20 @@ def agent_tools(
             ``CHAT_READER_PROFILE`` now, as ``services.AnalystAgent`` does when it is built.
         genre_search: Whether the searches take genres. None reads ``CHAT_GENRE_SEARCH`` now.
             Counts only with the reader profile, as in the mesh.
+        agent_brief: Whether the tools fill the turn's brief and keep to it (GH #182). None
+            reads ``CHAT_AGENT_BRIEF`` now.
 
     Returns:
-        ``AGENT_TOOLS`` itself when the reader profile is off; otherwise the same mapping with
-        the switched tools replaced.
+        ``AGENT_TOOLS`` itself when every switch is off; otherwise the same mapping with the
+        switched tools replaced.
     """
+    tools = _variants(reader_profile, genre_search)
+    if switches.agent_brief_on() if agent_brief is None else agent_brief:
+        return {agent: tuple(_with_brief(agent, spec) for spec in specs) for agent, specs in tools.items()}
+    return tools
+
+
+def _variants(reader_profile: bool | None, genre_search: bool | None) -> Mapping[str, tuple[ToolSpec, ...]]:
     if not (switches.reader_profile_on() if reader_profile is None else reader_profile):
         return AGENT_TOOLS
     tools = {**AGENT_TOOLS, "Analyst": READER_PROFILE_ANALYST_TOOLS}

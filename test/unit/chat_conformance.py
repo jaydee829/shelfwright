@@ -22,6 +22,7 @@ from agentic_librarian.chat.transcript import TurnContext
 from agentic_librarian.chat.turn import TurnPlan, run_turn
 
 __all__ = [
+    "ANALYST_ANSWER",
     "CONVERSATION",
     "TURN",
     "USER",

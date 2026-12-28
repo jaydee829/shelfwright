@@ -16,9 +16,10 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 
+from agentic_librarian.etl import tag_maps
 from agentic_librarian.etl.tag_cleaning import mapped_genres
 
 logger = logging.getLogger(__name__)
@@ -141,3 +142,56 @@ def asked_genres(value: object) -> tuple[AskedGenre, ...]:
         genre = _asked(spelled, whole)
         asked.setdefault((genre.keys or genre.spelled, genre.passed_over), genre)
     return tuple(asked.values())
+
+
+def _words(text: str) -> str:
+    """`text` as words between spaces, so that a name is found only as whole words."""
+    return f" {' '.join(re.findall('[0-9a-z]+', text.lower()))} "
+
+
+def _named(text: str) -> set[str]:
+    """What a text says a kind of book by: its own words, and the genres the maps store it as."""
+    return {words for name in (text, *mapped_genres(text)) if (words := _words(name)).strip()}
+
+
+_KNOWN = frozenset(map(_words, (*tag_maps.COMMON_GENRES, *tag_maps.ALIAS_MAP, *tag_maps.COMBO_MAP)))
+
+
+def _is_about(exclusion: str, genre: str) -> bool:
+    """Whether a search away from ``exclusion`` is one away from ``genre``.
+
+    It is when the exclusion starts with the genre ("fantasy elements"), and with no genre of a
+    longer name ("science fiction setting" is not about Science), or when the whole exclusion
+    stands in the genre's name ("romance" in "Fantasy Romance"). A genre further on in it is only
+    part of the kind to avoid: a reader who avoids urban fantasy may be looking for fantasy.
+    """
+    names = _named(genre)
+    if any(avoided in name for avoided in _named(exclusion) for name in names):
+        return True
+    words = _words(exclusion)
+    starts_with = max((name for name in _KNOWN | names if words.startswith(name)), key=len, default="")
+    return not names.isdisjoint(_named(starts_with))
+
+
+def without_avoided(wanted: object, avoided: Sequence[str]) -> tuple[object, tuple[str, ...]]:
+    """Leave out the wanted genres the search is told to avoid (GH #182; the rule is `_is_about`).
+
+    Args:
+        wanted: The model-supplied genres, read as `asked_genres` reads them.
+        avoided: The search's exclusions.
+
+    Returns:
+        The genres to look for, ``wanted`` itself when none is left out, and those left out.
+    """
+    kept: list[object] = []
+    dropped: list[str] = []
+    for entry in wanted if isinstance(wanted, (list, tuple)) else [wanted]:
+        genres = asked_genres(entry)
+        named = [genre for genre in genres if any(_is_about(text, genre.spelled) for text in avoided)]
+        if named:
+            dropped.extend(genre.spelled for genre in named)
+            # One passed over beside another genre would be looked for once it stands alone.
+            kept.extend(genre.spelled for genre in genres if genre not in named and not genre.passed_over)
+        else:
+            kept.append(entry)
+    return (kept if dropped else wanted), tuple(dropped)

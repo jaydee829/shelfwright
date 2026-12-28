@@ -34,9 +34,10 @@ MAX_FIELD_CHARS = 120
 _STRUCTURAL = str.maketrans({'"': "'", "|": "/", "[": "(", "]": ")"})
 
 
-def _clean(text: object) -> str:
-    """Catalog text as one short line that cannot be mistaken for the note's structure."""
-    return " ".join(str(text or "").translate(_STRUCTURAL).split())[:MAX_FIELD_CHARS]
+def clean_field(text: object, limit: int = MAX_FIELD_CHARS) -> str:
+    """Catalog or reader text as one short line that cannot be mistaken for the note's structure.
+    The brief (chat/brief.py) writes its lines with it too."""
+    return " ".join(str(text or "").translate(_STRUCTURAL).split())[:limit]
 
 
 def build_note(items: list[dict]) -> str:
@@ -52,10 +53,10 @@ def build_note(items: list[dict]) -> str:
         return ""
     lines = [NOTE_HEADER, NOTE_TITLES, NOTE_INTRO]
     for item in items[:MAX_NOTE_ITEMS]:
-        authors = _clean(", ".join(str(a) for a in item.get("authors") or [])) or "unknown author"
+        authors = clean_field(", ".join(str(a) for a in item.get("authors") or [])) or "unknown author"
         changed = CHANGED_MARKER if item.get("changed") else ""
         lines.append(
-            f'- "{_clean(item.get("title"))}" by {authors} | work_id={item["work_id"]} | {item["outcome"]}{changed}'
+            f'- "{clean_field(item.get("title"))}" by {authors} | work_id={item["work_id"]} | {item["outcome"]}{changed}'
         )
     lines.append(NOTE_FOOTER)
     return "\n".join(lines)

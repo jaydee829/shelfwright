@@ -3,6 +3,7 @@ import functools
 import inspect
 import logging
 import os
+from collections.abc import Callable
 from typing import Any, Literal
 
 from google.adk.agents import LlmAgent
@@ -15,6 +16,7 @@ from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.agents import genre_list, prompts, style_tags, switches
 from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets, TargetsWithGenres
+from agentic_librarian.chat import brief
 from agentic_librarian.chat.interactions import INTERACTIONS_API_SETTING, interactions_api_allowed
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
@@ -57,6 +59,12 @@ def make_async_tool(fn):
 
     _async_tool.__signature__ = inspect.signature(fn)
     return _async_tool
+
+
+def _wrapped(tool: FunctionTool, wrap: Callable[[Callable[..., Any]], Callable[..., Any]]) -> FunctionTool:
+    """The tool with ``wrap`` round its function. Applied after the switches have chosen the variant,
+    so that a wrapper multiplies no variants and a new one cannot be left out of it."""
+    return FunctionTool(make_async_tool(wrap(tool.func.__wrapped__)))
 
 
 _AGENT_MODEL_SETTINGS = {
@@ -232,7 +240,9 @@ class CriticAgent(LlmAgent):
     work id and rationale (GH #128). Function tools and output_schema combine (ADR-040, as on the
     Analyst). The conversational mesh leaves it unset: there the Librarian reads prose.
 
-    With ``CHAT_GENRE_SEARCH`` on (GH #334) both of its search tools take genres."""
+    With ``CHAT_GENRE_SEARCH`` on (GH #334) both of its search tools take genres. With
+    ``CHAT_AGENT_BRIEF`` on (GH #182) both also leave out what the Librarian's searches of the turn
+    left out."""
 
     def __init__(self, output_key: str | None = None, output_schema: type[BaseModel] | None = None):
         if switches.genre_search_on():
@@ -243,6 +253,9 @@ class CriticAgent(LlmAgent):
             instruction = prompts.CRITIC_INSTRUCTION
             search_tool = FunctionTool(make_async_tool(search_internal_database))
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
+        if switches.agent_brief_on():
+            search_tool = _wrapped(search_tool, brief.critics_search)
+            candidates_tool = _wrapped(candidates_tool, brief.critics_search)
         if output_schema is not None:
             instruction += prompts.CRITIC_VERDICT_INSTRUCTION
         super().__init__(
@@ -307,6 +320,21 @@ def _specialist_schema_failure(
     }
 
 
+def _tell_the_helper(tool: BaseTool, args: dict[str, Any], tool_context: ToolContext) -> None:
+    """The Librarian's ``before_tool_callback`` with ``CHAT_AGENT_BRIEF`` on: the turn's facts go on
+    the request before a specialist gets it (GH #182). ``args`` is ADK's own copy of the call, so
+    the Librarian's history keeps the text it wrote. Returns None, so that the tool runs."""
+    if isinstance(tool, AgentTool) and "request" in args:
+        args["request"] = brief.with_facts(tool.name, args["request"])
+
+
+def _note_the_answer(tool: BaseTool, args: dict[str, Any], tool_context: ToolContext, tool_response: Any) -> None:
+    """The Librarian's ``after_tool_callback`` with ``CHAT_AGENT_BRIEF`` on: the Analyst's targets go
+    into the turn's brief. Returns None, so that the Librarian gets the answer unchanged."""
+    if isinstance(tool, AgentTool):
+        brief.note_answer(tool.name, tool_response)
+
+
 # --- THE ORCHESTRATOR ---
 
 # The web chat's Librarian instruction: librarian.md rendered in AgentTool terms (ADR-096). A
@@ -317,7 +345,9 @@ ADK_LIBRARIAN_INSTRUCTION = prompts.ADK_LIBRARIAN_INSTRUCTION
 class LibrarianAgent(LlmAgent):
     """The Orchestrator. Manages delegation and conversational feedback.
 
-    With ``CHAT_GENRE_SEARCH`` on (GH #334) its candidate search takes genres."""
+    With ``CHAT_GENRE_SEARCH`` on (GH #334) its candidate search takes genres. With
+    ``CHAT_AGENT_BRIEF`` on (GH #182) that search and the look-up by title are noted in the turn's
+    brief, and what the specialists are asked carries the brief's facts for them."""
 
     def __init__(self, analyst, explorer, critic):
         if switches.genre_search_on():
@@ -326,6 +356,12 @@ class LibrarianAgent(LlmAgent):
         else:
             instruction = ADK_LIBRARIAN_INSTRUCTION
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
+        look_up_tool = FunctionTool(make_async_tool(enrich_and_persist_work))
+        around_tools: dict[str, Any] = {}
+        if switches.agent_brief_on():
+            candidates_tool = _wrapped(candidates_tool, brief.librarians_search)
+            look_up_tool = _wrapped(look_up_tool, brief.librarians_look_up)
+            around_tools = {"before_tool_callback": _tell_the_helper, "after_tool_callback": _note_the_answer}
         super().__init__(
             model=(
                 _interactions_gemini(model_for("librarian"))
@@ -343,7 +379,7 @@ class LibrarianAgent(LlmAgent):
                 candidates_tool,
                 FunctionTool(make_async_tool(check_reading_history)),
                 FunctionTool(make_async_tool(add_book_to_history)),
-                FunctionTool(make_async_tool(enrich_and_persist_work)),
+                look_up_tool,
                 FunctionTool(make_async_tool(update_reading_status)),
                 FunctionTool(make_async_tool(update_suggestion_status)),
                 FunctionTool(make_async_tool(present_recommendations)),
@@ -351,6 +387,7 @@ class LibrarianAgent(LlmAgent):
                 FunctionTool(make_async_tool(save_to_read)),
                 FunctionTool(make_async_tool(get_to_read_list)),
             ],
+            **around_tools,
         )
 
 

@@ -24,6 +24,7 @@ from agentic_librarian.agents import loaded_cache, switches
 from agentic_librarian.agents.loaded_cache import WARM_WAIT_SECONDS, LoadedCache, bound_load, database_manager
 from agentic_librarian.db.models import Work
 from agentic_librarian.etl.genre_match import NOT_A_KIND_KEYS, genre_key
+from agentic_librarian.etl.tag_maps import COMMON_GENRES
 
 logger = logging.getLogger(__name__)
 
@@ -46,79 +47,7 @@ _NAME = re.compile(r"(?:[^\W_]|[ &'\-/.])+")
 
 # Stands in when the database has not answered: the list the rule gives on the eval's copy of
 # the catalog of 2026-12-15.
-SEED_GENRES: tuple[str, ...] = (
-    "Action",
-    "Action & Adventure",
-    "Adventure",
-    "Aliens",
-    "Biography",
-    "Biography & Autobiography",
-    "Classics",
-    "Comics",
-    "Comics Graphic Novels",
-    "Contemporary",
-    "Contemporary Romance",
-    "Cozy Fantasy",
-    "Crime",
-    "Dark",
-    "Dark Academia",
-    "Dark Fantasy",
-    "Dark Romance",
-    "Detective And Mystery Stories",
-    "Dystopia",
-    "Dystopian",
-    "Enemiestolovers",
-    "Epic",
-    "Epic Fantasy",
-    "Espionage",
-    "Fae",
-    "Fantasy",
-    "Fantasy Humour",
-    "Fantasy Romance",
-    "Fantasy Wuxia",
-    "Friendship",
-    "Hard Science Fiction",
-    "High Fantasy",
-    "Historical",
-    "History",
-    "Horror",
-    "Humor",
-    "LGBTQ",
-    "Light Novels",
-    "Literary",
-    "Literary Collections",
-    "Litrpg",
-    "Magic",
-    "Military",
-    "Murder",
-    "Mystery",
-    "Mystery Thriller",
-    "Nonfiction",
-    "Occult",
-    "Paranormal",
-    "Paranormal Romance",
-    "Philosophy",
-    "Police",
-    "Political Science",
-    "Politics",
-    "Psychological Thriller",
-    "Retellings",
-    "Romance",
-    "Romantasy",
-    "Romantic Suspense",
-    "Science",
-    "Science Fiction",
-    "Space",
-    "Space Opera",
-    "Spicy",
-    "Spy Thriller",
-    "Thriller",
-    "Travel",
-    "Urban Fantasy",
-    "Vampires",
-    "War",
-    "Women",
-)
+SEED_GENRES: tuple[str, ...] = COMMON_GENRES
 
 _WHAT = "genres"
 

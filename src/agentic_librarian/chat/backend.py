@@ -1,7 +1,7 @@
 """The provider-neutral contract for one chat turn.
 
 A chat backend turns a :class:`TurnRequest` into a :class:`ChatConversation` that answers
-the reader's message. Every backend follows the same five rules, so the caller never needs
+the reader's message. Every backend follows the same six rules, so the caller never needs
 to know which provider is behind a turn:
 
 1. Events: the backend reports progress through ``request.on_event`` in one vocabulary for
@@ -13,18 +13,24 @@ to know which provider is behind a turn:
 3. Usage: every model call is metered into the same usage rows, whichever provider made it.
 4. Turn context: ``run_turn`` sets the reader, conversation and turn ContextVars before it
    opens the backend (the request carries no turn id), and the backend runs every tool,
-   sub-agents' tools and parallel calls included, in a context that inherits them. Two of
+   sub-agents' tools and parallel calls included, in a context that inherits them. Three of
    them are mutable: the turn's note of the cards it will move when its reply is stored
    (``core.turn_context.pending_moves``, GH #293) is a dict the tools write to and
-   ``run_turn`` reads, and the books its searches found (``found_books``, GH #182) are a list
-   that one agent's tools write to and another's read. So the tools must be handed those very
+   ``run_turn`` reads, and the books its searches found (``found_books``, GH #182) and the
+   turn's brief (``current_brief``, rule 6) are what one agent's tools write to and another's
+   read. So the tools must be handed those very
    objects (a context copied from the turn's, as ``asyncio.to_thread`` makes, shares them); a
    backend whose tools run in another process, or in a context built from scratch, must carry
-   the writes back: a found book before the next tool call, a move before the reply is
-   stored. A backend holds no state shared between turns, so two
+   the writes back: a found book and a note in the brief before the next tool call, a move
+   before the reply is stored. A backend holds no state shared between turns, so two
    readers' turns can run at once on one instance.
 5. Errors: a provider failure surfaces as a :class:`ChatBackendError` with a kind from
    :data:`ERROR_KINDS` and a message that is safe to log.
+6. The brief: a specialist gets ``brief.with_facts(name, request)`` in place of the text the
+   Librarian wrote for it, inside the turn's context, and ``brief.note_answer(name, answer)`` is
+   called with the Analyst's structured answer, as a mapping, before the Librarian gets it. The
+   Librarian's own history keeps the text it wrote. Both do nothing with ``CHAT_AGENT_BRIEF``
+   off; the rest of the brief comes with the tools (rule 2).
 
 ``run_turn`` can only close what ``open`` returned, so an adapter releases whatever it
 acquired itself when ``open`` raises or is cancelled.
