@@ -72,6 +72,19 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   could no longer be compared with new ones.
 - **Prevention**: `test_todays_date.py` reads what every agent is sent in a whole turn, on two days in
   one process. A fact the tools take from the clock is one the model does not have until it is told.
+### 2026-12-28 - The Analyst could be told that a reader did not enjoy the kind they read most (GH #344)
+- **Issue**: with the reader profile on, a reader who gives mostly threes and fours could have their main
+  kind of book ruled out as a target. Found in a simulation; no reader's profile met the rule in
+  production when it was checked (2026-12-28).
+- **Root Cause**: "rated low" is half a star under the reader's own average, so whatever they read most has
+  many books under it. The instruction asked the Analyst to infer a dislike from those counts alone.
+- **Solution**: `ranking.is_disliked` also asks for an average rating half a star or more under their own, and
+  the profile marks the entry (ADR-117). The first version compared an average over all of a kind's books with
+  a usual of the last 50, so a reader who had become more generous still had their main kind marked; a review
+  found it before the merge. The average is now also held against everything they rated.
+- **Prevention**: a threshold measured against a reader's own average is tried on readers who like
+  everything they read, and on ones whose ratings have moved, not only on ones with a kind they dislike. Two
+  averages that are compared cover the same books. Arithmetic is done in code, not in a prompt.
 
 ### 2026-12-27 - The Critic judged books it could not open, and was not told (#182)
 - **Issue**: `get_work_details` returned `{}` for anything but a work id. In 15 recorded eval runs

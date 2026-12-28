@@ -125,7 +125,16 @@ def test_the_tool_takes_no_arguments_so_the_model_cannot_name_a_reader_or_lift_a
 
 def test_the_description_the_model_reads_names_every_field():
     description = inspect.getdoc(server.get_reader_profile)
-    for name in (*DANA_PROFILE, *DANA_PROFILE["style"], "liked", "rated_low", "ratings", "reads_only", "thin"):
+    for name in (
+        *DANA_PROFILE,
+        *DANA_PROFILE["style"],
+        "liked",
+        "rated_low",
+        "disliked",
+        "ratings",
+        "reads_only",
+        "thin",
+    ):
         assert name in description, name
     # The design budgets about 500 characters; a description that doubles is a prompt change.
     assert 300 <= len(description) <= 1000

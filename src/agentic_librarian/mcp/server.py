@@ -2272,6 +2272,7 @@ def get_reader_profile() -> dict:
     - genres: what they read most, with book counts; not what they liked.
     - style: books_tagged, usual (their usual tag per style scale) and tags (other approved
       style tags, counted and ordered like tropes).
+    - disliked: true marks an entry they read but did not enjoy; rated_low alone does not say so.
     """
     return _read_reader_profile(rated_genres=False)
 
