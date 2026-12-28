@@ -5584,6 +5584,8 @@ Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by o
     kept 98%: the design's anti-goal "one low rating sinks a trope the reader has read many
     times", brought back by wording. The rule is now proportional: an entry is a dislike only
     when rated_low is more than liked AND about half of its books or more.
+    *Amended 2026-12-28 (GH #344):* code decides it, with the average rating as well, and marks
+    the entry; the prompt reads the mark (ADR-117).
   - Its `reads_only` point said the reader had rated too few books to show dislikes, which
     contradicted that rule for the entries that do carry ratings.
 
@@ -7978,3 +7980,68 @@ this code, no model called:
   switch off, equal byte for byte (what the models were sent, declarations, search arguments, usage rows,
   stored messages, log lines); the replay and the count of the genre rule. CI only:
   `test_agent_brief_db.py`. No model was called, nor the Interactions API itself.
+
+### ADR-117: Code decides which entries of the reader profile are a dislike and marks them; a dislike also needs a low average rating (2026-12-28)
+
+Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-115.
+
+**Context:**
+- GH #344. The reader profile (ADR-103) is on in production since 2026-12-27. Its instruction told the
+  Analyst, in words, that an entry is "something the reader read but did not enjoy" when more of its
+  books are rated low than liked and about half or more are rated low.
+- "Rated low" is measured against the reader's own average, so whatever they read most has many books
+  under it. A reader who gives mostly threes and fours can have their main kind held against them.
+- It was found while building the reader-aware Critic (PR #343, ADR-115), which has the fix in its own rule.
+
+**Decision:**
+- **One definition,** `ranking.is_disliked`: on five books or more (`DISLIKE_MIN_BOOKS`), more rated low
+  than liked, two in five or more rated low (`ABOUT_HALF`), and an average rating half a star or more
+  under the reader's baseline. It is PR #343's rule, put where both can use it; that PR drops its copy.
+- **The entry carries the mark:** `"disliked": true`, on tropes, style tags and rated genres. Other
+  entries carry nothing, so a profile without a dislike is byte for byte what it was.
+- **Only a profile that rests on ratings is marked** (`basis` is `ratings`: 15 books or more, five of
+  them rated), as in PR #343.
+- **The marks do not count toward the size cap.** They are added after it, 18 characters each. The made-up
+  `rare_kind` reader's profile has 2,367 of its 2,400 characters; inside the cap, two marks would have
+  cost it an entry.
+- **The prompts** `analyst_profile` and `analyst_profile_genres` are at version 2, which changes that one
+  point: a marked entry is not chosen as a target, and no other entry is treated as a dislike. A marked
+  entry is still never added to the session constraints. The tool's description names the mark.
+- One defect of PR #343's text is fixed on the way: an average exactly half a star under the baseline
+  counted or not by the last bit of a division (it did not at a baseline of 3.64). Now it counts.
+
+**What it does, on made-up readers** (`test_reader_profile_dislikes.py`; 100 readers a row, each with 70
+books of a main kind and 30 of another, every book rated; a row says how many books in a hundred get 5, 4,
+3, 2 and 1 stars). "By the counts" is the old rule with "about half" read as two in five; in brackets, as exactly half.
+
+| Both kinds rated alike | Main kind held against them, by the counts | Marked |
+|---|---|---|
+| 20, 35, 35, 10, 0 | 69 (10) | 0 |
+| 10, 40, 40, 10, 0 | 49 (23) | 0 |
+| 25, 25, 40, 10, 0 | 80 (45) | 0 |
+| 45, 0, 55, 0, 0 | 73 (73) | 0 |
+
+- The other kind, on 30 books: 41 to 70 by the counts, at most 1 marked.
+- The same four, with the other kind really not enjoyed (0, 10, 20, 35, 35): that kind is held against 100
+  of 100 before and after, the main kind against none after.
+
+**Consequences / residuals (named limits):**
+- **No reader's profile gets a mark today,** going by the issue's read-only check of production (no entry
+  met the old rule). The reworded instruction does reach every reader, since the switch is on.
+- **No model has run with version 2.** The comparison `reader-profile-1` (ADR-108) measured version 1.
+- **Fewer entries are ruled out than before, also for real dislikes on thin evidence:** on fewer than five
+  books, or for a reader with fewer than 15 books or five ratings. The Analyst still prefers entries with
+  more liked than rated low.
+- **A main kind with more books rated low than liked is still not preferred,** by that same line, and
+  with genre search on it is not named as a wanted genre.
+- An unrated book counts at the baseline and toward "about half", so a kind that is mostly unrated is
+  seldom marked: with half the books unrated, 24 to 28 of 100 real dislikes were.
+- The baseline is of the last 50 books. A reader who has become more generous can have an old kind marked.
+- A reader who uses all five stars evenly had their smaller kind (30 books) marked in 6 of 100 cases
+  although they rated both alike.
+- The genre tags that are no kind of book (Young Adult) can be marked here. PR #343 never lists them.
+- Off is unchanged: the declaration snapshot with every switch off, the other prompts and
+  `get_user_trope_preferences` are untouched. The command-line Claude backend never had the profile.
+- Recorded runs are read as before: nothing that reads one looks inside the profile's entries.
+- Executed locally, no database and no model: the rule, the profile, the prompts, scripted turns. CI only:
+  the tool on Postgres (`test_reader_profile_db.py`).

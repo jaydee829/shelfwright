@@ -955,7 +955,10 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `analyst_profile.md`. The command-line Claude backend ignores the switch.
 - **Code**: `reader_profile/ranking.py` (pure arithmetic; the thresholds are constants at its
   top), `reader_profile/reads.py` (the statements), `mcp.server.get_reader_profile` (the tool).
-- **Tests**: `test_reader_profile_{ranking,reads,tool,wiring}.py` (unit),
+- **A dislike** (ADR-117, GH #344) is decided in one place, `ranking.is_disliked`, and shown as
+  `"disliked": true` on the entry. The prompt reads the mark and does no arithmetic. A new reader of
+  the profile uses that function; it does not write the rule again.
+- **Tests**: `test_reader_profile_{ranking,dislikes,reads,tool,wiring}.py` (unit),
   `test/integration/test_reader_profile_db.py` (CI); made-up readers in
   `test/reader_profile_fakes.py`. Switched-on Analyst snapshot:
   `test/data/chat/adk_mesh_declarations_reader_profile.json`.
@@ -993,8 +996,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
        today's Analyst is not told this reader prefers romance, and the comparison has no
        fault to fix;
      - mystery and crime tropes appear in the `get_reader_profile (switch on)` list with
-       `liked` above `rated low`, and the romance tropes show `rated low` at about half of
-       their books or more (the Analyst's prompt treats only such an entry as a dislike).
+       `liked` above `rated low`, and the romance tropes read `marked as disliked` (the
+       Analyst's prompt treats only a marked entry as a dislike).
   4. In the same output, under "Picks check of ...", read how the check sorts each reader's own
      books (the counts below are the first reader's 48; `book_club_sff` has 43: 24 rated low,
      15 liked, and four others, two unrated and two three-star science fiction and fantasy
