@@ -1,6 +1,6 @@
 # Finding books the reader did not know to ask for: the agents' jobs
 
-Design. Status: draft for the owner, 2026-12-28. Nothing is built. The standard is
+Design. Status: answered by the owner on 2026-12-28 (see "The owner's answers"). Nothing is built. The standard is
 [docs/purpose.md](../../purpose.md).
 
 ## The answer in short
@@ -56,6 +56,15 @@ recorded runs this month, "What new science fiction has come out this month?" wa
 **Fewer scouts look for books than you described, at first.** Most of ours can only look up a book by its title.
 Only the web search can take an idea in words. Open Library can list new releases by subject. Hardcover has
 genres, moods and release dates, but we have not tried to search by them. Both get a free trial next to slice 1.
+
+## The owner's answers, 2026-12-28
+
+- **1 to 6: agreed.** On 1 he asked whether the agents can also go back and forth: the Analyst and the Explorer
+  for a few rounds, the Critic asking for a substitute. They can, with code carrying the request: see 2.6.
+- **7: re-reads stay possible.** Only books finished at least five years ago, and at most one in a set. The first
+  is his decision. The second is open; this design recommends keeping it: see 2.2.
+- **The Analyst may use a stronger model**, for more creativity. The trial in slice 1, step A compares models.
+- **Scouts that find books by genre or mood** are wanted beside the web search: slice 3.
 
 ---
 
@@ -116,7 +125,15 @@ the profile, the books offered earlier with the reaction, and the names of our t
 - **A good match** carries at least two of the idea's three tropes and may be offered as new: not read, not on
   the To Read list, not marked "Not for me", not pitched lately. If the reader named a kind, it also carries
   that kind. Among good matches: more tropes first, then the nearest on each trope by itself.
-- **A re-read** counts only when the reader asks for one. Today 31 of 426 suggested books were re-reads [M].
+- **A re-read** may be offered when the reader finished the book at least five years ago, did not rate it low, and
+  it fits one of the ideas. At most one in a set, and never in the place of the stretch. When the reader asks for
+  re-reads there is no such limit, and two years are enough. A re-read never counts towards "met".
+  - Today the limit is two years, and nothing limits the number in a set [V]. In the test runs, 23 of 26 re-reads
+    from the candidate list were finished two to five years before, and 6 of 18 sets with one held two or three
+    [M]. In production, 5 of 233 suggestions were books already finished: three of them five years or more
+    before, none between two and five [M].
+  - **Why keep the limit of one with a Critic that ranks:** a book the reader is known to like looks like the
+    best fit there is. A ranking by fit would favour it over every new book.
 - **An idea is met** when there are at least two good matches, so that the Critic has a choice.
 - **Not met:** the good matches there are, plus what the web finds. If the web finds nothing: the nearest books,
   marked as "the nearest we have", and the Librarian says so.
@@ -225,6 +242,28 @@ asked for, the reader gets fewer.
 - **Failure never breaks the turn.** No ideas: today's search. No web answer within ten seconds: go on without.
   No verdict: code's own order, without the Critic's sentence.
 
+### 2.6 Back and forth between the helpers
+
+**Why it does not happen today.** It is not only the instructions. The helpers have no line to each other [V]: only
+the Librarian can call them, each call starts afresh and sees one text, and neither the Analyst nor the Critic
+has a tool to ask another helper for anything. All of it would have to go through the Librarian, a small model
+that already skips steps.
+
+**How to get it:** make asking part of a helper's answer, and let code carry it. The model says what it wants; it
+does not have to remember to call anyone.
+
+| Round | Who asks | What the answer holds | Then |
+|---|---|---|---|
+| **Rethink** | The Analyst, when code tells it that neither the catalog nor the web met an idea, and what they did find | A new version of that idea | Search again, for that idea only |
+| **Substitute** | The Critic, when an idea has no book good enough | Which idea, what was wrong, what to look for instead ("the same heist, less grim") | Search again; the Critic judges only the new books |
+
+- **Limits:** one round of each kind in a turn, and none starts later than 20 seconds into the turn. Then the
+  reader gets what there is.
+- **Time [E]:** a rethink adds about 3 s from the catalog and 8 s with the web; a substitute about 4 s and 9 s.
+- **More rounds** are a number to raise, not a new design. The record keeps every request and what came of it, so
+  we can see whether a round changed what the reader was offered, and whether it was chosen.
+- Both come with slice 2, after the ideas themselves have been measured.
+
 ## 3. One turn, today and with the design
 
 A made-up reader loves thrillers and closed-circle mysteries, and dislikes romance and horror. The message:
@@ -316,16 +355,17 @@ The Critic leaves out *Skin Game*: a later volume of a series the reader has not
 |---|---|---|---|
 | 0 | Today's date | The "this month" case asks for the right year | One case, three runs: about $0.15 |
 | **1** | **Three ideas, a search for each, the web for the unmet.** `CHAT_IDEAS`. The Critic stays a tool the Librarian may use, still with the old search | All counts in section 5 | **About $4.50** (32 message steps, 3 runs a side) |
-| 2 | The Critic in the cycle, with the dislikes. `CHAT_CYCLE_CRITIC`, only with slice 1 | Dislikes and constraints kept; stretches survive | About $9 (45 steps) |
+| 2 | The Critic in the cycle, with likes and dislikes, and the two rounds of 2.6. `CHAT_CYCLE_CRITIC`, only with slice 1 | Dislikes and constraints kept; stretches survive; how often a round is asked for, and what came of it | About $9 (45 steps) |
 | 3 | More scouts that find books. `CHAT_FINDING_SCOUTS`: Open Library for new releases; Hardcover by genre, mood and release date if its trial works | Finds of the right year that fit | A free trial of both, next to slice 1, then about $1.50 |
 | 4 | Clean-up: old tools, switches and instruction text out | Fewer tokens, nothing worse | At most $16 (all 79 steps) |
 
 - **Basis:** $0.0149 a step today and $0.0313 with slice 1, from section 4, two searches charged for each web
   request as the suite does. The suite's own estimate runs higher: $7.20 for slice 1, against a $15 limit.
-- **Slice 1, step A, before anything else is built (about 5 cents, 20 Analyst calls):** can the small model
-  brainstorm? Go on when every open answer has an idea beyond the profile, at least 80% of its tropes match a
-  stored name, and a person finds most of the 20 sensible. If not, try a larger model for the Analyst alone;
-  `ANALYST_MODEL` is already a setting.
+- **Slice 1, step A, before anything else is built (20 Analyst calls a model; about 5 cents for the small one):**
+  can the model brainstorm? Go on when every open answer has an idea beyond the profile, at least 80% of its tropes match a
+  stored name, and a person finds most of the 20 sensible. The owner has agreed to a stronger model for the
+  Analyst, so the trial runs the same requests on the small model and on a stronger one, and compares ideas, time
+  and price. `ANALYST_MODEL` is already a setting.
 - **Slice 1 is ready to switch on** when at least 80% of open requests have an idea beyond the profile, at least
   60% of catalog books fit their idea (today 19%), nothing in the "must not get worse" list reads worse, the
   average turn stays under 14 s, and the owner prefers the new set in at least six of ten pairs.
@@ -348,7 +388,8 @@ The Critic leaves out *Skin Game*: a later volume of a series the reader has not
 
 ## 9. Left out, and why
 
-- **A second round in code** when the Critic leaves too few: more time for a rare case. The reader gets fewer.
+- **Helpers that call each other freely:** no limit on time or cost, and the small model already skips steps. The
+  rounds in 2.6 give the same exchange with a limit.
 - **Waiting for a new book's analysis:** it takes one to two minutes. It is there for the next message. **A
   vector for whole books:** a project of its own. **The command-line pipeline** stays as it is.
 
