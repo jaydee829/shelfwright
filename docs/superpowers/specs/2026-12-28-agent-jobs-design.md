@@ -181,6 +181,9 @@ for the reader.
   kind they have shown they dislike; a later volume of a series they have not reached; the facts do not show
   that it is the book the idea describes. "Unfamiliar" and "unlike their other books" are not on the list, and
   an answer that gives another reason counts as keep.
+- **Series order is checked by code first.** Where a series' order is stored (#300), code swaps a later volume
+  for the reader's next one, or drops it, before the Critic sees the list. The Critic covers books whose series
+  we do not know.
 - **A book without our analysis** is judged on its description, genres, place in a series, year, and what the
   web pages say. In the catalog 1,121 of 1,186 works have a description, and 41 of 42 suggested web finds had a
   genre [M]. If these say too little, it is left out as "not enough known". If it is offered, the Librarian says
@@ -302,6 +305,7 @@ The Critic leaves out *Skin Game*: a later volume of a series the reader has not
 | Shared brief (#182, `CHAT_AGENT_BRIEF`) | **Keep the code, drop its paid comparison** (about $5). The cycle writes the helpers' requests from the same records |
 | #269's slice 2, the stored "avoid" list | **Keeps waiting.** The cycle gives it one place to plug in |
 | #259 shorter instruction | **Slice 4.** Six delegation steps go (2,458 of 14,830 characters [V]) |
+| #300 series order | **Goes on now, in part.** The reader's place in a series, the refusal of a later volume and the order of new series do not depend on this design, and the cycle uses them. The parts of its slice (b) that give the Analyst a tool and change the candidate search are replaced by the cycle |
 | #347 more from outside | **Is slice 1.** Close it with slice 1 |
 | #315 "Not for me" as a low rating | **Not as a rule**; as evidence in slice 2 |
 | #268 standing preferences, #344 the profile's dislike rule | Unchanged |
