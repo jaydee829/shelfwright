@@ -3,6 +3,7 @@ import functools
 import inspect
 import logging
 import os
+from collections.abc import Callable
 from typing import Any, Literal
 
 from google.adk.agents import LlmAgent
@@ -58,6 +59,12 @@ def make_async_tool(fn):
 
     _async_tool.__signature__ = inspect.signature(fn)
     return _async_tool
+
+
+def _wrapped(tool: FunctionTool, wrap: Callable[[Callable[..., Any]], Callable[..., Any]]) -> FunctionTool:
+    """The tool with ``wrap`` round its function. Applied after the switches have chosen the variant,
+    so that a wrapper multiplies no variants and a new one cannot be left out of it."""
+    return FunctionTool(make_async_tool(wrap(tool.func.__wrapped__)))
 
 
 _AGENT_MODEL_SETTINGS = {
@@ -240,13 +247,15 @@ class CriticAgent(LlmAgent):
     def __init__(self, output_key: str | None = None, output_schema: type[BaseModel] | None = None):
         if switches.genre_search_on():
             instruction = prompts.CRITIC_GENRES_INSTRUCTION
-            search, candidates = search_internal_database_with_genres, get_recommendation_candidates_with_genres
+            search_tool = FunctionTool(make_async_tool(search_internal_database_with_genres))
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_genres))
         else:
             instruction = prompts.CRITIC_INSTRUCTION
-            search, candidates = search_internal_database, get_recommendation_candidates
+            search_tool = FunctionTool(make_async_tool(search_internal_database))
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         if switches.agent_brief_on():
-            # Round whichever variants the switches above chose, so that this one adds none.
-            search, candidates = brief.critics_search(search), brief.critics_search(candidates)
+            search_tool = _wrapped(search_tool, brief.critics_search)
+            candidates_tool = _wrapped(candidates_tool, brief.critics_search)
         if output_schema is not None:
             instruction += prompts.CRITIC_VERDICT_INSTRUCTION
         super().__init__(
@@ -257,10 +266,10 @@ class CriticAgent(LlmAgent):
             output_key=output_key,
             output_schema=output_schema,
             tools=[
-                FunctionTool(make_async_tool(search)),
+                search_tool,
                 FunctionTool(make_async_tool(get_work_details)),
                 FunctionTool(make_async_tool(check_reading_history)),
-                FunctionTool(make_async_tool(candidates)),
+                candidates_tool,
             ],
         )
 
@@ -343,13 +352,13 @@ class LibrarianAgent(LlmAgent):
     def __init__(self, analyst, explorer, critic):
         if switches.genre_search_on():
             instruction = prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION
-            candidates = get_recommendation_candidates_with_genres
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_genres))
         else:
             instruction = ADK_LIBRARIAN_INSTRUCTION
-            candidates = get_recommendation_candidates
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         around_tools: dict[str, Any] = {}
         if switches.agent_brief_on():
-            candidates = brief.librarians_search(candidates)
+            candidates_tool = _wrapped(candidates_tool, brief.librarians_search)
             around_tools = {"before_tool_callback": _tell_the_helper, "after_tool_callback": _note_the_answer}
         super().__init__(
             model=(
@@ -365,7 +374,7 @@ class LibrarianAgent(LlmAgent):
                 AgentTool(analyst),
                 AgentTool(explorer),
                 AgentTool(critic),
-                FunctionTool(make_async_tool(candidates)),
+                candidates_tool,
                 FunctionTool(make_async_tool(check_reading_history)),
                 FunctionTool(make_async_tool(add_book_to_history)),
                 FunctionTool(make_async_tool(enrich_and_persist_work)),

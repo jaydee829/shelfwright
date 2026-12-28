@@ -7909,7 +7909,7 @@ this code, no model called:
 | | Hand-overs | With a block | Characters: median, longest | Reader's words | Look for | Avoid | Books with ids | Offered earlier |
 |---|---|---|---|---|---|---|---|---|
 | Critic | 183 | 183 | 1,371, 1,977 | 100% | 98% | 44% | 99% | 23% |
-| Explorer | 188 | 188 | 312, 946 | 100% | | 28% | | 21% |
+| Explorer | 188 | 188 | 304, 938 | 100% | | 28% | | 21% |
 | Analyst | 603 | 90 | 338, 524 | | | | | 15% |
 
 - Every one of the 231 ids a request named is in its block. In 4 of the 183 the limit cost offered books.

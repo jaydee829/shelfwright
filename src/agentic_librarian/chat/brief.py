@@ -276,7 +276,7 @@ def _block(agent: str, brief: Brief) -> str:
     if agent not in (CRITIC, EXPLORER):
         return ""
     message = _message_line()
-    avoid = _line("Avoid (a book that matches one is out)", _once([t for kind in brief.left_out() for t in kind]))
+    avoid = _line("Avoid (a book that matches one is out)", [text for kind in brief.left_out() for text in kind])
     if agent == EXPLORER:
         lines = [*message, *avoid]
         return _fitted(lines, [_Books(_NOT_AGAIN, offered)], [_EXPLORER_NOTE] if lines or offered else [])
