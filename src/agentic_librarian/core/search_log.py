@@ -24,6 +24,9 @@ Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse
   the request log, so without this line nobody can tell afterwards what a fill did; the
   edition sweep's runbook reads it (docs/runbooks/edition-fill-sweep-304.md). No reader.
   A log-based metric counts the ``gave_up`` lines by ``reason`` (GH #322).
+* ``series_order`` (INFO), one per run of a new series' order question (GH #300, ADR-119): the
+  series id, the status (enrichment/new_series_order.py names them; ``gave_up`` when the
+  endpoint will not run the task again) and, where there is one, the reason. No reader.
 * ``scout_request_failed`` (WARNING), one per request made through
   ``APIScout._make_request`` that got no usable answer, after the HTTP retries: the
   ``source`` (the scout's class name), the ``kind`` of failure (``scouts/metadata_scout.py``
@@ -52,6 +55,7 @@ GROUNDED_SEARCH = "grounded_search"
 MODEL_REROUTED = "gemini_model_rerouted"
 AUDIOBOOK_DISCARDED = "audiobook_answer_discarded_no_search"
 EDITION_COMPLETION = "edition_completion"
+SERIES_ORDER = "series_order"
 SCOUT_REQUEST_FAILED = "scout_request_failed"
 
 _write_lock = threading.Lock()
@@ -128,6 +132,22 @@ def log_edition_completion(*, work_id: object, fmt: str, status: str, reason: st
         if reason is not None:
             fields["reason"] = reason
         _emit("INFO", EDITION_COMPLETION, fields)
+
+
+def log_series_order(*, series_id: object, status: str, reason: str | None = None) -> None:
+    """Write one ``series_order`` line. Never raises.
+
+    Args:
+        series_id: The series the question was about.
+        status: What the run did, or ``gave_up``.
+        reason: Why the owner must rule, or what the last run of a given-up task met. The line
+            has no ``reason`` key otherwise.
+    """
+    with contextlib.suppress(Exception):  # the line must not fail the request it describes
+        fields = {"series_id": str(series_id), "status": status}
+        if reason is not None:
+            fields["reason"] = reason
+        _emit("INFO", SERIES_ORDER, fields)
 
 
 def log_scout_request_failed(*, source: str, kind: str, status: int | None) -> None:

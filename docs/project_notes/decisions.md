@@ -7983,6 +7983,119 @@ this code, no model called:
   stored messages, log lines); the replay and the count of the genre rule. CI only:
   `test_agent_brief_db.py`. No model was called, nor the Interactions API itself.
 
+### ADR-119: A new series' order is decided by itself, once, in a task queued after the pass that stored it; the row itself holds the claim while it is asked about (2026-12-28)
+
+Numbering: ADR-116 is the highest on main when written. Open PR #343 holds ADR-115, and #350 and #351
+both hold ADR-117, so one of them moves to 118.
+
+**Context:**
+- GH #300. Every series stored before 2026-12-27 has its decision, from the order report (ADR-111). A
+  series that a new book brings had none, and counted as "order matters" until someone ran the report.
+- The design left this PR a note (`docs/superpowers/specs/2026-12-23-series-and-position-design.md`,
+  "How the flag is set", (b)): "in a task of its own requested after the pass that created the row, the
+  way the style scout is requested", with no model call in the fast pass and no session open during the
+  call; and it named "two tasks deciding the order of one new series at the same moment" as something
+  tests would not see. It is followed. One difference: with no queue configured the style scout runs
+  in-process, and this does not, because the fast pass runs inside chat turns.
+
+**Decision:**
+- **When.** `two_phase.enrich_fast`, below its write session, queues a task for each of the new book's
+  series that has no answer: rows this book created, and rows an earlier book left undecided. The task is
+  `POST /internal/series-order/{series_id}` on the enrichment queue, with the reader's id for metering.
+- **One task a series a day, and not during an import.** The task is due one to two hours after the book, at
+  random. Its name is the series and the UTC day it is due, and Cloud Tasks refuses a name in use, so the
+  other books of the series add none. Cloud Tasks keeps a name for up to 24 hours after its task ended (its
+  documentation, read 2026-12-28), which is why the day is in it: named by the series alone, a question put off
+  to the next day would be refused by the very task that puts it off, and lost. Numbers under Cost.
+- **What** (`enrichment/new_series_order.py`). Hardcover's series-side request, then the scout's question,
+  then the design's table and the write. All of it is the order report's own code (`etl/series_order.py`:
+  the request, the question, `plan_order`, `execute_plan`; `series/order.py`: the rule and the writer),
+  read for one series. The module adds the order of the steps, the claim and what each failure means.
+- **One book is enough.** The data rule reads Hardcover's list of the whole series, not our books, so it
+  has the same facts on the first book as later. When it cannot speak (a row known only from a title's
+  label, with no Hardcover id; fewer than four main volumes at Hardcover; no main-book count) the scout
+  decides alone, as the table says and as the report did for the 3 of the 395 series it asked that had no
+  Hardcover id. Waiting for more books was rejected: it leaves "order matters" in force on no better
+  ground, needs something to notice that enough have arrived, and most series never get a second book here.
+- **Once: a claim on the row.** Before asking, one UPDATE writes a token and the database's time into
+  `order_evidence.asking`, only on a row nobody decided, not ruled out and not claimed in the last hour. A
+  second task finds the claim and ends. The claim does not guard the write: that is planned against the row
+  as it is by then, under its lock, as the report's apply does, so an owner's ruling, a clear or a merge made
+  while the model answered wins. A claim is not evidence: the report drops it when it reads a row, so it
+  neither makes a reviewed apply refuse nor is stored with a ruling.
+- **One task pays for one question.** Before the question, a failure is free: Hardcover down, a table locked by
+  an operator's apply, a database error. Those answer 503 or 500, and the queue brings the task back five
+  times at most. From the question on, every outcome is final, with a `series_order` log line: no valid answer
+  (the call asked twice already), the scout failed (the call tried five times already), the row changed, or
+  the answer could not be written. A model that hangs outlasts the request (300 s), and the queue delivers the
+  task again; it finds its own claim, which stands for an hour against the 21 minutes such a call can take
+  (a test works that out from the timeouts in the code), and ends.
+- **Every failure** leaves the row as it was: order matters, no answer. Over budget: put off to the next day, as
+  the other tasks are.
+- **A lost question is found** by a new book of the series on a later day and by the next run of the order
+  report. No sweep was added.
+- **A series the owner cleared waits for the report.** `clear` undoes a decision on purpose, and the report shows
+  the next one before it is written. A new book of that series does not ask.
+- **The owner** finds a disagreement or an unsure scout in that report (`waiting_from_earlier_runs`), or
+  with one read-only query (runbook section 9). The report gained `decided_by_new_series_tasks`, the
+  design's "decisions made since the last report by lookups": nobody reviewed those before they were
+  written.
+- **Cost**, from the recorded run (395 calls, about 7 cents): about 0.02 cents a new series, 0.04 if the call
+  asks twice, and one Hardcover request. About 1.7 searches a question (the trial's rate), free within
+  5,000 a month and about 2.5 cents a series past them. One usage row an answered call, for the reader whose
+  book brought the series; it counts against that reader's and the global daily grounded budget. At worst a
+  failing model is tried ten times in one question; what Google bills for a call that never answered is not
+  known. A series that stays without an answer costs a question on each day a new book of it arrives.
+- **An import of 330 books**, the largest so far, scaled from the catalog of 2026-12-27 (1,178 books, 941 links,
+  415 series with a book) as if every book and series were new: 264 links to 116 series.
+
+  | | As first built | Now |
+  |---|---|---|
+  | Tasks | about 264, during the import | 116, from an hour after |
+  | Hardcover requests, all well | 116, beside the import's own 660 | 116, about 2 a minute |
+  | HTTP tries if Hardcover refuses every one | up to 6,336 | up to 2,784 |
+  | Tasks in the queue with the 330 deep passes (alert above 500) | 594 | 446 |
+
+  The 116 questions still count against the reader's grounded allowance (300 calls a day on the free plan),
+  once, beside the import's 330 deep passes and their style scouts. Over it, they are put off as those are.
+
+**Alternatives considered:**
+- Asking inside the deep pass, or after it: a deep pass that is redelivered, put off or empty would carry
+  the question with it, and its time budget is already spent.
+- Only the delay, without names: the later books' tasks would end free once the first has decided, but each of
+  them would ask again when it had not, and each would be put off again when over budget.
+- Names in place of the claim: Cloud Tasks may deliver one task twice, delivers it again when a slow run is cut
+  off, and knows nothing of a second day's task.
+- Bringing the task back when the scout failed: the style scout does not either, and a call that timed out may
+  be billed.
+- An advisory lock held while asking: it needs a session open during the model call.
+- A column for the claim: a migration for a value that lives for seconds.
+- A log-based alert for a series that waits for the owner: new cloud setup, for about one new series in
+  twenty.
+
+**Residuals:**
+- A decision is as of the first book. A series that later grows into a universe list, or gains a Hardcover
+  id after the scout decided it, keeps it until the owner clears it (ADR-111's residual, met more often
+  here: a series is youngest when its first book arrives).
+- The scout's answer is in force before the owner reads it. Nothing uses the flag yet.
+- A run that is killed while it asks, or whose answer cannot be written, loses the question until a book of a
+  later day or the report. A task and an operator's run that ask about one series at once both pay.
+- The endpoint's five redeliveries are fewer than the queue's twelve, and an outage longer than about five
+  minutes loses the task.
+- While Hardcover is down, five new series due in the same ten minutes make 25 failed attempts and page
+  `tasks-attempt-failures`; a large import's page `run-5xx-ratio` too (`docs/runbooks/monitoring-alerts.md`).
+- An import that takes longer than an hour still runs when its first questions are due. How long the largest one
+  allowed takes (2,000 rows) is not measured.
+- Books added across the boundary of a UTC day can give a series two tasks. The second finds the answer.
+- A 503 makes the queue slower for the deep passes on it too (the edition fill's residual, api/internal.py).
+- A new book's add makes one more short read and one more call to Cloud Tasks for each such series, in the
+  reader's request, also when the queue then refuses the name; the first one that fails ends it (5 s at most).
+  Google says a named create is slower and not by how much: not measured.
+- Series rows made by an operator's links backfill or ruling queue nothing: the order report follows them.
+- Executed locally: the unit tests, over an in-memory table. CI only: `test_new_series_order_db.py` (the
+  whole path, the claim's SQL, two workers, a table locked while the model answers, the report's command line
+  after it). Not executed: a real task on the queue (its name and its refusal are from the documentation), a
+  real Hardcover request or model call from the task, and the runbook's query.
 ### ADR-117: Code decides which entries of the reader profile are a dislike and marks them; a dislike also needs a low average rating (2026-12-28)
 
 Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-115.

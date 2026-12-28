@@ -1,3 +1,4 @@
+import re
 from datetime import UTC, datetime
 
 import pytest
@@ -302,3 +303,107 @@ def test_a_scheduled_completion_task_is_the_apps_own_task_and_a_time_that_cloud_
     assert message.schedule_time == when
     assert message.http_request.url == APP_TASK["http_request"]["url"]
     assert "schedule_time" not in tasks_v2.Task(APP_TASK)
+
+
+# --- the order question of a new series (GH #300, enrichment/new_series_order.py) ---------------------
+
+SERIES_ID = "22222222-2222-4222-8222-222222222222"
+
+
+DUE = datetime(2026, 12, 29, 0, 5, tzinfo=UTC)
+
+
+def test_enqueue_series_order_targets_its_route_once_with_a_short_deadline(monkeypatch):
+    """It runs inside a reader's request (a book added in chat), so it gets the completion
+    enqueue's short deadline, and no second try: a lost question is asked for by a later book
+    of the series or by the order tool."""
+    _set_env(monkeypatch)
+    fake = _FakeClient()
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+
+    assert tasks.enqueue_series_order(SERIES_ID, DUE) is True
+    assert tasks.enqueue_series_order(SERIES_ID, DUE, user_id="reader-1") is True
+
+    path = f"https://librarian.example.run.app/internal/series-order/{SERIES_ID}"
+    (first_queue, first), (_queue, second) = fake.created
+    assert first_queue == "projects/p/locations/us-central1/queues/enrich"
+    assert first == {
+        "name": f"projects/p/locations/us-central1/queues/enrich/tasks/{SERIES_ID}-order-20261229",
+        "schedule_time": DUE,
+        "http_request": {
+            "http_method": "POST",
+            "url": path,
+            "oidc_token": {
+                "service_account_email": "queue-invoker@p.iam.gserviceaccount.com",
+                "audience": path,
+            },
+        },
+    }
+    assert second["http_request"]["url"] == f"{path}?user_id=reader-1"
+    assert second["http_request"]["oidc_token"]["audience"] == path  # never the query string
+    assert second["name"] == first["name"], "one task a series, whoever's book it is"
+    assert fake.options == [{"timeout": tasks.COMPLETION_ENQUEUE_TIMEOUT_SECONDS}] * 2
+
+
+def test_a_series_that_has_a_task_for_the_day_needs_no_second_one(monkeypatch):
+    from google.api_core.exceptions import AlreadyExists
+
+    _set_env(monkeypatch)
+    fake = _FakeClient([AlreadyExists("the task's name is in use")])
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+
+    assert tasks.enqueue_series_order(SERIES_ID, DUE) is True
+    assert len(fake.created) == 1
+
+
+def test_a_question_put_off_to_the_next_day_does_not_collide_with_the_task_that_puts_it_off(monkeypatch):
+    """Cloud Tasks refuses a name while its task runs and for up to 24 hours after. Named by the
+    series alone, a deferral would be refused by its own task, read as "already queued", and
+    lost."""
+    _set_env(monkeypatch)
+    fake = _FakeClient()
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+
+    tasks.enqueue_series_order(SERIES_ID, datetime(2026, 12, 28, 23, 59, tzinfo=UTC))
+    tasks.enqueue_series_order(SERIES_ID, DUE)
+
+    (_q, today), (_q, tomorrow) = fake.created
+    assert today["name"] != tomorrow["name"]
+
+
+def test_the_named_task_is_one_cloud_tasks_accepts(monkeypatch):
+    from google.cloud import tasks_v2
+
+    _set_env(monkeypatch)
+    fake = _FakeClient()
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+    tasks.enqueue_series_order(SERIES_ID, DUE)
+
+    built = tasks_v2.CreateTaskRequest(parent=fake.created[0][0], task=fake.created[0][1]).task
+
+    # Letters, digits, hyphens and underscores, at most 500 (the client's own documentation).
+    assert re.fullmatch(r"[A-Za-z0-9_-]{1,500}", built.name.rsplit("/tasks/", 1)[1])
+    assert built.schedule_time == DUE
+
+
+def test_enqueue_series_order_raises_what_the_queue_raised_after_one_try(monkeypatch):
+    from google.api_core.exceptions import ServiceUnavailable
+
+    _set_env(monkeypatch)
+    fake = _FakeClient([ServiceUnavailable("down")])
+    monkeypatch.setattr(tasks, "_client", lambda: fake)
+
+    with pytest.raises(ServiceUnavailable):
+        tasks.enqueue_series_order(SERIES_ID, DUE)
+    assert len(fake.created) == 1
+
+
+@pytest.mark.parametrize("missing", ["CLOUD_TASKS_QUEUE", "ENRICH_TARGET_BASE_URL", "ENRICH_INVOKER_SA"])
+def test_with_any_part_of_the_queue_unset_nothing_is_queued(monkeypatch, missing):
+    _set_env(monkeypatch)
+    assert tasks.enrichment_queue_configured() is True
+    monkeypatch.delenv(missing)
+    monkeypatch.setattr(tasks, "_client", lambda: pytest.fail("a client was built with no queue configured"))
+
+    assert tasks.enrichment_queue_configured() is False
+    assert tasks.enqueue_series_order(SERIES_ID, DUE) is False
