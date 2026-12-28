@@ -15,6 +15,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.reader_profile import ranking, reads
+from agentic_librarian.reader_profile.record import BookTags
 from agentic_librarian.style_vocab.service import TagView
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity
 from test.reader_profile_fakes import SCALE_FIELDS, TAG_FIELDS
@@ -38,6 +39,8 @@ ALL_STATEMENTS = {
     "catalog_counts": reads.catalog_trope_counts_select(["Found Family", "Heist"]),
     "catalog_books": reads.catalog_troped_books_select(),
     "genres": reads.genres_select(READER),
+    "book_tropes": reads.book_tropes_select([W1, W2]),
+    "book_genres": reads.book_genres_select([W1]),
 }
 
 
@@ -204,3 +207,50 @@ def test_a_reader_with_no_trope_on_any_book_skips_the_catalog_counts(monkeypatch
 def test_the_catalog_names_are_asked_for_in_a_fixed_order():
     sql = _sql(reads.catalog_trope_counts_select({"Zeta", "Alpha", "Mid"}))
     assert "tropes.name IN ('Alpha', 'Mid', 'Zeta')" in sql
+
+
+# --- what the books the reader may be offered carry (GH #334) -----------------------------------------
+
+
+def test_a_candidates_tropes_are_read_by_the_rule_the_readers_are():
+    """Approved and justified links only, for exactly the works asked about, and no reader."""
+    sql, genres = _sql(ALL_STATEMENTS["book_tropes"]), _sql(ALL_STATEMENTS["book_genres"])
+    assert _selected(ALL_STATEMENTS["book_tropes"]) == LINKS
+    assert f"work_tropes.work_id IN ('{W1}', '{W2}')" in sql
+    assert "work_tropes.justification IS NOT NULL" in sql and "tropes.status = 'approved'" in sql
+    assert _selected(ALL_STATEMENTS["book_genres"]) == GENRES and genres.endswith(f"WHERE works.id IN ('{W1}')")
+    for text in (sql, genres):
+        assert "reading_history" not in text and "user_id" not in text
+
+
+def test_load_book_tags_gives_each_work_its_genres_tropes_and_listed_style_tags(monkeypatch):
+    session = _AnsweringSession(
+        {GENRES: [(W1, ["Fantasy", "War"]), (W2, None)], LINKS: [(W1, "Heist"), (W1, "Found Family"), (W2, "Heist")]}
+    )
+    asked_styles = []
+
+    def work_style_tags(given_session, work_ids):
+        asked_styles.append((given_session, set(work_ids)))
+        # W2 is not style-tagged. A scale and the kind of humor are no tags of the profile's list.
+        fields = {"pacing": ["Brisk"], "tone": ["Dark", "Gritty"], "humor_style": ["Dry"], "perspective": ["Dual POV"]}
+        return {W1: {name: [TagView(tag, "evidence") for tag in tags] for name, tags in fields.items()}}
+
+    monkeypatch.setattr(reads.style_reads, "work_style_tags", work_style_tags)
+
+    tags = reads.load_book_tags(session, [W1, W2, W3, W1])
+
+    assert tags == {
+        W1: BookTags(
+            genres=["Fantasy", "War"], tropes=["Heist", "Found Family"], styles=["Dual POV", "Dark", "Gritty"]
+        ),
+        W2: BookTags(genres=[], tropes=["Heist"], styles=[]),
+        W3: BookTags(genres=[], tropes=[], styles=[]),
+    }
+    assert session.asked == [GENRES, LINKS]
+    assert asked_styles == [(session, {W1, W2, W3})]
+
+
+def test_load_book_tags_of_nothing_asks_nothing():
+    session = _AnsweringSession({})
+    assert reads.load_book_tags(session, []) == {}
+    assert session.asked == []

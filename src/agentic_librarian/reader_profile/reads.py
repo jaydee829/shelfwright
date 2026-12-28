@@ -10,6 +10,9 @@ Nothing here writes, embeds or calls a model. The counting is done in Python ove
 
 Residual: the statements run one after another under READ COMMITTED, so a book logged between
 two of them can appear in a later one only. ``ranking.build_profile`` leaves such a book out.
+
+``load_book_tags`` reads the other side of a ``reader_record`` (GH #334): what the books a reader
+may be offered carry, by the same rule for which trope links and style tags count.
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ from sqlalchemy.orm import Session
 
 from agentic_librarian.db.models import TROPE_APPROVED, Edition, ReadingHistory, Trope, Work, WorkTrope
 from agentic_librarian.reader_profile.ranking import Catalog, ProfileInputs
+from agentic_librarian.reader_profile.record import BookTags
 from agentic_librarian.style_vocab import reads as style_reads
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY, Entity, Vocabulary
 
@@ -82,6 +86,20 @@ def genres_select(user_id: UUID) -> Select:
     return select(Work.id, Work.genres).where(Work.id.in_(_reader_work_ids(user_id)))
 
 
+def book_tropes_select(work_ids: Iterable[UUID]) -> Select:
+    """The approved, justified trope links of the given books: (work id, trope name)."""
+    return (
+        select(WorkTrope.work_id, Trope.name)
+        .join(Trope, Trope.id == WorkTrope.trope_id)
+        .where(WorkTrope.work_id.in_(list(work_ids)), _JUSTIFIED, _APPROVED)
+    )
+
+
+def book_genres_select(work_ids: Iterable[UUID]) -> Select:
+    """The genres of the given books: (work id, genres)."""
+    return select(Work.id, Work.genres).where(Work.id.in_(list(work_ids)))
+
+
 def style_fields(vocabulary: Vocabulary = SEED_VOCABULARY) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The book style fields the profile reads: (the scales, the pick-several fields listed).
 
@@ -120,3 +138,33 @@ def load_inputs(session: Session, user_id: UUID) -> ProfileInputs:
         for work_id, fields in tagged.items()
     }
     return ProfileInputs(history, links, catalog, genres, style, scale_fields, tag_fields)
+
+
+def load_book_tags(session: Session, work_ids: Iterable[UUID]) -> dict[UUID, BookTags]:
+    """What the given books carry, for ``record.ReaderRecord.of``.
+
+    Args:
+        session: An open session. Read-only use; the caller closes it.
+        work_ids: The books.
+
+    Returns:
+        One entry per book asked about, whether or not it exists or carries anything. The style
+        tags are those of the pick-several fields the profile lists; an untagged book has none.
+    """
+    ids = list(dict.fromkeys(work_ids))
+    if not ids:
+        return {}
+    genres = dict(session.execute(book_genres_select(ids)).all())
+    tropes: dict[UUID, list[str]] = {}
+    for work_id, name in session.execute(book_tropes_select(ids)):
+        tropes.setdefault(work_id, []).append(name)
+    _scales, tag_fields = style_fields()
+    tagged = style_reads.work_style_tags(session, ids)
+    return {
+        work_id: BookTags(
+            genres=genres.get(work_id) or [],
+            tropes=tropes.get(work_id, []),
+            styles=[tag.name for name in tag_fields for tag in tagged.get(work_id, {}).get(name, ())],
+        )
+        for work_id in ids
+    }

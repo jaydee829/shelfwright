@@ -200,6 +200,11 @@ def baseline(books: Mapping[Hashable, Book], window: int = BASELINE_WINDOW) -> f
     return sum(UNRATED_STARS if book.rating is None else book.rating for _, book in recent) / len(recent)
 
 
+def books_rated(books: Mapping[Hashable, Book]) -> int:
+    """How many of the reader's books have a rating."""
+    return sum(1 for book in books.values() if book.rating is not None)
+
+
 def rating_modifier(rating: int | None, baseline: float) -> float:
     """How much one book counts: its rating over the baseline, and 1 when it is unrated."""
     return 1.0 if rating is None else rating / baseline
@@ -334,7 +339,8 @@ def basis(books_read: int, books_rated: int) -> str:
     return BASIS_RATINGS if books_rated >= RATINGS_BASIS_MIN_RATED else BASIS_READS_ONLY
 
 
-def _entry(key: str, item: RankedItem) -> dict:
+def counts_entry(key: str, item: RankedItem) -> dict:
+    """An item as the agents read it: its name under ``key``, and its three counts."""
     return {key: item.name, "books": item.books, "liked": item.liked, "rated_low": item.rated_low}
 
 
@@ -372,6 +378,38 @@ def cap_size(profile: Mapping, max_chars: int = MAX_PROFILE_CHARS) -> dict:
     return capped
 
 
+def trope_carriers(inputs: ProfileInputs, books: Mapping[Hashable, Book]) -> dict[str, set[Hashable]]:
+    """For each trope that can be listed, the reader's books that carry it."""
+    carriers: dict[str, set[Hashable]] = {}
+    for book, trope in inputs.trope_links:
+        if book in books and _usable(trope):
+            carriers.setdefault(trope, set()).add(book)
+    return carriers
+
+
+def genre_carriers(
+    genres_by_book: Mapping[Hashable, Iterable[object] | None], books: Mapping[Hashable, Book]
+) -> dict[str, set[Hashable]]:
+    """For each genre that can be listed, the reader's books that carry it."""
+    carriers: dict[str, set[Hashable]] = {}
+    for book, genres in genres_by_book.items():
+        for genre in genres or () if book in books else ():
+            if _usable(genre) and genre.strip():
+                carriers.setdefault(genre, set()).add(book)
+    return carriers
+
+
+def style_tag_carriers(inputs: ProfileInputs, books: Mapping[Hashable, Book]) -> dict[str, set[Hashable]]:
+    """For each tag of the pick-several style fields, the reader's books that carry it."""
+    carriers: dict[str, set[Hashable]] = {}
+    for book, fields in inputs.style_by_book.items():
+        for field_name in inputs.tag_fields if book in books else ():
+            for tag in fields.get(field_name, ()):
+                if _usable(tag):
+                    carriers.setdefault(tag, set()).add(book)
+    return carriers
+
+
 def _rated_genres(
     genres_by_book: Mapping[Hashable, Iterable[object] | None], books: Mapping[Hashable, Book], baseline: float
 ) -> list[dict]:
@@ -380,13 +418,8 @@ def _rated_genres(
     Compared with it, tags the catalog barely has would come first (GH #334). A genre read
     often can therefore stand high although it was rated low, which its counts show.
     """
-    carriers: dict[str, set[Hashable]] = {}
-    for book, genres in genres_by_book.items():
-        for genre in genres or ():
-            if _usable(genre) and genre.strip():
-                carriers.setdefault(genre, set()).add(book)
-    ranked = rank_items(carriers, books, baseline, population=len(books))
-    return [_entry("genre", item) for item in ranked[:MAX_RATED_GENRES]]
+    ranked = rank_items(genre_carriers(genres_by_book, books), books, baseline, population=len(books))
+    return [counts_entry("genre", item) for item in ranked[:MAX_RATED_GENRES]]
 
 
 def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
@@ -407,13 +440,9 @@ def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
     """
     books = collapse_reads(inputs.reads)
     base = baseline(books)
-    rated = sum(1 for book in books.values() if book.rating is not None)
+    rated = books_rated(books)
 
-    trope_carriers: dict[str, set[Hashable]] = {}
-    for book, trope in inputs.trope_links:
-        if book in books and _usable(trope):
-            trope_carriers.setdefault(trope, set()).add(book)
-    tropes = rank_items(trope_carriers, books, base, population=len(books), catalog=inputs.catalog)
+    tropes = rank_items(trope_carriers(inputs, books), books, base, population=len(books), catalog=inputs.catalog)
 
     genres_by_book = {b: g for b, g in inputs.genres_by_book.items() if b in books}
     if rated_genres:
@@ -423,13 +452,7 @@ def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
         genres = [{"genre": genre, "books": count} for genre, count in counted[:MAX_GENRES]]
 
     styled = {book: fields for book, fields in inputs.style_by_book.items() if book in books}
-    tag_carriers: dict[str, set[Hashable]] = {}
-    for book, fields in styled.items():
-        for field_name in inputs.tag_fields:
-            for tag in fields.get(field_name, ()):
-                if _usable(tag):
-                    tag_carriers.setdefault(tag, set()).add(book)
-    listed = {tag: on for tag, on in tag_carriers.items() if len(on) >= STYLE_MIN_BOOKS}
+    listed = {tag: on for tag, on in style_tag_carriers(inputs, books).items() if len(on) >= STYLE_MIN_BOOKS}
     tags = rank_items(listed, books, base, population=len(styled))
 
     return cap_size(
@@ -437,12 +460,12 @@ def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
             "books_read": len(books),
             "books_rated": rated,
             "basis": basis(len(books), rated),
-            "tropes": [_entry("trope", item) for item in tropes[:MAX_TROPES]],
+            "tropes": [counts_entry("trope", item) for item in tropes[:MAX_TROPES]],
             "genres": genres,
             "style": {
                 "books_tagged": len(styled),
                 "usual": usual_scale_tags(styled, books, base, inputs.scale_fields),
-                "tags": [_entry("tag", item) for item in tags[:MAX_STYLE_TAGS]],
+                "tags": [counts_entry("tag", item) for item in tags[:MAX_STYLE_TAGS]],
             },
         },
         MAX_RATED_GENRES_PROFILE_CHARS if rated_genres else MAX_PROFILE_CHARS,
