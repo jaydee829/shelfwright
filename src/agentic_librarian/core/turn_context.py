@@ -28,7 +28,7 @@ one the catalog holds.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import NamedTuple
@@ -107,3 +107,14 @@ def found_books() -> list[FoundBook] | None:
         The turn's own list, to read and to append to; None outside a turn.
     """
     return current_found_books.get()
+
+
+def note_found(rows: Iterable[Mapping]) -> None:
+    """Add what a search returned to the running turn's found books. Outside a turn, nothing.
+
+    Args:
+        rows: The books as the search tools return them, with `id`, `title` and `authors`.
+    """
+    found = found_books()
+    if found is not None:
+        found.extend(FoundBook(r.get("id"), r.get("title"), tuple(r.get("authors") or ())) for r in rows)

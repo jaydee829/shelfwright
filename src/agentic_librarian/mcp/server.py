@@ -19,7 +19,6 @@ from agentic_librarian.availability.links import build_links
 from agentic_librarian.chat import transcript
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.formats import FORMAT_CHOICES, canonical_format
-from agentic_librarian.core.turn_context import FoundBook
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
@@ -102,14 +101,6 @@ def _normalize_status(value, allowed: tuple[str, ...]) -> str | None:
         if canonical.lower() == needle:
             return canonical
     return None
-
-
-def note_found(rows: Sequence[Mapping]) -> None:
-    """Remember for the rest of this turn that a search returned these books (`id`, `title`,
-    `authors`), so that `get_work_details` can open one by its title. Outside a turn, nothing."""
-    found = turn_context.found_books()
-    if found is not None:
-        found.extend(FoundBook(r.get("id"), r.get("title"), tuple(r.get("authors") or ())) for r in rows)
 
 
 def _found_by_title(given) -> UUID | None:
@@ -585,7 +576,7 @@ def search_internal_database(
     Not for me, or books pitched to them recently.
     """
     rows = search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles).rows
-    note_found(rows)
+    turn_context.note_found(rows)
     return rows
 
 
@@ -622,7 +613,7 @@ def search_internal_database_with_genres(
     target_genres: list[str] | None = None,
 ) -> list[dict]:
     rows = search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles, target_genres).rows
-    note_found(rows)
+    turn_context.note_found(rows)
     return rows
 
 
@@ -2271,7 +2262,7 @@ def enrich_and_persist_work(title: str, author: str, format: str = "ebook") -> s
             except Exception:  # noqa: BLE001 - deep pass is best-effort; fast data already persisted
                 logger.exception("deep-enrichment enqueue failed for work %s", work_id)
         # Under the title the model used, which is the one it will repeat, not the catalog's.
-        note_found([{"id": str(work_id), "title": title, "authors": [author]}])
+        turn_context.note_found([{"id": str(work_id), "title": title, "authors": [author]}])
         return str(work_id)
     except Exception:  # noqa: BLE001 - degrade gracefully, never crash the agent loop
         logger.exception("enrich_and_persist_work failed for %r by %r", title, author)

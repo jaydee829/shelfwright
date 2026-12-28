@@ -12,6 +12,32 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-27 - The Critic judged books it could not open, and was not told (#182)
+- **Issue**: `get_work_details` returned `{}` for anything but a work id. In 15 recorded eval runs
+  (made-up readers) 212 of the Critic's 463 look-ups came back empty, 22 of 81 with production's
+  configuration. In the 57 Critic runs with an empty look-up, a word search of its answers found none
+  that mentions it.
+- **Root Cause**: the Librarian often names books to the Critic by title only, and the Critic can pass
+  on only what it was given. The guard of 2026-05-31 made that harmless for the run, and silent.
+- **Solution**: the turn context keeps the books found in the running turn (`turn_context.found_books`):
+  what the catalog searches returned, whichever agent searched, and the id `enrich_and_persist_work`
+  resolved a title to. `get_work_details` opens a title, alone or followed by its author, when exactly
+  one of them has it (`title_match.is_title_of`), and then also returns that book's `work_id` and
+  `authors`. In a turn a look-up that opens nothing answers with an error result; outside a turn it is
+  `{}` as before. The declaration the model sees is unchanged. Replayed on the recorded look-ups: 172
+  of the 212 now name a book, each the one meant; 40 still open nothing (ids cut short or made up,
+  titles with a series number or a year behind them, books no search of the turn found).
+- **Why not simply the one catalog work with that title**: it repairs no more (171), and it would open
+  a namesake whenever the book meant is one from the web that the catalog lacks. Two pairs of different
+  books share a title among 1,186 works ("Relentless", "Insatiable"). `match_strength` is too loose
+  here as well: of the 15 catalog titles with a colon, several start with the name of a series or of
+  another volume, so "Mistborn" would open "Mistborn: Secret History".
+- **Residual**: a bare title still opens the found book when the Librarian means a web find of the same
+  title that it has not looked up. None of the 526 recorded web finds shares its title with another
+  author's catalog book.
+- **Prevention**: a tool whose input a model copies from another model's prose must expect the prose
+  form, and a failed look-up says that it failed. An empty result is an answer.
+
 ### 2026-12-25 - Hardcover answered a title shared by several books with another author's, or with a comic adaptation (GH #230)
 - **Issue**: asked with the right title and author, Hardcover's lookup returned a different
   book: Jack Campbell's "Relentless" for R. A. Salvatore's, James Clavell's "Whirlwind" for

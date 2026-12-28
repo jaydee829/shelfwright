@@ -7,10 +7,10 @@ from __future__ import annotations
 import json
 import re
 
+from agentic_librarian.core import turn_context
 from agentic_librarian.mcp.server import (
     get_excluded_work_ids,
     get_read_status,
-    note_found,
     search_catalog,
     search_internal_database,
 )
@@ -107,7 +107,7 @@ def curate_candidates(
     if target_genres:
         found = search_catalog(**search, target_genres=target_genres)
         rows = found.rows
-        note_found(rows)  # as search_internal_database does for the search without genres
+        turn_context.note_found(rows)  # as search_internal_database does for the search without genres
         if found.unknown_genres:
             unknown = {"unknown_genres": found.unknown_genres}
     else:

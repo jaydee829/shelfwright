@@ -12,6 +12,13 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-27 - GH #182: the Critic can open a book by its title (step 0 of the conversation-state design)
+- **Status**: In review (branch `fix/182-critic-lookups`). No switch.
+- **Description**: `get_work_details` opens the one book found in this turn that has the title it is
+  given, and says so when it opens nothing. See bugs.md, 2026-12-27.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/182
+- **Notes**: The design is on draft PR #269. Its slices 1 and 2 are not started.
+
 ### 2026-12-26 - GH #334: genres in the catalog search (slice 1)
 - **Status**: Merged (PR #336), off by default. Next: the eval's own PR and its comparison; switching it
   on is the owner's separate decision.

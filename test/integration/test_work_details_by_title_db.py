@@ -71,7 +71,7 @@ def test_the_other_book_of_that_title_is_never_opened_by_it(manager, ids):
         _search_ids()
         assert server.get_work_details(f"{SHARED} by Memoir Author") == nothing
         # Once it is found as well, the bare title says too little.
-        server.note_found([{"id": ids["hidden"], "title": SHARED, "authors": ["Memoir Author"]}])
+        turn_context.note_found([{"id": ids["hidden"], "title": SHARED, "authors": ["Memoir Author"]}])
         assert server.get_work_details(SHARED) == nothing
         assert server.get_work_details(f"{SHARED} by Memoir Author")["work_id"] == ids["hidden"]
         assert server.get_work_details(str(uuid4())) == nothing
