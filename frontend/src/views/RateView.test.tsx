@@ -46,6 +46,7 @@ const rated = () => screen.getAllByRole('radio').findIndex((r) => r.getAttribute
 const button = (name: string | RegExp) => screen.getByRole('button', { name })
 const status = () => document.querySelector('.quick-status')!.textContent
 const said = () => screen.getByTestId('said').textContent
+const fullPage = () => Array.from({ length: PAGE }, (_, i) => book(`n${i}`, `Book ${i}`))
 /** Rate the book on show and wait for the next one. */
 async function rate(n: number) {
   fireEvent.click(star(n))
@@ -645,6 +646,30 @@ describe('the rating screen: its end, and coming back', () => {
     await open(answer([ashfall], { rated: 300 }))
     expect(status()).toMatch(/^Ratings teach/)
   })
+
+  it.each(['as the screen opens', 'with a later page'])(
+    'asks again about a book whose rating was cleared on another device, %s',
+    async (when) => {
+      vi.mocked(client.getHistory).mockResolvedValue([ashfall, lantern]) // Saltglass is on a later page
+      await open()
+      await rate(4)
+      fireEvent.click(button('Done'))
+      await pass()
+      const list = when === 'as the screen opens' ? [saltglass, ashfall] : fullPage()
+      vi.mocked(client.getBooksToRate).mockResolvedValueOnce(answer(list))
+      fireEvent.click(screen.getByRole('link', { name: 'Carry on rating' }))
+      await pass()
+      if (when === 'with a later page') {
+        vi.mocked(client.getBooksToRate).mockResolvedValueOnce(answer([saltglass]))
+        for (let i = 0; i < PAGE; i++) {
+          fireEvent.click(button("Don't remember, skip"))
+          await pass(SETTLE_MS)
+        }
+      }
+      expect(title()).toBe('Saltglass')
+      expect(rated()).toBe(0)
+    },
+  )
 
   it('forgets the summary in History once the reader has been elsewhere', async () => {
     await open()

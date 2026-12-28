@@ -67,13 +67,22 @@ function Run({ again, before, onAgain }: RunProps) {
     useCallback(async () => {
       const grace = new Promise((resolve) => setTimeout(resolve, SAVES_GRACE_MS))
       await Promise.race([store.whenAllSent(), grace])
-      return getBooksToRate(PAGE, 0, again)
+      return fetchPage(store, 0, again)
     }, [store, again]),
   )
 
   if (load.failed) return <LoadError what="the books to rate" onRetry={load.retry} />
   if (load.data === null) return <p>Loading…</p>
   return <Deck first={load.data} again={again} before={before} onAgain={onAgain} />
+}
+
+/** One page of the server's list. It may hold a book rated here earlier, whose rating was cleared on
+ *  another device since: the store takes that over, or the book would be passed over in silence. */
+async function fetchPage(store: RatingStore, offset: number, again: boolean) {
+  const since = store.mark()
+  const page = await getBooksToRate(PAGE, offset, again)
+  store.absorb(page.books, since)
+  return page
 }
 
 /** The rating to show for a book: the one given here, saved or not, before the server's. */
@@ -100,7 +109,7 @@ async function booksAfter(queue: HistoryItem[], store: RatingStore, again: boole
   let held = 0
   let looks = 0
   for (let offset = 0; ; ) {
-    const page = await getBooksToRate(PAGE, offset, again)
+    const page = await fetchPage(store, offset, again)
     if (offset === 0) held = again ? page.skipped : page.unrated
     const fresh = unanswered(store, page.books, again).filter((b) => !known.has(b.id))
     const atEnd = page.books.length < PAGE
