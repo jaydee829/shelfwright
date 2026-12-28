@@ -82,6 +82,12 @@ def test_the_public_names_are_the_current_renderings():
     )
     assert prompts.render_chat_prompt("critic_genres") == prompts.CRITIC_GENRES_INSTRUCTION
     assert prompts.render_librarian("adk", genre_search=True) == prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION
+    assert prompts.render_chat_prompt("critic_genres_reader") == prompts.CRITIC_GENRES_READER_INSTRUCTION
+    assert prompts.render_chat_prompt("critic_verdict_set_aside") == prompts.CRITIC_VERDICT_SET_ASIDE_INSTRUCTION
+    assert (
+        prompts.render_librarian("adk", genre_search=True, reader_record=True)
+        == prompts.ADK_LIBRARIAN_GENRES_READER_INSTRUCTION
+    )
     assert prompts.render_chat_prompt("explorer") == prompts.EXPLORER_INSTRUCTION
     assert prompts.render_chat_prompt("critic") == prompts.CRITIC_INSTRUCTION
     assert prompts.render_chat_prompt("critic_verdict") == prompts.CRITIC_VERDICT_INSTRUCTION
@@ -318,6 +324,125 @@ def test_genres_are_written_only_for_an_analyst_with_the_reader_profile():
         prompts.analyst_instruction(genre_tags=SEED_GENRES)
 
 
+# --- the three files of the reader-aware Critic (GH #334, ADR-115) ----------------------------------------
+#
+# The same: each is the genre search file (or the verdict's) with exactly these changes. The rules
+# are one text in both prompts, so the Critic and a Librarian that ranks alone judge alike.
+
+READER_FIT_RECORD = """
+READER FIT: 'reader_record' on a book says how this reader rated the books they have read that share its
+genres, tropes and styles. Under 'rated_low' are the names they mostly rated low, under 'liked' the ones they
+mostly liked, each with its counts.
+"""
+READER_FIT_RULES = """
+- SET ASIDE a book, which means do not recommend it, only when: (a) one of its genres under 'rated_low' has
+  "liked": 0. They have read that kind and never liked one, so set the book aside even when it also has liked
+  genres. Or (b) it has more genres under 'rated_low' than under 'liked'.
+- In every other case the record is no reason to leave a book out. A Western that is also Humor stays when
+  Western is under 'liked' and they liked some Humor books.
+- Count genres only. Tropes and styles never set a book aside. Use them for the order: 'liked' moves a book up,
+  'rated_low' moves it down.
+- Never set aside a book the reader asked for, by title or by kind ("a horror novel this time"), or one they have
+  read before and rated 4 or 5.
+- A 'reader_record' without genres says too little: never set a book aside because of it. The rating of one single
+  book is never a reason either.
+"""
+CRITIC_READER_ADDED = f"""
+{READER_FIT_RECORD} A book from 'search_internal_database' has none: read its details with 'get_work_details'.
+{READER_FIT_RULES}
+- Never bring back a book you set aside, not to reach a number and not to include a new one. If every candidate is
+  set aside, say so and recommend none.
+- After the final recommendation, add one line for each book you set aside, in this form:
+  Set aside: <title> - <reason>
+  The reason names the genre and its counts, as in "Western: 9 of 11 rated low, none liked".
+"""
+LIBRARIAN_READER_ADDED = f"""
+{READER_FIT_RECORD} The {{critic}} applies the rules below. When you rank without the {{critic}}, apply them yourself.
+{READER_FIT_RULES}
+- The {{critic}}'s answer names the books it set aside, on "Set aside:" lines or in a set_aside list. Do not present
+  those. Do not tell the reader about them, unless they ask why a book was left out.
+- Go on as if a set-aside book had not been found. When that leaves no candidate, or no new one,
+  {{delegate_lowercase}} '{{explorer}}'{{agent_suffix}}. When nothing is left after that either, say so and ask the
+  reader what they would like instead.
+"""
+CRITIC_READER_CHANGES = [
+    (
+        "4. Rank candidates by similarity to Target Vibes.",
+        "4. Rank candidates by similarity to Target Vibes, without the ones you set aside under READER FIT (below).",
+    ),
+    ("Always end with a clear final", _words(CRITIC_READER_ADDED) + " Always end with a clear final"),
+    ("from the candidates available", "from the candidates you have not set aside"),
+]
+LIBRARIAN_READER_CHANGES = [
+    (
+        "it does not merely lower its rank.",
+        "it does not merely lower its rank. When the reader asked for a certain book or kind of book, tell the"
+        " {critic} which: READER FIT (below) keeps those.",
+    ),
+    (
+        "internal candidates are too few or poorly matched;",
+        "internal candidates are too few, poorly matched or all set aside under READER FIT;",
+    ),
+    ("SERIES: prefer the FIRST book", _words(LIBRARIAN_READER_ADDED) + " SERIES: prefer the FIRST book"),
+]
+VERDICT_SET_ASIDE_CHANGES = [
+    (
+        '"justification": "..."}]}',
+        '"justification": "..."}], "set_aside": [{"work_id": "...", "reason": "..."}]}',
+    ),
+    (
+        "never mention the other recommended titles in it.",
+        "never mention the other recommended titles in it."
+        ' - "set_aside": one entry per book you set aside under READER FIT, or an empty list. "work_id" is that'
+        ' book\'s catalog id, "reason" what its "Set aside:" line would say. Write those lines nowhere else:'
+        ' "recommendation" is what the reader sees.',
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("copy", "original", "changes"),
+    [
+        ("librarian_genres_reader", "librarian_genres", LIBRARIAN_READER_CHANGES),
+        ("critic_genres_reader", "critic_genres", CRITIC_READER_CHANGES),
+        ("critic_verdict_set_aside", "critic_verdict", VERDICT_SET_ASIDE_CHANGES),
+    ],
+)
+def test_a_reader_aware_prompt_is_its_original_with_only_the_stated_changes(copy, original, changes):
+    store = PromptStore(CHAT_PACKAGE)
+    before, after = store.load(original).body, store.load(copy).body
+    expected = _words(before)
+    for old, new in changes:
+        assert expected.count(old) == 1, old
+        expected = expected.replace(old, new)
+    assert _words(after) == expected
+    assert store.load(copy).version == 1
+    # Same layout: every line the copy does not share sits at the prompt's indent, and the text
+    # ends the way the original does.
+    fresh = [line for line in after.splitlines() if line not in before.splitlines()]
+    assert fresh and all(line.startswith(" " * 12) and line == line.rstrip() for line in fresh)
+    assert max(len(line) for line in fresh) <= 110
+    assert after.rsplit("\n", 1)[1] == before.rsplit("\n", 1)[1]
+
+
+def test_the_two_rankers_are_given_one_set_of_rules():
+    """Word for word and line for line: a rule changed for one is changed for the other."""
+    critic, librarian = prompts.CRITIC_GENRES_READER_INSTRUCTION, prompts.ADK_LIBRARIAN_GENRES_READER_INSTRUCTION
+    first, last = "            - SET ASIDE a book", "book is never a reason either.\n"
+    rules = critic[critic.index(first) : critic.index("never a reason either.\n")]
+    assert rules in librarian and _words(rules) in _words(READER_FIT_RULES)
+    assert last.split(" ", 1)[1] in critic and last.split(" ", 1)[1] in librarian
+    # The prompt states the design's line format, and the example is no made-up reader's kind.
+    assert "Set aside: <title> - <reason>\n" in critic
+    for text in (rules, critic[critic.index("Never bring back") : critic.index("Always end")]):
+        assert not re.search(r"fantasy|science fiction|history|mystery|thriller|romance", text, re.IGNORECASE)
+
+
+def test_the_reader_aware_librarian_needs_genre_search():
+    with pytest.raises(ValueError, match="genre search"):
+        prompts.render_librarian("adk", reader_record=True)
+
+
 # --- one Librarian file, two renderings ---------------------------------------------------------------
 
 
@@ -359,7 +484,7 @@ def test_the_analyst_style_list_is_filled_at_render_time(name, rendered):
     assert rendered.endswith(prompts.style_tag_list(indent="              ") + "\n")
 
 
-@pytest.mark.parametrize("name", ["explorer", "critic_verdict"])
+@pytest.mark.parametrize("name", ["explorer", "critic_verdict", "critic_verdict_set_aside"])
 def test_literal_json_braces_survive_rendering(name):
     """The JSON shapes in these prompts are not placeholders: the store leaves them alone."""
     prompt = PromptStore(CHAT_PACKAGE).load(name)
@@ -383,6 +508,8 @@ def test_adk_session_state_templating_sees_what_it_saw_before():
         prompts.ANALYST_PROFILE_GENRES_INSTRUCTION,
         prompts.CRITIC_GENRES_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION,
         prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION,
+        prompts.CRITIC_GENRES_READER_INSTRUCTION + prompts.CRITIC_VERDICT_SET_ASIDE_INSTRUCTION,
+        prompts.ADK_LIBRARIAN_GENRES_READER_INSTRUCTION,
     ]
     for text in texts:
         assert adk_state_var.search(text) is None
@@ -403,6 +530,9 @@ def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
         "analyst_profile_genres",
         "critic_genres",
         "librarian_genres",
+        "critic_genres_reader",
+        "critic_verdict_set_aside",
+        "librarian_genres_reader",
     ]
     expected_text = {
         "analyst": prompts.ANALYST_INSTRUCTION,
@@ -414,6 +544,9 @@ def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
         "analyst_profile_genres": prompts.ANALYST_PROFILE_GENRES_INSTRUCTION,
         "critic_genres": prompts.CRITIC_GENRES_INSTRUCTION,
         "librarian_genres": prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION,
+        "critic_genres_reader": prompts.CRITIC_GENRES_READER_INSTRUCTION,
+        "critic_verdict_set_aside": prompts.CRITIC_VERDICT_SET_ASIDE_INSTRUCTION,
+        "librarian_genres_reader": prompts.ADK_LIBRARIAN_GENRES_READER_INSTRUCTION,
     }
     store = PromptStore(CHAT_PACKAGE)
     for key, record in versions.items():
@@ -522,10 +655,13 @@ def test_every_chat_prompt_file_loads_through_importlib_resources():
         "analyst_profile_genres",
         "critic",
         "critic_genres",
+        "critic_genres_reader",
         "critic_verdict",
+        "critic_verdict_set_aside",
         "explorer",
         "librarian",
         "librarian_genres",
+        "librarian_genres_reader",
     ]
     store = PromptStore(CHAT_PACKAGE)
     assert list(store.names()) == on_disk

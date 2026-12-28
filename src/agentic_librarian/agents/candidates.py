@@ -10,6 +10,7 @@ import re
 from agentic_librarian.mcp.server import (
     get_excluded_work_ids,
     get_read_status,
+    read_reader_records,
     search_catalog,
     search_internal_database,
 )
@@ -86,6 +87,7 @@ def curate_candidates(
     exclude_tropes: list[str] | None = None,
     exclude_styles: list[str] | None = None,
     target_genres: list[str] | None = None,
+    reader_record: bool = False,
 ) -> dict:
     """Deterministic, read-status-aware candidate set for recommendations (spec A1/A3 + #125).
     Vector-searches the catalog (relevance-ranked, negative targets honored), DROPS books
@@ -94,7 +96,10 @@ def curate_candidates(
     so the caller can fall back to the Explorer for a fresh discovery.
 
     With target_genres (GH #334) the search moves books of those genres up, each candidate says
-    whether it is in one (in_wanted_genres), and unknown_genres names those no book carries."""
+    whether it is in one (in_wanted_genres), and unknown_genres names those no book carries.
+
+    With reader_record (GH #334, ADR-115) each returned candidate also says how this reader rated
+    the books they have read that are like it; none does when that could not be read."""
     search = {
         "target_tropes": target_tropes,
         "target_styles": target_styles,
@@ -139,6 +144,10 @@ def curate_candidates(
             unread.append({**_candidate_view(r), "read_status": "new", "last_read": None, "rating": None})
 
     candidates_out = (unread + reread)[:limit]
+    records = read_reader_records([c["id"] for c in candidates_out]) if reader_record and candidates_out else {}
+    for candidate in candidates_out:
+        if candidate["id"] in records:
+            candidate["reader_record"] = records[candidate["id"]]
     return {
         "candidates": candidates_out,
         "has_unread": bool(unread),

@@ -105,6 +105,9 @@ PROMPT_NAMES = (
     "analyst_profile_genres",
     "critic_genres",
     "librarian_genres",
+    "critic_genres_reader",
+    "critic_verdict_set_aside",
+    "librarian_genres_reader",
 )
 
 

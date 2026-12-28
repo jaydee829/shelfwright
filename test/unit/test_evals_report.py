@@ -474,6 +474,9 @@ def test_summarise_reads_back_what_the_real_suite_writes(
         "analyst_profile_genres",
         "critic_genres",
         "librarian_genres",
+        "critic_genres_reader",
+        "critic_verdict_set_aside",
+        "librarian_genres_reader",
     }
     for name, prompt in versions.items():
         assert f"| {name} | {prompt.version} | {prompt.sha256[:12]} |" in markdown

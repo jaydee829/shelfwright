@@ -8,7 +8,9 @@ to the mesh is the point of the work.
 `CHAT_READER_PROFILE` (GH #258) is off in that snapshot. Switched on, only
 the Analyst changes; its entry is pinned by a second file beside the first. `CHAT_GENRE_SEARCH`
 (GH #334) switched on as well changes the Librarian, the Analyst and the Critic, pinned by a
-third; without the reader profile it changes nothing.
+third; without the reader profile it changes nothing. `CHAT_READER_AWARE_CRITIC` (GH #334) on top
+of both changes the Librarian and the Critic again, pinned by a fourth; without genre search it
+changes nothing.
 """
 
 from __future__ import annotations
@@ -23,13 +25,19 @@ from google.adk.tools import AgentTool, FunctionTool
 from google.adk.tools.google_search_tool import GoogleSearchTool
 
 from agentic_librarian.agents import prompts, services
-from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING
+from agentic_librarian.agents.switches import (
+    GENRE_SEARCH_SETTING,
+    READER_AWARE_CRITIC_SETTING,
+    READER_PROFILE_SETTING,
+)
 
 SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "chat" / "adk_mesh_declarations.json"
 # The Analyst's entry with CHAT_READER_PROFILE on; every other agent is as in SNAPSHOT.
 SNAPSHOT_READER_PROFILE = SNAPSHOT.with_name("adk_mesh_declarations_reader_profile.json")
 # The Librarian, Analyst and Critic with CHAT_GENRE_SEARCH on too; the Explorer is as in SNAPSHOT.
 SNAPSHOT_GENRE_SEARCH = SNAPSHOT.with_name("adk_mesh_declarations_genre_search.json")
+# The Librarian and Critic with CHAT_READER_AWARE_CRITIC on too; the rest is as with genre search.
+SNAPSHOT_READER_AWARE_CRITIC = SNAPSHOT.with_name("adk_mesh_declarations_reader_aware_critic.json")
 
 # Settings that change the mesh: the per-agent models, and ADK's API variant and feature
 # flags, which change how function declarations are rendered.
@@ -43,7 +51,7 @@ _MODEL_SETTINGS = (
 )
 _SETTING_PREFIXES = ("ADK_", "GOOGLE_GENAI_")
 # Off-by-default switches that change which tools and prompt an agent is built with.
-_MESH_SWITCHES = (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING)
+_MESH_SWITCHES = (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING, READER_AWARE_CRITIC_SETTING)
 
 
 @pytest.fixture
@@ -116,6 +124,17 @@ def write_genre_search_snapshot() -> None:
     SNAPSHOT_GENRE_SEARCH.write_text(
         json.dumps({name: captured[name] for name in ("Librarian", "Analyst", "Critic")}, indent=2, sort_keys=True)
         + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def write_reader_aware_critic_snapshot() -> None:
+    """Write the two entries the reader-aware Critic changes (run with `mesh_env`'s environment and
+    the three switches on)."""
+    captured = capture_mesh_declarations()
+    SNAPSHOT_READER_AWARE_CRITIC.write_text(
+        json.dumps({name: captured[name] for name in ("Librarian", "Critic")}, indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
         newline="\n",
     )
@@ -216,3 +235,55 @@ def test_genre_search_changes_only_the_instructions_the_search_tools_and_the_ana
         if on[agent]["instruction_sha256"]
         == hashlib.sha256(getattr(prompts, f"{prompt}_INSTRUCTION").encode()).hexdigest()
     } == {"Analyst": "ANALYST_PROFILE_GENRES", "Librarian": "ADK_LIBRARIAN_GENRES", "Critic": "CRITIC_GENRES"}
+
+
+@pytest.mark.parametrize("others", [(), (READER_PROFILE_SETTING,), (GENRE_SEARCH_SETTING,)])
+def test_the_reader_aware_critic_without_genre_search_changes_nothing(
+    mesh_env: None, monkeypatch: pytest.MonkeyPatch, others: tuple[str, ...]
+) -> None:
+    for setting in others:
+        monkeypatch.setenv(setting, "on")
+    without = capture_mesh_declarations()
+    monkeypatch.setenv(READER_AWARE_CRITIC_SETTING, "on")
+    assert capture_mesh_declarations() == without
+
+
+def test_with_the_reader_aware_critic_on_the_mesh_is_the_pinned_one(
+    mesh_env: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    off, genres, pinned = (
+        json.loads(path.read_text(encoding="utf-8"))
+        for path in (SNAPSHOT, SNAPSHOT_GENRE_SEARCH, SNAPSHOT_READER_AWARE_CRITIC)
+    )
+    assert sorted(pinned) == ["Critic", "Librarian"]
+    for setting in _MESH_SWITCHES:
+        monkeypatch.setenv(setting, "on")
+
+    assert capture_mesh_declarations() == {**off, **genres, **pinned}
+
+
+def test_the_reader_aware_critic_changes_only_two_instructions_and_what_two_tools_say_they_return() -> None:
+    genres = json.loads(SNAPSHOT_GENRE_SEARCH.read_text(encoding="utf-8"))
+    on = json.loads(SNAPSHOT_READER_AWARE_CRITIC.read_text(encoding="utf-8"))
+
+    for agent, carriers in (
+        ("Librarian", ["get_recommendation_candidates"]),
+        ("Critic", ["get_work_details", "get_recommendation_candidates"]),
+    ):
+        assert _changed(genres[agent], on[agent]) == {"instruction_sha256", "tools"}
+        before, after = genres[agent]["tools"], on[agent]["tools"]
+        assert [t["name"] for t in after] == [t["name"] for t in before]
+        assert [new["name"] for old, new in zip(before, after, strict=True) if new != old] == carriers
+        for old, new in zip(before, after, strict=True):
+            told, was = new["declaration"], old["declaration"]
+            # The arguments are the ones they were: the model can name no reader.
+            assert {k: v for k, v in told.items() if k != "description"} == {
+                k: v for k, v in was.items() if k != "description"
+            }
+            if new != old:
+                added = told["description"].removeprefix(was["description"])
+                assert added != told["description"] and added.strip().startswith("reader_record:")
+
+    for agent, prompt in (("Librarian", "ADK_LIBRARIAN_GENRES_READER"), ("Critic", "CRITIC_GENRES_READER")):
+        text = getattr(prompts, f"{prompt}_INSTRUCTION")
+        assert on[agent]["instruction_sha256"] == hashlib.sha256(text.encode()).hexdigest()

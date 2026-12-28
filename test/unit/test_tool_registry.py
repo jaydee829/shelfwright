@@ -5,8 +5,8 @@ function objects and agent descriptions, so a docstring edit needs no edit here,
 added, removed, renamed or reordered in `services.py` fails with the tool's name.
 
 The comparison runs with `CHAT_READER_PROFILE` off and on (GH #258), and on together with
-`CHAT_GENRE_SEARCH` (GH #334): the registry a second backend reads must describe the agents the
-mesh builds in each position.
+`CHAT_GENRE_SEARCH` and with `CHAT_READER_AWARE_CRITIC` too (GH #334): the registry a second
+backend reads must describe the agents the mesh builds in each position.
 """
 
 from __future__ import annotations
@@ -19,7 +19,11 @@ from pathlib import Path
 import pytest
 
 from agentic_librarian.agents.services import create_agent_mesh
-from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING
+from agentic_librarian.agents.switches import (
+    GENRE_SEARCH_SETTING,
+    READER_AWARE_CRITIC_SETTING,
+    READER_PROFILE_SETTING,
+)
 from agentic_librarian.agents.tool_registry import (
     AGENT_TOOLS,
     SPECIALIST_PARAMETERS,
@@ -34,7 +38,10 @@ from agentic_librarian.mcp.server import (
     get_reader_profile_with_genres,
     get_recommendation_candidates,
     get_recommendation_candidates_with_genres,
+    get_recommendation_candidates_with_reader_record,
     get_user_trope_preferences,
+    get_work_details,
+    get_work_details_with_reader_record,
     search_internal_database,
     search_internal_database_with_genres,
 )
@@ -64,18 +71,20 @@ def reader_profile(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPat
     return request.param
 
 
-@pytest.fixture(params=["off", "genres_alone", "reader_profile", "genre_search"])
+@pytest.fixture(params=["off", "genres_alone", "critic_alone", "reader_profile", "genre_search", "reader_aware_critic"])
 def position(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, mesh_env: None) -> str:  # noqa: F811
-    """Every position of the two switches; `mesh_env` has cleared them first."""
-    if request.param in ("reader_profile", "genre_search"):
+    """The positions of the three switches; `mesh_env` has cleared them first."""
+    if request.param in ("reader_profile", "genre_search", "reader_aware_critic"):
         monkeypatch.setenv(READER_PROFILE_SETTING, "on")
-    if request.param in ("genres_alone", "genre_search"):
+    if request.param in ("genres_alone", "genre_search", "reader_aware_critic"):
         monkeypatch.setenv(GENRE_SEARCH_SETTING, "on")
+    if request.param in ("critic_alone", "reader_aware_critic"):
+        monkeypatch.setenv(READER_AWARE_CRITIC_SETTING, "on")
     return request.param
 
 
 def test_the_registry_with_genre_search_swaps_the_search_tools_and_the_profile(position: str) -> None:
-    switched_on = agent_tools(reader_profile=True, genre_search=True)
+    switched_on = agent_tools(reader_profile=True, genre_search=True, reader_aware_critic=False)
     swapped = {
         get_recommendation_candidates: get_recommendation_candidates_with_genres,
         search_internal_database: search_internal_database_with_genres,
@@ -93,8 +102,34 @@ def test_the_registry_with_genre_search_swaps_the_search_tools_and_the_profile(p
     # Genre search counts only with the reader profile, as in the mesh.
     assert agent_tools(reader_profile=False, genre_search=True) is AGENT_TOOLS
     # With no argument it follows the environment.
-    expected = {"reader_profile": profile_only, "genre_search": switched_on}.get(position, AGENT_TOOLS)
-    assert agent_tools() == expected
+    if position != "reader_aware_critic":
+        expected = {"reader_profile": profile_only, "genre_search": switched_on}.get(position, AGENT_TOOLS)
+        assert agent_tools() == expected
+
+
+def test_the_registry_with_the_reader_aware_critic_swaps_the_tools_that_carry_the_record(position: str) -> None:
+    genres = agent_tools(reader_profile=True, genre_search=True, reader_aware_critic=False)
+    switched_on = agent_tools(reader_profile=True, genre_search=True, reader_aware_critic=True)
+    changed = {
+        (agent, old.fn, new.fn)
+        for agent in genres
+        for old, new in zip(genres[agent], switched_on[agent], strict=True)
+        if new != old
+    }
+    candidates = (get_recommendation_candidates_with_genres, get_recommendation_candidates_with_reader_record)
+    assert changed == {
+        ("Librarian", *candidates),
+        ("Critic", *candidates),
+        ("Critic", get_work_details, get_work_details_with_reader_record),
+    }
+    # It counts only with genre search, as in the mesh.
+    assert agent_tools(reader_profile=False, genre_search=True, reader_aware_critic=True) is AGENT_TOOLS
+    assert agent_tools(reader_profile=True, genre_search=False, reader_aware_critic=True) == agent_tools(
+        reader_profile=True, genre_search=False
+    )
+    # With no argument it follows the environment.
+    assert (agent_tools() == switched_on) is (position == "reader_aware_critic")
+    assert position != "critic_alone" or agent_tools() is AGENT_TOOLS
 
 
 def test_the_registry_names_the_same_agents_as_the_mesh(reader_profile: bool) -> None:

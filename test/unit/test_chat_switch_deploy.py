@@ -9,7 +9,12 @@ from __future__ import annotations
 
 import pytest
 
-from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING, reader_profile_on
+from agentic_librarian.agents.switches import (
+    GENRE_SEARCH_SETTING,
+    READER_AWARE_CRITIC_SETTING,
+    READER_PROFILE_SETTING,
+    reader_profile_on,
+)
 from test.unit.test_access_deploy_wiring import _flag
 
 
@@ -31,3 +36,7 @@ def test_what_each_value_deploys(monkeypatch: pytest.MonkeyPatch, deployed: str,
 def test_genre_search_is_not_deployed() -> None:
     # The owner decides on it after its own comparison (GH #334).
     assert GENRE_SEARCH_SETTING not in _env()
+
+
+def test_the_reader_aware_critic_is_not_deployed() -> None:
+    assert READER_AWARE_CRITIC_SETTING not in _env()

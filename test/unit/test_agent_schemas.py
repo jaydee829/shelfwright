@@ -1,7 +1,16 @@
 import json
 from pathlib import Path
 
-from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets, TargetsWithGenres
+import pytest
+
+from agentic_librarian.agents.candidates import extract_verdict
+from agentic_librarian.agents.schemas import (
+    CriticVerdict,
+    CriticVerdictWithSetAside,
+    Discoveries,
+    Targets,
+    TargetsWithGenres,
+)
 
 # The schema ADK sends with the one-shot Critic's request, and with the web chat's when
 # CHAT_CRITIC_VERDICT is on, as main had it at efdb983. It changes only when that answer is
@@ -15,6 +24,37 @@ def test_the_critics_verdict_schema_is_the_pinned_one():
     # Equal as dicts could still differ in order, which the model reads.
     assert list(schema["properties"]) == ["recommendation", "picks"]
     assert list(schema["$defs"]["CriticPick"]["properties"]) == ["work_id", "justification"]
+
+
+def test_the_reader_aware_verdict_adds_the_books_set_aside_and_nothing_else():
+    """GH #334: the Critic's answer with CHAT_READER_AWARE_CRITIC on."""
+    plain, aware = CriticVerdict.model_json_schema(), CriticVerdictWithSetAside.model_json_schema()
+    assert list(aware["properties"]) == ["recommendation", "picks", "set_aside"]
+    set_aside = aware["properties"].pop("set_aside")
+    entry = aware["$defs"].pop("CriticSetAside")
+    assert aware == {**plain, "title": "CriticVerdictWithSetAside"}
+    assert set_aside["items"] == {"$ref": "#/$defs/CriticSetAside"} and set_aside["description"]
+    assert list(entry["properties"]) == ["work_id", "reason"]
+    assert all(field["description"] and field["default"] == "" for field in entry["properties"].values())
+
+
+@pytest.mark.parametrize(
+    ("raw", "set_aside"),
+    [
+        ("{}", []),
+        ('{"recommendation": "x", "picks": []}', []),
+        ('{"set_aside": [{}]}', [{"work_id": "", "reason": ""}]),
+        ('{"set_aside": [{"work_id": "w"}]}', [{"work_id": "w", "reason": ""}]),
+        ('{"set_aside": [{"work_id": "w", "reason": "r"}]}', [{"work_id": "w", "reason": "r"}]),
+    ],
+)
+def test_an_incomplete_reader_aware_verdict_parses_with_defaults(raw, set_aside):
+    """ADK validates the answer and raises on a missing field, which would fail the whole run."""
+    verdict = CriticVerdictWithSetAside.model_validate_json(raw).model_dump()
+    assert verdict["set_aside"] == set_aside
+    # What the one-shot pipeline reads of it is what it read before.
+    recommendation, picks = extract_verdict(verdict | {"recommendation": "x", "picks": [{"work_id": "p"}]})
+    assert (recommendation, picks) == ("x", [("p", "")])
 
 
 def test_targets_schema_validates():

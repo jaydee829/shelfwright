@@ -58,3 +58,23 @@ class CriticVerdict(BaseModel):
     picks: list[CriticPick] = Field(
         default_factory=list, description="One entry per recommended book, in ranked order."
     )
+
+
+class CriticSetAside(BaseModel):
+    # Defaults on every field, for the reason given on CriticPick.
+    work_id: str = Field(
+        default="", description="Catalog work id (UUID) of one book set aside, exactly as the tools returned it."
+    )
+    reason: str = Field(
+        default="", description="Why: the genre the reader rated low, with its counts from the book's reader_record."
+    )
+
+
+class CriticVerdictWithSetAside(CriticVerdict):
+    """The one-shot Critic's answer: the reply the user reads, plus each pick on its own (GH #128)."""
+
+    # The docstring above is part of the schema the model reads, so it is ``CriticVerdict``'s own.
+    # Answered in place of ``CriticVerdict`` with CHAT_READER_AWARE_CRITIC on (GH #334, ADR-115).
+    set_aside: list[CriticSetAside] = Field(
+        default_factory=list, description="One entry per candidate not recommended because of the reader's record."
+    )

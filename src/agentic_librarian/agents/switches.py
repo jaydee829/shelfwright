@@ -18,6 +18,9 @@ READER_PROFILE_SETTING = "CHAT_READER_PROFILE"
 # On, together with the reader profile: the catalog search can be asked for genres, and the
 # Analyst names them from the profile's rated genres (GH #334, ADR-112).
 GENRE_SEARCH_SETTING = "CHAT_GENRE_SEARCH"
+# On, together with genre search: each candidate says how this reader rated the books like it, and
+# the Critic (or the Librarian ranking alone) may set a book aside for that (GH #334, ADR-115).
+READER_AWARE_CRITIC_SETTING = "CHAT_READER_AWARE_CRITIC"
 
 
 def switched_on(setting: str) -> bool:
@@ -37,3 +40,12 @@ def genre_search_on() -> bool:
     the Analyst sees no genres to choose from (the owner's decision, 2026-12-26).
     """
     return reader_profile_on() and switched_on(GENRE_SEARCH_SETTING)
+
+
+def reader_aware_critic_on() -> bool:
+    """Whether the agents are built with the reader-aware Critic (``CHAT_READER_AWARE_CRITIC=on``).
+
+    False whenever genre search is off, whatever the setting says. Each later switch requires the
+    earlier ones, so its prompts and tools are written once and not for every combination.
+    """
+    return genre_search_on() and switched_on(READER_AWARE_CRITIC_SETTING)

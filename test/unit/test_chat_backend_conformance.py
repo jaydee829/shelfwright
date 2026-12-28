@@ -5,9 +5,9 @@ fake model: no network, no key, no database. Stage 1 runs it on the Gemini backe
 adds the Claude harness to `HARNESSES`. Item numbers are appendix H's.
 
 Items 1 and 2 run with `CHAT_READER_PROFILE` off and on (GH #258), and on together with
-`CHAT_GENRE_SEARCH` (GH #334): the switches change the agents' tools and instructions, so a
-backend must follow them in each position. Every other item runs with both off, as production
-does.
+`CHAT_GENRE_SEARCH` and with `CHAT_READER_AWARE_CRITIC` too (GH #334): the switches change the
+agents' tools and instructions, so a backend must follow them in each position. Every other item
+runs with all of them off, as production does.
 """
 
 from __future__ import annotations
@@ -22,7 +22,11 @@ from uuid import UUID
 
 import pytest
 
-from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING
+from agentic_librarian.agents.switches import (
+    GENRE_SEARCH_SETTING,
+    READER_AWARE_CRITIC_SETTING,
+    READER_PROFILE_SETTING,
+)
 from agentic_librarian.agents.tool_registry import WebSearchSpec, agent_tools, declaration
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, ChatBackendError, TurnRequest
 from agentic_librarian.chat.thread_note import compose_agent_message
@@ -37,6 +41,7 @@ from test.unit.chat_conformance import (
     NOTE,
     RENDERED,
     RENDERED_GENRE_SEARCH,
+    RENDERED_READER_AWARE_CRITIC,
     RENDERED_READER_PROFILE,
     REPLY,
     TURN,
@@ -74,13 +79,17 @@ _POSITIONS: dict[str, tuple[tuple[str, ...], dict[str, str]]] = {
     "off": ((), RENDERED),
     "reader_profile": ((READER_PROFILE_SETTING,), RENDERED_READER_PROFILE),
     "genre_search": ((READER_PROFILE_SETTING, GENRE_SEARCH_SETTING), RENDERED_GENRE_SEARCH),
+    "reader_aware_critic": (
+        (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING, READER_AWARE_CRITIC_SETTING),
+        RENDERED_READER_AWARE_CRITIC,
+    ),
 }
 
 
 @pytest.fixture(params=_POSITIONS)
 def position(request: pytest.FixtureRequest, harness: BackendHarness, monkeypatch: pytest.MonkeyPatch) -> str:
-    """Each position of the two switches, set once the harness is installed."""
-    for setting in (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING):
+    """Each position of the switches, set once the harness is installed."""
+    for setting in (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING, READER_AWARE_CRITIC_SETTING):
         monkeypatch.delenv(setting, raising=False)
     for setting in _POSITIONS[request.param][0]:
         monkeypatch.setenv(setting, "on")
@@ -129,7 +138,22 @@ def test_1_each_agents_tools_are_the_registrys(harness: BackendHarness, position
             ("Critic", "get_recommendation_candidates"),
             ("Critic", "search_internal_database"),
         }
-        if position == "genre_search"
+        if position in ("genre_search", "reader_aware_critic")
+        else set()
+    )
+    carries_the_record = {
+        (agent, d.name)
+        for agent in ("Librarian", "Critic")
+        for d in harness.declared_tools(agent)
+        if "reader_record" in d.description
+    }
+    assert carries_the_record == (
+        {
+            ("Librarian", "get_recommendation_candidates"),
+            ("Critic", "get_recommendation_candidates"),
+            ("Critic", "get_work_details"),
+        }
+        if position == "reader_aware_critic"
         else set()
     )
 

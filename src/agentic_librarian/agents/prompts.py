@@ -13,6 +13,11 @@ Three more files are the texts with ``CHAT_GENRE_SEARCH`` on as well (GH #334, A
 ``critic_genres``. Each is a copy of its original with the genre lines changed, so a change to
 an original is made in its copy too (``test_chat_prompt_files.py``).
 
+Three more are the texts with ``CHAT_READER_AWARE_CRITIC`` on as well (GH #334, ADR-115):
+``librarian_genres_reader``, ``critic_genres_reader`` and ``critic_verdict_set_aside``, copies of
+``librarian_genres``, ``critic_genres`` and ``critic_verdict`` in the same way. The first two hold
+one set of rules, word for word, for when a book is set aside.
+
 The Librarian is ONE file for both backends. Its text is the ADK (web chat) instruction; the
 few words that name the specialists are placeholders, filled with ``LIBRARIAN_TERMS[backend]``:
 the ADK Librarian calls AgentTools ("Call the 'Analyst'"), the Claude backend's delegates to
@@ -98,7 +103,9 @@ def render_chat_prompt(
         "explorer",
         "critic",
         "critic_genres",
+        "critic_genres_reader",
         "critic_verdict",
+        "critic_verdict_set_aside",
     ],
     version: int | None = None,
     vocabulary: Vocabulary = SEED_VOCABULARY,
@@ -153,20 +160,27 @@ def analyst_instruction(
     return render_chat_prompt("analyst_profile" if reader_profile else "analyst", vocabulary=vocabulary)
 
 
-def render_librarian(backend: Backend, version: int | None = None, *, genre_search: bool = False) -> str:
+def render_librarian(
+    backend: Backend, version: int | None = None, *, genre_search: bool = False, reader_record: bool = False
+) -> str:
     """The Librarian's instruction in one backend's terms.
 
     Args:
         backend: ``"adk"`` for the web chat, ``"claude"`` for the Claude command-line backend.
         version: A specific version of the file; None is current.
         genre_search: Render ``librarian_genres`` (``CHAT_GENRE_SEARCH`` on), not ``librarian``.
+        reader_record: With ``genre_search``, render ``librarian_genres_reader``
+            (``CHAT_READER_AWARE_CRITIC`` on as well).
 
     Raises:
-        ValueError: An unknown backend.
+        ValueError: An unknown backend, or the reader's record without genre search, which no
+            switch position builds.
     """
     if backend not in LIBRARIAN_TERMS:
         raise ValueError(f"no Librarian terms for backend {backend!r}; known: {sorted(LIBRARIAN_TERMS)}")
-    name = "librarian_genres" if genre_search else "librarian"
+    if reader_record and not genre_search:
+        raise ValueError("the Librarian reads the reader's record only with genre search")
+    name = "librarian_genres_reader" if reader_record else "librarian_genres" if genre_search else "librarian"
     return CHAT_PROMPTS.load(name, version).render(**LIBRARIAN_TERMS[backend])
 
 
@@ -202,8 +216,11 @@ def chat_prompt_versions(
     Keys: ``analyst``, ``analyst_profile``, ``explorer``, ``critic``, ``critic_verdict`` and
     ``librarian`` (the ADK rendering); then ``analyst_profile_genres``, ``critic_genres`` and
     ``librarian_genres``, which take the places of ``analyst_profile``, ``critic`` and
-    ``librarian`` when ``CHAT_GENRE_SEARCH`` is on as well. The one-shot pipeline's Critic sends ``critic`` followed
-    by ``critic_verdict``. Both Analyst texts are always listed, whichever the Analyst is
+    ``librarian`` when ``CHAT_GENRE_SEARCH`` is on as well; then ``critic_genres_reader``,
+    ``critic_verdict_set_aside`` and ``librarian_genres_reader``, which take the places of
+    ``critic_genres``, ``critic_verdict`` and ``librarian_genres`` when ``CHAT_READER_AWARE_CRITIC``
+    is on too. The one-shot pipeline's Critic sends its ``critic`` text followed by its
+    ``critic_verdict`` text. Both Analyst texts are always listed, whichever the Analyst is
     given: ``analyst_profile`` when ``CHAT_READER_PROFILE`` is on, ``analyst`` otherwise. This
     record does not say which. An eval run records the switch only when its configuration's
     ``[settings]`` carries it; set in the shell or ``.env`` alone it is not recorded until the
@@ -219,6 +236,9 @@ def chat_prompt_versions(
         "analyst_profile_genres": analyst_instruction(vocabulary, reader_profile=True, genre_tags=genre_tags),
         "critic_genres": render_chat_prompt("critic_genres"),
         "librarian_genres": render_librarian("adk", genre_search=True),
+        "critic_genres_reader": render_chat_prompt("critic_genres_reader"),
+        "critic_verdict_set_aside": render_chat_prompt("critic_verdict_set_aside"),
+        "librarian_genres_reader": render_librarian("adk", genre_search=True, reader_record=True),
     }
     return {
         name: PromptVersion(
@@ -252,3 +272,8 @@ ADK_LIBRARIAN_INSTRUCTION = render_librarian("adk")
 ANALYST_PROFILE_GENRES_INSTRUCTION = analyst_instruction(reader_profile=True, genre_tags=SEED_GENRES)
 CRITIC_GENRES_INSTRUCTION = render_chat_prompt("critic_genres")
 ADK_LIBRARIAN_GENRES_INSTRUCTION = render_librarian("adk", genre_search=True)
+# What the Critic and the Librarian are given with CHAT_READER_AWARE_CRITIC on as well (GH #334),
+# and what is appended to the Critic's then, in place of CRITIC_VERDICT_INSTRUCTION.
+CRITIC_GENRES_READER_INSTRUCTION = render_chat_prompt("critic_genres_reader")
+CRITIC_VERDICT_SET_ASIDE_INSTRUCTION = render_chat_prompt("critic_verdict_set_aside")
+ADK_LIBRARIAN_GENRES_READER_INSTRUCTION = render_librarian("adk", genre_search=True, reader_record=True)

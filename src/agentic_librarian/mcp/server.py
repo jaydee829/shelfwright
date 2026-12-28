@@ -44,6 +44,7 @@ from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength, names_title
 from agentic_librarian.reader_profile import ranking as reader_profile_ranking
 from agentic_librarian.reader_profile import reads as reader_profile_reads
+from agentic_librarian.reader_profile.record import BookTags, ReaderRecord
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import reads as style_reads
@@ -1014,6 +1015,41 @@ def get_recommendation_candidates_with_genres(
         exclude_tropes=exclude_tropes,
         exclude_styles=exclude_styles,
         target_genres=target_genres,
+    )
+
+
+# --- Tools offered only with CHAT_READER_AWARE_CRITIC on as well (GH #334, ADR-115) ----------------
+# As above: each under the name of the tool whose place it takes, and not registered with FastMCP.
+
+# Added to the description of each tool that carries the record.
+_READER_RECORD_DOC = """
+reader_record: how this reader rated the books they have read that share a book's genres,
+tropes and styles. Under each, rated_low and liked list the names they mostly rated low or
+mostly liked, with books (how many they read), liked and rated_low. A name read little of or
+rated unevenly is left out. basis says what it rests on; only "ratings" has lists."""
+
+
+@_offered_as(
+    get_recommendation_candidates, inspect.getdoc(get_recommendation_candidates_with_genres) + _READER_RECORD_DOC
+)
+def get_recommendation_candidates_with_reader_record(
+    target_tropes: list[str],
+    target_styles: list[str] | None = None,
+    limit: int = 10,
+    exclude_tropes: list[str] | None = None,
+    exclude_styles: list[str] | None = None,
+    target_genres: list[str] | None = None,
+) -> dict:
+    from agentic_librarian.agents.candidates import curate_candidates
+
+    return curate_candidates(
+        target_tropes,
+        target_styles,
+        limit=limit,
+        exclude_tropes=exclude_tropes,
+        exclude_styles=exclude_styles,
+        target_genres=target_genres,
+        reader_record=True,
     )
 
 
@@ -2199,6 +2235,48 @@ def get_work_details(work_id: str) -> dict:
             "tropes": tropes,
             "styles": styles,
         }
+
+
+def read_reader_records(work_ids: Sequence[str]) -> dict[str, dict]:
+    """How this reader rated the books they have read that are like each of the given ones (ADR-115).
+
+    Their books are read once, whatever the number of works, and nothing here embeds or calls a
+    model.
+
+    Args:
+        work_ids: The works, as the tools give their ids.
+
+    Returns:
+        The ``reader_record`` of each work that has an id. Empty when the read fails: a ranker
+        without the record judges as it did before there was one.
+
+    Raises:
+        RuntimeError: No reader in context.
+    """
+    user_id = get_required_user_id()  # before try: an unset context must raise, not soft-fail (ADR-048)
+    works = {given: parsed for given in work_ids if (parsed := _parse_uuid(given)) is not None}
+    if not works:
+        return {}
+    try:
+        with db_manager.get_session() as session:
+            record = ReaderRecord(reader_profile_reads.load_inputs(session, user_id))
+            tags = reader_profile_reads.load_book_tags(session, list(works.values())) if record.rests_on_ratings else {}
+        return {given: record.of(tags.get(work_id, BookTags())) for given, work_id in works.items()}
+    except Exception as error:  # noqa: BLE001 - the candidates are worth more than their record (GH #334)
+        # The class and the place only, as in _read_reader_profile: a driver error quotes its parameters.
+        logger.warning(
+            "the reader's record could not be read (%s at %s); the books are returned without it",
+            type(error).__name__,
+            _raised_at(error),
+        )
+        return {}
+
+
+@_offered_as(get_work_details, inspect.getdoc(get_work_details) + _READER_RECORD_DOC)
+def get_work_details_with_reader_record(work_id: str) -> dict:
+    details = get_work_details(work_id)
+    record = read_reader_records([work_id]).get(work_id) if details else None
+    return details if record is None else {**details, "reader_record": record}
 
 
 @mcp.tool()

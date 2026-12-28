@@ -33,6 +33,7 @@ __all__ = [
     "NOTE",
     "RENDERED",
     "RENDERED_GENRE_SEARCH",
+    "RENDERED_READER_AWARE_CRITIC",
     "RENDERED_READER_PROFILE",
     "REPLY",
     "BackendHarness",
@@ -107,6 +108,13 @@ RENDERED_GENRE_SEARCH: dict[str, str] = {
     "Librarian": prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION,
     "Analyst": prompts.ANALYST_PROFILE_GENRES_INSTRUCTION,
     "Critic": prompts.CRITIC_GENRES_INSTRUCTION,
+}
+
+# What each agent is given with CHAT_READER_AWARE_CRITIC on as well (GH #334).
+RENDERED_READER_AWARE_CRITIC: dict[str, str] = {
+    **RENDERED_GENRE_SEARCH,
+    "Librarian": prompts.ADK_LIBRARIAN_GENRES_READER_INSTRUCTION,
+    "Critic": prompts.CRITIC_GENRES_READER_INSTRUCTION,
 }
 
 ANALYST_ANSWER = '{"tropes": ["found family"], "styles": [], "session_constraints": []}'

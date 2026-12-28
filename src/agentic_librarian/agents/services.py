@@ -14,7 +14,13 @@ from google.genai import types as genai_types
 from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.agents import genre_list, prompts, style_tags, switches
-from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets, TargetsWithGenres
+from agentic_librarian.agents.schemas import (
+    CriticVerdict,
+    CriticVerdictWithSetAside,
+    Discoveries,
+    Targets,
+    TargetsWithGenres,
+)
 from agentic_librarian.chat.interactions import INTERACTIONS_API_SETTING, interactions_api_allowed
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
@@ -27,9 +33,11 @@ from agentic_librarian.mcp.server import (
     get_reader_profile_with_genres,
     get_recommendation_candidates,
     get_recommendation_candidates_with_genres,
+    get_recommendation_candidates_with_reader_record,
     get_to_read_list,
     get_user_trope_preferences,
     get_work_details,
+    get_work_details_with_reader_record,
     present_recommendations,
     recall_pitches,
     save_to_read,
@@ -232,10 +240,25 @@ class CriticAgent(LlmAgent):
     work id and rationale (GH #128). Function tools and output_schema combine (ADR-040, as on the
     Analyst). The conversational mesh leaves it unset: there the Librarian reads prose.
 
-    With ``CHAT_GENRE_SEARCH`` on (GH #334) both of its search tools take genres."""
+    With ``CHAT_GENRE_SEARCH`` on (GH #334) both of its search tools take genres.
+
+    With ``CHAT_READER_AWARE_CRITIC`` on as well (GH #334, ADR-115) the candidates and a book's
+    details say how this reader rated the books like it, and the Critic may set a book aside for
+    that. Asked for a ``CriticVerdict``, it then answers ``CriticVerdictWithSetAside``: the swap is
+    here, so that the schema and the instruction that explains it cannot come apart."""
 
     def __init__(self, output_key: str | None = None, output_schema: type[BaseModel] | None = None):
-        if switches.genre_search_on():
+        verdict_instruction = prompts.CRITIC_VERDICT_INSTRUCTION
+        details_tool = FunctionTool(make_async_tool(get_work_details))
+        if switches.reader_aware_critic_on():
+            instruction = prompts.CRITIC_GENRES_READER_INSTRUCTION
+            verdict_instruction = prompts.CRITIC_VERDICT_SET_ASIDE_INSTRUCTION
+            if output_schema is CriticVerdict:
+                output_schema = CriticVerdictWithSetAside
+            search_tool = FunctionTool(make_async_tool(search_internal_database_with_genres))
+            details_tool = FunctionTool(make_async_tool(get_work_details_with_reader_record))
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_reader_record))
+        elif switches.genre_search_on():
             instruction = prompts.CRITIC_GENRES_INSTRUCTION
             search_tool = FunctionTool(make_async_tool(search_internal_database_with_genres))
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_genres))
@@ -244,7 +267,7 @@ class CriticAgent(LlmAgent):
             search_tool = FunctionTool(make_async_tool(search_internal_database))
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         if output_schema is not None:
-            instruction += prompts.CRITIC_VERDICT_INSTRUCTION
+            instruction += verdict_instruction
         super().__init__(
             model=_gemini(model_for("critic")),
             name="Critic",
@@ -254,7 +277,7 @@ class CriticAgent(LlmAgent):
             output_schema=output_schema,
             tools=[
                 search_tool,
-                FunctionTool(make_async_tool(get_work_details)),
+                details_tool,
                 FunctionTool(make_async_tool(check_reading_history)),
                 candidates_tool,
             ],
@@ -317,10 +340,15 @@ ADK_LIBRARIAN_INSTRUCTION = prompts.ADK_LIBRARIAN_INSTRUCTION
 class LibrarianAgent(LlmAgent):
     """The Orchestrator. Manages delegation and conversational feedback.
 
-    With ``CHAT_GENRE_SEARCH`` on (GH #334) its candidate search takes genres."""
+    With ``CHAT_GENRE_SEARCH`` on (GH #334) its candidate search takes genres. With
+    ``CHAT_READER_AWARE_CRITIC`` on as well each candidate carries the reader's record, and the
+    Librarian judges by it when it ranks without the Critic."""
 
     def __init__(self, analyst, explorer, critic):
-        if switches.genre_search_on():
+        if switches.reader_aware_critic_on():
+            instruction = prompts.ADK_LIBRARIAN_GENRES_READER_INSTRUCTION
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_reader_record))
+        elif switches.genre_search_on():
             instruction = prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_genres))
         else:

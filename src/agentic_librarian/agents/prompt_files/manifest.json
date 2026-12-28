@@ -14,8 +14,14 @@
   "critic_genres": {
     "1": "af7973b2f8bdc02ec01f7918c2c50bfac8fd16949ab36636ee71de7073edbbec"
   },
+  "critic_genres_reader": {
+    "1": "cff24ee4adf979e962cee98eec4ac7c79535a85643c6575c5d5f9cbff09cf8e9"
+  },
   "critic_verdict": {
     "1": "ed4fb39ac0c105d7b3fc3d50110e61812248e2acd2fef62d7d65126fcfaa98d8"
+  },
+  "critic_verdict_set_aside": {
+    "1": "f2a95e41a92aa783b3a545dc9169ae4b39163c438711207171d8ec439fb8d4e6"
   },
   "explorer": {
     "1": "f3b490b3e988d7b655659788df54c104bcc27d881f023ac2a77ec13ad6a2205c"
@@ -28,5 +34,8 @@
   },
   "librarian_genres": {
     "1": "306b392c3e01b60c3a31ee6a135b4de068e65dfc6d945d95d89432240d88f49b"
+  },
+  "librarian_genres_reader": {
+    "1": "e9d0e624606ae5b7890f2dd1fa7ece225f8647fb78085dc8781a63869f61e4b0"
   }
 }
