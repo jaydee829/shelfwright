@@ -2259,7 +2259,7 @@ def read_reader_records(work_ids: Sequence[str]) -> dict[str, dict]:
         return {}
     try:
         with db_manager.get_session() as session:
-            record = ReaderRecord(reader_profile_reads.load_inputs(session, user_id))
+            record = ReaderRecord(reader_profile_reads.load_inputs(session, user_id, catalog_counts=False))
             tags = reader_profile_reads.load_book_tags(session, list(works.values())) if record.rests_on_ratings else {}
         return {given: record.of(tags.get(work_id, BookTags())) for given, work_id in works.items()}
     except Exception as error:  # noqa: BLE001 - the candidates are worth more than their record (GH #334)

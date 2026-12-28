@@ -111,12 +111,15 @@ def style_fields(vocabulary: Vocabulary = SEED_VOCABULARY) -> tuple[tuple[str, .
     return scales, style_reads.cloud_fields(vocabulary)
 
 
-def load_inputs(session: Session, user_id: UUID) -> ProfileInputs:
+def load_inputs(session: Session, user_id: UUID, *, catalog_counts: bool = True) -> ProfileInputs:
     """Read everything the profile is built from, for one reader.
 
     Args:
         session: An open session. Read-only use; the caller closes it.
         user_id: The reader.
+        catalog_counts: Read how common the reader's tropes are across the catalog, which the
+            profile's ranking needs. A book's record (``record.ReaderRecord``) does not rank, and
+            the two statements were four fifths of the time on the eval's largest made-up reader.
 
     Returns:
         The rows, shaped for ``ranking.build_profile``. A reader with no history costs one
@@ -128,7 +131,7 @@ def load_inputs(session: Session, user_id: UUID) -> ProfileInputs:
         return ProfileInputs([], [], Catalog({}, 0), {}, {}, scale_fields, tag_fields)
     links = [tuple(row) for row in session.execute(trope_links_select(user_id))]
     catalog = Catalog({}, 0)
-    if links:
+    if links and catalog_counts:
         counts = dict(session.execute(catalog_trope_counts_select({name for _, name in links})).all())
         catalog = Catalog(counts, session.execute(catalog_troped_books_select()).scalar() or 0)
     genres = dict(session.execute(genres_select(user_id)).all())

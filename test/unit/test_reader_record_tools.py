@@ -52,8 +52,9 @@ class Database:
         finally:
             self.open_now -= 1
 
-    def load_inputs(self, session: object, user_id: UUID):
+    def load_inputs(self, session: object, user_id: UUID, *, catalog_counts: bool = True):
         assert session is self.session
+        assert catalog_counts is False, "the record does not use the catalog's counts, the slowest reads"
         self.inputs_read.append((user_id, self.open_now))
         return self.reader
 
@@ -167,7 +168,7 @@ def test_a_failed_read_leaves_the_candidates_without_a_record(database, search, 
     search(2)
     boom = RuntimeError(f"SELECT ... WHERE user_id = '{READER}' -- A Private Title")
 
-    def explode(*_args: object) -> None:
+    def explode(*_args: object, **_kwargs: object) -> None:
         raise boom
 
     monkeypatch.setattr(database if fails == "get_session" else reads, fails, explode)

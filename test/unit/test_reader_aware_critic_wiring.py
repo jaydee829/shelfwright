@@ -165,7 +165,7 @@ def test_the_record_reaches_both_rankers_and_the_critics_lines_reach_the_librari
     monkeypatch.setattr(server, "get_work_details", lambda work_id: {"title": "Book 2", "genres": ["Fantasy"]})
     monkeypatch.setattr(server, "db_manager", adk_scripted._CapturingManager())
     readers: list[object] = []
-    monkeypatch.setattr(reads, "load_inputs", lambda _session, user: readers.append(user) or inputs(rare_kind()))
+    monkeypatch.setattr(reads, "load_inputs", lambda _session, user, **_: readers.append(user) or inputs(rare_kind()))
     monkeypatch.setattr(
         reads, "load_book_tags", lambda _session, ids: {wid: BookTags(genres=genres[str(wid)]) for wid in ids}
     )

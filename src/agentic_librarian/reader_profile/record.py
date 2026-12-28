@@ -96,7 +96,8 @@ class ReaderRecord:
         """Count the reader's genres, tropes and style tags.
 
         Args:
-            inputs: What ``reads.load_inputs`` gives. Its catalog counts are not used.
+            inputs: What ``reads.load_inputs`` gives; its catalog counts are not used and may be
+                left out.
         """
         books = collapse_reads(inputs.reads)
         self.basis = basis(len(books), books_rated(books))

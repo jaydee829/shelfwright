@@ -7,6 +7,7 @@ answers by statement. The statements run for real in ``test_reader_profile_db.py
 
 from __future__ import annotations
 
+import dataclasses
 import re
 from datetime import date
 from uuid import UUID
@@ -172,6 +173,26 @@ def test_load_inputs_hands_the_rows_to_the_pure_functions(monkeypatch):
     profile = ranking.build_profile(inputs)
     assert (profile["books_read"], profile["books_rated"]) == (2, 1)
     assert profile["tropes"][0] == {"trope": "Heist", "books": 2, "liked": 1, "rated_low": 0}
+
+
+def test_the_catalog_counts_can_be_left_out_and_nothing_else_changes(monkeypatch):
+    """A book's record (GH #334) does not rank, so it does not pay for the two catalog counts."""
+    answers = {
+        HISTORY: [(W1, date(2026, 1, 1), 5)],
+        LINKS: [(W1, "Heist")],
+        CATALOG_COUNTS: [("Heist", 4)],
+        CATALOG_BOOKS: [(99,)],
+        GENRES: [(W1, ["Mystery"])],
+    }
+    monkeypatch.setattr(reads.style_reads, "work_style_tags", lambda _session, _ids: {})
+    with_counts, without = _AnsweringSession(answers), _AnsweringSession(answers)
+
+    full = reads.load_inputs(with_counts, READER)
+    light = reads.load_inputs(without, READER, catalog_counts=False)
+
+    assert without.asked == [HISTORY, LINKS, GENRES]
+    assert light == dataclasses.replace(full, catalog=ranking.Catalog({}, 0))
+    assert full.catalog == ranking.Catalog({"Heist": 4}, 99)
 
 
 def test_a_reader_with_no_history_is_one_statement_and_nothing_else(monkeypatch):
