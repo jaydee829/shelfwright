@@ -65,7 +65,7 @@ genres, moods and release dates, but we have not tried to search by them. Both g
   reader asks for re-reads: see 2.2.
 - **3 was changed the same day, on PR #359: the web is searched for every idea of every turn that suggests books,**
   whatever the catalog holds. The rule that was to decide it called 16 of 54 trial ideas met, and for 5 of those
-  16 the catalog held no fitting book: the web would not have been asked, and nobody would have noticed. He added
+  16 none of the catalog's books that were judged fitted: the web would not have been asked, and nobody would have noticed. He added
   that the Critic, in its turn, should also cover the worry about offering things that were not asked for. See 2.2
   and 2.3.
 - **The Analyst may use a stronger model**, for more creativity. The trial in slice 1, step A compares models.
@@ -182,7 +182,7 @@ the bending this design ends.
 
 **When:** for every idea, in every turn that suggests books: three requests, side by side. *(Changed on 2026-12-28 by
 the owner, from "for each idea that is not met, at most two a turn". Of 16 ideas that our rule called met, 5 had no
-fitting book in the catalog. At about two searches a request the 5,000 free ones cover some 800 turns a month, and
+fitting book among those judged. At about two searches a request the 5,000 free ones cover some 800 turns a month, and
 a turn beyond them costs about 9 cents. To be looked at again when they run short, or when the Critic can say that
 the catalog is good enough.)* It gets `book_like`, `asked_for`, `avoid`, the
 books already offered, and **today's date**. It returns up to three books: title, author, year, and what the

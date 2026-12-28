@@ -1209,14 +1209,25 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 - **Not used by the chat yet.** The next PR adds the cycle, the tool `find_books` and the switch `CHAT_IDEAS`.
 - **What the cycle calls**, in this order, from a worker thread and with no session open during the model call:
   1. `ideas.names.for_turn()`: the catalog's names, kept for five minutes. `ideas.names.prime()` at start-up saves
-     the first turn of a process the wait.
+     the first turn of a process the wait, which is two seconds at most; past that the turn has no names.
   2. `ideas.analyst.think_up_ideas(IdeasRequest(message, reading, profile, offered), names, provider=...)`: a
-     `HelperAnswer`; `data` is a `Brainstorm`, or `problem` says why there is none. Never raises.
+     `HelperAnswer`; `data` is a `Brainstorm`, or `problem` says why there is none. Never raises, also not for a
+     provider without helper calls, and takes 12 seconds at most, tries included.
   3. `ideas.search.search_for_ideas(session, user_id=..., brainstorm=..., names=...)`: one `IdeaResult` per idea
-     (`met`, `good`, `re_reads`, `nearest`, `left_out`) and what could not be checked (`unchecked`).
+     (`good`, `re_reads`, `nearest`, `left_out`, `met`) and `to_check`.
+- **The web is searched for every idea**, whatever the catalog holds (the owner, 2026-12-28, PR #359). `met` only
+  decides whether the nearest books are named.
 - **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
-- **The model** is `ANALYST_MODEL`, or `gemini-3.5-flash-lite`; `GEMINI_MODEL` does not apply to it.
-- **Another provider** supplies one function, a `Run` (`agents/helpers.py`), and one line in `_PROVIDERS`.
+- **What the reader refuses and asks for** (`ideas/phrases.py`): a book that a name shows to have what is refused is
+  left out; a book not known to have what was asked for is no good match and may be among the nearest, with
+  `not_known`. **`to_check` holds every refusal and every wish, always**, in the reader's words, with how much of it
+  the names can say. It is for the Critic, and for the Librarian until the Critic is a fixed step (#360). Do not add
+  patterns for rare phrasings: what is not understood is handed on.
+- **Refused styles** (`exclude_styles` of today's search) are not read.
+- **The model** is `ANALYST_IDEAS_MODEL`, or `gemini-3.5-flash-lite`; `ANALYST_MODEL` and `GEMINI_MODEL` do not apply
+  to it. No eval configuration sets it yet.
+- **Another provider** supplies one function, a `Run` (`agents/helpers.py`), one line in `_PROVIDERS` and one in
+  `ideas.analyst.MODELS`.
 - **Count, do not reject:** `ideas.answer.goes_far_enough` says whether an idea leaves the reader's profile.
 
 ## Security Guidelines

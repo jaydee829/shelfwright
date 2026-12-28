@@ -272,7 +272,7 @@ class _Entry:
                 self.standalone = True
             elif phrase:
                 # A part alone will not do: "no explicit romance" is not "no romance", nor is "not funny" "funny".
-                said = None if _NO.search(thing) else names.say(phrase)
+                said = names.say(phrase)
                 self.notes.append(said is not None and said.needed == phrase)
                 self.any_of += [said] if self.notes[-1] else []
 

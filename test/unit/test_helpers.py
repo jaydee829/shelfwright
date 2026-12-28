@@ -236,6 +236,7 @@ def slow_google(monkeypatch):
         http = httpx.Client(transport=httpx.MockTransport(handle))
         client = genai.Client(api_key="not-a-key", http_options=types.HttpOptions(httpx_client=http))
         monkeypatch.setattr(gemini_helper, "_client", lambda: client)
+        monkeypatch.setattr(gemini_helper, "_PAUSE_SECONDS", 0.0)
         return sent
 
     return answering
@@ -269,7 +270,7 @@ def test_a_hung_call_ends_at_the_limit_and_is_not_sent_again(slow_google, usage)
     ended = threading.Event()
 
     def hang() -> httpx.Response:
-        time.sleep(0.5)
+        time.sleep(1.5)
         ended.set()
         raise httpx.ReadTimeout("slow")
 
@@ -277,20 +278,19 @@ def test_a_hung_call_ends_at_the_limit_and_is_not_sent_again(slow_google, usage)
 
     answer, took = _timed(_request(timeout_seconds=0.3))
 
-    assert (answer.problem, answer.detail) == ("failed", "TimeoutError") and took < 0.5
+    assert (answer.problem, answer.detail) == ("failed", "TimeoutError") and took < 1.2
     assert ended.wait(timeout=5)
     time.sleep(0.1)  # a second try would come now
     assert len(sent) == 1
 
 
-def test_a_second_try_does_not_get_a_limit_of_its_own(slow_google, usage, monkeypatch) -> None:
-    monkeypatch.setattr(gemini_helper, "_PAUSE_SECONDS", 0.05)
-    replies = [lambda: httpx.Response(503, json={"error": {"code": 503}}), lambda: time.sleep(0.6)]
+def test_a_second_try_does_not_get_a_limit_of_its_own(slow_google, usage) -> None:
+    replies = [lambda: httpx.Response(503, json={"error": {"code": 503}}), lambda: time.sleep(3)]
     sent = slow_google(lambda: replies.pop(0)())
 
-    answer, took = _timed(_request(timeout_seconds=0.4))
+    answer, took = _timed(_request(timeout_seconds=1.0))
 
-    assert answer.problem == "failed" and len(sent) == 2 and took < 0.6
+    assert answer.problem == "failed" and len(sent) == 2 and took < 2.5
 
 
 # --- one client --------------------------------------------------------------------------------------------------

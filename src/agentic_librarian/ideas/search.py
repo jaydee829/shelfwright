@@ -148,7 +148,7 @@ class IdeaResult:
     @property
     def met(self) -> bool:
         """Whether there are enough good matches to choose from. If not, the nearest books are named. It says
-        nothing about the web: of 16 ideas of the trial that were met, the catalog held no fitting book for 5."""
+        nothing about the web: for 5 of 16 ideas of the trial that were met, no book that was judged fitted."""
         return self.good_count >= MATCHES_NEEDED
 
 

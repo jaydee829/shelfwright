@@ -286,6 +286,21 @@ def test_a_name_that_holds_the_words_meets_a_wish(monkeypatch, asked, name) -> N
     assert {book.title for book in result.good} == {"Odd", "Court"} and result.left_out == {}
 
 
+def test_a_thing_that_only_longer_names_hold_is_refused_and_wished_for_by_them(monkeypatch) -> None:
+    """No name of the catalog says "ghost" and nothing else."""
+    library = Library(
+        [Book("Haunted", (HEIST, CREW, "The Ghost as Active Agent")), Book("Machine", (HEIST, CREW, MASK))]
+    )
+    ask = searcher(monkeypatch)
+
+    refused = ask(library, brainstorm(idea(HEIST, CREW, "x"), avoid=["ghosts"]))
+    wished = ask(library, brainstorm(idea(HEIST, CREW, "x"), asked_for=["ghosts"]))
+
+    assert [book.title for book in refused.ideas[0].good] == ["Machine"]
+    assert [book.title for book in wished.ideas[0].good] == ["Haunted"]
+    assert refused.to_check == (ToCheck("ghosts", True, "all"),)
+
+
 @pytest.mark.parametrize("asked", ["mystery or thriller", "a mystery, or a thriller", "thriller/mystery"])
 def test_either_of_two_wishes_will_do(request_books, asked) -> None:
     outcome = request_books(asked_for=[asked])
@@ -307,6 +322,12 @@ def test_all_of_several_wishes_must_be_known(request_books, asked) -> None:
     outcome = request_books(shelf, asked_for=asked)
 
     assert outcome.offered == {"Comic Mystery"} and outcome.left_out == set()
+
+
+def test_a_length_is_no_mood_though_one_book_is_tagged_so(request_books) -> None:
+    outcome = request_books(asked_for=["a short one"], moods={"Horror": ("Short",)})
+
+    assert outcome.offered == ALL and outcome.to_check == (ToCheck("a short one", False, "nothing"),)
 
 
 def test_what_no_name_says_changes_nothing_and_is_handed_on(request_books) -> None:
@@ -342,6 +363,10 @@ def test_a_true_story_asked_for_leaves_out_what_is_known_to_be_a_novel(request_b
 
     assert outcome.left_out == ALL - TRUE_STORIES - {"Untagged", "War", "Comedy"}
     assert outcome.offered == ({"Memoir"} if asked == ["a memoir"] else TRUE_STORIES)
+
+
+def test_a_mystery_among_journalists_is_no_true_story(request_books) -> None:
+    assert request_books(asked_for=["a journalism mystery"]).left_out == set()
 
 
 @pytest.mark.parametrize("asked", [["novel", "real history"], ["real history", "novel"]])
