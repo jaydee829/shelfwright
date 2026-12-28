@@ -109,6 +109,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.two_phase import _normalize
 from agentic_librarian.etl import series_link_merge, style_tag_merge
+from agentic_librarian.etl.series_backfill import _main_volume
 from agentic_librarian.etl.series_link_merge import SeriesLinkOp
 from agentic_librarian.etl.style_tag_merge import StyleMergeOp
 from agentic_librarian.pitches.title_match import series_label_positions
@@ -710,7 +711,7 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #
 # Detection classes, evidence-strongest first — each produces UNORDERED work-pair groupings (a
 # work id pair is a 2-tuple but is always compared/deduped as a frozenset so (A, B) and (B, A)
-# collapse to the same pair). FOUR are applyable; FIVE are report-only forever:
+# collapse to the same pair). FOUR are applyable; SIX are report-only forever:
 #   1. works_same_isbn        — APPLYABLE. Two works sharing a non-null editions.isbn_13 AND
 #                                agreeing folded titles (fold(title_a) == fold(title_b)). A prod
 #                                dry-run (2026-07-15) found isbn_13 pollution in this catalog:
@@ -772,6 +773,14 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #                                (work_id_a, work_id_b), NOT order-normalized — both rows of one
 #                                cluster can exist; see DetectedDuplicate's docstring in
 #                                db/models.py).
+#   3b. works_same_series_position — REPORT ONLY (GH #300, ADR-120). Two works that share an
+#                                Author-credited author (the lookup's author fold), are linked to
+#                                the same series row at the same main volume, and are apart in no
+#                                series they share (`same_position_pairs`):
+#                                one book under two titles ("Rivers of London" / "Midnight Riot"),
+#                                or a wrong position at the source. A person tells which; the
+#                                pairs that are right are merged through `--promote-pair`. Its
+#                                pairs are never taken out of another class's list.
 #   4. works_fuzzy_report_only — REPORT ONLY. Token-set similarity on folded titles above a
 #                                threshold, minus pairs already caught by a stronger class above
 #                                (now including works_same_isbn_title_mismatch — a differing-title
@@ -805,15 +814,15 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #   enrichment queue idle and runs the dry run again afterwards.
 #
 # CONTRACT REVERSAL (2026-07-15, the same prod dry-run): the report-only classes
-# works_same_isbn_title_mismatch and works_fuzzy_report_only are NEVER part of that
-# union-find —
+# works_same_isbn_title_mismatch, works_fuzzy_report_only and (since GH #300)
+# works_same_series_position are NEVER part of that union-find —
 # each clusters in its OWN INDEPENDENT union-find, entirely separate from the applyable one and
 # from each other. The old contract ("a fuzzy-only edge pulled into a same_isbn cluster is
 # reported under same_isbn") is REVERSED: a report-only edge can never grow, shrink, or relabel
 # an applyable cluster — it is structurally incapable of adding a work to an applyable merge, not
 # just excluded by convention. (Previously, ONE union-find ran over every class's pairs together,
 # so a single report-only edge touching an applyable cluster silently added its other endpoint to
-# that applyable merge — the exact amplification the prod dry-run caught.) A pair of THOSE TWO
+# that applyable merge — the exact amplification the prod dry-run caught.) A pair of THOSE THREE
 # classes whose both endpoints already sit together in one applyable cluster is dropped entirely
 # (nothing left to triage, it's merging anyway); a pair spanning two different applyable
 # clusters, or reaching a work outside any applyable cluster, is kept for operator-facing
@@ -980,8 +989,8 @@ class WorksMergeClusters:
     lookup_rule / detected_duplicates are ever eligible for the apply step
     (`applyable_works_merge_clusters`). The report-only classes are STRUCTURALLY separate
     fields, so apply_works_merge cannot reach them by construction, not just by convention:
-    same_isbn_title_mismatch and fuzzy_report_only are clustered in their OWN independent
-    union-finds and can never grow an applyable cluster; lookup_rule_conflict and
+    same_isbn_title_mismatch, same_series_position and fuzzy_report_only are clustered in their
+    OWN independent union-finds and can never grow an applyable cluster; lookup_rule_conflict and
     lookup_rule_other_label are built from the lookup's own pairs; conflict_blocked holds the
     clusters the applyable classes built that must not be merged."""
 
@@ -1001,6 +1010,8 @@ class WorksMergeClusters:
     # REPORT ONLY (2026-07-15 hardening): an ISBN group whose members' folded titles disagree —
     # shared-ISBN pollution or a sequel carrying its predecessor's ISBN, never applyable.
     same_isbn_title_mismatch: list[WorksMergeCluster] = field(default_factory=list)
+    # REPORT ONLY (GH #300): works of one author at the same main volume of one series.
+    same_series_position: list[WorksMergeCluster] = field(default_factory=list)
     fuzzy_report_only: list[WorksMergeCluster] = field(default_factory=list)
     # Self-referential detected_duplicates feed rows (work_id_a == work_id_b) skipped at
     # ingestion — see _dedupe_detected_duplicate_rows. Surfaced here (not just logged) so a bad
@@ -1017,6 +1028,7 @@ class WorksMergeClusters:
             "works_lookup_rule_other_label": len(self.lookup_rule_other_label),
             "works_conflict_blocked": len(self.conflict_blocked),
             "works_detected_duplicates": len(self.detected_duplicates),
+            "works_same_series_position": len(self.same_series_position),
             "works_fuzzy_report_only": len(self.fuzzy_report_only),
             "ignored_self_detections": self.ignored_self_detections,
         }
@@ -1039,6 +1051,7 @@ _REPORT_ONLY_CLASSES = (
     "works_lookup_rule_conflict",
     "works_lookup_rule_other_label",
     "works_conflict_blocked",
+    "works_same_series_position",
     "works_fuzzy_report_only",
 )
 
@@ -1239,17 +1252,45 @@ def _why_not_applyable(
     return lines
 
 
-def _cluster_notes(cluster: WorksMergeCluster, in_a_conflict: set[UUID]) -> list[str]:
-    """What the reader of the plan should check on this cluster. Display only: never a token."""
-    notes = []
+def _year_notes(cluster: WorksMergeCluster) -> list[str]:
     years = sorted(
         {stats.original_publication_year for stats in cluster.stats_by_work.values()} - {None}  # type: ignore[type-var]
     )
-    if len(years) > 1:
-        notes.append(
-            f"the works disagree on the first-publication year ({', '.join(str(year) for year in years)}): "
-            "check they are the same book (the survivor's year is the one kept)"
-        )
+    if len(years) < 2:
+        return []
+    return [
+        f"the works disagree on the first-publication year ({', '.join(str(year) for year in years)}): "
+        "check they are the same book (the survivor's year is the one kept)"
+    ]
+
+
+_PART = re.compile(
+    r"\b(?:part|pt)\b\.?\s*(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[ivx]+)\b"
+    r"|\b\d+\s+of\s+\d+\b",
+    re.IGNORECASE,
+)
+
+
+def _names_a_part(title: str) -> bool:
+    """Whether a title says it is a part of a book ("The Way of Kings, Part 1", "... (3 of 5)"). A long
+    novel sold in two parts in one market can have both filed at its own number. English words
+    only: "Teil 2" is not seen."""
+    return _PART.search(title) is not None
+
+
+def _same_position_notes(cluster: WorksMergeCluster) -> list[str]:
+    """What to check on a works_same_series_position cluster. Display only: never a token."""
+    parts = [title for title in cluster.titles if _names_a_part(title)]
+    return _year_notes(cluster) + [
+        f"{title!r} names a part of a book: a long book sold in two parts can have both at its number, and a "
+        "part is not the whole book"
+        for title in parts[:1]
+    ]
+
+
+def _cluster_notes(cluster: WorksMergeCluster, in_a_conflict: set[UUID]) -> list[str]:
+    """What the reader of the plan should check on this cluster. Display only: never a token."""
+    notes = _year_notes(cluster)
     titles = dict(zip(cluster.work_ids, cluster.titles, strict=True))
     for title in cluster.titles:
         positions = series_label_positions(title)
@@ -1312,6 +1353,7 @@ def plan_works_merge_clusters(
     lookup_rule_pairs: list[tuple[UUID, UUID]] = (),
     lookup_conflicts: Iterable[LookupConflict] = (),
     lookup_other_label_pairs: list[tuple[UUID, UUID]] = (),
+    same_position_pairs: list[tuple[UUID, UUID]] = (),
     lookup_matches: Mapping[frozenset, two_phase.TitleMatch] | None = None,
     feed_sources: Mapping[frozenset, Iterable[str]] | None = None,
     pair_details: Mapping[str, Mapping[frozenset, str]] | None = None,
@@ -1342,9 +1384,9 @@ def plan_works_merge_clusters(
     4. lookup_other_label_pairs (matched by a part of the lookup's rule this tool does not
        merge on) are listed under works_lookup_rule_other_label, in a union-find of their own,
        and never dropped either.
-    5. REPORT-ONLY clustering: same_isbn_mismatch_pairs and fuzzy_pairs each get their OWN
-       independent union-find (never each other's, never the applyable one). A pair of these
-       two classes whose both endpoints already sit together in one applyable cluster is
+    5. REPORT-ONLY clustering: same_isbn_mismatch_pairs, same_position_pairs and fuzzy_pairs each
+       get their OWN independent union-find (never each other's, never the applyable one). A pair
+       of these three classes whose both endpoints already sit together in one applyable cluster is
        dropped (nothing left to triage — it's merging anyway); any other is kept for display.
 
     `pair_details` maps a class name to the detail of each of its pairs (`_pair_reason`).
@@ -1477,6 +1519,9 @@ def plan_works_merge_clusters(
     out.lookup_rule_other_label = _cluster_report_only(
         "works_lookup_rule_other_label", lookup_other_label_pairs, keep_all=True
     )
+    out.same_series_position = _cluster_report_only("works_same_series_position", same_position_pairs)
+    for cluster in out.same_series_position:
+        cluster.notes = _same_position_notes(cluster)
     out.fuzzy_report_only = _cluster_report_only("works_fuzzy_report_only", fuzzy_pairs)
     return out
 
@@ -1752,6 +1797,88 @@ def _detect_lookup_rule_pairs(session: Session, known_work_ids: Iterable[UUID]) 
     return lookup_rule_pairs((work_id, title, name) for work_id, title, name in rows if work_id in known)
 
 
+def _same_main_volumes(first: Mapping[UUID, LinkPlace], second: Mapping[UUID, LinkPlace]) -> list[UUID]:
+    """The series rows in which two works sit at the same main volume (a whole position of 1 or more,
+    one book, no range or compilation); empty when they are apart in any row they share.
+
+    Args:
+        first: One work's links, by series row. It has at most one link to a row: the key of
+            `work_series` is the pair, and a series merge refuses a work at two contradicting places.
+        second: The other work's. Positions are compared inside one row only: two numberings of
+            the same books are two rows at Hardcover, and so are a series and its sub-series.
+
+    Residual: "apart" rests on the rows we keep. Only the publication order of the Enderverse (#1 and
+    #13) told those two books apart, and a ruling that dismisses such a row removes its links.
+    """
+    shared = first.keys() & second.keys()
+    if any(first[series_id].contradicts(second[series_id]) for series_id in shared):
+        return []
+    # Equal places: position, end and kind of volume (`LinkPlace`).
+    return sorted((key for key in shared if _main_volume(first[key]) and first[key] == second[key]), key=str)
+
+
+def same_position_pairs(
+    rows: Iterable[tuple[UUID, str, str]], stats_by_work: Mapping[UUID, WorkStats]
+) -> dict[frozenset, str]:
+    """works_same_series_position (GH #300, "Slice (a): identity"; ADR-120): every two works that
+    share an Author-credited author and sit at the same main volume of one series row, and at
+    different places in no series they share (`_same_main_volumes`). Pure.
+
+    Report only, whatever the titles say: THE PLACE IS NOT PROOF. A person has to tell one book
+    under two titles from a wrong position at the source (Hardcover files "Ender's Game" and
+    "Earth Unaware" both as "The Enderverse" #1), from a set, a play or half a volume stored under
+    the single book's place, and from two numberings of one series (a title's label and Hardcover
+    can number it differently; the detail says where each link came from).
+
+    The links backfill lists such works for its own reviewer (`series_backfill.
+    _same_position_candidates`). The main volume is its definition (`_main_volume`). The two lists
+    differ twice: that one reads the catalog as its plan would leave it, not as it is stored; and it
+    calls two works apart only when both have a position in another series, where this one also
+    counts a compilation beside a single volume. The merge refuses such a pair (reason 5 of
+    `_why_not_applyable`), so listing it for a promotion would lead nowhere.
+
+    Args:
+        rows: (work id, work title, author name), as `author_credit_titles_select` returns them.
+        stats_by_work: The works as planned, with their series. A work not in it was added after
+            they were read, and is left for the next plan.
+
+    Returns:
+        The detail of each pair, for its `why:` line.
+    """
+    credited: dict[UUID, dict[str, set[str]]] = defaultdict(lambda: defaultdict(set))
+    for work_id, _title, name in rows:
+        if (name or "").strip() and work_id in stats_by_work:
+            credited[work_id][two_phase._author_key(name)].add(name)
+    places = {
+        work_id: {series_id: place for series_id, (_name, place) in stats_by_work[work_id].series.items()}
+        for work_id in credited
+    }
+    held: dict[tuple, list[UUID]] = defaultdict(list)
+    for work_id in sorted(credited, key=str):
+        for series_id, place in places[work_id].items():
+            if _main_volume(place):
+                held[series_id, place.position].append(work_id)
+    details: dict[frozenset, str] = {}
+    for works in held.values():
+        for index, first in enumerate(works):
+            for second in works[index + 1 :]:
+                authors = credited[first].keys() & credited[second].keys()
+                shared = _same_main_volumes(places[first], places[second])
+                if not authors or not shared:
+                    continue
+                spelled = sorted({name for key in authors for name in credited[first][key] | credited[second][key]})
+                details[frozenset((first, second))] = (
+                    "both "
+                    + " and ".join(
+                        f"{places[first][key].describe()} of {stats_by_work[first].series[key][0]!r} "
+                        f"[{places[first][key].provenance()} / {places[second][key].provenance()}]"
+                        for key in shared
+                    )
+                    + f"; author {' / '.join(repr(name) for name in spelled)}"
+                )
+    return details
+
+
 def _dedupe_detected_duplicate_rows(rows: list[tuple[UUID, UUID]]) -> tuple[list[tuple[UUID, UUID]], int]:
     """Pure (no session): dedupe raw detected_duplicates feed rows as UNORDERED pairs — both
     (A, B) and (B, A) rows can exist for the same cluster (composite PK is (work_id_a,
@@ -1910,6 +2037,8 @@ def plan_works_merge(session: Session) -> WorksMergeClusters:
         + detected_duplicate_pairs
     }
     fuzzy_pairs = _detect_fuzzy_pairs(title_by_work, already_paired)
+    # Not in `already_paired`: the class is listed beside the others and takes no pair from them.
+    same_position = same_position_pairs(session.execute(author_credit_titles_select()).all(), stats_by_work)
 
     clusters = plan_works_merge_clusters(
         same_isbn_pairs=same_isbn_pairs,
@@ -1919,12 +2048,14 @@ def plan_works_merge(session: Session) -> WorksMergeClusters:
         lookup_conflicts=lookup.conflict_groups,
         lookup_other_label_pairs=lookup.other_label,
         lookup_matches=lookup.matches,
+        same_position_pairs=[tuple(sorted(pair, key=str)) for pair in same_position],
         feed_sources=feed_sources,
         pair_details={
             "works_lookup_rule": lookup.details,
             "works_lookup_rule_conflict": lookup.details,
             "works_lookup_rule_other_label": lookup.details,
             "works_detected_duplicates": feed_details,
+            "works_same_series_position": same_position,
         },
         detected_duplicate_pairs=detected_duplicate_pairs,
         fuzzy_pairs=fuzzy_pairs,
@@ -1983,6 +2114,7 @@ WORKS_MERGE_SECTIONS = (
     ("works_lookup_rule_other_label", "lookup_rule_other_label", True),
     ("works_conflict_blocked", "conflict_blocked", True),
     ("works_detected_duplicates", "detected_duplicates", False),
+    ("works_same_series_position", "same_series_position", True),
     ("works_fuzzy_report_only", "fuzzy_report_only", True),
 )
 NEVER_APPLIED_SUFFIX = "  (NEVER APPLIED — operator triage only)"
@@ -2816,9 +2948,9 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
 def applyable_works_merge_clusters(clusters: WorksMergeClusters) -> list[WorksMergeCluster]:
     """The ONLY clusters compose_cluster_merge/apply_works_merge ever iterate — same_isbn,
     same_identity, lookup_rule, detected_duplicates, in that (evidence-strongest-first) order.
-    The five report-only classes (same_isbn_title_mismatch, lookup_rule_conflict,
-    lookup_rule_other_label, conflict_blocked, fuzzy_report_only) are NEVER included: this is
-    the single choke point that keeps every one of them structurally unreachable by apply (see
+    The six report-only classes (same_isbn_title_mismatch, lookup_rule_conflict,
+    lookup_rule_other_label, conflict_blocked, same_series_position, fuzzy_report_only) are NEVER
+    included: this is the single choke point that keeps every one of them structurally unreachable by apply (see
     the module comment above compose_cluster_merge) — every caller (plan_works_merge_apply,
     apply_works_merge, the token/report functions below) goes through this function rather than
     reading WorksMergeClusters' fields directly, so "never apply report-only" is enforced in
@@ -3484,9 +3616,9 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
 # operator spots by eye, never surfaced by any detection class) becomes applyable — by writing a
 # source='operator' row into the SAME feed the #141/#143 deep-pass redirect writes into, so
 # plan_works_merge's existing works_detected_duplicates class picks it up on the next
-# --merge-works dry-run with zero new planner logic. Mirrors two_phase.enrich_deep's ON CONFLICT
-# DO NOTHING insert shape exactly (see test_detected_duplicates_upsert.py) — a re-run of the same
-# ordered pair is a no-op, not a duplicate row.
+# --merge-works dry-run with zero new planner logic. Unlike two_phase.enrich_deep's insert (ON
+# CONFLICT DO NOTHING), a pair that already has a row becomes the operator's
+# (`promote_pair_statement` says why); a re-run of the same ordered pair changes nothing.
 # --------------------------------------------------------------------------------------------
 
 

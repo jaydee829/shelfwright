@@ -430,7 +430,7 @@ def _run_promote_pair(manager: DatabaseManager, args, url: str, safe: str) -> in
 
     UUID parsing is pure string handling done HERE, before any session opens (a malformed token
     should never touch the DB). Everything DB-touching — the self-pair rejection, the
-    both-ids-exist check, and the ON CONFLICT DO NOTHING insert itself — lives in
+    both-ids-exist check, and the write itself (`promote_pair_statement`) — lives in
     dedup_backfill.promote_detected_duplicate_pair, the CLI helper function db_integration tests
     drive directly. All pairs are parsed before the session opens, and a validation failure on
     ANY pair (self-pair / unknown id) propagates OUT of the `with manager.get_session()` block
@@ -611,7 +611,9 @@ def main(argv: list[str] | None = None) -> int:
             "a conflict, or whose survivor could take two different series labels, or in which a feed "
             "row no operator promoted joins two works of a conflict or, directly, two works whose "
             "titles differ only by a kind-of-book label), "
-            "works_detected_duplicates (the #141/#143 feed), and works_fuzzy_report_only "
+            "works_detected_duplicates (the #141/#143 feed), works_same_series_position (report only, "
+            "GH #300: works of one author at the same main volume of one series, one book under two "
+            "titles or a wrong position), and works_fuzzy_report_only "
             "(NEVER applied by design — operator promotes pairs by hand). Report-only classes "
             "each cluster independently and can never grow an applyable cluster. Each cluster shows "
             "its deterministic survivor pick (most justified trope links -> newest "
@@ -637,7 +639,8 @@ def main(argv: list[str] | None = None) -> int:
             "destructive operation that deletes Work rows carrying live user reading history; "
             "must name its reviewed report explicitly). The report-only classes "
             "(works_same_isbn_title_mismatch, works_lookup_rule_conflict, "
-            "works_lookup_rule_other_label, works_conflict_blocked, works_fuzzy_report_only) "
+            "works_lookup_rule_other_label, works_conflict_blocked, works_same_series_position, "
+            "works_fuzzy_report_only) "
             "are structurally unreachable by this gate — they "
             "are never part of the applyable composition, by construction, not by a runtime check."
         ),
@@ -670,7 +673,7 @@ def main(argv: list[str] | None = None) -> int:
             "--promote-pair twice for two pairs in one invocation. Each pair is validated (both "
             "ids must be well-formed UUIDs, distinct, and name existing works) before anything is "
             "written; a bad pair anywhere refuses the WHOLE invocation. Idempotent — re-running "
-            "the same pair is a no-op (ON CONFLICT DO NOTHING), so it is safe to re-run. Requires "
+            "the same pair changes nothing, so it is safe to re-run. Requires "
             "--yes and a live prod DB (same is_prod_url guard as every other write mode). After "
             "promoting, re-run --merge-works for a fresh gated report — the pair only becomes "
             "applyable on the NEXT dry-run/apply cycle, never in this same invocation."
