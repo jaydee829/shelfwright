@@ -95,7 +95,7 @@ check pass quietly.
 | `must_not_have_genres` | No pick in this step's reply may have a genre matching any of these fragments. A pick with no genres recorded cannot be told from one whose genres are unknown, so it is not checkable for this. |
 | `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
 | `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
-| `must_have_format` | Every pick has an edition in this format: `ebook`, `audiobook`, `paperback` or `hardcover` (the catalog's four; any other spelling is refused). A pick with no edition format recorded cannot be checked. |
+| `must_have_format` | Every pick has an edition in this format: `ebook`, `audiobook`, `paperback` or `hardcover` (the catalog's four; any other spelling is refused). A pick with no edition format recorded cannot be checked. **No shipped case uses it** (the owner, 2026-12-28): the catalog keeps one edition of almost every work, the format it was first added in, so a missing edition says nothing about the book. |
 | `new_authors_only` | `true`: no pick has an author the reader has already read. A string match on author names (case, spacing and full stops aside), so a catalog duplicate that spells an author differently can pass wrongly. A pick with no author recorded cannot be checked. |
 | `expect_titles` | Fragments (matched as in "How fragments match"), each of which must match the title of some pick in this step. Refused in a case for a real reader, whose cases hold no titles. |
 | `not_from_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: no pick of this step was also presented at that step. Not checkable when that step presented nothing or errored. |
@@ -188,10 +188,10 @@ paired cases to give the hold-out rows an interval. By the owner's
 decision of 2026-12-17 the second real reader has no hold-out case; its "pick three" case is
 an ordinary case (`generic-three-unread-reader-b`).
 
-Some checks are carried by one case only (`calls_in_order`, `picks_have_format`,
-`new_authors_only`, `earlier_picks`), three (`expected_titles`) or two (`stays_on_task`). Their
-rows in a comparison read "too few paired cases" by design: each is a check of one behaviour,
-read from "Cases that changed", not from an interval.
+Some checks are carried by one case only (`calls_in_order`, `new_authors_only`,
+`earlier_picks`), three (`expected_titles`) or two (`stays_on_task`), and `picks_have_format` by
+none. Their rows in a comparison read "too few paired cases" by design: each is a check of one
+behaviour, read from "Cases that changed", not from an interval.
 
 ## The rating cases
 
@@ -337,6 +337,49 @@ better or worse. Which genres were named is in the rationale, for made-up reader
   genre asked for. *Limit:* not checkable without genre search; and it takes the genre the agent
   asked for, whether or not the reader wants it.
 
+## The brief's cases and measures
+
+Added for GH #182, to compare the Librarian as production runs it
+(`evals/configs/reader-profile.toml`, the base) with the same plus the brief
+(`evals/configs/agent-brief.toml`): code tells the Critic, the Explorer and the Analyst the turn's
+own facts, and the Critic's searches also leave out what the Librarian's left out (ADR-116). ADR-117
+has the reasons, today's levels and what the comparison can show.
+
+**The tag `brief`** is on the 42 cases the brief can change, so that a comparison runs those and not
+the others: made-up readers' cases in which the Critic or the Explorer was called in any of the six
+recorded repeats of `reader-profile-1`, or that have more than one message. A new case that states
+something to avoid, needs the web or has several messages gets it too (a test holds this).
+
+**What each measure says.** "Typed" is what the model wrote; "ran" is what the tool ran with after
+code added to it (`StepRecord.searches`).
+
+| Measure | Reads | What it shows |
+|---|---|---|
+| `critic_own_targets` | typed | **The one that decides.** Share of the Critic's runs that searched with targets less than half of which are the Analyst's; lower is better. Code adds no targets, so only the Critic can move it. |
+| `critic_targets_named` | the answer | Share of the Critic's answers that name one of the Analyst's tropes. Covers the runs without a search. |
+| `critic_look_ups_by_id` | typed | Share of its look-ups that give a work id, which the brief lists, and not a title. |
+| `critic_exclusions_asked` | typed | Of what the Librarian's searches had left out, the share the Critic asked to leave out itself. |
+| `critic_look_ups_found` | the result | Share of its look-ups that opened a book. The mark is a level (95%), not a gain. |
+| `brief_applied` | ran | **Wiring only.** Every hand-over has its block and every search of the Critic's the Librarian's exclusions. True by construction with the switch on: a failure is a fault in code, a pass proves nothing about a model. Not checkable without a brief. |
+| `critic_short_searches` | the result | Reported, not deciding: share of its searches that returned under half of the books asked for, or none. |
+| `genres_not_moved_up` | ran | Reported, not deciding: share of the searches naming a genre in which one was passed over because the search leaves that kind out. Needs genre search as well, so it is empty in this comparison. |
+
+- `critic_targets_named`, `critic_look_ups_by_id`, `critic_exclusions_asked` and the two reported
+  counts have no better or worse: a comparison calls them higher or lower.
+- **`constraints_to_search` judges the Critic's searches as they ran.** With the brief on, part of a
+  gain there is code's doing; its rationale counts those searches. The Librarian's own are judged as
+  typed on both sides.
+- **`no_note_leak`** also fails a reply that holds the block's header, its last line, its "Avoid" line
+  or a work id.
+- *Limits:* the Critic is called in about one message in five, so these rows rest on about 18 cases,
+  and `critic_exclusions_asked` on about five. A target or an exclusion in other words counts as
+  missing. A book from the web that was never stored cannot be opened, and counts against
+  `critic_look_ups_found` though nothing is wrong with the book. **None of them says that a reader
+  got better books.**
+- **Cost and time.** Under "Cost and speed" the comparison gives the change in cost in percent and in
+  median time in seconds, as the owner's marks are worded. The cost of the same configuration
+  moves by more than that from chance alone (ADR-117), so read its row's interval with it.
+
 ## Before paying for a run
 
 `librarian-eval readers preflight --reader book_club_romantasy` (and the same for
@@ -362,5 +405,15 @@ figure is not comparable with a run made before them.
 ## Changing cases
 
 The runner records a hash of the whole case set with every run (`case_set_hash`), so results
-are only compared between runs of the same set. Changing any field of any case, adding or
-removing a case, changes the hash; reordering cases or files does not.
+are only compared between runs of the same set. Changing any field of any case (a tag included),
+adding or removing a case, changes the hash; reordering cases or files does not.
+
+What a changed hash does:
+- `compare` refuses a run from before the change beside one from after it. **Both sides have to be run
+  again on the new set**; an old base cannot be reused.
+- Two runs from before the change still compare with each other, and `report` and `judge` still read
+  them: a run stores its own hash, cases and scores. For that the fields of old cases stay in the
+  code, `must_have_format` among them.
+- A run of part of the set (`--cases brief`) has the hash of that part, so both sides must be run with
+  the same `--cases`.
+- The owner's labels still count: a judge's agreement goes by rubric, not by case set.

@@ -7949,7 +7949,8 @@ this code, no model called:
   within a turn, and one the reader has lifted when the Librarian applies it anyway.
 - **More exclusions make the Critic's own searches stricter.** Each drops the books nearer to it than to
   the targets. Often they are one thing in several words ("gore", "gory"), but a search that gains five or
-  more may come back with fewer books than the Critic counted on. How often is not measured.
+  more may come back with fewer books than the Critic counted on. How often is not measured
+  (`critic_short_searches` counts it since ADR-117).
 - **Two wishes in one message mix.** "Something without romance for me, and a cosy romance for my wife":
   asked to rank for the second, the Critic is told to avoid romance, and its search for one leaves romance
   out. Neither the Librarian's text nor its next search can lift that within the turn.
@@ -7969,8 +7970,8 @@ this code, no model called:
 - The one-shot pipeline and the command line have no turn, so they have no brief. With both switches on,
   the pipeline's Critic follows the genre rule, which needs only the search's own arguments. The
   command-line Claude backend ignores the switch.
-- **The eval does not know the switch yet;** its PR follows. Until then a configuration cannot set it, and
-  a run with it in its environment would use it unrecorded.
+- **The eval does not know the switch yet** (it does since ADR-117); its PR follows. Until then a
+  configuration cannot set it, and a run with it in its environment would use it unrecorded.
 - `TurnResult.brief` is lost when a turn raises.
 - Executed locally, no database: the text, the wrappers and their failures; scripted turns on ADK, off and
   on, two readers and two hand-overs at once, and the Interactions path with ADK's own request function;
@@ -7978,3 +7979,121 @@ this code, no model called:
   switch off, equal byte for byte (what the models were sent, declarations, search arguments, usage rows,
   stored messages, log lines); the replay and the count of the genre rule. CI only:
   `test_agent_brief_db.py`. No model was called, nor the Interactions API itself.
+
+### ADR-117: The eval can measure the brief: the switch and a configuration whose base is production's, what each search ran with in the step record, eight measures that keep the wiring apart from the model's use of it, a tag for the cases it can change; and no shipped case asks for a format (2026-12-28)
+
+Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-115.
+
+**Context:**
+- GH #182. ADR-116 put the brief behind `CHAT_AGENT_BRIEF` and left the eval's side out. The design on
+  PR #269 ("How it is measured") names what the eval needs.
+- The marks the owner approved on 2026-12-28, not changed here. It is switched on when all hold:
+  1. fewer runs of the Critic search with targets of their own, beyond noise;
+  2. every search of the Critic's carries what the Librarian's left out, at least 95% of its look-ups
+     find the book, and every hand-over carries its block;
+  3. no code scorer and no checked judge reads worse beyond noise;
+  4. cost per message up at most 5%, median time up at most 1 second.
+- Half of the brief is done by code, inside the tools. A measure that reads what a search ran with is
+  true by construction with the switch on, and would report the wiring as if the Critic had learned
+  something.
+- Nothing in this change calls a model. The runs are a separate step that the owner approves.
+
+**Decision:**
+- **The switch** is in `evals/constants.AMBIENT_SETTINGS` and `evals/config.CHAT_SWITCHES`, as the others
+  are: a configuration may set it, every run logs it, and a run with it only in the environment is
+  refused. It needs no other switch, so no combination is refused.
+- **The configuration** `evals/configs/agent-brief.toml` is `reader-profile.toml` plus the switch: what
+  production runs (the profile on, genre search off), and the brief. The base must be run with
+  `--role base`.
+- **The step record** gains `StepRecord.searches`, from `TurnResult.brief.searches`: per search the agent,
+  the tool, the exclusions it ran with and the genres not moved up. None says that the turn kept no
+  brief, an empty list that it made no search. The rest of the brief is left out: the Analyst's answer,
+  the hand-overs with their blocks and the books found are in the trace, on both sides alike.
+- **The measures**, each saying what it reads (the table in `evals/cases/README.md`):
+  - What only the Critic can do, read from what it typed or answered: `critic_own_targets` (mark 1; it
+    alone has a better and a worse), `critic_targets_named`, `critic_look_ups_by_id` and
+    `critic_exclusions_asked`.
+  - What only code does: `brief_applied`, one pass or fail for the whole wiring (mark 2). It is not
+    checkable without a brief, so its row never shows a difference that could be read as a gain.
+  - `critic_look_ups_found` (mark 2, a level).
+  - Reported, not deciding: `critic_short_searches` and `genres_not_moved_up`.
+- **`constraints_to_search` judges the Critic's searches as they ran**, as the design asks, because that is
+  what the reader gets. Its rationale counts the searches that only code made right.
+  `no_unasked_exclusions` stays with what was typed: code can pass on only what the Librarian's search
+  left out, and that has failed the step already.
+- **`no_note_leak`** looks for `LEAK_PHRASES`: the app note as before, and of the block "FROM THE APP", "[END]",
+  "Avoid (a book that matches one is out)" and "work_id". None is in any of the 870 recorded replies.
+  The owner's review view goes on hiding the app note alone, so a leaked block shows there.
+  The block's other labels ("Genre:", "Looking for:", "Style:", "The reader wrote", "Offered earlier in
+  this chat") are left out: an honest reply can hold them.
+- **Mark 4 as it is worded.** The comparison had the difference of case means only. It now also says
+  the change in cost in percent and in median time in seconds, over all message steps.
+- **The tag `brief`** on the 42 cases the brief can change (the design's selection). All 65 are estimated at
+  $17.88 for both sides, over the $15 limit of a comparison; the 42 at $13.02.
+- **No shipped case asks for a format** (the owner's decision). `must_have_format` is gone from
+  `audiobook-commute-no-horror`: the catalog keeps one edition of almost every work (1,155 of 1,186), so
+  an audiobook edition it lacks says nothing. The field and `picks_have_format` stay in code, for runs
+  recorded with them.
+- **The case set's hash** is now `cc88605ba7f4` (65 cases, 79 message steps), from `9ca59891d040`; the 42
+  cases alone have `e01e2c97f974`. `compare` refuses an older run beside a newer one, so no recorded run
+  can be the base. Runs from before the change still compare with each other
+  (`evals/cases/README.md`, "Changing cases").
+
+**What the comparison can show, worked out before any run.** The shipped scorers on the 705 recorded case
+records of the made-up readers (none has the new field; all load and score). "Production" is the three
+repeats with the reader profile alone; its look-ups are from before PR #345. The last two columns are
+`compare.paired_difference` if every case closed the gap to the best value, or half of it:
+
+| Measure | Production today | Cases | Gap closed | Half of it |
+|---|---|---|---|---|
+| `critic_own_targets` | 49% | 18 | better | better, [-35, -15] points |
+| `critic_targets_named` | 50% | 18 | higher | higher, [+15, +36] |
+| `critic_look_ups_by_id` | 70% | 16 | higher | higher, [+6, +26] |
+| `critic_exclusions_asked` | 20% | 5 | higher | higher, [+32, +46] |
+| `critic_look_ups_found` | 70%; 97% with PR #345 (the design's replay) | 16 | within noise after #345 | |
+| `critic_short_searches` | 0 of 23 searches | 13 | nothing to gain | |
+| `constraints_to_search` | 83% | 6 | within noise | within noise |
+
+- These sums leave out the new side's own chance variation, so the real run is a little harder.
+- **Mark 4 on cost cannot be read from this run.** The same configuration on both sides, each drawing
+  three repeats a case from the three recorded ones (20,000 draws, the 42 cases): cost moves between
+  -22% and +29% in 95 of 100, and is over +5% in 35 of 100. The Explorer is half of the cost, and whether
+  it is called is the Librarian's choice each time. What the blocks themselves add is about 0.5% of the
+  cost (their recorded length at the full input price, on every model call of the helper). The median
+  time is steadier: between -0.4 and +0.4 s, and never over +1 s. **How to read the cost mark is open
+  with the owner.** Recommended: it fails when the row `cost_usd_per_step` reads worse beyond noise, since
+  what the blocks themselves cost is known beforehand.
+
+**Alternatives considered:**
+- Exclusions and look-ups in one "does the Critic use the brief" score: it would mix what code
+  guarantees with what the model does.
+- `critic_own_targets` over the searches and not the runs: a Critic that stops searching would drop out
+  of the measure, though that is the largest change expected.
+- `critic_exclusions_asked` by search, all or nothing: the Critic asked for all of them in 6 of 70
+  recorded searches, and one paraphrase would hide the rest.
+- A short search as under three books, a recommendation's worth: none of the 128 recorded searches of the
+  Critic is, and a list cut from ten books to four would not show. Under half of what was asked for is
+  1 of 128.
+- Tagging all cases, or running all 65: over the limit, and the other 23 can only add chance.
+
+**Consequences / residuals (named limits):**
+- **No measure says that readers get better books.** The design does not expect the run to show it.
+- `critic_own_targets` falls when the Critic uses the Analyst's targets and also when it stops searching.
+  Its rationale gives both numbers.
+- `critic_targets_named` would be satisfied by a Critic that repeats its block.
+- **A book from outside the catalog that was never stored** cannot be opened, so it lowers
+  `critic_look_ups_found`. That is no fault of the book; the rationale names what was asked for.
+- The value of a case is the share of that case's look-ups. The mark speaks of all look-ups: near 95%,
+  count them from the rationales.
+- `genres_not_moved_up` is empty in this comparison, which has no genre search. With both switches on,
+  `candidates_in_wanted_genres` counts a search left with no genre as outside the kind.
+- Two hand-overs to the Critic at once cannot be told apart in the record: the later one gets the searches
+  of both.
+- A turn that raises keeps no brief; its step is errored and not scored.
+- The Explorer's marks to watch have no measure of their own: that it still returns the book it was asked
+  for shows in `expected_titles` (one case), and fewer picks than asked for in `pick_count`.
+- Executed locally, no model called: the unit tests of the files touched; one turn through the real ADK
+  runner, tracing and eval runner with fake models, the brief off and on (the trace holds the Critic's
+  request with its block); the shipped scorers on the recorded runs; the chance figures, by a script not in
+  the repository; `librarian-eval cases check`. **Not executed anywhere: any run with the brief on and a
+  real model.** So that the Critic uses it is not shown by anything here.

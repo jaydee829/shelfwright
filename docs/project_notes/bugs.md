@@ -12,6 +12,18 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-28 - In a git worktree, a test that starts a new process tested another checkout's code (#182)
+- **Issue**: `test_adk_spans_reach_the_case_trace...` runs `adk_trace_probe.py` in its own process. Run from
+  a worktree it tested, since it was added (2026-12-16), the source of `C:\dev\agentic_librarian`, whatever the
+  branch held. It came out when the test was given the brief's switch, which that checkout did not have
+  yet.
+- **Root Cause**: pytest's `pythonpath = ["src"]` changes the path of its own process only. A new process gets
+  the editable install, which points at the checkout the venv was made from.
+- **Solution**: both tests in `test_evals_runner.py` that start a process hand it the `src` beside the test
+  in `PYTHONPATH`. CI was never affected: its one checkout is the installed one.
+- **Prevention**: a test that starts Python passes `PYTHONPATH`. To check a run in a worktree, print a
+  module's `__file__` from the process under test, not from pytest's.
+
 ### 2026-12-27 - The Critic judged books it could not open, and was not told (#182)
 - **Issue**: `get_work_details` returned `{}` for anything but a work id. In 15 recorded eval runs
   (made-up readers) 212 of the Critic's 463 look-ups came back empty, 22 of 81 with production's

@@ -1063,7 +1063,34 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   the Critic's searches only gain exclusions.
 - **To see what a helper gets**: the eval's trace holds the request with its block. What the Critic's
   searches gained is only in `TurnResult.brief.searches`, because the trace shows what the model typed.
-- The eval does not know the switch yet, and the command-line Claude backend ignores it.
+- The command-line Claude backend ignores the switch.
+- **The eval's side (ADR-117)**: `evals/configs/agent-brief.toml` (`reader-profile.toml` plus the switch); 42
+  cases tagged `brief`; `StepRecord.searches` (what each search ran with; None without a brief); eight
+  measures, in `evals/cases/README.md`, "The brief's cases and measures". `critic_own_targets` decides,
+  `brief_applied` proves the wiring alone.
+- **The comparison has not run.** Each step with the owner's go-ahead, every command as `uv run
+  librarian-eval` (from the host with `POSTGRES_HOST=localhost` when `.env` names the compose host):
+  1. No chat switch may be in the environment or `.env`: the configurations set them, and `run` refuses a
+     stray one.
+  2. `cases check` (hash `cc88605ba7f4`), `git status --short` (must print nothing) and `git rev-parse
+     --short HEAD`: every run below starts from that one clean commit.
+  3. The first look, estimate $0.49, on the brief's side alone: `run --config
+     evals/configs/agent-brief.toml --cases constraint --repeats 1`, then `report <run id>`.
+     `brief_applied` must have passes and no failure, and `critic_own_targets` a value (the Critic was
+     called). In the MLflow UI open one request to the Critic: it ends with the block.
+  4. The comparison, estimate $6.51 a side, $13.02 for both: `run --config
+     evals/configs/reader-profile.toml --cases brief --comparison agent-brief-1 --role base`, then `run
+     --config evals/configs/agent-brief.toml --cases brief --comparison agent-brief-1`. **`--role base` and
+     the same `--cases` on both are needed.** Nothing is edited in between. The three recorded
+     repeats of the same 42 cases cost $2.49 with production's configuration.
+  5. `report <a side's run ids>` for each side, `judge <all the run ids>` and `compare --comparison
+     agent-brief-1`. The sides must differ in `settings.CHAT_AGENT_BRIEF`, `env.CHAT_AGENT_BRIEF` and the
+     configuration's name, nothing else.
+  6. Read it against the marks in ADR-117, in this order: `brief_applied` (100% on the brief's side, or
+     stop: a fault in code), `critic_own_targets` (must read "better"; if not, the slice is dropped, not
+     tuned), `critic_look_ups_found` (at least 95%), every other code scorer and checked judge (none
+     "worse"), then cost and time. The cost of the same configuration moves by up to a quarter from chance
+     alone, so a change of 5% says nothing by itself.
 
 ## Genre search (ADR-112, GH #334)
 - **Switch**: `CHAT_GENRE_SEARCH=on`, which counts only with `CHAT_READER_PROFILE=on`
@@ -1095,7 +1122,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `book_club_rare_kind` (the owner's three keep the tag `rare_kind`); the case field
   `must_have_genres` with the scorers `wanted_kind_in_picks` and `wanted_kind_share`; three counts
   (`genres_to_search`, `critic_genres_to_search`, `candidates_in_wanted_genres`). The case set is 65
-  cases, 79 message steps, hash `9ca59891d040`. What each cannot tell is in `evals/cases/README.md`.
+  cases, 79 message steps, hash `cc88605ba7f4` since ADR-117. What each cannot tell is in
+  `evals/cases/README.md`.
 - **Known limit** (ADR-112, ADR-113): in a search that also names styles, genres move no book past one
   that carries every style asked for (it is at distance 0, and the lift is a multiplication). A kind
   that is rare among the books with those styles stays out.
