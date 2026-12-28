@@ -554,6 +554,8 @@ def test_on_generated_catalogs_the_list_is_the_one_a_second_writing_of_the_rule_
                     assert len(as_built) <= len(found) == len(set(found)) <= limit, where
                     assert [r["in_wanted_genres"] for r in search.rows] == [w in model.wanted for w in found], where
                     assert not set(found) & (model.recent | set(catalog.on_list)), where
+                    brought_in = [w for w in found if w not in as_built]
+                    assert brought_in == [w for w in model.eligible() if w in brought_in], where
                     order = [model.near_miss(w) for w in found]
                     assert order == sorted(order), where
                     assert order.count(False) >= sum(not model.near_miss(w) for w in as_built), where

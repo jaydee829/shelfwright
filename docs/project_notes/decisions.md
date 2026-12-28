@@ -7762,8 +7762,9 @@ change, all in searches that name styles:
 
 - The 22 searches without styles are unchanged, and so is the third reader. With the share set to
   nothing, all 32 lists are main's, in order.
-- Cost: the second trope statement takes about 10 ms on the template (1,186 works), and each stated
-  exclusion 2 to 11 ms more, only when the list is short. Not measured through a real driver.
+- Cost, only when the list is short: the second trope statement takes about 10 ms on the template
+  (1,186 works) and each stated exclusion 2 to 11 ms. For the three commonest genres together (703
+  works), which rarely come up short, 13 ms and 35 ms. Not measured through a real driver.
 
 **Consequences / residuals (named limits):**
 - **A brought-in book can meet few of the styles, or none.** Either arm is enough to be a candidate,
