@@ -2,7 +2,7 @@
   "Analyst": {
     "after_model_callbacks": [],
     "description": "Specializes in extracting structured book attributes and analyzing user taste.",
-    "instruction_sha256": "95d9467bc6e48ef368c5fe705e69f68180061ceecb3a71896a79c554713f565f",
+    "instruction_sha256": "be94fde1113c4b132dc15c597a747aadac49d5459ab3f86b6afc13f954b4f313",
     "model": "gemini-3.1-flash-lite",
     "name": "Analyst",
     "output_key": "targets",
@@ -49,7 +49,7 @@
       {
         "class": "FunctionTool",
         "declaration": {
-          "description": "The reader's taste profile, from the books they have read and how they rated them.\nNames and counts only.\n\n- books_read, books_rated: how many books it rests on.\n- basis: \"ratings\" (enough rated books to show likes and dislikes), \"reads_only\" (too few\n  ratings: the order means \"reads often\") or \"thin\" (few books: weak evidence).\n- tropes: strongest evidence of liking first. Each has books (how many of the reader's\n  books carry it), liked (rated above their usual) and rated_low (rated below it).\n- genres: the genres they read, each with books, liked and rated_low as for tropes. A genre\n  read often can stand high although it was rated low: read the counts.\n- style: books_tagged, usual (their usual tag per style scale) and tags (other approved\n  style tags, counted and ordered like tropes).",
+          "description": "The reader's taste profile, from the books they have read and how they rated them.\nNames and counts only.\n\n- books_read, books_rated: how many books it rests on.\n- basis: \"ratings\" (enough rated books to show likes and dislikes), \"reads_only\" (too few\n  ratings: the order means \"reads often\") or \"thin\" (few books: weak evidence).\n- tropes: strongest evidence of liking first. Each has books (how many of the reader's\n  books carry it), liked (rated above their usual) and rated_low (rated below it).\n- genres: the genres they read, each with books, liked and rated_low as for tropes. A genre\n  read often can stand high although it was rated low: read the counts.\n- style: books_tagged, usual (their usual tag per style scale) and tags (other approved\n  style tags, counted and ordered like tropes).\n- disliked: true marks an entry they read but did not enjoy; rated_low alone does not say so.",
           "name": "get_reader_profile"
         },
         "name": "get_reader_profile"

@@ -145,6 +145,8 @@ ANALYST_TOOL_LINE = "Use the 'get_user_trope_preferences' tool to understand the
 #   which the design's anti-goals forbid. The rule is now proportional.
 # - Its "reads_only" point said the reader had rated too few books to show dislikes, which
 #   contradicted the rule above for the entries that do have ratings.
+# Version 2 (GH #344): code decides what is a dislike and marks the entry, so the text reads the
+# mark. By the counts alone a reader's main kind of book could be held against them.
 ANALYST_PROFILE_TOOL_TEXT = """
 Call 'get_reader_profile' once to see this reader's taste. It is built from the books they
 have read and how they rated them.
@@ -158,11 +160,10 @@ have read and how they rated them.
   from the style section, preferring entries with more liked than rated_low. An entry
   with liked and rated_low both 0 is unrated, not disliked: it still says what the
   reader reads. Choose a few that belong together; do not list them all.
-- An entry is something the reader read but did not enjoy only when rated_low is more
-  than liked AND rated_low is about half of its books or more. Do not choose such an
-  entry as a target. One or two low ratings on an entry with many books are not a
-  dislike. Do NOT add a low-rated entry to session_constraints: only things the reader
-  says they want to avoid in this conversation go there.
+- An entry marked "disliked": true is something the reader read but did not enjoy. Do not
+  choose such an entry as a target. Treat no other entry as a dislike, however many of
+  its books are rated_low. Do NOT add a marked or low-rated entry to session_constraints:
+  only things the reader says they want to avoid in this conversation go there.
 - An entry with books = 1 rests on a single book: weak evidence.
 - genres says what the reader reads most, not what they liked.
 - When basis is "reads_only", the reader has rated few books: most entries have no
@@ -181,7 +182,7 @@ def test_the_profile_analyst_prompt_is_the_analyst_prompt_with_only_its_tool_lin
         ANALYST_TOOL_LINE, _words(ANALYST_PROFILE_TOOL_TEXT)
     )
     store = PromptStore(CHAT_PACKAGE)
-    assert store.load("analyst_profile").version == 1
+    assert store.load("analyst_profile").version == 2
     # Same layout as analyst.md: every line of the new text sits at the prompt's indent.
     added = set(prompts.ANALYST_PROFILE_INSTRUCTION.splitlines()) - set(prompts.ANALYST_INSTRUCTION.splitlines())
     assert len(added) == len(ANALYST_PROFILE_TOOL_TEXT.strip().splitlines())
@@ -193,35 +194,51 @@ def test_the_profile_analyst_prompt_names_the_tool_and_every_field_it_explains()
     assert "'get_reader_profile'" in text and "get_user_trope_preferences" not in text
     for field in ("tropes", "books", "liked", "rated_low", "genres", "basis", '"reads_only"', '"thin"', "style"):
         assert field in text, field
-    # Steer, never hide (the owner's decision 2): a low-rated entry is never an exclusion.
-    assert "Do NOT add a low-rated entry to session_constraints" in _words(text)
+    # Steer, never hide (the owner's decision 2): a disliked or low-rated entry is never an exclusion.
+    assert "Do NOT add a marked or low-rated entry to session_constraints" in _words(text)
     # The reader's request wins over the profile.
     assert "The reader's request comes first." in text
 
 
 def test_the_profile_analyst_prompt_leaves_an_unrated_readers_tropes_usable():
     """Most readers rate little or nothing, and for them every entry has liked = rated_low = 0.
-    The only entries the prompt rules out are those with MORE rated_low than liked; "more liked
-    than rated_low" is a preference, never the condition for using an entry."""
+    The only entries the prompt rules out are the marked ones; "more liked than rated_low" is a
+    preference, never the condition for using an entry."""
     words = _words(prompts.ANALYST_PROFILE_INSTRUCTION)
     assert "An entry with liked and rated_low both 0 is unrated, not disliked" in words
     assert "preferring entries with more liked than rated_low" in words
     assert "entries near the top with more liked than rated_low" not in words
 
 
-def test_the_profile_analyst_prompt_rules_an_entry_out_only_when_low_ratings_are_much_of_it():
-    """One low rating must not sink a trope the reader has read many times (a design anti-goal).
-    `books 30, liked 0, rated_low 1` has more rated_low than liked; so does Dana's
-    `books 20, liked 0, rated_low 16`. Only the second is a dislike, so the rule needs both
-    conditions, and the "reads_only" point must not contradict it."""
+_DISLIKE_IN_WORDS = (
+    "- An entry is something the reader read but did not enjoy only when rated_low is more than liked AND"
+    " rated_low is about half of its books or more. Do not choose such an entry as a target. One or two low"
+    " ratings on an entry with many books are not a dislike. Do NOT add a low-rated entry to"
+    " session_constraints: only things"
+)
+_DISLIKE_AS_MARKED = (
+    '- An entry marked "disliked": true is something the reader read but did not enjoy. Do not choose such an'
+    " entry as a target. Treat no other entry as a dislike, however many of its books are rated_low. Do NOT add"
+    " a marked or low-rated entry to session_constraints: only things"
+)
+
+
+@pytest.mark.parametrize("name", ["analyst_profile", "analyst_profile_genres"])
+def test_profile_analyst_version_2_differs_from_version_1_only_in_reading_the_mark(name):
+    """GH #344: the prompt no longer asks the model to work out a dislike from the counts, which
+    held a reader's main kind of book against them. Code does it (`ranking.is_disliked`)."""
+    old, new = (_words(prompts.render_chat_prompt(name, version=version)) for version in (1, 2))
+    assert old.count(_DISLIKE_IN_WORDS) == 1
+    assert new == old.replace(_DISLIKE_IN_WORDS, _DISLIKE_AS_MARKED)
+    assert prompts.chat_prompt_versions()[name].version == 2
+
+
+def test_the_profile_analyst_prompt_rules_out_marked_entries_and_no_others():
+    """One low rating must not sink a trope the reader has read many times (a design anti-goal),
+    and the "reads_only" point must not contradict the rule."""
     words = _words(prompts.ANALYST_PROFILE_INSTRUCTION)
-    assert (
-        "An entry is something the reader read but did not enjoy only when rated_low is more than liked"
-        " AND rated_low is about half of its books or more. Do not choose such an entry as a target."
-    ) in words
-    assert "One or two low ratings on an entry with many books are not a dislike." in words
-    assert "An entry with more rated_low than liked is something the reader has read" not in words
     assert words.count("Do not choose") == 1
+    assert "about half" not in words
     assert "too few books to show likes and dislikes" not in words
     assert (
         'When basis is "reads_only", the reader has rated few books: most entries have no ratings,'
@@ -280,14 +297,20 @@ CRITIC_GENRES_CHANGES = [
 
 
 @pytest.mark.parametrize(
-    ("copy", "original", "changes", "added"),
+    ("copy", "version", "original", "changes", "added"),
     [
-        ("analyst_profile_genres", "analyst_profile", ANALYST_GENRES_CHANGES, ANALYST_GENRES_ADDED + "{genre_tags}"),
-        ("librarian_genres", "librarian", LIBRARIAN_GENRES_CHANGES, ""),
-        ("critic_genres", "critic", CRITIC_GENRES_CHANGES, ""),
+        (
+            "analyst_profile_genres",
+            2,
+            "analyst_profile",
+            ANALYST_GENRES_CHANGES,
+            ANALYST_GENRES_ADDED + "{genre_tags}",
+        ),
+        ("librarian_genres", 1, "librarian", LIBRARIAN_GENRES_CHANGES, ""),
+        ("critic_genres", 1, "critic", CRITIC_GENRES_CHANGES, ""),
     ],
 )
-def test_a_genre_search_prompt_is_its_original_with_only_the_approved_changes(copy, original, changes, added):
+def test_a_genre_search_prompt_is_its_original_with_only_the_approved_changes(copy, version, original, changes, added):
     store = PromptStore(CHAT_PACKAGE)
     before, after = store.load(original).body, store.load(copy).body
     expected = _words(before)
@@ -295,7 +318,7 @@ def test_a_genre_search_prompt_is_its_original_with_only_the_approved_changes(co
         assert expected.count(old) == 1, old
         expected = expected.replace(old, new)
     assert _words(after) == _words(f"{expected} {added}")
-    assert store.load(copy).version == 1
+    assert store.load(copy).version == version
     # Same layout: every line the copy does not share sits at the prompt's indent, and the text
     # ends the way the original does.
     fresh = [line for line in after.splitlines() if line not in before.splitlines() and line != "{genre_tags}"]
