@@ -7,11 +7,18 @@ baseline, "liked" and "rated low" (``ranking``, ADR-103).
 Only names that lean clearly one way are listed, on the side they lean to:
 
 * on five or more of the reader's books, the least the profile lists a style tag on;
-* with more books on that side than on the other, and about half of its books or more there.
+* with more books on that side than on the other, and about half of its books or more there;
+* to be listed as rated low, also with an average rating that is itself rated low, so half a star
+  or more under the reader's baseline.
 
-So the profile's threshold for a dislike, which the Analyst is told in words, is applied here in
-code, and one rating can never be a reason. The rest (a name read little of, rated unevenly, or
-mostly unrated) would not decide a judgment and would only make a tool result longer.
+The second point is the profile's threshold for a dislike, which the Analyst is told in words;
+here it is applied in code, so one rating can never be a reason. The third is an addition. The
+baseline is the reader's own average, so whatever they read most has many books under it, however
+content they are: by the counts alone, a reader who gives mostly threes and fours has their main
+kind held against most of what they would read next (ADR-115 has the numbers).
+
+The rest (a name read little of, rated unevenly, or mostly unrated) would not decide a judgment
+and would only make a tool result longer.
 
 A reader whose profile does not rest on ratings gets the basis and no list, so nothing here can
 count against a book for them.
@@ -39,6 +46,7 @@ from agentic_librarian.reader_profile.ranking import (
     collapse_reads,
     counts_entry,
     genre_carriers,
+    is_rated_low,
     rank_items,
     style_tag_carriers,
     trope_carriers,
@@ -74,15 +82,15 @@ def _leans(on_this_side: int, on_the_other: int, books: int) -> bool:
     return books >= MIN_BOOKS and on_this_side > on_the_other and on_this_side >= ABOUT_HALF * books
 
 
-def _by_side(items: Mapping[str, RankedItem], names: Collection[str], most: int | None = None) -> dict[str, list[dict]]:
-    """The listed ones of ``names`` by the side they lean to, strongest first; no empty side."""
-    found = [items[name] for name in dict.fromkeys(names) if name in items]
-    low = [item for item in found if _leans(item.rated_low, item.liked, item.books)]
-    liked = [item for item in found if _leans(item.liked, item.rated_low, item.books)]
-    low.sort(key=lambda item: (-item.rated_low, item.name))
-    liked.sort(key=lambda item: (-item.liked, item.name))
-    sides = {"rated_low": low[:most], "liked": liked[:most]}
-    return {side: [counts_entry("name", item) for item in listed] for side, listed in sides.items() if listed}
+def _mostly_liked(item: RankedItem) -> bool:
+    return _leans(item.liked, item.rated_low, item.books)
+
+
+def _mostly_rated_low(item: RankedItem, level: float) -> bool:
+    # ``item.rating`` is a share of the baseline. Rounded, or a kind at exactly half a star under
+    # it would be listed or not by the last bit of a division.
+    average = round(item.rating * level, 6)
+    return _leans(item.rated_low, item.liked, item.books) and is_rated_low(average, level)
 
 
 class ReaderRecord:
@@ -101,7 +109,7 @@ class ReaderRecord:
         """
         books = collapse_reads(inputs.reads)
         self.basis = basis(len(books), books_rated(books))
-        level = baseline(books)
+        level = self._level = baseline(books)
 
         def counted(carriers: Mapping[str, Collection[Hashable]]) -> dict[str, RankedItem]:
             return {item.name: item for item in rank_items(carriers, books, level, population=len(books))}
@@ -115,6 +123,18 @@ class ReaderRecord:
     def rests_on_ratings(self) -> bool:
         """Whether a book's record can list anything."""
         return self.basis == BASIS_RATINGS
+
+    def _by_side(
+        self, items: Mapping[str, RankedItem], names: Collection[str], most: int | None = None
+    ) -> dict[str, list[dict]]:
+        """The listed ones of ``names`` by the side they lean to, strongest first; no empty side."""
+        found = [items[name] for name in dict.fromkeys(names) if name in items]
+        low = [item for item in found if _mostly_rated_low(item, self._level)]
+        liked = [item for item in found if _mostly_liked(item)]
+        low.sort(key=lambda item: (-item.rated_low, item.name))
+        liked.sort(key=lambda item: (-item.liked, item.name))
+        sides = {"rated_low": low[:most], "liked": liked[:most]}
+        return {side: [counts_entry("name", item) for item in listed] for side, listed in sides.items() if listed}
 
     def of(self, book: BookTags) -> dict:
         """The ``reader_record`` of one book.
@@ -131,8 +151,8 @@ class ReaderRecord:
         if not self.rests_on_ratings:
             return record
         kinds = {
-            "genres": _by_side(self._genres, book.genres),
-            "tropes": _by_side(self._tropes, book.tropes, MAX_TROPES_A_SIDE),
-            "styles": _by_side(self._styles, book.styles, MAX_STYLES_A_SIDE),
+            "genres": self._by_side(self._genres, book.genres),
+            "tropes": self._by_side(self._tropes, book.tropes, MAX_TROPES_A_SIDE),
+            "styles": self._by_side(self._styles, book.styles, MAX_STYLES_A_SIDE),
         }
         return record | {kind: sides for kind, sides in kinds.items() if sides}

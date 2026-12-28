@@ -221,8 +221,9 @@ def is_liked(rating: int | None, baseline: float) -> bool:
     return rating >= baseline + LIKED_MARGIN or (rating == TOP_RATING and rating > baseline)
 
 
-def is_rated_low(rating: int | None, baseline: float) -> bool:
-    """Whether a rating is clearly below the reader's baseline (the mirror of ``is_liked``)."""
+def is_rated_low(rating: float | None, baseline: float) -> bool:
+    """Whether a rating, or an average of ratings, is clearly below the reader's baseline (the
+    mirror of ``is_liked``)."""
     if rating is None:
         return False
     return rating <= baseline - LIKED_MARGIN or (rating == BOTTOM_RATING and rating < baseline)

@@ -49,15 +49,14 @@ def test_a_genres_counts_are_the_reader_profiles() -> None:
     rated = {e["genre"]: e for e in build_profile(inputs(rare_kind()), rated_genres=True)["genres"]}
     genres = ReaderRecord(inputs(rare_kind())).of(BookTags(genres=list(rated)))["genres"]
 
-    given = {e["name"]: {"genre": e["name"], **{k: v for k, v in e.items() if k != "name"}} for e in genres["liked"]}
-    given |= {
-        e["name"]: {"genre": e["name"], **{k: v for k, v in e.items() if k != "name"}} for e in genres["rated_low"]
-    }
-    # Young Adult is no kind of book (`etl.genre_match.NOT_A_KIND`), as in genre search.
-    assert given == {name: entry for name, entry in rated.items() if name != "Young Adult"}
-    assert [e["name"] for e in genres["liked"]] == ["History", "Nonfiction"]
     # The strongest first, so what decides is read first.
-    assert [e["name"] for e in genres["rated_low"]] == ["Fantasy", "Science Fiction", "Adventure", "Space", "War"]
+    assert [e["name"] for e in genres["liked"]] == ["History", "Nonfiction"]
+    assert [e["name"] for e in genres["rated_low"]] == ["Fantasy", "Science Fiction", "Adventure", "Space"]
+    for entry in genres["liked"] + genres["rated_low"]:
+        assert {"genre": entry["name"], **{k: v for k, v in entry.items() if k != "name"}} == rated[entry["name"]]
+    # Left out: Young Adult is no kind of book (`etl.genre_match.NOT_A_KIND`), as in genre search,
+    # and War, 13 of 20 rated low but 6 liked, averages 0.4 stars under this reader's usual.
+    assert set(rated) - {e["name"] for side in genres.values() for e in side} == {"Young Adult", "War"}
 
 
 def test_a_tropes_and_a_style_tags_counts_are_the_reader_profiles() -> None:
@@ -95,7 +94,9 @@ def test_a_tropes_and_a_style_tags_counts_are_the_reader_profiles() -> None:
         (10, 0, 4, "rated_low"),  # two in five: "about half"
         (10, 0, 3, None),
         (10, 4, 4, None),  # as many liked as rated low
-        (10, 4, 5, "rated_low"),
+        (10, 2, 6, "rated_low"),
+        (10, 4, 5, None),  # more rated low than liked, and yet near their usual on average
+        (8, 3, 5, "rated_low"),  # exactly half a star under it
         (10, 5, 4, "liked"),
         (10, 4, 0, "liked"),
         (10, 3, 0, None),
@@ -121,6 +122,26 @@ def test_a_genre_is_listed_only_when_it_leans_clearly_one_way(books, liked, rate
     record = ReaderRecord(reader).of(BookTags(genres=["Kind"]))
     entry = {"name": "Kind", "books": books, "liked": liked, "rated_low": rated_low}
     assert record == {"basis": "ratings"} | ({"genres": {side: [entry]}} if side else {})
+
+
+@pytest.mark.parametrize(
+    "ratings",
+    [
+        [5] * 20 + [4] * 35 + [3] * 35 + [2] * 10,  # 45 below their average and 20 above it
+        [5] * 45 + [3] * 55,
+        [4] * 60 + [1] * 40,
+        [5] * 10 + [3] * 40 + [1] * 50,
+    ],
+    ids=["threes and fours", "fives or threes", "fours or ones", "mostly ones"],
+)
+def test_the_kind_a_reader_mostly_reads_is_not_held_against_it(ratings: list[int]) -> None:
+    """A reader's usual is their own average, so whatever they read most has many books under it.
+    By the counts alone this reader's whole shelf would speak against every book like it."""
+    # High and low in turn, so the 50 most recent books, which set the usual, are like the rest.
+    ordered = [rating for n in range(50) for rating in (ratings[n], ratings[99 - n])]
+    record = ReaderRecord(shelf(*((1, rating, ["Fantasy"]) for rating in ordered))).of(BookTags(genres=["Fantasy"]))
+    assert "rated_low" not in record.get("genres", {})
+    assert not sets_aside(record)
 
 
 def test_only_the_books_own_tags_that_the_reader_has_read_are_listed() -> None:
