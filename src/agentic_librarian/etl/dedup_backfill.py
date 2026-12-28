@@ -109,10 +109,10 @@ from agentic_librarian.db.models import (
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.two_phase import _normalize
 from agentic_librarian.etl import series_link_merge, style_tag_merge
+from agentic_librarian.etl.series_backfill import _main_volume
 from agentic_librarian.etl.series_link_merge import SeriesLinkOp
 from agentic_librarian.etl.style_tag_merge import StyleMergeOp
 from agentic_librarian.pitches.title_match import series_label_positions
-from agentic_librarian.series import identity
 from agentic_librarian.series.service import LinkPlace
 from agentic_librarian.style_vocab.vocabulary import Entity
 
@@ -776,7 +776,7 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #   3b. works_same_series_position — REPORT ONLY (GH #300, ADR-120). Two works that share an
 #                                Author-credited author (the lookup's author fold), are linked to
 #                                the same series row at the same main volume, and are apart in no
-#                                series they share (`same_position_pairs`, `series/identity.py`):
+#                                series they share (`same_position_pairs`):
 #                                one book under two titles ("Rivers of London" / "Midnight Riot"),
 #                                or a wrong position at the source. A person tells which; the
 #                                pairs that are right are merged through `--promote-pair`. Its
@@ -1264,9 +1264,23 @@ def _year_notes(cluster: WorksMergeCluster) -> list[str]:
     ]
 
 
+_PART = re.compile(
+    r"\b(?:part|pt)\b\.?\s*(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[ivx]+)\b"
+    r"|\b\d+\s+of\s+\d+\b",
+    re.IGNORECASE,
+)
+
+
+def _names_a_part(title: str) -> bool:
+    """Whether a title says it is a part of a book ("The Way of Kings, Part 1", "... (3 of 5)"). A long
+    novel sold in two parts in one market can have both filed at its own number. English words
+    only: "Teil 2" is not seen."""
+    return _PART.search(title) is not None
+
+
 def _same_position_notes(cluster: WorksMergeCluster) -> list[str]:
     """What to check on a works_same_series_position cluster. Display only: never a token."""
-    parts = [title for title in cluster.titles if identity.names_a_part(title)]
+    parts = [title for title in cluster.titles if _names_a_part(title)]
     return _year_notes(cluster) + [
         f"{title!r} names a part of a book: a long book sold in two parts can have both at its number, and a "
         "part is not the whole book"
@@ -1783,17 +1797,45 @@ def _detect_lookup_rule_pairs(session: Session, known_work_ids: Iterable[UUID]) 
     return lookup_rule_pairs((work_id, title, name) for work_id, title, name in rows if work_id in known)
 
 
+def _same_main_volumes(first: Mapping[UUID, LinkPlace], second: Mapping[UUID, LinkPlace]) -> list[UUID]:
+    """The series rows in which two works sit at the same main volume (a whole position of 1 or more,
+    one book, no range or compilation); empty when they are apart in any row they share.
+
+    Args:
+        first: One work's links, by series row. It has at most one link to a row: the key of
+            `work_series` is the pair, and a series merge refuses a work at two contradicting places.
+        second: The other work's. Positions are compared inside one row only: two numberings of
+            the same books are two rows at Hardcover, and so are a series and its sub-series.
+
+    Residual: "apart" rests on the rows we keep. Only the publication order of the Enderverse (#1 and
+    #13) told those two books apart, and a ruling that dismisses such a row removes its links.
+    """
+    shared = first.keys() & second.keys()
+    if any(first[series_id].contradicts(second[series_id]) for series_id in shared):
+        return []
+    # Equal places: position, end and kind of volume (`LinkPlace`).
+    return sorted((key for key in shared if _main_volume(first[key]) and first[key] == second[key]), key=str)
+
+
 def same_position_pairs(
     rows: Iterable[tuple[UUID, str, str]], stats_by_work: Mapping[UUID, WorkStats]
 ) -> dict[frozenset, str]:
-    """works_same_series_position (GH #300, "Slice (a): identity"): every two works that share an
-    Author-credited author and sit at the same main volume of one series row, and at different
-    places in no series they share (`identity.same_volumes`). Pure.
+    """works_same_series_position (GH #300, "Slice (a): identity"; ADR-120): every two works that
+    share an Author-credited author and sit at the same main volume of one series row, and at
+    different places in no series they share (`_same_main_volumes`). Pure.
 
-    Report only, whatever the titles say. A person has to tell one book under two titles from a
-    wrong position at the source, or from the two halves of a long book, or from two numberings
-    of one series (a title's label and Hardcover can number it differently; the detail says
-    where each link came from).
+    Report only, whatever the titles say: THE PLACE IS NOT PROOF. A person has to tell one book
+    under two titles from a wrong position at the source (Hardcover files "Ender's Game" and
+    "Earth Unaware" both as "The Enderverse" #1), from a set, a play or half a volume stored under
+    the single book's place, and from two numberings of one series (a title's label and Hardcover
+    can number it differently; the detail says where each link came from).
+
+    The links backfill lists such works for its own reviewer (`series_backfill.
+    _same_position_candidates`). The main volume is its definition (`_main_volume`). The two lists
+    differ twice: that one reads the catalog as its plan would leave it, not as it is stored; and it
+    calls two works apart only when both have a position in another series, where this one also
+    counts a compilation beside a single volume. The merge refuses such a pair (reason 5 of
+    `_why_not_applyable`), so listing it for a promotion would lead nowhere.
 
     Args:
         rows: (work id, work title, author name), as `author_credit_titles_select` returns them.
@@ -1814,14 +1856,14 @@ def same_position_pairs(
     held: dict[tuple, list[UUID]] = defaultdict(list)
     for work_id in sorted(credited, key=str):
         for series_id, place in places[work_id].items():
-            if identity.is_main_volume(place):
+            if _main_volume(place):
                 held[series_id, place.position].append(work_id)
     details: dict[frozenset, str] = {}
     for works in held.values():
         for index, first in enumerate(works):
             for second in works[index + 1 :]:
                 authors = credited[first].keys() & credited[second].keys()
-                shared = identity.same_volumes(places[first], places[second])
+                shared = _same_main_volumes(places[first], places[second])
                 if not authors or not shared:
                     continue
                 spelled = sorted({name for key in authors for name in credited[first][key] | credited[second][key]})

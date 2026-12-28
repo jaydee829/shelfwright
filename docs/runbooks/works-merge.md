@@ -81,17 +81,21 @@ Never applied (each section says so):
   `works_conflict_blocked` until an operator promotes the pair (step 2).
   These pairs were listed under `works_fuzzy_report_only` before, with no reason.
 - `works_same_series_position` (GH #300, ADR-120): works of one author at the same main volume of one
-  series, and at different places in no series they share. One book under two titles ("Midnight Riot" /
-  "Rivers of London"), or a wrong position at the source. The `why:` line gives the series, the
-  position and where each link came from. If they are one book, `--promote-pair` (step 2, its command)
-  and a new dry run merge them; if a position is wrong, correct the link
-  (`series-links-backfill.md` section 7). Read before promoting:
-  - the sources: `[title_label / hardcover]` can be two numberings of one series, so two books;
-  - a `NOTE:` that a title names a part of a book: two halves of a long book, or a half and the whole,
-    are not one book;
-  - a `NOTE:` that the first-publication years differ.
-
-  A pair that is two books stays on the list until one of its links is corrected.
+  series, and at different places in no series they share. It is a reason to look, not proof: one book
+  under two titles ("Midnight Riot" / "Rivers of London"), or a wrong position at the source. The
+  `why:` line gives the series, the position and where each link came from.
+  - **Do not promote "Ender's Game" + "Earth Unaware"** (both "The Enderverse" #1 at Hardcover; two
+    books). It was the only pair in production on 2026-12-28.
+  - Look both books up before promoting any pair. `[title_label / hardcover]` can be two numberings of
+    one series, so two books. A set, a play or half a volume listed beside the single book is not a
+    copy of it. A `NOTE:` says when the first-publication years differ, or when a title names a part
+    of a book (English words only).
+  - The check "at different places in another series" needs that other series. When a ruling dismisses
+    a "publication order" row (`series-rulings.md`), its links go, and two books it kept apart can
+    appear here.
+  - If they are one book: `--promote-pair` (step 2, its command), then a new dry run. If a position is
+    wrong: correct the link (`series-links-backfill.md` section 7). A pair that is two books stays on
+    the list until then.
 - `works_same_isbn_title_mismatch`, `works_fuzzy_report_only`: triage lists.
 
 ### What to check on every applyable cluster
@@ -235,35 +239,6 @@ Run the dry run again, always: the merged clusters are gone, and no bare copy of
 survivor has come back (see step 3). Then run the author-credit audit
 (`author-credit-repair-203.md`): a merge of two copies credited to two spellings of one author
 puts both author rows on the survivor, which is what that tool looks for.
-
-## 5. A lookup that used the wrong work (GH #300, ADR-120)
-
-A lookup of a book the catalog holds under its other title is answered with the held work, when the
-place in the series and Hardcover's list of titles agree (`enrichment/same_volume.py`). Nothing in the
-catalog changes. Each time is one `work_reused` log line.
-
-**Find** (read-only; not run by the author). `title` is the held work's, `hardcover_title` that of the
-record the book asked for was found as. Two books in one line is a wrong one:
-
-```bash
-gcloud logging read 'jsonPayload.message="work_reused"' --freshness=30d --limit=200 \
-  --format='value(timestamp,jsonPayload.work_id,jsonPayload.title,jsonPayload.hardcover_title,jsonPayload.hardcover_book_id,jsonPayload.series_id,jsonPayload.position)'
-```
-
-Cloud Logging keeps lines for 30 days unless the project says otherwise. An import is found later too:
-`import_rows.raw_title` beside the title of its `work_id`.
-
-**Stop it.** Correct the held work's link to `series_id` (`series-links-backfill.md` section 7):
-`set <work_id> <series_id> <its right place>`, also when the stored place is right. The link is then the
-operator's, and the lookup takes Hardcover's links only: that work is never used for another title again.
-If it is the other book that Hardcover has at the wrong place, correct its link as well once it has a
-work of its own, or the two stay on the `works_same_series_position` list.
-
-**Undo it.** Look the missing book up again (Add a book, or an import): it now gets a work of its own. Then
-the reader's book has to move, and no tool does that:
-- the reader removes the read or the To Read entry on the wrong work in the app and adds the right book; or
-- the owner approves a hand-written repair. An import row says exactly which read it made. A To Read entry
-  and a pitch have a creation time to hold against the log line; a read has none.
 
 ## Rollback
 

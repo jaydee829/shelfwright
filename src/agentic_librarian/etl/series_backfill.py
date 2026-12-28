@@ -273,7 +273,6 @@ from agentic_librarian.scouts.errors import SourceUnavailableError
 from agentic_librarian.scouts.metadata_scout import HARDCOVER_LOOKUP_VERSION, ScoutManager
 from agentic_librarian.scouts.record_guard import contributor_names, judge_record
 from agentic_librarian.series import compare, names, service
-from agentic_librarian.series.identity import is_main_volume
 from agentic_librarian.series.names import OPERATOR, TITLE_LABEL, SeriesLink
 from agentic_librarian.series.service import SERIES, WORK_SERIES, AddLink, AdoptSeries, CreateSeries, SeriesRow
 
@@ -2726,17 +2725,27 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
     return plan
 
 
+def _main_volume(link: LinkRow) -> bool:
+    position = link.position
+    return (
+        position is not None
+        and position >= 1
+        and position == position.to_integral_value()
+        and link.position_end is None
+        and not link.is_compilation
+    )
+
+
 def _same_position_candidates(state: _State, catalog: Catalog) -> list[dict[str, Any]]:
     """Works that share an Author credit and sit at one main-volume position of one series
     row, and at different positions in no series they share (the design's identity slice,
-    as a list for the reviewer: nothing is merged here). The works-merge plan lists the pairs to
-    act on, from the links as stored; `series/identity.py` says where the two differ."""
+    as a list for the reviewer: nothing is merged here)."""
     out: list[dict[str, Any]] = []
     for series_id in sorted(state.members, key=str):
         at: dict[Decimal, list[str]] = defaultdict(list)
         for work_id in sorted(state.members[series_id]):
             link = state.held.get(work_id, {}).get(series_id)
-            if link is not None and is_main_volume(link):
+            if link is not None and _main_volume(link):
                 at[link.position].append(work_id)
         for position in sorted(at):
             group = at[position]

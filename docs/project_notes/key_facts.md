@@ -484,10 +484,9 @@ This file tracks important project configuration, constants, and environment det
   carries both links.
 - **One book under two titles** (ADR-120): the works-merge plan lists works of one author at the same main
   volume of one series (`works_same_series_position`, report only; `--promote-pair` merges a pair).
-  `enrich_fast` answers with a held work in place of a new one when the place AND Hardcover's list of other
-  titles agree (`enrichment/same_volume.py`; both links must be Hardcover's, so an operator's link stops
-  it). `series/identity.py` is the one definition of "the same place". One `work_reused` log line each;
-  `docs/runbooks/works-merge.md` section 5 finds, stops and undoes a wrong one. No switch.
+  Production held one pair on 2026-12-28, a wrong one: "Ender's Game" / "Earth Unaware"; do not promote it. A
+  lookup never uses a held work under another title: that was built and taken out (branch
+  `parked/300-reuse-under-other-title`).
 - **Log lines**: `series dispute(s) left open` (a book stored without series, or without one
   series), `series links not stored for work` (the write failed or the tables are missing;
   the book was kept).

@@ -609,9 +609,8 @@ class HardcoverScout(APIScout):
             # above name series without ids and give one position without saying whose).
             # None when the series part of the request had to be dropped: no answer.
             "series_links": self._series_links(book),
-            # Hardcover's own id of the book. Read by the links backfill's report (two works that
-            # resolve to one book are listed there) and, through the merged row's
-            # `series_record`, named in a `work_reused` log line. No work stores it.
+            # Hardcover's own id of the book. Read only by the links backfill's report (two
+            # works that resolve to one book are listed there); the merge does not keep it.
             "hardcover_book_id": book_id,
             "alternative_titles": hit.get("alternative_titles"),
             "compilation": hit.get("compilation"),
@@ -1668,14 +1667,6 @@ class ScoutManager:
             # and work key are kept as its second opinion (series/compare.py).
             if "series_links" not in merged_data and isinstance(res.get("series_links"), list):
                 merged_data["series_links"] = res["series_links"]
-                # The SAME record's other titles and id: a held work is used in place of a new one
-                # only when one record gives both facts (enrichment/same_volume.py).
-                others = res.get("alternative_titles")
-                merged_data["series_record"] = {
-                    "hardcover_book_id": res.get("hardcover_book_id"),
-                    "title": res.get("title"),
-                    "alternative_titles": [t for t in others if isinstance(t, str)] if isinstance(others, list) else [],
-                }
             if "open_library_series" not in merged_data and isinstance(res.get("open_library_series"), dict):
                 merged_data["open_library_series"] = res["open_library_series"]
             if "open_library_key" not in merged_data and isinstance(res.get("open_library_key"), str):

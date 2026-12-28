@@ -8,9 +8,6 @@ books and authors here are made up, except the published titles that state a req
 from __future__ import annotations
 
 import contextlib
-import json
-from decimal import Decimal
-from types import SimpleNamespace
 from uuid import UUID
 
 import pytest
@@ -591,108 +588,6 @@ def test_enrich_fast_rechecks_with_the_same_rule_after_the_scouts(monkeypatch):
     # The lock is taken before the re-check reads.
     assert "pg_advisory_xact_lock" in str(write_session.statements[0])
     assert write_session.lookups == ["authors", "works"]
-
-
-# --- GH #300: held under its other title (the rule: test_same_volume.py) ---------------------------
-
-
-def _look_up_rivers(monkeypatch, held, manager):
-    """`enrich_fast` for "Rivers of London" by a scouted row with one Hardcover link. `held` is what
-    the search by series and position answers; it is given the session and the row."""
-    from agentic_librarian.enrichment import same_volume
-
-    row = {
-        "Title": "Rivers of London",
-        "series_links": [{"series_id": 2002, "name": "Rivers of London", "position": 1, "details": "1"}],
-        "series_record": {"hardcover_book_id": 700, "title": "Rivers of London", "alternative_titles": ["Midnight Riot"]},
-    }  # fmt: skip
-    called = []
-    monkeypatch.setattr(two_phase, "db_manager", manager)
-    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: None)
-    monkeypatch.setattr(two_phase, "_run_scouts", lambda *a, **k: dict(row))
-    monkeypatch.setattr(two_phase, "_warm_embeddings", lambda row: None)
-    monkeypatch.setattr(same_volume, "find_held", held)
-    monkeypatch.setattr(
-        two_phase, "_persist_row", lambda session, row: called.append("persist") or SimpleNamespace(id=SECOND)
-    )
-    monkeypatch.setattr(two_phase, "_request_series_order", lambda work_id: called.append(("order", work_id)))
-    monkeypatch.setattr(two_phase.web_fallback, "mark", lambda session, *a: called.append(("mark", *a)))
-    return two_phase.enrich_fast("Rivers of London", AUTHOR, "ebook"), called
-
-
-def _held_as_midnight_riot():
-    from agentic_librarian.enrichment.same_volume import HeldBook
-
-    return HeldBook(FIRST, "Midnight Riot", UUID(int=20), 2002, Decimal("1"), 700, "Rivers of London")
-
-
-def test_a_book_held_under_its_other_title_is_returned_and_nothing_is_stored(monkeypatch, capsys):
-    """What a caller is told is what it is told for any book already held: that work's id, and not
-    new, so the reader's book goes on it and no deep pass is queued."""
-    manager, seen = _Manager([[], []]), {}
-
-    def find_held(session, row, *, title, author):
-        seen.update(
-            session=session, title=title, author=author, links=[link.hardcover_series_id for link in row["work_series"]]
-        )
-        return _held_as_midnight_riot()
-
-    result, called = _look_up_rivers(monkeypatch, find_held, manager)
-
-    assert result == (FIRST, False)
-    assert called == [("mark", None, "existing", FIRST)]  # no persist, no order question
-    write_session = manager.sessions[1]
-    assert write_session.writes == []
-    # Asked under the lock, after the look-up by title, in the session that would have stored it.
-    assert seen == {"session": write_session, "title": "Rivers of London", "author": AUTHOR, "links": [2002]}
-    assert write_session.lookups == ["authors", "works"]
-    # One line, with both books as the catalog and Hardcover name them, and nothing of the request.
-    assert [json.loads(line) for line in capsys.readouterr().out.splitlines()] == [
-        {
-            "severity": "INFO",
-            "message": "work_reused",
-            "work_id": str(FIRST),
-            "title": "Midnight Riot",
-            "series_id": str(UUID(int=20)),
-            "hardcover_series_id": 2002,
-            "position": 1,
-            "hardcover_book_id": 700,
-            "hardcover_title": "Rivers of London",
-        }
-    ]
-
-
-def test_a_book_not_held_is_stored_as_before(monkeypatch, capsys):
-    manager = _Manager([[], []])
-
-    result, called = _look_up_rivers(monkeypatch, lambda *a, **k: None, manager)
-
-    assert result == (SECOND, True)
-    assert called == ["persist", ("mark", None, None, SECOND), ("order", SECOND)]
-    assert capsys.readouterr().out == ""
-
-
-def test_a_book_found_by_its_title_is_never_looked_for_by_its_place(monkeypatch):
-    """The re-check by title wins: the reuse can only ever stand in for a new work."""
-    manager = _Manager([[], [(FIRST, "Rivers of London", AUTHOR)]])
-
-    result, called = _look_up_rivers(monkeypatch, lambda *a, **k: pytest.fail("looked for by place"), manager)
-
-    assert result == (FIRST, False)
-    assert called == [("mark", None, "existing", FIRST)]
-
-
-def test_the_place_is_locked_with_the_title_keys_in_one_sorted_order(monkeypatch):
-    """Two look-ups under two titles share only the place's key. All keys are sorted together: two
-    creators that took them in two orders could wait for each other for ever."""
-    manager = _Manager([[], []])
-
-    _look_up_rivers(monkeypatch, lambda *a, **k: None, manager)
-
-    write_session = manager.sessions[1]
-    assert write_session.lock_keys == ["hardcover-series:2002:1", "rivers of london|jamiesacarrow"]
-    kinds = ["lock" if "pg_advisory_xact_lock" in str(s) else "lookup" for s in write_session.statements]
-    assert kinds == ["lock", "lock", "lookup", "lookup"]
 
 
 def _lock_keys_taken(monkeypatch, title: str, author: str) -> list[str]:

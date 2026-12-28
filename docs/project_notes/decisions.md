@@ -8093,7 +8093,7 @@ both hold ADR-117, so one of them moves to 118.
   after it). Not executed: a real task on the queue (its name and its refusal are from the documentation), a
   real Hardcover request or model call from the task, and the runbook's query.
 
-### ADR-120: One book under two titles: for works already held, the works-merge plan lists those at the same volume of one series and merges none; a new lookup uses the held work only when the place and Hardcover's list of titles agree (2026-12-28)
+### ADR-120: The works-merge plan lists works at the same volume of one series, and merges none; using a held work for a lookup under another title was built and taken out (2026-12-28)
 
 Numbering: written on top of ADR-119 (PR #353). #354 holds ADR-118; #350 and #351 both hold ADR-117, so one of
 them moves, to 121 or later.
@@ -8102,91 +8102,76 @@ them moves, to 121 or later.
 - GH #300, "Slice (a): identity" of `docs/superpowers/specs/2026-12-23-series-and-position-design.md`, and the
   owner's settled decision 5: works already in the catalog are listed and he promotes the pairs that are right; a
   new lookup may use an existing work only when two facts agree.
-- The catalog holds "Midnight Riot" at Rivers of London #1. Asked for "Rivers of London", it made a second work,
-  and the reader's "already read" and "not for me" do not reach a second work.
-- Finding a book by Hardcover's alternative titles alone was built in PR #306 and taken out: three review rounds
-  each found a way for it to attach a request to another book (`bugs.md`, 2026-12-23).
+- Two copies of one book under two titles ("Midnight Riot" / "Rivers of London") split a reader's "already read"
+  and "not for me".
 
 **Decision:**
-- **One definition of "the same place"** (`series/identity.py`): the same main volume (a whole position of 1 or
-  more, one book, no range or compilation) of one series row, and apart in no series the two share. The report,
-  the reuse and the links backfill's `same_position_candidates` use it. The backfill's list differs in two ways:
-  it reads the catalog as its plan would leave it, and it does not count a compilation beside a single volume
-  elsewhere as "apart". The works merge refuses such a pair, so there it would be listed for nothing.
-- **Part 1: `works_same_series_position`** (`etl/dedup_backfill.same_position_pairs`), a report-only class of the
-  works-merge plan. Its works share an Author credit too. It is clustered by itself, holds no plan token, and takes
-  no pair from another class's list; a pair that is merging anyway is not listed. The `why:` line says where each
-  link came from. Two notes: the first-publication years differ; a title names a part of a book.
-- **Part 2: the reuse** (`enrichment/same_volume.py`), asked by `enrich_fast` under the creation lock, after its
-  second look by title and before it stores a new work. Both facts, from one Hardcover record:
-  1. a work by the author asked for is at the same place, by Hardcover's own link on both sides;
-  2. that work's title is one of the record's other titles, in full or without its series label.
-- **What else the list of titles holds is refused** even when the place agrees: a kind-of-book label, a set, an
-  excerpt, an adaptation, a part, a title that numbers itself as another volume, and past volume 1 the series' own
-  name. Each comes from PR #306's faults or from a recorded answer. A refusal means a new work, as before, and a
-  line in part 1's report.
-- **At the same moment.** Two lookups under two titles share no title key, so the place is a creation-lock key
-  too, sorted with the others. The held row is then locked against deletion (`FOR KEY SHARE SKIP LOCKED`): one a
-  works merge is deleting is passed over and not waited for.
-- **Callers.** The answer is the one for any book already held: its id, and not new. The read, its edition in the
-  format read, the To Read entry, the import row (`linked`) and the absent deep pass follow from that.
-  `POST /books` now answers with the stored title when it is another title than the one typed.
-- **Cost.** No request: the search already returns the other titles, and the merge of the records now keeps them
-  (`series_record`). No statement unless the new book has a main volume at Hardcover and such a list.
-- **Every reuse is one `work_reused` log line**: the work, the series and position, and Hardcover's id and title of
-  the record. Not the title asked for, nor who asked. Finding, stopping and undoing a wrong one:
-  `docs/runbooks/works-merge.md`, section 5.
-- **No switch.** Off by default it would never be seen working: no eval case reaches it, and the catalog of
-  2026-12-26 holds no pair it would have joined. It changes no row of the catalog, one wrong case is stopped
-  for good by an operator's link, and a fault in the rule itself needs a corrected rule, not a setting.
+- **A report-only class, `works_same_series_position`** (`etl/dedup_backfill.same_position_pairs`): two works that
+  share an Author credit, sit at the same main volume of one series row (a whole position of 1 or more, one book,
+  no range or compilation), and are apart in no series they share.
+- It is clustered by itself, holds no plan token, and takes no pair from another class's list; a pair that is
+  merging anyway is not listed. The owner promotes a right pair with `--promote-pair`, and the normal dry run and
+  apply merge it. The `why:` line says where each link came from. Two notes: the first-publication years differ; a
+  title names a part of a book (in English words).
+- "Main volume" is the links backfill's definition (`etl/series_backfill._main_volume`), used as it is. Its own
+  list for a reviewer, `same_position_candidates`, differs in two ways: it reads the catalog as its plan would leave
+  it, and it does not count a compilation beside a single volume elsewhere as "apart". The works merge refuses
+  such a pair, so here it would be listed for nothing.
+- **The live service is unchanged:** no module it loads differs by a byte. What was built for the lookup is below.
 
-**The design's risks, and where each is tested** (`test_series_identity.py`, `test_works_merge_same_position.py`,
-`test_same_volume.py`):
+**What the list holds:**
+- **In production, one pair, and it is wrong** (counted 2026-12-28): "Ender's Game" and "Earth Unaware", which
+  Hardcover both files as The Enderverse #1. They are two books: do not promote it.
+- In the local catalog copy of 2026-12-26 the same two were kept apart by the Enderverse's publication order, #1
+  and #13. The owner's rulings have changed that row since, and no series the two share now has them at different
+  places. **So "apart in no series they share" is only as good as the series rows kept: a ruling that dismisses a
+  "publication order" row removes its links, and the evidence with them.** The place is a reason to look, not proof.
 
-| Risk | For held works | For a new lookup |
-|---|---|---|
-| Two numberings of one series | listed, with each link's source | both links must be Hardcover's |
-| One book split in two | listed, with a note | refused by the title |
-| Novellas at .5 | not a main volume | not a main volume |
-| A compilation | not a main volume | not a main volume |
-| A series and its sub-series | another row | another row |
-| A wrong entry at the source | the owner reads the list | the title is not in the list |
-| Same-named series by two authors | no shared author | another Hardcover id, and no shared author |
+**Built and taken out before the merge: using the held work for a lookup under another title** (branch
+`parked/300-reuse-under-other-title`, e739185):
+- `enrich_fast` returned a held work in place of a new one when two facts agreed: the same main volume of the same
+  Hardcover series by the author asked for, and the held title among the other titles of the Hardcover record.
+- **Why it is out.** Nothing checked that the record IS the book asked for. The record guard may accept a record
+  because the title asked for is in the record's list of other titles. The second fact read the same list, and the
+  place came with the same record, so the two facts were often one: the list PR #306 was taken out for.
+- **Replayed on 1,748 recorded Hardcover records**, the rule would have put these requests on the wrong work (the
+  search was a stand-in; the lists are Hardcover's own):
 
-**What it finds in the catalog of 2026-12-26** (the local catalog-only snapshot, by the code itself; taken before
-the owner's series rulings): 1,178 works, 956 links at a main volume, **no pair**. One pair is kept out by "apart in
-no series they share": "Ender's Game" and "Earth Unaware", both number 1 of The Enderverse, and 1 and 13 of its
-publication order. They are two books, so the clause is right.
+  | Asked for | Answered with |
+  |---|---|
+  | The Bourne Trilogy | The Bourne Identity |
+  | The Hobbit and The Lord of the Rings | The Hobbit |
+  | The Farther Adventures of Robinson Crusoe | Robinson Crusoe |
+  | Mort: The Play | Mort |
+  | Wolf Hall & Bring Up the Bodies | Wolf Hall |
+  | The Hitchhiker's Trilogy | The Hitchhiker's Guide to the Galaxy |
+  | Red Rising - Das Dunkle Zeitalter Teil 1 | Teil 2 of the same book |
+
+- **What it would have gained:** production holds no real duplicate of this kind. **What a wrong one costs:** a
+  reader's book sits on another work, and no tool moves it back. A duplicate that does arise is listed here.
+- **What it would need first:**
+  1. a check that the record is the asked book by the record's OWN title, not by its list;
+  2. refusal of sets, plays, ranges and half volumes, also when they are named in other languages, on either side;
+  3. refusal when two held works match, not a choice between them;
+  4. "apart" when a record has two places in one series row (two Hardcover series merged into one), not the first;
+  5. a start that only logs what it would have done, behind a switch, read against real requests.
+- **The lesson:** two facts read from one record are one fact when the record itself is in question.
 
 **Alternatives considered:**
-- Hardcover's own book id as the identity: not stored on works (the design's question 10).
-- The record's own title as the second fact: the owner's rule names the alternative titles. Hardcover repeats the
-  own title in that list in 195 of the 207 recorded search results; PR #306 found a fault in taking it by itself
-  ("Mistborn", with "Secret History" as a subtitle).
-- An operator's or a settled label's link as the first fact: the design asks for Hardcover's on both sides, and it
-  is what lets an operator's link stop a wrong reuse.
-- Waiting for a merge that is deleting the held work: the pass runs inside chat turns.
-- Using the lookup's result to add the new title, edition or link to the held work: a lookup that finds a work
-  writes nothing (ADR-104).
+- Keeping the reuse behind an off switch: code in the live path that must not be switched on as it stands.
+- Applying the pairs whose titles Hardcover lists together: the same list, and a merge is harder to take back.
+- Leaving the Enderverse pair out by name: the next wrong position would need the same, and it is one line to read.
 
 **Consequences / residuals (named limits):**
-- Both facts are Hardcover's: a record with another book's place AND its title is believed. So is the record
-  itself, as when a new work is made from it.
-- A set held under the series' name, at number 1 and not marked as a compilation, passes for the first book.
 - A listed pair that is two books stays on the list until one of its links is corrected: nothing records "no".
-- The Librarian that asks for "Rivers of London" is given the work titled "Midnight Riot". Presented under the
-  title it asked for, the pick is refused once (`title_mismatch`, ADR-073) with the catalog's title. The
-  reader's having written the other title does not lift `already_read`, and `check_reading_history` and "mark it
-  as read" still do not know the other title.
-- A book Hardcover files in no series, at no whole position, or under a disputed label is never recognised.
-- The lock covers creators that come through `enrich_fast`. A work whose series links could not be stored is not
-  found by its place.
-- After the pass has committed, a merge can still delete the work before the caller writes to it, as for a work
-  found by title: the foreign key refuses the caller's row.
-- The log line is the only trace of a reuse from the web or the chat, for as long as Cloud Logging keeps it (its
-  default is 30 days; this project's setting was not checked). An import keeps the title it asked for
-  (`import_rows.raw_title`).
-- Executed locally: the unit tests, one mutant for each clause of the rules, and the count above. CI only: the SQL,
-  the locks, the callers and the operator's round trip (`test_same_volume_db.py`,
-  `test_works_merge_series_db.py`). Not executed: a live Hardcover answer for a book with two titles, and the
-  runbook's log query.
+- A set, a play or half a volume that was stored from the single book's record carries that book's place, and is
+  then listed beside it. It is not a duplicate.
+- The list sees the links as stored. When two of Hardcover's series were merged into one row and a new book is in
+  both, the writer keeps the first link (`service.plan_writes`), and a second place is not seen. A stored work
+  cannot have two places in one row: the table's key forbids it, and a series merge refuses a work at two
+  contradicting places.
+- A book Hardcover files in no series, or at no whole position, is never listed.
+- Executed locally: the unit tests, a comparison of the report before and after on the local catalog copy (the same
+  line for line apart from the new class; ISBNs and the duplicates feed were not part of it), and a mutant for
+  each clause. CI only: the operator's round trip, list, promote, refuse the old report, merge
+  (`test_works_merge_series_db.py`).

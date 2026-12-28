@@ -33,7 +33,6 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
-from agentic_librarian.core.search_log import log_work_reused
 from agentic_librarian.core.user_context import current_user_id, get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create
 from agentic_librarian.db.models import (
@@ -46,7 +45,7 @@ from agentic_librarian.db.models import (
     WorkContributor,
 )
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.enrichment import edition_fill, same_volume, web_fallback
+from agentic_librarian.enrichment import edition_fill, web_fallback
 from agentic_librarian.etl.persist import collect_embedding_texts, merge_edition_and_narrators, persist_enriched_work
 from agentic_librarian.orchestration.definitions import (
     create_completion_scout_manager,
@@ -151,10 +150,8 @@ def _normalized_col(col):
 #   titles here. Matching them through the sources' "alternative titles" was built for this
 #   issue and removed after review (PR #306): those lists also hold the series, boxed sets,
 #   excerpts, parts and other volumes, and three rounds of guards each left a way for a
-#   request to be attached to another book. `enrich_fast` uses that list only beside a second
-#   fact, the same place in the same series, before it makes a new work (GH #300,
-#   `same_volume`). The callers that only look a title up (`check_reading_history`, "mark it as
-#   read") do not: to them the other title is a book the catalog does not hold.
+#   request to be attached to another book, while prod has no known book stored under two
+#   titles. Identity by the source's own book id belongs with GH #300.
 # - Two different books with one title by one author are one work, as before.
 # - This finds an existing WORK. Which author ROW a new book is credited to is persist's
 #   decision, by a NARROWER rule than `_author_key` (`persist.same_author_spelling`: the same
@@ -589,10 +586,6 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
     back to milliseconds). Returns (work_id, created), or None if the scouts found
     nothing. Logs NO reading_history (see add_read_event).
 
-    `created` is False too when the catalog holds the book under another of its titles and two
-    facts agree on it (GH #300, `same_volume`): the held work is returned, nothing is stored,
-    and one `work_reused` line is logged.
-
     GH #300: a NEW work's series links are decided between the scouts and the write session
     (`_plan_series`) and stored by persist. A lookup that finds an existing work stores none:
     existing works get theirs from the backfill. Once the new work is committed, the order
@@ -635,31 +628,15 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
     _plan_series(row)
 
     with db_manager.get_session() as session:
-        on_postgres = session.get_bind().dialect.name == "postgresql"
-        if on_postgres:
+        if session.get_bind().dialect.name == "postgresql":
             # GH #95: works can't carry a cross-table unique (title+author spans tables) —
             # serialize concurrent same-book creators instead. xact-scoped: released on commit.
-            # GH #300: and creators of one book under two titles, by its place in a series. All
-            # keys in one sorted order, so two creators cannot deadlock.
-            for key in sorted({*_creation_lock_keys(title, author), *same_volume.lock_keys(row)}):
+            for key in _creation_lock_keys(title, author):
                 session.execute(sa_text("SELECT pg_advisory_xact_lock(hashtext(:k))"), {"k": key})
         existing_id = find_existing_work(session, title, author)  # dedup re-check (#94/#95)
         if existing_id is not None:
             web_fallback.mark(session, search_id, web_fallback.EXISTING, existing_id)
             return existing_id, False
-        held = same_volume.find_held(session, row, title=title, author=author) if on_postgres else None
-        if held is not None:
-            web_fallback.mark(session, search_id, web_fallback.EXISTING, held.work_id)
-            log_work_reused(
-                work_id=held.work_id,
-                title=held.title,
-                series_id=held.series_id,
-                hardcover_series_id=held.hardcover_series_id,
-                position=int(held.position),
-                hardcover_book_id=held.hardcover_book_id,
-                hardcover_title=held.hardcover_title,
-            )
-            return held.work_id, False
         work = _persist_row(session, row)
         if work is None:
             web_fallback.mark(session, search_id, web_fallback.ERROR)

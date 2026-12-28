@@ -12,6 +12,7 @@ import pytest
 
 from agentic_librarian.etl import dedup_backfill as db_
 from agentic_librarian.etl.dedup_backfill import WorkStats, plan_works_merge_clusters
+from agentic_librarian.series import service
 from agentic_librarian.series.names import HARDCOVER, OPEN_LIBRARY, TITLE_LABEL
 from agentic_librarian.series.service import LinkPlace
 
@@ -68,6 +69,86 @@ TWO_TITLES = [
     stats(A, "Midnight Riot", {RIVERS: place(1)}),
     stats(B, "Rivers of London", {RIVERS: place(1)}),
 ]
+
+
+# --- the same main volume, and apart in no series they share ------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("link", "expected"),
+    [
+        (place(1), True),
+        (place("41.00"), True),
+        (place(0), False),  # a prequel
+        (place(0.5), False),  # two different novellas are often both at one half position
+        (place(1.5), False),
+        (place(), False),  # in the series, place unknown
+        (place(1, 3, True), False),  # an omnibus sits at the position of its first book
+        (place(1, None, True), False),  # a compilation whose range the source did not give
+        (place(1, 2), False),
+    ],
+)
+def test_a_main_volume_is_one_book_at_a_whole_position_from_one(link, expected):
+    assert db_._main_volume(link) is expected
+
+
+def test_the_same_main_volume_of_one_series_is_one_place():
+    assert db_._same_main_volumes({RIVERS: place(8)}, {RIVERS: place("8.00", source=TITLE_LABEL)}) == [RIVERS]
+
+
+def test_every_series_in_which_they_share_a_volume_is_named_in_one_order():
+    first = {RIVERS: place(8), PUBLICATION: place(1)}
+
+    assert db_._same_main_volumes(first, dict(reversed(first.items()))) == [RIVERS, PUBLICATION]
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        pytest.param({RIVERS: place(8)}, {PUBLICATION: place(8)}, id="the same number of two series"),
+        pytest.param({RIVERS: place(8)}, {RIVERS: place(15)}, id="two volumes"),
+        pytest.param({RIVERS: place(1.5)}, {RIVERS: place(1.5)}, id="two novellas at one half position"),
+        pytest.param({RIVERS: place(1, 3, True)}, {RIVERS: place(1, 3, True)}, id="two omnibuses"),
+        pytest.param({RIVERS: place(1)}, {RIVERS: place(1, 3, True)}, id="a book and the omnibus that opens on it"),
+        pytest.param({RIVERS: place(8)}, {RIVERS: place()}, id="one place is not known"),
+        pytest.param({RIVERS: place(8)}, {}, id="one is in no series"),
+        # Hardcover: Ender's Game and Earth Unaware are both "The Enderverse" #1, and #1 and #13 of
+        # its publication order.
+        pytest.param(
+            {RIVERS: place(1), LEGACY: place(1)}, {RIVERS: place(1), LEGACY: place(13)}, id="apart in another series"
+        ),
+        pytest.param(
+            {RIVERS: place(1), LEGACY: place()},
+            {RIVERS: place(1), LEGACY: place(None, None, True)},
+            id="a compilation beside a single volume elsewhere",
+        ),
+    ],
+)  # fmt: skip
+def test_anything_else_is_not_one_place(first, second):
+    assert db_._same_main_volumes(first, second) == []
+    assert db_._same_main_volumes(second, first) == []
+
+
+def test_a_series_only_one_of_them_is_in_says_nothing_against_them():
+    assert db_._same_main_volumes({RIVERS: place(8), PUBLICATION: place(1)}, {RIVERS: place(8)}) == [RIVERS]
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("The Way of Kings, Part 1", True),
+        ("The Way of Kings Part Two", True),
+        ("The Way of Kings, Pt. II", True),
+        ("The Eye of the World, Part 1 of 2: From The Two Rivers", True),
+        ("The Way of Kings (3 of 5)", True),
+        ("The Way of Kings", False),
+        ("Part of Your World", False),
+        ("The Name of the Wind, Book 1", False),
+        ("Catch-22", False),
+    ],
+)
+def test_a_title_that_says_it_is_a_part_of_a_book(title, expected):
+    assert db_._names_a_part(title) is expected
 
 
 # --- which works are a pair -----------------------------------------------------------------------
@@ -128,6 +209,28 @@ def test_an_author_spelled_two_ways_is_one_author():
 )
 def test_the_designs_risks_that_never_make_a_pair(first, second):
     assert pairs([stats(A, "One", first), stats(B, "Another", second)]) == {}
+
+
+def test_ruling_out_the_row_that_kept_two_books_apart_lists_them():
+    """Production, 2026-12-28: "Ender's Game" and "Earth Unaware" are both #1 of one row. The row that
+    has them at #1 and #13 was changed by the owner's rulings, and its links are the only evidence.
+    The pair is listed, and it is wrong: the place alone is why nothing here is ever merged."""
+    game, unaware = {RIVERS: place(1)}, {RIVERS: place(1)}
+    kept_apart = [
+        stats(A, "Earth Unaware", {**unaware, PUBLICATION: place(13)}),
+        stats(B, "Ender's Game", {**game, PUBLICATION: place(1)}),
+    ]
+
+    assert pairs(kept_apart) == {}
+    listed = clusters([stats(A, "Earth Unaware", unaware), stats(B, "Ender's Game", game)])
+    assert [c.titles for c in listed.same_series_position] == [["Earth Unaware", "Ender's Game"]]
+    assert db_.applyable_works_merge_clusters(listed) == []
+
+
+def test_a_work_has_one_place_in_a_series_row():
+    """The comparison reads one link per work and row. That is the table's key, not a choice made
+    here: were two places possible, one of them would have to count as "apart"."""
+    assert [column.name for column in service.WORK_SERIES.primary_key] == ["work_id", "series_id"]
 
 
 def test_two_authors_series_of_one_name_are_not_a_pair():

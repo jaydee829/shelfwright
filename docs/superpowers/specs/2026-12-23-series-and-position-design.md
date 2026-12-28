@@ -1085,9 +1085,10 @@ the same.
 
 Same author, same series, same position means the same book.
 
-> **As built (2026-12-28, ADR-120).** Both parts as written below. For a new lookup more is refused than the
-> two facts ask: a set, an excerpt, an adaptation, a part, a title that numbers itself as another volume, and
-> past volume 1 the series' own name, each of which Hardcover's lists of titles also hold.
+> **As built (2026-12-28, ADR-120).** The report for works already in the catalog, as written below. The reuse
+> for a new lookup was built and taken out: both of its facts come from one Hardcover record, and nothing checked
+> that the record is the book asked for. ADR-120 lists what it would need first. The heading's sentence is
+> not always true either: Hardcover files "Ender's Game" and "Earth Unaware" at one position of one series.
 
 **For works already in the catalog: a report, never an automatic merge.** The works-merge
 plan gains a report-only class, like its fuzzy-title class [V `dedup_backfill.py:966-990`]:
