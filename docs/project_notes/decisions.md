@@ -8010,10 +8010,11 @@ both hold ADR-117, so one of them moves to 118.
   ground, needs something to notice that enough have arrived, and most series never get a second book here.
 - **Once: a claim on the row.** Before asking, one UPDATE writes a token and the database's time into
   `order_evidence.asking`, only on a row nobody decided, not ruled out and not claimed in the last 300 s (the
-  longest a request can live). A second task finds the claim and ends; the write happens only while the
-  claim that asked still stands. So two workers ask once, and an owner's ruling, a clear or a merge made
-  while the model answered wins. A claim is not evidence: the report drops it when it reads a row, so it
-  neither makes a reviewed apply refuse nor is stored with a ruling.
+  longest a request can live). A second task finds the claim and ends, so two workers ask once. The claim
+  does not guard the write: that is planned against the row as it is by then, under its lock, as the
+  report's apply does, so an owner's ruling, a clear or a merge made while the model answered wins. A claim
+  is not evidence: the report drops it when it reads a row, so it neither makes a reviewed apply refuse nor
+  is stored with a ruling.
 - **Failures** leave the row as it was (order matters, no answer) and release the claim. Hardcover or the
   scout down, a table locked by an operator's apply, or a row that changed: 503, so the queue brings the
   task back, five times at most; the sixth run ends it. At the queue's shortest waits those span 310 s, so a

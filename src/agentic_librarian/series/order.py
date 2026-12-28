@@ -24,11 +24,11 @@ series is not asked twice and the owner sees both answers when he rules. It hold
 and web data only.
 
 THE CLAIM (ADR-119). While the task of a new series asks, `order_evidence[ASKING]` holds its
-token and the time, beside whatever the row kept: no second task asks about the series, and an
-answer is written only while the claim that asked for it still stands. A claim decides nothing
-and is no part of what the deciders said: readers drop it (`without_claim`). One older than
-`CLAIM_LEASE_SECONDS` is a run that died, and the next task takes it over. The order report
-neither takes a claim nor heeds one.
+token and the time, beside whatever the row kept, so that no second task asks about the series.
+It keeps others from ASKING, not from writing: a row is written under the rules above, claimed
+or not, and a write ends the claim with the rest of the old evidence. It is no part of what the
+deciders said: readers drop it (`without_claim`). One older than `CLAIM_LEASE_SECONDS` is a run
+that died, and the next task takes it over. The order report neither takes a claim nor heeds one.
 
 THE DATA RULE ("is it a universe list?", the design's (a)), on Hardcover's series-side request
 (`etl/series_order.py`, checked live on 2026-12-26):
@@ -498,13 +498,6 @@ def clear_statement(series_id: UUID, *, was_decided_by: str | None):
             order_evidence=func.jsonb_build_object(CLEARED_AT, func.now()),
         )
     )
-
-
-def claim_of(evidence: object) -> str | None:
-    """The token of the claim in a row's evidence, or None. It may be past its lease."""
-    claim = evidence.get(ASKING) if isinstance(evidence, dict) else None
-    token = claim.get("token") if isinstance(claim, dict) else None
-    return token if isinstance(token, str) else None
 
 
 def without_claim(evidence: Mapping[str, Any] | None) -> dict[str, Any] | None:

@@ -423,6 +423,10 @@ def _claim(manager, series_id, token: str) -> bool:
         return order.claim(session, series_id, token)
 
 
+def _holder(evidence: dict | None) -> str | None:
+    return (evidence or {}).get(order.ASKING, {}).get("token")
+
+
 def _release(manager, series_id, token: str) -> int:
     with manager.get_session() as session:
         return order.release_claim(session, series_id, token)
@@ -440,7 +444,7 @@ def test_a_claim_adds_to_the_evidence_and_its_release_takes_only_itself(manager,
 
     claimed = _flag(manager, series_id)
     assert claimed[:4] == before[:4]
-    assert order.claim_of(claimed[4]) == "mine" and order.without_claim(claimed[4]) == evidence
+    assert _holder(claimed[4]) == "mine" and order.without_claim(claimed[4]) == evidence
     assert _claim(manager, series_id, "another") is False
     assert _release(manager, series_id, "another") == 0 and _flag(manager, series_id) == claimed
     assert _release(manager, series_id, "mine") == 1
@@ -465,7 +469,7 @@ def test_a_claim_ends_when_its_lease_does(manager, age, taken):
     assert _claim(manager, series_id, "the next run") is taken
 
     holder = "the next run" if taken else "a run that died"
-    assert order.claim_of(_flag(manager, series_id)[4]) == holder
+    assert _holder(_flag(manager, series_id)[4]) == holder
 
 
 def test_a_decided_or_dismissed_row_cannot_be_claimed(manager):
@@ -494,4 +498,4 @@ def test_the_second_of_two_claims_waits_for_the_first_to_commit_and_loses(manage
     thread.join(timeout=30)
 
     assert second == [False]
-    assert order.claim_of(_flag(manager, series_id)[4]) == "first"
+    assert _holder(_flag(manager, series_id)[4]) == "first"

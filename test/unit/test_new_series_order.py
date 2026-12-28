@@ -44,6 +44,10 @@ QUEUE_ENV = ("CLOUD_TASKS_QUEUE", "ENRICH_TARGET_BASE_URL", "ENRICH_INVOKER_SA")
 UNDECIDED = {"order_matters": True, "decided_by": None, "reason": None, "evidence": None}
 
 
+def _holder(evidence: dict | None) -> str | None:
+    return (evidence or {}).get(order.ASKING, {}).get("token")
+
+
 class Table:
     """The series rows, the sessions open now, and what each statement of the writer does."""
 
@@ -95,11 +99,7 @@ class Table:
     def _locked_row(self, statement):  # `order.lock_rows_statement` is patched to give its ids
         self.locks.append(statement)
         self._wait()
-        if not isinstance(statement, list):
-            return None
-        row = self.rows.get(statement[0])
-        found = None if row is None else SimpleNamespace(order_evidence=row["evidence"])
-        return SimpleNamespace(one_or_none=lambda: found)
+        return SimpleNamespace(all=lambda: [])
 
     def _undecided(self, series_id) -> dict | None:
         row = self.rows.get(series_id)
@@ -108,7 +108,7 @@ class Table:
     def claim(self, session, series_id, token) -> bool:
         self._wait()
         row = self._undecided(series_id)
-        if row is None or order.claim_of(row["evidence"]) is not None:
+        if row is None or _holder(row["evidence"]) is not None:
             return False
         row["evidence"] = {**(row["evidence"] or {}), order.ASKING: {"token": token, "at": "now"}}
         return True
@@ -116,7 +116,7 @@ class Table:
     def release(self, session, series_id, token) -> int:
         self._wait()
         row = self._undecided(series_id)
-        if row is None or order.claim_of(row["evidence"]) != token:
+        if row is None or _holder(row["evidence"]) != token:
             return 0
         row["evidence"] = order.without_claim(row["evidence"])
         return 1
@@ -416,7 +416,7 @@ def test_a_table_locked_while_the_model_answered_brings_the_task_back(table, sou
     flag = table.flag()
     # Not even the release got through: the claim stays until its lease ends, deciding nothing.
     assert {**flag, "evidence": order.without_claim(flag["evidence"])} == UNDECIDED
-    assert order.claim_of(flag["evidence"]) is not None
+    assert _holder(flag["evidence"]) is not None
 
 
 # --- once: redelivery, two workers, and what others do meanwhile ---------------------------------------
@@ -485,6 +485,24 @@ def test_the_owners_ruling_made_while_the_model_answered_stands(table, sources):
     assert table.flag() == ruling
     assert _decide(table, redelivered=True).status == nso.ALREADY_DECIDED
     assert table.flag() == ruling and len(sources.questions) == 1
+
+
+def test_a_run_slower_than_its_claim_does_not_overwrite_the_one_that_took_over(table, sources):
+    """Cut off at 300 s, a request's code can still be running when the redelivery asks."""
+    table.add("Discworld", 1018)
+
+    def taken_over():
+        sources.meanwhile = lambda: None
+        table.rows[SERIES_ID]["evidence"] = None  # the lease ended
+        assert _decide(table, redelivered=True).status == nso.DECIDED
+        sources.answer = MATTERS  # the slow run's own answer, a disagreement
+
+    sources.meanwhile = taken_over
+
+    assert _decide(table).status == nso.CHANGED_MEANWHILE
+    flag = table.flag()
+    assert (flag["order_matters"], flag["decided_by"]) == (False, DATA)
+    assert flag["evidence"]["scout"]["answer"] == DOES_NOT_MATTER
 
 
 def test_an_answer_asked_before_the_owners_clear_is_not_stored(table, sources):

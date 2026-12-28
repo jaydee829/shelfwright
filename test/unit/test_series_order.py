@@ -488,20 +488,6 @@ def test_a_claim_is_added_beside_what_the_row_keeps_and_is_not_part_of_it():
     assert claimed[order.ASKING]["token"] == "a-token", "the caller's evidence is not changed"
 
 
-@pytest.mark.parametrize(
-    ("evidence", "token"),
-    [
-        (None, None),
-        ({}, None),
-        ({"cleared_at": "2026-12-28T10:00:00+00:00"}, None),
-        ({"asking": "junk"}, None),
-        ({"asking": {"token": "a-token", "at": "2026-12-28T10:00:00+00:00"}}, "a-token"),
-    ],
-)
-def test_the_claim_that_stands_on_a_row_is_read_from_its_evidence(evidence, token):
-    assert order.claim_of(evidence) == token
-
-
 def test_a_claim_is_released_only_by_the_one_who_holds_it_and_never_on_a_decided_row():
     sql = _sql(order.release_statement(SERIES, "a-token"))
     where = sql.split("WHERE", 1)[1]

@@ -15,8 +15,8 @@ request to Hardcover, the plan and what counts as "needs asking" are the order r
 - Never with a session open: `decide` reads and claims in one short transaction, asks with
   none, and writes in another.
 - Once: a series is claimed before it is asked about (series/order.py, THE CLAIM), so of two
-  tasks one asks. The write needs the claim that asked to be still standing, so an owner's
-  ruling or clear made meanwhile wins, whatever it said.
+  tasks one asks. The write plans against the row as it is by then, as the order report's apply
+  does, so an owner's ruling or clear made meanwhile wins.
 
 ONE BOOK IS ENOUGH. The data rule reads Hardcover's own list of the series, not our books, so
 it has the same facts with our first book as with our tenth. Where it cannot speak (a row known
@@ -48,7 +48,8 @@ reader's and the global daily grounded budget.
 
 Residuals:
 - A write that fails after the model answered loses the answer: the redelivery asks, and pays,
-  again. So does a run cut off at the request's 300 s.
+  again. So does one that follows a run cut off at the request's 300 s; if the first run was still
+  going, whichever answers first decides.
 - The answer is as of the first book. A series that later grows into a universe list, or that
   gains a Hardcover id after the scout decided it, keeps its decision until the owner clears it.
 - Series rows made by an operator's links backfill or ruling queue nothing: the order report is
@@ -213,21 +214,19 @@ def _ask(state: tool.SeriesState) -> tool.SeriesAnswers | Outcome:
     return tool.SeriesAnswers(str(state.id), state.hardcover_series_id, state.name, hardcover, record, state.cleared_at)
 
 
-def _store(series_id: UUID, token: str, answers: tool.SeriesAnswers, db_manager: DatabaseManager) -> Outcome:
-    """Write what the answers decide, if the row is still the one they were asked about."""
+def _store(series_id: UUID, answers: tool.SeriesAnswers, db_manager: DatabaseManager) -> Outcome:
+    """Write what the answers decide, if the row is still as they were asked about."""
     with db_manager.get_session() as session:
         with service.bounded_lock_wait(session):
             # The table, then the row: the order tool's LOCK_SERIES says why.
             session.execute(tool.LOCK_SERIES)
-            row = session.execute(order.lock_rows_statement([series_id])).one_or_none()
-        if row is None:
-            return Outcome(GONE)
-        if order.claim_of(row.order_evidence) != token:
-            # Ruled on, cleared, or taken over since. A redelivery reads which.
-            return Outcome(CHANGED_MEANWHILE, retry=True)
+            session.execute(order.lock_rows_statement([series_id])).all()
         plan = tool.plan_order(tool.load_catalog(session, [series_id]), tool.PlanInputs((answers,)))
+        if plan.sections["gone"]:
+            return Outcome(GONE)
         if not plan.steps:
-            # Its Hardcover id changed, or it was ruled not a series.
+            # Decided, cleared or ruled not a series, or its Hardcover id changed. A
+            # redelivery reads which.
             return Outcome(CHANGED_MEANWHILE, retry=True)
         tool.execute_plan(session, plan)
     waiting = plan.sections["for_owner_ruling"]
@@ -270,7 +269,7 @@ def decide(series_id: UUID, *, db_manager: DatabaseManager, redelivered: bool = 
         stored = False
         try:
             answers = _ask(state)
-            outcome = answers if isinstance(answers, Outcome) else _store(series_id, token, answers, db_manager)
+            outcome = answers if isinstance(answers, Outcome) else _store(series_id, answers, db_manager)
             stored = outcome.status in (DECIDED, FOR_OWNER)
             return outcome
         finally:
