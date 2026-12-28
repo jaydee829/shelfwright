@@ -1,0 +1,332 @@
+"""The reader's place in a series: read, next, ahead (GH #300, ADR-118).
+
+Pure: `places` over rows as the one read returns them, and that read compiled for Postgres. The
+read is executed in test/integration/test_later_volume_db.py. Every series, book and reader here
+is invented; the shapes are the ones the design names (a universe list over its smaller series, an
+omnibus, a novella between two volumes).
+"""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from unittest.mock import MagicMock
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy.dialects import postgresql
+
+from agentic_librarian.series import place
+from agentic_librarian.series.place import NextVolume, SeriesRow, places, refusing, volumes_held
+
+BRASS = UUID("00000000-0000-4000-8000-0000000000a1")
+COAST = UUID("00000000-0000-4000-8000-0000000000a2")
+WORLD = UUID("00000000-0000-4000-8000-0000000000a3")
+NAMES = {BRASS: "Brass Cycle", COAST: "Marrow Coast", WORLD: "The Whole Shelf"}
+
+
+def _d(value: str | None) -> Decimal | None:
+    return None if value is None else Decimal(value)
+
+
+def _row(series: UUID, position: str | None, *, end: str | None = None, work: UUID | None = None, **more) -> SeriesRow:
+    values = {
+        "series_id": series,
+        "series": NAMES[series],
+        "main_books": None,
+        "order_matters": True,
+        "work_id": work or uuid4(),
+        "title": f"{NAMES[series]} at {position}",
+        "position": _d(position),
+        "position_end": _d(end),
+        "is_compilation": end is not None,
+        "finished": False,
+    }
+    return SeriesRow(**{**values, **more})
+
+
+def _read(series: UUID, position: str | None, **more) -> SeriesRow:
+    return _row(series, position, finished=True, **more)
+
+
+def _one(rows: list[SeriesRow], book: SeriesRow) -> place.SeriesPlace:
+    (found,) = places([*rows, book], [book.work_id])[book.work_id]
+    return found
+
+
+# --- which main volumes a book holds ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("position", "end", "held"),
+    [
+        ("1", None, (1, 1)),
+        ("7.00", None, (7, 7)),  # as Postgres returns a numeric(7, 2)
+        ("10", None, (10, 10)),
+        ("0", None, None),  # a prequel
+        ("0.5", None, None),
+        ("2.5", None, None),  # a novella between two volumes is not volume 2
+        ("0.99", None, None),
+        (None, None, None),  # in the series, place unknown
+        ("1", "3", (1, 3)),
+        ("0", "3", (1, 3)),
+        ("0.5", "2.5", (1, 2)),
+        ("2.5", "5", (3, 5)),
+        ("2.1", "2.9", None),  # two novellas in one book hold no main volume
+        ("1", "99999.99", (1, 99999)),  # the column's largest value: never walked number by number
+    ],
+)
+def test_the_main_volumes_a_book_holds(position, end, held) -> None:
+    assert volumes_held(_d(position), _d(end)) == held
+
+
+# --- next and ahead ---------------------------------------------------------------------------------
+
+_READS = {
+    "nothing": ([], None, 1),
+    "one_to_five": (["1", "2", "3", "4", "5"], 5, 6),
+    "a_gap": (["1", "2", "5"], 5, 6),  # the volume after the HIGHEST one read
+    "novella_after_five": (["5", "5.5"], 5, 6),
+    "only_the_prequel": (["0"], None, 1),
+    "only_a_novella": (["2.5"], None, 1),
+    "no_position": ([None], None, 1),
+    "two_works_at_one_position": (["2", "2"], 2, 3),
+}
+
+
+@pytest.mark.parametrize("read", _READS)
+@pytest.mark.parametrize("position", ["0", "0.5", None, "1", "2", "2.5", "3", "5", "6", "6.5", "7", "9"])
+def test_only_a_main_volume_past_the_next_one_is_ahead(read, position) -> None:
+    positions, highest, following = _READS[read]
+    book = _row(BRASS, position)
+    found = _one([_read(BRASS, p) for p in positions], book)
+
+    assert (found.highest_read, found.next.number) == (highest, following)
+    main = position is not None and Decimal(position) == int(Decimal(position)) and Decimal(position) >= 1
+    assert found.ahead is (main and Decimal(position) > following)
+    assert found.is_next is (main and Decimal(position) == following)
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "ahead", "is_next"),
+    [
+        ("1", "3", False, True),  # holds volume 3, the reader's next
+        ("3", "5", False, True),  # begins at it
+        ("4", "6", True, False),
+        ("3.5", "6", True, False),  # begins with a novella, and its first main volume is the fourth
+        ("1", "2", False, False),
+    ],
+)
+def test_an_omnibus_as_a_pick_is_ahead_when_its_first_main_volume_is(start, end, ahead, is_next) -> None:
+    found = _one([_read(BRASS, "1"), _read(BRASS, "2")], _row(BRASS, start, end=end))
+    assert (found.ahead, found.is_next) == (ahead, is_next)
+
+
+def test_an_omnibus_read_counts_for_every_volume_in_its_range() -> None:
+    omnibus = _read(BRASS, "1", end="3")
+    for position, ahead, is_next in (("2", False, False), ("4", False, True), ("5", True, False)):
+        found = _one([omnibus], _row(BRASS, position))
+        assert (found.highest_read, found.next.number, found.ahead, found.is_next) == (3, 4, ahead, is_next)
+
+
+def test_a_reread_volume_is_behind_the_reader_and_not_ahead() -> None:
+    third = _read(BRASS, "3")
+    found = _one([_read(BRASS, "7")], third)
+    assert (found.ahead, found.is_next, found.next.number) == (False, False, 8)
+
+
+def test_another_series_reads_do_not_count() -> None:
+    found = _one([_read(COAST, "1"), _read(COAST, "2")], _row(BRASS, "2"))
+    assert (found.highest_read, found.ahead) == (None, True)
+
+
+# --- a series whose order does not matter -------------------------------------------------------------
+
+
+def test_a_series_whose_order_does_not_matter_never_objects_and_has_no_next() -> None:
+    found = _one([_read(WORLD, "1", order_matters=False)], _row(WORLD, "30", order_matters=False))
+    assert (found.order_matters, found.ahead, found.is_next) == (False, False, False)
+    assert (found.highest_read, found.next) == (None, None)
+    assert (found.series, found.position) == ("The Whole Shelf", Decimal("30"))
+
+
+# --- a book in several series ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("small_order", "big_order", "refused_by"),
+    [(True, True, WORLD), (True, False, None), (False, True, WORLD), (False, False, None)],
+)
+def test_volume_one_of_one_series_does_not_excuse_being_ahead_in_another(small_order, big_order, refused_by) -> None:
+    """The next volume of the small series, and far on in the big one: an OR, not an AND."""
+    book = uuid4()
+    rows = [
+        _row(BRASS, "1", work=book, main_books=8, order_matters=small_order),
+        _row(WORLD, "8", work=book, main_books=41, order_matters=big_order),
+    ]
+    found = places(rows, [book])[book]
+    assert [p.series_id for p in found] == [BRASS, WORLD]  # smallest first
+    refusal = refusing(found)
+    assert (refusal.series_id if refusal else None) == refused_by
+
+
+def test_ahead_in_the_small_series_only_is_refused_by_it() -> None:
+    book = uuid4()
+    rows = [
+        _row(BRASS, "2", work=book, main_books=8),
+        _row(WORLD, "15", work=book, main_books=41, order_matters=False),
+    ]
+    assert refusing(places(rows, [book])[book]).series_id == BRASS
+
+
+def test_with_two_refusing_series_the_smallest_one_is_named() -> None:
+    book, opener_small, opener_big = uuid4(), uuid4(), uuid4()
+    rows = [
+        _row(WORLD, "15", work=book, main_books=41),
+        _row(WORLD, "1", work=opener_big, main_books=41),
+        _row(BRASS, "2", work=book, main_books=8),
+        _row(BRASS, "1", work=opener_small, main_books=8),
+    ]
+    refusal = refusing(places(rows, [book])[book])
+    assert (refusal.series_id, refusal.next.work_id, refusal.next.held_back) == (BRASS, opener_small, False)
+
+
+def test_the_size_is_the_volumes_the_catalog_links_when_hardcover_gave_none() -> None:
+    book = uuid4()
+    rows = [
+        _row(BRASS, "1", work=book),
+        _row(BRASS, "2"),
+        _row(BRASS, "2"),  # a duplicate work is not another volume
+        _row(BRASS, "2.5"),
+        _row(WORLD, "3", work=book, order_matters=False),
+        *(_row(WORLD, str(n), order_matters=False) for n in (1, 2)),
+    ]
+    assert [(p.series_id, p.books) for p in places(rows, [book])[book]] == [(BRASS, 2), (WORLD, 3)]
+
+
+# --- the reader's next volume ------------------------------------------------------------------------------
+
+
+def test_the_next_volume_carries_its_work_and_title_when_the_catalog_holds_it() -> None:
+    second = _row(BRASS, "2", title="The Brass Tide")
+    found = _one([_read(BRASS, "1"), second], _row(BRASS, "4"))
+    assert found.next == NextVolume(2, second.work_id, "The Brass Tide", held_back=False)
+
+
+def test_a_next_volume_the_catalog_lacks_has_a_number_only() -> None:
+    found = _one([_read(BRASS, "1")], _row(BRASS, "4"))
+    assert found.next == NextVolume(2, None, None, held_back=False)
+
+
+def test_the_next_volume_is_the_single_book_before_an_omnibus_that_begins_there() -> None:
+    omnibus = _row(BRASS, "1", end="3", title="A Brass Omnibus")
+    unranged = _row(BRASS, "1", is_compilation=True, title="A Brass Collection")
+    single = _row(BRASS, "1", title="Brass One")
+    assert _one([omnibus, unranged, single], _row(BRASS, "4")).next.work_id == single.work_id
+    assert _one([omnibus], _row(BRASS, "4")).next.work_id == omnibus.work_id
+    # one that began earlier is not offered as the next volume
+    assert _one([_read(BRASS, "1"), omnibus], _row(BRASS, "4")).next == NextVolume(2, None, None, False)
+
+
+def test_the_next_volume_does_not_depend_on_the_order_of_the_rows() -> None:
+    twins = [_row(BRASS, "1", title="Brass One"), _row(BRASS, "1", title="Brass One")]
+    book = _row(BRASS, "3")
+    assert _one(twins, book).next == _one(twins[::-1], book).next
+
+
+# --- no way round in a circle --------------------------------------------------------------------------------
+
+
+def test_a_next_volume_that_another_series_holds_back_is_marked() -> None:
+    """Two numberings of the same books, both in force: each refuses the other's opener."""
+    lamp, nephew, third = uuid4(), uuid4(), uuid4()
+    rows = [
+        _row(BRASS, "1", work=lamp),
+        _row(BRASS, "3", work=third),
+        _row(BRASS, "6", work=nephew),
+        _row(COAST, "1", work=nephew),
+        _row(COAST, "2", work=lamp),
+        _row(COAST, "5", work=third),
+    ]
+    found = places(rows, [third])[third]
+    assert {p.series_id: (p.next.work_id, p.next.held_back) for p in found} == {
+        BRASS: (lamp, True),
+        COAST: (nephew, True),
+    }
+    assert refusing(found) is not None  # still refused, by one of them
+
+
+def test_the_refusal_prefers_the_series_whose_next_volume_can_be_offered() -> None:
+    """An umbrella whose parts are read in order: naming the small series would send the model to its
+    opener, which the umbrella refuses in turn."""
+    book, small_opener, first_of_all = uuid4(), uuid4(), uuid4()
+    rows = [
+        _row(BRASS, "2", work=book, main_books=3),
+        _row(BRASS, "1", work=small_opener, main_books=3),
+        _row(WORLD, "15", work=book, main_books=16),
+        _row(WORLD, "14", work=small_opener, main_books=16),
+        _row(WORLD, "1", work=first_of_all, main_books=16),
+    ]
+    refusal = refusing(places(rows, [book])[book])
+    assert (refusal.series_id, refusal.next.work_id) == (WORLD, first_of_all)
+
+
+# --- many books at once ---------------------------------------------------------------------------------------
+
+
+def test_many_books_are_placed_from_one_set_of_rows() -> None:
+    first, third, prequel, alone = _row(BRASS, "1"), _row(BRASS, "3"), _row(COAST, "0"), uuid4()
+    found = places([first, third, prequel], [first.work_id, third.work_id, prequel.work_id, alone])
+    assert set(found) == {first.work_id, third.work_id, prequel.work_id}  # a book in no series is absent
+    assert [found[w][0].ahead for w in (first.work_id, third.work_id, prequel.work_id)] == [False, True, False]
+
+
+def test_only_the_books_asked_for_are_answered() -> None:
+    asked, other = _row(BRASS, "1"), _row(BRASS, "2")
+    assert set(places([asked, other], [asked.work_id])) == {asked.work_id}
+
+
+def test_no_place_refuses_nothing() -> None:
+    assert refusing(()) is None
+
+
+# --- the read ---------------------------------------------------------------------------------------------------
+
+
+def test_the_read_is_one_statement_for_any_number_of_books() -> None:
+    rows = [_row(BRASS, "1"), _row(BRASS, "3")]
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [tuple(row) for row in rows]
+    found = place.read_places(session, user_id=uuid4(), work_ids=[row.work_id for row in rows] * 20)
+    session.execute.assert_called_once()
+    assert [found[row.work_id][0].ahead for row in rows] == [False, True]
+
+
+def test_no_book_asked_for_reads_nothing() -> None:
+    session = MagicMock()
+    assert place.read_places(session, user_id=uuid4(), work_ids=[]) == {}
+    session.execute.assert_not_called()
+
+
+def test_the_reads_sql() -> None:
+    reader, book = uuid4(), uuid4()
+    compiled = place.series_rows_select(reader, [book]).compile(dialect=postgresql.dialect())
+    sql = " ".join(str(compiled).split()).replace("::UUID", "")
+    # every column named: no entity is loaded, and nothing of the reader's but whether they finished it
+    assert sql.startswith(
+        "SELECT work_series.series_id, series.name, series.main_books_count, series.order_matters,"
+        " work_series.work_id, works.title, work_series.position, work_series.position_end,"
+        " work_series.is_compilation, work_series.work_id IN (SELECT editions.work_id FROM editions"
+        " JOIN reading_history ON reading_history.edition_id = editions.id"
+        " WHERE reading_history.user_id = %(user_id_1)s) AS finished FROM work_series"
+    )
+    # the series of the books asked about, from an alias: every book in them, not only those asked about
+    assert (
+        "work_series.series_id IN (SELECT work_series_1.series_id FROM work_series AS work_series_1"
+        " WHERE work_series_1.work_id IN (__[POSTCOMPILE_work_id_1]))" in sql
+    )
+    assert "series.not_a_series_at IS NULL" in sql
+    assert compiled.params["user_id_1"] == reader and compiled.params["work_id_1"] == [book]
+    assert [column.name for column in place.series_rows_select(reader, [book]).selected_columns] == [
+        "series_id", "name", "main_books_count", "order_matters", "work_id", "title", "position", "position_end",
+        "is_compilation", "finished",
+    ]  # fmt: skip
