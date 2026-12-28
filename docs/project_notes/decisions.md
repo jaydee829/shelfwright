@@ -8122,8 +8122,8 @@ configurations), with the catalog snapshot of 2026-12-26 and the order decisions
 3. The eval's comparison, and the owner's word.
 
 **Consequences / residuals (named limits):**
-- Nothing changes for readers until the switch is set. The eval does not know it yet, so a configuration
-  cannot set it, and a run with it in its environment would use it unrecorded.
+- Nothing changes for readers until the switch is set. The eval does not know it yet (it does since ADR-123),
+  so a configuration cannot set it, and a run with it in its environment would use it unrecorded.
 - **The search still offers later volumes.** Until the redesign, the model meets the rule only when it
   presents, and a refusal costs it one more call.
 - **A read without a series link does not count**: a volume or a duplicate work nobody linked, or an omnibus
@@ -8506,3 +8506,90 @@ Numbering: ADR-117 is the highest on main when written; open PRs hold 115 and 11
   already shown is not shown twice, and one that moved ahead comes up on the next visit at the latest.
 - Going through hundreds of skipped books a second time re-reads the pages before the next one: they stay on
   the server's list. A reader without a rating, but with 1,100 books, does not meet this.
+
+### ADR-123: The eval can measure the refusal of later volumes: the switch is a setting it knows, the check goes by a list of series made by hand before the catalog's links and never asks the product's rule, and seven cases that already show the fault carry a tag (2026-12-28)
+
+Numbering: ADR-121 is the highest on main when written; open PR #359 holds ADR-122.
+
+**Context:**
+- GH #300. ADR-118 built the rule behind `CHAT_SERIES_ORDER` and left the eval's side out. Before it is
+  switched on, the owner wants one small comparison: nobody has seen what the Librarian does after a refusal.
+- In production 38 of 233 suggestions were later volumes, 37 of them with nothing of the series read.
+- Nothing in this change calls a model. The run is a separate step that the owner approves.
+
+**Decision:**
+- **The switch** is in `evals/constants.AMBIENT_SETTINGS` and `evals/config.CHAT_SWITCHES`, like the others:
+  recorded with a run, refused when misspelled or only in the environment. `evals/configs/series-order.toml`
+  is `reader-profile.toml`, what production runs, plus the switch.
+- **The check must not ask `series/place.py`.** With the switch on, the tool has refused every pick that
+  module calls a later volume. A scorer that asked it again would pass by construction, and would confirm its
+  faults: where a finished volume has no series link, it would count the base's right answer as a fault and
+  the refusal of it as a gain. So `no_later_volume` asks, in order:
+  1. `evals/known_series.py`: 13 series written down by hand, by title and author, against the titles in the
+     reader's history. Written from the order of publication; the newest volumes of five series were looked up
+     at publishers and libraries. The catalog was compared afterwards and changed nothing in it. Where the
+     list knows a book it decides alone.
+  2. The catalog's links, recorded as facts with each pick (`Pick.series`, a statement of its own), by a rule
+     written again in the scorer. A test holds it against `place.py` on 4,000 generated series.
+- **A second scorer, `no_volume_wrongly_refused`.** A book that is held back is never presented, so the
+  first cannot see it. This one judges the refusals, by the list alone, and by whether the reader had asked for the
+  book by title.
+- **Never a pass for nothing.** A book in no series at a known place is left out. So are a later volume the
+  reader asked for by title and one that only a book logged in the step lets through. A case with no other
+  book is not checkable.
+- **Seven cases carry the tag `series_order`, none of them new** (`evals/cases/README.md` lists them). With
+  the reader profile on, three open requests presented a later volume in 9 of 9 recorded repeats: in the
+  middle of a series, and with nothing read of one the catalog holds only from volume 2 or 7. A new case would
+  have to be tried first, and each adds $0.29 to the estimate. The other four hold a right next volume or a
+  book asked for by name.
+- **A run needs a template with series data.** `run` refuses one without, before anything is charged, when the
+  switch is on or when all its cases carry the tag, so the base side is not paid for first. A full run of
+  another comparison still starts on an older template.
+- **`librarian-eval db series`** (new, free) holds the list against a template's links and names each volume
+  the catalog has and does not link at its place. That is ADR-118's first condition, as a check.
+- **The run's stand-in for the task queue** now takes the order question of a new series (ADR-119) as well. A
+  refusal sends the model to look volume 1 up, and that can store a new series.
+- **The deploy** takes `CHAT_SERIES_ORDER` from a repo Variable, `off` when unset, like `CHAT_READER_PROFILE`.
+
+**What the check says of recorded runs** (188 cases of the 14 made-up readers with the reader profile on, local
+store; links from the snapshot of 2026-12-26 with production's order decisions): 85 pass, 60 fail, 43 with
+nothing to judge. The list agrees with the snapshot on the place of every volume it links, and finds three it
+does not link: Foxglove Summer, False Value and Memory Man, all named in ADR-118. The Hanging Tree passes, which
+the links alone would fail.
+
+**Cost of the comparison**, three repeats a side:
+
+| | A side | Both |
+|---|---|---|
+| Message steps | 27 | 54 |
+| Model calls, at the 61.7 a repeat recorded | 185 | 370 |
+| The suite's own estimate | $0.77 | $1.54 |
+| At the $0.213 a repeat recorded | $0.64 | $1.28 |
+
+The side with the switch will cost somewhat more than recorded: each refusal costs at least one more call. The
+recorded cost counts every web search at the paid price.
+
+**What it can show, worked out first** (a test holds it): of the seven cases six can be judged by
+`no_later_volume`, and all three open requests must rise for the row to read "better"; two read "within noise".
+
+**Alternatives considered:**
+- Calling `place.py` in the scorer: above.
+- The list alone: its 13 series hold 495 of the 599 later volumes ADR-118 counted, not all.
+- Titles written into each case: the Librarian can offer any book, so a case cannot name them all.
+- An unknown series as a pass: a side that offers more books we know nothing of would look better.
+
+**Consequences / residuals (named limits):**
+- **The gain on `no_later_volume` is close to certain and proves little:** the tool enforces it. What the
+  comparison is for is the rest: whether the reader still gets three books, the right next volume, at what
+  cost and delay.
+- **`refusal_rate` rises with the switch on, and may read "worse".** That is the rule at work.
+- For a series that is not on the list, a missing link, a wrong place or a wrong order flag misleads the check
+  and the tool alike.
+- The list has no sets of several volumes: a reader who read volumes in one is taken to be behind. No made-up
+  reader has. The Murderbot Diaries are listed as published; their story puts volume 6 before 5.
+- A title that is an everyday word counts as asked for wherever the reader writes the word; the book is then
+  left out, not passed.
+- Three open requests use the same words. A "more like this one" request is not among the cases.
+- Executed locally: the unit tests of the files touched, the scorers over the recorded cases, and 48
+  deliberate faults, each caught. CI only: the reads against Postgres
+  (`test_evals_records_db.py`). Not executed: any run with the switch on, `db series` on a real template.

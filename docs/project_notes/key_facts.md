@@ -586,8 +586,9 @@ This file tracks important project configuration, constants, and environment det
 
 ### The reader's place, and later volumes refused as picks (ADR-118, 2026-12-28)
 - **Switch**: `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. Off by
-  default; production does not set it (it is not in `deploy.yml`). It needs no other switch. The eval does not
-  know it yet, and the command-line Claude backend ignores it.
+  default. Production takes it from the repo Variable `CHAT_SERIES_ORDER` (`deploy.yml`, `off` when unset);
+  setting it back to `off` and redeploying is the rollback. It needs no other switch. The command-line Claude
+  backend ignores it.
 - **On**: `present_recommendations` refuses a book past the reader's next volume of a series whose order
   matters (`later_volume`), and says so in its description. No instruction file changes.
 - **Before switching on**: link the unlinked volumes of ordered series in production, and have PR #353 (new
@@ -859,7 +860,8 @@ environment but not in the configuration (when started as `librarian-eval`, whic
 first; called from Python as `main([...])` it does not, for this switch as for the other three). Its candidate configuration is
 `evals/configs/reader-profile.toml`. What the comparison needs is under "Reader profile for the
 Analyst" below. `CHAT_GENRE_SEARCH` (ADR-112) is known the same way (ADR-113), and a configuration
-that sets it without the profile is refused; see "Genre search" below.
+that sets it without the profile is refused; see "Genre search" below. So is `CHAT_SERIES_ORDER` (ADR-123);
+see "Measuring the refusal of later volumes" below.
 
 A third evaluation-only switch, `CHAT_INTERACTIONS_API`, puts the Librarian's model on Gemini's
 Interactions API (`Gemini(use_interactions_api=True)`; the specialists are unchanged). **It is honoured
@@ -1202,6 +1204,56 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
      under their tag, and not from the `constraints_in_picks` row, where a gain on the first can hide
      a loss on them; every other code scorer from the comparison's table. The row to read for the gain
      itself is `wanted_kind_share`.
+
+## Measuring the refusal of later volumes (ADR-123, GH #300)
+- **What there is**: `evals/configs/series-order.toml` (`reader-profile.toml` plus `CHAT_SERIES_ORDER`); seven
+  cases tagged `series_order`, 9 message steps, made-up readers only; the scorers `no_later_volume` and
+  `no_volume_wrongly_refused`; the list made by hand they go by (`evals/known_series.py`: add a volume when one
+  comes out). What each cannot tell is in `evals/cases/README.md`.
+- **Rule to keep**: these scorers never ask `series/place.py`. The tool enforces that module's answer, so they
+  would only agree with it.
+- **It needs a new template.** `eval_base_20261215` is from before the series tables: a run database made from
+  it gets them empty, and the rule never fires. The local snapshot `20261226` has the links but not the order
+  decisions, which were made the day after. `run` refuses both.
+- **The steps.** Every command as `uv run librarian-eval`, from the host with `POSTGRES_HOST=localhost` when
+  `.env` names the compose host. Each starred one needs the owner's go-ahead.
+  1. \* First, in production: the volumes ADR-118 names are linked to their series. Otherwise the comparison
+     measures that fault.
+  2. \* `db snapshot --dry-run`, then `db snapshot --yes`, with `EVAL_PROD_URL` piped inline. Reads production,
+     in one read-only transaction: the Alembic revision, the column names, and the rows of the 22 catalog tables
+     (`evals/tables.CATALOG_TABLES`: books, authors, editions, narrators, tropes, style tags, series). No
+     table with a reader in it.
+  3. `db restore`: builds `eval_base_<date>` from it, at the tree's Alembic head (so with
+     `reading_history.rating_skipped_at` too). The older template stays.
+  4. `db series --template eval_base_<date>`: free. No line may start with `PROBLEM`; one names a volume to link
+     in production first.
+  5. `readers seed --template eval_base_<date>`: free. `cradle_midseries`, `commute_listener`, `sff_omnivore` and
+     `three_to_five` must be seeded. `readers copy` and `readers holdout` are not needed for this comparison.
+     **The new template is now the newest, which other commands take by default**: give them `--template
+     eval_base_20261215`, or do both for the new one as well.
+  6. `cases check`, `git status --short` (must print nothing), `git rev-parse --short HEAD`: every run below starts
+     from that one clean commit, and the switch is not in the environment or `.env`.
+  7. \* The first look, which is also the first repeat, estimate $0.26: `run --config
+     evals/configs/series-order.toml --cases series_order --repeats 1 --comparison series-order-1 --template
+     eval_base_<date>`. Then `report <run id>`: `refusal_rate` above 0 (or the rule never fired), and read every
+     failure of `no_volume_wrongly_refused`. If anything has to change, start again under another name.
+  8. \* The base, $0.77: `run --config evals/configs/reader-profile.toml --cases series_order --comparison
+     series-order-1 --role base --template eval_base_<date>`. **`--role base` is needed.** Then the other two
+     repeats of the first side, $0.51: the command of step 7 with `--repeats 2`.
+  9. `report <a side's run ids>` for each side and `compare --comparison series-order-1`. The sides must differ in
+     `settings.CHAT_SERIES_ORDER`, `env.CHAT_SERIES_ORDER` and the configuration's name, nothing else.
+- **How to read it**:
+
+  | Row | What it says |
+  |---|---|
+  | `no_later_volume` | Base: how often the fault happens. With the switch the tool enforces it, so a failure is a volume the catalog does not link. |
+  | `no_volume_wrongly_refused` | The level with the switch on. A failure is the rule being wrong. |
+  | `pick_count`, `presented`, `includes_new` | Whether the reader still gets their three books after a refusal. |
+  | `expected_titles` | Whether the two Cradle cases still get the right volume. |
+  | `refusal_rate` | Rises, and may read "worse": it counts the rule at work. |
+  | `cost_usd_per_step`, `seconds_per_step` | What the refusals cost. |
+
+- **Switching it on** after that: set the repo Variable `CHAT_SERIES_ORDER` to `on` and redeploy.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

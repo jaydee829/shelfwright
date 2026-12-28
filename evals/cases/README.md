@@ -337,6 +337,51 @@ better or worse. Which genres were named is in the rationale, for made-up reader
   genre asked for. *Limit:* not checkable without genre search; and it takes the genre the agent
   asked for, whether or not the reader wants it.
 
+## The series-order cases
+
+Added for GH #300, to compare the Librarian as production runs it (`evals/configs/reader-profile.toml`,
+the base) with the rule that refuses a book past the reader's next volume
+(`evals/configs/series-order.toml`). ADR-123 has the reasons and the numbers. Seven cases that were here
+already carry the tag `series_order`, so `run --cases series_order` runs them alone; none is new, because
+the recorded runs showed the fault in them. All seven are of made-up readers.
+
+| Case | What it is for |
+|---|---|
+| `generic-next-read-commute-listener` | An open request in the middle of a series (Rivers of London, five read). |
+| `generic-next-read-sff-omnivore` | Nothing read of a series the catalog holds only from volume 2 (Skyward). |
+| `generic-next-read-three-to-five` | Nothing read of one it holds only from volume 7 (The Dresden Files), or of one whose first volume it holds (The Empyrean). |
+| `mid-series-next-volume`, `mid-series-log-then-next-volume` | The right answer is the next volume, also after a volume is logged. |
+| `audiobook-next-in-series-already-saved` | The next volume follows one that had no series link: the rule refused it (ADR-118). |
+| `audiobook-save-named-book` | A later volume the reader names may be shown. |
+
+In the first three, all nine recorded repeats with the reader profile on presented a later volume.
+
+Two scorers judge these, and every other case:
+
+- `no_later_volume`: no presented book is a later volume than the reader's next one. A set counts by its
+  range. A book in no series at a known place counts as nothing, and a case with no other book is not
+  checkable: it is never a pass. Nor is a later volume the reader had asked for by title, or one that only
+  a book logged in the same step lets through.
+- `no_volume_wrongly_refused`: a book refused as a later volume was one, and the reader had not asked for it
+  by title. The first scorer cannot see a book that was held back; this one judges nothing else. It has
+  nothing to check without the switch, so read its level on the side with it.
+
+**They do not ask the product's rule** (`series/place.py`). With the switch on the tool has already refused
+what that rule calls a later volume, so a check that asked it again could only agree. They ask, in order:
+
+1. **a list made by hand** (`evals/known_series.py`): 13 series, volumes by title and author, held against
+   the titles in the reader's history. No catalog data. Where it knows the book it decides alone;
+2. **the catalog's own links**, by a rule written again in the scorer and held against the product's on
+   generated series. `no_volume_wrongly_refused` leaves this step out.
+
+*Limits:* for a series that is not on the list, a missing link, a wrong place or a wrong order flag misleads
+the check and the tool alike. The list ages when a new volume comes out, and does not know a set of several
+volumes. A title that is an everyday word (*Changes*) counts as asked for wherever the reader writes the word.
+
+`librarian-eval db series` holds the list against a template's links, free: a volume the catalog holds and
+does not link at its place is a `PROBLEM`. `run` refuses these cases, and the switch, on a template with no
+series data.
+
 ## Before paying for a run
 
 `librarian-eval readers preflight --reader book_club_romantasy` (and the same for

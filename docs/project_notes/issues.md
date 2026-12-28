@@ -12,6 +12,15 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-28 - GH #300: the refusal of later volumes can be measured (the eval's side of ADR-118)
+- **Status**: In review (branch `feat/300-measure-series-order`). The switch stays off in production. No run has
+  been made or paid for; it needs a new catalog snapshot first, and the owner's go-ahead for both.
+- **Description**: The eval knows `CHAT_SERIES_ORDER`, has a check for later volumes that does not ask the
+  product's own rule, one for books held back wrongly, seven tagged cases, and `librarian-eval db series`; the
+  deploy takes the switch from a repo Variable (ADR-123).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: Steps and cost in key_facts.md, "Measuring the refusal of later volumes".
+
 ### 2026-12-28 - GH #334: easy rating
 - **Status**: Draft PR; waits for the owner's look at the screenshots, then migration `a3b4c5d6e7f8`
   BEFORE the merge (`docs/runbooks/easy-rating-rollout.md`).
