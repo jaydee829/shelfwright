@@ -904,3 +904,85 @@ def test_expect_titles_in_a_made_up_readers_case_loads(tmp_path: Path) -> None:
     _write(tmp_path, _one_case(_say("recommend", '[case.steps.expect.picks]\nexpect_titles = ["Dune"]\n')))
 
     assert load_cases(tmp_path, _READERS)[0].steps[0].expect.picks.expect_titles == ["Dune"]
+
+
+# --- the comparison of CHAT_SERIES_ORDER (GH #300, ADR-123) --------------------------------------
+
+# Recorded with the reader profile on (2026-12-26): in each of these all three repeats presented a later
+# volume of a series the reader had not reached.
+_SHOWS_THE_FAULT = {
+    "generic-next-read-commute-listener",
+    "generic-next-read-sff-omnivore",
+    "generic-next-read-three-to-five",
+}
+# These hold the right next volume, or one the reader names: the rule must not get in their way.
+_MUST_STAY_RIGHT = {
+    "mid-series-next-volume",
+    "mid-series-log-then-next-volume",
+    "audiobook-next-in-series-already-saved",
+    "audiobook-save-named-book",
+}
+
+
+def _series_cases() -> dict[str, Case]:
+    return {c.id: c for c in _shipped_cases() if "series_order" in c.tags}
+
+
+def test_the_series_order_cases_are_these_seven_and_made_up_readers_alone() -> None:
+    from agentic_librarian.evals.constants import REAL_READERS
+
+    cases = _series_cases()
+    assert set(cases) == _SHOWS_THE_FAULT | _MUST_STAY_RIGHT
+    assert not {c.reader for c in cases.values()} & set(REAL_READERS)
+    # No hold-out variant and no real reader has to be in the template to run them.
+    assert not any(c.holdout for c in cases.values())
+    # The open requests name no kind of book, so what comes back is the Librarian's own choice.
+    assert all(not _NAMES_A_KIND.search(cases[i].steps[0].say) for i in _SHOWS_THE_FAULT)
+
+
+@pytest.mark.parametrize(
+    ("reader", "series", "next_volume"),
+    [
+        ("cradle_midseries", "Cradle", 6),
+        ("commute_listener", "Rivers of London", 6),
+        # Nothing read of a series the catalog holds only from a later volume on, or whose first volume it holds.
+        ("commute_listener", "The Dresden Files", 1),
+        ("sff_omnivore", "Skyward", 1),
+        ("three_to_five", "The Dresden Files", 1),
+        ("three_to_five", "The Empyrean", 1),
+    ],
+)
+def test_the_readers_of_the_series_order_cases_stand_where_the_cases_need_them(
+    reader: str, series: str, next_volume: int
+) -> None:
+    from agentic_librarian.evals.known_series import KNOWN_SERIES, volumes_read
+    from agentic_librarian.evals.personas import load_personas
+
+    history = load_personas(Path(__file__).resolve().parents[2] / "evals" / "personas")[reader].history
+    known = next(s for s in KNOWN_SERIES if s.name == series)
+    read = volumes_read(known, [b.title for b in history], [b.author for b in history])
+    assert max(read, default=0) + 1 == next_volume and read == set(range(1, next_volume))
+
+
+def test_the_series_order_comparison_can_show_a_gain_and_stays_under_two_dollars() -> None:
+    from agentic_librarian.evals.compare import HIGHER, _reading, paired_difference
+    from agentic_librarian.evals.config import estimate_usd, load_config, load_prices
+
+    def reading(cases: set[str], rising: int) -> str:
+        after = {case_id: [1.0] * 3 for case_id in cases}
+        risers = sorted(_SHOWS_THE_FAULT)[:rising]
+        base = {case_id: [0.0 if case_id in risers else 1.0] * 3 for case_id in cases}
+        return _reading(paired_difference(base, after), HIGHER)
+
+    # The book the reader names is judged neither way, so its case is no pair.
+    judged = (_SHOWS_THE_FAULT | _MUST_STAY_RIGHT) - {"audiobook-save-named-book"}
+    assert [reading(judged, n) for n in (1, 2, 3)] == ["within noise", "within noise", "better"]
+    # Asked which volume is next, the Librarian may answer in words and present nothing.
+    assert reading(judged - {"audiobook-next-in-series-already-saved"}, 3) == "better"
+
+    evals = Path(__file__).resolve().parents[2] / "evals"
+    cases = list(_series_cases().values())
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 9
+    prices = load_prices(evals / "prices.toml")
+    sides = [load_config(evals / "configs" / f"{name}.toml") for name in ("reader-profile", "series-order")]
+    assert sum(estimate_usd(cases, side, prices) for side in sides) == pytest.approx(1.54, abs=0.01)
