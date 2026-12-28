@@ -31,6 +31,23 @@ export interface HistoryItem {
   genre?: string | null
   tropes?: string[]
   enrichment_enqueued?: boolean
+  /** Which read of the book this row is, oldest first, and how many reads it has (GH #334).
+   *  Absent from older servers. */
+  read_number?: number
+  read_count?: number
+}
+
+/** The reader's books by whether they have a rating (GH #334): one book however often read. */
+export interface RatingCounts {
+  rated: number
+  /** Without a rating, and not skipped. */
+  unrated: number
+  skipped: number
+}
+
+/** `books` holds one row per book, its latest read, in the order to ask about them. */
+export interface BooksToRate extends RatingCounts {
+  books: HistoryItem[]
 }
 
 export type BookFormat = 'ebook' | 'audiobook' | 'paperback' | 'hardcover'
@@ -299,8 +316,9 @@ export interface HistoryUpdate {
   format?: string
 }
 
-export async function updateHistory(id: string, body: HistoryUpdate): Promise<HistoryItem> {
+export async function updateHistory(id: string, body: HistoryUpdate, init: RequestInit = {}): Promise<HistoryItem> {
   const res = await authedFetchRaw(`/history/${id}`, {
+    ...init,
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -316,6 +334,22 @@ export async function updateHistory(id: string, body: HistoryUpdate): Promise<Hi
     throw new ApiError(res.status, detail)
   }
   return res.json()
+}
+
+/** The books without a rating, or the skipped ones, in the order the rating screen asks. */
+export function getBooksToRate(limit: number, offset = 0, skipped = false): Promise<BooksToRate> {
+  return getJson<BooksToRate>(`/history/unrated?limit=${limit}&offset=${offset}${skipped ? '&skipped=true' : ''}`)
+}
+
+export async function getRatingCounts(): Promise<RatingCounts> {
+  const { rated, unrated, skipped } = await getBooksToRate(0)
+  return { rated, unrated, skipped }
+}
+
+/** Leave the book of this entry alone on the rating screen, on every device. */
+export async function skipRating(id: string, init: RequestInit = {}): Promise<void> {
+  const res = await authedFetchRaw(`/history/${id}/skip-rating`, { ...init, method: 'POST' })
+  if (!res.ok) throw httpError('skip rating', res)
 }
 
 // ---- To Read list (GH #160, #129) ----

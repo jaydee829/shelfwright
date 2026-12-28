@@ -320,7 +320,7 @@ describe('ToReadCard — Finished and I read this', () => {
     vi.mocked(finishToRead).mockResolvedValueOnce(result)
     const { onFinished } = renderCard(entry)
     await userEvent.click(button('Finished'))
-    await userEvent.click(button('5 stars'))
+    await userEvent.click(screen.getByRole('radio', { name: '5 stars' }))
     await userEvent.click(button('Save to History'))
     expect(finishToRead).toHaveBeenCalledExactlyOnceWith('e1', { date_completed: todayLocal(), rating: 5 })
     expect(onFinished).toHaveBeenCalledExactlyOnceWith(result)

@@ -1,20 +1,29 @@
-import { useEffect, useRef, useState } from 'react'
-import { Link, useNavigate } from 'react-router'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
+import { Link, useLocation, useNavigate } from 'react-router'
 import {
   deleteHistory,
   finishToRead,
   getHistory,
+  getRatingCounts,
   getToRead,
   serverMessage,
   type FinishInput,
   type HistoryItem,
+  type RatingCounts,
   type ToReadEntry,
 } from '../api/client'
+import BookChips from '../components/BookChips'
 import FinishStep from '../components/FinishStep'
+import HistoryRow from '../components/HistoryRow'
 import LineIcon from '../components/LineIcon'
 import LoadError from '../components/LoadError'
+import { RatingButton, RatingLines } from '../components/RatingLine'
 import { formatLabel, localDate } from '../lib/bookFormat'
+import { isRatingLineHidden, rememberRatingLineHidden } from '../lib/ratingPrefs'
+import type { RatingStore } from '../lib/ratingStore'
 import { useLoad } from '../lib/useLoad'
+import { useRatings } from '../lib/useRatings'
 import '../components/ToReadCard.css'
 import './HistoryView.css'
 
@@ -34,6 +43,8 @@ interface Shelf {
   hasMore: boolean
   /** Books in "Reading now" on the To Read list, shown above the log (GH #129). */
   reading: ToReadEntry[]
+  /** How many books have no rating (GH #334); null while it is not known. */
+  counts: RatingCounts | null
 }
 
 /** In-progress books are an addition to this page, not what it is for: if that call fails
@@ -46,13 +57,30 @@ async function loadReading(): Promise<ToReadEntry[]> {
   }
 }
 
-async function loadFirstPage(): Promise<Shelf> {
-  const [page, reading] = await Promise.all([getHistory(PAGE_SIZE, 0), loadReading()])
-  return { items: page, hasMore: page.length === PAGE_SIZE, reading }
+/** The count, likewise: without it the page has no line about rating, and nothing else is lost. */
+async function loadCounts(): Promise<RatingCounts | null> {
+  try {
+    return (await getRatingCounts()) ?? null
+  } catch {
+    return null
+  }
+}
+
+/** History rows, compared with the ratings this page has saved or is saving: the newer wins. */
+async function loadRows(store: RatingStore, ...page: Parameters<typeof getHistory>): Promise<HistoryItem[]> {
+  const since = store.mark()
+  const rows = await getHistory(...page)
+  store.absorb(rows, since)
+  return rows
+}
+
+async function loadFirstPage(store: RatingStore): Promise<Shelf> {
+  const [page, reading, counts] = await Promise.all([loadRows(store, PAGE_SIZE, 0), loadReading(), loadCounts()])
+  return { items: page, hasMore: page.length === PAGE_SIZE, reading, counts }
 }
 
 /** The history row for a book just finished, built from the finish response. */
-function finishedRow(entry: ToReadEntry, historyId: string, input: FinishInput): HistoryItem {
+function finishedRow(entry: ToReadEntry, historyId: string, readNumber: number, input: FinishInput): HistoryItem {
   return {
     id: historyId,
     title: entry.title,
@@ -62,6 +90,9 @@ function finishedRow(entry: ToReadEntry, historyId: string, input: FinishInput):
     format: input.format ?? entry.format,
     genre: entry.genres[0] ?? null,
     tropes: entry.tropes.slice(0, 3),
+    // the newest read of the book, unless the reader set its date before an earlier one
+    read_number: readNumber,
+    read_count: readNumber,
   }
 }
 
@@ -83,7 +114,9 @@ function InProgressRow({
       const result = await finishToRead(entry.id, input)
       // An already-logged read is in the log already; there is no new row to show.
       onFinished(
-        result.already_logged || !result.history_id ? null : finishedRow(result.entry, result.history_id, input),
+        result.already_logged || !result.history_id
+          ? null
+          : finishedRow(result.entry, result.history_id, result.read_number, input),
       )
     } catch (err) {
       setError(serverMessage(err, "Couldn't save that — try again."))
@@ -101,21 +134,12 @@ function InProgressRow({
         <span className="history-authors">{entry.authors.join(', ')}</span>
       </div>
       <div className="history-meta">
-        {entry.format && <span className="history-format">{formatLabel(entry.format)}</span>}
-        {entry.started_at && <span className="history-date">Started {localDate(entry.started_at)}</span>}
+        <span className="rate-facts">
+          {entry.format && <span className="history-format">{formatLabel(entry.format)}</span>}
+          {entry.started_at && <span className="history-date">Started {localDate(entry.started_at)}</span>}
+        </span>
       </div>
-      <div className="history-tropes">
-        {entry.tropes.length > 0 ? (
-          <>
-            {entry.genres[0] && <span className="chip history-genre">{entry.genres[0]}</span>}
-            {entry.tropes.slice(0, 3).map((t) => (
-              <span key={t} className="chip">{t}</span>
-            ))}
-          </>
-        ) : (
-          <span className="history-enriching">Enriching…</span>
-        )}
-      </div>
+      <BookChips genre={entry.genres[0]} tropes={entry.tropes.slice(0, 3)} />
       {open ? (
         <FinishStep
           mode="finished"
@@ -141,7 +165,8 @@ function InProgressRow({
 
 export default function HistoryView() {
   const navigate = useNavigate()
-  const shelf = useLoad(loadFirstPage)
+  const { store, say } = useRatings()
+  const shelf = useLoad(useCallback(() => loadFirstPage(store), [store]))
   const [loadingMore, setLoadingMore] = useState(false)
   const [moreFailed, setMoreFailed] = useState(false)
   const [menuFor, setMenuFor] = useState<string | null>(null)
@@ -159,6 +184,49 @@ export default function HistoryView() {
   // Bumped whenever the query changes: a response for an older query sees a stale number and
   // is dropped, so a slow earlier search cannot overwrite a newer one.
   const searchGen = useRef(0)
+  const [lineHidden, setLineHidden] = useState(isRatingLineHidden)
+  const ratingButton = useRef<HTMLAnchorElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+
+  // The number in the line changes with every rating saved, here or in the last moments of the
+  // rating screen, and with a book added or removed. It is asked for again rather than worked
+  // out: this page does not know whether another read of the book has a rating.
+  const updateShelf = shelf.update
+  const countsGen = useRef(0)
+  const recount = useCallback(async () => {
+    const gen = ++countsGen.current
+    const counts = await loadCounts()
+    if (counts && gen === countsGen.current) updateShelf((cur) => ({ ...cur, counts }))
+  }, [updateShelf])
+  useEffect(() => {
+    let counted = store.saves
+    return store.subscribe(() => {
+      if (store.saves === counted) return
+      counted = store.saves
+      void recount()
+    })
+  }, [store, recount])
+
+  // "Saved" belongs to the rating just given on this page, not to one given before leaving it.
+  useEffect(() => store.forgetLast(), [store])
+
+  // Back from the rating screen, whose button took the focus with it.
+  const { state: arrival } = useLocation() as { state: { focusHeading?: boolean } | null }
+  const loaded = shelf.data !== null
+  useEffect(() => {
+    if (!loaded || !arrival?.focusHeading) return
+    window.scrollTo(0, 0)
+    heading.current?.focus({ preventScroll: true })
+  }, [loaded, arrival])
+
+  useEffect(() => {
+    if (menuFor === null) return
+    const close = () => setMenuFor(null)
+    document.addEventListener('click', close)
+    return () => document.removeEventListener('click', close)
+  }, [menuFor])
+
+  const editEntry = useCallback((h: HistoryItem) => void navigate(`/history/${h.id}/edit`, { state: h }), [navigate])
 
   useEffect(() => {
     const trimmed = input.trim()
@@ -178,14 +246,14 @@ export default function HistoryView() {
   useEffect(() => {
     const gen = ++searchGen.current
     if (query === '') return
-    getHistory(PAGE_SIZE, 0, query)
+    loadRows(store, PAGE_SIZE, 0, query)
       .then((page) => {
         if (gen === searchGen.current) setResults({ items: page, hasMore: page.length === PAGE_SIZE })
       })
       .catch(() => {
         if (gen === searchGen.current) setSearchFailed(true)
       })
-  }, [query, searchTry])
+  }, [query, searchTry, store])
 
   // "Load more" and delete take turns (#105). The page is requested by offset, so a delete the
   // server applies while that request is in flight shifts every later row up by one and the page
@@ -199,7 +267,7 @@ export default function HistoryView() {
     setMoreFailed(false)
     try {
       if (inSearch && results !== null) {
-        const page = await getHistory(PAGE_SIZE, results.items.length, query)
+        const page = await loadRows(store, PAGE_SIZE, results.items.length, query)
         if (gen !== searchGen.current) return
         setResults((cur) => {
           if (cur === null) return cur
@@ -208,7 +276,7 @@ export default function HistoryView() {
         })
         return
       }
-      const page = await getHistory(PAGE_SIZE, shelf.data.items.length)
+      const page = await loadRows(store, PAGE_SIZE, shelf.data.items.length)
       // Skip rows already shown: finishing an in-progress book while this page was in flight
       // adds a row on the server and shifts the page by one, so its first row can be one we have.
       shelf.update((cur) => {
@@ -230,7 +298,9 @@ export default function HistoryView() {
       await deleteHistory(confirm.id)
       shelf.update((cur) => ({ ...cur, items: cur.items.filter((h) => h.id !== confirm.id) }))
       setResults((cur) => (cur === null ? cur : { ...cur, items: cur.items.filter((h) => h.id !== confirm.id) }))
+      store.forget(confirm.id)
       setConfirm(null)
+      void recount()
     } catch {
       setError("Couldn't delete that entry — try again.")
     } finally {
@@ -243,6 +313,7 @@ export default function HistoryView() {
    *  older than everything loaded so far is left for "Load more" to bring; inserting it here
    *  would make the next page skip a row. */
   function onFinished(entryId: string, row: HistoryItem | null) {
+    void recount()
     shelf.update((cur) => {
       const reading = cur.reading.filter((e) => e.id !== entryId)
       if (row === null || !row.date_completed) return { ...cur, reading }
@@ -291,7 +362,10 @@ export default function HistoryView() {
   return (
     <div>
       <header className="view-head">
-        <h2>History</h2>
+        <h2 ref={heading} className="view-title" tabIndex={-1}>
+          History
+        </h2>
+        {lineHidden && (shelf.data.counts?.unrated ?? 0) > 0 && <RatingButton ref={ratingButton} />}
         <Link to="/import" className="btn btn--ghost history-import-link">
           <LineIcon name="import" size={18} className="history-import-icon" />
           Import history
@@ -318,6 +392,18 @@ export default function HistoryView() {
           </button>
         )}
       </div>
+      {input.trim() === '' && (
+        <RatingLines
+          counts={shelf.data.counts}
+          hidden={lineHidden}
+          onHide={() => {
+            rememberRatingLineHidden()
+            flushSync(() => setLineHidden(true)) // the button is on the page before it gets the focus
+            ratingButton.current?.focus()
+            say('Hidden. Rate past books is now a button beside Import history.')
+          }}
+        />
+      )}
       {awaitingResults && (
         <p className="history-search-status" role="status">
           Searching…
@@ -347,59 +433,14 @@ export default function HistoryView() {
           <InProgressRow key={entry.id} entry={entry} onFinished={(row) => onFinished(entry.id, row)} />
         ))}
         {items.map((h) => (
-          <li key={h.id} className="book-card history-row">
-            <div className="history-main">
-              <span className="history-title">{h.title}</span>
-              <span className="history-authors">{h.authors.join(', ')}</span>
-            </div>
-            <div className="history-meta">
-              {h.rating != null && <span className="history-rating">{'★'.repeat(h.rating)}</span>}
-              {h.format && <span className="history-format">{h.format}</span>}
-              {h.date_completed && <span className="history-date">{h.date_completed}</span>}
-            </div>
-            <div className="history-tropes">
-              {h.tropes && h.tropes.length > 0 ? (
-                <>
-                  {h.genre && <span className="chip history-genre">{h.genre}</span>}
-                  {h.tropes.map((t) => (
-                    <span key={t} className="chip">{t}</span>
-                  ))}
-                </>
-              ) : (
-                <span className="history-enriching">Enriching…</span>
-              )}
-            </div>
-            <div className="history-actions">
-              <button
-                className="kebab"
-                aria-label={`Actions for ${h.title}`}
-                aria-haspopup="menu"
-                onClick={() => setMenuFor(menuFor === h.id ? null : h.id)}
-              >
-                ⋮
-              </button>
-              {menuFor === h.id && (
-                <div className="row-menu" role="menu">
-                  <button
-                    onClick={() => {
-                      setMenuFor(null)
-                      navigate(`/history/${h.id}/edit`, { state: h })
-                    }}
-                  >
-                    Edit
-                  </button>
-                  <button
-                    onClick={() => {
-                      setMenuFor(null)
-                      setConfirm(h)
-                    }}
-                  >
-                    Delete
-                  </button>
-                </div>
-              )}
-            </div>
-          </li>
+          <HistoryRow
+            key={h.id}
+            entry={h}
+            menuOpen={menuFor === h.id}
+            onMenu={setMenuFor}
+            onEdit={editEntry}
+            onDelete={setConfirm}
+          />
         ))}
       </ul>
       {hasMore && (

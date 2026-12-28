@@ -1,12 +1,12 @@
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('../auth/firebase', () => ({ getIdToken: vi.fn().mockResolvedValue(null) }))
 vi.mock('../api/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../api/client')>()),
   getHistory: vi.fn(),
+  getRatingCounts: vi.fn(),
   getToRead: vi.fn(),
   finishToRead: vi.fn(),
   deleteHistory: vi.fn(),
@@ -15,6 +15,7 @@ vi.mock('../api/client', async (importOriginal) => ({
 import { ApiError, finishToRead, getHistory, getToRead, type HistoryItem, type ToReadEntry } from '../api/client'
 import { localDate, todayLocal } from '../lib/bookFormat'
 import { toReadEntry } from '../test/toReadFixtures'
+import { withRatings } from '../test/withRatings'
 import HistoryView from './HistoryView'
 
 const fifth = toReadEntry({
@@ -26,7 +27,7 @@ const read = (id: string, title: string, date: string): HistoryItem => ({
   id, title, authors: ['A. Uthor'], date_completed: date, rating: 4, format: 'ebook', genre: 'fantasy', tropes: ['quest'],
 })
 
-const renderView = () => render(<HistoryView />, { wrapper: MemoryRouter })
+const renderView = () => render(<HistoryView />, { wrapper: withRatings() })
 const titles = () => Array.from(document.querySelectorAll('.history-title')).map((n) => n.textContent)
 const row = (title: string) => screen.getByText(title).closest('li') as HTMLElement
 
@@ -102,14 +103,14 @@ describe('HistoryView — in-progress books', () => {
     })
     renderView()
     await userEvent.click(await screen.findByRole('button', { name: 'Finished The Fifth Season' }))
-    await userEvent.click(screen.getByRole('button', { name: '5 stars' }))
+    await userEvent.click(within(row('The Fifth Season')).getByRole('radio', { name: '5 stars' }))
     await userEvent.click(screen.getByRole('button', { name: 'Save to History' }))
 
     expect(finishToRead).toHaveBeenCalledExactlyOnceWith('e4', { date_completed: todayLocal(), rating: 5 })
     await waitFor(() => expect(screen.queryByText('In progress')).not.toBeInTheDocument())
     expect(titles()).toEqual(['The Fifth Season', 'Piranesi'])
     const finished = within(row('The Fifth Season'))
-    expect(finished.getByText('★★★★★')).toBeInTheDocument()
+    expect(finished.getByRole('radio', { name: '5 stars' })).toHaveAttribute('aria-checked', 'true')
     expect(finished.getByText('audiobook')).toBeInTheDocument()
     expect(finished.getByText(todayLocal())).toBeInTheDocument()
     // it is a real history entry now: it has the edit/delete menu

@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { BookFormat } from '../api/client'
 import { todayLocal } from '../lib/bookFormat'
 import FinishStep from './FinishStep'
+import { DOUBLE_TAP_MS } from './StarRating'
 
 const NEED_A_DATE = 'A year is enough — add one, or pick the exact date.'
 const THIS_YEAR = new Date().getFullYear()
@@ -48,15 +49,16 @@ describe('FinishStep — Finished', () => {
   it('sends the chosen date and rating', async () => {
     const { onSave } = renderStep('finished', 'ebook')
     setDate('2026-03-04')
-    await userEvent.click(screen.getByRole('button', { name: '4 stars' }))
+    await userEvent.click(screen.getByRole('radio', { name: '4 stars' }))
     await save()
     expect(onSave).toHaveBeenCalledExactlyOnceWith({ date_completed: '2026-03-04', rating: 4 })
   })
 
   it('tapping the current rating clears it', async () => {
     const { onSave } = renderStep('finished', 'ebook')
-    await userEvent.click(screen.getByRole('button', { name: '3 stars' }))
-    await userEvent.click(screen.getByRole('button', { name: '3 stars' }))
+    await userEvent.click(screen.getByRole('radio', { name: '3 stars' }))
+    await new Promise((r) => setTimeout(r, DOUBLE_TAP_MS)) // sooner, it would be a double tap
+    await userEvent.click(screen.getByRole('radio', { name: '3 stars' }))
     await save()
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ rating: null }))
   })
@@ -105,7 +107,7 @@ describe('FinishStep — I read this', () => {
     const { onSave } = renderStep('read')
     await userEvent.type(screen.getByLabelText('Year'), '2019')
     await userEvent.click(screen.getByRole('button', { name: 'Paperback' }))
-    await userEvent.click(screen.getByRole('button', { name: '5 stars' }))
+    await userEvent.click(screen.getByRole('radio', { name: '5 stars' }))
     await save()
     expect(onSave).toHaveBeenCalledExactlyOnceWith({ year: 2019, rating: 5, format: 'paperback' })
   })
@@ -163,5 +165,6 @@ describe('FinishStep — shared', () => {
     expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
     expect(screen.getByLabelText('Year')).toBeDisabled()
+    expect(screen.getByRole('radio', { name: '4 stars' })).toBeDisabled()
   })
 })
