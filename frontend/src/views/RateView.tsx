@@ -20,8 +20,8 @@ export const PAGE = 20
 const REFILL_AT = 5
 /** Long enough to see what was chosen before the next book comes up. */
 export const NEXT_BOOK_MS = 700
-/** A star tapped this soon after a book appears was meant for the one before: a slow double tap
- *  would otherwise rate a book the reader has not seen. */
+/** An answer this soon after a book appears was meant for the one before: a double tap would
+ *  otherwise rate, or skip, a book the reader has not seen. */
 export const SETTLE_MS = 300
 /** How long to wait for answers still being saved before asking for a list they change. */
 const SAVES_GRACE_MS = 2000
@@ -166,8 +166,10 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
     })
   }
 
+  const seen = () => deck.came === 0 || Date.now() - shownAt.current >= SETTLE_MS
+
   function rate(value: number | null) {
-    if (!book) return
+    if (!book || !seen()) return
     clearTimeout(timer.current)
     rememberRatingScreenUsed()
     store.rate(book, value, { fromScreen: true })
@@ -186,7 +188,7 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
   }
 
   function skip() {
-    if (!book) return
+    if (!book || !seen()) return
     rememberRatingScreenUsed()
     store.skip(book)
     setDeck((d) => ({ ...d, skipped: having(d.skipped, book.id), skippedHere: having(d.skippedHere, book.id) }))
@@ -272,9 +274,7 @@ function Deck({ first, again, onAgain }: { first: BooksToRate; again: boolean; o
               itemKey={book.id}
               value={rating}
               failed={store.get(book.id)?.status === 'failed'}
-              onPick={(value) => {
-                if (deck.came === 0 || Date.now() - shownAt.current >= SETTLE_MS) rate(value)
-              }}
+              onPick={rate}
             />
             <div className="quick-ends" aria-hidden="true">
               <span>Did not like it</span>

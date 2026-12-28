@@ -212,6 +212,17 @@ describe('the rating screen: skip, back and clear', () => {
     expect(status()).toBe('Skipped Saltglass. It will not come up again unless you ask.')
   })
 
+  it('a double tap on skip skips one book: the second has not been seen yet', async () => {
+    await open()
+    fireEvent.click(button("Don't remember, skip"))
+    await pass(150)
+    fireEvent.click(button("Don't remember, skip"))
+    await pass(SETTLE_MS)
+    expect([skips(), title()]).toEqual([['a'], 'Ashfall'])
+    fireEvent.click(button("Don't remember, skip"))
+    expect(skips()).toEqual(['a', 'b'])
+  })
+
   it('Back shows what was answered: a rating, or a skip', async () => {
     await open()
     await rate(4)
@@ -347,7 +358,7 @@ describe('the rating screen: more books than one page', () => {
   const many = (from: number, n: number) => Array.from({ length: n }, (_, i) => book(`n${from + i}`, `Book ${from + i}`))
   const skipOne = async () => {
     fireEvent.click(button("Don't remember, skip"))
-    await pass()
+    await pass(SETTLE_MS)
   }
 
   it('fetches more before the reader runs out, without asking twice about a book', async () => {
