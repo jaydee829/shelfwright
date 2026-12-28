@@ -22,14 +22,15 @@ entry shows the counts (on N books, M liked, K rated low).
 
 An entry the reader read but did not enjoy is marked ``disliked`` (``is_disliked``). The counts
 alone cannot say it (GH #344, ADR-117): the baseline is the reader's own average, so whatever they
-read most has many books under it, however content they are. Its average rating must be low too.
+read most has many books under it, however content they are. Its average rating must be low too,
+against the baseline and against everything the reader rated.
 
 What this does not do, named so nobody assumes otherwise:
 
 * It cannot say "this reader liked nothing": ratings are read against each other.
 * The baseline moves with the last 50 books, so an old rating is measured against today's
-  baseline, not the one of its time. A reader who has become more generous can have an old kind
-  marked as disliked for it.
+  baseline, not the one of its time. For a reader who has become more generous, a kind they read
+  little of since can be marked as disliked for it.
 * Books that share a finish date at the edge of the 50 are taken in the order of their keys:
   stable from call to call, but arbitrary.
 * Style tags are not compared with the catalog, so a tag most books carry ranks high for
@@ -124,6 +125,7 @@ class RankedItem:
         unusual: The reader's share of books with it over the catalog's share; the reader's
             share alone when nothing was compared.
         rating: The average rating modifier of its books; 1 when none is rated.
+        stars: The average of the ratings its books have; None when none is rated.
     """
 
     name: str
@@ -132,6 +134,7 @@ class RankedItem:
     rated_low: int
     unusual: float
     rating: float
+    stars: float | None = None
 
     @property
     def score(self) -> float:
@@ -210,6 +213,16 @@ def baseline(books: Mapping[Hashable, Book], window: int = BASELINE_WINDOW) -> f
     return sum(UNRATED_STARS if book.rating is None else book.rating for _, book in recent) / len(recent)
 
 
+def average_rating(books: Mapping[Hashable, Book]) -> float:
+    """The average of every rating the reader gave, however long ago; 3 when they gave none.
+
+    Unlike ``baseline`` it leaves unrated books out. Counted as 3 stars, a few hundred imported
+    without a rating would pull it down until hardly any kind could average under it.
+    """
+    ratings = [book.rating for book in books.values() if book.rating is not None]
+    return sum(ratings) / len(ratings) if ratings else float(UNRATED_STARS)
+
+
 def rating_modifier(rating: int | None, baseline: float) -> float:
     """How much one book counts: its rating over the baseline, and 1 when it is unrated."""
     return 1.0 if rating is None else rating / baseline
@@ -234,28 +247,44 @@ def is_rated_low(rating: float | None, baseline: float) -> bool:
     return rating <= baseline - LIKED_MARGIN or (rating == BOTTOM_RATING and rating < baseline)
 
 
-def is_disliked(item: RankedItem, baseline: float) -> bool:
+def _average_is_low(average: float, usual: float) -> bool:
+    """``is_rated_low`` for a computed average, whose last bits are a rounding error.
+
+    Without the rounding an average of all 1-star books, and without the allowance one at exactly
+    half a star under ``usual``, would be low or not by the last bit of a division. An average of
+    whole ratings is never this near the line without being on it, short of thousands of books.
+    """
+    return is_rated_low(round(average, 6), usual + 1e-6)
+
+
+def is_disliked(item: RankedItem, baseline: float, overall: float) -> bool:
     """Whether the reader read an item's books but did not enjoy them.
 
     On ``DISLIKE_MIN_BOOKS`` books or more, with more of them rated low than liked, about half of
-    them or more rated low, and an average rating that is itself rated low. The average counts an
-    unrated book at the baseline. This is the one definition of a dislike; it says nothing for a
-    reader whose profile does not rest on ratings (``basis``), which the caller checks.
+    them or more rated low, and an average rating that is half a star or more under the reader's
+    own, or exactly 1 star and under it at all. The average must be that low twice:
+
+    * against ``baseline``, with an unrated book counted at the baseline;
+    * against ``overall``, by its ratings alone. The baseline is of the last 50 books and the item
+      of all of its books, so by the first alone a reader who has become more generous would have
+      the kind they always read held against them, for its old ratings. Against everything they
+      rated, a kind that is over seven eighths of it can never be half a star low.
+
+    This is the one definition of a dislike. It says nothing for a reader whose profile does not
+    rest on ratings (``basis``), which the caller checks.
 
     Args:
         item: The item, as ``rank_items`` counted it against ``baseline``.
         baseline: The reader's baseline.
+        overall: The average of all their ratings (``average_rating``).
     """
-    # ``item.rating`` is a share of the baseline, so the average comes back with a rounding error.
-    # Without the allowance an item at exactly half a star under the baseline would be a dislike or
-    # not by the last bit of a division. An average of whole ratings is never this near that line
-    # without being on it, short of thousands of books.
-    average = round(item.rating * baseline, 6)
     return (
         item.books >= DISLIKE_MIN_BOOKS
         and item.rated_low > item.liked
         and item.rated_low >= ABOUT_HALF * item.books
-        and is_rated_low(average, baseline + 1e-6)
+        and _average_is_low(item.rating * baseline, baseline)
+        and item.stars is not None
+        and _average_is_low(item.stars, overall)
     )
 
 
@@ -292,6 +321,7 @@ def rank_items(
         if not ratings:
             continue
         count = len(ratings)
+        given = [rating for rating in ratings if rating is not None]
         # Add-one smoothing, as today: a trope the catalog barely has cannot divide by almost
         # nothing. With no catalog the reader's share stands as it is.
         catalog_share = 1.0 if catalog is None else (catalog.counts.get(name, 0) + 1) / (catalog.books + 1)
@@ -304,6 +334,7 @@ def rank_items(
                 unusual=(count / population) / catalog_share,
                 # fsum: the same books in another order must give the same score to the last bit.
                 rating=math.fsum(rating_modifier(r, baseline) for r in ratings) / count,
+                stars=sum(given) / len(given) if given else None,
             )
         )
     ranked.sort(key=lambda item: (item.books < ESTABLISHED_MIN_BOOKS, -item.score, -item.books, item.name))
@@ -374,9 +405,11 @@ def _entry(key: str, item: RankedItem) -> dict:
     return {key: item.name, "books": item.books, "liked": item.liked, "rated_low": item.rated_low}
 
 
-def _mark_dislikes(entries: Iterable[dict], key: str, ranked: Iterable[RankedItem], baseline: float) -> None:
+def _mark_dislikes(
+    entries: Iterable[dict], key: str, ranked: Iterable[RankedItem], baseline: float, overall: float
+) -> None:
     """Add ``"disliked": True`` to each entry whose item is one; the others get nothing."""
-    names = {item.name for item in ranked if is_disliked(item, baseline)}
+    names = {item.name for item in ranked if is_disliked(item, baseline, overall)}
     for entry in entries:
         if entry[key] in names:
             entry["disliked"] = True
@@ -497,9 +530,10 @@ def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
         MAX_RATED_GENRES_PROFILE_CHARS if rated_genres else MAX_PROFILE_CHARS,
     )
     if profile["basis"] == BASIS_RATINGS:
-        _mark_dislikes(profile["tropes"], "trope", tropes, base)
-        _mark_dislikes(profile["genres"], "genre", ranked_genres, base)
-        _mark_dislikes(profile["style"]["tags"], "tag", tags, base)
+        overall = average_rating(books)
+        _mark_dislikes(profile["tropes"], "trope", tropes, base, overall)
+        _mark_dislikes(profile["genres"], "genre", ranked_genres, base, overall)
+        _mark_dislikes(profile["style"]["tags"], "tag", tags, base, overall)
     return profile
 
 

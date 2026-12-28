@@ -7994,9 +7994,20 @@ Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-1
 - It was found while building the reader-aware Critic (PR #343, ADR-115), which has the fix in its own rule.
 
 **Decision:**
-- **One definition,** `ranking.is_disliked`: on five books or more (`DISLIKE_MIN_BOOKS`), more rated low
-  than liked, two in five or more rated low (`ABOUT_HALF`), and an average rating half a star or more
-  under the reader's baseline. It is PR #343's rule, put where both can use it; that PR drops its copy.
+- **One definition,** `ranking.is_disliked`, for this profile and for PR #343. All of this must hold:
+  - the entry is on five or more of the reader's books (`DISLIKE_MIN_BOOKS`);
+  - more of them are rated low than liked, and two in five or more are rated low (`ABOUT_HALF`);
+  - their average is half a star or more under the reader's baseline, or exactly 1 star and under it at
+    all. An unrated book counts at the baseline;
+  - the average of their ratings alone is that low against the average of everything the reader rated.
+- **Why two averages.** The baseline is of the last 50 books and an entry's average of all of its books. By
+  the baseline alone, a reader who has become more generous has the kind they always read held against them
+  for its old ratings: 150 Fantasy books of 170, 3 stars then and 4 now, were marked. An independent review
+  of the PR found it. Against everything they rated, a kind that is over seven eighths of it can never be
+  half a star low, unless they only ever gave it 1 star.
+- **Why ratings only in the second.** The review proposed the average over all books. Unrated books count as
+  3 stars there, so 400 books imported without a rating pull it down and hide a real dislike: a kind that
+  averages 2.8 beside fours and fives (`test_unrated_imports_do_not_hide_a_dislike`).
 - **The entry carries the mark:** `"disliked": true`, on tropes, style tags and rated genres. Other
   entries carry nothing, so a profile without a dislike is byte for byte what it was.
 - **Only a profile that rests on ratings is marked** (`basis` is `ratings`: 15 books or more, five of
@@ -8005,43 +8016,57 @@ Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-1
   `rare_kind` reader's profile has 2,367 of its 2,400 characters; inside the cap, two marks would have
   cost it an entry.
 - **The prompts** `analyst_profile` and `analyst_profile_genres` are at version 2, which changes that one
-  point: a marked entry is not chosen as a target, and no other entry is treated as a dislike. A marked
-  entry is still never added to the session constraints. The tool's description names the mark.
+  point: a marked entry is not chosen as a target, and an unmarked one with more books rated low than liked
+  is mixed or thin evidence, which is not ruled out while others are preferred. A marked entry is still
+  never added to the session constraints. The tool's description names the mark.
 - One defect of PR #343's text is fixed on the way: an average exactly half a star under the baseline
   counted or not by the last bit of a division (it did not at a baseline of 3.64). Now it counts.
 
-**What it does, on made-up readers** (`test_reader_profile_dislikes.py`; 100 readers a row, each with 70
-books of a main kind and 30 of another, every book rated; a row says how many books in a hundred get 5, 4,
-3, 2 and 1 stars). "By the counts" is the old rule with "about half" read as two in five; in brackets, as exactly half.
+**What it does, on simulated readers.** 100 readers a row, with 70 books in a hundred of a main kind and the
+rest of another. `test_reader_profile_dislikes.py` pins every figure here (`FIGURES`). "By the counts" is the
+old wording with "about half" read as two in five; in brackets, as exactly half. "Recent usual only" is the
+rule without the second average.
 
-| Both kinds rated alike | Main kind held against them, by the counts | Marked |
-|---|---|---|
-| 20, 35, 35, 10, 0 | 69 (10) | 0 |
-| 10, 40, 40, 10, 0 | 49 (23) | 0 |
-| 25, 25, 40, 10, 0 | 80 (45) | 0 |
-| 45, 0, 55, 0, 0 | 73 (73) | 0 |
+| Both kinds rated alike: books in a hundred given 5, 4, 3, 2, 1 stars | Main kind held against them, by the counts | Recent usual only | Marked |
+|---|---|---|---|
+| 20, 35, 35, 10, 0 | 66 (13) | 0 | 0 |
+| 10, 40, 40, 10, 0 | 44 (21) | 0 | 0 |
+| 25, 25, 40, 10, 0 | 77 (44) | 0 | 0 |
+| 45, 0, 55, 0, 0 | 74 (74) | 0 | 0 |
+| 20, 20, 20, 20, 20 | 46 (4) | 0 | 0 |
+| 45, 40, 15, 0, 0 in the last 50 books; the first row in the 150 before | 20 (1) | 14 | 0 |
+| the same, 350 before | 72 (1) | 64 | 0 |
 
-- The other kind, on 30 books: 41 to 70 by the counts, at most 1 marked.
-- The same four, with the other kind really not enjoyed (0, 10, 20, 35, 35): that kind is held against 100
-  of 100 before and after, the main kind against none after.
+- The other kind, in the same seven: 36 to 74 by the counts, up to 48 by the recent usual only, none marked.
+- With the other kind really not enjoyed (0, 10, 20, 35, 35), in the first four rows and the last: it is held
+  against 100 of 100 by the counts (99 at exactly half in the first four) and marked for 100 of 100. The main
+  kind is marked for none.
 
 **Consequences / residuals (named limits):**
 - **No reader's profile gets a mark today,** going by the issue's read-only check of production (no entry
   met the old rule). The reworded instruction does reach every reader, since the switch is on.
 - **No model has run with version 2.** The comparison `reader-profile-1` (ADR-108) measured version 1.
+- **Marks on tropes will be rare.** Few tropes are on five books: 2 of the 15 the `rare_kind` profile lists,
+  and none of them is marked. Style tags are only listed from five books, so they carry most marks; genres
+  carry theirs only with genre search on.
 - **Fewer entries are ruled out than before, also for real dislikes on thin evidence:** on fewer than five
-  books, or for a reader with fewer than 15 books or five ratings. The Analyst still prefers entries with
-  more liked than rated low.
-- **A main kind with more books rated low than liked is still not preferred,** by that same line, and
+  books, or for a reader with fewer than 15 books or five ratings. For those the instruction only says to
+  prefer others.
+- **A main kind with more books rated low than liked is still not preferred,** by that same text, and
   with genre search on it is not named as a wanted genre.
+- **Ratings are read against each other,** so four stars can be a dislike: a reader with 25 fantasies at 4
+  and 25 mysteries at 5 has Fantasy marked.
 - An unrated book counts at the baseline and toward "about half", so a kind that is mostly unrated is
-  seldom marked: with half the books unrated, 24 to 28 of 100 real dislikes were.
-- The baseline is of the last 50 books. A reader who has become more generous can have an old kind marked.
-- A reader who uses all five stars evenly had their smaller kind (30 books) marked in 6 of 100 cases
-  although they rated both alike.
+  seldom marked: with half the books unrated, 25 of 100 real dislikes were, and 28 by the counts.
+- For a reader who has become more generous, a kind they read little of since can still be marked for the
+  ratings of that time.
 - The genre tags that are no kind of book (Young Adult) can be marked here. PR #343 never lists them.
-- Off is unchanged: the declaration snapshot with every switch off, the other prompts and
-  `get_user_trope_preferences` are untouched. The command-line Claude backend never had the profile.
+- With the switch off the agents are unchanged: the declaration snapshot for that position, the other
+  prompts and `get_user_trope_preferences` are untouched. The command-line Claude backend never had the
+  profile. **The standalone MCP server** (`python -m agentic_librarian.mcp.server`, not part of the web
+  app) lists `get_reader_profile` whatever the switch says (ADR-103), so its description and result change
+  there in every position.
 - Recorded runs are read as before: nothing that reads one looks inside the profile's entries.
+- PR #343's own measurements (ADR-115) were made without the second average.
 - Executed locally, no database and no model: the rule, the profile, the prompts, scripted turns. CI only:
   the tool on Postgres (`test_reader_profile_db.py`).

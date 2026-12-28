@@ -254,7 +254,7 @@ DANA_PROFILE: dict = {
         "books_tagged": 34,
         "usual": {"pacing": "Measured", "humor": "Occasional Humor"},
         "tags": [
-            {"tag": "First-Person", "books": 18, "liked": 6, "rated_low": 8, "disliked": True},
+            {"tag": "First-Person", "books": 18, "liked": 6, "rated_low": 8},
             {"tag": "Single POV", "books": 12, "liked": 9, "rated_low": 0},
             {"tag": "Atmospheric", "books": 11, "liked": 8, "rated_low": 1},
             {"tag": "Dual POV", "books": 14, "liked": 0, "rated_low": 13, "disliked": True},

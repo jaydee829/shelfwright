@@ -712,7 +712,7 @@ def _strings(value: object) -> list[str]:
 def test_the_profile_holds_one_trope_list_and_only_names_counts_and_marks():
     reader = dana()
     whole = ranking.build_profile(inputs(reader))
-    assert [t["disliked"] for t in whole["tropes"] + whole["style"]["tags"] if "disliked" in t] == [True] * 3
+    assert [t["disliked"] for t in whole["tropes"] + whole["style"]["tags"] if "disliked" in t] == [True] * 2
     profile = without_marks(whole)
     assert list(profile) == ["books_read", "books_rated", "basis", "tropes", "genres", "style"]
     assert list(profile["style"]) == ["books_tagged", "usual", "tags"]

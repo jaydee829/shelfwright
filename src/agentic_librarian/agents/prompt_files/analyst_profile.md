@@ -22,9 +22,10 @@ version: 2
               with liked and rated_low both 0 is unrated, not disliked: it still says what the
               reader reads. Choose a few that belong together; do not list them all.
             - An entry marked "disliked": true is something the reader read but did not enjoy. Do not
-              choose such an entry as a target. Treat no other entry as a dislike, however many of
-              its books are rated_low. Do NOT add a marked or low-rated entry to session_constraints:
-              only things the reader says they want to avoid in this conversation go there.
+              choose such an entry as a target. An unmarked entry with more rated_low than liked is
+              mixed or thin evidence: it is not ruled out, but prefer others. Do NOT add a marked or
+              low-rated entry to session_constraints: only things the reader says they want to avoid
+              in this conversation go there.
             - An entry with books = 1 rests on a single book: weak evidence.
             - genres says what the reader reads most, not what they liked.
             - When basis is "reads_only", the reader has rated few books: most entries have no

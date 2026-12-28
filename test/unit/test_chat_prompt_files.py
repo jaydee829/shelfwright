@@ -161,9 +161,10 @@ have read and how they rated them.
   with liked and rated_low both 0 is unrated, not disliked: it still says what the
   reader reads. Choose a few that belong together; do not list them all.
 - An entry marked "disliked": true is something the reader read but did not enjoy. Do not
-  choose such an entry as a target. Treat no other entry as a dislike, however many of
-  its books are rated_low. Do NOT add a marked or low-rated entry to session_constraints:
-  only things the reader says they want to avoid in this conversation go there.
+  choose such an entry as a target. An unmarked entry with more rated_low than liked is
+  mixed or thin evidence: it is not ruled out, but prefer others. Do NOT add a marked or
+  low-rated entry to session_constraints: only things the reader says they want to avoid
+  in this conversation go there.
 - An entry with books = 1 rests on a single book: weak evidence.
 - genres says what the reader reads most, not what they liked.
 - When basis is "reads_only", the reader has rated few books: most entries have no
@@ -218,8 +219,8 @@ _DISLIKE_IN_WORDS = (
 )
 _DISLIKE_AS_MARKED = (
     '- An entry marked "disliked": true is something the reader read but did not enjoy. Do not choose such an'
-    " entry as a target. Treat no other entry as a dislike, however many of its books are rated_low. Do NOT add"
-    " a marked or low-rated entry to session_constraints: only things"
+    " entry as a target. An unmarked entry with more rated_low than liked is mixed or thin evidence: it is not"
+    " ruled out, but prefer others. Do NOT add a marked or low-rated entry to session_constraints: only things"
 )
 
 
@@ -235,7 +236,8 @@ def test_profile_analyst_version_2_differs_from_version_1_only_in_reading_the_ma
 
 def test_the_profile_analyst_prompt_rules_out_marked_entries_and_no_others():
     """One low rating must not sink a trope the reader has read many times (a design anti-goal),
-    and the "reads_only" point must not contradict the rule."""
+    and the "reads_only" point must not contradict the rule. Nor may the text say that an unmarked
+    entry was enjoyed: a new reader's seven 1-star books of a kind are not marked, for want of evidence."""
     words = _words(prompts.ANALYST_PROFILE_INSTRUCTION)
     assert words.count("Do not choose") == 1
     assert "about half" not in words

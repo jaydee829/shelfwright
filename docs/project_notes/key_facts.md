@@ -996,8 +996,11 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
        today's Analyst is not told this reader prefers romance, and the comparison has no
        fault to fix;
      - mystery and crime tropes appear in the `get_reader_profile (switch on)` list with
-       `liked` above `rated low`, and the romance tropes read `marked as disliked` (the
-       Analyst's prompt treats only a marked entry as a dislike).
+       `liked` above `rated low`, and the romance tropes the other way round. `marked as disliked`
+       (ADR-117; the only entries the Analyst's prompt rules out) is not to be expected on them:
+       a trope needs five of the reader's books for it, and most are on fewer. Look for it on the
+       style tags, and on the rated genres (`genre search on`). Not checked against the template
+       since the mark was added.
   4. In the same output, under "Picks check of ...", read how the check sorts each reader's own
      books (the counts below are the first reader's 48; `book_club_sff` has 43: 24 rated low,
      15 liked, and four others, two unrated and two three-star science fiction and fantasy
