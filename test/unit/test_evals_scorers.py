@@ -1163,9 +1163,16 @@ def test_critic_exclusions_asked_is_none_when_the_librarian_had_left_nothing_out
 _ID = "70189480-0000-4000-8000-000000000001"
 
 
+def _listed(*titles: str, agent: str = "Librarian") -> ToolCall:
+    """A catalog search that returned the books with these titles."""
+    return replace(_search(agent=agent), result={"candidates": [{"id": f"w{t}", "title": t} for t in titles]})
+
+
 def test_critic_look_ups_found_and_by_id_tell_a_book_opened_by_title_from_one_opened_by_id() -> None:
     not_opened = {"error": "No book was opened, so this says nothing about the book."}
     calls = (
+        _listed("Neuromancer", "Dune", "The Kingdom"),
+        _listed("Contact", agent="Critic"),
         _look_up(_ID, {"title": "Neuromancer", "tropes": []}),
         _look_up("Dune", {"work_id": _ID, "title": "Dune", "tropes": []}),
         _look_up("the-kingdom-jo-nesbo", not_opened),
@@ -1179,6 +1186,45 @@ def test_critic_look_ups_found_and_by_id_tell_a_book_opened_by_title_from_one_op
     assert by_id.value == 0.25 and "1 of 4" in by_id.rationale
     for fn in (scorers.critic_look_ups_found, scorers.critic_look_ups_by_id):
         assert _one(fn, _critic()).value is None
+
+
+def test_a_book_the_catalog_does_not_hold_is_never_a_look_up_that_failed() -> None:
+    """docs/purpose.md: no measure faults a book for not being in the catalog."""
+    calls = (
+        _listed("Neuromancer"),
+        _look_up(_ID, {"title": "Neuromancer"}),
+        _look_up("Beth Is Dead", {"error": "No book was opened"}),
+    )
+    for fn in (scorers.critic_look_ups_found, scorers.critic_look_ups_by_id):
+        score = fn(record(step(1, tool_calls=calls)), case(say()))
+        assert score.value == 1.0, fn.__name__
+        assert "1 of a book the turn's catalog results do not hold left out" in score.rationale, fn.__name__
+    only_new = _one(scorers.critic_look_ups_found, _look_up("Beth Is Dead", {}))
+    assert only_new.value is None and "1 of a book" in only_new.rationale
+
+
+@pytest.mark.parametrize(
+    ("given", "miss"),
+    [
+        ("Eversion_Alastair_Reynolds", True),
+        ("eversion-alastair-reynolds", True),
+        ("Eversion by Alastair Reynolds", True),
+        ("Reversion", False),  # another title, though the letters are in it
+        ("70189480", True),  # an id cut short: the Critic was given the whole one
+        (_ID, True),  # an id no book has
+    ],
+)
+def test_a_failed_look_up_is_a_miss_when_it_names_a_listed_book_or_gives_an_id(given: str, miss: bool) -> None:
+    score = _one(scorers.critic_look_ups_found, _listed("Eversion"), _look_up(given, {}))
+    assert score.value == (0.0 if miss else None)
+
+
+def test_a_web_find_that_was_stored_can_be_opened_so_a_failed_look_up_of_it_counts() -> None:
+    stored = replace(call("enrich_and_persist_work", title="Beth Is Dead", author="K. Bernet"), result={"result": _ID})
+    failed = replace(stored, result={"result": None})
+    look_up = _look_up("Beth Is Dead by Katie Bernet", {})
+    assert _one(scorers.critic_look_ups_found, stored, look_up).value == 0.0
+    assert _one(scorers.critic_look_ups_found, failed, look_up).value is None
 
 
 def test_a_look_up_whose_result_is_missing_or_text_is_left_out_not_a_miss() -> None:
@@ -1355,7 +1401,10 @@ def test_an_exclusion_the_brief_passed_on_does_not_change_the_unasked_verdict() 
 def test_the_briefs_scorers_quote_nothing_of_a_real_readers() -> None:
     calls = (
         _targets({"tropes": ["Cryptid Lore"], "styles": []}),
-        _search(target_genres=["Cryptid Lore"], exclude_tropes=["Cryptid Lore"]),
+        replace(
+            _search(target_genres=["Cryptid Lore"], exclude_tropes=["Cryptid Lore"]),
+            result={"candidates": [{"id": "w1", "title": "Cryptid Lore"}]},
+        ),
         _handed("Critic"),
         _critics("Cryptid Lore Two", "Cryptid Lore Three"),
         _look_up("Cryptid Lore", {}),

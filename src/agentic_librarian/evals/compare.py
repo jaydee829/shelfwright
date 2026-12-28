@@ -60,8 +60,8 @@ LOWER = "lower"
 # analyst_consulted, reader_profile_read, styles_to_search and the three genre counts have none
 # either: they count whether a mechanism ran (GH #258, GH #334), which explains a change in the
 # picks and is not one itself. Nor do the counts of what the Critic does with the brief (GH #182),
-# except critic_own_targets, which decides on it, and critic_look_ups_found: a look-up that opens no
-# book is a fault whatever the configuration.
+# except critic_own_targets, which decides on it, and critic_look_ups_found: a look-up that does not
+# open a book the turn's catalog results held is a fault whatever the configuration.
 DIRECTIONS: dict[str, str | None] = {
     "no_already_read": HIGHER,
     "no_held_back": HIGHER,

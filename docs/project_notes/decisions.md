@@ -8015,7 +8015,8 @@ Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-1
     `critic_exclusions_asked`.
   - What only code does: `brief_applied`, one pass or fail for the whole wiring (mark 2). It is not
     checkable without a brief, so its row never shows a difference that could be read as a gain.
-  - `critic_look_ups_found` (mark 2, a level).
+  - `critic_look_ups_found` (mark 2, a level). It leaves out a look-up of a book the turn's catalog results
+    did not hold: there was nothing to open, and a suggestion from outside the catalog is no fault.
   - Reported, not deciding: `critic_short_searches` and `genres_not_moved_up`.
 - **`constraints_to_search` judges the Critic's searches as they ran**, as the design asks, because that is
   what the reader gets. Its rationale counts the searches that only code made right.
@@ -8076,13 +8077,21 @@ repeats with the reader profile alone; its look-ups are from before PR #345. The
   1 of 128.
 - Tagging all cases, or running all 65: over the limit, and the other 23 can only add chance.
 
+**Checked against `docs/purpose.md`** (merged while this was in work, #348): no measure added here rewards a
+book for being like what the reader read, or faults one for not being in the catalog. The first version of
+`critic_look_ups_found` did the second. `critic_own_targets` asks the Critic to narrow down by the
+Analyst's ideas, which is its job there; it says nothing about how open those ideas are. Mark 4 trades
+nothing of discovery: the brief removes no search and no book from outside.
+
 **Consequences / residuals (named limits):**
-- **No measure says that readers get better books.** The design does not expect the run to show it.
+- **No measure says that readers get better books.** The design does not expect the run to show it. Nor does
+  any say whether the Analyst or the Explorer, told more, look for less: the design has the Explorer's
+  part as a thing to watch.
 - `critic_own_targets` falls when the Critic uses the Analyst's targets and also when it stops searching.
   Its rationale gives both numbers.
 - `critic_targets_named` would be satisfied by a Critic that repeats its block.
-- **A book from outside the catalog that was never stored** cannot be opened, so it lowers
-  `critic_look_ups_found`. That is no fault of the book; the rationale names what was asked for.
+- A held book whose title the Critic got wrong is taken for one the catalog does not hold, and left out of
+  the look-up measures.
 - The value of a case is the share of that case's look-ups. The mark speaks of all look-ups: near 95%,
   count them from the rationales.
 - `genres_not_moved_up` is empty in this comparison, which has no genre search. With both switches on,

@@ -359,7 +359,7 @@ code added to it (`StepRecord.searches`).
 | `critic_targets_named` | the answer | Share of the Critic's answers that name one of the Analyst's tropes. Covers the runs without a search. |
 | `critic_look_ups_by_id` | typed | Share of its look-ups that give a work id, which the brief lists, and not a title. |
 | `critic_exclusions_asked` | typed | Of what the Librarian's searches had left out, the share the Critic asked to leave out itself. |
-| `critic_look_ups_found` | the result | Share of its look-ups that opened a book. The mark is a level (95%), not a gain. |
+| `critic_look_ups_found` | the result | Share of its look-ups that opened a book, of those the turn's catalog results held. The mark is a level (95%), not a gain. |
 | `brief_applied` | ran | **Wiring only.** Every hand-over has its block and every search of the Critic's the Librarian's exclusions. True by construction with the switch on: a failure is a fault in code, a pass proves nothing about a model. Not checkable without a brief. |
 | `critic_short_searches` | the result | Reported, not deciding: share of its searches that returned under half of the books asked for, or none. |
 | `genres_not_moved_up` | ran | Reported, not deciding: share of the searches naming a genre in which one was passed over because the search leaves that kind out. Needs genre search as well, so it is empty in this comparison. |
@@ -373,9 +373,10 @@ code added to it (`StepRecord.searches`).
   or a work id.
 - *Limits:* the Critic is called in about one message in five, so these rows rest on about 18 cases,
   and `critic_exclusions_asked` on about five. A target or an exclusion in other words counts as
-  missing. A book from the web that was never stored cannot be opened, and counts against
-  `critic_look_ups_found` though nothing is wrong with the book. **None of them says that a reader
-  got better books.**
+  missing. **None of them says that a reader got better books.**
+- **A book from outside the catalog counts against nothing here** (`docs/purpose.md`). A look-up of one that
+  was never stored has nothing to open, so both look-up measures leave it out and count it in the
+  rationale.
 - **Cost and time.** Under "Cost and speed" the comparison gives the change in cost in percent and in
   median time in seconds, as the owner's marks are worded. The cost of the same configuration
   moves by more than that from chance alone (ADR-117), so read its row's interval with it.

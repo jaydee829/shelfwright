@@ -67,6 +67,7 @@ LIBRARIAN_AGENT = "Librarian"
 CRITIC_AGENT = "Critic"
 EXPLORER_AGENT = "Explorer"
 DETAILS_TOOL = "get_work_details"
+LOOK_UP_TOOL = "enrich_and_persist_work"
 # Both search tools' own default for ``limit`` (mcp/server.py; a test ties them).
 SEARCH_LIMIT = 10
 READER_PROFILE_TOOL = "get_reader_profile"
@@ -1430,7 +1431,7 @@ def candidates_in_wanted_genres(record: CaseRecord, case: Case) -> Score:
 def _words(text: object) -> str:
     """A text as its words alone. The block changes quotes, bars, brackets and semicolons
     (``thread_note.clean_field``) and a model the case, so a copy must match without them."""
-    return " ".join(re.findall(r"\w+", str(text).casefold()))
+    return " ".join(re.findall(r"[^\W_]+", str(text).casefold()))
 
 
 def _entries(value: Any) -> list[str]:
@@ -1624,16 +1625,52 @@ def critic_exclusions_asked(record: CaseRecord, case: Case) -> Score:
     )
 
 
+# A work id, or the beginning of one: a model sometimes cuts it short.
+_ID_LIKE = re.compile(r"[0-9a-f]{8}(-[0-9a-f]*)*", re.IGNORECASE)
+
+
+def _held_titles(step: StepRecord) -> set[str]:
+    """The titles, as words, of the books the turn's catalog results held: those its searches
+    returned and those a look-up stored."""
+    titles = set()
+    for call in step.tool_calls:
+        titles |= {_words(row.get("title") or "") for row in _candidate_rows(call) or ()}
+        if call.name == LOOK_UP_TOOL:
+            stored = call.result.get("result") if isinstance(call.result, dict) else call.result
+            if _is_work_id(stored):
+                titles.add(_words(call.args.get("title") or ""))
+    return titles - {""}
+
+
 def _look_ups(record: CaseRecord, case: Case) -> tuple[list[tuple[ToolCall, bool]], str]:
     """The Critic's look-ups of a book's details, each with whether it opened one, and a note of
-    what was left out."""
+    what was left out.
+
+    A look-up that opened nothing is left out when it gave neither an id nor the title of a book the
+    turn's catalog results held. There was no such book to open, and a suggestion from outside the
+    catalog is not a fault (docs/purpose.md).
+    """
     steps, left_out = _graded_steps(record, case)
-    calls = [c for s in steps for c in s.tool_calls if c.agent == CRITIC_AGENT and c.name == DETAILS_TOOL]
-    results = [(call, _decoded(call.result)) for call in calls]
-    # A book's details always carry its title; a look-up that opened none returns {} or an error.
-    read = [(call, "title" in result) for call, result in results if result is not None]
-    unreadable = len(calls) - len(read)
+    read: list[tuple[ToolCall, bool]] = []
+    unreadable = unheld = 0
+    for step in steps:
+        held = _held_titles(step)
+        for call in step.tool_calls:
+            if call.agent != CRITIC_AGENT or call.name != DETAILS_TOOL:
+                continue
+            result, given = _decoded(call.result), str(call.args.get("work_id"))
+            if result is None:
+                unreadable += 1
+            # A book's details always carry its title; a look-up that opened none returns {} or an error.
+            elif "title" in result:
+                read.append((call, True))
+            elif _ID_LIKE.fullmatch(given) or any(f" {title} " in f" {_words(given)} " for title in held):
+                read.append((call, False))
+            else:
+                unheld += 1
     note = f"; {_count(unreadable, 'look-up')} with an unreadable result left out" if unreadable else ""
+    if unheld:
+        note += f"; {unheld} of a book the turn's catalog results do not hold left out"
     return read, note + _left_out(len(left_out))
 
 
@@ -1643,9 +1680,11 @@ def critic_look_ups_found(record: CaseRecord, case: Case) -> Score:
     The owner's mark for the brief is a level, at least 95%, not a gain (GH #182): since a title
     opens a book found in the turn (PR #345), nearly all look-ups work without the brief too.
 
-    Limit: a book from the web that was never stored has nothing to open, so its look-up counts as
-    one that found nothing. That is no fault of the book: read which it was in the rationale (for
-    a made-up reader) before holding the level against the brief.
+    A look-up of a book the catalog does not hold is left out and counted in the rationale
+    (``_look_ups``). What counts as a miss is a wrong or shortened id, and a book the turn's catalog
+    results held that the Critic named in a way that opens nothing.
+
+    Limit: a held book whose title the Critic got wrong is taken for one the catalog does not hold.
 
     Args:
         record: What the case did.
