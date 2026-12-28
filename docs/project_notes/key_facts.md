@@ -1060,6 +1060,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   Explorer or the Analyst. The Critic's two searches also leave out what the Librarian's searches of the
   turn left out. With genre search on as well, a wanted genre that the search is told to avoid is not
   moved up. No prompt and no tool declaration differs.
+- **Off**: the same block still follows every request to the Explorer, with today's date in it and
+  nothing else.
 - **Code**: `chat/brief.py` (the record, the text and its limits, the three tool wrappers). It is filled
   and read through `core.turn_context.current_brief`; `chat/turn.py` starts it and returns it in
   `TurnResult.brief`; `agents/services.py` holds the two ADK callbacks; the genre rule is

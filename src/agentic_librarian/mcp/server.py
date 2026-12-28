@@ -1137,6 +1137,18 @@ _READING_STATUSES = ("read", "reading")
 ASK_FORMAT_REPLY = "Ask the reader which format (ebook, audiobook, paperback, hardcover), then call again with format."
 
 
+def _as_year(value: object) -> int | None:
+    """A model-supplied `year` as an int, or None when it is not one. The declaration says integer, and
+    models send "2025" all the same; `api/to_read.py` takes that form too. Its range is not checked."""
+    if isinstance(value, str):
+        text = value.strip()
+        # isdecimal, not isdigit: "²" is a digit to str but not a number to int()
+        return int(text) if len(text) == 4 and text.isdecimal() else None
+    if isinstance(value, float) and value.is_integer():
+        return int(value)
+    return value if isinstance(value, int) and not isinstance(value, bool) else None
+
+
 def _valid_name(value, max_len: int = 500) -> bool:
     """Non-empty string within length bounds — for agent-supplied titles/authors (SEC-002)."""
     return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
@@ -1234,9 +1246,10 @@ def update_reading_status(
             if completed > date.today():
                 return f"Error: date_completed {completed.isoformat()} is in the future."
         elif year is not None:
-            if isinstance(year, bool) or not isinstance(year, int) or not 1900 <= year <= date.today().year:
+            finished_in = _as_year(year)
+            if finished_in is None or not 1900 <= finished_in <= date.today().year:
                 return f"Error: year must be between 1900 and {date.today().year}; got {year!r}."
-            completed = date(year, 1, 1)  # convention: unknown month/day -> Jan 1 (documented)
+            completed = date(finished_in, 1, 1)  # convention: unknown month/day -> Jan 1 (documented)
         else:
             assumed_today = True
 

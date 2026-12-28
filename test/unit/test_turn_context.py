@@ -4,6 +4,7 @@ through make_async_tool's asyncio.to_thread, which copies the calling context.""
 from __future__ import annotations
 
 import asyncio
+from datetime import date, timedelta
 from uuid import uuid4
 
 from agentic_librarian.agents.services import make_async_tool
@@ -33,6 +34,29 @@ def test_as_turn_restores_after_an_exception():
     except ValueError:
         pass
     assert get_turn() == (None, None)
+
+
+def test_the_date_of_a_turn_stays_its_own_and_outside_one_it_is_the_clocks(monkeypatch):
+    """A turn that runs past midnight tells every agent one date; the command line has no turn, and
+    a process that lives for days must not go on telling the day it started."""
+
+    class Clock(date):
+        now = date(2026, 12, 31)
+
+        @classmethod
+        def today(cls):
+            return cls.now
+
+    monkeypatch.setattr(turn_context, "date", Clock)
+    with as_turn(uuid4(), uuid4(), today=turn_context.get_today()):
+        Clock.now += timedelta(days=1)
+        assert turn_context.get_today() == date(2026, 12, 31)
+        with as_turn(uuid4(), uuid4()):
+            assert turn_context.get_today() == date(2027, 1, 1)
+        assert turn_context.get_today() == date(2026, 12, 31)
+    assert turn_context.get_today() == date(2027, 1, 1)
+    Clock.now += timedelta(days=1)
+    assert turn_context.get_today() == date(2027, 1, 2)
 
 
 def test_turn_context_reaches_to_thread():

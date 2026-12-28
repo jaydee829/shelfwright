@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import UUID
 
 import pytest
@@ -142,6 +143,7 @@ def test_thread_note_and_rows_refuse_another_users_conversation(store_db):
     from agentic_librarian.db.models import Suggestions, Work
 
     turn = uuid4()
+    today = date(2026, 12, 28)
     conversation_id = transcript.get_or_create_active_conversation().conversation_id
     transcript.append_message(conversation_id, "assistant", "reply", turn_id=turn)
     ctx = transcript.get_or_create_active_conversation()  # re-read: now holds the message
@@ -153,12 +155,12 @@ def test_thread_note_and_rows_refuse_another_users_conversation(store_db):
         session.flush()
         session.add(Suggestions(user_id=DEFAULT_USER_ID, work_id=work.id, status="Suggested", turn_id=turn))
 
-    assert "Mine Alone" in transcript.thread_note(ctx.conversation_id)
+    assert "Mine Alone" in transcript.thread_note(ctx.conversation_id, today)
     assert [i["title"] for i in transcript.turn_recommendations(turn)] == ["Mine Alone"]
     (mine,) = transcript.messages_with_recommendations(ctx)
     assert [i["title"] for i in mine["recommendations"]] == ["Mine Alone"]
     with as_user(OTHER_USER):
-        assert transcript.thread_note(ctx.conversation_id) == ""
+        assert transcript.thread_note(ctx.conversation_id, today) == transcript.build_note([], today)
         assert transcript.turn_recommendations(turn) == []
         assert transcript.messages_with_recommendations(ctx) == [{"role": "assistant", "content": "reply"}]
 

@@ -29,8 +29,10 @@ to know which provider is behind a turn:
 6. The brief: a specialist gets ``brief.with_facts(name, request)`` in place of the text the
    Librarian wrote for it, inside the turn's context, and ``brief.note_answer(name, answer)`` is
    called with the Analyst's structured answer, as a mapping, before the Librarian gets it. The
-   Librarian's own history keeps the text it wrote. Both do nothing with ``CHAT_AGENT_BRIEF``
-   off; the rest of the brief comes with the tools (rule 2).
+   Librarian's own history keeps the text it wrote. With ``CHAT_AGENT_BRIEF`` off the first adds
+   only today's date, for the Explorer, and the second does nothing; the rest of the brief comes
+   with the tools (rule 2). The Librarian's own date is in the message ``asend`` is given (the
+   app note): a backend puts no date into the fixed instructions, which are cached.
 
 ``run_turn`` can only close what ``open`` returned, so an adapter releases whatever it
 acquired itself when ``open`` raises or is cancelled.

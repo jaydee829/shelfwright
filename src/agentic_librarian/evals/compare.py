@@ -113,8 +113,8 @@ LIKE_FOR_LIKE_KEYS = (
     "prices_sha256",
     "personas_sha256",
 )
-# May differ between repeats of one side: none changes what ran (the date shifts nothing the
-# cases see, since reader dates are shifted to it; repeats and the dollar cap are bookkeeping).
+# May differ between repeats of one side. Repeats and the dollar cap are bookkeeping. The date is told
+# to the Librarian and the Explorer, as on the day a reader asks, and reader dates are shifted to it.
 FREE_WITHIN_SIDE = frozenset({"today", "config.repeats", "config.max_usd"})
 # The things a comparison is normally about: more than one of these differing is said plainly.
 _CHANGE_GROUPS: tuple[tuple[str, Callable[[str], bool]], ...] = (
