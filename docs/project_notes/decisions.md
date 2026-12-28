@@ -8664,6 +8664,6 @@ running tests the same statements took 117 to 413 ms. The Python around them tak
 - The tags are uneven. A novel tagged "History" alone reads as a true story, and one book holds another's genres.
 - Two ideas can find the same book, or two copies of it. The caller picks.
 - Executed locally: the rules over a made-up library, the call against the SDK with a fake transport, the statements
-  compiled, 105 deliberate faults (104 caught; the last changes nothing, because a second check does the same), and
+  compiled, 104 deliberate faults (103 caught; the last changes nothing, because a second check does the same), and
   the search's own SQL read-only on the local catalog, with the series rule fed from a snapshot. CI only: the whole
   of it on Postgres (`test_ideas_search_db.py`). No model and no embedding was called.
