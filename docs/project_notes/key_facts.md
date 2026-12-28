@@ -1051,7 +1051,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   (`switches.genre_search_on()`). Off by default; production does not set it. On: the search tools take
   `target_genres`, the profile rates its genres, and the Analyst answers `TargetsWithGenres`. The
   command-line Claude backend ignores it.
-- **Code**: `mcp.server.search_catalog` (the one search; `GENRE_FACTOR`), the `*_with_genres` tools
+- **Code**: `mcp.server.search_catalog` (the one search; `GENRE_FACTOR`, `WANTED_SHARE`), the `*_with_genres` tools
   in `mcp/server.py`, `etl/genre_match.py` (how tags are compared; the SQL twin is
   `mcp.server._genre_key_sql`), `style_vocab.reads.rank_tagged_works_for_genres`,
   `agents/genre_list.py` (the Analyst's list and its seed), `agents/loaded_cache.py` (the cache it
@@ -1060,6 +1060,9 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   what the search without genres drops for an exclusion stays dropped; genres never leave fewer
   books than that search returns, up to the limit and not counting recent reads; and that search's
   books only fill places the lifted pool leaves empty.
+- **At least half of the list** (ADR-114, `test_genre_half_list.py`): a list with fewer wanted books
+  than half of the limit, rounded up, gets the best of the others in its last places. A list that
+  holds the share is unchanged; a near miss of an exclusion never takes a clear book's place.
 - **What an asked genre finds** (`etl/genre_match.asked_genres`): its own key and what `tag_maps`
   stores for that spelling, nothing else the cleaner does. Entries are split on commas and
   slashes. A new spelling in `tag_maps` needs no change here or in `test_genre_key.py`.

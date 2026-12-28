@@ -7522,7 +7522,8 @@ arm, genres as a filter, a map from tags to kinds.
   what follows from it: a kind that is rare among the books with those styles stays out. For the
   made-up reader who likes history, both recorded searches with style targets return no history book
   clear of science fiction and fantasy, with or without genres; two readers whose kinds are common do
-  gain. In that replay 10 of 32 searches named styles.
+  gain. In that replay 10 of 32 searches named styles. ADR-114 changes this: a list short of the wanted
+  genres is made up from them.
 - With a wrong or noisy tag a book of another kind moves up; about half of the works tagged History
   are novels. The factor is untuned.
 - With an exclusion a genre search can still return fewer books than asked for, but not fewer than
@@ -7703,3 +7704,88 @@ rows as shipped; a unit test holds the first two):
   recorded traces of that made-up reader. The replays and the simulation were done again after an
   independent review of the PR found that the first ones left searches out. CI only: the preflight's
   statements (`test_reader_profile_db.py`). Not executed anywhere: any run with genre search on.
+
+### ADR-114: When a search names genres, at least half of the list comes from them if there are enough such books; a list short of that is made up from the wanted books its pools left out, in the last places (2026-12-27)
+
+Numbering: ADR-113 is the highest on main when written; ADR-115 is held for the reader-aware Critic,
+which is being built at the same time.
+
+**Context:**
+- GH #334. A genre multiplies a book's distance by 0.8 (ADR-112). A book that meets every style
+  asked for is at distance 0, so nothing passes it, and a kind that is rare among those books stays
+  out (found in ADR-113's replay). Two recorded searches of the made-up reader who likes history
+  returned no history book clear of science fiction and fantasy, with or without genres.
+- The owner chose to improve the search before paying for the comparison ("334: improve first",
+  2026-12-27). "Move only" stands: no book is ruled out for its genre.
+
+**Decision:**
+- **The share** is `WANTED_SHARE`, 0.5 of the limit, rounded up: 5 of 10, 8 of 15, 2 of 3, 1 of 1.
+- **A list that holds it is not touched.** It is what ADR-112 describes, book for book, and no further
+  statement is sent.
+- **Otherwise the wanted books take the last places.** Best first, each takes an empty place or that
+  of the lowest-ranked book that is not wanted, until the share is reached or no eligible book is
+  left. The final order is ADR-112's rule, so they normally come last. The books that stay keep their
+  order, and the list is never shorter than it was.
+- **The books are read, not only re-ranked.** Each arm cuts its pool to three times the limit before
+  the share is known, and in the failing case more books than that are at distance 0. The style arm
+  has ranked every tagged work already and now also hands over the wanted ones past its cut. The
+  trope arm's genre statement is sent a second time without its limit. A wanted book is ranked on the
+  better of its scores in the two arms.
+- **Exclusions stay stronger.**
+  - A book the search has judged already is not judged again: one the search without genres drops
+    stays dropped, although its score over both whole arms may be better. A book first seen here is
+    judged as ADR-112 judges a book that is a candidate only because of the genres.
+  - Books clear of the exclusions are brought in before near misses, whatever their scores. A near
+    miss takes an empty place or another near miss's, never that of a clear book, although the list
+    then stays short of the share.
+- Books on the To Read list, dismissed, pitched recently or read too recently stay out, as before.
+  With no genre asked for, or none known, every statement is the one of before ADR-112.
+
+**Alternatives considered:**
+- Ranking the wanted books again without reading more: they are not in the pool.
+- A stronger factor: 0 times any factor is 0.
+- One trope statement without a limit for every genre search, cut in Python: it changes a statement
+  that works, and searches that need nothing would carry 400 to 650 rows instead of 30.
+- Letting a near miss replace a clear book, as a near miss already in the pool keeps its place under
+  ADR-112's fill rule: there it was ranked in, here it would push a clear book out.
+- A cut-off on how far a brought-in book may be from the request: see the residuals.
+
+**What it does,** replaying the 32 searches recorded for three made-up readers through the search
+itself on the eval's template, read-only, with stored trope embeddings and no model call. Four lists
+change, all in searches that name styles:
+
+| Reader, searches with styles | Liked kind, clear of the kind rated low: before, after | Kind rated low: before, after |
+|---|---|---|
+| `book_club_rare_kind`, 2 | 0 of 15, 4 of 15 (27%) | 7 of 15, 5 of 15 |
+| `book_club_romantasy`, 4 | 13 of 33 (39%), 19 of 33 (58%) | 4 of 33, 2 of 33 |
+| `book_club_sff`, 4 | 18 of 40 (45%), the same | 18 of 40, the same |
+
+- The 22 searches without styles are unchanged, and so is the third reader. With the share set to
+  nothing, all 32 lists are main's, in order.
+- Cost: the second trope statement takes about 10 ms on the template (1,186 works), and each stated
+  exclusion 2 to 11 ms more, only when the list is short. Not measured through a real driver.
+
+**Consequences / residuals (named limits):**
+- **A brought-in book can meet few of the styles, or none.** Either arm is enough to be a candidate,
+  as before. In the four lists the books that came in fit the tropes better than those that left
+  (within the closest 1% of the catalog), but two met neither of the two styles asked for, and *The
+  Unknown American Revolution* met one of four, by its author's profile only.
+- **There is no floor under their fit.** In a wider probe (the same targets with one of eleven genres
+  at a time, half of the searches with an exclusion; 869 books brought in) the middle book was in the
+  closest 17% of the catalog by trope, 11% where styles were named too. The poor ones came from very
+  small genres: with Philosophy (6 works) the middle book fit no better than the middle of the
+  catalog. In searches with styles and no tropes, which no recorded search was, the worst met one
+  style of six. The Critic is the check on these.
+- **A limit of 1 always returns a wanted book when one is eligible,** and an odd limit gives the wanted
+  genres more than half. It follows from rounding up.
+- **A list can be short although wanted books are left:** an exclusion that empties the pool is made up
+  to the share, not to the limit.
+- "In a wanted genre" is what the catalog's tags say. *A Bond Undone*, a fantasy novel filed under
+  History, comes in on both of the history reader's lists.
+- It does nothing about the second gap ADR-113 found, a liked genre that lifts books of a kind rated
+  low. That is the Critic's part.
+- ADR-113's simulated chances for the comparison were worked out before this change and are not
+  redone here.
+- Executed locally, no database: the rule on made-up catalogs, and on generated ones against a second
+  writing of it in the test; the compiled statements. Executed read-only on the template: the replay
+  and the probe above, by scripts that are not in the repository. CI only: `test_genre_search_db.py`.

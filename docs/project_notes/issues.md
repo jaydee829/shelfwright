@@ -1247,3 +1247,6 @@ This file tracks work history and ticket references.
   genres do not bring in a kind that is rare among the books with those styles, and for one made-up
   reader they also lift a kind that reader rated low. Open with the owner: whether the search changes
   first, and which check says a `rare_kind` case passed.
+- **Then** (2026-12-27, owner: "334: improve first"): at least half of a genre search's list comes from
+  the wanted genres (ADR-114, branch `feat/334-genre-half-list`), so a kind that is rare among exact
+  style matches appears. The reader-aware Critic is the next step.

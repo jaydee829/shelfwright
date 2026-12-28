@@ -641,6 +641,14 @@ ADR-113 has the numbers.
   wanted book passes one that carries them all. A kind that is rare among those books stays out.
 - A liked genre can lift books of a kind the reader rated low, when they carry both.
 
+### As built: at least half of the list (ADR-114)
+
+The first of those two limits is closed (owner, 2026-12-27: "334: improve first"). When a list holds
+fewer wanted books than half of the limit, rounded up, the best wanted books that the pools left out
+take the last places. No book is ruled out for its genre, a list that holds the share is unchanged,
+and a near miss of a stated exclusion never takes the place of a book clear of it. So "0 times the
+factor is 0" still says how a book is scored, and no longer that a rare kind stays out.
+
 ## Slice 2: the Critic judges fit to the reader
 
 ### The division of roles

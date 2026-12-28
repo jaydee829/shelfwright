@@ -596,8 +596,8 @@ def search_catalog(
             order_scores = {wid: score for wid, score in all_scores.items() if wid in genres.wanted} | {
                 wid: order_scores[wid] for wid in ordered_ids
             }
-            # So does a book the exclusions have been judged on, dropped or not: seen in both arms
-            # whole, it can have a better score than the one the search without genres drops it on.
+            # A book already judged against the exclusions keeps the score it was judged on: over both
+            # whole arms it can have a better one than the search without genres drops it on.
             judged = all_raw | pos_scores
             unmeasured = [wid for wid in order_scores if wid not in pos_scores]
             neg_scores = _merge_min(
