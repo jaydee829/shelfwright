@@ -303,6 +303,52 @@ def test_because_line_never_uses_another_readers_history(client, manager):
     assert (card["because_title"], card["because_kind"]) == (None, None)
 
 
+@pytest.mark.parametrize(
+    ("in_history", "stored_reason"),
+    [("Fourth Wing (The Empyrean, #1)", "Fourth Wing"), ("Fourth Wing", "Fourth Wing (The Empyrean, #1)")],
+)
+def test_because_line_shows_when_the_history_title_differs_by_its_series_label(
+    client, manager, in_history, stored_reason
+):
+    """GH #285: the reason is stored as a title and matched by title. A works-merge that gave
+    the surviving work the labelled title (or an import that stored it) blanked the line. The
+    card names the book as the catalog holds it now; the stored reason is not rewritten."""
+    work_id = _work(manager, tropes=_SEVEN)
+    _read_book(manager, in_history, rating=5)
+    sid = _pitched(manager, work_id, because_title=stored_reason)
+    _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert (card["because_title"], card["because_kind"]) == (in_history, "loved")
+    with manager.get_session() as s:
+        assert s.execute(select(Suggestions.because_title).where(Suggestions.id == sid)).scalar_one() == stored_reason
+
+
+def test_because_line_stays_blank_for_a_book_whose_title_only_begins_alike(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    _read_book(manager, "Mistborn: Secret History", rating=5)
+    sid = _pitched(manager, work_id, because_title="Mistborn")
+    _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert (card["because_title"], card["because_kind"]) == (None, None)
+
+
+def test_because_line_never_uses_another_readers_labelled_copy(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    with manager.get_session() as s:
+        other = make_user(s)
+    _read_book(manager, "Fourth Wing (The Empyrean, #1)", rating=5, user_id=other)
+    sid = _pitched(manager, work_id, because_title="Fourth Wing")
+    _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = client.get("/api/to-read").json()["saved"]
+
+    assert (card["because_title"], card["because_kind"]) == (None, None)
+
+
 @pytest.mark.parametrize("source", ["reader", "import", "chat"])
 def test_entry_because_fields_null_without_pitch(client, manager, source):
     """Review Focus 3: reader-added, imported, and pitched-before-this-release entries
@@ -773,3 +819,59 @@ def test_finish_never_writes_unknown_as_a_format(client, manager):
         formats = s.execute(select(ToRead.format)).scalars().all()
     assert "Unknown" not in [h[3] for h in _history(manager)]
     assert "Unknown" not in formats
+
+
+def _listed_book(manager, title, *, state="saved", user_id=ME):
+    with manager.get_session() as s:
+        work_id = make_work(s, title)
+        s.add(ToRead(user_id=user_id, work_id=work_id, source="reader", state=state))
+        return work_id
+
+
+def test_because_line_says_saved_for_a_book_on_the_list(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    _listed_book(manager, "Saved Echo")
+    sid = _pitched(manager, work_id, because_title="Saved Echo")
+    entry_id = _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = [c for c in client.get("/api/to-read").json()["saved"] if c["id"] == entry_id]
+    started = client.post(f"/api/to-read/{entry_id}/start", json={"format": "ebook"}).json()
+
+    assert (card["because_title"], card["because_kind"]) == ("Saved Echo", "saved")
+    assert (started["because_title"], started["because_kind"]) == ("Saved Echo", "saved")
+
+
+def test_a_saved_reason_follows_the_list_and_the_history_at_read_time(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    echo = _listed_book(manager, "Saved Echo")
+    sid = _pitched(manager, work_id, because_title="Saved Echo")
+    entry_id = _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    def line():
+        (card,) = [c for c in client.get("/api/to-read").json()["saved"] if c["id"] == entry_id]
+        return card["because_title"], card["because_kind"]
+
+    assert line() == ("Saved Echo", "saved")
+    with manager.get_session() as s:
+        s.execute(ToRead.__table__.update().where(ToRead.work_id == echo).values(state="removed"))
+    assert line() == (None, None)  # removed and never read
+    with manager.get_session() as s:
+        make_read(s, echo, date(2025, 2, 1), rating=5)
+    assert line() == ("Saved Echo", "loved")  # read since: history decides
+    with manager.get_session() as s:
+        make_read(s, echo, date(2025, 3, 1), rating=1)
+    assert line() == (None, None)
+    with manager.get_session() as s:
+        assert s.execute(select(Suggestions.because_title).where(Suggestions.id == sid)).scalar_one() == "Saved Echo"
+
+
+def test_another_readers_saved_book_is_no_reason(client, manager):
+    work_id = _work(manager, tropes=_SEVEN)
+    with manager.get_session() as s:
+        other = make_user(s)
+    _listed_book(manager, "Their Saved Book", user_id=other)
+    sid = _pitched(manager, work_id, because_title="Their Saved Book")
+    entry_id = _saved(manager, work_id, source="chat", suggestion_id=sid)
+
+    (card,) = [c for c in client.get("/api/to-read").json()["saved"] if c["id"] == entry_id]
+    assert (card["because_title"], card["because_kind"]) == (None, None)

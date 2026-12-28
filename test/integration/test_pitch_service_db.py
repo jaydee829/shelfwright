@@ -246,19 +246,126 @@ def test_record_pitch_refreshes_instead_of_inserting(session, work_id):
     assert row.id == pitch_id
     assert count(session, Suggestions) == 1
     after = _row(session, pitch_id)
-    assert _changed(before, after) == {
-        "suggested_at",
-        "turn_id",
-        "conversation_id",
-        "turn_position",
-        "justification",
-    }
+    # GH #293: the row stays under the reply that shows it (`move_to_reply` moves it when the
+    # new reply is stored), so a re-pitch changes the pitch and nothing about where it is shown
+    assert _changed(before, after) == {"suggested_at", "justification"}
     assert after["suggested_at"] == NOW
-    assert after["turn_id"] == turn
-    assert after["conversation_id"] == conv
-    assert after["turn_position"] == 3
+    assert (after["turn_id"], after["conversation_id"], after["turn_position"]) == (old_turn, old_conv, 0)
     assert after["justification"] == "A new reason."
     assert after["status"] == "Suggested" and after["context"] == "chat" and after["id"] == pitch_id
+
+
+def test_move_to_reply_moves_only_the_named_pitches_of_this_reader(session, work_id, caplog):
+    """GH #293: every column the move promises, and nothing else: not another pitch of the
+    reader's, not another reader's pitch even when its id is named. A named row that did not
+    move is reported (PR #297 review)."""
+    other_work = make_work(session, "Another Book", "Bea Author")
+    stranger = make_user(session)
+    session.commit()
+    old_turn, old_conv = uuid4(), uuid4()
+    moved_id = _pitch(session, work_id, days_ago=3, turn_id=old_turn, conversation_id=old_conv, turn_position=4)
+    left_id = _pitch(session, other_work, days_ago=3, turn_id=old_turn, conversation_id=old_conv, turn_position=5)
+    theirs_id = _pitch(session, work_id, user_id=stranger, turn_id=old_turn, conversation_id=old_conv, turn_position=0)
+    before = {pid: _row(session, pid) for pid in (moved_id, left_id, theirs_id)}
+    conv, turn = uuid4(), uuid4()
+
+    with caplog.at_level("WARNING", logger=service.logger.name):
+        service.move_to_reply(
+            session, user_id=ME, conversation_id=conv, turn_id=turn, positions={moved_id: 1, theirs_id: 0}
+        )
+    session.commit()
+
+    assert [r.getMessage() for r in caplog.records if r.name == service.logger.name] == [
+        f"moved 1 of the 2 re-pitched rows noted for the reply of turn {turn}"
+    ]
+    after = {pid: _row(session, pid) for pid in before}
+    assert _changed(before[moved_id], after[moved_id]) == {"turn_id", "conversation_id", "turn_position"}
+    assert (after[moved_id]["turn_id"], after[moved_id]["conversation_id"], after[moved_id]["turn_position"]) == (
+        turn,
+        conv,
+        1,
+    )
+    assert after[left_id] == before[left_id]
+    assert after[theirs_id] == before[theirs_id]
+    assert count(session, Suggestions) == 3
+    assert count(session, ToRead) == 0 and history_count(session) == 0
+
+
+def test_move_to_reply_puts_the_transactions_lock_timeout_back(session, work_id, monkeypatch, caplog):
+    """PR #297 review: the move's short lock_timeout is SET LOCAL, which lasts to the end of
+    the transaction. It must not be what the rest of the transaction waits with."""
+    monkeypatch.setattr(service, "MOVE_LOCK_TIMEOUT_MS", 300)
+    pitch_id = _pitch(session, work_id, days_ago=3, turn_id=uuid4(), turn_position=0)
+    session_default = session.execute(text("SHOW lock_timeout")).scalar()
+    session.commit()
+    turn = uuid4()
+
+    session.execute(text("SET LOCAL lock_timeout = '7s'"))
+    with caplog.at_level("WARNING", logger=service.logger.name), session.begin_nested():
+        service.move_to_reply(session, user_id=ME, conversation_id=uuid4(), turn_id=turn, positions={pitch_id: 0})
+    # the savepoint was released, not rolled back: only the explicit restore can explain 7s
+    assert session.execute(text("SHOW lock_timeout")).scalar() == "7s"
+    session.commit()
+
+    assert session.execute(text("SHOW lock_timeout")).scalar() == session_default
+    assert _row(session, pitch_id)["turn_id"] == turn
+    assert [r for r in caplog.records if r.name == service.logger.name] == []  # every noted row moved
+
+
+def test_move_to_reply_gives_up_on_a_held_presenting_lock_and_the_savepoint_undoes_its_timeout(
+    manager, session, work_id, monkeypatch
+):
+    """PR #297 review. The reader's presenting lock is held by another transaction that
+    never lets go. The move raises lock_not_available after its own short limit, and rolling
+    back to the caller's savepoint leaves the transaction usable, with the lock_timeout it
+    had before and the row where it was."""
+    from sqlalchemy.exc import OperationalError
+
+    from agentic_librarian.db.get_or_create import advisory_xact_lock
+
+    monkeypatch.setattr(service, "MOVE_LOCK_TIMEOUT_MS", 300)
+    old_turn = uuid4()
+    pitch_id = _pitch(session, work_id, days_ago=3, turn_id=old_turn, turn_position=4)
+    before = _row(session, pitch_id)
+    session.commit()
+    holder = Session(manager.engine)
+    try:
+        assert advisory_xact_lock(holder, service.PRESENT_LOCK_NAMESPACE, str(ME)) is True
+        session.execute(text("SET LOCAL lock_timeout = '7s'"))
+        # If lock_timeout did not cancel a wait for an advisory lock, this would end the
+        # wait instead (57014, not 55P03) and the test would fail rather than hang.
+        session.execute(text("SET LOCAL statement_timeout = '20s'"))
+        started = time.monotonic()
+        with pytest.raises(OperationalError) as raised, session.begin_nested():
+            service.move_to_reply(
+                session, user_id=ME, conversation_id=uuid4(), turn_id=uuid4(), positions={pitch_id: 0}
+            )
+        waited = time.monotonic() - started
+
+        assert raised.value.orig.pgcode == "55P03"  # lock_not_available, from lock_timeout
+        assert 0.25 <= waited < 7  # its own 300 ms, not the transaction's 7 s
+        assert session.execute(text("SHOW lock_timeout")).scalar() == "7s"
+        session.rollback()
+    finally:
+        holder.rollback()
+        holder.close()
+
+    assert _row(session, pitch_id) == before
+
+
+def test_block_reason_a_row_this_turn_repitched_is_not_cooling(session, work_id):
+    """GH #293: the row still carries the earlier reply's turn id, so the turn says which
+    rows it re-pitched. Another turn, or no turn, is still refused."""
+    pitch_id = _pitch(session, work_id, days_ago=0, turn_id=uuid4())
+    turn = uuid4()
+    assert service.block_reason(session, user_id=ME, work_id=work_id, turn_id=turn, now=NOW) == "cooldown"
+    assert (
+        service.block_reason(session, user_id=ME, work_id=work_id, turn_id=turn, repitched={pitch_id}, now=NOW) is None
+    )
+    assert (
+        service.block_reason(session, user_id=ME, work_id=work_id, turn_id=None, repitched={pitch_id}, now=NOW)
+        == "cooldown"
+    )
 
 
 def test_record_pitch_keeps_the_justification_when_none_is_given(session, work_id):
@@ -364,9 +471,15 @@ def _validated_title(session, work_id, title, user_id=ME):
         ("The Martian", "The Martian"),
         # Review Focus 2: casing and spacing match, and the catalog's spelling is stored
         ("the  MARTIAN ", "The Martian"),
-        # an article or subtitle difference is a different title: dropped, not guessed
-        ("Martian", None),
-        ("The Martian: A Novel", None),
+        # a subtitle or another word is a different title: dropped, not guessed
+        ("The Martian: Stranded on Mars", None),
+        ("Martians", None),
+        # GH #285: the title rule is the catalog lookup's, so one leading article, a series
+        # label and one of its ten kind-of-book labels are not a difference (the first and
+        # second of these were None before)
+        ("Martian", "The Martian"),
+        ("The Martian: A Novel", "The Martian"),
+        ("The Martian (Ares, #1)", "The Martian"),
         ("Never Read", None),  # in the catalog, not in anyone's history
         ("Theirs Alone", None),  # only in another reader's history
         ("Not In The Catalog", None),
@@ -426,6 +539,65 @@ def test_validate_because_title_ignores_another_readers_rating_of_my_book(sessio
     session.commit()
     assert _validated_title(session, work_id, "Shared Book") == "Shared Book"
     assert _validated_title(session, work_id, "Shared Book", user_id=other) is None
+
+
+@pytest.mark.parametrize(
+    ("in_history", "reason"),
+    [
+        ("Fourth Wing (The Empyrean, #1)", "Fourth Wing"),
+        ("Fourth Wing", "Fourth Wing (The Empyrean, #1)"),
+        ("Butcher & Blackbird (The Ruinous Love Trilogy, #1)", "butcher and blackbird"),
+    ],
+)
+def test_a_reason_names_the_readers_book_by_the_lookups_title_rule(session, work_id, in_history, reason):
+    """GH #285: an import stores the Goodreads title and the Librarian says the bare one. The
+    reason was dropped; it is kept, as the catalog spells the book the reader read."""
+    wid = _read(session, in_history, rating=5)
+
+    assert _validated_title(session, work_id, reason) == in_history
+    hits = service.history_titles(session, user_id=ME, titles=[reason])
+    assert hits == {" ".join(reason.lower().split()): service.HistoryTitle(wid, in_history, 5)}
+    assert service.because_line(hits, reason) == (in_history, "loved")
+    # Never the pitched book itself, whichever spelling the reason gives.
+    assert _validated_title(session, wid, reason) is None
+
+
+@pytest.mark.parametrize(
+    ("in_history", "reason"),
+    [
+        ("Mistborn: Secret History", "Mistborn"),
+        ("Mistborn", "Mistborn: Secret History"),
+        ("Fourth Wing (The Empyrean, #2)", "Fourth Wing (The Empyrean, #1)"),
+    ],
+)
+def test_a_reason_does_not_name_another_book_whose_title_begins_alike(session, work_id, in_history, reason):
+    _read(session, in_history, rating=5)
+    _save(session, in_history, author="Someone Else")
+
+    assert _validated_title(session, work_id, reason) is None
+    assert service.history_titles(session, user_id=ME, titles=[reason]) == {}
+
+
+def test_another_readers_labelled_copy_never_satisfies_my_reason(session, work_id):
+    """The rule is applied to rows read for ONE reader: their history and their list."""
+    other = make_user(session)
+    theirs = _read(session, "Fourth Wing (The Empyrean, #1)", rating=5, user_id=other)
+    _save(session, "Fourth Wing", user_id=other, author="Their Copy")
+
+    assert _validated_title(session, work_id, "Fourth Wing") is None
+    assert service.history_titles(session, user_id=ME, titles=["Fourth Wing"]) == {}
+    assert service.history_titles(session, user_id=other, titles=["Fourth Wing"]) == {
+        "fourth wing": service.HistoryTitle(theirs, "Fourth Wing (The Empyrean, #1)", 5)
+    }
+
+
+def test_a_saved_book_is_found_under_its_labelled_title_when_it_is_not_in_history(session, work_id):
+    wid = _save(session, "Fourth Wing (The Empyrean, #1)")
+
+    assert service.history_titles(session, user_id=ME, titles=["Fourth Wing"]) == {
+        "fourth wing": service.HistoryTitle(wid, "Fourth Wing (The Empyrean, #1)", None, saved=True)
+    }
+    assert _validated_title(session, work_id, "fourth wing") == "Fourth Wing (The Empyrean, #1)"
 
 
 def test_validate_because_title_is_never_the_pitched_book_itself(session):
@@ -873,6 +1045,7 @@ def test_recommendations_for_turns_order_and_scope(session):
             "authors": ["Zed Author"],
             "state": "none",
             "entry_id": None,
+            "finished_on": None,
         },
         {
             "pitch_id": str(p_second),
@@ -881,6 +1054,7 @@ def test_recommendations_for_turns_order_and_scope(session):
             "authors": ["Amy Author"],
             "state": "none",
             "entry_id": None,
+            "finished_on": None,
         },
     ]
     assert [i["pitch_id"] for i in result[turn_b]] == [str(p_else)]
@@ -932,6 +1106,127 @@ def test_another_users_entry_does_not_colour_my_row(session, work_id):
     session.commit()
     (item,) = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
     assert (item["state"], item["entry_id"]) == ("none", None)
+
+
+def _finished_on(session, turn) -> list[tuple[str, str | None]]:
+    session.expire_all()
+    return [
+        (i["title"], i["finished_on"])
+        for i in service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
+    ]
+
+
+def test_a_row_marks_a_book_the_reader_finished_by_their_history_when_shown(session):
+    """GH #282: the row says a pick is a re-read from the reader's history as it is when the
+    row is read, as the "because" line is, so nothing is stored on the pitch."""
+    turn = uuid4()
+    reread = make_work(session, "The Hollow Orrery", "Ida Quill")
+    fresh = make_work(session, "Unsung Gears", "Ida Quill Two")
+    session.commit()
+    _pitch(session, reread, turn_id=turn, turn_position=0)
+    _pitch(session, fresh, turn_id=turn, turn_position=1)
+    other = make_user(session)
+    # another reader's history never marks my row
+    make_read(session, reread, date(2020, 2, 2), user_id=other)
+    make_read(session, fresh, date(2021, 3, 3), user_id=other)
+    session.commit()
+    assert _finished_on(session, turn) == [("The Hollow Orrery", None), ("Unsung Gears", None)]
+
+    make_read(session, reread, date(2019, 4, 4))
+    make_read(session, reread, date(2021, 5, 3), fmt="audiobook")  # the latest finish of any edition
+    session.commit()
+    assert _finished_on(session, turn) == [("The Hollow Orrery", "2021-05-03"), ("Unsung Gears", None)]
+    pitch = session.execute(select(Suggestions).where(Suggestions.work_id == reread)).scalar_one()
+    assert service.rec_item(session, pitch)["finished_on"] == "2021-05-03"
+
+
+def test_a_row_marks_a_duplicate_work_of_a_book_the_reader_finished(session):
+    turn = uuid4()
+    read_copy = make_work(session, "The Mercy of Clocks", "James S. A. Quill")
+    pitched_copy = make_work(session, "The Mercy of Clocks", "James S.A. Quill")
+    same_title_other_book = make_work(session, "The Mercy of Clocks", "Someone Else")
+    session.commit()
+    make_read(session, read_copy, date(2020, 6, 1))
+    _pitch(session, pitched_copy, turn_id=turn, turn_position=0)
+    _pitch(session, same_title_other_book, turn_id=turn, turn_position=1)
+
+    assert _finished_on(session, turn) == [("The Mercy of Clocks", "2020-06-01"), ("The Mercy of Clocks", None)]
+
+
+def test_a_book_finished_after_it_was_pitched_is_not_marked(session, manager, monkeypatch):
+    """The normal success path: pitched, saved, then finished, through the real history write
+    (two_phase.add_read_event writes the read and finishes the entry in one transaction). The
+    book was new when it was offered, so its row shows Finished and no re-read mark."""
+    from agentic_librarian.core.user_context import as_user
+    from agentic_librarian.enrichment import two_phase
+
+    monkeypatch.setattr(two_phase, "db_manager", manager)
+    turn = uuid4()
+    work = make_work(session, "Pitched Then Read", "Ida Quill")
+    session.commit()
+    pitch_id = _pitch(session, work, turn_id=turn, turn_position=0, days_ago=30)
+    toread.save(session, user_id=ME, work_id=work, source="chat", suggestion_id=pitch_id)
+    session.commit()
+
+    with as_user(ME):
+        event = two_phase.add_read_event(work, completed=NOW.date(), rating=None, notes=None, fmt="ebook")
+
+    assert event["to_read_resolved"] is True
+    session.expire_all()
+    assert history_count(session) == 1  # the finish really is in the reader's history
+    (item,) = service.recommendations_for_turns(session, user_id=ME, turn_ids=[turn])[turn]
+    assert (item["state"], item["finished_on"]) == ("finished", None)
+    assert service.rec_item(session, session.get(Suggestions, pitch_id))["finished_on"] is None
+
+
+def test_a_row_keeps_the_mark_of_a_read_before_the_pitch_when_read_again_after(session):
+    turn = uuid4()
+    before_pitch = (NOW - timedelta(days=4 * 365)).date()
+    work = make_work(session, "Read Twice", "Ida Quill")
+    imported = make_work(session, "Imported Later", "Ida Quill Two")
+    session.commit()
+    _pitch(session, work, turn_id=turn, turn_position=0, days_ago=30)
+    _pitch(session, imported, turn_id=turn, turn_position=1, days_ago=30)
+    make_read(session, work, before_pitch)
+    make_read(session, work, (NOW + timedelta(days=5)).date(), fmt="audiobook")
+    # a history import after the pitch, of a finish after the pitch, does not mark the old row
+    make_read(session, imported, (NOW - timedelta(days=10)).date())
+    session.commit()
+
+    assert _finished_on(session, turn) == [("Read Twice", before_pitch.isoformat()), ("Imported Later", None)]
+
+
+def test_rows_look_up_history_in_a_fixed_number_of_queries(session, manager):
+    """One history lookup for every row of every turn, never one per row."""
+    from sqlalchemy import event
+
+    def _count(turn_ids) -> int:
+        statements = []
+
+        def _on(conn, cursor, statement, *args):
+            statements.append(statement)
+
+        event.listen(manager.engine, "before_cursor_execute", _on)
+        try:
+            session.expire_all()
+            service.recommendations_for_turns(session, user_id=ME, turn_ids=turn_ids)
+        finally:
+            event.remove(manager.engine, "before_cursor_execute", _on)
+        return len(statements)
+
+    small, large = uuid4(), [uuid4() for _ in range(3)]
+    work = make_work(session, "Only Book")
+    session.commit()
+    make_read(session, work, date(2020, 1, 1))
+    _pitch(session, work, turn_id=small, turn_position=0)
+    for index, turn in enumerate(large):
+        for position in range(3):
+            wid = make_work(session, f"Book {index}-{position}")
+            session.commit()
+            make_read(session, wid, date(2019, 1, 1))
+            _pitch(session, wid, turn_id=turn, turn_position=position)
+
+    assert _count([small]) == _count(large)
 
 
 # --- reads: the app note --------------------------------------------------------------------------
@@ -1104,3 +1399,84 @@ def test_thread_state_ignores_a_user_message_that_carries_a_turn_id(session, wor
     assert service.thread_state(session, user_id=ME, conversation_id=conv, since=None) == []
     _assistant_message(session, conv, turn, NOW)
     assert len(service.thread_state(session, user_id=ME, conversation_id=conv, since=None)) == 1
+
+
+# --- a saved book is a reason too (2026-12-16) ---------------------------------------------------
+
+
+def _save(session, title, *, user_id=ME, state="saved", work_id=None, author=None):
+    wid = work_id or make_work(session, title, author)
+    session.add(ToRead(user_id=user_id, work_id=wid, source="reader", state=state))
+    session.commit()
+    return wid
+
+
+def test_validate_because_keeps_a_title_on_the_to_read_list(session, work_id):
+    _save(session, "Saved For Later")
+    assert _validated_title(session, work_id, "saved  for LATER") == "Saved For Later"
+    hit = service.history_titles(session, user_id=ME, titles=["Saved For Later"])["saved for later"]
+    assert hit.saved is True and hit.rating is None
+
+
+@pytest.mark.parametrize(
+    ("state", "expected"), [("saved", "Listed"), ("reading", "Listed"), ("finished", None), ("removed", None)]
+)
+def test_validate_because_counts_only_entries_still_on_the_list(session, work_id, state, expected):
+    _save(session, "Listed", state=state)
+    assert _validated_title(session, work_id, "Listed") == expected
+
+
+def test_validate_because_ignores_another_readers_saved_book(session, work_id):
+    other = make_user(session)
+    _save(session, "Theirs To Read", user_id=other)
+    assert _validated_title(session, work_id, "Theirs To Read") is None
+    assert _validated_title(session, work_id, "Theirs To Read", user_id=other) == "Theirs To Read"
+
+
+def test_validate_because_never_names_the_pitched_book_even_when_saved(session):
+    wid = _save(session, "Saved And Pitched")
+    assert _validated_title(session, wid, "Saved And Pitched") is None
+
+
+@pytest.mark.parametrize("rating", [1, 2])
+def test_history_decides_a_low_rating_wins_over_a_saved_entry(session, work_id, rating):
+    wid = _read(session, "Read And Saved", rating=rating)
+    _save(session, "Read And Saved", work_id=wid)
+    assert _validated_title(session, work_id, "Read And Saved") is None
+
+
+def test_a_book_both_read_and_saved_gets_the_history_kind(session, work_id):
+    wid = _read(session, "Read And Saved", rating=5)
+    _save(session, "Read And Saved", work_id=wid)
+    hit = service.history_titles(session, user_id=ME, titles=["Read And Saved"])["read and saved"]
+    assert hit.saved is False and hit.rating == 5
+    assert service.because_line({"read and saved": hit}, "Read And Saved") == ("Read And Saved", "loved")
+
+
+def test_two_saved_works_sharing_a_title_name_the_most_recently_saved(session, work_id):
+    older = _save(session, "Twin Title", author="First Author")
+    newer = _save(session, "Twin Title", author="Second Author")
+    hit = service.history_titles(session, user_id=ME, titles=["Twin Title"])["twin title"]
+    assert hit.work_id == newer != older
+
+
+def test_the_saved_lookup_runs_only_for_titles_history_did_not_find(session, work_id):
+    from sqlalchemy import event
+
+    _read(session, "Already Read", rating=5)
+    _save(session, "On The List")
+    seen: list[str] = []
+
+    def record(_c, _cur, statement, *_r):
+        seen.append(statement)
+
+    event.listen(session.get_bind(), "before_cursor_execute", record)
+    try:
+        service.history_titles(session, user_id=ME, titles=["Already Read"])
+        assert len(seen) == 1
+        seen.clear()
+        found = service.history_titles(session, user_id=ME, titles=["Already Read", "On The List", "Nowhere"])
+        assert len(seen) == 2
+    finally:
+        event.remove(session.get_bind(), "before_cursor_execute", record)
+    assert sorted(found) == ["already read", "on the list"]

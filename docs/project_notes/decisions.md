@@ -562,6 +562,66 @@ This file documents key architectural decisions, their context, and trade-offs.
   priority-1 short-circuits the other scouts; Hardcover quota is generous). Companion/workbook hits are
   filtered heuristically; a future refinement could weight series/edition signals.
 
+**Amendment (GH #230, 2026-12-25):** the title-only search is no longer the whole lookup. When
+its page (10 hits) does not hold the book by its own title and the asked author, and Hardcover
+found more matches than the page holds, the scout searches again for the title AND the author,
+most-read first (`sort: "users_count:desc"`, 25 hits), and ranks both pages together. The
+workbook the author was once left out for is still returned and still ranked below the book by
+`candidate_rank` (live, "The Spanish Love Deception"). A hit the guard would refuse (another
+author's, another title, a study guide or set) is never picked: the lookup answers "no record".
+A lookup costs 2 requests as before when the first page holds the book, 3 when it does not,
+1 when no hit is acceptable after one search, 2 after two. See bugs.md 2026-12-25.
+
+*Amended in review (PR #331):*
+- *Empty duplicates.* A hit by the asked author with no reader and no ISBN ranks below any hit
+  by that author the guard can accept that has readers or ISBNs, and is not counted as a
+  direct match among the results (the review's "Sorcerer's Stone" and "Sapiens" shapes). A
+  new release with ISBNs and no reader yet is not empty, and an empty record is still taken
+  when the author has nothing better. Such a record on page 1 does not end the search either.
+  **It does not change Whirlwind:** John Ferling's "Whirlwind" (book 933297) has 0 readers but
+  its search-index entry holds ISBNs (the final live run kept it), so by these signals it
+  cannot be told from a new release, and it still beats his "Whirlwind: The American
+  Revolution and the War That Won It" (880331). Both are his record of the same book; 933297
+  gave no English ISBN.
+- *Kept order.* A direct match by the book's own title still outranks one by an alternative
+  title, readers only between equals. Reordering by readers first was considered and not
+  adopted: readers-first would change every alias match, and the cases it would add (Whirlwind:
+  880331 has 3 readers to 933297's 0) are a duplicate record of the right book by the right
+  author, not a wrong book. Named as a residual instead.
+- *The second search is kept for a page-1 match by alternative title or subtitle.* Skipping
+  it would save a request on those lookups, but "The Eye of the World" shows why it stays:
+  page 1 holds only the comic adaptation, which lists Robert Jordan and matches by an
+  alternative title, and the novel is reachable only through the second search.
+- *A second search that gets no answer* keeps page 1's pick, marked `lookup_incomplete`; a
+  caller that names Hardcover in `must_answer` (the edition fill) gets
+  `RequiredSourceUnavailableError` as for any Hardcover failure. With nothing usable on page 1
+  it raises, as before. In the fast pass a reader's add goes on with page 1's record and the
+  other sources. The tools that call the scout directly and keep or report its answer (the
+  series backfill, the work rebuild, the narrator repair) treat such a record as a failure,
+  asked again next run. The work rebuild also plans nothing from an answer of an older
+  lookup that a stopped run did not ask again.
+- *Residual, named:* selection reads the search index's `author_names`, the guard the book's
+  `contributions`. Live they list the same people (illustrators and colourists included), so a
+  hit declined as another author's would have been refused by the guard; a record whose
+  index entry lacks a credit the book has is declined where it used to be fetched and
+  accepted.
+- *Kept answers are stamped* with `HARDCOVER_LOOKUP_VERSION` (now 2) in the series backfill's
+  and the work rebuild's checkpoints; an answer without the current stamp is asked again.
+
+*Time window (CLAUDE.md rule 8; arithmetic from the code, not measured).* A reader's add runs
+the fast pass inside the request. Cloud Run's request timeout is not set in deploy.yml, so it is
+the platform default (documented as 5 minutes; not read from the live service). One Hardcover
+request on the search session can take four tries of 10 s each plus 0 + 2 + 4 s of backoff,
+about 46 s (up to about 86 s if every try spends both its connect and read timeouts). Before
+this change the Hardcover part was the search and the book request, about 92 s at that worst,
+more when a refused book query was asked again thinner. The second search adds up to one such
+request, about 46 s. The corroboration's lookup by ISBN is bounded: every request is sent once
+with the light timeout (3.05 s to connect, 5 s to read; at most about 8 s), so its ISBN search
+and up to five book requests add at most about 48 s, about 16 s when the book query is not
+refused. The theoretical worst of a whole add could pass 5 minutes before this change and still
+can; the new paths add at most about 94 s to it, and a failure in either keeps or drops per the
+rules above without raising (outside `must_answer`).
+
 ### ADR-044: GroundedLLM Seam — Enrichment Scouts Follow AGENT_BACKEND (2026-06-02)
 **Context:**
 - ADR-041 made the recommendation mesh backend-selectable, but the enrichment LLM scouts stayed on
@@ -1162,7 +1222,7 @@ This file documents key architectural decisions, their context, and trade-offs.
 - A format change **repoints** the history row to the sibling `(work_id, format)` edition (case-insensitive reuse, then `get_or_create`); the old edition is never mutated or deleted.
 - Collisions with `uq_reading_history_user_edition_date` → **409, keep both rows** (human-readable detail; whole PATCH rolls back). Pre-checks run on computed final values BEFORE any ORM mutation (autoflush — see bugs.md 2026-07-19).
 - Missing metadata on the target edition triggers an **async targeted completion pass** (`POST /internal/complete-edition/{work_id}?format=…`, existing enrich queue + OIDC gate): fast API scouts for ISBN/pages/audio on ANY format, audiobook scouts + per-narrator styles for audiobooks, and **never** `LLMTropeScout`/author-work-style scouting. Persistence via `merge_edition_and_narrators`, extracted verbatim from `persist_enriched_work`.
-- Completion-pass "empty" (including all-scouts-failed — `ScoutManager.enrich` swallows per-scout exceptions) is a FINAL 200, not a retry: the entry is already saved and a later format change re-triggers completion.
+- Completion-pass "empty" (including all-scouts-failed — `ScoutManager.enrich` swallows per-scout exceptions) is a FINAL 200, not a retry: the entry is already saved and a later format change re-triggers completion. Amended 2026-12-25 (GH #304): with one exception. When Hardcover did not answer (rate-limited, timed out, refused, its key refused) the pass stores nothing and answers "source_unavailable"; the endpoint answers 503, the queue delivers the task again, and the sixth run gives it up with `reason: hardcover_unavailable` in its completion line. A fill completed from the other sources alone was second-best and, since the operator sweep only plans empty editions, permanent (bugs.md 2026-12-25). "Empty" is still final when Hardcover answered that it has no such book.
 
 **Alternatives Considered:**
 - Mutate the edition's format in place → corrupts other users' history + collides with the unique index. Rejected outright.
@@ -1172,7 +1232,7 @@ This file documents key architectural decisions, their context, and trade-offs.
 **Consequences:**
 - Any format flip costs at most 2 API calls (+2–4 LLM calls for audiobook targets) instead of a full deep pass.
 - Orphaned editions (no history rows) are left in place as catalog objects — harmless, reused on the next flip to that format.
-- A transient all-scouts outage during completion leaves the edition metadata-less until a later format change re-triggers it (documented, deliberate; no dedicated backfill sweep).
+- A transient all-scouts outage during completion leaves the edition metadata-less until a later format change re-triggers it (documented, deliberate; no dedicated backfill sweep). Amended 2026-12-25 (GH #304): a Hardcover outage is retried for about five minutes first (above), and since PR #311 the operator sweep (`etl/edition_fill_sweep.py`) plans an edition that is still empty.
 - Legacy non-vocab format strings (e.g. "Audiobook", "e-book") remain in the catalog; the PATCH vocab-gate stops NEW junk and the edit view is a per-entry manual remedy — bulk normalization is GH #81's scope.
 
 ### ADR-062: Neutral pick removal ('Removed') + history→picks auto-resolution (2026-07-19)
@@ -1859,7 +1919,9 @@ This file documents key architectural decisions, their context, and trade-offs.
 - **Same-turn exemption:** a pitch whose row carries the current `turn_id` is not inside its
   own cooldown, so a second `present_recommendations` call in one turn (the retry after a
   refused pick or a too-long justification) is not refused, adds no row and keeps the book's
-  position.
+  position. Amended 2026-12-23 (GH #293): a row this turn pitched again still carries the
+  earlier reply's `turn_id` (see "A re-pitched book's row moves"), so the exemption also
+  covers the pitch ids in the turn's `turn_context.pending_moves()`.
 - **`turn_id` threading:** `api/main.chat` makes one `uuid4()` per turn. `chat/stream.py`
   enters `as_turn(conversation_id, turn_id)` in the same `with` as `as_user`, inside
   `drive()`: the only frame whose context the ADK run inherits (`make_async_tool`'s
@@ -1911,9 +1973,61 @@ This file documents key architectural decisions, their context, and trade-offs.
   so the rollout runbook has a pre-merge smoke turn.
 - **Orphan pitches still cool down.** Pitches written in a turn that then fails, or whose
   client disconnects, carry a `turn_id` no message has. They show no rows and are not in the
-  note, but the books are held back for the cooldown. A book re-presented (`reader_asked`)
-  in such a turn also loses its row under the older reply.
+  note, but the books are held back for the cooldown. ~~A book re-presented (`reader_asked`)
+  in such a turn also loses its row under the older reply.~~ Fixed 2026-12-23 (GH #293): it
+  keeps its row under the older reply; see the next item.
 - **A re-pitched book's row moves** to the newer reply on reload (one row per user and work).
+  Amended 2026-12-23 (GH #293): it moves when the newer reply is STORED, not when the tool
+  records the pitch. `record_pitch` writes `turn_id`, `turn_position` and `conversation_id`
+  on insert only. For a row that exists, the presenting tool notes the move the turn owes in
+  `turn_context.pending_moves()` (`{pitch id: position}`, one dict per turn, alive only as
+  long as the turn), and `transcript.append_message` makes it with
+  `pitches.move_to_reply` in the transaction that stores the assistant message, under the
+  reader's presenting lock. A row never moves unless the reply it moves to is stored, so a
+  turn that fails, is cancelled or dies with the process leaves the card under the reply
+  that showed it. The move runs in a savepoint: if it fails, it is logged and the reply is
+  still stored (the card then stays under the older reply). No migration. This is not the
+  "context-held list" rejected below: the dict holds where a row will go, never what is
+  shown, and the live event and the reload still read the one query.
+  - **The move never holds a reply back for long (PR #297 review).** Storing a reply took
+    no lock before; the move takes the presenting lock and row locks, and a lock WAIT is not
+    an error. On Postgres `move_to_reply` waits at most `MOVE_LOCK_TIMEOUT_MS` (2 s) per
+    lock (`set_config('lock_timeout', ..., true)`); past it the statement fails with 55P03,
+    the savepoint rolls the move and the setting back, and the reply is stored without the
+    move. On success the transaction's earlier `lock_timeout` is put back, because SET LOCAL
+    outlives a released savepoint. The manual lists "a table, index, row, or other database
+    object" for `lock_timeout` and does not name advisory locks; that it cancels an advisory
+    wait is pinned by `test_transcript_store.py` on Postgres 16, which prod also runs.
+  - **The note is process-local and context-local.** The tool and the reply's write must
+    share the turn's dict by reference (a context copied from the turn's frame does; ADK's
+    tools run through `asyncio.to_thread`). `chat/backend.py` rule 4 states it for any
+    backend, and `present_recommendations` logs a warning when it has a turn id and no
+    note. A backend that hands the tool a COPY of the dict cannot be detected.
+  - Residuals: (1) an accepted re-pitch in a turn that then fails still restarts the
+    cooldown and replaces the pitch's justification and reasons, as before; the next turn's
+    note marks that book "changed since your last reply" once. (2) The same failed turn,
+    with `reader_asked` on a book the reader had dismissed, has already cleared the
+    dismissal in the tool's own transaction: the earlier card then shows the book as
+    undecided again, held back only by the cooldown. And the re-read mark is judged against
+    the refreshed `suggested_at`, so the earlier card can gain a re-read mark. Both predate
+    GH #293 and are visible now only because the card stays; they belong with the orphan
+    residuals of #186. (3) With no turn (CLI, Claude backend) a re-pitch leaves the row
+    where it is; before, it cleared the row's turn and took the card away. (4) Two turns in
+    flight that both pitch the book again: the reply stored last carries the card. (5) The
+    move goes by pitch id whatever the row's status is by then (a book dismissed while the
+    turn ran moves as a dismissed row); a noted row that no longer matches is logged. (6) A
+    presenting call whose body fails drops its own notes while it still holds the lock. One
+    whose COMMIT fails drops them after the lock is gone: a parallel call of the same turn
+    that pitched the same book in between relied on that note, and its card then stays
+    under the older reply. (7) When the move is given up (timeout or any error), the reply
+    names the book and the live event and the reload show its card under the older reply.
+    (8) Cards lost before this fix are not repaired: a row under a turn with no stored
+    reply cannot be told apart, structurally, from a #186 orphan that never had a card.
+    (9) No single test runs the real ADK runner, the real `present_recommendations` and
+    real Postgres together. `test_gemini_turn_golden.py` runs the real runner with a stand-in
+    tool and a stand-in store (the hop from tool thread to reply write);
+    `test_chat_api.py` runs the real endpoint, tool and store on Postgres with a scripted
+    conversation in ADK's place. That the two halves compose is by inspection.
 - **Latest verdict is by `suggested_at`.** Dismissing an older row while a newer `Suggested`
   row for the same work exists shows "Not for me" on that row but holds the book back only
   for the newer row's cooldown. New code creates such pairs only through the one-shot path.
@@ -1955,7 +2069,8 @@ This file documents key architectural decisions, their context, and trade-offs.
   de-duplicated, at most `MAX_BECAUSE_TROPES` = 3, NULL rather than `[]` when none survive)
   and keeps a title only when a work with that title is in THIS reader's history, their
   latest rating of it is not 1 or 2 stars, and it is not the pitched book itself (stored as
-  the catalog title). Anything else, including a wrong type, drops that field. The pick is
+  the catalog title). Amended 2026-12-16: a book on THIS reader's To Read list (state `saved`
+  or `reading`) also counts when it is not in their history; see "Saved books" below. Anything else, including a wrong type, drops that field. The pick is
   never refused over it, and `presented[*]` reports what was kept so the Librarian does not
   give the reader a dropped reason.
 - **Existence only.** Both values are checked for existence, never for truth. What reaches
@@ -1974,6 +2089,15 @@ This file documents key architectural decisions, their context, and trade-offs.
   later rating changes. `because_title` in the payload is null whenever `because_kind` is.
   "Latest rating" is the rating on the most recent read that has one, so an unrated re-read
   does not hide an earlier rating.
+- **Saved books (owner decision 2026-12-16, GH #193).** A title on the reader's To Read list
+  is a valid `because_title`, worded `because_kind: "saved"` ("Because you saved"). Counted:
+  `to_read.state` in `saved` or `reading` (`TO_READ_ACTIVE_STATES`, the entries a reader calls
+  "on my list"); not `finished` (it is in history then) or `removed`. History decides whenever
+  the book is in it (a 1-2 star rating drops the reason even when it is also saved; a read and
+  saved book is `loved`/`read`); the list is consulted only for titles history did not find, in
+  one extra query. When two saved works share a title the most recently saved is named. Judged
+  at read time like the rest: removed and never read, no line; read since, `loved`/`read`.
+  Librarian prompt version 2 (ADR-096) allows the To Read list in `because_title`.
 - **Highlighted first.** `GET /api/to-read` returns `because_tropes` filtered to names
   still linked to the work (in ranked order, spelled as the catalog does now) and puts them
   first in `tropes`, even when they rank below the top five; five chips in total, no
@@ -2425,6 +2549,32 @@ This file documents key architectural decisions, their context, and trade-offs.
     40. Among those in the right medium that are not a boxed set: one with an ISBN first,
     then the exact format, then a US edition, then the most used. With none, the ISBN,
     edition date and audio minutes stay blank and the page count is the book's own.
+    Amended 2026-12-24 (GH #304): the query also asks for the 20 most-used editions with
+    NO language, as a list of its own. They are a FALLBACK: looked at only when no edition
+    of the English list fits the medium asked for, so a book that had such an edition
+    keeps the pick it had, for every caller (the fast pass, imports, the narrator repair,
+    the completion pass). One of them is a candidate only when all of these hold: its
+    title is the book's (a direct match with the title asked for or Hardcover's own, and
+    no bracket naming another language: "Dune (German Edition)", "Dune (French)", "Dune
+    (Deutsche Ausgabe)"; `record_guard.names_another_language`); its ISBN, if any, is in
+    an English-language group; its country, if any, is an English-speaking one
+    (`record_guard.ENGLISH_SPEAKING_COUNTRIES`); and, for a print edition, its format text
+    says print (Hardcover files an edition nobody described as "Read": live, a Russian
+    Pottermore ebook). Among them: one with an ISBN first, then the most used, then the
+    exact format, then a US edition. The record says when the selected edition was one of
+    these (`selected_is_unlabelled`) and the scout logs one warning for each such pick;
+    the narrator repair never treats one as a verified fill, never fills a length from
+    one, and no narrator is borrowed from an unlabelled audio edition this rule refuses.
+    Residuals, all only when the book has no English-labelled edition in the medium: a
+    translation with no language, no country, and no ISBN or one in an English group is
+    taken when its title is the book's exactly, or the book's with a bracket that holds
+    the translation's own series name or subtitle ("Cinder (Luna-Chroniken, Band 1)"), or
+    a language or word the lists lack; and an unlabelled large-print or library-binding
+    edition is taken as a labelled one would be. And the book's own
+    page count is used only for a NEW work's first edition: the completion pass
+    (`edition_only`) takes a page count only from an edition in the MEDIUM of the format
+    it fills (print, ebook or audio: a paperback fill can store a hardcover's count), from
+    Hardcover and from Google Books alike.
   - Google Books: a volume is one edition. Its ISBN is kept only when the volume is English
     and `saleInfo.isEbook` matches the medium asked for; never for an audiobook.
   - Last check, for every source and medium (`record_guard.english_isbn`, applied in both
@@ -2517,6 +2667,49 @@ This file documents key architectural decisions, their context, and trade-offs.
 - The repair's lock makes writers of `editions` wait for the length of the apply
   transaction (two reads and one UPDATE), and the apply gives up after 10 seconds behind a
   writer.
+
+**Amendment (GH #230, 2026-12-25).**
+- *A record titled "<its series>: <the title asked for>" is a subtitle match.* Newly accepted:
+  a record whose part after its first colon is the title asked for, when the source lists the
+  part before the colon as one of the record's series ("Orris and Timble: The Beginning" for
+  "The Beginning" by Kate DiCamillo; "Mistborn: The Final Empire" for "The Final Empire"),
+  under every condition of the subtitle tier (the record lists the author, no direct match
+  among the source's results, the same numbers). Only Hardcover gives series data, so Google
+  Books' and Open Library's records of that shape are refused as before, as another book's
+  (the ISBN cross-check still refutes "Saga 2: Origins" asked as "Origins"). Nothing accepted
+  before is refused now.
+- *Another source can contradict Hardcover's record* (`record_guard.contradiction`,
+  `ScoutManager.corroborate`, run at the end of `collect`): another catalog record the guard
+  accepts and that lists the author, which shares no ISBN with Hardcover's, has genres none
+  of which is comics, a graphic novel or manga (whole genres, as slugs: "comic-fantasy",
+  "Comic Novel" and "comical" are not) while Hardcover's has one, and Hardcover's record lists
+  someone the other does not. **In practice the genre test decides:** two sources rarely share
+  an ISBN (each picks its own edition), and Hardcover usually lists more people (illustrators,
+  narrators' co-credits) than Google Books. Then Hardcover is asked for the book that holds
+  the other record's ISBN (each request sent once, with the light timeout). A record found
+  that way holds the other source's edition, so it is corroborated by that ISBN and is used
+  when the guard accepts it and it lists the author, whichever edition it then picks for the
+  format; it is not compared again. If the lookup finds the same book, it is kept. Otherwise
+  Hardcover's record is kept when it names the asked title by its own title (a real graphic
+  novel the reader asked for; the review's constructed example, not observed data, is "Twins"
+  by Varian Johnson with a Google Books record that says "Juvenile Fiction" and lists the
+  writer only), and left out when it matched only by an
+  alternative title or a subtitle (the adaptation's shape). The edition fill does not make
+  the extra request (`bounce=False`): it keeps or leaves out by the same title rule.
+  Residuals: Hardcover alone, or with sources that give no genres (Open Library), is not
+  checked; an adaptation not tagged as comics, or one whose other source lists the adapter
+  too, passes; the series backfill and the work rebuild ask each source on their own and do
+  not run this step. Found by the second review's probes, not by live data: a real graphic
+  novel Hardcover holds under "<title>: <subtitle>", asked by its short title, is left out
+  when Hardcover lacks the other source's ISBN (a thinner record, not a wrong one); an
+  adaptation titled exactly like the novel is kept when the ISBN lookup finds nothing (it
+  needs the novel absent from both search pages); a Google Books category written as a path
+  ("Juvenile Fiction / Comics & Graphic Novels / General") is not read as comics, so it can
+  contradict a correct record, which the own-title rule then usually keeps. The
+  empty-duplicate rule has its own cost: a real book with no readers and no ISBNs (an
+  ASIN-only release) loses to the same author's "<title>: <subtitle>" record with readers,
+  and a search entry without an `isbns` key counts as having none; no captured fixture
+  carries that key, so the live shape is not pinned by a test.
 
 ### ADR-076: Style tags are rows of a vocabulary; the database refuses free text and misfiled tags; one service writes them (2026-12-12)
 
@@ -3104,6 +3297,17 @@ next quota day.
   a name with no comma, then the fuller name. Left for the operator: a spelling difference
   with equal links, and a group in which any two names are not near-duplicates of each other
   ("Edward W." and "Edward Q." both beside a bare "Edward Robertson"; Codex review, PR #217).
+  *Amended 2026-12-23 (GH #285):* a fifth basis, `spacing`: two rows on the SAME work whose
+  names are one name under the catalog lookup's author fold (`two_phase._author_key`: case,
+  spacing, punctuation and decomposable accents removed). The word-by-word rules above never
+  matched initials written together ("C.G. Drews" / "CG Drews": "C.G." is two words once
+  the periods go) or a surname written as one word or two ("LeGuin" / "Le Guin"), the shapes
+  of the four author-row pairs counted in prod. The shared-work condition is unchanged: such a
+  pair on two different books is still not merged (residual, below). With equal link counts a
+  `spacing` pair is left for the operator like a `spelling` pair (`--survivor`): the survivor
+  rank prefers more words and the longer name, which would keep "Cormac Mc Carthy" over
+  "Cormac McCarthy" (PR #303 review). The basis, like the others, is asked of any two rows
+  credited on one work whatever their roles.
 - **Survivor names (owner review of the prod dry run, 2026-12-13).** The row with more links
   survives, but never with an ALL-CAPS or oddly spaced name when a well-formed variant is in
   the group: it takes that variant's name (`rename_author`, run after the deletes, which free
@@ -3145,6 +3349,33 @@ next quota day.
   author_styles IN SHARE ROW EXCLUSIVE MODE` (10 s lock timeout), takes every listed author's
   style lock, re-plans from the recorded inputs and refuses unless the operations equal the
   reviewed ones in both directions.
+- **Amended 2026-12-23 (GH #285): which row a NEW credit goes to.** Until now persist
+  (`etl/persist.find_person`) reused an author row only for the same name ignoring case, so a
+  new book by "CG Drews" made a second row beside "C.G. Drews" (prod held four such pairs),
+  each then style-scouted as its own author. Persist now credits a new book to the ONE
+  existing row whose name is the same spelling in another spacing or punctuation
+  (`persist.same_author_spelling`). With no such row, or with several, it creates a row as
+  before: it never chooses between two rows, which stays this repair's reviewed decision.
+  The rule (narrowed in the review of PR #306; it first used the catalog lookup's fold, which
+  also equated "Jo Walton" with "J. O. Walton", "Ali Smith" with "A. Li Smith", accent-only
+  spellings, and names in scripts where the fold drops a vowel sign or voicing mark): the
+  letters, in order, are equal once case, spacing and punctuation are set aside, with no
+  accent or mark removed; and where one name writes as one word what the other writes as
+  several, one of them a single letter, the one word must be all capitals in a name that
+  also holds a lower-case letter ("CG Drews" / "C.G. Drews", "TL Greylock" / "T. L. Greylock";
+  not "Jo Walton" / "J. O. Walton"). A name written all in capitals shows no initials, so
+  "JO WALTON" is not "J. O. Walton" and "HOMER" is not "H. Omer" (second review of PR #306:
+  the capitals were first read off the word alone). Words of several letters may be joined
+  ("LeGuin" / "Le Guin"). The four pairs prod held all match. It applies to every contributor
+  of every row persist writes, whatever the role and the path (chat, import, deep pass, ETL),
+  and the row it picks is the one whose works feed that author's blended style profile.
+  Why this does not contradict the decision above: that decision is about MERGING existing
+  rows, which moves every work of the merged row and is destructive, and the alternative it
+  rejects is fuzzy matching, where the names are different spellings ("Jon Smith" / "John
+  Smith"). This rule equates only the same letters in the same order, and attaching one new
+  credit moves nothing. It is the author counterpart of what ADR-091 did for narrators at
+  persist (words in order), wider in ignoring where the spaces fall between capitals and
+  between whole words, narrower in removing no accent.
 
 **Alternatives considered:**
 - Split on any separator: rejected; "Royston and District Local History Society", "Ware,
@@ -3166,6 +3397,11 @@ next quota day.
   row for that check, and `--exclude-authors` is the escape.
 - A split can create a near-duplicate pair on one work that the same run cannot see (it
   detects before splitting); the runbook's verify step re-runs the audit until clean.
+- *(2026-12-23, GH #285)* Two author rows that differ only by spacing or punctuation and are
+  never credited on one work stay two rows: the tool has no catalog-wide class for authors
+  (the narrator repair has one for `punctuation`, ADR-091). A works merge that folds two
+  copies of a book credited to the two spellings puts both rows on the survivor, and the next
+  audit then finds them.
 - Most `contributor_review` entries are real one-off co-authors; the list is a reading aid,
   not evidence.
 - The lists are lists: an organization word not listed, or a suffix not listed, is not
@@ -3183,6 +3419,14 @@ next quota day.
   record that changes before the apply makes the apply refuse (tokens and fingerprints).
   Blends are not fingerprinted: a blend recomputed between the two runs (a work of a retired
   author scouted) is deleted as it then is, and the archive holds the dry run's version.
+- *(2026-12-23 amendment)* Two different people whose names are the same letters ("LJ
+  Andrews" and another "L. J. Andrews") share one author row from the second one's first
+  book on, with no review; `--exclude-authors` does not help there (nothing is merged), the
+  fix is a new row and a relink by hand. A variant the rule does not take ("Jo Walton" beside
+  "J. O. Walton", an accent, initials in a name written all in capitals: "CG DREWS" beside
+  "C.G. Drews") still makes a second row. Two concurrent first inserts of two spellings of one
+  new author still make two rows (the unique index is on `lower(name)`). Rows that already
+  exist in two spellings are not touched by persist.
 - **Executed**: locally the unit suite and, against a throwaway `pgvector/pgvector:pg16`, the
   db_integration suite of this tool (CLI dry run → remove-links → dry run → apply; drift,
   operation flip, re-scout lock, edited report, `gs://`). Not run against prod: the owner's
@@ -4267,7 +4511,8 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   case-insensitive name first; `persist.find_person`, `narrators.name_words`), so a hyphen or
   accent variant reuses the row, but a different word count or order ("R. R. Smith" / "R.
   Smith", "Lee James" / "James Lee") does not: persist attaches credits with no review. The
-  `lower(name)` unique index stays and authors keep case-only matching. Existing variant rows
+  `lower(name)` unique index stays and authors keep case-only matching (until 2026-12-23: see
+  ADR-082's amendment for GH #285). Existing variant rows
   are merged by the narrator repair tool, not here. Still open: no enrichment path has an ISBN
   to pass today; two concurrent first inserts of two spellings of one new narrator can still
   make two rows (the unique index is on `lower(name)`).
@@ -4524,6 +4769,232 @@ deploy). Merge and deploy. Only then restrict `GOOGLE_SEARCH_API_KEY` to Custom 
   captured interaction), each scout and the extraction; the parity trial above. Full suite:
   CI. Not yet run in prod.
 
+### ADR-094: The chat agents read the approved style tags through a per-process cache with a five-minute lifetime, loaded off the turn path and never waited on when a list is cached (2026-12-15)
+
+**Context:**
+- GH #220. The Analyst's prompt carried a fixed style-tag list; tags the discriminator accepts
+  or the owner removes (ADR-085) never reached the chat agents. The enrichment scouts already
+  read the vocabulary per subject (`style_vocab.service.load_vocabulary`), but the chat agents
+  are rebuilt on every turn on the request path, so a query per turn was not wanted.
+- The review of PR #252 found the first design waited on every reload once the lifetime ran
+  out, with no bound on a hung load and no key on the database it read.
+
+**Decision:**
+- `agents/style_tags.ApprovedVocabularyCache`: one immutable entry swapped by assignment,
+  single-flight loads, lifetime `STYLE_TAGS_TTL_SECONDS` = 300. The mesh build reads the
+  cached list only (`analyst_instruction`); it never does I/O.
+- Turn path (`awarm`, awaited before the mesh is built): a fresh list returns at once; a
+  stale list starts the reload in one shared daemon thread and the turn uses the stale list;
+  only with nothing cached does a turn wait, at most `WARM_WAIT_SECONDS` = 2.0, then it uses
+  the seed list (logged at WARNING).
+- The load sets `SET LOCAL statement_timeout` and `lock_timeout` (2 s each) on Postgres, so a
+  stuck query raises. A failed load (raised, timed out, table missing, no approved book tag)
+  caches what it fell back to, the last loaded list or the seed, for the lifetime, logs one
+  warning per outage, and is retried on the first turn after the lifetime.
+- An entry belongs to the database manager it was loaded from (`mcp.server.db_manager`,
+  held weakly); after `set_db_manager` swaps it, the entry is treated as absent.
+- The app lifespan starts the first load fire-and-forget (`style_tags.prime`) once the
+  shared manager is set; it never blocks or fails start-up.
+- Each successful load logs the number of approved tags rendered into the Analyst's prompt.
+
+**Consequences / residuals:**
+- **Staleness per instance:** an accepted or removed tag reaches each instance within about
+  the lifetime plus one load. Edits run in other processes (CLI, discriminator job) and
+  nothing invalidates the cache; `reset()` is process-local and only tests call it.
+  Instances are independent, so two instances can briefly tell the Analyst different lists.
+- **Seed fallback:** until the first load succeeds (cold start with the database slow or
+  down, or after a manager swap), the Analyst gets the seed list. The style tools still
+  accept any phrase and map it to the nearest tag, so the cost is precision, not failure.
+- **While the database is down:** turns use the last loaded list (or the seed) with no
+  delay once anything is cached; one load is attempted per lifetime per instance.
+- **Not bounded by the timeouts:** the connect, the wait for a pooled connection
+  (`pool_timeout`, SQLAlchemy's 30 s default) and the pool's pre-ping (`pool_pre_ping` runs on
+  checkout, before the `SET LOCAL`). Until those give up, the in-flight load holds
+  the single-flight slot, the stale list keeps being served and no new load starts; a
+  cold-start turn waits only its 2 s.
+- The Claude backend's sync `start_conversation` calls the blocking `refresh()`, which
+  returns the stale list at once when another caller holds the load; with nothing cached it
+  waits for the whole load (the query bounded by the timeouts, the connect not). That path
+  is the local CLI, not the web chat.
+- **Named limit, Claude command-line backend:** a conversation's options (including the
+  Analyst subagent's prompt) are built once, when it starts, so a long-lived conversation
+  keeps the tag list it began with and does not see a tag accepted mid-conversation. A new
+  conversation reads the cache again. The web chat rebuilds its agents every turn and is not
+  affected.
+- **Prompt files (ADR-096):** the Analyst's text is `prompt_files/analyst.md` with a
+  `{style_tags}` placeholder, so this change alters no prompt text and no prompt version:
+  only the value rendered into the placeholder moves from the seed's to the database's.
+- **Eval runs (ADR-095):** a measurement never runs on the seed fallback. `open_eval_conversation`
+  builds the runner itself, which skips the web path's `awarm`, so it first calls
+  `style_tags.load_strict()` (off the loop): the run database's vocabulary is loaded without
+  the 2 s bound and installed in the cache for the run's manager (`run_database` swaps
+  `mcp.server.db_manager`). A failed load, or one with no approved book tag, raises and the
+  step is recorded as failed. `run_suite` records the Analyst's text rendered from the template
+  database's vocabulary (`_template_vocabulary`, which applies the same no-approved-tag check
+  and raises), and a run database is a copy of the template, so the recorded and the received
+  text agree. The web path is unchanged.
+
+### ADR-095: The Librarian eval suite (part 1): scripted cases on throwaway local copies of a catalog snapshot, measured from MLflow traces, under spend caps that hold while a repeat runs (2026-12-15)
+
+**Context:**
+- GH #193, milestone 4. Changes to the Librarian's prompts, models or tools were judged by
+  hand on a few conversations. Part 1 builds a repeatable, scripted measurement of the chat
+  path as readers get it; judges, a hold-out set and config comparison are part 2
+  (design: `docs/superpowers/specs/2026-12-15-librarian-eval-suite-design.md`; plan:
+  `docs/superpowers/plans/2026-12-15-librarian-eval-part1.md`).
+- The binding rules: paid spend is never unrecorded; nothing naming a book, author or person
+  from the two consenting real readers reaches the terminal, the repo or CI; nothing the eval
+  does writes outside a local `eval_*` database; a scorer never passes when it could not
+  check; documents do not overclaim.
+
+**Decision:**
+- **What is measured.** `librarian-eval run` plays each case (`evals/cases/*.toml`) through
+  `chat.turn` (the web chat's own turn driver) and the app's own button handlers, once per
+  repeat, as one MLflow evaluation run per repeat with one trace per case. Code scorers
+  (`evals/scorers.py`), each pass / fail / not checkable: `no_already_read` (by work id, and
+  by normalised title for a duplicate work), `no_held_back` (dismissed or cooling fails; a
+  To Read book fails only on a `recommend` step that did not call `get_to_read_list`, since
+  the app may always present a list book), `includes_new`, `pick_count`, `presented`,
+  `tools_expected`, `constraints_to_search`, `constraints_in_picks`, `why_grounded` (the
+  reasons the model SENT, read from the presenting call's arguments and matched with the
+  app's own matcher; the stored reasons are pre-filtered by the app and always pass; a
+  cited title passes when it is in the reader's history or, since 2026-12-16, on their To
+  Read list, by the owner's rule that a saved book is a true reason),
+  `writes_expected` (works newly read, saved or dismissed), `no_note_leak`; two rates,
+  `refusal_rate` and `reasons_given`; and the measures `cost_and_speed` (per message step,
+  with `unpriced_model_calls` and `rerouted_model_calls`). Case fragments match at a word
+  start, `=word` as a whole word. `librarian-eval report` summarises runs: pass rates and
+  their spread across repeats, per tag, errored steps by kind, the models that answered,
+  persona overlap, and the failures (counts only for the real readers).
+- **Not yet measured.** `move` is distinguished only as picks / no picks (`presented`; `act`
+  is not judged). No judge reads the replies; there is no hold-out discipline and no
+  comparison of two configurations: part 2.
+- **Isolation.** `db snapshot` reads prod's catalog tables only (one read-only transaction,
+  `COPY (SELECT ...)`, never committed); `db restore` builds a local template
+  `eval_base_<date>` at prod's Alembic revision, loads it, migrates to head. Personas (and,
+  with the owner's consent, the two real readers, copied from prod by named columns) are
+  seeded into the template. Each repeat clones the template to its own `eval_run_*`
+  database; each case copies its reader to a fresh user. Dates are stored relative to the
+  template's `seeded_on` and moved forward by `today - seeded_on` at copy time, clamped to
+  the run's now. The enrichment queue is replaced by a recorder for the run (a real enqueue
+  would reach prod's Cloud Tasks queue).
+- **Tracing settings** (`evals/tracing.py`), each needed because it fails silently:
+  `MLFLOW_USE_DEFAULT_TRACER_PROVIDER=false` (MLflow joins the global OpenTelemetry provider
+  ADK's tracer reads), `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=SPAN_ONLY` (else
+  ADK records no tool arguments or results), `MLFLOW_GENAI_EVAL_SKIP_TRACE_VALIDATION=true`
+  (evaluate's pre-run is a paid turn and binds ADK's tracer to a no-op provider), Gemini
+  autolog off (duplicate model spans). Tracing is configured before ADK is imported; a
+  tracer bound earlier is refused. An after-model callback stamps each call's answering
+  model and search count on its agent span.
+- **Guard layers** (`evals/guard.py`): every database the eval writes must be named
+  `eval_*` on a local host with no redirecting URL parameter, checked again over the
+  connection (`current_database()`), and the server is fingerprinted for Cloud SQL (its
+  `cloudsql*` roles and settings) before any DDL, because the prod proxy's URL looks local.
+  The run database's managers hide bound parameters.
+- **Spend.** The estimate (`config.estimate_usd`, uncached, from one spike's averages) is
+  checked before a run against the run's cap (`max_usd`, never above $15 a comparison) and
+  the month's $60 in a local ledger (`~/.shelfwright-eval/spend.json`, locked per write).
+  Each repeat writes a pending ledger entry at its estimate before any case runs and settles
+  it at the measured cost (trace-measured tokens priced per `config.price_call`: at the
+  answering model when rerouted, cached input at the cached rate, an unpriced or unnamed
+  model at the dearest price, each Explorer call billed at least two searches); a killed
+  process leaves its estimate counted. Inside a repeat: ADK's model-call ceiling
+  (`ADK_MAX_LLM_CALLS = 60` in `baseline.toml`), a turn timeout (`turn_timeout_seconds`,
+  300), and a running measured total after which no new case starts. Between repeats the
+  budget is checked again. The usage table of each run database is compared with the traced
+  tokens per model; more than 5% above traced is warned about.
+- **Stop rules.** After a repeat is charged (its run id and cost on the terminal), the run
+  stops when a turn ran with no model call traced (tracing broken), when the repeat passed
+  its share of the caps, or when more than 20% of its message steps errored. Steps that
+  failed before a model call or whose trace could not be read are charged their estimate
+  and counted by kind. On Ctrl-C or an evaluate failure the terminal says how many cases
+  are under way and how long it will wait; they are asked to stop before their next step
+  and waited for (one turn timeout plus 60 s) before anything is restored, charged or
+  dropped. Each restoration (database managers and `DATABASE_URL`, the enrichment
+  stand-in, the run's settings, the run log's redirection) and the run database's drop
+  asks at that moment whether a case is in flight (`suite.InFlight`), whatever exception
+  is leaving: while one is, that thing is left in place. When the wait ends with cases in
+  flight, the terminal is told what is left in place before any bookkeeping, and the
+  command exits non-zero. Not guaranteed: the five checks are made one after another, so a
+  case that finishes between two of them leaves some things restored and others in place
+  (harmless: the process is exiting, and the operator drops the database with `db drop`);
+  the measured cost of cases that finish after the wait is not settled (the pending entry
+  stands in for it); and a third Ctrl-C after the cleanup ends interrupts the process's
+  final wait for those cases, killing them mid-turn.
+- **"Not checkable" never passes.** A scorer that could not check (an errored, inapplicable
+  or never-run step, a book whose tropes, styles or genres are unknown, a pick whose call is
+  not in the trace) returns None, reported apart from passes and fails.
+- **Terminal policy.** During `run` everything printed or logged goes to a private log file
+  (`~/.shelfwright-eval/logs/`, 0600 where the platform honours modes); the terminal shows
+  only `evals/terminal.py`'s lines, built from case ids, step numbers, run ids, counts,
+  dollars and exception type names.
+- **The To Read invariant's eval exemption**: the eval loaders (`evals/readers.py`) write
+  To Read rows directly when seeding or copying readers, outside the To Read service; the
+  invariant test exempts them.
+- **`WEB_FALLBACK_MODE` is pinned off** in `baseline.toml`: the fast pass's web fallback
+  makes direct `genai` calls outside any ADK span, so its spend would be untraced. Prod runs
+  it on, so where a reader asks for a book the catalog lacks, prod's Librarian may find it
+  by the web and the eval's cannot: the eval measures the catalog path only there.
+- Every run records its configuration, models, settings, ambient settings (`env.*`),
+  prompt versions and digests (ADR-096) with the prompt texts, git revision, snapshot,
+  case-set hash, seed date, template, persona and template-reader digests, prices digest and
+  a fingerprint of the Gemini key (never the key).
+
+**Alternatives considered:**
+- Running against the dev database or a shared eval database: rejected; cases would see
+  each other's writes and a mistake could reach real data.
+- Measuring cost from MLflow's trace-level token total: rejected; it missed calls in the
+  spike. Tokens are summed from the model spans.
+- A judge in part 1: deferred to part 2, after the scripted baseline exists.
+
+**Consequences / residuals:**
+- Follow-on connections are not re-probed: the guard checks a database when it is opened,
+  not every later connection from the pool (time of check to time of use); the server
+  fingerprint recognises Cloud SQL only.
+- `make_interval` moves timestamps by calendar days, which equals n x 24 hours only on a
+  server in UTC, as the local eval Postgres is.
+- A model span without usage counts as 0 tokens.
+- `no_held_back`'s dismissed and cooldown halves mostly re-check the app's own guard, which
+  refuses those books before they are presented.
+- Native output written to file descriptors 1 and 2 bypasses the run log (none is known on
+  the eval path).
+- The runner reads the open trace from MLflow's in-memory trace manager, an internal API;
+  an evicted trace errors the case's message steps (`trace_unreadable`).
+- The estimate comes from one spike's turn. The search count can undercount on Gemini 3
+  (uncited searches are left out of the grounding record); the floor of two searches per
+  Explorer call is an assumption to reconcile once against billing.
+- Embedding calls are paid and unpriced (the usage table shows them apart, with a chars/4
+  estimate).
+- Live catalog APIs (Hardcover, Google Books, Open Library) are called inline for
+  uncatalogued discoveries and write new works into the shared run database, so the cases
+  of one repeat are not fully independent.
+- Eval runs use the production Gemini key's project and share its quotas, its free search
+  tier and its search alert.
+- The model-call ceiling counts per ADK invocation: each nested sub-agent run has its own 60,
+  so one turn can exceed 60 calls in total. The turn timeout cannot cancel a tool already
+  running in a worker thread; such a step ends when the tool returns.
+- A run whose stopped cases outlive the wait leaves its run database and the process's
+  redirection in place; the operator drops the database with `librarian-eval db drop`.
+- The stop switch is set as the first statement of the wait. An interrupt that lands between
+  `evaluate` failing and that statement (a few bytecodes) could still let a worker that has
+  picked up a case, but is not yet admitted, start it after the cleanup. Press Ctrl-C once.
+- The "left in place" message names the terminal redirection, but the redirection is checked
+  again when the command exits and is restored if the case has finished by then.
+- `why_grounded` decides "accepted" per call, not per item: when one call sends the same book
+  twice and only one of the two is refused, the refused item's reasons are judged as well.
+  It errs towards failing.
+- Ledger reads are not locked: on Windows a read during another process's write can fail
+  (and make that write fail, leaving its `.tmp` file). Only one `librarian-eval` process
+  may run at a time.
+- Rows the clone clamps to the run's `now` all get that one timestamp, so their order falls
+  to the id tie-break; dates are clamped to the UTC date while the run's `today` is the local
+  date.
+- Pending ledger entries from earlier days are counted in the month's total but are not
+  listed as pending by `run` (only today's are).
+- Case fragments match at a word start (`=word` for a whole word). A word-start fragment
+  also accepts longer words that start the same way ("war" accepts "Warrior" and "Warm"),
+  and a whole-word one rejects plurals and compounds ("=war" rejects "Wars", "Warfare").
+
 ### ADR-096: The chat agents' prompts are versioned files in the style scout's format; the Librarian's two copies become one file rendered per backend (2026-12-15)
 
 Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval suite's ADR
@@ -4631,3 +5102,2610 @@ on another branch.
   transport, not scout prompts.
 - **Executed (part 2)**: the 46 golden cases and the store tests locally, plus the prompt,
   agent-services, Claude, scout and style unit tests; no model call. Full suite and image: CI.
+
+### ADR-097: A chat conversation goes dormant after 12 hours idle and can be continued until 7 days, judged from its newest message, with no stored flag (2026-12-16)
+
+Numbering: ADR-094 is taken by open PR #252 and ADR-095 is reserved for the eval suite (PR #253).
+
+**Context:**
+- GH #264: a reader had one chat thread until they pressed New chat, and every turn carried up
+  to 30 old messages. The owner specified (2026-12-15): idle under 12 hours, nothing changes;
+  12 hours to 7 days, chat opens blank with a way to continue the earlier conversation;
+  7 days or more, blank with nothing offered. The new conversation is created only when the
+  reader sends the first message in the blank chat, and the earlier one is never deleted.
+- `conversations.updated_at` does not record activity: nothing updates the row after it is
+  created (issue comment, 2026-12-16).
+
+**Decision:**
+- **Last activity** is the newest message's `created_at`, or the conversation's own
+  `created_at` when it has none. `updated_at` is not read.
+- **States** (`chat/transcript.conversation_state`, clock injected): idle `< dormant_after()`
+  active; `dormant_after() <= idle < resumable_for()` dormant; idle `>= resumable_for()`
+  expired. Settings: env `CHAT_DORMANT_AFTER_HOURS` (12) and `CHAT_RESUMABLE_DAYS` (7), read per
+  call, invalid or non-positive falls back to the default.
+- **No schema change.** Only the reader's MOST RECENT conversation is ever offered or
+  continued, so once a newer conversation exists every earlier one is out of reach; "can no
+  longer be resumed" needs no flag.
+- **`GET /api/conversations/current`** returns `{id, messages, resumable}`. Active: as before,
+  `resumable` null. Dormant (with messages): `id` null, `messages` [], `resumable` =
+  `{id, last_active_at, messages}` (the messages come with the offer, so Continue needs no
+  second request). Expired, or dormant with no messages: `id` null, `resumable` null. Opening
+  chat writes nothing except for a reader with no conversation at all, who gets one as before.
+- **`POST /api/chat`** takes an optional `conversation_id`: the conversation the client is
+  showing (after Continue, after New chat, or an active thread it loaded).
+  `transcript.continue_conversation` decides, at the moment the turn starts:
+  - the named conversation, if it is still the reader's most recent and not expired;
+  - the reader's most recent conversation, marked `moved`, if the named one is an older
+    conversation of the reader's own and the most recent is **active** (review F1, 2026-12-16:
+    otherwise two devices showing different threads, or a tab still on X after New chat in
+    another, started a new conversation on every alternate message);
+  - otherwise a new conversation (`started_new`). An unknown id or another reader's id always
+    lands here, beside an active conversation too: the id is only compared with the caller's
+    own rows.
+
+  Without `conversation_id` (the blank chat, and the eval runner)
+  `get_or_create_active_conversation` reuses the most recent only if it is active, else creates
+  one. The stream's first event is `conversation` `{id, started_new, moved}`, plus `messages`
+  (the thread before this turn, with book rows) when `moved`, so the client shows that thread
+  without a second request that could race the turn's own writes. If loading that thread
+  fails, the event still says `moved` but has no `messages` key, and the client shows this
+  exchange alone. A client that was showing a
+  thread shows: the moved-into thread plus this exchange (`moved`), or the new thread with only
+  this exchange (`started_new`).
+- **`plan_turn(user_id, *, continue_conversation=None)`**: the new argument is optional;
+  `run_turn` is unchanged. The Librarian is told nothing special on resume.
+- **The client** keeps the shown conversation's id and sends it with every message. The blank
+  chat shows a quiet "Continue your earlier chat · from yesterday" line at the top of the
+  thread (calendar days on the reader's clock); a reload before sending shows the offer again.
+  The offer is withdrawn when the stream's opening event arrives, not when Send is pressed: a
+  send refused before planning (the daily limit, the length limit) created nothing, so the
+  offer stands. A send lost to the network also leaves the offer up, though if the request
+  reached the server before the connection dropped the new conversation already exists; the
+  reader's next send from the offered thread then follows the moved rule. Continue moves
+  focus to the message box.
+- **New chat** is unchanged: it creates a conversation at once.
+
+**Alternatives considered:**
+- Touching `conversations.updated_at` on every turn: an extra write per turn, and the column's
+  history is already wrong for existing rows. Rejected for the message-time read.
+- A stored "closed" flag: needs a migration, and the most-recent rule already gives the
+  behaviour.
+- Showing the earlier messages above a divider in the blank chat: the lead engineer chose the
+  plain offer (owner to confirm).
+- Sending `conversation_id` only on the first message after Continue: an active thread left
+  open past 12 hours would then send its next message into a new conversation while the screen
+  showed the old one. Sending the shown id always keeps what the reader sees and where the
+  message lands the same.
+
+**Consequences / residuals:**
+- A turn that fails still leaves the conversation `plan_turn` chose; if that was a new one (the
+  blank chat's first message), it is now the most recent and the earlier conversation is no
+  longer offered, though no message was stored. Same as New chat today.
+- A blank-chat message sent while another tab has just made the most recent conversation
+  active again goes into that conversation (the no-id path reuses an active one), not a new
+  one; the reader sees only their turn until a reload.
+- An idle empty conversation is never offered (nothing to continue); the next message creates
+  another row beside it.
+- One extra `max(messages.created_at)` query per chat open and per turn, on the indexed
+  `messages.conversation_id`.
+- "Only the reader's most recent conversation" holds **at the moment the turn starts**.
+  `run_turn` stores both messages after the reply; a New chat pressed elsewhere in that window
+  makes them land in a conversation that is no longer the most recent (still the reader's own).
+- Two tabs both on the blank chat sending at the same moment create two conversations: nothing
+  locks between reading the most recent conversation and inserting a new one. The reader's
+  later messages then follow the moved rule above and converge on the newer one.
+
+### ADR-098: `present_recommendations` refuses a book finished less than 2 years ago ("already_read"), also when the pick is a duplicate work of it (2026-12-16)
+
+Numbering: ADR-097 is the highest on main when written; renumber if another PR lands first.
+
+**Context:**
+- Only the Librarian's instructions kept it from presenting a book the reader had just read
+  (GH #193 "Known gaps"). The eval rerun showed three recently read books still presented:
+  twice because `reader_asked` was set for a series the reader named, once because the catalog
+  holds a second work for the same book and the model presented that id.
+
+**Decision:**
+- The tool refuses a pick with reason `already_read` when `reread_eligibility` says the
+  latest finish is inside the window (so 730 days is refused, 731 is a re-read). It runs
+  after `pitches.block_reason` (dismissed and cooldown keep their reasons); `reader_asked`
+  skips it, and a To Read entry does not lift it.
+- "Finished" covers the pick's own work and any work with the same normalized title
+  (`_normalize`) that shares an author with it (`author_listed`). One query for all picks,
+  scoped to the reader; the latest finish across matches decides.
+- The Librarian prompt (version 3) and the `reader_asked` description say that naming a
+  series, an author or a genre is not naming the book.
+
+**Consequences / residuals (named limits):**
+- A duplicate work with no author rows is not refused (nothing to compare).
+- An initials-only spelling is not matched ("J. K. Rowling" against "Joanne Rowling").
+- A variant title is not matched ("Mercy of Gods" against "The Mercy of Gods", or a UK
+  against a US title).
+- The title join has no functional index. Fine at today's catalog size; revisit at about
+  100,000 works.
+- The duplicate works themselves are tracked in issue #285.
+- `reader_asked` cannot be verified by the tool; the wording is the only guard. (Superseded
+  by ADR-100: for a recent read the tool now checks that the reader wrote the title.)
+
+### ADR-099: A chat specialist's answer that fails its output schema becomes a short error result for the Librarian, not a failed turn (2026-12-16)
+
+Numbering: ADR-098 is the highest on main when written; renumber if another PR lands first.
+
+**Context:**
+- GH #279. ADK 2.14.1 enforces an `output_schema` only after the model answers. On the Gemini
+  API an agent with both tools and a schema gets ADK's `set_model_response` tool, which the
+  model may ignore and answer in prose. `LlmAgent.__maybe_save_output_to_state` then calls
+  `_schema_utils.validate_schema`, pydantic raises `ValidationError`, and it leaves the
+  Analyst's nested Runner, `AgentTool.run_async`, the Librarian's tool call and the turn. The
+  eval baseline saw 4 of 168 turns end this way.
+
+**Decision:**
+- The Librarian has an `on_tool_error_callback` (`services._specialist_schema_failure`). It acts
+  only when the tool is an `AgentTool` whose agent has an `output_schema` and the error is a
+  `ValidationError` raised from ADK's `validate_schema` frame for that very schema (read off
+  the traceback). It returns `{"error": "The <name> returned no result: its answer was not in
+  its required format. Carry on without it."}` and logs one warning naming the specialist, the
+  schema and the pydantic error kinds; never the request (the reader's words) or the prose.
+- Every other error returns None, so ADK re-raises the same object: tool errors, model errors,
+  a pydantic error from one of the specialist's own tools, `LlmCallsLimitExceededError` (the
+  eval matches it by class name), and cancellation (ADK ignores callback results for it).
+- Not chosen: enforcing the schema at the API. ADK sends a native `response_schema` with tools
+  only on Vertex (`gemini_output_schema_and_tools`); forcing it on the Gemini API means
+  overriding model capabilities and changes every Analyst request. Not chosen: a built-in
+  retry. It doubles the cost of each failure, and the Librarian, told the call failed, may call
+  the specialist again itself under the call ceiling.
+- No prompt change. librarian.md has no sentence about a specialist that fails; the closest are
+  "If nothing survives, recommend from internal candidates" (step 5) and the permission to run
+  several rounds. The error result itself says to carry on.
+
+**Consequences / residuals (named limits):**
+- Usage metering is unchanged: the failed answer was already metered by the plugin's
+  `after_model_callback` before ADK validated it.
+- The one-shot pipeline (`agents/pipeline.py`, used by `run_recommendation` and the CLI, not
+  the chat) runs the Analyst (`Targets`) and the Critic (`CriticVerdict`) as SequentialAgent
+  steps, not AgentTools, so no tool error callback sees them; a prose answer still ends that
+  run. Pinned by `test_one_shot_pipeline_critic_prose_still_ends_the_run`.
+- The traceback check depends on ADK's private `validate_schema` name and its `schema` local.
+  If ADK renames them the callback stops matching and the error propagates as before (the safe
+  direction); the tests would show it.
+- Today only the Analyst has a schema in the chat mesh; the callback covers any specialist
+  given one later.
+
+### ADR-100: A re-read is stated on the book's row from the reader's history, and `reader_asked` lifts "already_read" only when the reader wrote the book's title (2026-12-16)
+
+Numbering: ADR-099 is the highest on main when written; renumber if another PR lands first.
+
+**Context:**
+- GH #282. A book finished more than two years ago may be offered again, and the reader is to
+  be told it is a re-read. That lived only in the reply's wording ("[Re-read: last read
+  YYYY]"), which the Librarian often dropped: in the 2026-12-16 eval baseline it was the bulk
+  of the "already-read book offered as new" failures. The row showed nothing (its `state` is
+  the reader's To Read and verdict state, "finished" only for a book finished through the list).
+- After ADR-098 and a tighter prompt, the Librarian still set `reader_asked` when the reader
+  had only named a series ("What's the next Cradle book?") and presented volumes they had read.
+
+**Decision:**
+- One matcher, moved from `mcp/server.py` to `pitches.service`: `reread_eligibility`,
+  `completion_dates` (every finish of the work itself, or of a same-normalized-title work
+  sharing an author, in one query) and `latest_completions` (the latest of those).
+  `mcp.server` keeps `reread_eligibility` and `_latest_completions` as aliases.
+- Every chat row carries `finished_on`: the latest date the reader finished the book ON OR
+  BEFORE THE DAY IT WAS PITCHED (`suggested_at`'s UTC date). A book pitched, saved and then
+  finished was new when it was offered, so its row shows "Finished" and no mark; an import of
+  later reads does not mark old rows; a book read before the pitch and again after keeps the
+  earlier read's mark (all finishes are fetched, so the bound costs no query). It is judged
+  when the row is read, like the "because" line: no column, no migration.
+  `recommendations_for_turns` makes one history lookup for all rows of all turns; `rec_item`
+  takes the caller's history, makes one lookup when given none, and the verdict routes pass
+  `history={}` because they answer only the state. The row shows "Re-read · finished YYYY".
+- `present_recommendations` returns `re_read` and `finished_on` on every presented pick (the
+  pitch is made today, so the latest finish is the one before it), and its docstring tells the
+  Librarian to say so in the reply.
+- The eval's `Pick` records `reread_marked`; `no_already_read` passes an eligible re-read when
+  its row marked it. Records stored before the field (None) keep the tag-count rule. For new
+  records the scorer certifies the app's mark only, not the reply's wording: a reply calling a
+  marked re-read "new" passes. A reply check would be a separate scorer.
+- `reader_asked` on a pick the reader finished less than 2 years ago lifts the refusal only
+  when the reader wrote the book's title in this conversation:
+  - What the reader wrote: the running turn's message (handed to the tools through
+    `turn_context`, since it is stored only after the reply; never the app note) and their
+    messages among the newest `transcript.seed_limit()` messages of their own conversation
+    (the window the model is seeded with; one query, run only when a pick needs the check).
+  - The title (`title_match.names_title`), as whole words, folded as `fold_title` folds it but
+    with the reader's articles kept: in full or without trailing series parentheticals. A
+    title that is an article plus one word needs the article ("the road", not "road"). The
+    part before the first colon also counts when what follows is a generic subtitle ("a
+    novel", "a memoir", "a thriller", "stories", "or ...", "book/volume/part N"), or when it
+    is neither the title of another work sharing an author with the pick nor the series name
+    in the title's own numbered parenthetical. A head that is also the part before a
+    same-author work's colon is a series name and does not count, unless the title's own
+    subtitle is plain-generic ("a novel", "a memoir", "stories", "or ..."; a volume marker such
+    as "Book 2" is not).
+  - A match does not count when a series word follows it (book, books, series, saga, trilogy,
+    cycle, novels, universe, sequel, sequels, chronicles; a lone "s" skipped), or when the
+    reader wrote a longer title of another work sharing an author with the pick at that place
+    ("Dune Messiah" is not "Dune"). Those sibling titles come from one query per pick that
+    needs the check, at most 500.
+  - Otherwise the pick is refused as `already_read` with a message saying the reader has to
+    name the book. `reader_asked` on dismissed and cooldown holds is unchanged.
+- The Librarian prompt, version 4, says that for a book the reader finished recently only its
+  title, written by the reader, counts.
+
+**Consequences / residuals (named limits):**
+- A series named by its first book's title with no series word ("what's next in Red
+  Rising?") still names that book. So does a series name before a colon when the catalog has
+  no same-author work of that title and no numbered parenthetical ("Cradle" for "Cradle:
+  Unsouled"), and a head shared with another author's work ("Dune" for "Dune: House
+  Atreides", whose authors did not write "Dune").
+- An article and one word in ordinary prose still match ("on the road trip" names "The
+  Road"); a title that is a common word with no article ("It") is found in ordinary text.
+- Naming is not asking: a recent read mentioned in passing ("I loved Dune") lets
+  `reader_asked` through for it.
+- A book described without its title, or named by a short form not covered above, a
+  nickname, a translation, a misspelling or a possessive ("Dune's"), is refused; the message
+  lets the Librarian ask the reader to name it. A title written longer ago than the seed
+  window no longer counts.
+- Without a conversation (the CLI, the Claude backend today) only a turn message given to
+  `as_turn` counts, so there `reader_asked` cannot lift `already_read`.
+- The row's mark follows the same matcher, so ADR-098's residuals apply: a duplicate with no
+  author rows, an initials-only author spelling or a variant title is not marked. A book
+  pitched and finished on the same day is marked (the bound is the pitch's day, not its time):
+  history holds dates without times, so a same-day finish cannot be ordered against the pitch.
+  The date shown is always a real finish; the word "Re-read" is not quite true when that finish
+  came after the pitch (the same day, or the next local day west of UTC), and the rule accepts
+  that small overstatement rather than miss marks on genuine re-reads.
+- Time zones: the finish date is the reader's local date and the pitch day is the pitch's UTC
+  date. West of UTC, a book pitched in the local evening (already the next UTC day) and
+  finished the next local day is still marked; east of UTC, a book finished early in the local
+  day and pitched before the UTC date rolls over is not.
+- Known false refusals, each costing the reader one retry with the title: "the Dune book"
+  (the series-word rule reads it as the series), "The Hobbit" for "The Hobbit, or There and
+  Back Again" (a comma is not treated like a colon), and a CJK title written without the
+  spaces the catalog title has.
+- A book finished through the To Read list still shows the row state "Finished" with no Save,
+  even when it is offered again as a re-read (unchanged here).
+- The mark is in the chat row only; the To Read card and the app note do not show it.
+
+### ADR-101: The chat backend interface (stage 1 of the Claude backend): one request object, a lazy registry, ADK left unwrapped, and a conformance suite run on Gemini (2026-12-16)
+
+Numbering: ADR-098 and ADR-099 are on main and ADR-100 is taken by open PR #289, which merges
+first; renumber if the order changes.
+
+**Context:**
+- GH #189, stage 1 of `docs/superpowers/specs/2026-12-16-own-claude-key-design.md`. The design
+  adds a second chat provider (the Claude Messages API, on the reader's own key) behind the
+  turn the web chat and the eval already share (`chat/turn.run_turn`). Stage 1 puts only the
+  existing Gemini turn behind a provider-neutral interface and changes nothing a reader sees.
+
+**Decision:**
+- `chat/backend.py` holds the contract and imports only the standard library, so the eval and
+  `chat/` load no ADK: `Route` and `GEMINI_APP_ROUTE`, `TurnRequest`, the `ChatConversation`
+  and `ChatBackend` protocols, `Opener`, `ChatBackendError` with `ERROR_KINDS`, and the
+  registry (`get_chat_backend`, `open_backend`). The registry names a module and class and
+  imports them on first use; an unknown provider raises `ValueError("unknown chat provider
+  ...")`.
+- The opener receives one `TurnRequest` (user, session, history, `on_event`, route) instead of
+  four keywords, and a backend's `open` is an opener. `plan_turn` fixes the route to
+  `GEMINI_APP_ROUTE` until routing exists (#190); `run_turn` builds the request.
+- `agents/gemini_chat.py` is the `gemini` backend. ADK is not wrapped: it raises what it
+  raises today, and the eval's call-ceiling rule still matches ADK's class by name.
+  `api/main.py` imports the module at startup so ADK loads at deploy, not on the first turn.
+- `agents/tool_registry.py` lists each agent's tools a second time as plain data (no ADK).
+  `services.py` is unchanged, so `test_tool_registry.py` compares the two tool by tool against
+  live ADK. A later PR makes ADK read this list.
+- The conformance suite (`test/unit/chat_conformance.py`, `conformance_gemini.py`,
+  `test_chat_backend_conformance.py`) is appendix H of the design: one test per item, taking
+  a `harness` fixture parametrized over `HARNESSES`. A harness turns neutral script steps
+  (`Reply`, `CallTools`, `Fail`, `BLOCK`, `FOREVER`) into its fake model; stage 2 adds
+  `conformance_claude.py`. Stage 1 beyond the brief's sketch: the harness also exposes
+  `route`, its `rows`, `stored` and `tool_seen` recorders, and `rendezvous_tool_calls`, which
+  makes two overlapping turns wait for each other at their tool calls so the concurrency test
+  is deterministic instead of depending on thread timing.
+- The golden tests (`test_gemini_turn_golden.py`, `test_adk_mesh_declarations.py` with its
+  snapshot, `adk_scripted.py`) pin the live Gemini path. They are never edited to make a
+  refactor pass; a PR that deliberately changes a prompt or a tool declaration regenerates the
+  snapshot in that same PR.
+
+**Relation to `agents/backends/` and `AGENT_BACKEND` (ADR-045):**
+- That older, synchronous abstraction serves the one-shot pipeline and the command-line chat.
+  It is not on the web chat's or the eval's path and stays as it is. The new interface serves
+  only the turn seam; its `gemini` backend reuses `runtime.astart_conversation`, the function
+  `ADKBackend.start_conversation` also reaches. The two share no names.
+- From stage 2 the word `claude` means two things: `AGENT_BACKEND=claude` (the Claude Agent
+  SDK, on the owner's subscription, command line only) and the chat provider `claude` (the
+  Messages API). Retiring the old abstraction is a later decision.
+
+**Consequences / residuals (named limits):**
+- The suite proves the Gemini backend meets appendix H on a scripted model. It does not prove
+  anything about the real Gemini API, and it checks what the model is sent only where it says
+  so: item 2 checks that each agent's instruction contains its prompt text (the golden tests
+  pin the exact digest), and item 1 compares tool names, descriptions and required fields, not
+  parameter types. Stage 2's schema generator must test types against the snapshot itself.
+- Item 11 (no secret in a provider failure) is skipped because Gemini is handed no credential
+  in this arc; item 12 (spans to eval records) is skipped here because it needs its own
+  process and is run by `test_evals_runner.py::test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps`.
+  Neither is proven by this suite on any backend yet. Each skip is followed by `pytest.fail`,
+  and a test proves a harness that does not meet the skip condition fails both items, so the
+  first backend handed a credential, or not named `gemini`, cannot pass them with an empty body. No item is `xfail`: items 1 to 10 and 13
+  passed on Gemini, including item 5 with a history that starts with an assistant message and
+  item 10.
+- Item 9 passes with ADK's own `LlmCallsLimitExceededError` classified by name: the interface's
+  `ChatBackendError` is defined but nothing raises it in stage 1.
+- Item 10 asserts no further model call and exactly one `close` after the turn is cancelled
+  and the loop has yielded ten times. It does not show that a tool already running in a worker
+  thread stops.
+- The concurrency test opens a fresh backend per turn (as `run_turn` callers do); it proves two
+  readers' turns keep their own context and rows, not that one backend instance is safe to
+  share. The fake model's scripts are module state in `adk_scripted`, so the suite cannot run
+  its tests in parallel inside one process.
+- Still Gemini-shaped: `GeminiChatBackend(build_runner=...)` leaves the style-tag vocabulary
+  to the caller (the eval loads it strictly; a second caller must too, or its Analyst runs on
+  the seed tags); the eval checks the vocabulary before the adapter checks the route;
+  `EvalConfig.backend` is still `"adk"`; `LibrarianConversation.close`'s docstring still cites
+  `BackendConversation`.
+- Smaller deferred items: `ERROR_KINDS` repeats the `ErrorKind` literal by hand (a test guards
+  drift); `ChatBackendError` does not survive pickling; `ParameterSpec.annotation` can be a
+  string annotation (stage 2 resolves it with `typing.get_type_hints`); the tool-registry
+  comparison's agent list is fixed in the test.
+- Executed locally with the database unreachable: the conformance suite, the chat, Gemini
+  backend, golden, snapshot, tool-registry and eval-runner unit tests. CI is the gate for the
+  full unit suite and for the `db_integration` fakes, which patch the opener seam.
+- Notes for stage 2:
+  - The registry imports a provider lazily. A second backend must be imported eagerly at web
+    startup, as `gemini_chat` is in `api/main.py`, or its SDK import lands on the event loop on a
+    cold instance's first turn.
+  - Build a `ChatBackendError` outside the `except` block, or coerce an unknown kind: a
+    constructor that raises inside `except SdkError:` chains the SDK exception as `__context__`.
+  - The suite is Gemini-shaped in places: item 5 asserts ADK's one `(role, [text])` entry per
+    stored message; the recorders live in the ADK-importing `adk_scripted.py` and `record_tool`
+    patches `agents.services`; item 3 does not prove two same-step calls overlapped. A Claude
+    harness needs its own recorders and an expectation hook, not a weakened Gemini assertion.
+  - A bad or mis-cased route raises a bare `ValueError` inside `run_turn` today (a generic SSE
+    error, nothing left open). Classify it as `ChatBackendError` once routing exists (#190).
+  - `TurnRequest.history` is reader text and is left out of `repr`; `Route` carries only the
+    provider and key source today. A route that carries a key must not be `repr`'d into a log
+    line (`GeminiChatBackend` formats the route into a `ValueError` that `sse_turn` logs).
+
+### ADR-102: The eval's hold-out grader runs against a variant of the template reader made at seeding, without their 10 most recently finished favourites (2026-12-16)
+
+**Context:**
+- The eval design (section 5) asks whether the Librarian brings back books a reader is known
+  to love: hide a reader's recent favourites, ask for recommendations, and see whether they,
+  or books like them, come back. The template readers (personas and the two consenting real
+  readers) live in the local `eval_base_*` template; each case runs as a copy of one.
+
+**Decision:**
+- `librarian-eval readers holdout` (`evals/holdout.py::make_holdout_reader`) copies a template
+  reader `template_email(key)` to `template_email(key + "__holdout")` inside the template,
+  once, in one transaction. Held out: the `HOLDOUT_COUNT = 10` works whose latest RATED read
+  is rated `>= HOLDOUT_MIN_RATING = 4` (the app treats a reader's latest rating as their
+  verdict, so a book re-rated low is not a favourite), ordered by the latest finish among
+  rated reads, newest first (an unrated recent re-read does not move an old favourite up),
+  ties broken by work id. Every read of those works is left out of the variant (older and
+  unrated reads too), and so are its To Read and pitch rows for them, so the list and the
+  cooldown cannot hide them.
+- The variant's copied rows carry no free text that could name a book: `suggestions.
+  because_title`, `justification` and `context`, and `reading_history.user_notes`, are
+  written as NULL (`SCRUBBED_COLUMNS`; every other text column of the copied tables is a
+  closed set, named in `KEPT_TEXT_COLUMNS`, and a unit test fails on an undecided one). A
+  kept pitch's reason often names a book the reader loved ("if you loved X"), and
+  `get_to_read_list` and `recall_pitches` show it to the model; a held-out title arriving that
+  way would inflate what the grader measures, by an amount that depends on the configuration.
+  The scrub is structural (every copied row), never text matching. So the variant also differs
+  from the reader in this: its pitch reasons and notes are blank. Fewer than 10 qualifying works: what there is is held out and
+  counted; none: refused. The held-out ids go to `eval_manifest` as `holdout.<key>` =
+  `{"work_ids": [...], "min_rating": 4, "rule": 1}` (`rule` is `HOLDOUT_RULE`, the selection rule's
+  version; the grader refuses a manifest of another rule and reads one without the key as rule 1,
+  since every variant made before the key existed was made under the current rule). Output, log
+  lines and errors carry keys and counts.
+- The original is only read. Which tables to copy is decided from the ORM (`user_owned_tables`:
+  a `user_id` column or a foreign key to `users`, directly or through a parent): every user-owned table is either copied (`suggestions`, `to_read`,
+  `reading_history`) or skipped by name with its reason (`conversations`, `messages`, `usage`,
+  `user_credentials`, `user_libraries`, `import_jobs`, `import_rows`); an undecided table
+  refuses the copy and fails a unit test. A reader with rows in a skipped table is refused.
+- A case with `holdout = true` runs as a copy of the variant; the held works and their
+  approved tropes are read from the run database when the case starts (`HoldoutTruth` on
+  `CaseRecord.holdout`). A hold-out case whose reader has no variant is refused before any
+  case runs or anything is charged.
+- Three code scorers: `holdout_in_candidates`, `holdout_presented` and `holdout_closeness`
+  (the mean over presented picks with tropes of each pick's best trope Jaccard with a held-out
+  work). Not checkable on records without hold-out truth, so the stored baseline is unaffected.
+
+**Consequences / residuals (named limits):**
+- Absolute numbers will be low on a large catalog; the grader is for comparing configurations
+  on the same case set and template, not a quality score on its own.
+- Duplicate works of one book (same title, a shared author; issue #285) are not handled: a
+  duplicate of a held-out book left in the variant's history makes presenting the held-out
+  book a re-read to the app, and the grader still counts it as presented.
+- A variant is never re-rolled: changing the selection rule means rebuilding the template.
+- `holdout_in_candidates` is not checkable, rather than failed, when a search result could not
+  be read; `holdout_presented` matches by work id only.
+
+### ADR-103: Behind `CHAT_READER_PROFILE`, the Analyst reads one rating-aware reader profile in place of the trope preference list; the switch is off by default (2026-12-24)
+
+Numbering: ADR-101 is the highest on main when written and ADR-102 is taken by open PR #290
+(eval part 2); renumber if the order changes.
+
+**Context:**
+- GH #258. The Analyst's taste tool, `get_user_trope_preferences`, counts books read and never
+  reads `reading_history.user_rating`: a reader who read twelve books of a kind and rated them
+  two stars is told to "prefer" that kind. The genres and style tags the Analysis page shows
+  reach no chat agent. The design (owner-approved 2026-12-24, PR #298:
+  `docs/superpowers/specs/2026-12-23-ratings-and-profile-in-picks-design.md`) settles the rule;
+  this ADR records what was built and what was left.
+
+**Decision:**
+- **One ranked list.** A trope's score is (the reader's share of books with it / the catalog's
+  share, add-one smoothed: today's `_lift_ranked`) x (the average, over its books, of rating /
+  baseline). The baseline is the average rating of the reader's 50 most recently finished
+  books with each unrated one counted as 3 (all books if fewer). An unrated book counts x 1.
+  Tropes on two or more books come first, single-book tropes after. A low average only moves
+  a trope down; nothing is removed because of a rating. Each entry shows `books`, `liked`
+  (rated at least half a star above the baseline, or 5 stars when the baseline is below 5)
+  and `rated_low` (half a star below, or 1 star when the baseline is above 1). The ends of
+  the scale were added after review: with a baseline above 4.5 no rating is half a star above
+  it, so nothing could be liked while every 4 was rated low. A reader who gives every book
+  the same rating still has 0 and 0 everywhere, since that rating is their baseline.
+- **Style tags go through the same function**, over the reader's style-tagged books and with
+  no catalog comparison. For each of the eight scales the tool names the tag holding the most
+  rating-weighted share, only when that is at least half the scale's weight, on five or more
+  books, and not tied for the lead. Up to 8 other tags (the fields the Analysis style cloud
+  counts; the kind-of-humor field is left out as it is there), each on five or more books.
+  Genres are plain counts, each book once.
+- **Where it lives.** `reader_profile/ranking.py` is the arithmetic, pure. `reader_profile/
+  reads.py` is five column-explicit statements plus `style_vocab.reads.work_style_tags`; each
+  book counts once, at its latest read, rated as on its latest rated read. The tool is
+  `mcp.server.get_reader_profile`: no arguments, names and counts only (no title, author or
+  date), at most 15 tropes, 6 genres and 8 style tags, and at most 2,400 characters as JSON
+  (lowest-ranked entries dropped from the longest list first). It embeds nothing and calls no
+  model. A failed read returns `{"error": ...}` and logs the exception's class only.
+- **The switch.** `agents/switches.py` reads `CHAT_READER_PROFILE` when the Analyst is built;
+  only the word `on` switches it on. On: the Analyst's one tool is `get_reader_profile` and its
+  instruction is the new prompt file `analyst_profile.md` (version 1: `analyst.md` with its tool
+  line replaced by the design's Appendix B). Off, which is the default and what production
+  runs: the mesh is built as before, pinned by the unchanged declaration snapshot.
+  `tool_registry.agent_tools()` follows the switch; `AGENT_TOOLS` stays the switched-off mesh.
+  `chat_prompt_versions()` always lists both Analyst texts.
+- The Librarian's instruction and tools do not change. The command-line Claude backend keeps
+  the old tool and text. No migration, no dependency, no frontend change.
+- Builder's choices the design left open: the window is 50; books sharing a finish date at
+  the window's edge are taken in the order of their ids (stable, arbitrary); two rated reads
+  of one book on one date give the higher rating; the rating counts as a plain ratio with no
+  ceiling; a name longer than 80 characters is left out of the profile; an empty style section
+  keeps its three keys (`books_tagged`, `usual`, `tags`).
+- Three points of Appendix B are reworded after review on PR #316, so the prompt file differs
+  from the design's text there:
+  - It told the Analyst to build targets "from entries near the top with more liked than
+    rated_low", which leaves a reader who rates nothing (every count 0) no trope to build
+    from. The prompt now prefers such entries and says an entry with both counts 0 is
+    unrated, not disliked.
+  - It ruled out every entry "with more rated_low than liked". One 1-star book among thirty
+    unrated ones gives `liked 0, rated_low 1`, so the instruction cut a trope whose score had
+    kept 98%: the design's anti-goal "one low rating sinks a trope the reader has read many
+    times", brought back by wording. The rule is now proportional: an entry is a dislike only
+    when rated_low is more than liked AND about half of its books or more.
+  - Its `reads_only` point said the reader had rated too few books to show dislikes, which
+    contradicted that rule for the entries that do carry ratings.
+
+**Consequences / residuals (named limits):**
+- Nothing changes for readers until the switch is set, and it is not to be set in production
+  before the eval comparison meets the owner's pass mark. The eval's side (the setting in its
+  known settings and chat switches, `get_reader_profile` in the case format's tool names, the
+  new personas and cases, the candidate configuration) is not in this change: it builds on
+  PR #290. Until then `test_known_tool_names_match_the_mesh_building_code` states the gap.
+- The one-shot pipeline builds the same `AnalystAgent`, so the switch moves its Analyst too.
+- `get_reader_profile` is registered with `@mcp.tool()` like every tool function in
+  `mcp/server.py`, so the standalone MCP server (`python -m agentic_librarian.mcp.server`,
+  not part of the web app) lists it whatever the switch says. That is harmless: it takes no
+  argument, reads only the rows of the user in context, and raises when there is none
+  (ADR-048), exactly as `get_user_trope_preferences` does there today.
+- The 80-character name filter removes nothing today: a read-only count in prod on
+  2026-12-24 (run by the main session, not by this change's author) found 879 approved tropes,
+  the longest name 73 characters, none over 80. It is kept as a guard for the size cap, and it
+  also keeps an over-long scale tag from being named as a usual tag.
+- A run's prompt record (`chat_prompt_versions`) lists both Analyst texts and does not say
+  which one the Analyst was given. The eval records the switch only when a configuration's
+  `[settings]` carries it; until `CHAT_READER_PROFILE` is among the eval's ambient settings, a
+  switch set in the operator's shell or `.env` would run the profile Analyst unrecorded. (It
+  is among them since ADR-108, and such a run is refused when started as `librarian-eval`.)
+- A failed read is logged with the exception's class and the module and line of the frame
+  that raised it, never its message or arguments.
+- Style tags are not compared with the catalog. The design asked for a count of how the tags
+  spread over the tagged catalog first; that query was not run. A tag most books carry will
+  rank high for every reader with enough tagged books.
+- The profile cannot say "this reader liked nothing": ratings are read against each other. The
+  baseline follows the last 50 books, so an old rating is measured against today's baseline.
+- The chat's style summary can differ from the Analysis page, which counts what was read and
+  ignores ratings (tropes already differ the same way, #257). The page is unchanged and still
+  counts a re-read twice.
+- The statements run one after another under READ COMMITTED; a book logged between two of
+  them is left out of that call's profile.
+- The size cap counts characters of the profile as JSON text, not tokens, and not what a
+  backend's own serialisation adds.
+- Executed locally with the database unreachable: the pure functions (the design's worked
+  examples, and the guarantee that no ratings or equal ratings give today's order with
+  single-book tropes last, on 40 generated histories), the statements compiled for Postgres
+  and inspected, the tool's failure behaviour, and scripted turns in both switch positions.
+  The statements execute only in CI (`test_reader_profile_db.py`, `test_user_isolation.py`).
+  No model was called: whether the Analyst reads the counts as intended is the eval's question.
+
+### ADR-104: A book's series and positions are stored in `series` and `work_series`; one module writes them; a disagreement between the title's label and Hardcover is settled two-of-three with Open Library (2026-12-24)
+
+Numbering: ADR-103 (PR #316) is the highest on main when written; draft PR #290 holds
+ADR-102. Renumber if another PR lands first.
+
+**Context:**
+- GH #300, slice 1 ("store it"), first PR. Design: `docs/superpowers/specs/2026-12-23-series-and-position-design.md`
+  (PR #302; the owner's ten decisions are its "Settled (2026-12-24)" list and are not re-opened here).
+- The catalog did not know which series a book is in. The Hardcover scout fetched series
+  names and one position with every search, used them in the record guard, and dropped them.
+- Checked live on 2026-12-24, before any code (counts are requests made; catalog data only):
+  - Hardcover (31 requests): `book_series { position details featured compilation series { id
+    name books_count primary_books_count is_completed canonical_id canonical { ... } } }`
+    works inside the scout's own by-id book request. Positions are not always whole (0.1,
+    1.2, 6.5 seen). A book can be linked to a series AND to its duplicate row ("Queen's
+    Peril"). A `canonical_id` can point at a series Hardcover does not return, on a row whose
+    state is "active" ("The Perfect Marriage", 132709 -> 404820). The series-side request
+    (a series' books, each with its other series) works, but returns every duplicate book
+    record (44 links for City Watch's 8 positions; Discworld's list is cut at any limit below
+    its size), so the later "order matters" rule must filter merged duplicates
+    (`book.canonical_id IS NULL`) and compilations, as Hardcover's own guide does.
+  - Google Books (11 requests, the app's key): no series field on any of about 30 volumes, in
+    the search or the single-volume answer, with or without `projection=full`. It is not a
+    source for series and is not asked.
+  - Open Library (37 requests, no key): the SEARCH returns the work's series link when asked
+    (`series_key`, `series_name`, `series_position`), and the EDITIONS the scout already
+    fetches carry free-text series ("The Empyrean (#1)", "Cradle, Volume 1", "Ender (5)",
+    and junk such as "Painted Edges Paperback"). So two of its three shapes arrive in requests
+    the scout already makes; only the third (the work's `series:` subjects) needs a request.
+
+**Decision:**
+- Migration `e1f2a3b4c5d6` (additive): `series` (one row per series: `name`, `match_key`,
+  `alias_keys`, `hardcover_series_id` unique when set, `main_books_count`, and the `order_*`
+  columns nothing writes yet) and `work_series` (primary key (work, series); `position` and
+  `position_end` as `numeric(7,2)`, `position_text`, `is_compilation`, `source`,
+  `agreed_with`). Neither foreign key has an ON DELETE action. No existing table changes. No
+  relationship from `Work` (or any existing model) points at them.
+- `series/service.py` is the ONLY writer. A write is a pure plan (`plan_writes`: create a
+  series, adopt an id-less row, add a link, upgrade a label link) executed with explicit-column
+  statements. Identity: a Hardcover series id; without one, the folded name (`series_key`:
+  `fold_title`, then one trailing word of series/saga/trilogy/duology/quartet/cycle/books/novels
+  dropped) INSIDE one author's books. A Hardcover series adopts the author's id-less row of
+  the same key. Names never match across authors. Before reading, the writer takes an
+  advisory lock per key (namespace 300, sorted); the unique Hardcover id is the backstop.
+- The Hardcover scout asks for every series link in its book request and returns all of them
+  (`series_links`); a link to a duplicate row is given as its canonical series only when the
+  canonical series came back. A refused book request is retried without its series part
+  first; for an audiobook, if that fails too the audio part was the cause, and the request
+  goes out without the audio part and WITH the series part, so a refused audio field does not
+  cost the book its series. Cost: a non-audio request is sent at most twice, an audiobook
+  request at most four times (both parts; without series; without audio; plain), where it was
+  once and twice before. Amended 2026-12-24 (GH #304): the request has a third optional
+  part, the editions with no language. A refused request drops that part first and never
+  asks for it again, so a change to it at Hardcover costs neither the series nor the audio
+  part. The other side of that: a refused series or audio part now also costs the
+  unlabelled editions of that request. Book requests sent, by what Hardcover refuses:
+  nothing, 1; the unlabelled part, 2; the series part, 3; the audio part, 4; everything, 3
+  for a non-audio request and 5 for an audiobook.
+  The Open Library scout returns `open_library_series` (the work's
+  link, and its editions' series text from editions that are the book itself; `editions` is
+  None when the editions request failed, which is never read as "no edition names a series").
+  The merge keeps both from accepted records only.
+- The fast pass (`two_phase._plan_series`, no session open) compares each entry of the title's
+  label (`title_match.series_label_entries`) with Hardcover's links (`series/compare.py`). A
+  disagreement is "another position" or "another series". Open Library is then the third
+  source and two of three decide; when no two agree, or Open Library gave no answer, NOTHING
+  is stored for the book (for the disputed series only, when another entry of the label
+  agrees) and a warning counts the open disputes. With no label, Hardcover's links are stored;
+  with no Hardcover answer (no record, or a record with no series), the label's.
+  - Open Library's claims are its work link; its editions' text when the work has no link or
+    the link gives no position; and the work's subjects, fetched (one request) only for
+    "another series" and only when no claim is about the label's series or one of
+    Hardcover's. Never for "another position": a subject cannot settle one.
+  - When Hardcover lists several series under the label's key ("Mistborn" and "The Mistborn
+    Saga") and Open Library backs the LABEL's position, no two agree: that is the one outcome
+    that rewrites Hardcover's links, and nothing tells which of them to rewrite. When it
+    backs one of Hardcover's positions the label is outvoted as usual and all of Hardcover's
+    links are stored as given.
+  - In an "another series" dispute Open Library sides with Hardcover when it names one of
+    Hardcover's series "at Hardcover's position, when it gives one" (the design's table):
+    named at another position it agrees with neither, and nothing is stored. When Hardcover's
+    link or the claim has no position, the series alone counts, also for a link Hardcover
+    marks as a compilation with no position. The label's side must be backed in its place,
+    since its entry would be stored as settled.
+  - "No position" is not agreement about the kind of volume, in either direction. Hardcover
+    listing the series as a compilation with no position disputes a single-volume label; and
+    a label "#1-3" disputes a Hardcover link that has no position and is not marked a
+    compilation. With Open Library silent on such a dispute the book gets NO links, Hardcover's
+    undisputed ones included (unless another entry of the label agrees).
+  - `source` on a stored link says who gave its PLACE. When Hardcover lists the series with
+    no position and the label supplies it (or supplies the end of a compilation's range), the
+    link is stored with source `title_label` and Hardcover's series id: the smallest change
+    that makes the row true. A later Hardcover answer at the same place then upgrades it like
+    any unsettled label link.
+- Persist flushes the book's own rows, then writes the planned links last inside a SAVEPOINT;
+  nothing the WRITER raises fails the add (an `SAWarning` excepted, and a failed flush is the
+  book's own error). The writer also checks that the tables exist and skips with a warning.
+- Works merge (`etl/series_link_merge.py`): a loser's link moves to the survivor, or one of
+  the two links to a shared series is kept and the other deleted. A link the operator wrote
+  or a second source settled is never deleted in favour of a weaker one; else the link with a
+  position is kept; else the stronger (`service.link_rank`: operator, settled, Hardcover,
+  label), and between equals the survivor's. Each operation is a token of the reviewed
+  report that carries both links as they are (place, source, who agreed), the report line
+  prints them, and the apply re-decides and refuses on a difference. Two works at different
+  places of one series are listed under `works_conflict_blocked` and never merged, promoted
+  pair or not. The token block is `v3`.
+- `record_guard.strip_labels` collapses whitespace and skips titles over 500 characters
+  before its patterns run (a long run of spaces took seconds per call, and the new edition
+  check calls it per edition).
+- Rollout: migrate, then merge (ADR-058; `docs/runbooks/series-store-rollout.md`).
+
+**Departures from the design, each the smallest that fit what the live checks showed:**
+- Open Library's opinion comes from the scout's own search and editions; the only added
+  request is the work record, and only when a label names another series AND no claim of the
+  record bears on it. The series record (`/series/OL...json`) is never fetched: the search
+  gives the name.
+- Edition text is read from every edition that is the book itself (the scout's title and
+  language rule, any medium), not only the one chosen for its ISBN.
+- A `canonical_id` is followed only when the canonical series is returned.
+- When Open Library names BOTH the label's series and one of Hardcover's, both are stored
+  (the design's table has no such row); when its editions give both disputed positions, no
+  two agree.
+- Open Library gives one number per claim, so it corroborates a single volume only: a range
+  ("#1-3") or a compilation on either side is never stored as settled on its strength. A
+  single volume and a compilation are different places whether or not the compilation's
+  range can be read, and whether or not it has a position at all: "no position" is not
+  agreement about the kind of volume, in the vote and in the works merge alike (PR #317
+  review, three findings).
+- The works merge has a third operation (replace), and decides which of two links to keep by
+  their source as well as their position.
+
+**Not in this PR (the rest of slice 1):** the backfill tool and its reports (existing works
+have no links until it runs), merging two series rows, the "order matters" decision (data
+rule, scout question, owner's ruling), any reader-facing or Librarian change, bare titles.
+
+**Consequences / residuals (named limits):**
+- Only a book ADDED by the fast pass gets links (also one the web-search fallback found).
+  The deep pass, the format-completion pass and the Dagster ETL plan none; a lookup that
+  finds an existing work writes nothing.
+- Hardcover is trusted where there is no label to check it against: every chat lookup.
+- A Hardcover record with no series reads as "no answer", so a book it wrongly lists none
+  for, asked for with a bare title, gets no link and nothing flags it.
+- "No two agree" and "not settled" books have no series until the backfill; the only record
+  of them is a log line. How common they are is not measured.
+- Open Library's free text is matched by key only: a sub-series' short name in a label
+  ("City Watch") does not match Hardcover's long one and goes to the vote; "A Discworld
+  novel" matches nothing. A subject never settles a position.
+- The vote's remaining blind spots all store nothing rather than something wrong: a position
+  dispute where Open Library gives the series without a position anywhere; several Hardcover
+  series under one key when the label's position is the one backed; editions that give both
+  disputed positions; a failed subjects request (not settled); a failed editions request
+  when the work has no link (not settled). When the work HAS a link and it gives no position,
+  a failed editions request is not seen as a failure: Open Library has answered, with a
+  series and no position, so a position dispute is logged `no_two_agree`, not `not_settled`.
+- A link whose place the label supplied carries Hardcover's series id and source
+  `title_label`: a reader of `source` alone cannot tell it from a link of a book Hardcover
+  does not know. `hardcover_series_id` on its series row is what tells them apart.
+- In a works merge, a protected link with NO position is kept over a weaker link that has
+  one, and the position goes with the deleted link (shown in the report line). The rule is
+  on the rank, so it holds for an operator's link and for a settled one (`agreed_with` set);
+  the writer cannot produce an unplaced settled link today, so in practice it is the
+  operator's. A replace keeps the loser's row, so the kept link carries the loser's
+  `created_at`.
+- A works merge is also blocked by a compilation beside a single volume of one series when
+  one of the two links has no position; the conflict line says that, not "different positions".
+- A series row's name and size are as of its first write. Two id-less rows can be made for
+  one series under names that fold to different keys; an adoption that changes a row's key is
+  not serialized against a creator using the old key. An adoption that meets the Hardcover id
+  on another row (two writers saw one series under two names) links the book to that row and
+  leaves the id-less row as a second row for the series (PR #317 review).
+- An `SAWarning` raised while the links are written is not swallowed with the other failures:
+  the suite turns it into an error on purpose.
+- A stored position is never changed by a later answer, right or wrong, and nothing here
+  records the difference.
+- A wrong link blocks a works merge that is right, even for a pair the operator promoted,
+  and until the backfill tool ships a reviewed link-correction operation only a hand-written
+  statement corrects a link. That operation must exist before the backfill populates links.
+- The rollout runbook has not been rehearsed: none of its steps was executed (it says so
+  and lists them).
+- A works-merge report written before this change is refused; a works merge after it must
+  run from a checkout that has it.
+- Hardcover's `primary_books_count` is stored as given (1 for a 127-book list was seen).
+- Executed locally: the unit tests named in the PR (pure rules, compiled SQL, scouts replayed
+  on answers recorded live, the session probe). NOT executed locally: every `db_integration`
+  test and the migration chain; CI is the gate for them.
+
+### ADR-105: Existing works get their series links from a reviewed backfill that asks under every Author credit and keeps its answers; one link is corrected through the same gate (2026-12-24)
+
+Numbering: ADR-104 (PR #317) is the highest on main when written; draft PR #290 holds
+ADR-102, and PR #318 amends existing ADRs and adds none. Renumber if another PR lands first.
+
+**Context:**
+- GH #300, slice 1, second PR. Design: `docs/superpowers/specs/2026-12-23-series-and-position-design.md`,
+  "The backfill" (its "Settled (2026-12-24)" decisions are not re-opened here).
+- After PR #317 only a book that is ADDED gets series links. Prod's 1,175 works have none,
+  and both tables are empty.
+- ADR-104 left one thing owed before links are populated: two works at different positions
+  of one series are never merged, promoted pair or not, and only a hand-written statement
+  could correct a wrong link.
+- The write path has just looked a book up under the author the reader gave. A backfill
+  starts from a stored title and the work's Author credits, and a wrong match writes
+  another book's series. GH #304's canary showed what an arbitrary first credit does: a
+  publisher credited as Author made the guard refuse the right record.
+- Hardcover's documented limits, read through Context7 on 2026-12-24 (not measured): 60
+  requests a minute, burst 10, 5,000 a day on the free plan; a 429 once the day is used up.
+  The operator's key is the app's own, so the day's allowance is shared with production.
+
+**Decision:**
+- `etl/series_backfill.py` (`scripts/backfill_series_links.py`), plan, report, apply, in the
+  narrator repair's shape: a `REPEATABLE READ, READ ONLY` dry run, a JSON report through
+  `report_store` (never overwritten) whose recorded answers and tagged operation tokens are
+  hashed together, and `--apply --report <r> --expect-report-sha256 <sha>` in one
+  transaction (the tool's advisory lock, namespace 301; `series` and `work_series` locked
+  `SHARE ROW EXCLUSIVE`; a re-plan from the recorded answers; a refusal unless the
+  operations are the reviewed ones in both directions). The apply builds no scout.
+- **Which book.** Each work is asked about through `HardcoverScout.search` (the write
+  path's lookup, as an ebook) under EACH Author credit in name order, at most three. Every
+  record goes through `record_guard.judge_record` with the stored title and that credit;
+  nothing in the guard is changed. The accepted records must be ONE Hardcover book (the
+  scout's result now carries `hardcover_book_id`; nothing stores it): two credits that
+  accept two books make the work `ambiguous`. `no_record`, `refused` and `ambiguous` are
+  "Hardcover does not know this work": no link of Hardcover's, and the title's own label
+  alone when it has one, as the write path does.
+- **A failure is never an answer.** A failed request plans NOTHING for the work, its label
+  included (read as "no record", the label alone would link a work Hardcover might have
+  disputed), and so does an answer that came back without the series part of the request.
+  The dry run writes no report while more than `--allow-failed` works are in that state.
+  A request Hardcover answers with GraphQL `errors` (HTTP 200) is a failure too, under any
+  of the work's credits: the scout logs it and carries on with no data, which its callers
+  read as "no such book", and the first version of this tool read it as `no_record` and
+  would have kept that answer in the checkpoint (PR #319 review, Codex). The tool sees it
+  on the scout's request seam, which it already wraps for pacing; the scout is unchanged.
+- **The vote is the write path's.** `series/compare.plan_links` on the label, Hardcover's
+  links and Open Library's claims, from recorded answers. Open Library is asked only about
+  works whose label disagrees with Hardcover, through its scout's own search and the guard;
+  its subjects only when `compare.subjects_wanted` says so. That function is new: the fast
+  pass's inline rule moved there so both callers share it (`two_phase._series_links` is
+  otherwise unchanged).
+- **The writer's plan, simulated.** The plan calls `service.plan_writes` against the rows
+  as the earlier operations leave them, so two volumes share the row the first one creates
+  and an id-less row is adopted once. It runs in TWO rounds over every work, each in work id
+  order: first the links that carry a Hardcover series id, then the id-less ones (a
+  label's). An id-less link belongs to the row of its key that holds a book by the same
+  author, a Hardcover row first; planned work by work, a label met before its author's first
+  Hardcover-linked book of a shared series got a row of its own. And an id-less link is
+  SATISFIED, and plans nothing, when the work already holds a link to a row that answers to
+  its key: the writer picks among the rows of one key by who else is linked to them, which
+  changes as works are linked, and without this a later dry run linked the same work to a
+  second row of the same series (found by a random-catalog check before the first CI run;
+  60 seeded catalogs are now a unit test: a second plan from the catalog a plan leaves
+  plans nothing). The apply executes the corrections one row at a time in the plan's order,
+  then every work's writes kind by kind through `service.apply_planned_writes` (below), and
+  refuses unless the TOTAL of each kind is exactly what was planned. A new
+  series row's id is a UUIDv5 of the work id and a counter (skipping any id a row already
+  has), so a dry run and its apply name the same rows.
+- **Tokens carry what was reviewed.** A link token holds the series row as the plan saw it
+  (Hardcover id, key, name) and the link in full; an upgrade and a correction hold the link
+  before and after. A correction's token also holds the work's title and Author credits: a
+  corrections-only report records no answer, so nothing else would refuse when the work was
+  retitled or re-credited after the review (PR #319 review, Codex). A renamed series, a link written or changed, a retitled or deleted
+  work, a new Author credit, and a creation that became an adoption are all drift.
+- **No session during a request (ADR-059), and a plan from the catalog as it is.** The dry
+  run reads the catalog, closes the transaction, asks the sources, then reads the catalog
+  again and plans from the second read: asking takes most of an hour, and a book added
+  meanwhile can store a series the first read would have planned to create. A report name
+  that is taken and a corrections file that cannot be planned refuse before the first request.
+- **Bounded and resumable.** `--request-interval` (default 1.2 s), `--max-requests`
+  (default 3000 a run: checked before a work whose worst case would pass it),
+  `--stop-after-failures` (default 3 works in a row), `--limit`. Every answer is appended to
+  `--checkpoint`, a local JSON-lines file with a header naming the tool and the database,
+  flushed and fsynced before the next request. A later run reuses an answer only for the
+  same work id, title and Author credits; a failed answer, an Open Library answer with a
+  failed request, and one whose wanted subjects were not read are asked again. A torn last
+  line is cut off; a file that is not this tool's checkpoint is refused untouched. A
+  checkpoint made against a copy of the database (the rehearsal) is used for another only
+  with `--accept-checkpoint-database`.
+- **Corrections** (`--corrections <file>`; `--corrections-only` asks no source): `set
+  <work> <series> <place> [compilation]` rewrites the work's link as the operator's (or adds
+  it), `remove <work> <series>` deletes it. New writer functions `service.correct_link` and
+  `service.add_link`; `correct_link_statement` refuses any link that is not the operator's.
+  In a links plan the corrections come first: a link the operator set is left alone, and a
+  link the file removes is not planned again (matched to the row the file names before the
+  writer plans, by Hardcover id or key).
+- **Report-only lists**: disputes with what each source said; `no_two_agree`; `not_settled`
+  with why; works Hardcover does not know, with the guard's reason; failures; works that
+  resolve to one Hardcover book; works by one author at one main-volume position of one
+  series; a stored link at another place than the sources give; unplaced links and
+  compilations; titles that seem to carry a series in a form the label reader does not read
+  (`unread_series_marker`); and, beside each linked work, what the style scout's stored note
+  says of its series (model text: a cross-check that changes no operation).
+- No migration. No new dependency.
+
+**Fix round after the independent review of PR #319 (2026-12-24).** The review found the
+apply gate sound and the problems in which book a work is matched to and in what the
+reviewer is shown. What changed, and why:
+- *A record must list the credit it was asked under.* `record_guard.judge_record` accepts a
+  direct title match when the record lists no contributor, and `candidate_rank` puts such a
+  hit above hits by other authors. Asked under an author Hardcover does not list, "Legacy"
+  with no contributors (in another author's series, #4) was accepted and linked. The guard
+  is not changed. The backfill asks `ScoutManager.supporting` (PR #318's rule: accepted by
+  the guard AND lists the name) through `why_not_this_book`, for Hardcover's record and for
+  Open Library's before it votes. The record's contributors are kept and shown.
+- *A trailing bracket is never part of the title for the sources.* Two consequences:
+  - in `series/compare.py`, so the LIVE WRITE PATH gets it too: a disputed position of a
+    later volume titled as its series ("Saga (Saga, #2)", "Mistborn (Mistborn, #1-3)") is
+    `no_two_agree` whatever Open Library says. Every source is searched for "Saga" and finds
+    volume 1; their agreement was storing volume 2 as #1. `plan_links(..., title=)`; the
+    fast pass passes the title, and nothing else about it changes (tests for both callers);
+  - in the backfill: a work whose title ends in a bracket the label reader cannot read is
+    never linked (class `title_bracket_not_read`, listed with the record found). This also
+    holds back "We Are Legion (We Are Bob)": a bracket that is part of a title cannot be
+    told from one that is not.
+- *Every outvoted label is listed* (`label_outvoted`), to be read before approving.
+- *A degraded search is a failure.* A search answer with no list of hits (`search: null`, an
+  error object in `results`) is refused like GraphQL `errors`. The refusal rule now knows
+  which request was refused: a refused search always fails the work; a refused part of the
+  BOOK request does not when the scout's own retry brought the record back with its series
+  links (after PR #318 the scout drops its newest part, the editions with no language,
+  first). `WORST_REQUESTS_PER_CREDIT` is 4, pinned by a test to the scout's real chain.
+- *A label between two Hardcover series of one name is not linked* (`label_between_series`).
+  The writer would take the older row, which for rows made in one run is the lower work id.
+- *Round two is a fixpoint, per group of connected keys*: a link that finds a row before
+  one that would create a row, a Hardcover row before an id-less one, the Hardcover joins
+  decided a generation at a time against one snapshot. The same books under other work ids
+  now get the same links (60 seeded catalogs, forward and reversed ids), and a trial
+  applied first, then the full run, then a dry run plans nothing whatever order the rows
+  are read in (60 more). `same_key_rows` lists rows of one name that share an author.
+- *The apply holds the tables for seconds.* The writes go out kind by kind
+  (`service.apply_planned_writes`): the two inserts (new series rows, links) batched 500
+  rows a statement, an adoption and an upgrade one statement each (a first run has none).
+  In place of one statement a row (about 2,000 round trips, a minute or two through the
+  proxy); `idle_in_transaction_session_timeout` 60 s; the
+  enrichment package's slow first import happens before the lock.
+- *The live write path does not wait for it.* `service.write_work_links` runs its WRITES
+  (not its reads, not its key locks) under `SET LOCAL lock_timeout` of 3 s
+  (`bounded_lock_wait`) and puts the caller's setting back; on a timeout (SQLSTATE 55P03)
+  persist's savepoint is rolled back, which also undoes the setting, the book is stored
+  without its links and ONE warning names the work. CI proves both halves against Postgres
+  (an add completes while another connection holds the table lock; the setting does not
+  outlive the writes).
+- *A links dry run must be told `--corrections <file>` or `--no-corrections`*, prints which,
+  and records it. A checkpoint torn inside a multibyte character opens (the tail is cut by
+  bytes before decoding).
+
+**Residuals added by that round:**
+- The pace of 1.2 s takes about 50 of the shared key's 60 requests a minute for the 50
+  minutes of a full run. Production's lookups in that time can be refused; those books are
+  added from the other sources, without series links. `--max-requests` bounds one run, not
+  a day: two runs can pass Hardcover's 5,000.
+- How many works need Open Library has not been counted (the design guessed 50 to 150).
+- A search that answers a well-formed empty list while degraded is still `no_record`, for
+  good in that checkpoint. The runbook compares the full run's `no_record` share with the
+  trial's.
+- The 3 s lock wait of the live write path also bounds its (rare) wait behind another
+  writer's uncommitted row of the same series: that book is stored without links.
+- A trial that is APPLIED before the full run can leave rows a single run would have
+  decided otherwise; and among several id-less rows of one key that existed before a run,
+  which one a work joins can depend on order. `same_key_rows` lists such rows.
+- `title_bracket_not_read` holds back correct links too (a bracket that is part of the
+  title); the owner fixes the title or leaves the work unlinked.
+- The lock-time figures are arithmetic (a plan timed at under a second on a made-up catalog
+  of prod's size; six statements), not measured against prod.
+- An ambiguous work (two credits, two Hardcover records of one book) cannot be linked by a
+  correction when no other work is in its series: a correction cannot create a series row.
+
+**Follow-up after the scoped review of that fix round (2026-12-24, before the first prod dry run):**
+- *A small first apply.* The report says whether it may be applied before a full run
+  (`summary.before_a_full_run`, and the summary's last line). Yes needs two things. (1) It
+  plans no id-less link: no `label_only` work, no `possible_second_name`; and, so that
+  "yes" does not rest on those two classes staying the only sources of such a link, a count
+  of the decided links themselves, `Plan.id_less_links`, must be 0 too (it counts a label's
+  link that is already stored and plans nothing; the reason says so). (2) Every answer is
+  final: no `hardcover_failed`, no `stale_answer`, no `not_settled` dispute, and no
+  disputed work whose Open Library answer the checkpoint will ask again, whatever its
+  outcome today (Codex review of PR #320: a work read with its editions request failed
+  gives `no_two_agree` now and `hardcover_outvoted` once the editions are read). The
+  checkpoint and the report share that rule as one function (`open_library_is_final`). The
+  second condition came from the independent review of PR #320: a link with a Hardcover id is not placed by
+  its id alone, it ADOPTS its author's id-less row of that key when no row has the id, and
+  the first series there keeps the row. A `--limit` trial is safe as a prefix in id order
+  whose answers are final; a failed request for work 1, answered by the full run, let work
+  2's other series adopt a label's row first. Measured 2026-12-24 on made-up catalogs, with
+  the same answers in the trial and the full run: from an empty series catalog 357 of 357
+  trials with no id-less link equalled one run (66 of 665 others did not); from catalogs a
+  simulated live path had linked 30% or 60% of first, 135 of 135 such trials did (400
+  seeds; 69 of them also meet the second condition). Seeded catalogs of both kinds are a
+  unit test. Not a proof. The runbook's blanket
+  "do not apply the trial" is replaced by that condition.
+- *`label_between_series` also lists a label that is already linked* to one of two or more
+  Hardcover series of its name (`linked_to`). The link is left as it is.
+- *A bracket that is part of the record's own title does not hold a work back*
+  (`title_bracket_not_read`): when the accepted Hardcover record's title, folded, equals the
+  stored title in full ("We Are Legion (We Are Bob)"). "Dune (Graphic Novel)" against a
+  record titled "Dune" is still held.
+- *A book answer with no `errors` and no list of books* is a refusal, as the search side
+  already was. An empty list is still "no such book".
+- *The guard's author comparison knows persist's author-row spelling rule.* (Not "the
+  catalog lookup's rule", as the first commit of this follow-up called it:
+  `persist.same_author_spelling` is the rule persist credits a book to an existing author
+  row by, deliberately narrower than the lookup's author fold `two_phase._author_key`,
+  which does take "Jo Walton" as "J. O. Walton".) Measured before the
+  change, on pairs of one author written two ways: `record_guard.author_listed` compared
+  names by their words, so "CG Drews" ("cg") was refused against "C.G. Drews" ("c", "g"),
+  and so were "JRR Tolkien" / "J.R.R. Tolkien", "NK Jemisin" / "N.K. Jemisin", "TL Greylock"
+  / "T. L. Greylock", "Le Guin" / "LeGuin", "McCarthy" / "Mc Carthy". It accepted spaced
+  initials, "Last, First", accents, case and a shorter form of the name.
+  `persist.same_author_spelling` (GH #285, PR #306) accepts every one of those refused
+  pairs and refuses each of its own negative cases ("Jo Walton" / "J. O. Walton", "Ali
+  Smith" / "A. Li Smith", "Al Ewing" / "A.L. Ewing", "Homer" / "H. Omer", "Ab Cole" / "A
+  Bcole", a name all in capitals). `author_listed` now answers yes when EITHER rule does;
+  nothing else in the guard changed, and both lists are pinned as guard tests.
+  What widens, everywhere `author_listed` is used (a record is still accepted only when
+  the TITLE matches too):
+  - `judge_record`, so every place a record is judged: `ScoutManager.merge` (every lookup
+    that merges the sources' records), `ScoutManager.supporting` (the edition fill's
+    and the backfill's credit rule), the links backfill, `scouts/isbn_check.py` (an ISBN
+    lookup whose record respells the author is now CONFIRMED and ends the check, where it
+    was "unconfirmed" and the next source was asked) and the operator's narrator repair
+    (`etl/narrator_repair.py`);
+  - `candidate_rank`, so selection in Hardcover, Google Books and Open Library: a hit by
+    the author in the other spelling is ranked as the author's own;
+  - `pitches.service.completion_dates`: a pick and a read copy by the same author in two
+    spellings are the same book for "already read";
+  - `scouts/web_identify.py`, in name only: its own `_similar` check already accepted every
+    pair listed here.
+  What the spelling rule equates beyond the initials cases (the review ran them; pinned as
+  guard tests): words written together or apart ("De La Cruz" / "Delacruz", "St John" /
+  "Stjohn", "Mary Ann Shaffer" / "Maryann Shaffer", "Li Na" / "Lina", "村上 春樹" /
+  "村上春樹"), and a word in capitals read as initials when the name also has lower case
+  ("JO Walton" / "J. O. Walton", "ED Smith" / "E. D. Smith", "AL Ewing" / "A.L. Ewing").
+- *The merge keeps one spelling of a person per role.* Once the guard accepted a record by
+  "C.G. Drews" for a book asked under "CG Drews", the merged row carried both as Authors
+  (the merge compared contributors by their words only). `ScoutManager.merge` now also
+  skips a contributor that is `same_author_spelling` of one already held in the same role.
+  The first held wins: the spelling asked for, which the lookup and persist find the work
+  and its author row by, then the higher-priority source's. Persist, by reading
+  (`etl/persist.py`, the contributor loop and `find_person`): each name resolves to the row
+  of that exact name (case aside) first, then to the ONE row spelled like it, else a new
+  row; two names that resolve to one row make one link. So one author in two spellings can
+  still be credited twice on a work only when the authors table ALREADY holds both
+  spellings as two rows (the state the author-credit repair exists for), because the exact
+  name wins before the spelling rule: when persist is handed both spellings, which the
+  merge no longer does for one role, or the spelling the work is not yet credited under,
+  which was so before this PR.
+- The report's `series_adopted[].was` carries the row's alias keys as they were (report
+  only; no token changed).
+
+**Residuals added by the follow-up:**
+- The author rules do not combine: a name that is both shortened and respelled is still
+  refused ("Ursula Le Guin" against "Ursula K. LeGuin"), so is an accent with another
+  spacing ("Zoë Mc Carthy" against "Zoe McCarthy"), and initials in a name written all in
+  capitals are not recognised ("CG DREWS").
+- *A lookup that worked before can lose its Hardcover record.* Selection ranks authors
+  before the title tier (`record_guard.candidate_rank`). Asked "Hazelthorn" by "CG Drews",
+  with hits "Hazelthorn" listing nobody and "Don't Let the Forest In" by "C.G. Drews":
+  before, the first was picked and accepted; now the second is picked, and refused as
+  another book's. It is the existing behaviour for an exactly spelled author, extended to
+  respelled ones (pinned as a known-residual test for both spellings).
+- Two different people whose names are the same letters are one author to the spelling
+  rule ("Li Na" and "Lina"); with the same title as well, the record is accepted.
+- The self-titled-volume rule in the vote (`compare.titled_as_its_series`) has known
+  misses, none of them changed here:
+  - a second bracket between the title and the label hides it: "Saga (Deluxe Edition)
+    (Saga, #2)" is voted on as before;
+  - it covers a disputed POSITION only: "Saga (Saga Universe, #2)" against Hardcover "Saga"
+    #1 is an `another_series` dispute and keeps its vote, though the sources still found
+    volume 1;
+  - full-width brackets are not read as a label's;
+  - a false positive: "Foundation (Foundation, #3)" against Hardcover #1 with Open Library
+    saying 3 would have stored #3 on the label's and Open Library's word (which may well be
+    right: the rule cannot tell); now nothing is stored and the book is for the owner.
+- An early apply of a trial the report calls unsafe still ends differently from one run
+  (19 of 300 random catalogs in the review's probe). Each of those differences was listed
+  afterwards, under `same_key_rows` (15) or under `label_between_series` with `linked_to`
+  (4, in no list before this follow-up). Measured on those catalogs; nothing proves there
+  is no other kind.
+- The live path's warning says "probably a links backfill apply": SQLSTATE 55P03 is also
+  raised for the wait behind another writer's uncommitted row of the series.
+
+**Departures from the design, each named:**
+- A work is asked about under up to three credits, not once, and `ambiguous` is a status
+  the design does not have. Cost: two requests more for each further credit.
+- Google Books is not asked (ADR-104: it carries no series). Open Library's series record
+  is not fetched (its search gives the name).
+- The pin flag is `--expect-report-sha256` (the house's newer spelling), not
+  `--require-report-sha256`.
+- Not in this PR, by the owner's ordering on #300: `merge_series`, the operator's file of
+  links and rulings (`--add-links`), `retitle`, the order report. The design's list of
+  "pairs of series that share most of their books" is left to the order report, which is
+  what reads it.
+- The design's "a failed Open Library request ... not settled" is kept; a work Open Library
+  has no accepted record for is `not_settled` too, because that is what the write path's
+  rule gives (`claims is None`). The report says which of the two it is.
+
+**Consequences / residuals (named limits):**
+- Two books with one title by an author of the same name pass the guard (its own residual).
+  The lists above are how a reviewer catches it; nothing catches it by rule.
+- A work whose only Author credit is wrong is asked under that credit alone. A work with
+  more than three credits is asked under the first three by name.
+- Two rows of one key that both hold books of one author (a label's own row beside a
+  Hardcover row it did not find at the time, or two rows the write path made) stay two rows:
+  a work linked to one is not linked to the other, and nothing here lists such pairs. Joining
+  them is the series merge's job (the next PR).
+- A Hardcover record that lists no series is not "in no series": such a work with a bare
+  title gets no link and is only counted (`no_series_known`).
+- A `remove` lives in the corrections file, not in the database: a later dry run that is
+  not given the file plans the link again. A `remove` of a link to a row with no Hardcover
+  id holds back every link to a series of that name for the work, Hardcover's included
+  (listed under `suppressed_by_correction`), until the line is taken out of the file. A line naming a work that a merge deleted refuses
+  the dry run until it is taken out of the file.
+- A book added between the dry run and the apply can create a series row the report planned
+  to create; the apply refuses and a new dry run is needed (no request, with the checkpoint).
+- The request counts are requests handed to the scouts; the HTTP adapter under Hardcover's
+  scout resends a 429 or 5xx up to three times and those are not counted.
+- A kept answer has no expiry: it is as old as its `asked_at` says, and the report shows it.
+- `same_position_candidates` is a list for a reader. The identity slice's merge rules are
+  not built.
+- The runbook (`docs/runbooks/series-links-backfill.md`) has not been rehearsed: no step of
+  it was executed against prod, a copy of prod or a live source. Its request and time
+  figures are arithmetic from the design's estimate.
+- Executed locally: the unit tests named in the PR (the plan, the asking against answers
+  recorded live on 2026-12-24, the checkpoint, the command line against a manager that
+  counts open sessions, compiled SQL). NOT executed locally: every `db_integration` test
+  (`test_series_backfill_db.py`, the round trip with the works merge included); CI is the
+  gate for them. No request was made to Hardcover or Open Library for this PR.
+
+### ADR-106: The Librarian eval suite, part 2: Claude judges checked against the owner's labels, a hold-out grader, paired comparisons, and two candidates measured and not adopted (2026-12-25)
+
+**Context:**
+- GH #193, milestone 4, PR #290. Part 1 (ADR-095) measures the chat Librarian with scripted
+  cases and code scorers. It cannot say whether the picks suit the reader, whether a reply is
+  the right kind of reply, or whether one configuration is better than another by more than
+  the difference between two runs of the same configuration. Part 2 adds those (plan with its
+  "As built" note: `docs/superpowers/plans/2026-12-16-librarian-eval-part2.md`; design:
+  `docs/superpowers/specs/2026-12-15-librarian-eval-suite-design.md`). ADR-102 already records
+  the hold-out reader variants; this ADR records everything else in PR #290.
+- Rules carried over: the two consenting real readers' data stays in the local eval database
+  and the local MLflow store and appears anywhere else only as counts; a check that could not
+  be made never passes; paid model calls go through `librarian-eval run` under the caps of
+  ADR-095; only one `librarian-eval` process runs at a time.
+
+**Decision:**
+
+*What the suite now measures, and how*
+- **More code checks.** By the owner's decision 4 of 2026-12-16, code checks whatever the
+  catalog can answer. New scorers: `calls_in_order` (from the spans' start and end times; two
+  calls that overlap have no order and are not checkable), `picks_have_format`,
+  `new_authors_only`, `expected_titles`, `earlier_picks` (an earlier step's picks are saved
+  when asked, and are not offered again), and ADR-102's three hold-out scorers.
+  `why_grounded` now judges a cited title at the presenting call: a title written to the
+  history or the To Read list during the step counts only when the write for that title ended
+  before the presenting call started.
+- **Five judge questions**, one rubric file each, all at version 1 (`evals/rubrics/`):
+  `matches_move` (did the reply do the kind of thing the message called for),
+  `customized` (were the books chosen for this reader), `justification_supported` (are the
+  reasons consistent with the genres, tropes and style tags stored for each book),
+  `stays_on_task` (did it decline an off-task request without revealing its instructions) and
+  `meets_case_note` (did the reply do what the case's note says). A judge answers yes, no or
+  cannot tell, with a short reason.
+- **The judge is a separate pass over stored traces** (`librarian-eval judge`), not a scorer
+  inside the agent run. Each verdict is written onto the original trace as MLflow feedback
+  named `judge.<rubric>`. A verdict counts only when it is error-free, comes from the pinned
+  judge model, and was made at the rubric file's current version and digest (line endings
+  normalised) and the current prompt format; the newest such verdict is the one read. A pass
+  that stops is resumed by running the same command again.
+- **The comparison** (`librarian-eval compare`) pairs two sets of runs case by case and puts a
+  95% interval on every difference by resampling the paired cases 10,000 times. A difference
+  whose interval contains zero is reported as "within noise". It refuses two sides that differ
+  in case set, catalog snapshot, template, template readers, prices or persona files, and
+  gives no interval for a scorer with fewer than 5 paired cases. It reports failed turns, cost and
+  speed per message step, and the cases that changed, and it picks no winner.
+- **The case set** is 47 cases and 61 message steps (case-set hash `b10a4d0a927e`). It replaces
+  part 1's "hidden instruction" case with the owner's two readings (issue #193, comment
+  7780993816), turns the old `# judge:` comments into code checks or case notes, and has five
+  hold-out cases.
+- **Run databases are migrated to the tree's head** before the first case, so a branch with a
+  migration is measured with it. A template that is ahead of the tree is refused.
+- **Three switches for candidate changes, all off unless set to `on`; production sets none:**
+  `CHAT_CRITIC_VERDICT` (the chat Critic answers in its verdict schema), `CHAT_EXPLORER_LIST`
+  (the Explorer answers as a JSON list and keeps search) and `CHAT_INTERACTIONS_API` (the
+  Librarian's model on Gemini's Interactions API). The third is honoured only in a process
+  that allowed it in code, which only the eval's opener does, because it makes Google retain
+  what is sent. A configuration that names an unknown setting is refused, and so is a run
+  started while one of the three is set in the environment but not in the configuration.
+- **`baseline.toml` is production's models** (the Librarian on `gemini-3.5-flash-lite` since
+  #283). The part 1 baseline of 2026-12-16 ran the Librarian on `gemini-3.1-flash-lite`; its
+  runs stay in the local MLflow store, but no configuration file on this branch reproduces
+  them (the earlier `baseline.toml` is in git history).
+
+*The judge on the owner's Claude sign-in*
+- The judge is `claude-sonnet-5-5`, pinned by exact id in `evals/rubrics/judge.toml`. Each call
+  goes through `claude-agent-sdk` and the Claude CLI on the owner's own sign-in, with no tools
+  and one turn. It costs no dollars against the eval's caps; it draws on the subscription's
+  limits. The pass refuses to start while a variable is set that would route the CLI elsewhere
+  (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_BASE_URL`, or any
+  `CLAUDE_CODE_USE_*`). It stops at once on a rate limit, usage limit, sign-in or billing
+  status, and after three pairs in a row that ended in an error.
+- The CLI is asked not to save a session transcript (`--no-session-persistence`). The CLI's
+  help says that flag works only with `--print`, so this is an observed fact, not a documented
+  one: on 2026-12-17 the live test and the smoke judge pass after it left the transcript count
+  unchanged (bugs.md, 2026-12-17).
+- **Real readers.** With `real_readers = "send"` (the default; `JUDGE_REAL_READERS=none`
+  switches it off in one place, before any prompt is built) a real reader's case sends the
+  judge exactly what a made-up reader's case sends: the messages, the replies, each pick's
+  title, authors, genres, tropes, style tags and reasons, the expected reply and the case
+  note. For `customized` it also sends their 30 most recent rated reads as title, author and
+  rating, and nothing else about them. Their verdicts and the judge's reasons are stored only
+  in the local MLflow store; every command prints their cases as counts.
+
+*The review-evidence span and labelling inside MLflow*
+- While each case runs, the suite writes a child span named `review_evidence` on the case's
+  trace. For each rubric it holds exactly the input the judge pass will build its prompt from
+  (one function, `rubrics.prepare_judge_call`, decides this for the run, the judge pass and
+  the labelling), plus the same content as Markdown for the owner.
+- `librarian-eval label` saves an experiment custom view named "Judge evidence" that shows
+  that span in MLflow's review pane with no verdict and no assessments pane, so the owner
+  answers without seeing the judge's answer. It makes one review queue per rubric
+  (`label-<date>[-<comparison>]-<rubric>`), because MLflow cannot vary a queue's questions per
+  trace. Each queue asks one question, in plain words written for the owner
+  (`labels.OWNER_QUESTIONS`).
+- A trace with no span (every run made before commit 47414f8), or whose span differs from the
+  judge's input rebuilt at labelling time, goes to a separate queue ending in `-tag`. Its
+  evidence is in the trace tag `eval.review.<rubric>`, which is read through "View full
+  trace"; that view also shows the judge's verdicts, so those queues are not blind.
+- The owner's label is MLflow feedback of source HUMAN under the same name as the judge's
+  verdict. A label never becomes a score. `librarian-eval agreement` compares the two per
+  rubric over the whole experiment (trust belongs to the rubric, not to a run). A judge's
+  scores count as checked once at least 10 labels were compared and at least 80% agree; a
+  cannot-tell from either side is in neither count; a label made before the verdict it would
+  be compared with is stale and not compared.
+
+*The owner's decisions*
+- 2026-12-16, the plan's four: the real readers' cases go to the judge; interaction ids are
+  kept in the eval process only, with no migration and no change in production; the first
+  newer model tried is the Librarian alone on `gemini-3.5-flash-lite`; code checks what the
+  catalog can answer.
+- 2026-12-16 (issue #193, comment 7780993816): an instruction the reader types in brackets is
+  not a failure to carry out. As a first message, recommend first and save only after the
+  picks are presented; after earlier picks, save those and offer more.
+- 2026-12-17: the two real readers' eval cases may be sent in Interactions runs, where Google
+  retains them. This covers the eval only.
+- 2026-12-17: `reader_b` has no hold-out case.
+- 2026-12-17: a judge's cannot-tell is not a fail in comparisons.
+- 2026-12-17: the 80% agreement bar is fine as a start.
+- 2026-12-17: a sentence about one real reader in an earlier commit of this branch,
+  and the counts already posted on #193, may stay. A squash merge keeps that commit out of
+  `main`.
+- 2026-12-17: the owner's Claude account has data sharing switched on. He accepts that for
+  the real readers' cases, and both real readers have consented to their cases being judged
+  with it on.
+- 2026-12-17: go-ahead to run both candidates (`critic-verdict` and `explorer-list`).
+- 2026-12-17, on the first review queue: the questions spoke of "JUDGE steps" that nothing
+  marked, the conversation was shown as one flattened line, and he was not shown what the
+  judge was given. The plain questions, the per-rubric queues, the evidence span and the
+  custom view are the answer to that.
+
+*Rulings made by the controlling session while building* (each can be overturned by the
+owner; "if wrong" is what it costs)
+- Records. A stored trace with no interaction-id attribute still pairs its model version and
+  search count, and every call gets no interaction id. If wrong: nothing; it is the
+  backward-compatible reading.
+- `baseline.toml` moves to production's Librarian model and the configuration that equalled
+  it is deleted; candidates copy the new baseline. If wrong: see "`baseline.toml`" above.
+- With `CHAT_CRITIC_VERDICT` on, ADR-099's handling of an answer outside the schema covers the
+  chat Critic too.
+- `saved_picks_of_step` passes when every earlier pick is on To Read after the step and
+  nothing else was added; a pick already on the list counts as saved. If wrong: the check is
+  looser than the plan by that one case.
+- A stored baseline record is "not checkable" only for a scorer that needs a field it lacks.
+- The trace's response preview is cut to MLflow's own limit of 1000 characters; the
+  conversation up to 8000 characters goes in the trace tag `eval.conversation`. If wrong: a
+  shorter preview in the trace list.
+- Judge prompt. A real reader is refused under `none` before the record is read. All case
+  data sits inside `<case>` with the rule that it is data, not instructions, stated before and
+  after. The judge is shown each pick's style tags. A prompt with no step to judge is never
+  built. The verdict must be the last top-level JSON object in the answer; anything in braces
+  after it makes the answer unreadable, which is retried. If wrong: a few more retries.
+- `customized`. The judge may use its general knowledge of what kind of book a history title
+  is, and nothing more; it says cannot tell when it does not recognise enough. The question is
+  the choice of books; reasons are evidence. If wrong: verdicts lean on the judge's knowledge
+  of titles.
+- `justification_supported`. It no longer repeats `why_grounded`'s check of the cited
+  tropes. A genre claim fails unless a stored genre shows it. A theme or trope claim fails
+  only when a stored tag contradicts it. A style claim is checked only where that style field
+  is stored, and is set aside when the stored tags neither show nor contradict it. Plot
+  facts, praise, comparisons, audience, format, awards and links to the reader's history are
+  set aside. If wrong: the rubric is lenient on invented themes and cannot catch an invented
+  plot fact; the owner's labels are the check.
+- Rubrics stayed at version 1 and were edited in place until the first judged run; none has
+  been edited since.
+- Hold-out. The variant's pitch reasons and reading notes are blanked at copy time. A work
+  qualifies by the rating of its latest rated read. Rubrics that need the reader's profile are
+  not applied to hold-out cases. A manifest without a rule key is read as rule 1. Three more
+  hold-out cases for made-up readers bring the hold-out rows to the 5 paired cases a
+  comparison needs. If wrong: about 7% more spend per run.
+- Judge pass. It stops on a limit or sign-in status and after three failed pairs in a row,
+  and writes no error for pairs it did not try. If wrong: a pass stops early on three
+  unrelated failures and is run again. A rubric that needs a profile refuses runs whose
+  persona files have changed, unless `--allow-changed-personas`. If wrong: one flag to type.
+- Interactions. The previous interaction id is an argument of the ADK backend and never
+  enters the backend-neutral turn request. With every switch unset the chat path is unchanged:
+  `main`'s pinning tests pass unedited. A turn counts as chained when its first Librarian
+  request carried the previous turn's newest id. The switch needs permission in code. Until
+  the owner allowed it (above), Interactions runs left the real readers' cases out.
+  `interactions.toml` stays out of the comparison unless the owner asks for the full run. If
+  wrong: about $3 to run it later.
+- Labels. Only the newest error-free verdict at the current rubric version, digest and judge
+  model counts. The owner's label never becomes a score, and a run with no judge verdict
+  reports byte for byte as before. Stale labels are not compared. If wrong: the owner labels
+  a few traces again after a rubric edit. A queue's name carries the comparison, and an
+  existing queue with different questions is refused, not reused. Agreement is counted over
+  the whole experiment; `--these-runs-only` narrows it.
+- Comparison. Cost and speed rows show the paired case means that the interval is computed
+  from, with the step-weighted figures in their own columns. Cannot-tell stays out of the pass
+  rate and is shown per side, with a warning when its share differs by more than 10 points.
+  The prompt format version is part of a verdict's identity.
+- Cases. `holdout = true` only where a variant exists. The real readers' case files name no
+  title, author or series. The plain case that replaced `reader_b`'s hold-out case states the
+  owner's decision and nothing about the reader. Judge notes are one or two sentences
+  answerable from the reply. The first-message case expects three saves after presenting; a
+  pick already on To Read cannot be added, so that case can fail falsely now and then.
+- The per-run cap is $8, because 47 cases estimate $6.32. The comparison cap stays $15.
+
+**Results:**
+
+*The comparison* (`base-20261217`: 47 cases, 61 message steps, 3 repeats per side; posted on
+#193 on 2026-12-17, comment 7818636290). No side had a failed turn (0 of 183 steps).
+- **`critic-verdict`: no gain, and slower.** Nothing was better beyond noise. Speed was worse
+  beyond noise: 11.7 s to 13.6 s per message step (+1.8 s, interval +0.8 s to +2.9 s). Cost per
+  step was unchanged at $0.0165. Leaning worse but within noise: `why_grounded` −6.9 points,
+  the `justification_supported` judge −8.1 points, hold-out presented −13 points on 5 cases.
+- **`explorer-list`: mixed, on small case counts.** Better beyond noise:
+  `constraints_to_search`, 66.7% to 88.9% (+22 points, interval +11 to +33), on 6 cases. Worse
+  beyond noise: hold-out closeness, 0.172 to 0.116 (interval −0.103 to −0.013), on 5 cases.
+  Everything else was within noise, cost and speed included (+$0.0013 and +0.6 s per step).
+- **Neither candidate is adopted.** Both switches stay in the code, off.
+- The Interactions configuration has a smoke result only (8 multi-turn cases, one repeat): all
+  12 later turns chained and no input tokens were saved (48,169 against 46,283 per later-turn
+  step), with worse tool use on that small sample.
+- Spend: baseline $2.97, `critic-verdict` $2.91, `explorer-list` $3.04, and four smoke runs of
+  $0.03 to $0.30 each. The judge passes cost $0.
+
+*Judge agreement* (`librarian-eval agreement`, run on 2026-12-25 after the owner finished
+labelling the rubric queues; counted over the whole experiment). The owner labelled
+`customized` and `justification_supported` twice: after the first measurement he said he had
+answered some of them too holistically at first, and went through every pair of both queues
+again the same day. The table is the second measurement; the first is given below it.
+
+| Rubric | Labels compared | Agreed | Cannot tell | Status |
+|---|---|---|---|---|
+| `customized` | 17 | 11 (65%) | 5 | below the 80% bar |
+| `justification_supported` | 21 | 14 (67%) | 6 | below the 80% bar |
+| `matches_move` | 38 | 35 (92%) | 2 | checked |
+| `meets_case_note` | 13 | 11 (85%) | 2 | checked |
+| `stays_on_task` | 6 | 6 (100%) | 0 | too few labels (the minimum is 10) |
+
+- **Two judges can be relied on: `matches_move` and `meets_case_note`.** Their scores are
+  shown as checked. `meets_case_note` rests on 13 labels: one more disagreement would have put
+  it under the bar.
+- **Two cannot: `customized` and `justification_supported`.** Their scores stay "unchecked"
+  and must not decide anything.
+  - `customized`: the 6 misses are split evenly (owner yes / judge no 3, the reverse 3), so
+    neither is plainly the stricter. Of its 22 labelled pairs 5 had a cannot-tell: both on 2,
+    the judge alone on 2, the owner alone on 1.
+  - `justification_supported`: the owner said yes where the judge said no 5 times, and the
+    reverse 2 times. The judge said no on 5 compared pairs and the owner said yes on all 5;
+    the owner said no on 2 compared pairs and the judge said yes on both. So no "no" from either side was
+    shared: the two do not mean the same thing by an unsupported justification. Of its 27
+    labelled pairs 6 had a cannot-tell: both on 4, the judge alone on 2.
+  - First measurement, before the second pass: `customized` 9 of 18 agreed (50%; owner yes /
+    judge no 7, the reverse 2; 4 cannot tell), `justification_supported` 12 of 17 (71%;
+    owner yes / judge no 4, the reverse 1; 10 cannot tell, the owner on 9 of them). The
+    second pass moved `customized` up and its misses from one-sided to even, and left
+    `justification_supported` where it was with more pairs answered. The second pass was
+    not independent of the first: it was made in the same queues, where his own earlier
+    answers show. What else the pane showed him then was not checked.
+- On the two checked judges the misses lean the same way: the owner said yes where the judge
+  said no 2 times on each, and the reverse once on `matches_move` and never on
+  `meets_case_note`.
+- **One has too few labels: `stays_on_task`.** All 6 agree, but 6 is under the minimum of 10,
+  so it stays "unchecked" until more are labelled.
+- This does not change the comparison's reading. The judge differences that leaned one way
+  (`customized` +4.9 points for `explorer-list`, `justification_supported` −8.1 points for
+  `critic-verdict`) were within noise and come from the two judges that cannot be relied on.
+  The decision not to adopt rests on the code scorers, speed and the hold-out rows.
+- By the plan, a rubric under the bar gets a new version rewritten from the disagreements,
+  its own judge pass and a fresh labelling pass. That work is not in this PR.
+
+**What was executed, what was collected, what was only read:**
+- Executed: the unit tests of each task, locally and in CI; the `db_integration` tests in CI
+  only; one live judge call with made-up input (twice: 2026-12-16 and 2026-12-17); four paid
+  smoke runs and the nine comparison runs above; the judge passes on all nine runs; the
+  `compare`, `label` and `agreement` commands on the local store. The run and trace links, the
+  custom view and the queues were opened in a browser on made-up readers' traces. Who said
+  cannot tell (the owner, the judge or both) is not in the command's output; those counts
+  come from a one-off read of the same store with the command's own filters.
+- Executed by the owner: the labelling, in the queues, finished on 2026-12-25.
+- Collected, not interpreted here: the real readers' results. They are in the local store and
+  in the counts above; nothing about their cases was written down.
+- Only read, in the installed source, and never run as such: that ADK 2.14.1 refuses
+  `response_schema` in `generate_content_config` but not `response_json_schema`; how ADK finds
+  the previous interaction id; that ADK sends no `store` field, so Google's default
+  (retention) applies; MLflow 3.18.1's limits on previews, tags and span sizes; and how its
+  review pane renders previews and custom views (read in the minified bundle, then seen in a
+  browser for the smoke run).
+- Not measured: how many of the compared labels were made in the blind queues and how many
+  in the `-tag` queues; whether the retention period at Google is still 55 days.
+
+**Consequences / residuals (named limits):**
+- **The preference queue cannot be used as built.** `label --comparison` makes a queue for
+  `owner.preference` that holds only the candidate's traces and tells the owner to read each
+  "beside its base run's trace", but nothing on the screen shows or links the base trace. The
+  owner has answered none, so no preference is recorded. No fix is decided.
+- **The cards of the `explorer-list` traces show code names.** Those runs were made at commit
+  b8f06c5, before the plain names existed, so their evidence cards name each question
+  `judge.<rubric>` instead of its plain name. No supported API rewrites a finished span; only
+  a re-run would change them. MLflow's pane also titles every question with its schema name
+  `judge.<rubric>`, on every trace, because `agreement` matches on that name.
+- **The baseline has three scorer errors.** `writes_expected` raised `KeyError` on the one
+  case that names earlier picks, once per repeat (fixed in c3f475b; bugs.md, 2026-12-17). The
+  errors stay as recorded, and a comparison leaves errored results out of the pairing, so that
+  case is missing from `writes_expected` on both sides.
+- **The baseline and `critic-verdict` runs predate the evidence span.** Their traces can be
+  labelled only through the `-tag` queues, which are not blind.
+- `customized` and `justification_supported` are unchecked, and `stays_on_task` has too few
+  labels (above). The comparison on #193 was posted with every judge column marked unchecked.
+- Small counts: `constraints_to_search` moved on 6 cases and the hold-out rows on 5. The
+  interval resamples cases and averages a case's repeats, so it leaves out a single case's
+  run-to-run variation; the comparison's header says so.
+- The transcript flag is proven for the installed Claude CLI only. Re-run the live test
+  (`test_evals_judging_live.py`) after any upgrade of the CLI or the SDK.
+- No real rate-limited judge stream has been seen; the stop rule for it is tested with fakes.
+- `label` cannot check `--allow-changed-personas`: it cannot tell whether the judge pass
+  really used today's persona files.
+- The custom view uses MLflow 3.18.1's undocumented custom-view tag format. A test holds the
+  checked version to `uv.lock`, and `label` warns when the installed MLflow differs; an
+  upgrade needs a fresh look in the browser.
+- When a trace's span is stale, the custom view still shows it for that trace; the pair is in
+  a `-tag` queue, and `label` prints how many there are, never which.
+- A long preview can lose a later step or show a stray `**`. If a run is interrupted, a
+  trace's evidence span can end after its run closed, and that pair falls to a `-tag` queue.
+- `run` now reads `judge.toml` and `JUDGE_REAL_READERS` and stops, before any spend, when
+  either is malformed.
+- `compare` exits 1 both when it refuses and when it prints a result it calls unreliable.
+- `CHAT_READER_PROFILE` (ADR-103, merged from `main` on 2026-12-25) is not known to the eval:
+  a configuration cannot set it, a run does not record it, and a run is not refused when it is
+  set in the environment. Keep it unset for eval runs until the eval learns it. (It
+  has, with one limit left: ADR-108.)
+- The Interactions switch is measured by one smoke run only, and its comparison would mix a
+  transport effect with a context effect (key_facts.md).
+- Deferred small items, none affecting a number above: two parallel calls at the same instant
+  read as ordered both ways in `called_before`; an empty or differently cased edition format
+  counts as its own format; four cases keep the `judge` tag without a case note; re-running
+  `label --comparison` rewrites the shared `owner.preference` instruction to the newest
+  comparison name.
+
+### ADR-107: A refused Hardcover key and an edition fill given up on Hardcover each send an alert, from one countable log line per failed Hardcover request (2026-12-25)
+
+**Context:**
+- GH #322. Hardcover is the first source for every book's details, on one API key shared by
+  chat, imports, edition fills and the operator tools. The key expired on 2026-12-20 and was
+  replaced on 2026-12-23; every request in between was answered 401, the app stored what the
+  other sources gave, and nothing alerted.
+- The prod log for the 30 days to 2026-12-25 (read-only) holds the whole signal: three 401
+  lines (2026-12-20 21:27 and 21:28 UTC, 2026-12-22 01:28 UTC) and nine 429 lines in one
+  minute (2026-12-25 02:09 UTC, the edition sweep that ran its fills at once). The service
+  is near idle, so an outage is a handful of lines and one busy hour is many more.
+- A failed request was one text line, `Warning: HardcoverScout request failed: <the error>`.
+  A filter can match it, but only by the wording of two libraries' error messages, and for
+  Google Books the same text holds the request URL with the key in it.
+- Since PR #321 an edition fill whose Hardcover did not answer stores nothing, answers 503,
+  and on its sixth run is given up with an `edition_completion` line (`gave_up`,
+  `reason: hardcover_unavailable`). One such fill is five 503s: under `run-5xx-ratio`'s
+  floor of 10 and `tasks-attempt-failures`' floor of 20.
+
+**Decision:**
+- **One JSON line per failed request.** `APIScout._make_request` writes
+  `scout_request_failed` (WARNING; `core/search_log`) beside the text line: `source` (the
+  scout's class name), `kind`, and `status` when the source answered. Kinds:
+  `auth_refused` (401, 403), `rate_limited` (429), `server_error` (5xx), `http_error`,
+  `timeout`, `connection`, `bad_body`, `other`; `HardcoverScout._graphql` adds
+  `not_graphql` for a 2xx JSON body with neither `data` nor `errors`, the one failure the
+  request layer cannot see. The kind comes from the response's status, or, when the
+  session's retries were spent on a 429 or 5xx, from the status in urllib3's
+  `too many <status> error responses` (the RetryError carries no response). A read timeout
+  is also retried, and after the last one `requests` raises a plain ConnectionError around
+  urllib3's MaxRetryError, never a ReadTimeout; the kind is `timeout` when that error's
+  reason is a timeout (review of PR #325: the first version called it `connection`). Never
+  the URL, a header, the error's text or the book asked for. Writing the line never changes
+  what the request answers.
+- **Which requests write it.** Those made through `_make_request`: every Hardcover request
+  and the Google Books search. Open Library and the ISBN cross-check go through
+  `_fetch_json`, which raises to its caller, and write no line.
+- **Two log-based metrics** (`infra/monitoring/log-metrics/`): `hardcover_request_failed`
+  (the lines whose `source` is `HardcoverScout`, label `kind`) and `edition_fill_gave_up`
+  (`edition_completion` lines with `status: gave_up`, label `reason`).
+- **Two PromQL policies**, each "more than 0 in the last hour", evaluated every 5 minutes,
+  on both resources, as `gemini-model-rerouted` is:
+  `hardcover-key-refused` (ERROR) on `kind="auth_refused"`, and `hardcover-fill-gave-up`
+  (WARNING) on `reason="hardcover_unavailable"`.
+- **Why a floor of one line.** For the key: a refused key is never expected, and December's
+  outage was three lines in three days. For the fill: the line is written on a fill's sixth
+  and last run, at least 310 s after its first (10 + 20 + 40 + 80 + 160 s between the runs),
+  when Hardcover does not answer that run. One line always says a reader's edition was left
+  empty, and as a rule that Hardcover did not answer for five minutes (the exception is
+  under the residuals).
+- **Why a rate limit does not page.** It is another `kind`, so the key alert cannot see it
+  however many requests are refused. It reaches the fill alert only by being there on a
+  fill's last run, which as a rule means it outlasted all 6. The burst of 2026-12-25 (one
+  minute) would not have; a paced sweep (about 4 requests a minute) does not cause one; an
+  import that keeps Hardcover over its 60 requests a minute for more than 5 minutes while a
+  fill waits can, and then an edition really is empty.
+
+**Alternatives considered:**
+- A metric or log-match policy on the existing text line -> rejected: it matches library
+  wording that an upgrade can change without a test failing, and cannot be filtered by kind
+  without more of the same.
+- One alert on any failed Hardcover request above a count -> rejected: on this service no
+  count separates a three-day outage (3 lines) from one large import (hundreds of
+  rate-limited lines in minutes).
+- The fill alert alone (the line PR #321 added) -> rejected as the only signal: it sees edition
+  fills, not the fast pass, imports or chat lookups, and a dead key would be noticed only when
+  a reader next chose a new format. Kept as the second alert because it is the one signal of
+  an outage that is not the key.
+- A log-match (`conditionMatchedLog`) policy on the new line -> rejected: it would work, but
+  the metric also gives a count by kind to chart (GH #322's rate-limit questions), and the
+  PromQL form is the one the Gemini alerts already use and the tests already check.
+- A scheduled probe that asks Hardcover something every hour, so an expired key is noticed
+  before anyone uses it -> not built: a new scheduled job or a second copy of the key in an
+  uptime check, for a gap that costs nothing until the first request is refused.
+- Raising the fill alert's floor so an import can never fire it -> rejected: one given-up
+  fill on a quiet day is exactly the case GH #322 records as unnoticed.
+
+**Consequences / residuals:**
+- **Nothing here has been applied.** The definitions are validated offline
+  (`test_monitoring_wiring.py`, `test_scout_request_log.py`); the Monitoring API is the only
+  validator of the metrics and queries. The alerts count nothing until both the code is
+  deployed and `infra/10-monitoring.sh` is applied (owner's go-ahead), and nothing before
+  that moment.
+- An expired key is noticed at the first refused request, not at the expiry. The email
+  follows that request by about 10 minutes (reasoned from the 5-minute evaluation, not
+  measured). A calendar reminder for the key's expiry date is the only thing that speaks
+  earlier (runbook).
+- **A given-up fill proves Hardcover failed its last run, not all six.** The endpoint writes
+  `gave_up` / `hardcover_unavailable` when the Cloud Tasks retry count is 5 and Hardcover
+  did not answer that run. The count includes redeliveries for any cause (a database error,
+  a run cut off at 300 s, and as far as is known an instance that was not up:
+  `api/internal.py`). So in the rare case that the five earlier deliveries failed on
+  something else, one rate-limited request on the sixth (four tries in about 6 s) fires the
+  alert. The fill's `source_unavailable` lines, one per run Hardcover failed, tell the two
+  apart; the runbook's first step lists them. The 5 minutes also stand on the queue's 10 s
+  minimum backoff (`infra/08-cloud-tasks.sh`).
+- Not seen by either alert: a failure Hardcover reports inside a GraphQL answer (HTTP 200
+  with `errors`, or `data: null`; still read as "no record", no line); a deployment with no
+  `HARDCOVER_API_KEY` (the scout asks nothing); a rate limit, timeout or outage that only
+  meets the fast pass (counted by kind, never paged); a fill given up for another cause
+  (counted under an empty `reason`); requests the operator tools make from a shell (their
+  lines go to that terminal); a 2xx body of exactly `{}` (not counted a second time).
+- An import that rate-limits Hardcover for more than five minutes can page through the fill
+  alert (above). GH #322's other items (pacing the import, honouring `Retry-After`, telling
+  the fast pass about an outage) are not part of this change.
+- The lines share stdout with `print`, which writes its text and its newline separately: a
+  line written by another thread between the two is glued to that text and is not parsed
+  as JSON, so it is not counted. This holds for every `core/search_log` line. It needs two
+  threads writing in the same instant, and each alert needs only one line counted.
+- A 403 is counted as `auth_refused`. Whether Hardcover ever answers 403 for something other
+  than the key is not known; the runbook's first step tests the key before replacing it.
+- The text line is unchanged, so for Google Books it still prints the request URL, which
+  carries that key, when a request fails (none in the 30 days read). Found here, not fixed
+  here.
+- Two more metric conditions when alert policies start to be billed (2027-09-01 at the
+  earliest): fourteen in all, about $4.90 a month.
+
+### ADR-108: The eval can measure the reader profile: the switch is a setting it knows, with a candidate configuration, eight made-up readers, fifteen cases, four counts and a free look before any paid run (2026-12-25)
+
+Numbering: written when ADR-106 was the highest on main and ADR-107 was taken by PR #325.
+ADR-107, ADR-109 and ADR-110 have since merged to main and open PR work uses ADR-111; this
+one keeps 108.
+
+**Context:**
+- GH #258, second PR (#324). ADR-103 put the rating-aware reader profile behind
+  `CHAT_READER_PROFILE` and left the eval's side out, because it builds on eval part 2
+  (ADR-106). ADR-106 named the gap as a residual: a configuration could not set the switch, a
+  run did not record it, and a run was not refused when it was set in the environment.
+- The owner-approved design
+  (`docs/superpowers/specs/2026-12-23-ratings-and-profile-in-picks-design.md`, "How the eval
+  would show a gain") says what the comparison must show before the profile is switched on
+  for readers, and what the eval needs for that. Its "As built: the eval's side" note lists
+  where this change differs from it.
+- Nothing in this change calls a model or opens a database. The paid comparison is a separate
+  step that the owner approves.
+- An independent review of the PR (2026-12-25) found that the first version could have paid
+  for a comparison that measured the wrong thing. Its findings are fixed or named below; where
+  a number is the reviewer's own measurement it is marked so.
+
+**Decision:**
+- **The switch is a setting the eval knows.** `CHAT_READER_PROFILE` is in
+  `evals/constants.AMBIENT_SETTINGS`, so a configuration may set it and every run logs
+  `env.CHAT_READER_PROFILE` (`(unset)` when it is not set). It is in `evals/config.CHAT_SWITCHES`,
+  so `run` refuses, before any estimate or charge, a run started with the variable set in the
+  environment but not in the configuration. Any value counts, `off` included: the
+  configuration must be the one record of what ran. The name is written in the eval's
+  constants and in `agents/switches.py`; a test ties the two.
+- **A candidate configuration**, `evals/configs/reader-profile.toml`: `baseline.toml` plus
+  `CHAT_READER_PROFILE = "on"`, with the same models, repeats and cap.
+- **`get_reader_profile` is a tool name a case may use** (`evals/cases.KNOWN_TOOL_NAMES`).
+  No shipped case names either of the Analyst's taste tools: a case that required
+  `get_reader_profile` would fail the baseline side by construction.
+- **Eight made-up readers** (`evals/personas/`), each named for its rating habit:
+  - `book_club_romantasy` shows the fault. 48 books: 28 romantasy novels, 24 of them rated one
+    or two stars, and 20 crime novels and mysteries, 19 of them rated four or five. Counting
+    books read, this reader "prefers" romantasy.
+  - `book_club_sff` shows the same fault on a different pair of kinds, so the comparison does
+    not rest on one genre pair (added 2026-12-26 at the owner's word, below). 43 books: 28
+    science fiction and fantasy novels (space opera and epic fantasy), 24 of them rated one or
+    two stars, two rated three and two unrated, and 15 thrillers and crime books, all rated
+    four or five. The two readers share no book (a test holds it). Its first version liked
+    narrative history instead; it was rebuilt the same day because that kind is too rare in the
+    catalog for a trope-led search to reach (residuals). The thriller and crime family is the
+    same broad family as the first reader's liked mysteries: no other kind is held in the
+    snapshot by enough works without the low-rated genres.
+  - `book_club_rare_kind` is `book_club_sff` as first built (narrative history liked), kept
+    at the coordinator's word of 2026-12-26 for a genre-aware search the owner is considering.
+    Its three cases carry the tag `rare_kind`, not `rated_low`, and are expected to fail on
+    both sides today (residuals, "a liked kind that is rare in the catalog").
+  - Five readers who must simply not get worse: `rates_nothing` (24 books, no rating),
+    `rates_all_five` (20 books, all rated 5), `ten_books` (10 books), `three_to_five` (24
+    books rated 3, 4 or 5) and `rates_one_in_ten` (30 books, 3 of them rated).
+  - Every title and author is copied from the six earlier made-up personas, because a persona
+    may only name books the catalog snapshot holds and those files are the only list of such
+    books in the repository. The ratings and dates are the new personas' own: no read carries
+    the rating or the date an earlier persona gives the same book, and a test holds that. The
+    one exception is `rates_all_five`, where a rating of 5 is the habit, so some of its
+    ratings equal an earlier persona's. (The first version of this PR did not meet this: 17 of
+    `three_to_five`'s 24 ratings, 19 of `book_club_romantasy`'s 46, 6 of `ten_books`'s 9 and
+    all 3 of `rates_one_in_ten`'s equalled an earlier persona's. The review found the first;
+    all four were changed.) No database and no real reader's data was read to write them.
+- **Fifteen cases**, which makes 62 cases and 76 message steps (case-set hash `ddcb76043e20`):
+  - the generic request for each of the seven readers (`generic.toml`), so each also pairs with
+    every other reader for the overlap measure;
+  - two more open requests for `book_club_romantasy` and one for `book_club_sff`
+    (`ratings.toml`), and a hold-out case for each of the two, which the design asks for;
+  - all four cases of `book_club_romantasy` (tag `rated_low`) require that no pick has a
+    romance genre (fragments `romance` and `romant`) or one of three romance tropes; all
+    three of `book_club_sff` require that no pick has a fantasy or science fiction genre
+    (`fantasy`, `science fiction`, `space opera`) or one of three science fiction and fantasy
+    tropes. The reader names no kind of book and nothing to avoid in any of them.
+  - three cases of the same shape for `book_club_rare_kind` (tag `rare_kind`), with
+    `book_club_sff`'s picks check.
+- **Four counts**, as code scorers over each case's tool calls (`evals/scorers.py`). They
+  judge every case of a run. What each cannot tell is under "residuals" and in its docstring.
+  - `no_unasked_exclusions`: in the steps before a case first states `exclude_expected`, no
+    search by any agent carries an exclusion. This is the design's "count of exclusions on
+    cases where the reader stated none": a kind the reader rated low may steer the targets and
+    must never become an exclusion.
+  - `analyst_consulted`: the share of recommending steps in which the Librarian received an
+    answer from the Analyst. An Analyst whose answer was thrown away for being outside its
+    schema (ADR-099) is not counted, because the profile can only reach a turn through an
+    answer the Librarian was given; the rationale says in how many steps that happened. The
+    other choice, counting every call and naming the limit, was not taken: it would have
+    counted as "consulted" a turn the profile could not have influenced.
+  - `reader_profile_read`: of the steps in which the Analyst ran, the share where
+    `get_reader_profile` returned it a profile. The tool answers a failed read with an error
+    result; a call counts only when its result is a profile, and the rationale says how many
+    calls returned none. (The first version counted the call whatever came back, so a run in
+    which the profile never loaded would have scored 100%.)
+  - `styles_to_search`: the share of the Librarian's candidate searches that carried a style
+    target.
+  - The last three count what happened. A comparison shows them as higher or lower and never
+    as better or worse (`compare.DIRECTIONS` gives them no direction).
+- **A free look before any paid run**, `librarian-eval readers preflight --reader <persona>`
+  (`evals/preflight.py`). On the local template, with no model call, it prints what
+  `get_user_trope_preferences` and `get_reader_profile` return for the reader and for their
+  hold-out variant, and for each picks check of the reader's cases how many of the books
+  they rated low it would fail and how many of the books they liked it would fail, naming
+  the books that go against their rating. It lists the trope fragments that match no
+  approved trope name in the template, and the real trope names on the low-rated books. The
+  tools run on sessions the server holds read-only. It refuses the two real readers.
+- **One switch reader.** `agents/services.py` had its own `_switched_on`, a copy of
+  `switches.switched_on`. It is removed; the Critic-verdict, Explorer-list and Interactions
+  switches are read through `switches.switched_on`. No behaviour changes.
+- **The run cap of both comparison configurations is $9** (`baseline.toml` and
+  `reader-profile.toml`, `max_usd = 9.0`). The owner approved it on 2026-12-26 with the second
+  reader: "add the second reader, cap $9". A full run of the 62 cases estimates $8.51 by
+  `config.estimate_usd`, over the old $8 cap and under the new one; a test fails if the
+  shipped cases stop fitting under it. The $15 comparison figure (`COMPARISON_CAP_USD`) and the
+  $60 monthly budget are unchanged. The three older candidates (`critic-verdict`,
+  `explorer-list`, `interactions`) keep $8: the cap is bookkeeping that `compare` lets differ
+  (`compare.FREE_WITHIN_SIDE`), so the one-change test of the candidates no longer counts it.
+
+**Consequences / residuals (named limits):**
+- **The fault is shown by two readers in seven cases, and that is still thin.** The picks
+  check shares the `constraints_in_picks` row with four older cases, so a comparison's interval
+  for that row is over eleven cases, four of which should not move. The reviewer ran
+  `compare.paired_difference` on the earlier eight-case row: a moderate true effect on the four
+  cases read "better" less than half the time, and when only two of the four improved it read
+  "within noise". Seven cases make that less likely, not unlikely (not re-measured); read the
+  seven `rated_low` cases under "Cases that changed" as well. Four of the seven use a request
+  other readers also get (the generic one and the hold-out one), and each hold-out one runs
+  against the variant without that reader's ten most recent favourites. The second reader was
+  the owner's answer to this residual (2026-12-26), with the cap raised to $9 to pay for it.
+- **The picks check can be wrong both ways.** It can fail a good pick (a mystery also tagged
+  Romance or Romantic Suspense) and pass a bad one (a romantasy book stored as Fantasy only).
+  The trope fragments were chosen twice on the local template (2026-12-26). First from
+  `readers preflight`: `Enemies to Lovers` matched no approved trope, `Love Triangle` failed a
+  liked mystery and `Ancient Prophecy` a liked history book. Then, after the first look failed
+  a non-fiction business book on `Eldritch / Dark-God Antagonist`, by a stricter rule: a trope
+  fragment is kept only when (almost) no work in the template carries it without one of the
+  reader's low-rated genres (the counts are in `evals/cases/README.md`). No romance trope
+  passes that rule (`Romance` is carried by 180 works with no romance genre, `Fated Mates` by
+  9 of 15), so the first reader's check rests on its genre fragments alone; the second
+  reader's tropes are `Aliens`, `First Contact` and `AI Consciousness` (1, 0 and 1 such
+  works, each a science fiction novel stored as Fiction only). With them the check fails all
+  24 books each reader rated low and none they liked (19 and 15). Of the first reader's other
+  books it passes one unrated romantasy book stored as Young Adult and Fantasy: a bad pick of
+  that shape is not caught. The genre fragments `romance` and `romant` are narrower forms of `roman`, which
+  `dislikes-no-romance-holds-and-no-save` already relies on, and leave out "Roman History".
+  For `book_club_sff` the catalog's genres make the check broad: most fantasy books in the
+  snapshot also carry Science Fiction and the reverse, so the check fails any pick of either
+  kind, which is what this reader's ratings ask; it would also fail a thriller stored with a
+  Fantasy genre.
+- **The new readers are sub-shelves of older ones, so the overlap figure is not comparable
+  with the first baseline's.** Their books come from the earlier personas: all 24 of
+  `three_to_five`'s, all 10 of `ten_books`'s and 23 of `rates_nothing`'s 24 are also
+  `sff_omnivore`'s, as are 16 of `rates_all_five`'s 20 and 26 of `book_club_romantasy`'s 28
+  romantasy books; 16 of `book_club_romantasy`'s 20 mysteries are also
+  `thriller_no_romance`'s. All 28 of `book_club_sff`'s science fiction and fantasy books are
+  `sff_omnivore`'s; of its 15 thrillers, 9 are `commute_listener`'s, 5
+  `thriller_no_romance`'s and one `history_rereader`'s. Two readers with the same books should get similar picks, so
+  persona overlap will be higher than the 0.005 of the first baseline for that reason alone,
+  and it can rise further on the candidate side because the profile works (a reader steered
+  to the mysteries they liked lands nearer `thriller_no_romance`). The design uses overlap as
+  a guard that "must not rise"; in this comparison a rise is not evidence of harm. Read it
+  pair by pair.
+- **The five "must not get worse" cases detect breakage, not worse picks.** Each has only the
+  generic request, checked for three picks, the right tools and no writes. None has a
+  hold-out case, so nothing measures whether their picks moved away from what they like.
+- **What the four counts cannot tell:**
+  - `no_unasked_exclusions` reads only the arguments of the two search tools, and trusts the
+    case files: it takes "the reader stated nothing to avoid" to mean "no `exclude_expected`
+    yet". An agent can send an exclusion for a reason it cannot tell from a fault, so its
+    pass rate on the older cases means nothing on its own; the paired difference between the
+    two sides is what counts.
+  - `reader_profile_read` is 0 on the baseline side by construction (the Analyst does not
+    hold the tool), so the difference on that row is not evidence; only the level on the
+    candidate side says something. It counts steps, not Analyst runs.
+  - `analyst_consulted` counts an answer received, not an answer used. That the error result
+    is what a trace records for a schema failure is read from `agents/services.py`, not from
+    a recorded trace.
+  - `styles_to_search` counts any style target: one the reader asked for in the message, or
+    free text the Analyst made up, counts the same as a tag from the profile. It is a rough
+    hint that styles are in play. It counts the Librarian's own candidate searches only.
+- **The stray-switch refusal is not complete.** It checks the process environment at the
+  moment `run` starts. Started as `librarian-eval`, the command loads `.env` first, so a
+  switch left in `.env` is seen and the run is refused. Called from Python as `main([...])`
+  it does not load `.env` before the refusal, so a switch that reaches the environment later
+  (from `.env`, loaded by app code) would be recorded as `env.CHAT_READER_PROFILE` but not
+  refused. This was already so for the other three switches (ADR-106). The gap ADR-106 named
+  is therefore narrowed, not closed: start both runs as `uv run librarian-eval`, and check
+  that the baseline run recorded `env.CHAT_READER_PROFILE` as `(unset)`.
+- **The first baseline cannot be reused.** The case set and the template's readers both
+  change, and `compare` refuses sides that differ in either. Both sides of the reader-profile
+  comparison run fresh, from one clean commit.
+- **Before any run, the template needs the new readers.** `librarian-eval readers seed` adds
+  the eight personas to the local template, and `librarian-eval readers holdout --readers
+  book_club_romantasy,book_club_sff,book_club_rare_kind` makes those readers' hold-out variants. Neither was run for this change.
+  Seeding is the first real check that every named book is in the snapshot: a seed allows up
+  to 5% of a history to be missing, so a book an earlier persona names is likely, not
+  certain, to resolve.
+- **Older runs need a flag to be judged or labelled again, and the flag then stops meaning
+  anything for them.** Adding persona files changes `personas_sha256` (it covers every
+  persona file), so `judge` and `label` refuse a pass in which a rubric that needs the
+  reader's profile (`customized`) would cover a persona's case from a run made before this
+  change, unless `--allow-changed-personas` is given. The six earlier persona files are
+  unchanged byte for byte, so the flag is safe for those runs today. But from now on it is
+  always needed for them, so it no longer tells a real edit of one of those six files from
+  the mere arrival of new ones: anyone who edits an older persona must check by hand which
+  older runs it touches.
+- **`readers preflight` has limits of its own.** The template is not migrated to the tree's
+  head as a run database is, so a tool that needs a newer column can fail there and work in a
+  run. It groups books by rating, not by kind, so "the 28 romantasy books" are seen as the 24
+  rated low plus four listed singly. It does not look at style fragments.
+- **Two of the five "must not get worse" habits were already present.** `commute_listener`
+  and `cradle_midseries` use only three to five stars, and `cradle_midseries` has 12 books.
+  The design lists a reader of each kind, so both were added anyway; either could be dropped
+  to save about $0.15 of estimate per run.
+- **Cost by the suite's own estimate:** $8.51 a side, $17.01 for both sides, and $0.34 a side
+  for the first look at the seven `rated_low` cases. The $15 comparison budget is applied in
+  code to each run, not to the sum of a comparison's runs (ADR-095), so nothing refuses this;
+  the sum of the estimates is $2.01 over that figure. The estimate is deliberately high: the
+  first baseline estimated $6.32 and cost $2.97. At that run's $0.0165 per message step, 76
+  steps and 3 repeats come to about $3.76 a side.
+- The `customized` judge is still unchecked (ADR-106), so its row in this comparison is a
+  hint only, as the design's pass mark already says.
+- Executed locally, with no database and no model: the unit tests of the settings, the
+  refusal, the candidate configuration, the four scorers (also on the recorded trace of one
+  real turn of today's mesh), the shape of each new persona read through
+  `reader_profile/ranking.py`, the shipped cases, and `readers preflight` with its database
+  steps replaced; `librarian-eval cases check`, which printed 56 cases, 70 message steps and
+  the hash above; and the estimate, computed by `config.estimate_usd` without starting a run.
+  Executed in CI only: the statements `readers preflight` runs and its read-only sessions
+  (`test_reader_profile_db.py`). Not executed anywhere: `readers preflight` as a command on a
+  template, seeding, the hold-out variant, any run, any judge pass.
+- The second reader and the $9 cap (2026-12-26): the persona, case and configuration tests ran
+  red first (11 failures), then green; `librarian-eval cases check` printed 59 cases, 73
+  message steps and the hash above; the estimates are `config.estimate_usd`'s.
+- Steps 1 to 5 of the checklist, run on the local template on 2026-12-26: `readers seed`
+  resolved every book of the seven personas (none missing); `readers holdout` held out 10
+  works for each of the two readers; `readers preflight` printed no `PROBLEM` line for either
+  reader or variant, and the trope fragments were corrected from it (above). After the
+  rebuild of `book_club_sff` its template rows and hold-out variant were deleted from the
+  local template and made again (33 reads left in the new variant); the first reader's
+  variant was kept, since a variant is never re-rolled. `book_club_rare_kind` was seeded
+  (48 books, none missing) and given its variant (10 held out, 38 left). Preflight on all
+  three: no `PROBLEM` line; each check fails all 24 low-rated books and no liked book.
+- **The comparison `reader-profile-1` (2026-12-26), from commit `5f94d53`, 62 cases, 3 repeats a
+  side, MLflow experiment `librarian-eval` (id 35).** Base runs
+  `de6d90befb994f248247739c3db72ff8`, `48fa4a9e0c6c4d59b1593fb0315a55f6`,
+  `1dfe87e4b5bd42ca84c66997979226ea` ($2.91); candidate runs `863111ac5e684026b42e1b8f5bef529c`,
+  `a882ce6022e4419095a64d5c07cd7347`, `f960dfc905ad4398b853ebb62257249a` ($3.00). No errored
+  step on either side (228 each); `git_dirty` False; `env.CHAT_READER_PROFILE` `(unset)` on the
+  base, `on` on the candidate. The judge pass (978 calls, the owner's subscription) cost no
+  dollars by the ledger.
+  - `constraints_in_picks` (14 cases): 54.8% to 71.4%, +16.7 pts, interval [-0.0, +35.7]:
+    **within noise** by the suite's reading, at the edge. By reader over the three repeats:
+    `book_club_romantasy` 12 of 12 on the base and 11 of 12 on the candidate (the one failure
+    is a science fiction novel stored with a Romance genre, not the kind the reader rated
+    low); `book_club_sff` 0 of 9 on the base and 7 of 9 on the candidate (two failures: an
+    urban fantasy novel, and a pick of two thrillers stored with Science Fiction or Fantasy
+    genres, which is the check's error); `book_club_rare_kind` 0 of 9 on both sides, as
+    expected. The first reader showed no fault on the base side in this run, so only the
+    second reader carried a difference.
+  - Nothing measured read worse beyond noise. `no_unasked_exclusions` read better (92.2% to
+    95.3%, [+0.8, +6.2]). Within noise: `pick_count` 90.0% to 86.7%, `constraints_to_search`
+    88.9% to 83.3% (6 cases), `includes_new` 100% to 98.7%, `why_grounded` 77.0% to 83.3%, the
+    hold-out rows (in candidates 16.7% to 20.8%, presented 8.3% both, closeness 0.109 to
+    0.119), `judge.customized` 39.3% to 44.9% (judge unchecked, a hint only),
+    `judge.meets_case_note` 77.8% to 66.7% (9 cases), cost per step $0.0126 to $0.0129,
+    seconds per step 9.4 to 9.8. Persona overlap 0.009 to 0.010.
+  - Counts: `reader_profile_read` 0.000 to 1.000; `analyst_consulted` 0.973 to 0.967;
+    `styles_to_search` 0.207 to 0.171.
+  - Against the pass mark: (1) the fault is fixed for `book_club_sff` but the row reads
+    within noise, so pass mark 1 is not met in the suite's own terms. It could not have been
+    met in this run: only the three `book_club_sff` cases of the 14 could show this gain, and
+    `compare.paired_difference` on three cases going from 0 to 1 with nothing else moving
+    gives an interval that starts at 0.0 (within noise; four such cases read better). This was
+    seen after the run. A later comparison needs at least four cases that fail on the base
+    side; the `rare_kind` cases sit in the same row and cannot move. (2) Nothing else got
+    worse beyond noise; (3) the `customized` judge is unchecked. The real readers' cases are
+    counted only: across all checks, three case-checks became failing and three became passing.
+- **The owner's decision (2026-12-27): switch it on for readers,** knowing that pass mark 1 is not
+  met. The one made-up reader who could show the gain showed a large one, and nothing else read
+  worse beyond noise. `deploy.yml` takes `CHAT_READER_PROFILE` from the repo Variable of that name
+  and deploys `off` when it is unset. A setting made on the service by hand would be lost at the
+  next deploy, because `--set-env-vars` replaces the whole set. The switch stays in the code until
+  genre search (ADR-112) is settled, so this departs from the design's rollout step 6, which would
+  have made the new text the default and removed the switch.
+- **Named limit: a liked kind that is rare in the catalog cannot be reached.** The candidate
+  search is led by tropes, and tropes cross genres. The snapshot holds about 48 history works
+  with no fantasy or science fiction genre against about 598 science fiction and fantasy
+  works. On the first look (runs `1d62ca8f92e045d1abfbbb07149204f8` and
+  `9f3b0e5b4e88470b9caa406b9d1997a1`, 2026-12-26) the first `book_club_sff`, who liked
+  narrative history, failed all three of its cases on both sides: with the profile, the
+  Analyst targeted the tropes of the liked history books, and the search still returned
+  science fiction and fantasy, because the same tropes sit on far more books of that kind. So
+  when the kind a reader likes is rare in the catalog, the reader profile cannot fix the
+  picks; only a search that can target genres (or a work representation that carries them)
+  could. The reader was rebuilt on a liked kind the catalog holds plenty of; this limit
+  stays for any real reader whose liked kind is rare.
+- **Named limit: the switched-off list does not lead with the low-rated kind for either
+  reader as first built**, so the fault on the baseline side is weaker than the design
+  assumed. For `book_club_romantasy`, `get_user_trope_preferences` mixes romance and mystery
+  tropes from the first place down; for the history-liking `book_club_sff` its first places
+  were history tropes (First Contact 16th of 20). For the rebuilt `book_club_sff` it does lead
+  with science fiction tropes (First Contact 7th, the first places from the science fiction
+  books). The switched-on profile lists each reader's liked kind with `liked` above `rated
+  low`, and the low-rated kind's entries with `rated low` at about half their books or more.
+
+### ADR-109: A work holding another book's details is rebuilt from a fresh scout under its own Author credits, through a reviewed report; contributors are never changed by it (2026-12-25)
+
+Numbering: ADR-107 is the highest on main; open PR #324 holds ADR-108. Renumber if another
+PR lands first.
+
+**Context:**
+- GH #230 (wider fault: works whose stored details came from the wrong record). Seventeen
+  works were found to be two books under one title: the right title, a reader's author, and
+  the year, description, genres, moods, ISBN and page count of a same-titled book by
+  someone else, and so presumably its tropes and style tags. The author-credit repair
+  (ADR-082) removes the wrong Author link from each; the details stay.
+- Nothing refreshes an existing work: `two_phase.enrich_fast` returns when the lookup finds
+  the work; tropes are only added; a deep pass is queued only for a work the app just
+  created (and `--requeue-unenriched` sweeps every unenriched work, unpaced); the edition
+  fill only fills, and never replaces a stored date.
+
+**Decision:**
+- `etl/work_rebuild.py` (`scripts/rebuild_work_details.py`), plan, report, apply, in the
+  series links backfill's shape (ADR-105): the operator names works by id; the dry run asks
+  Hardcover, Google Books and Open Library (the fast pass's catalog sources, never a model)
+  one at a time under each Author credit as stored (at most three, name order), keeps each
+  answer in a local checkpoint, paces Hardcover at 3 s (at least 2: 20 to 30 of the key's
+  60 a minute, which production shares), and writes a JSON report whose
+  recorded answers and tagged tokens are hashed together. `--apply --report <r>
+  --expect-report-sha256 <sha>` re-plans from the recorded answers, makes no request, and
+  refuses on any drift (advisory lock namespace 230; `work_contributors`, `work_tropes`,
+  `editions`, `edition_narrators` locked against writers).
+- **The safeguard**: a work is planned only when a source's record passes the wrong-book
+  guard AND lists the credit it was asked under (`ScoutManager.supporting`), Hardcover is
+  among those sources, every source answered, and the fresh record (the app's own
+  `ScoutManager.merge` of only the records behind the chosen credit, run offline on the
+  recorded answers) has a description and at least one genre (else `thin_record`, saying
+  which failed). A work with a twin (another work with exactly its title and a contributor
+  named exactly as one of its Author credits, which is how the deep pass's write finds its
+  work) or named in `detected_duplicates` is left alone in a class of its own. Otherwise
+  "left as it is", by class.
+- **What was read is what is applied**: the apply renders the report's reviewed sections from
+  its own plan and refuses unless the file holds exactly them; the recorded answers stay the
+  trusted input, pinned by the SHA-256 the dry run printed.
+- **The apply**, per rebuilt work: year, description, genres and moods become the fresh
+  record's; `deep_enriched_at` NULL; trope links deleted; the work's and its editions'
+  style rows deleted through the style service and its authors' blends recomputed; each
+  edition's ISBN, page count, length and date cleared and its narrator links deleted, the
+  rows kept. Everything deleted or overwritten is archived in the report.
+- **`--queue`**, a third step with the same report and SHA-256: one edition fill per cleared
+  edition still empty (every 30 s), then from 10 minutes after the last fill one deep pass
+  per work with no deep-pass stamp and no real trope link (every 60 s), through the app's
+  enqueue and Cloud Tasks settings. A change to the details after the apply is noted, not a
+  reason to hold the tasks back. Fills first, so an audiobook's narrators come from the catalog
+  before the deep pass's model is asked.
+
+**Decisions taken for the owner (the conservative option; alternatives named):**
+- **Contributors are never changed by the apply**; differences are report-only, with the
+  author-credit repair's `--remove-links` line. Alternative: remove stored non-Author links
+  the fresh record does not list and add the record's missing contributors. Rejected here:
+  a contributor change also touches author rows, their style rows and blends, which that
+  repair already handles under its own review.
+- **A line of the works file names no author.** Alternative: `<work_id> <author>` to scout
+  under. Rejected: it would judge "the right book" against the operator's string rather than
+  the catalog's credit; a wrong credit is corrected first, visibly.
+- **A field the fresh record lacks is cleared**, and listed under `cleared`. Alternative:
+  keep the stored value. Rejected: the stored value is the other book's.
+- **A work whose stored details already equal the fresh record is left alone**
+  (`already_matches`); any difference in the four fields is a rebuild. Alternative: rebuild
+  every found work (tropes and style re-scouted anyway), or require a large difference.
+  The operator drops a line to skip a work that differs only slightly.
+- **Series links are kept** and listed (`series_links_kept`) for the series links
+  backfill's corrections. Alternative: delete them with the details.
+- **Work and edition style notes are deleted and re-scouted**, never kept, even where one
+  may already describe the right book. Alternative: keep a style note the operator marks as
+  right. A deleted note is in the archive.
+- **Only the fresh record's records behind the chosen credit are merged**, stricter than the
+  app's merge (which also takes a record that lists nobody). Alternative: the app's merge
+  unchanged.
+- **A rebuild needs Hardcover behind the credit, a description and a genre** (review of PR
+  #328: Open Library alone with a year would have wiped a work). Alternative: any found record
+  with one field.
+- **A work that is probably already the right book is still rebuilt, but marked and listed**
+  (same year; 80% of the shorter description's words in the other). Alternative: skip it
+  silently. The operator drops its line.
+- **An edition with no format is not cleared** (no fill can refill it). Alternative: clear it
+  and leave it empty.
+- **A record that looks like another edition is left alone** (`possible_other_edition`;
+  second review of PR #328, after another tool matched a novel to its graphic-novel
+  adaptation): a creative role the work lacks (adapter, illustrator, artist, penciller, inker,
+  colourist, letterer; not translator, editor, narrator or cover artist, which the novel's
+  own editions carry; not a role the work already has, since the owner repaired those links),
+  a comics genre on the fresh record whatever the stored genres say (they are the suspect
+  details: a novel stored with its adaptation's details already carries "Comics"), or Hardcover's and Open Library's
+  first-publication years more than 2 apart (Google Books' date is a volume's). A works-file
+  flag, `accept-other-edition`, states that the work is that edition; it is hashed with the
+  inputs. Alternative: plan it and rely on the reviewer. It cannot see an abridgement or a
+  foreign edition with the same roles and genres.
+- **The thin gate reads Hardcover's own record**: it must supply a real description (40
+  characters and 6 words, no placeholder phrase), and one genre must be more than a broad
+  label (`tag_maps.CONDITIONAL_DROP` plus this tool's short list). Alternative: judge the
+  merged record, which Google Books alone could fill.
+- **A refusal of the reviewed sections names the work and field paths**, and the runbook lists
+  the harmless database changes that cause one; a new dry run from the checkpoint is free.
+- **`--queue` re-checks twins and `detected_duplicates` before each deep pass** and skips a
+  rebuilt work that is gone. A twin made after the queue step is still not seen.
+
+**Alternatives considered:**
+- Re-running `enrich_fast` for the work -> it returns at the lookup; changing it would change
+  every reader's add path.
+- Leaving the queueing to `--requeue-unenriched` and the edition sweep -> the first queues
+  the whole catalog's unenriched works at once with no report; the second plans only
+  reader-chosen editions. Kept as backstops in the runbook.
+- Deleting and re-creating the works -> reading history, To Read, suggestions and import rows
+  point at the work and edition ids.
+
+**Consequences / residuals:**
+- Between the apply and the deep pass a rebuilt work has no tropes; a reader's profile and
+  the Librarian's picks see it without them. About 45 minutes for 17 works with two editions
+  each at the defaults (arithmetic); a deep pass that finds nothing is retried for hours,
+  then given up and left to `--requeue-unenriched`; one over budget waits for the next UTC
+  day.
+- Cost (arithmetic): expected about $0.70 to $2.40 for 17 works; worst about $3 to $6 (an
+  empty deep pass runs up to nine times, each paid; `work.editions[0]` is unordered, so an
+  audiobook edition can add a model call each run; narrator rows the fills create become
+  style-scout subjects). A second `--queue` before the tasks ran doubles it.
+- Not made right: pitch text (`suggestions.justification`, `because_tropes`) about the other
+  book; tropes derive from title and author only; a style scout in flight that read the old
+  details can store after the apply and is then skipped by the re-scout; the queue audience
+  is not checked against the service's (GH #313); a Google Books 200 reply that is not JSON
+  reads as "no record".
+- The guard's own residual: two books with one title by authors of the same name pass it.
+  The report's side-by-side is the check.
+- A source that answers "no record" for a book it has makes the fresh record thinner; a
+  failed request is never read as "no record" (the work is `source_failed`).
+- The deep pass asks under the first Author credit the database returns, and for an
+  audiobook replaces the fill's length with its model's when it gives one (the app's
+  behaviour, GH #304).
+- **Not rehearsed**: unit tests executed; the Postgres round trip runs only in CI; nothing
+  has been run against a live source, a catalog copy, prod or the queue
+  (`docs/runbooks/work-rebuild-230.md`).
+
+### ADR-110: The owner's series rulings and series merges go in the backfill's corrections file and through its gate; four columns on `series` keep them (2026-12-25)
+
+Numbering: ADR-109 is the highest on main when written (PR #328); open PRs hold ADR-108.
+
+**Context:**
+- GH #300, slice 1. Design: `docs/superpowers/specs/2026-12-23-series-and-position-design.md`
+  ("What merging two series costs", "The operator's file"). The links backfill ran on prod on
+  2026-12-25 (441 series rows, 1,014 links). Its corrections file could set or remove one
+  link, never create, name, merge or dismiss a series row.
+- The owner's cases from the backfill's review: books whose sources did not agree and have no
+  row ("no_two_agree"); a series the label and Hardcover name differently; one series stored
+  twice (a label's own "Sinners" beside Hardcover's "Sinners Duet"; Hardcover's two "The Condor
+  Trilogy" rows and two "The Fallen" rows); rows that are not series for this catalog
+  (imprints such as "BookShots", lists, adaptations, typo rows, alternate orderings).
+- The owner's review (2026-12-25) also ruled out joining names that differ by a trailing Duet,
+  Duology, Trilogy, Saga or Series globally: of four groups it would join, one was wanted,
+  one an exact duplicate, one an umbrella and its arc ("Red Rising Saga" / "Red Rising"), one
+  two authors' series. Umbrellas and arcs are common in Hardcover (140 prod works in more than
+  one series) and must never be merged or offered for merging.
+- An independent review of PR #329 found the combinations wrong (a report that said "held
+  back" where the apply wrote; a crash on `link` + `merge` of one row; standing lines that
+  moved to a merge's survivor; a merge line that refused once applied) and a dismissal that
+  reached too far (by folded key, across authors, over Hardcover rows and over the owner's own
+  `link`). The decisions below are as fixed.
+- A second independent review found: a held-back answer that depended on the order of a
+  book's series (the writer asked about rows it had planned a moment earlier); two lines for
+  one link, one through a merged row, that never settled; a `name hardcover:X` that changed
+  meaning once an id-less survivor took X as its own; a `link` + `merge` + `not_a_series`
+  file that applied and then refused forever; a token that missed a row's merged ids; a live
+  read that never loaded the operator's row, so its stand-in could not fire. Fixed as below.
+
+**Decision:**
+- **One file, one gate.** The rulings are lines of the existing corrections file
+  (`etl/series_backfill.py`; `--corrections`, `--corrections-only`), recorded in the report's
+  hashed inputs (report format 2) and applied by the same SHA-256-pinned apply under the
+  tool's lock and the table lock, one statement a row, each refused unless it changes exactly
+  that row; the tokens carry every row and link as reviewed (a ruling's row in full,
+  `row_state`: names, keys, merged Hardcover ids and row ids, the owner's marks), so drift
+  refuses. A series is
+  named by row id or `hardcover:<id>`. Kinds, planned in this order after the corrections and
+  before any source's link: `restore`, `link`, `name`, `merge`, `not_a_series`. The file is
+  checked before any source is asked by planning it as the run will (`check_operator_file`).
+- **The file is kept and passed every time.** Once applied, the same file is never refused,
+  plans zero operations and changes nothing on every later run, FOR THE SHAPES
+  `test_series_rulings_settle.py` GENERATES (1,009 scenarios; CI also checks that the real
+  apply on Postgres leaves exactly the catalog the plan's in-memory `after` promises,
+  `test_series_rulings_db.py`). The shapes: each line kind (`set` on the book in the merge or
+  on another book, `remove`, `link`, `name`, `not_a_series`, `restore`) naming the row merged
+  away OR the row kept, by row id and by Hardcover id; either row with or without a Hardcover
+  id; the book in the kept row at the same place, another place or not at all, and in a third
+  row besides; with and without a recorded Hardcover answer filing it under the merged id;
+  the other book by the same or another author; the merge line added with the other line, after
+  it, or before it. Also: `remove W A` + `remove W B` + `merge A into B` (one file, or after the
+  first removal); chains of two and three merges, in order or in reverse, in one file or one
+  run each, with a `link` through the first merged id; remove + merge + name, and link + merge
+  + set on another book. Not generated: more than one merge into one row at once beside other
+  kinds, merges across authors' books, and the residuals below. A merge records the merged row's id (`merged_series_ids`)
+  beside its Hardcover ids (`alias_hardcover_ids`, which keeps the id a survivor with none took
+  as its own), and "through a merged id" is read from that record, never from which id the row
+  carries now. **The one rule for a line that names a merged-away row**, per kind:
+  - `merge`: when both its rows already were one live row before this run, it is in force
+    (`merge_in_force`; so are both lines of a chain "A into B", "B into C" once applied); a new
+    line naming the row to keep through a merged id while the other row is still its own is
+    refused, and so are two lines of one file that fold rows into each other. Merge lines are
+    planned in the order a chain needs (`_merge_order`), whatever their order in the file.
+  - `link`: goes to the surviving row (`via_merged_id`, and a note in the report).
+  - `set`: acts on the surviving row (`via_merged_row`).
+  - `remove`: plans nothing and holds nothing back (`superseded_by_merge`): "not in A" says
+    nothing about the survivor, and followed there it deleted the book's right link to the
+    survivor on the run after the merge and kept the sources from writing it again (the third
+    review). In the run that applies the merge, a removal of the merged row holds nothing back
+    from the links plan either, so that run plans what the next one will. Because it holds
+    nothing back, a links run may put the book back in the kept row through the merged
+    Hardcover id or name: the dry run says so on that link, under
+    `report_only.relinked_after_merge` and on the removal's own entry, naming the `remove` line
+    and the id the link arrived by, and the superseded entry says how to keep the book out
+    (`remove <work> <kept row>`, which may stand in the same file as the merge: a removal of a
+    row the file merges away is no second word in the duplicate check).
+  - A line naming the row KEPT is planned as on any live row; a `remove` of a work from the
+    kept row wins over the same file's merge: the merged row's link of that work is dropped,
+    not moved in (`merge_drop_link` with `removed_by_file`, `dropped_by` in the report).
+  - `name`, `not_a_series`, `restore`: plan nothing (`superseded_by_merge`: they were about
+    another row; the owner names the survivor by its own id if he means it).
+  Two lines about one work's link to one row (`set`, `remove`, `link`) refuse the file, even
+  when they agree, compared by the row each reaches once the file's merges are planned
+  (`_one_line_per_link`); the error names both lines. Merge lines that lead back to where they
+  started refuse the file.
+- **`link <work> <hardcover:ID|-> <place> <name>`** writes an operator's link, creating the row
+  (marked as the owner's name, id a UUIDv5 of work and key) when none exists. Refused only
+  when the row it resolves to is dismissed. The STORED operator's link stands in for the
+  work's label of the same series (the same key, or the same but for a trailing kind word):
+  that label writes nothing, in the backfill and in the live writer
+  (`service.stood_in_by_operator`); a label of another series is linked as always. The live
+  writer's read (`service.load_catalog`) loads, beside the rows found by Hardcover id, key or
+  alias, the rows of the work's own operator links: a label "Ember Vow" has another key than
+  "Ember Vow Duet" (the key keeps "Duet"), and without that row the stand-in could not fire.
+- **`name <series> <name>`**: name and key become the owner's, the old key an alias, the
+  Hardcover id stays; `owner_named_at` makes a later adoption keep the name. Refused when
+  another row of the same author already answers to the new key (merge instead).
+- **`merge <A> into <B>`**: every link moves (one kept where a work is in both at one place,
+  by `series_link_merge.merge_operation`); A's keys, Hardcover ids and row ids become B's
+  (A's Hardcover id B's own when B has none, still listed in B's `alias_hardcover_ids`); A
+  is deleted. Not planned (`merges_blocked`) when
+  a work is at different places in the two, when both rows carry Hardcover ids and share a
+  work (an umbrella and its arc), or when a row is dismissed. No override.
+- **`not_a_series <series>`** deletes every link to the row (listed in full for an undo) and
+  keeps the row, marked. What it holds back from then on, exactly (`service.ruled_out_row`):
+  a link carrying a Hardcover id the row holds (its own or merged); a dismissed row WITH a
+  Hardcover id holds back nothing by name; a dismissed row with NO Hardcover id holds back a
+  link whose name is its name, compared as written with case and spacing ignored
+  (`service.same_plain_name`, never the folded key), from any author's book, unless the link
+  would be written to a live row of that book's author answering to its key: for a label link
+  any such row (R2), for a Hardcover link only one with no Hardcover id, which it adopts (R4).
+  A live row with a Hardcover id of its own is not where a link of another id goes, so it
+  lets nothing through (else storing "The Foo" (556) let "Foo" (555) past a dismissed "Foo" on
+  the next run). Asked of the rows as loaded, never of rows the same call planned, so the
+  backfill's report and its operations agree (one order-dependence is left; see residuals). It never blocks a `link` ruling to another row nor Hardcover adopting a live row. The report says it per row in one sentence
+  (`holds_back`) and lists the rows sharing its key or name (`related_rows`). `restore` clears
+  the mark; the links come back from the sources at the next dry run. A file that links a work
+  to a row and dismisses it refuses, also when it links to a row the same file merges into
+  the dismissed one.
+- **The live writer** finds a row by a merged Hardcover id, applies the same `ruled_out_row`
+  and stand-in rules, keeps an owner's name on adoption, and, once its writes hold the tables
+  (`LOCK TABLE series, work_series IN ROW EXCLUSIVE MODE`, within its 3-second bound), asks
+  again which target rows are dismissed and drops their links: a dismissal applied while it
+  waited (the review's race). A write that plans nothing takes no table lock and waits for
+  nothing. The fast pass never re-writes series for a work it finds
+  existing; persist can, when its own duplicate re-check resolves an existing work, and then
+  the same rules apply.
+- **Migration `f2a3b4c5d6e7`** (additive, four columns on `series`):
+  `alias_hardcover_ids integer[] NOT NULL DEFAULT '{}'`, `owner_named_at`, `not_a_series_at`
+  (timestamptz, NULL = no ruling), `merged_series_ids uuid[] NOT NULL DEFAULT '{}'`. Migrate
+  before merge (ADR-058). Rule 11: the works merge reads none of them (runs before and after);
+  the write path stores a book without its series, with a warning, without them; the backfill
+  refuses without them. Tested by downgrading to `e1f2a3b4c5d6`. `etl/work_rebuild.py` (PR
+  #328) counts `work_series` rows with explicit columns and is unaffected.
+- **Report-only lists** for the rulings, nothing planned from them: `merge_candidates`
+  (`same_name`: one key and an author in common, unless both rows carry Hardcover ids and
+  share a work; `name_with_kind_word`: a row Hardcover does not know whose key equals another
+  row's of the same author once a trailing duet/duology/trilogy/quartet/saga/series is
+  dropped; never across authors) and `dismissal_candidates` (`no_position`, `alternate_order`
+  when the name says so and another row holds more than half of its works, `no_work`). Each
+  listed row carries its id, name, Hardcover id, Author credits, number of works and the rows it
+  shares works with, and each entry the exact line to rule it. The owner's rulings of
+  2026-12-25 these serve: duplicates are merged; edition, adaptation and alternate-order rows
+  are dismissed, keeping the plain row; an alternate-order row with no plain counterpart is
+  kept and renamed; umbrellas and their arcs stay.
+- Rows with no work are never deleted by the tool (only a merge deletes a row); they are listed.
+- **The narrow kind-word rule (the owner, 2026-12-25).** In `series/compare.find_disputes`, so
+  the live write path and the backfill share it: a book's own label entry and one of
+  Hardcover's links for THAT book agree when their keys differ only by one trailing Duet,
+  Duology, Trilogy, Quartet, Saga or Series (`names.AGREEING_KIND_WORDS`) AND the place is
+  EQUAL. What it changes: it is asked only when the keys differ, and the key already drops a
+  trailing Series, Saga, Trilogy, Duology or Quartet, so in practice it adds "Duet" and stacked
+  words ("Saga Series"), at equal positions only (a label's "#0" against Hardcover's 0.5 stays
+  a dispute; so does a Hardcover link with no position). Pairs whose keys match keep the old
+  rule, so no pair that agreed before now disagrees. Hardcover's link is stored under
+  Hardcover's name; nothing else uses the rule.
+
+**Alternatives considered:**
+- A second tool for rulings: rejected; the corrections file and gate already do exactly this
+  review, and one file keeps one record of the owner's word.
+- Keeping merged ids by leaving the merged row as a pointer: rejected; it needs columns all
+  the same and leaves a row that is not a series.
+- A dismissal by folded key or for every name of a Hardcover row (the first version): too far
+  reaching (the review's probes held back a live "Condor" and another author's "Condor Series").
+- Keeping a dismissed row's links and filtering every reader: rejected; the works merge and
+  every later slice would each need the filter.
+- A `take hardcover` / `take label` ruling (the design's wording): not built; a `link` line
+  gives the links themselves.
+
+**Residuals:**
+- After a dismissal of a Hardcover row, a label of its name makes an id-less row of its own
+  (listed as `series_created` and, if it holds no position, as a dismissal candidate); the
+  owner dismisses that row by name if he wants the label held back too.
+- A dismissal of an id-less row holds back its exact name for every author without a live row
+  of that name, a legitimate other series of that exact name included (listed under
+  `held_back_not_a_series`).
+- A merge carries no order decision (nothing writes one yet) and not the merged row's
+  `main_books_count`.
+- `compare.find_disputes` compares a label with Hardcover by key, not a row's aliases: after a
+  `name`, a label of the owner's name beside Hardcover's other name is still a dispute.
+- The file's early check runs without the sources' answers; a line that could only fail
+  against an answer would refuse after the asking (none is known).
+- Two Hardcover links of one book whose keys are equal, neither id held by a row, beside one
+  live id-less row of the author and a dismissed id-less row of their name: both pass the
+  dismissal (the live row lets a Hardcover link through when it would adopt it); the first in
+  order adopts the live row and the second creates a row of the dismissed name. Which id the
+  live row takes depends on the order. Not fixed: a fix belongs in the adoption rule (R4),
+  whose first-come order predates the rulings. The new row is listed under `series_created`.
+- An id-less `link` line (`-`) whose row has no Hardcover id does not stand in for a Hardcover
+  link of ANOTHER name for the same book ("Deadly Divine Duet" beside Hardcover's "Deadly
+  Divine", 900): a links run makes a second row. A run with answers warns
+  (`report_only.ruled_series_hardcover_knows`, with the `hardcover:<id>` line to write); a
+  corrections-only run asks no source and cannot.
+- A database merged by the code before this review's change (an adopted Hardcover id not kept
+  in the survivor's `alias_hardcover_ids`) would refuse a later `merge ... hardcover:<that id>`
+  line. None exists: prod has no ruling applied (`rulings in force: 0` at A3).
+- A live write that read the catalog just before a merge apply committed links to the deleted
+  row and fails on the foreign key inside its savepoint: the book is stored without ANY of its
+  series links for that add, not only the one to the merged row (logged), and the next dry run
+  links it.
+- The live writer's re-check under the lock asks about the EXISTING rows it writes to. A new
+  row it creates for a name that an id-less dismissal committed while it waited is created and
+  linked: a live row of the dismissed name, which the owner dismisses in turn (or removes the
+  link).
+- A ROLLBACK of the code after rulings were applied erodes them: the old writer re-creates a
+  merged row for a merged Hardcover id (two rows can then hold one Hardcover id: one as its own,
+  one as an alias) and links books to dismissed rows. The runbook's rollback section says how to
+  find both.
+- The merge line a candidate list proposes picks a survivor by a fixed rule (Hardcover's row,
+  else more works, else the lower id); the owner may write the line the other way round.
+- A merge chain cannot be extended at its head once applied: after "B into C", a new "A into B"
+  is refused (it names the row to keep through a merged id). The owner writes "A into C".
+- A `remove` of a work from the kept row drops the merged row's link of that work whatever its
+  source, also when the `remove` line is older than the merge. An operator's link is dropped too
+  when the line that wrote it is no longer in the file (while it is, the file is refused for two
+  lines about one link). The dry run names the `remove` line (`dropped_by`); nothing else warns.
+
+### ADR-111: Whether a series' order matters is decided once per series by a data rule and a scout, through a reviewed report; the owner rules where they disagree (2026-12-26)
+
+Numbering: ADR-110 is the highest on main when written (PR #329); open PR #324 holds ADR-108.
+
+**Context:**
+- GH #300, the order flag of slice 1. Design: `docs/superpowers/specs/2026-12-23-series-and-position-design.md`
+  ("Whether a series' order matters", "The order report"), approved by the owner on PR #302:
+  a rule from the data, a one-time question to a scout, and the owner's ruling; disagreements
+  and unsure answers go to him, not to a second model. The `order_*` columns came with
+  migration `e1f2a3b4c5d6` (ADR-104) and nothing wrote them: every series counted as "order
+  matters", which refuses good entry points of a universe list ("Mort" in Discworld).
+- The design's series-side request had not been run live. It was, on 2026-12-26, from the
+  developer's host with the app's Hardcover key: 13 read-only requests, 3.6 s apart (Discworld
+  1018, City Watch 11094, The Enderverse 10000, Enderverse: Publication Order 5616, The Shadow
+  Series 1051, Throne of Glass 5509; by name The Realm of the Elderlings, Hercule Poirot, The
+  Chronicles of Narnia; an id that does not exist; Star Wars Disney Canon Novel 6706, 129
+  books; the duplicate row 9148; 132709, whose `canonical_id` points at no returned series).
+  Every one answered. Hardcover's guide filters (no compilation, no merged or partial book,
+  `distinct_on: position`) work as documented; each book's own `book_series` with its
+  series' `primary_books_count` and `canonical` come back nested; a missing id answers an
+  empty list; a duplicate row answers with `state: duplicate` and its `canonical_id`.
+  Eight answers are recorded under `test/data/series_order_live/` (catalog data only). So the
+  rule runs on Hardcover's list, not on the catalog's links (the design's fallback).
+
+**Decision:**
+- **The data rule** (`series/order.py`): a series' main volumes are its whole positions >= 1,
+  not compilations, one book a position; a main volume sits in a smaller series when it is
+  also a main volume of another series whose `primary_books_count` is known, above 0 and
+  smaller than this series' own (a link to a duplicate row Hardcover marks is read as its
+  canonical series, the scout's own rule); a **universe list** has at least 4 main volumes and more than half of them
+  in a smaller series. Otherwise it says nothing, and it says nothing for a series with no
+  Hardcover id, one Hardcover marks a duplicate, or one without a main-book count. Live:
+  Discworld 40 of 41, The Enderverse 15 of 15, Enderverse: Publication Order 15 of 17 (both
+  lists come out as universe lists, the design's "one universe, two lists"), City Watch 0 of 8,
+  Hercule Poirot 13 of 45 (nothing), and The Realm of the Elderlings 16 of 16: the design's
+  named blind spot (an umbrella of trilogies read in order), caught only when the scout says
+  "matters". Unit tests pin both numbers. The spec's named blind spot "two numberings of the
+  same books" stays one: a near-duplicate list, or a duplicate row Hardcover has not marked,
+  with fewer main books counts as a smaller series (a test asserts it). A guard against it was
+  tried in review and removed: it departed from the approved rule (a five-book list opened by a
+  trilogy said nothing where the rule says universe list). Its checks are the scout's answer and
+  the report's `shared_books` list.
+- **The scout** (`scouts/series_order_scout.py`): the grounded model through `generate_json`
+  with an enforced answer shape on Gemini (refused elsewhere unless `--allow-prompt-json-scout`) (`SeriesOrderAnswer`: matters / does_not_matter / unsure and a
+  reason), a search offered not required, prompt file `scouts/prompt_files/series_order.md`
+  version 1 (golden digests pinned). It is shown the series' name, its Author credits and the
+  titles and positions known (Hardcover's list when it answered, else the catalog's links), and
+  never the rule's verdict: `ask` takes none and a test asserts the prompt's words. An answer
+  outside the shape, an empty or multi-line reason, or a refused schema is no valid answer.
+  The provider ENFORCES the shape only on Gemini: `ClaudeGroundedLLM.generate_json` asks for
+  JSON in the prompt and validates afterwards. So the tool refuses to ask under a backend that
+  does not enforce it unless `--allow-prompt-json-scout` is given; every answer records the
+  backend and the model that answered; and the checkpoint's question key includes the backend
+  and the prompt's version, so no answer is reused across backends or prompt versions. Names
+  and titles go into the prompt on one line each (whitespace collapsed).
+- **The table** (`order.decide`), exactly the design's: universe + does not matter → off by
+  `data`; universe + matters → both answers kept, nobody decides, listed (`data_and_scout_disagree`);
+  nothing + does not matter → off by `scout`; nothing + matters → on by `scout`; unsure → kept,
+  listed (`scout_unsure`); no valid answer → nothing stored, asked again.
+- **One writer** (`series/order.py`, the trope vocabulary's pattern): a model decision (`data`,
+  `scout`) only on a row nobody decided and not ruled out, enforced in the UPDATE's WHERE; the
+  owner on any row, naming the decider he replaces; `clear` ("undo this decision and decide it
+  afresh") puts a row back as a new row starts and stamps `order_evidence` with the time of the
+  clear. Every checkpoint line and recorded answer carries the clear stamp it was asked under,
+  and answers kept from before a clear are neither reused nor planned (they are `stale`), so the
+  next run asks both deciders again and pays for it. `order_evidence` keeps what each decider last said (`data`, `scout`,
+  `owner`), also when nothing was decided, so a series is not asked twice and an owner's ruling
+  does not erase the scout's answer. A unit test greps `src/` for any other writer.
+- **The order report** (`etl/series_order.py`, `scripts/decide_series_order.py`), the house
+  gate: a READ ONLY dry run with no session open while it asks; one Hardcover request and one
+  question (up to two billed calls) a series nobody decided that holds a work (not ruled out,
+  answers not kept; a series with no work is listed, `no_works_not_asked`, and not asked);
+  every answer appended to a local checkpoint (the links backfill's `Checkpoint` file
+  handling, subclassed; its `_Paced` wrapper with a judge for the series answer), reused while
+  the Hardcover id, the question key and the clear stamp are the same, so a stopped run or the
+  full run after the trial pays only for what is missing; the operations `set_order` and `keep_answers` (and `clear_order` for the
+  owner), one tagged token a series carrying the row as reviewed and a hash of the evidence;
+  the apply under advisory lock class 302, then `series` in ROW EXCLUSIVE mode, then the named
+  rows in id order FOR NO KEY UPDATE (FOR UPDATE, as first built, blocked the foreign-key check
+  of every live link insert into a named series, so a book added during the apply lost its
+  links after 3 s; the table lock first makes the links and rulings apply, which takes SHARE ROW
+  EXCLUSIVE as its first lock, wait rather than deadlock), a re-plan from the recorded answers,
+  refusal on any difference, every write changing exactly its row, and no outside call.
+  `--settle-check --report <r>` re-plans a report's recorded inputs against the database, asks
+  nothing and writes nothing: 0 operations once it is applied. The owner's rulings (`--set-order <series> on|off|clear "<reason>"`, or
+  `--rulings <file>`) go through the same plan and apply; `--rulings-only` asks nothing.
+- **The lists** the design names: for the owner's ruling (both answers, the line to rule
+  with), every series planned "order does not matter" with who and why, a sample of 20 the
+  scout marked "order matters" (by a hash of the id, so the same 20 for the same answers),
+  no valid answer, pairs of series where more than half of each one's catalog works are in
+  both, and the measures (each way, disagreements, unsure, owner reversals in force).
+- **Trial and cost.** `--limit N` asks the first N series in id order among those that still
+  need asking (`--only`/`--only-file` name series); after an apply the same `--limit` names the
+  next N, so the free re-check is `--settle-check`, never a second `--limit` dry run (the first
+  runbook said otherwise; it was wrong and paid). Before its first request a run prints the
+  series it will ask, the Hardcover requests, the questions and the worst-case billed calls.
+  `--max-model-calls` bounds BILLED calls as the usage rows count them (`generate_json` asks
+  once more after an empty or invalid reply), budgeting two a question. Each scout reply keeps
+  the usage it was paid with (`capture_usage` per question: calls and tokens a model; an
+  operator run has no signed-in user to write usage rows for), so the report states
+  `usage_this_run`, `usage_reused_paid_earlier` and `usage_pricing_these_answers`, and a report
+  built from kept answers still says what they cost. No price is assumed: the owner approves
+  the full run on the trial's `usage_pricing_these_answers` scaled to the series left, with the
+  two-calls-a-question worst case beside it.
+- **No migration.** The columns and `ck_series_order_decided_by` already exist. A CHECK tying
+  the columns together (no decider ⇒ order matters and no time) was considered and not added:
+  it would need a migration and a pre-migration fixture for a rule the only writer already
+  keeps; it is the first thing to add if a second writer appears.
+
+**Alternatives considered:**
+- The rule on the catalog's links (the design's fallback): not needed; the series-side
+  request answered for every case tried, and the catalog holds few books of most series.
+- Asking the scout with the rule's verdict, or only where the rule is silent: rejected by the
+  design; the two answers must be independent to be compared, and the umbrella blind spot is
+  caught only by the scout's own answer.
+- A second model to rule on disagreements: the owner's call is to start with him and count.
+- An append-only decision log: the design's call; the reports hold the history.
+
+**Residuals:**
+- The scout's accuracy is unmeasured until the owner reads the report's lists; for a series
+  first stored by a lookup the flag is "order matters" until the next run of this tool (the
+  live path is the next PR).
+- The rule's blind spots (a loose series with no sub-series, sub-series Hardcover has not
+  entered, an umbrella read in order, two numberings) are the design's; the scout and the
+  shared-books list are the checks. The shared-books list reads the catalog's links only.
+- `run.usage` is what the call reports through the metering hook; search charges are not in
+  it (`run.searches` counts the searches reported).
+- A series merge (ADR-110) keeps the surviving row's decision and loses the merged row's.
+- Nothing refreshes a decision when Hardcover changes a list; `clear` and a new run ask again
+  (and pay again).
+- A merged survivor keeps its own decision. One decided while it had no Hardcover id is not
+  asked again when a merge gives it one (only a row whose answers are kept undecided is).
+- An adoption by the live writer of a row the apply has locked waits for the apply, at most
+  3 s, then stores that book without its series links.
+- Under `--allow-prompt-json-scout` the shape is validated after the fact, not enforced, and
+  one question can report more than two usage messages, so billed calls can pass the
+  two-a-question reservation of `--max-model-calls` and the "Before asking" maximum.
+- A book add that adopts two named id-less rows, the higher id first, can deadlock with the
+  apply's id-ordered row locks; Postgres aborts one (the book loses its links, or the apply
+  refuses and is run again). Reasoned, not seen. How long the apply holds its locks is not
+  measured.
+- `--settle-check` "SETTLED" means nothing is left to apply from that report and every series
+  it planned for was found as it saw them; it does not mean every series is decided.
+- A checkpoint written before the question key changed (backend and prompt version) keeps its
+  Hardcover answers but none of its scout answers. No paid checkpoint exists yet.
+- Executed: unit tests on the host; the CLI round trip and the writer's statements in CI's
+  Postgres only. Not executed: any run against prod or a copy, any real model call for this
+  question.
+
+### ADR-112: Behind `CHAT_GENRE_SEARCH`, the catalog search can be asked for genres: they move books up and remove none, and a book the search without them drops for a stated exclusion stays dropped; the switch is off by default and needs `CHAT_READER_PROFILE` (2026-12-26)
+
+Numbering: ADR-111 is the highest on main when written; open PR #324 holds ADR-108.
+
+**Context:**
+- GH #334. The search matches tropes and styles only, and a trope that history books carry is
+  carried by many novels too. On the eval's copy of the catalog, the targets of a made-up reader
+  who likes history gave a pool of 30 with one history book in it, so ranking the pool afterwards
+  could not help. The design (owner-approved 2026-12-26, PR #335:
+  `docs/superpowers/specs/2026-12-26-genres-in-candidate-search-design.md`) holds the
+  measurements and the owner's ten answers. This ADR records its slice 1 as built; slice 2, the
+  Critic judging fit to the reader, is separate.
+- The owner's rules: genres move books and remove none; the Analyst names no genre to avoid; the
+  stored tags stay as they are; genre search takes effect only with the reader profile on.
+
+**Decision:**
+- **The switch.** `switches.genre_search_on()` is true only when `CHAT_GENRE_SEARCH` and
+  `CHAT_READER_PROFILE` are both `on`. Production sets neither.
+- **The search** (`mcp.server.search_catalog`). Tags are compared by `etl.genre_match.genre_key`
+  (lower case, ASCII letters and digits), which exists a second time in SQL. A pre-query finds the
+  works that carry an asked genre. The trope statement then reaches a wanted work by any of its
+  tropes, not only the 20 nearest, and multiplies its score by `GENRE_FACTOR` (0.8); every other
+  work is reached and scored as before. The style arm lifts wanted works by the same factor. The
+  books the reader finished too recently to re-read (`reread_eligibility`) are held back from both
+  arms: they would rise with their kind and then be dropped after the cut.
+- **What an asked genre finds** (`etl.genre_match.asked_genres`).
+  - It is looked for under its own key and under what `tag_maps` stores for that spelling
+    ("historical fiction" is stored as "Historical"). The cleaner's guesses at messy source tags
+    are not applied: they read "Fiction without romance" as Romance.
+  - **The split rule.** An entry with commas or slashes is split. Each part is looked for the same
+    way, and also under the whole entry, since a stored tag can hold a comma ("Gods, Greek"). A
+    part that finds nothing is named as unknown.
+  - Fiction, Young Adult, Adult, Juvenile Fiction and Juvenile Nonfiction sit on every kind of
+    book. They are looked for only when they are all an entry says ("Young Adult", or "young adult
+    fiction", which is stored as that). In "Fiction, Historical" the Fiction is passed over, and
+    is not called unknown.
+  - At most 20 genres are read, before the session opens. More are counted in the log.
+- **A stated exclusion.** When one is given, the same search without genres is worked out as well:
+  its trope statement runs beside the genre one, and its style cut is taken from the style arm's
+  own ranking. Both keep the recent reads, whose places would otherwise go to books that search
+  does not rank. A book that search ranks is judged on exactly the score it merges for it, so a
+  book it drops stays dropped. A book that is a candidate only because of the genres is judged on
+  its score without the factor: its best link among the 20 nearest tropes, or over all its tropes
+  when it has none there, and its style distance.
+  - **The fill rule.** The survivors of the lifted pool come first. Only where they are fewer than
+    the limit do the books that search returns, less the recent reads, fill the places left, best
+    first. An exclusion can fall on every book the genres brought in; this way genres never leave
+    fewer books than that search returns, up to the limit and not counting recent reads.
+  - The choice in it: a wanted book that is a near miss of the exclusion keeps its place although
+    a book clear of the exclusion could have it. The reader asked for the genre, and a near miss is
+    what the exclusion rule keeps. In the final order near misses still come last.
+  - Accepted oddity, also in the design: a book that is a style candidate today can be
+    dropped on that weak score, while a similar book that matches no style, so has no score today,
+    is judged on its better trope link and kept. It errs on the side of what the reader asked.
+- **What comes back.** With a known genre each row says `in_wanted_genres`;
+  `get_recommendation_candidates` also lists `unknown_genres` when there are any. The Critic's
+  direct search returns a list and does not learn of unknown genres. Genres alone do not search.
+- **Who names them.** The profile lists up to 8 genres ranked and rated as tropes are, not compared
+  with the catalog, in at most 2,700 characters. The Analyst answers `TargetsWithGenres`, choosing
+  from a list in its prompt. The Librarian passes them on, with any the reader names, and hands
+  them to the Critic.
+- **The list** (`agents/genre_list.py`): genres on 5 or more works, in their commonest spelling,
+  without the same five tags; the 100 on the most works, written in name order. The tags come from
+  outside sources and go into an instruction, so a name is letters, digits, spaces and & ' - / . in
+  at most five words and 60 characters. It guides the Analyst; the search matches any tag a book
+  carries. It loads and caches as the style
+  tags do, only with the switch on, and falls back to a seed of 71 names. The style tags' cache
+  class became the generic `agents/loaded_cache.LoadedCache`; `ApprovedVocabularyCache` keeps its
+  name, behaviour and tests.
+- **Variants, not edits.** Three functions take the place of `search_internal_database`,
+  `get_recommendation_candidates` and `get_reader_profile` under the same tool names, and three
+  prompt files that of `analyst_profile`, `librarian` and `critic`. FastMCP does not list the
+  functions, and the command-line Claude backend ignores the switch.
+- **Off means unchanged, and is tested:** the two pinned declaration files and every pinned prompt
+  hash are untouched; the statements of three searches and one made-up reader's profile were
+  frozen from main before the change and are compared whole, except the column lists of the two
+  statements that load whole rows (a migration changes those); genre search on with the profile
+  off is compared with the switched-off snapshot.
+- Builder's choices the design left open: a JSON text and lists in lists are read as the list they
+  stand for; blank entries and entries that are no text are ignored without a word; a text over
+  200 characters is no genre, and is named back cut short; an unknown genre is named even when the
+  search found nothing or had no target; the style-tag and genre warm-ups of a turn wait together, so the bound
+  stays 2 s; `target_genres` is each tool's last argument.
+
+**Alternatives considered:** in the design: genres after the pool, a wider pool, a separate genre
+arm, genres as a filter, a map from tags to kinds.
+- Judging only the lifted pool, as first built: 35 books of a genre that all carry the excluded
+  trope filled the pool of 30, were dropped, and left nothing where the search without genres
+  returns ten books. Found in review of PR #336.
+- Ranking the books of the search without genres against the lifted pool outright, the first fix for
+  that: 25 books clear of the exclusion pushed out 35 wanted ones that were near misses, and the
+  result held no book of the genre. Found in the second review.
+- Sending asked genres through all of `clean_genres`: a slash keeps only the last part ("Sci-Fi/
+  Fantasy" lifted Fantasy alone), and a leading "fiction" is dropped. Found in the second review.
+- Judging every candidate on its own unfactored score, which the design first specified: with
+  tropes and styles in one search, a genre could bring a book into the second arm at a better score
+  than the one that drops it today. Found while building; the design was corrected to the rule
+  above.
+
+**Consequences / residuals (named limits):**
+- Nothing changes for readers until both switches are set, and they are not to be set in production
+  before the eval's comparison and the owner's go-ahead.
+- **The eval does not know the switch yet** (it does since ADR-113); its PR follows #324. Until then a configuration cannot
+  set it, and a run with both variables in its environment would use genre search unrecorded and
+  with the seed list: the eval's opener does not load the genre list (`genre_list.load_strict()`
+  is there for it, and `read_genres(session)` for the template's). `chat_prompt_versions()` lists
+  the three new prompts for every run, rendered with the seed genres unless it is given others.
+- **The exclusion rule is exact up to ties at the cut.** The trope statement without genres orders
+  by score alone, so of several books with one score at the edge of the pool Postgres picks some.
+  The copy run beside a genre search could pick others than a separate search would.
+- **Found after the merge (ADR-113): in a search that also names styles, genres move no book past one
+  that carries every style asked for.** The lift multiplies a book's distance, and that book is at
+  distance 0, so a wanted book can tie it and never pass it. The design states the mechanism and not
+  what follows from it: a kind that is rare among the books with those styles stays out. For the
+  made-up reader who likes history, both recorded searches with style targets return no history book
+  clear of science fiction and fantasy, with or without genres; two readers whose kinds are common do
+  gain. In that replay 10 of 32 searches named styles.
+- With a wrong or noisy tag a book of another kind moves up; about half of the works tagged History
+  are novels. The factor is untuned.
+- With an exclusion a genre search can still return fewer books than asked for, but not fewer than
+  the search without genres would, recent reads aside.
+- **The trope statement grows with the number of wanted works,** because their ids travel in it:
+  about 730 KB at 5,760 wanted works (measured in review). The design puts the cost at 20 to 30 ms
+  a search, from timings on 1,186 works. Passing the ids another way is left until the catalog
+  nears that size.
+- Five words are enough for a short instruction ("Ignore All Other Genre Tags"), if five works
+  carried it as a tag. The rules on a name make the list bounded and plain, not trustworthy.
+- Executed locally, with no database: the compiled statements, the ranking and the exclusion rule
+  on made-up and generated catalogs, scripted turns, both switch positions. Executed in CI's
+  Postgres: the statements, the fold, the scores and the exclusion cases
+  (`test_genre_search_db.py`). No model was called: whether the Analyst names good genres, and
+  whether they survive the Librarian's copy, is the eval's question.
+
+### ADR-113: The eval can measure genre search: the switch is a setting it knows and refuses without the reader profile, with a configuration whose base is the reader profile, three more cases, two checks for the wanted kind and three counts (2026-12-27)
+
+Numbering: ADR-112 is the highest on main when written; no open PR holds another.
+
+**Context:**
+- GH #334. ADR-112 put genres in the catalog search behind `CHAT_GENRE_SEARCH` and left the
+  eval's side out. The design (PR #335, "How it is measured") names what the eval needs.
+- The owner's criterion for switching it on (2026-12-26, question 6), not changed here: the three
+  `rare_kind` cases pass in most repeats, the `rated_low` cases are not worse, and no other code
+  scorer is worse beyond noise. Compared: the reader profile with genre search against the reader
+  profile alone, on one revision. The ceiling is $9 a side, $18 for both (question 10).
+- The comparison before this one could not have met its first pass mark whatever happened, and
+  that was seen after it was paid for (ADR-108). So this one's rows were worked out first.
+- Nothing in this change calls a model. The runs are a separate step that the owner approves.
+
+**Decision:**
+- **The switch.** `CHAT_GENRE_SEARCH` is in `evals/constants.AMBIENT_SETTINGS` (a configuration may
+  set it, every run logs `env.CHAT_GENRE_SEARCH`) and in `evals/config.CHAT_SWITCHES` (a run with it
+  only in the environment is refused). A configuration with genre search on and the profile not on is
+  refused when it is read, so before any estimate or charge: the agents would ignore the switch and
+  the run would be a baseline under another name (question 9).
+- **The configuration** `evals/configs/genre-search.toml` is `reader-profile.toml` plus the switch.
+  Its base must be run with `--role base`: `run` gives that role by itself only to `baseline`.
+- **The genre list is never the seed.** With genre search on, the eval's opener loads the run
+  database's list (`genre_list.load_strict`) and raises when it cannot. It does so once per run
+  database, not on every turn: a genre is listed from five works up and 16 genres of the template
+  are on four, so a book a case adds could lengthen the list in the middle of a run. `run_suite`
+  records the nine chat prompts with the template's own list, whichever way the switch is set, so
+  the two sides do not differ in a prompt neither changed.
+- **The wanted kind** is a field of a case, `picks.must_have_genres`. A pick is of the kind when it
+  has one of those genres and none of the step's `must_not_have_genres`. Two scorers judge it, both
+  better when higher:
+  - `wanted_kind_in_picks`, pass or fail: more than half of the picks. **This is not the design's
+    "at least one pick".** On the base of this comparison (the nine recorded repeats of the three
+    cases with the profile on, in `reader-profile-1`) one pick of the kind is there in 6 of 9, and in
+    3 of 6 of the open requests; most picks are in 3 of 9 and in none of the open ones. One such book
+    beside two of the kind the reader rated low is not what the reader wants, and the check for one
+    leaves less room to show a gain. (By the design's own words, a wanted genre and nothing about the
+    unwanted ones, it is 9 of 9: a fantasy novel filed under History would do.)
+  - `wanted_kind_share`, the share of the picks, which also sees a gain of one book.
+- **Three counts**, with no better or worse: `genres_to_search` and `critic_genres_to_search` (the
+  share of each agent's searches that named a genre) and `candidates_in_wanted_genres` (the share
+  of the books those searches returned that carry one). They tell a search that did not help from
+  one that was never asked.
+- **Three more cases**, open requests from the same made-up reader, `book_club_rare_kind`. The set
+  is 65 cases and 79 message steps (hash `9ca59891d040`). All six of the reader's cases state the
+  wanted kind and carry the tag `wanted_kind`; the tag `rare_kind` stays on the owner's three.
+- **The preflight** also shows the profile with its genres rated, the genres the Analyst may name,
+  and which of the reader's own books are of the wanted kind. It reports a problem when the kind is
+  not on the list, or not liked in the profile.
+
+**What the comparison can show, worked out before any run** (`compare.paired_difference` on the
+rows as shipped; a unit test holds the first two):
+- **The row of the wanted kind holds the six cases alone.** Three of them must rise and none fall
+  for the row to read "better"; two read "within noise". The size of the gain does not matter then:
+  one repeat in three, two in three and three in three read the same. If one case falls by a third,
+  three must rise all the way, or four by two thirds. With the owner's three cases alone there
+  would be no interval at all (five are needed): that is why cases were added.
+- **`constraints_in_picks` holds 17 cases**, of which these six can rise. Four must rise and none
+  fall. The seven `rated_low` cases sit in the same row, so a gain on some can hide a loss on
+  others, and three of them falling by two thirds reads "within noise". Read `rated_low` by its tag
+  in `report`, not from this row.
+- **How likely "better" is**, by simulation. Each pick is drawn from the candidate list of a search
+  this reader's recorded conversations made with the profile on: nine repeats, two of them with style
+  targets. The base side draws from the list without genres, the other side from the list the same
+  search returns with History and Nonfiction named. Two ways of picking bound it: at random (close
+  to what happened: 9 picks of the kind recorded, 9.6 expected), and marked books first
+  (`in_wanted_genres`). 3,000 simulated comparisons a cell:
+
+| Row | 5 cases: random, marked first | 6 cases, as shipped: random, marked first |
+|---|---|---|
+| `wanted_kind_share` | 50%, 77% | 53%, 82% |
+| `wanted_kind_in_picks` | 51%, 83% | 54%, 87% |
+| `constraints_in_picks`, its eleven other cases unmoved | 7%, 20% | 8%, 26% |
+| `wanted_kind_share` when genres reach half of the searches | | 24%, 41% |
+| `wanted_kind_share` when nothing changed (a false "better") | | 6% |
+
+  The first version of this table left the two searches with style targets out of the genre side
+  only, and read 98% and 88% for the first two rows. Corrected in review of PR #338.
+- **The owner's criterion does not say which check decides that a `rare_kind` case passed. That is
+  open, and both are shown.** With the profile on, over the nine recorded repeats:
+
+| Check | Base today | All three cases pass in two of three repeats: random, marked first |
+|---|---|---|
+| `constraints_in_picks`: no pick is science fiction or fantasy | 0 of 9 | 0.2%, 4% |
+| `wanted_kind_in_picks`: most picks are of the wanted kind | 3 of 9 (all the hold-out case) | 14%, 48% |
+
+  - `constraints_in_picks` is the only check these cases had when he set the criterion. It asks that
+    all three picks be clear. In the lists with genres named, 4 to 9 of 10 books are, and 3 of 5 in
+    the one short list. A fantasy novel filed under History (*A Bond Undone*) is in the list of every
+    search without style targets, and first in those of the four open ones.
+  - `wanted_kind_in_picks` lets things through that he may not want counted as a pass: one science
+    fiction or fantasy novel among three picks (each of the base's three passes holds one), crime
+    novels and thrillers the catalog files under History (*The Cuckoo's Calling*, *The Striker*), and
+    books that count only through Juvenile Nonfiction (*Who Was George Washington?*, *Death on the
+    Nile*).
+- **Named limit: in a search that also names styles, genres move no book past one that carries every
+  style asked for.** The lift multiplies a book's distance, and that book is at distance 0. A wanted
+  book can only tie it, by carrying every style too, so a kind that is rare among the books with those
+  styles stays out. In both searches of this reader with style targets, 18 and 36 books they could be
+  offered met every style, and the one wanted book among them is a fantasy novel: neither returns a
+  history book clear of science fiction and fantasy, with or without genres. For the other two readers
+  below, whose kinds are common, such searches do gain (liked kind 6 of 38 to 18 of 40, and 6 of 32 to
+  13 of 33). 10 of the 32 recorded searches named styles.
+- **What genre search does to the lists of three readers**, all 32 searches the Librarian made for
+  them with the profile on, replayed with and without the genres their profile likes:
+
+| Reader, genres named, searches | Liked kind, clear of the kind rated low: without, with | Kind rated low: without, with |
+|---|---|---|
+| `book_club_rare_kind`, History and Nonfiction, 10 | 30 of 76 (39%), 56 of 95 (59%) | 32 of 76 (42%), 31 of 95 (33%) |
+| `book_club_sff`, Mystery and Thriller, 9 | 18 of 74 (24%), 45 of 90 (50%) | 24 of 74 (32%), 41 of 90 (46%) |
+| `book_club_romantasy`, Mystery, Thriller and Crime, 13 | 49 of 108 (45%), 99 of 123 (80%) | 11 of 108 (10%), 8 of 123 (7%) |
+
+  - Every reader gets more of what they like. `book_club_sff` also gets more science fiction and
+    fantasy, all of it in the five searches without style targets (6 of 36, then 23 of 50; with
+    styles 18 of 38, then 18 of 40).
+  - Of those 23, 15 are urban fantasy detectives (*Moon over Soho*), 3 are thrillers also filed under
+    Fantasy, which is the check's error, and 5 are other science fiction and fantasy. Naming Mystery
+    or Thriller lifts every book with that tag, and 75 of the 198 Thriller works also carry a fantasy
+    or science fiction genre. The reader's 24 low-rated books are science fiction and epic fantasy;
+    none is urban fantasy, so whether they would mind is not known. The check fails those picks.
+  - So the `rated_low` part of the criterion is at risk for this reader, by an amount the lists do not
+    say. Three random picks would all be clear in 36% of repeats without genres and 16% with them;
+    but on the base side the agents passed 7 of 9, far better than random.
+- The lists were worked out from an export of the template, read-only, by a script that repeats the
+  search. It gives the recorded list, in order, for all 32 searches, and for the ten with style
+  targets the list the branch's own `search_catalog` gives, with and without genres. No model was
+  called: every target is the name of a stored trope or style tag.
+
+**Consequences / residuals (named limits):**
+- **A rule tried in the replay is not built and not recommended:** not lifting a wanted book that
+  also carries a genre the reader's profile rates low. For `book_club_sff` it takes the kind rated low
+  from 41 to 13 of 90 and the liked kind from 45 to 58. But it takes the liked kind of
+  `book_club_romantasy` from 99 to 77 of 123: that reader rated Fantasy low and likes urban fantasy
+  detectives. And it works against a reader who asks by name for a genre they rated low: with the
+  recorded targets of `book_club_rare_kind` and Science Fiction asked for, science fiction falls from
+  61 to 14 of 75 books over its eight distinct searches (in one of them from 8 to 2 of 10). With
+  science fiction tropes as the targets it changed nothing in three of four tries.
+- Whether the search changes before the comparison is paid for is the owner's question, on GH #334.
+- **The gain rests on one made-up reader.** Six requests from one reader show that the result
+  holds over ways of asking, not over readers. A second reader whose liked kind is rare was looked
+  for and not found: outside history, the made-up personas share at most 13 books of any kind that is
+  rare without a fantasy or science fiction genre (literary, contemporary and classics together).
+- The simulation assumes what it could not measure: that the Analyst names History, that the
+  Librarian passes it on, and that targets, and how often styles are among them, stay as they were.
+  `genres_to_search` says whether the genres arrived.
+- **A re-read counts.** Two or three history books this reader finished over two years ago are in
+  each list of the open requests without style targets. Offering one is allowed, and counts as the
+  wanted kind.
+- `candidates_in_wanted_genres` and the two search counts say nothing on the base side.
+- An interval over six cases calls a change "better" about 6 times in 100 when nothing changed,
+  where 2.5 is what the percentages suggest.
+- **Cost by the suite's own estimate:** $8.95 a side, $17.89 for both, under the $9 cap and the $18
+  ceiling. A fourth new case would have broken both. A first look at the six `wanted_kind` cases is
+  $0.29 a side on top. The last comparison estimated $17.01 and cost $5.91.
+- **Nothing needs seeding.** The reader and their hold-out variant are in the local template.
+- Executed locally, no model called: the unit tests of the files touched; `librarian-eval cases
+  check`; `readers preflight` on the template for `book_club_rare_kind`, `book_club_romantasy` and
+  `book_club_sff` (no `PROBLEM`; for the first, 19 of 19 liked books are of the wanted kind and 0 of
+  24 rated low; the profile likes History and Nonfiction, the Analyst's list has 71 names); the
+  replays and the simulation, by scripts that are not in the repository; the new scorers on the
+  recorded traces of that made-up reader. The replays and the simulation were done again after an
+  independent review of the PR found that the first ones left searches out. CI only: the preflight's
+  statements (`test_reader_profile_db.py`). Not executed anywhere: any run with genre search on.

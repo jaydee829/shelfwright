@@ -1,0 +1,2277 @@
+{
+ "recorded": "2026-12-25",
+ "note": "Hardcover search answers, trimmed to catalog fields. title_search: the scout's title-only query (per_page 10, Hardcover's default order). author_search: title and author in one query; for the_eye_of_the_world sorted by readers (sort users_count:desc, per_page 25); for the others recorded in the default order with per_page 10, which returned every match (found is 1 to 3), so the set is the one the sorted query returns.",
+ "cases": {
+  "relentless": {
+   "title": "Relentless",
+   "author": "R. A. Salvatore",
+   "title_search": {
+    "query": "Relentless",
+    "per_page": 10,
+    "found": 340,
+    "hits": [
+     {
+      "document": {
+       "id": "235495",
+       "title": "Relentless",
+       "author_names": [
+        "Jack Campbell"
+       ],
+       "users_read_count": 292,
+       "users_count": 347,
+       "series_names": [
+        "The Lost Fleet",
+        "The Lost Fleet Universe"
+       ],
+       "featured_series_position": 5.0,
+       "alternative_titles": [
+        "Heltymätön",
+        "Neúprosný",
+        "Relentless",
+        "Incansable",
+        "Acharné"
+       ],
+       "compilation": false,
+       "genres": [
+        "Science Fiction",
+        "Military",
+        "Space",
+        "War",
+        "Aliens"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "510448",
+       "title": "Relentless",
+       "author_names": [
+        "Mark Greaney"
+       ],
+       "users_read_count": 120,
+       "users_count": 169,
+       "series_names": [
+        "Gray Man"
+       ],
+       "featured_series_position": 10.0,
+       "alternative_titles": [
+        "Relentless"
+       ],
+       "compilation": false,
+       "genres": [
+        "Thriller",
+        "Mystery",
+        "Military",
+        "Thriller & Suspense | Literature & Fiction",
+        "Adventure"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "506352",
+       "title": "Relentless",
+       "author_names": [
+        "Karen  Lynch"
+       ],
+       "users_read_count": 34,
+       "users_count": 119,
+       "series_names": [
+        "Relentless"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "Relentless"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Young Adult",
+        "Urban Fantasy",
+        "Occult",
+        "Young Adult Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "322375",
+       "title": "Relentless",
+       "author_names": [
+        "Dean Koontz"
+       ],
+       "users_read_count": 48,
+       "users_count": 75,
+       "series_names": [],
+       "alternative_titles": [
+        "Relentless",
+        "Blindwütig",
+        "Relentless: A relentles psychological crime thriller"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Science Fiction",
+        "Critics",
+        "General"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "643094",
+       "title": "Relentless",
+       "author_names": [
+        "Jonathan Maberry"
+       ],
+       "users_read_count": 36,
+       "users_count": 50,
+       "series_names": [
+        "Rogue Team International"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Relentless",
+        "Relentless: A Joe Ledger and Rogue Team International Novel"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Science Fiction",
+        "War & Military",
+        "Horror"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "542393",
+       "title": "Relentless",
+       "author_names": [
+        "Simon Kernick"
+       ],
+       "users_read_count": 12,
+       "users_count": 23,
+       "series_names": [
+        "Tina Boyd"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Relentless"
+       ],
+       "compilation": false,
+       "genres": [
+        "Adventure",
+        "Suspense",
+        "Thriller",
+        "Police"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "249821",
+       "title": "Relentless",
+       "author_names": [
+        "Lauren Dane"
+       ],
+       "users_read_count": 14,
+       "users_count": 20,
+       "series_names": [
+        "Federation Chronicles"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Relentless"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fiction",
+        "Fantasy",
+        "Science fiction",
+        "Space",
+        "Erotic romance"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "100422",
+       "title": "Relentless",
+       "author_names": [
+        "Robin Parrish"
+       ],
+       "users_read_count": 11,
+       "users_count": 16,
+       "series_names": [
+        "Dominion Trilogy"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "Relentless"
+       ],
+       "compilation": false,
+       "genres": [
+        "Suspense",
+        "Science Fiction",
+        "Fantasy",
+        "Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "852267",
+       "title": "Relentless",
+       "author_names": [
+        "Scott Bartlett",
+        "Joshua James"
+       ],
+       "users_read_count": 3,
+       "users_count": 10,
+       "series_names": [
+        "Fleet Ops",
+        "The Ixan Universe"
+       ],
+       "featured_series_position": 3.0,
+       "alternative_titles": [
+        "Relentless",
+        "Relentless: Fleet Ops, Book 3"
+       ],
+       "compilation": false,
+       "genres": [
+        "Science Fiction",
+        "Space Exploration",
+        "Military"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1084133",
+       "title": "Relentless",
+       "author_names": [
+        "Michael   Maloof"
+       ],
+       "users_read_count": 1,
+       "users_count": 9,
+       "series_names": [],
+       "alternative_titles": [
+        "Relentless"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     }
+    ]
+   },
+   "author_search": {
+    "query": "Relentless R. A. Salvatore",
+    "per_page": 10,
+    "found": 1,
+    "hits": [
+     {
+      "document": {
+       "id": "794820",
+       "title": "Relentless: A Drizzt Novel",
+       "author_names": [
+        "R. A. Salvatore"
+       ],
+       "users_read_count": 34,
+       "users_count": 92,
+       "series_names": [
+        "The Legend of Drizzt",
+        "Generations",
+        "Forgotten Realms - Publication Order"
+       ],
+       "featured_series_position": 3.0,
+       "alternative_titles": [
+        "Relentless: A Drizzt Novel",
+        "Relentless",
+        "Erbarmungslos: Roman",
+        "Unti Drizzt #3"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Young Adult",
+        "Adventure",
+        "Science Fiction"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "whirlwind": {
+   "title": "Whirlwind",
+   "author": "John Ferling",
+   "title_search": {
+    "query": "Whirlwind",
+    "per_page": 10,
+    "found": 193,
+    "hits": [
+     {
+      "document": {
+       "id": "470859",
+       "title": "Whirlwind",
+       "author_names": [
+        "James Clavell"
+       ],
+       "users_read_count": 37,
+       "users_count": 147,
+       "series_names": [
+        "Asian Saga: Chronological Order",
+        "Asian Saga: Publication Order"
+       ],
+       "featured_series_position": 6.0,
+       "alternative_titles": [
+        "Whirlwind",
+        "Smršť",
+        "James Clavell's Whirlwind",
+        "Whirlwind: The Asian Saga, Book 6"
+       ],
+       "compilation": false,
+       "genres": [
+        "Historical Fiction",
+        "Fantasy",
+        "Adventure",
+        "War",
+        "History"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1717663",
+       "title": "Whirlwind",
+       "author_names": [
+        "Kayla Grosse"
+       ],
+       "users_read_count": 15,
+       "users_count": 28,
+       "series_names": [],
+       "alternative_titles": [
+        "Whirlwind"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "144429",
+       "title": "Whirlwind",
+       "author_names": [
+        "Charles L. Grant"
+       ],
+       "users_read_count": 6,
+       "users_count": 19,
+       "series_names": [
+        "The X-Files"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Whirlwind",
+        "The X-Files: Whirlwind",
+        "The X-Files",
+        "Goblins/Whirlwind"
+       ],
+       "compilation": false,
+       "genres": [
+        "Aliens",
+        "Science Fiction",
+        "Fantasy",
+        "Adventure"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1784237",
+       "title": "Whirlwind",
+       "author_names": [
+        "Kayla Grosse"
+       ],
+       "users_read_count": 7,
+       "users_count": 11,
+       "series_names": [],
+       "alternative_titles": [
+        "Whirlwind"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "2192636",
+       "title": "Whirlwind",
+       "author_names": [
+        "Robert Liparulo"
+       ],
+       "users_read_count": 6,
+       "users_count": 11,
+       "series_names": [
+        "Dreamhouse Kings"
+       ],
+       "featured_series_position": 5.0,
+       "alternative_titles": [
+        "Whirlwind"
+       ],
+       "compilation": false,
+       "genres": [
+        "Juvenile Fiction",
+        "Fantasy",
+        "Young Adult",
+        "Adventure",
+        "Science Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1177372",
+       "title": "Whirlwind",
+       "author_names": [
+        "Rick Mofina"
+       ],
+       "users_read_count": 5,
+       "users_count": 10,
+       "series_names": [
+        "Kate Page"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "Whirlwind"
+       ],
+       "compilation": false,
+       "genres": [
+        "Mystery",
+        "Thriller"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1561011",
+       "title": "Whirlwind",
+       "author_names": [
+        "L.T. Ryan",
+        "Brian Christopher Shea"
+       ],
+       "users_read_count": 2,
+       "users_count": 6,
+       "series_names": [
+        "Rachel Hatch"
+       ],
+       "featured_series_position": 8.0,
+       "alternative_titles": [
+        "Whirlwind"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "2282619",
+       "title": "Whirlwind",
+       "author_names": [
+        "Kayla Grosse"
+       ],
+       "users_read_count": 2,
+       "users_count": 5,
+       "series_names": [],
+       "alternative_titles": [
+        "Whirlwind"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "754252",
+       "title": "Whirlwind",
+       "author_names": [
+        "Cathy Marie Hake"
+       ],
+       "users_read_count": 3,
+       "users_count": 5,
+       "series_names": [
+        "Only in Gooding"
+       ],
+       "featured_series_position": 3.0,
+       "alternative_titles": [
+        "Whirlwind"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1350431",
+       "title": "Whirlwind",
+       "author_names": [
+        "Janet Dailey"
+       ],
+       "users_read_count": 2,
+       "users_count": 4,
+       "series_names": [
+        "The Champions"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "Whirlwind"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     }
+    ]
+   },
+   "author_search": {
+    "query": "Whirlwind John Ferling",
+    "per_page": 10,
+    "found": 2,
+    "hits": [
+     {
+      "document": {
+       "id": "880331",
+       "title": "Whirlwind: The American Revolution and the War That Won It",
+       "author_names": [
+        "John Ferling"
+       ],
+       "users_read_count": 3,
+       "users_count": 11,
+       "series_names": [],
+       "alternative_titles": [
+        "Whirlwind: The American Revolution and the War That Won It"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "933297",
+       "title": "Whirlwind",
+       "author_names": [
+        "John Ferling"
+       ],
+       "users_read_count": 0,
+       "users_count": 0,
+       "series_names": [],
+       "alternative_titles": [
+        "Whirlwind"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     }
+    ]
+   }
+  },
+  "instinct": {
+   "title": "Instinct",
+   "author": "James Patterson",
+   "title_search": {
+    "query": "Instinct",
+    "per_page": 10,
+    "found": 513,
+    "hits": [
+     {
+      "document": {
+       "id": "727996",
+       "title": "Killer Instinct",
+       "author_names": [
+        "James Patterson",
+        "Howard Roughan"
+       ],
+       "users_read_count": 20,
+       "users_count": 45,
+       "series_names": [
+        "Instinct"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Killer Instinct",
+        "Killer Instinct: Instinct #02"
+       ],
+       "compilation": false,
+       "genres": [
+        "Thriller",
+        "Mystery"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "305947",
+       "title": "Instinct",
+       "author_names": [
+        "Sherrilyn Kenyon"
+       ],
+       "users_read_count": 24,
+       "users_count": 42,
+       "series_names": [
+        "Chronicles of Nick"
+       ],
+       "featured_series_position": 6.0,
+       "alternative_titles": [
+        "Instinct"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Young Adult",
+        "Adventure",
+        "Young Adult Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "481177",
+       "title": "Instinct",
+       "author_names": [
+        "Jeremy Robinson"
+       ],
+       "users_read_count": 28,
+       "users_count": 40,
+       "series_names": [
+        "Chess Team Adventure"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Instinct",
+        "Operation Genesis"
+       ],
+       "compilation": false,
+       "genres": [
+        "Science Fiction",
+        "Adventure",
+        "Suspense",
+        "Thriller",
+        "War"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "936593",
+       "title": "Instinct",
+       "author_names": [
+        "Jason M. Hough"
+       ],
+       "users_read_count": 5,
+       "users_count": 13,
+       "series_names": [],
+       "alternative_titles": [
+        "Instinct"
+       ],
+       "compilation": false,
+       "genres": [
+        "Science Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2077197",
+       "title": "Instinct",
+       "author_names": [
+        "Luna Mason"
+       ],
+       "users_read_count": 4,
+       "users_count": 8,
+       "series_names": [
+        "Beneath The Blaze"
+       ],
+       "featured_series_position": 5.0,
+       "alternative_titles": [
+        "Instinct"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "2379361",
+       "title": "Instinct",
+       "author_names": [
+        "Ike Hamill"
+       ],
+       "users_read_count": 2,
+       "users_count": 4,
+       "series_names": [
+        "Extinct"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Instinct"
+       ],
+       "compilation": false,
+       "genres": [
+        "Science Fiction",
+        "Horror"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1379769",
+       "title": "Instinct",
+       "author_names": [
+        "M.M. Crumley"
+       ],
+       "users_read_count": 3,
+       "users_count": 4,
+       "series_names": [
+        "The Immortal Doc Holliday"
+       ],
+       "featured_series_position": 4.0,
+       "alternative_titles": [
+        "Instinct"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2161794",
+       "title": "Instinct",
+       "author_names": [
+        "M.M. Crumley"
+       ],
+       "users_read_count": 0,
+       "users_count": 3,
+       "series_names": [
+        "The Immortal Doc Holliday"
+       ],
+       "featured_series_position": 4.0,
+       "alternative_titles": [
+        "Instinct"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Young Adult"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2684728",
+       "title": "Instinct",
+       "author_names": [
+        "Jessica Freely"
+       ],
+       "users_read_count": 0,
+       "users_count": 2,
+       "series_names": [
+        "Awakenings"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Instinct"
+       ],
+       "compilation": false,
+       "genres": [
+        "Science Fiction",
+        "Fantasy"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1737043",
+       "title": "Instinct",
+       "author_names": [
+        "Talia Carmichael"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Talia Carmichael Series Starter Collection"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Instinct"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "LGBTQ"
+       ]
+      }
+     }
+    ]
+   },
+   "author_search": {
+    "query": "Instinct James Patterson",
+    "per_page": 10,
+    "found": 3,
+    "hits": [
+     {
+      "document": {
+       "id": "727996",
+       "title": "Killer Instinct",
+       "author_names": [
+        "James Patterson",
+        "Howard Roughan"
+       ],
+       "users_read_count": 20,
+       "users_count": 45,
+       "series_names": [
+        "Instinct"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Killer Instinct",
+        "Killer Instinct: Instinct #02"
+       ],
+       "compilation": false,
+       "genres": [
+        "Thriller",
+        "Mystery"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1654146",
+       "title": "Murder Games",
+       "author_names": [
+        "James Patterson",
+        "Howard Roughan"
+       ],
+       "users_read_count": 40,
+       "users_count": 63,
+       "series_names": [
+        "Instinct"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "Murder Games",
+        "Murder Games*",
+        "Moordspel",
+        "Instinct"
+       ],
+       "compilation": false,
+       "genres": [
+        "Mystery",
+        "Thriller",
+        "LGBTQ",
+        "Suspense",
+        "Crime"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "662860",
+       "title": "Steal",
+       "author_names": [
+        "James Patterson",
+        "Howard Roughan"
+       ],
+       "users_read_count": 14,
+       "users_count": 27,
+       "series_names": [
+        "Instinct"
+       ],
+       "featured_series_position": 3.0,
+       "alternative_titles": [
+        "Steal",
+        "Ste᠌al᠌᠌︈"
+       ],
+       "compilation": false,
+       "genres": [
+        "Adventure",
+        "Mystery",
+        "Suspense",
+        "Thriller"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "the_beginning": {
+   "title": "The Beginning",
+   "author": "Kate DiCamillo",
+   "title_search": {
+    "query": "The Beginning",
+    "per_page": 10,
+    "found": 1722,
+    "hits": [
+     {
+      "document": {
+       "id": "718252",
+       "title": "The Beginning",
+       "author_names": [
+        "Katherine Applegate"
+       ],
+       "users_read_count": 37,
+       "users_count": 52,
+       "series_names": [
+        "Animorphs"
+       ],
+       "featured_series_position": 54.0,
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": [
+        "Aliens",
+        "Science fiction",
+        "War",
+        "Young Adult"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "770307",
+       "title": "The Beginning",
+       "author_names": [
+        "Vasily Mahanenko"
+       ],
+       "users_read_count": 11,
+       "users_count": 21,
+       "series_names": [
+        "Dark Paladin"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Science Fiction",
+        "Adventure"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "646926",
+       "title": "The Beginning",
+       "author_names": [
+        "Marion G. Harmon"
+       ],
+       "users_read_count": 5,
+       "users_count": 13,
+       "series_names": [
+        "Wearing the Cape"
+       ],
+       "featured_series_position": 0.5,
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "612236",
+       "title": "The Beginning",
+       "author_names": [
+        "Lexi C. Foss",
+        "Jennifer  Thorn"
+       ],
+       "users_read_count": 7,
+       "users_count": 12,
+       "series_names": [
+        "Noir Reformatory",
+        "Paranormal Prison"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "LGBTQ",
+        "Romance"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "757554",
+       "title": "The Beginning",
+       "author_names": [
+        "Karen Kingsbury"
+       ],
+       "users_read_count": 6,
+       "users_count": 8,
+       "series_names": [
+        "The Bridge"
+       ],
+       "featured_series_position": 0.5,
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "640321",
+       "title": "The Beginning",
+       "author_names": [
+        "K. A. Applegate"
+       ],
+       "users_read_count": 2,
+       "users_count": 7,
+       "series_names": [],
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": [
+        "Science Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1811998",
+       "title": "The Beginning",
+       "author_names": [
+        "Cassie Hayes"
+       ],
+       "users_read_count": 2,
+       "users_count": 4,
+       "series_names": [
+        "Gold Rush Brides"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "1427061",
+       "title": "The Beginning",
+       "author_names": [
+        "H. Claire Taylor"
+       ],
+       "users_read_count": 4,
+       "users_count": 4,
+       "series_names": [
+        "Jessica Christ"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "36994",
+       "title": "The Beginning",
+       "author_names": [
+        "M.J.  Thomas"
+       ],
+       "users_read_count": 1,
+       "users_count": 4,
+       "series_names": [
+        "The Secret of the Hidden Scrolls"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": [
+        "Young Adult",
+        "Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2572887",
+       "title": "The Beginning",
+       "author_names": [
+        "Ed   Nelson"
+       ],
+       "users_read_count": 3,
+       "users_count": 3,
+       "series_names": [
+        "The Richard Jackson Saga"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Beginning"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy"
+       ]
+      }
+     }
+    ]
+   },
+   "author_search": {
+    "query": "The Beginning Kate DiCamillo",
+    "per_page": 10,
+    "found": 1,
+    "hits": [
+     {
+      "document": {
+       "id": "1776247",
+       "title": "Orris and Timble: The Beginning",
+       "author_names": [
+        "Kate DiCamillo",
+        "Carmen Mok"
+       ],
+       "users_read_count": 4,
+       "users_count": 8,
+       "series_names": [
+        "Orris and Timble"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "Orris and Timble: The Beginning"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Children"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "the_eye_of_the_world": {
+   "title": "The Eye of the World",
+   "author": "Robert Jordan",
+   "title_search": {
+    "query": "The Eye of the World",
+    "per_page": 10,
+    "found": 69,
+    "hits": [
+     {
+      "document": {
+       "id": "706485",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #1",
+       "author_names": [
+        "Robert Jordan",
+        "Chuck Dixon"
+       ],
+       "users_read_count": 36,
+       "users_count": 71,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Eye of the World: Book One of The Wheel of Time",
+        "Robert Jordan's Wheel of Time #1",
+        "Robert Jordan's The Wheel of Time: Eye of the World #1",
+        "Robert Jordan's The Wheel of Time: The Eye of the World #1"
+       ],
+       "compilation": false,
+       "genres": [
+        "Action & Adventure",
+        "Epic",
+        "Fantasy",
+        "Comics",
+        "Comics & Graphic Novels"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796892",
+       "title": "Robert Jordans Wheel Of Time Eye Of The World #34",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan"
+       ],
+       "users_read_count": 2,
+       "users_count": 5,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 34.0,
+       "alternative_titles": [
+        "Robert Jordans Wheel Of Time Eye Of The World #34",
+        "Robert Jordan's Wheel of Time: Eye of the World #34"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796919",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #8",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Andie Tong",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 2,
+       "users_count": 4,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 8.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #8"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796921",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #5",
+       "author_names": [
+        "Robert Jordan",
+        "Chuck Dixon"
+       ],
+       "users_read_count": 2,
+       "users_count": 3,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 5.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time : Eye of the World #5",
+        "Robert Jordan's Wheel of Time: Eye of the World #5"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics",
+        "Comics & Graphic Novels"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796912",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #15",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Marcio Fiorito",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 2,
+       "users_count": 3,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 15.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #15"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2346159",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #4",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Chase Conley",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 0,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 4.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #4"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Comics",
+        "Adventure"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2330118",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #1.5",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 1.5,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #1.5"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Comics",
+        "Adventure"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796924",
+       "title": "Robert Jordan’s Wheel of Time: Eye of the World #2",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Chase Conley"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Robert Jordan’s The Wheel of Time: Eye of the World #2",
+        "Robert Jordan's Wheel of Time: Eye of the World #2"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796923",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #3",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Chase Conley"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 3.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #3"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796918",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #9",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Andie Tong",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 9.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #9"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     }
+    ]
+   },
+   "author_search": {
+    "query": "The Eye of the World Robert Jordan",
+    "per_page": 25,
+    "found": 47,
+    "hits": [
+     {
+      "document": {
+       "id": "77104",
+       "title": "The Eye of the World",
+       "author_names": [
+        "Robert Jordan"
+       ],
+       "users_read_count": 4200,
+       "users_count": 7023,
+       "series_names": [
+        "The Wheel of Time"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "Око мира",
+        "Oko świata",
+        "The Eye of the World",
+        "El ojo del mundo",
+        "L'occhio del mondo"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Epic Fantasy",
+        "High Fantasy",
+        "Science Fiction & Fantasy",
+        "Epic"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1885097",
+       "title": "The Eye of the World, Part 1 of 2: From The Two Rivers",
+       "author_names": [
+        "Robert Jordan"
+       ],
+       "users_read_count": 86,
+       "users_count": 124,
+       "series_names": [
+        "The Wheel of Time (Finnish Numbering)",
+        "The Wheel of Time",
+        "The Wheel of Time (Two Volume Edition)"
+       ],
+       "featured_series_position": 1.1,
+       "alternative_titles": [
+        "From The Two Rivers: The Eye of the World, Part 1",
+        "Farornas väg",
+        "Ο οφθαλμός του κόσμου, Τόμος Α'",
+        "Drohende Schatten",
+        "A Világ Szeme I. kötet"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Young Adult",
+        "Young Adult Fiction",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "706485",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #1",
+       "author_names": [
+        "Robert Jordan",
+        "Chuck Dixon"
+       ],
+       "users_read_count": 36,
+       "users_count": 71,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Eye of the World: Book One of The Wheel of Time",
+        "Robert Jordan's Wheel of Time #1",
+        "Robert Jordan's The Wheel of Time: Eye of the World #1",
+        "Robert Jordan's The Wheel of Time: The Eye of the World #1"
+       ],
+       "compilation": false,
+       "genres": [
+        "Action & Adventure",
+        "Epic",
+        "Fantasy",
+        "Comics",
+        "Comics & Graphic Novels"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "474308",
+       "title": "The Eye of the World, Part 2 of 2: To The Blight",
+       "author_names": [
+        "Robert Jordan"
+       ],
+       "users_read_count": 34,
+       "users_count": 66,
+       "series_names": [
+        "The Wheel of Time",
+        "The Wheel of Time (Two Volume Edition)"
+       ],
+       "featured_series_position": 1.2,
+       "alternative_titles": [
+        "Tidens hjul",
+        "To The Blight: The Eye of the World, Part II",
+        "Ο οφθαλμός του κόσμου, Τόμος Β'",
+        "A Világ Szeme II. kötet",
+        "Das Auge der Welt"
+       ],
+       "compilation": false,
+       "genres": [
+        "Classics",
+        "War",
+        "Young Adult",
+        "Fantasy",
+        "Adventure"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "508758",
+       "title": "The Eye of the World: The Graphic Novel, Volume One",
+       "author_names": [
+        "Robert Jordan",
+        "Chuck Dixon"
+       ],
+       "users_read_count": 32,
+       "users_count": 60,
+       "series_names": [
+        "The Eye of the World: The Graphic Novel"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Eye of the World: The Graphic Novel, Volume One",
+        "The Eye of the World: The Graphic Novel, Volume Four"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Young Adult",
+        "Adventure",
+        "Science Fiction",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1130262",
+       "title": "The Eye of the World: The Graphic Novel, Volume Three",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Marcio Fiorito",
+        "Francis Nuguit"
+       ],
+       "users_read_count": 12,
+       "users_count": 22,
+       "series_names": [
+        "The Eye of the World: The Graphic Novel"
+       ],
+       "featured_series_position": 3.0,
+       "alternative_titles": [
+        "Eye of the World: The Graphic Novel, Volume Three"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Young Adult",
+        "Classics",
+        "Science Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "508760",
+       "title": "The Eye of the World: the Graphic Novel, Volume Two",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Andie Tong"
+       ],
+       "users_read_count": 9,
+       "users_count": 16,
+       "series_names": [
+        "The Eye of the World: The Graphic Novel"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "The Eye of the World: the Graphic Novel, Volume Two",
+        "The Eye of the World: The Graphic Novel, Volume Two"
+       ],
+       "compilation": false,
+       "genres": [
+        "Comics & Graphic Novels",
+        "Fantasy",
+        "Comics",
+        "Adventure",
+        "Classics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1141673",
+       "title": "The Eye of the World: The Graphic Novel, Volume Four",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Andie Tong"
+       ],
+       "users_read_count": 9,
+       "users_count": 12,
+       "series_names": [
+        "The Eye of the World: The Graphic Novel"
+       ],
+       "featured_series_position": 4.0,
+       "alternative_titles": [
+        "The Eye of the World: The Graphic Novel, Volume Four"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Comics",
+        "Adventure",
+        "Classics",
+        "Science Fiction"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "622929",
+       "title": "The Eye of the World: The Graphic Novel, Volume Six",
+       "author_names": [
+        "Robert Jordan",
+        "Chuck Dixon",
+        "Andie Tong"
+       ],
+       "users_read_count": 6,
+       "users_count": 10,
+       "series_names": [
+        "The Eye of the World: The Graphic Novel"
+       ],
+       "featured_series_position": 6.0,
+       "alternative_titles": [
+        "The Eye of the World: The Graphic Novel, Volume Six"
+       ],
+       "compilation": false,
+       "genres": [
+        "Comics & Graphic Novels",
+        "Graphic Novels",
+        "Magic",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "490425",
+       "title": "Wheel of Time Paperback Boxed Set I: The Eye of the World, The Great Hunt, The Dragon Reborn",
+       "author_names": [
+        "Robert Jordan"
+       ],
+       "users_read_count": 3,
+       "users_count": 7,
+       "series_names": [
+        "The Wheel of Time"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "Wheel of Time Premium Boxed Set I: Books 1-3 (The Eye of the World, The Great Hunt, The Dragon Reborn)",
+        "Wheel of Time Paperback Boxed Set I: The Eye of the World, The Great Hunt, The Dragon Reborn"
+       ],
+       "compilation": true,
+       "genres": [
+        "Adventure",
+        "Classics",
+        "Fantasy"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796892",
+       "title": "Robert Jordans Wheel Of Time Eye Of The World #34",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan"
+       ],
+       "users_read_count": 2,
+       "users_count": 5,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 34.0,
+       "alternative_titles": [
+        "Robert Jordans Wheel Of Time Eye Of The World #34",
+        "Robert Jordan's Wheel of Time: Eye of the World #34"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796919",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #8",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Andie Tong",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 2,
+       "users_count": 4,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 8.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #8"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796921",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #5",
+       "author_names": [
+        "Robert Jordan",
+        "Chuck Dixon"
+       ],
+       "users_read_count": 2,
+       "users_count": 3,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 5.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time : Eye of the World #5",
+        "Robert Jordan's Wheel of Time: Eye of the World #5"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics",
+        "Comics & Graphic Novels"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796912",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #15",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Marcio Fiorito",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 2,
+       "users_count": 3,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 15.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #15"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1130264",
+       "title": "The Eye of the World: The Graphic Novel, Volume Five",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Marcio Fiorito",
+        "Francis Nuguit"
+       ],
+       "users_read_count": 2,
+       "users_count": 3,
+       "series_names": [
+        "The Wheel of Time - Graphic Novels"
+       ],
+       "featured_series_position": 5.0,
+       "alternative_titles": [
+        "The Eye of the World: The Graphic Novel, Volume Five"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "2346159",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #4",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Chase Conley",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 0,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 4.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #4"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Comics",
+        "Adventure"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2330118",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #1.5",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 1.5,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #1.5"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Comics",
+        "Adventure"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796924",
+       "title": "Robert Jordan’s Wheel of Time: Eye of the World #2",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Chase Conley"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 2.0,
+       "alternative_titles": [
+        "Robert Jordan’s The Wheel of Time: Eye of the World #2",
+        "Robert Jordan's Wheel of Time: Eye of the World #2"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796923",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #3",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Chase Conley"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 3.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #3"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796918",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #9",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Andie Tong",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 9.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #9"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796917",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #10",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Andie Tong",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 10.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #10"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796916",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #11",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Andie Tong",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 11.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #11"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796915",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #12",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Andie Tong",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 12.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #12"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796914",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #13",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Marcio Fiorito",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 13.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #13"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "1796913",
+       "title": "Robert Jordan's Wheel of Time: Eye of the World #14",
+       "author_names": [
+        "Chuck Dixon",
+        "Robert Jordan",
+        "Marcio Fiorito",
+        "Nicolas Chapuis"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "Robert Jordan's Wheel of Time: The Eye of the World"
+       ],
+       "featured_series_position": 14.0,
+       "alternative_titles": [
+        "Robert Jordan's Wheel of Time: Eye of the World #14"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Comics"
+       ]
+      }
+     }
+    ]
+   }
+  },
+  "the_name_of_the_wind": {
+   "title": "The Name of the Wind",
+   "author": "Patrick Rothfuss",
+   "title_search": {
+    "query": "The Name of the Wind",
+    "per_page": 10,
+    "found": 5,
+    "hits": [
+     {
+      "document": {
+       "id": "379217",
+       "title": "The Name of the Wind",
+       "author_names": [
+        "Patrick Rothfuss"
+       ],
+       "users_read_count": 5800,
+       "users_count": 9720,
+       "series_names": [
+        "The Kingkiller Chronicle"
+       ],
+       "featured_series_position": 1.0,
+       "alternative_titles": [
+        "The Name of the Wind",
+        "El nombre del viento [The Name of the Wind]",
+        "Der Name des Windes",
+        "Vindens Navn",
+        "Ім’я вітру"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Epic Fantasy",
+        "Magic",
+        "Adventure",
+        "High Fantasy"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2961201",
+       "title": "The Name of the Wind, Book 1",
+       "author_names": [
+        "Patrick Rothfuss",
+        "Jana Rečková"
+       ],
+       "users_read_count": 6,
+       "users_count": 7,
+       "series_names": [
+        "The Kingkiller Chronicle",
+        "The Kingkiller Chronicle (Split Editions)"
+       ],
+       "featured_series_position": 1.1,
+       "alternative_titles": [
+        "Vindens namn, del 1",
+        "Jméno větru - kniha první",
+        "Vindens namn. Del 1"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy",
+        "Adventure",
+        "Young Adult",
+        "English literature"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2961203",
+       "title": "The Name of the Wind, Book 2",
+       "author_names": [
+        "Patrick Rothfuss",
+        "Ylva Spångberg"
+       ],
+       "users_read_count": 1,
+       "users_count": 2,
+       "series_names": [
+        "The Kingkiller Chronicle",
+        "The Kingkiller Chronicle (Split Editions)"
+       ],
+       "featured_series_position": 1.2,
+       "alternative_titles": [
+        "Vindens namn. Del 2",
+        "Vindens namn",
+        "Jméno větru - kniha druhá"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     },
+     {
+      "document": {
+       "id": "2587945",
+       "title": "The Most Intimate Revelations about the Name of the Wind: The Kingkiller Chronicle: Day One",
+       "author_names": [
+        "John Eadling"
+       ],
+       "users_read_count": 0,
+       "users_count": 1,
+       "series_names": [],
+       "alternative_titles": [
+        "The Most Intimate Revelations about the Name of the Wind: The Kingkiller Chronicle: Day One"
+       ],
+       "compilation": false,
+       "genres": [
+        "Fantasy"
+       ]
+      }
+     },
+     {
+      "document": {
+       "id": "2587941",
+       "title": "100 Things You Don't Wanna Know about the Name of the Wind",
+       "author_names": [
+        "Charlotte Ging"
+       ],
+       "users_read_count": 0,
+       "users_count": 1,
+       "series_names": [],
+       "alternative_titles": [
+        "100 Things You Don't Wanna Know about the Name of the Wind"
+       ],
+       "compilation": false,
+       "genres": []
+      }
+     }
+    ]
+   },
+   "author_search": null
+  }
+ }
+}

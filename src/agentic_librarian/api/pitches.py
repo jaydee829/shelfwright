@@ -41,7 +41,8 @@ def _verdict(user_id: UUID, pitch_id: UUID, change) -> dict:
             raise HTTPException(status_code=404, detail=PITCH_NOT_FOUND_DETAIL) from e
         except service.PitchOnList as e:
             raise HTTPException(status_code=409, detail=ON_LIST_DETAIL) from e
-        return {"pitch_id": str(pitch_id), "state": service.rec_item(session, pitch)["state"]}
+        # Only the state is answered, so the row's history lookup is skipped (history={}).
+        return {"pitch_id": str(pitch_id), "state": service.rec_item(session, pitch, history={})["state"]}
 
 
 @router.post("/pitches/{pitch_id}/dismiss")

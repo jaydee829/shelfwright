@@ -5,13 +5,19 @@ test/integration/test_pitch_tools_db.py (db_integration)."""
 
 from __future__ import annotations
 
-from unittest.mock import patch
+from datetime import date, timedelta
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
 from google.adk.tools import FunctionTool
+from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.agents.services import make_async_tool
+from agentic_librarian.core import turn_context
+from agentic_librarian.core.turn_context import as_turn
+from agentic_librarian.core.user_context import as_user
 from agentic_librarian.mcp import server
 from agentic_librarian.mcp.server import RecommendationPick
 
@@ -295,3 +301,654 @@ def test_new_tools_fail_closed_without_a_user(fn, args):
     with as_user(None), patch("agentic_librarian.mcp.server.db_manager") as db, pytest.raises(RuntimeError):
         getattr(server, fn)(*args)
     db.get_session.assert_not_called()
+
+
+# --- already_read: a book the reader finished recently is refused (#193) -----------------------
+#
+# The session is a mock, so these pin the tool's decision and every side effect it hands to
+# the pitch service. The query that finds the completion dates is pinned by compiling it
+# below and executed for real in test/integration/test_pitch_tools_db.py (db_integration).
+
+_ME = uuid4()
+_RECENT = 30  # days ago: inside the 2-year window
+_LONG_AGO = 3 * 365  # days ago: a legitimate re-read
+
+
+def _days_ago(days: int) -> date:
+    return date.today() - timedelta(days=days)
+
+
+_ASKED = ["Can I have Book again? I loved it."]  # the reader wrote the catalog title, "Book"
+
+
+def _present(picks, completions, *, block=None, reader_texts=(), siblings=()):
+    """Run present_recommendations against a mocked session; returns (result, mocks).
+
+    `completions` is what the batch history query finds: {work_id: date_completed}.
+    `reader_texts` is what the reader wrote in the conversation (`_reader_texts`)."""
+
+    def _record(_session, **kw):
+        row = SimpleNamespace(
+            id=uuid4(),
+            turn_id=kw["turn_id"],
+            turn_position=kw["turn_position"],
+            because_tropes=[],
+            because_title=None,
+        )
+        return row, True
+
+    with (
+        as_user(_ME),
+        as_turn(uuid4(), uuid4()),
+        patch.object(server, "db_manager") as db,
+        patch.object(server, "advisory_xact_lock"),
+        patch.object(server, "_next_turn_position", return_value=0),
+        patch.object(server, "_latest_completions", return_value=completions) as latest,
+        patch.object(server.pitches, "block_reason", return_value=block) as block_reason,
+        patch.object(server.pitches, "clear_dismissal") as clear_dismissal,
+        patch.object(server.pitches, "validate_because", return_value=([], None)),
+        patch.object(server.pitches, "record_pitch", side_effect=_record) as record_pitch,
+        patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}) as rec_item,
+        patch.object(server, "_reader_texts", return_value=list(reader_texts)) as texts,
+        patch.object(server, "_sibling_titles", return_value=list(siblings)) as sibling_titles,
+    ):
+        session = db.get_session.return_value.__enter__.return_value
+        session.execute.return_value.scalar_one_or_none.return_value = "Book"
+        out = server.present_recommendations(picks)
+    mocks = SimpleNamespace(
+        latest=latest,
+        block_reason=block_reason,
+        clear_dismissal=clear_dismissal,
+        record_pitch=record_pitch,
+        rec_item=rec_item,
+        texts=texts,
+        siblings=sibling_titles,
+    )
+    return out, mocks
+
+
+def _book(work_id, **extra) -> dict:
+    return {"work_id": str(work_id), "title": "Book", "justification": "why", **extra}
+
+
+def _recorded(record_pitch) -> list[tuple]:
+    return [(c.kwargs["work_id"], c.kwargs["turn_position"]) for c in record_pitch.call_args_list]
+
+
+def _presented_item(work_id, finished_on=None) -> dict:
+    return {
+        "work_id": str(work_id),
+        "title": "Book",
+        "authors": ["An Author"],
+        "state": "none",
+        "because_tropes": [],
+        "because_title": None,
+        "re_read": finished_on is not None,
+        "finished_on": finished_on,
+    }
+
+
+def test_present_refuses_a_book_finished_recently_and_records_nothing():
+    work = uuid4()
+    out, mocks = _present([_book(work)], {work: _days_ago(_RECENT)})
+
+    assert out == {
+        "presented": [],
+        "refused": [{"work_id": str(work), "reason": "already_read", "message": server._REFUSALS["already_read"]}],
+    }
+    assert "less than 2 years ago" in out["refused"][0]["message"]
+    assert "reader_asked=true" in out["refused"][0]["message"]
+    mocks.record_pitch.assert_not_called()
+    mocks.clear_dismissal.assert_not_called()
+
+
+@pytest.mark.parametrize("days", [_LONG_AGO, None], ids=["read_3_years_ago", "never_read"])
+def test_present_presents_a_book_read_long_ago_or_never(days):
+    work = uuid4()
+    out, mocks = _present([_book(work)], {} if days is None else {work: _days_ago(days)})
+
+    finished_on = None if days is None else _days_ago(days).isoformat()
+    assert out == {"presented": [_presented_item(work, finished_on)], "refused": []}
+    assert _recorded(mocks.record_pitch) == [(work, 0)]
+
+
+@pytest.mark.parametrize(
+    "days,refused",
+    [(729, True), (730, True), (731, False)],
+    ids=["a_day_inside_two_years", "two_years_to_the_day", "a_day_past_two_years"],
+)
+def test_present_two_year_boundary_follows_reread_eligibility(days, refused):
+    """The rule is reread_eligibility's: 2.0 years is 730.5 days, so a book finished 730 days ago
+    is still recent and 731 days ago is a legitimate re-read."""
+    work = uuid4()
+    out, mocks = _present([_book(work)], {work: _days_ago(days)})
+
+    assert [r["reason"] for r in out["refused"]] == (["already_read"] if refused else [])
+    assert bool(out["presented"]) is not refused
+    assert _recorded(mocks.record_pitch) == ([] if refused else [(work, 0)])
+
+
+def test_present_asks_for_every_pick_in_one_history_query_for_this_reader():
+    first, second, third = uuid4(), uuid4(), uuid4()
+    _out, mocks = _present([_book(first), _book(second), _book(third)], {})
+
+    mocks.latest.assert_called_once()
+    _session, user_id, work_ids = mocks.latest.call_args.args
+    assert user_id == _ME
+    assert set(work_ids) == {first, second, third}
+
+
+def test_present_mixed_call_refuses_the_recent_read_and_presents_the_rest_in_order():
+    fresh, recent, reread = uuid4(), uuid4(), uuid4()
+    out, mocks = _present(
+        [_book(fresh), _book(recent), _book(reread)],
+        {recent: _days_ago(_RECENT), reread: _days_ago(_LONG_AGO)},
+    )
+
+    assert out["presented"] == [_presented_item(fresh), _presented_item(reread, _days_ago(_LONG_AGO).isoformat())]
+    assert out["refused"] == [
+        {"work_id": str(recent), "reason": "already_read", "message": server._REFUSALS["already_read"]}
+    ]
+    # the refused pick consumes no position
+    assert _recorded(mocks.record_pitch) == [(fresh, 0), (reread, 1)]
+
+
+def test_present_reader_asked_overrides_already_read_as_it_does_cooldown_and_dismissed():
+    """reader_asked lifts every hold the tool places on a book the reader named and asked
+    for: a reader asking about a book they finished last month gets its row."""
+    work = uuid4()
+    out, mocks = _present([_book(work, reader_asked=True)], {work: _days_ago(_RECENT)}, reader_texts=_ASKED)
+
+    assert out == {"presented": [_presented_item(work, _days_ago(_RECENT).isoformat())], "refused": []}
+    assert _recorded(mocks.record_pitch) == [(work, 0)]
+    mocks.block_reason.assert_not_called()
+    mocks.clear_dismissal.assert_called_once()
+
+
+def test_present_existing_refusals_keep_their_reason():
+    """A book that is both dismissed and recently read reports the pitch service's reason."""
+    work = uuid4()
+    out, mocks = _present([_book(work)], {work: _days_ago(_RECENT)}, block="dismissed")
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(str(work), "dismissed")]
+    mocks.record_pitch.assert_not_called()
+
+
+def test_latest_completions_query_is_scoped_to_the_reader_and_joins_works_of_the_same_title():
+    reader, work = uuid4(), uuid4()
+    compiled = server.pitches.completions_select(reader, [work]).compile(dialect=postgresql.dialect())
+    sql = " ".join(str(compiled).split())
+    assert "FROM works AS works_1 JOIN works AS works_2 ON trim(regexp_replace(lower(works_2.title)" in sql
+    assert "= trim(regexp_replace(lower(works_1.title)" in sql
+    assert "JOIN editions ON editions.work_id = works_2.id" in sql
+    assert "JOIN reading_history ON reading_history.edition_id = editions.id" in sql
+    assert "reading_history.user_id = %(user_id_1)s" in sql
+    assert "works_1.id IN (__[POSTCOMPILE_id_2])" in sql
+    assert "array_agg(reading_history.date_completed)" in sql
+    assert sql.endswith("GROUP BY works_1.id, works_2.id")
+    assert compiled.params["user_id_1"] == reader
+    assert compiled.params["id_2"] == [work]
+
+
+def _completions(rows):
+    """What `_latest_completions` returns for a session whose one query yields `rows`:
+    (pick work, work the reader read, its finishes, pick's authors, read work's authors)."""
+    session = MagicMock()
+    session.execute.return_value.all.return_value = rows
+    return server._latest_completions(session, _ME, list({row[0] for row in rows}) or [uuid4()]), session
+
+
+def test_a_duplicate_work_with_the_same_author_counts_as_read():
+    pick, read_work = uuid4(), uuid4()
+    finished = _days_ago(_RECENT)
+    found, session = _completions([(pick, read_work, [finished], ["James S.A. Corey"], ["James S. A. Corey"])])
+    assert found == {pick: finished}
+    session.execute.assert_called_once()
+
+
+def test_a_title_shared_with_a_different_author_does_not_count_as_read():
+    pick, read_work = uuid4(), uuid4()
+    found, _ = _completions([(pick, read_work, [_days_ago(_RECENT)], ["Ann Leckie"], ["James S. A. Corey"])])
+    assert found == {}
+
+
+def test_the_picks_own_work_counts_with_no_author_check():
+    pick = uuid4()
+    finished = _days_ago(_RECENT)
+    found, _ = _completions([(pick, pick, [finished], [], [])])
+    assert found == {pick: finished}
+
+
+def test_a_duplicate_with_no_author_to_compare_does_not_count():
+    pick, read_work = uuid4(), uuid4()
+    found, _ = _completions([(pick, read_work, [_days_ago(_RECENT)], [], ["James S. A. Corey"])])
+    assert found == {}
+
+
+def test_the_latest_finish_across_the_work_and_its_duplicate_decides():
+    pick, dup = uuid4(), uuid4()
+    old, new = _days_ago(_LONG_AGO), _days_ago(_RECENT)
+    found, _ = _completions([(pick, pick, [old], ["A B"], ["A B"]), (pick, dup, [new, old], ["A B"], ["A. B."])])
+    assert found == {pick: new}
+
+
+def test_present_refuses_a_pick_whose_duplicate_work_was_finished_recently():
+    """End to end through the tool with the real matcher: the model presented the second work."""
+    pick, read_work = uuid4(), uuid4()
+    finished = _days_ago(_RECENT)
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [(pick, read_work, [finished], ["J. S. A. Corey"], ["J S A Corey"])]
+    completions = server._latest_completions(session, _ME, [pick])
+    out, mocks = _present([_book(pick)], completions)
+    assert [r["reason"] for r in out["refused"]] == ["already_read"]
+    mocks.record_pitch.assert_not_called()
+
+
+def _duplicate_completions(pick):
+    """What the real matcher finds when the reader finished a duplicate of `pick` recently."""
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [
+        (pick, uuid4(), [_days_ago(_RECENT)], ["James S.A. Corey"], ["James S. A. Corey"])
+    ]
+    return server._latest_completions(session, _ME, [pick])
+
+
+def test_a_dismissed_pick_whose_duplicate_was_read_reports_dismissed():
+    pick = uuid4()
+    out, mocks = _present([_book(pick)], _duplicate_completions(pick), block="dismissed")
+    assert [r["reason"] for r in out["refused"]] == ["dismissed"]
+    mocks.record_pitch.assert_not_called()
+
+
+def test_reader_asked_bypasses_a_refusal_that_comes_from_a_duplicate():
+    pick = uuid4()
+    out, mocks = _present([_book(pick, reader_asked=True)], _duplicate_completions(pick), reader_texts=_ASKED)
+    assert out == {"presented": [_presented_item(pick, _days_ago(_RECENT).isoformat())], "refused": []}
+    assert _recorded(mocks.record_pitch) == [(pick, 0)]
+
+
+def test_reader_asked_field_says_a_series_is_not_a_book():
+    description = " ".join(server.RecommendationPick.model_fields["reader_asked"].description.split())
+    assert "Naming a series, an author or a genre is not naming the book" in description
+    assert "asking what to read next in a series never asks for a volume already read" in description
+
+
+def test_present_description_names_already_read():
+    description = " ".join(
+        FunctionTool(make_async_tool(server.present_recommendations))._get_declaration().description.split()
+    )
+    assert '"already_read" (the reader finished it less than 2 years ago)' in description
+
+
+# --- a re-read is stated from history, not left to the reply (GH #282) ---------------------------
+
+
+def test_present_says_which_accepted_pick_is_a_reread_and_when_it_was_finished():
+    reread, fresh = uuid4(), uuid4()
+    finished = _days_ago(_LONG_AGO)
+    out, mocks = _present([_book(reread), _book(fresh)], {reread: finished})
+
+    assert out["presented"] == [_presented_item(reread, finished.isoformat()), _presented_item(fresh)]
+    assert out["presented"][0]["re_read"] is True and out["presented"][1]["re_read"] is False
+    # the row is built from the same lookup: no second history query per pick
+    assert [c.kwargs["history"] for c in mocks.rec_item.call_args_list] == [{reread: [finished]}] * 2
+    mocks.latest.assert_called_once()
+
+
+def test_present_description_tells_the_librarian_about_rereads():
+    description = " ".join(
+        FunctionTool(make_async_tool(server.present_recommendations))._get_declaration().description.split()
+    )
+    assert "re_read" in description and "finished_on" in description
+
+
+# --- reader_asked needs the book named (GH #282) --------------------------------------------------
+
+
+def test_reader_asked_with_only_the_series_named_is_refused_and_says_why():
+    """The eval failure: "What's the next Brass Cycle book?" and a volume read last month
+    presented with reader_asked. Nothing is written, the dismissal-clearing included."""
+    work = uuid4()
+    out, mocks = _present(
+        [_book(work, reader_asked=True)],
+        {work: _days_ago(_RECENT)},
+        # (the mocked catalog title is "Book", so the reader's words here avoid that word)
+        reader_texts=["What comes next in the Brass Cycle? I finished the second one."],
+    )
+
+    assert out["presented"] == []
+    (refusal,) = out["refused"]
+    assert (refusal["work_id"], refusal["reason"]) == (str(work), "already_read")
+    assert refusal["message"] == server._UNNAMED_READ
+    assert "name" in refusal["message"] and "title" in refusal["message"]
+    mocks.record_pitch.assert_not_called()
+    mocks.clear_dismissal.assert_not_called()
+    mocks.block_reason.assert_not_called()
+
+
+def test_reader_asked_with_the_title_in_an_earlier_message_lifts_the_refusal():
+    work = uuid4()
+    out, mocks = _present(
+        [_book(work, reader_asked=True)],
+        {work: _days_ago(_RECENT)},
+        reader_texts=["I finished Book last month and want it again", "yes, that one"],
+    )
+    assert out["refused"] == []
+    assert [p["work_id"] for p in out["presented"]] == [str(work)]
+    assert _recorded(mocks.record_pitch) == [(work, 0)]
+    mocks.clear_dismissal.assert_called_once()
+
+
+def test_reader_asked_still_lifts_a_dismissal_without_reading_the_conversation():
+    """A book not read recently: reader_asked works exactly as before, so no check runs."""
+    work = uuid4()
+    out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed")
+    assert out == {"presented": [_presented_item(work)], "refused": []}
+    mocks.block_reason.assert_not_called()
+    mocks.clear_dismissal.assert_called_once()
+    mocks.texts.assert_not_called()
+
+
+def test_reader_asked_on_a_book_read_long_ago_needs_no_naming():
+    work = uuid4()
+    out, mocks = _present([_book(work, reader_asked=True)], {work: _days_ago(_LONG_AGO)}, block="cooldown")
+    assert [p["work_id"] for p in out["presented"]] == [str(work)]
+    mocks.texts.assert_not_called()
+
+
+def test_the_conversation_is_read_once_however_many_picks_need_it():
+    first, second, third = uuid4(), uuid4(), uuid4()
+    recent = _days_ago(_RECENT)
+    _out, mocks = _present(
+        [_book(first, reader_asked=True), _book(second, reader_asked=True), _book(third)],
+        {first: recent, second: recent, third: recent},
+    )
+    mocks.texts.assert_called_once()
+    _session, user_id, _conversation = mocks.texts.call_args.args
+    assert user_id == _ME
+
+
+def test_reader_texts_are_the_running_turns_message_and_the_stored_ones():
+    conversation = uuid4()
+    session = MagicMock()
+    session.execute.return_value.all.return_value = [
+        ("assistant", "a reply naming Book"),
+        ("user", "an earlier message"),
+        ("user", "an older message"),
+    ]
+    with as_turn(conversation, uuid4(), reader_message="this turn's message"):
+        texts = server._reader_texts(session, _ME, conversation)
+    # the Librarian's own words never count as the reader's
+    assert texts == ["this turn's message", "an earlier message", "an older message"]
+    session.execute.assert_called_once()
+
+
+def test_reader_texts_without_a_conversation_query_nothing():
+    session = MagicMock()
+    with as_turn(None, None, reader_message="a message"):
+        assert server._reader_texts(session, _ME, None) == ["a message"]
+    assert server._reader_texts(session, _ME, None) == []
+    session.execute.assert_not_called()
+
+
+def test_reader_messages_query_is_scoped_to_the_readers_own_conversation_and_the_models_window(monkeypatch):
+    """The window is the history the model is seeded with (transcript's seed limit): the
+    newest messages of either role, so the reader's words are judged on what the model saw."""
+    monkeypatch.setenv("CHAT_HISTORY_SEED_LIMIT", "12")
+    reader, conversation = uuid4(), uuid4()
+    compiled = server._reader_messages_select(reader, conversation).compile(dialect=postgresql.dialect())
+    sql = " ".join(str(compiled).split())
+    assert sql.startswith(
+        "SELECT messages.role, messages.content FROM messages"
+        " JOIN conversations ON conversations.id = messages.conversation_id"
+    )
+    assert "messages.conversation_id = %(conversation_id_1)s" in sql
+    assert "conversations.user_id = %(user_id_1)s" in sql
+    assert sql.endswith("ORDER BY messages.created_at DESC, messages.id DESC LIMIT %(param_1)s")
+    assert compiled.params == {"conversation_id_1": conversation, "user_id_1": reader, "param_1": 12}
+
+
+def test_a_sequel_by_the_same_author_named_in_place_of_the_book_is_refused():
+    """The reader named "Book Two"; the pick is "Book", by the same author."""
+    work = uuid4()
+    out, mocks = _present(
+        [_book(work, reader_asked=True)],
+        {work: _days_ago(_RECENT)},
+        reader_texts=["Can I read Book Two next?"],
+        siblings=["Book Two"],
+    )
+    assert [(r["reason"], r["message"]) for r in out["refused"]] == [("already_read", server._UNNAMED_READ)]
+    mocks.siblings.assert_called_once()
+    assert mocks.siblings.call_args.args[1] == work
+    mocks.record_pitch.assert_not_called()
+
+
+def test_sibling_titles_are_not_looked_up_unless_a_pick_needs_the_check():
+    work = uuid4()
+    _out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed")
+    mocks.siblings.assert_not_called()
+
+
+def test_sibling_titles_query_is_other_works_sharing_an_author_with_the_pick():
+    work = uuid4()
+    compiled = server._sibling_titles_select(work).compile(dialect=postgresql.dialect())
+    sql = " ".join(str(compiled).split())
+    assert sql.startswith("SELECT DISTINCT works.title FROM works JOIN work_contributors")
+    assert "works.id != %(id_1)s" in sql
+    assert "work_contributors.role = %(role_1)s" in sql
+    assert "work_contributors.author_id IN (SELECT work_contributors_1.author_id" in sql
+    assert compiled.params["id_1"] == work and compiled.params["role_1"] == "Author"
+
+
+def test_reader_asked_field_says_a_recent_read_needs_its_title_written():
+    description = " ".join(server.RecommendationPick.model_fields["reader_asked"].description.split())
+    assert "wrote the book's title" in description
+
+
+# --- a re-pitched row stays under its reply until this turn's reply is stored (GH #293) ---------
+#
+# The tool no longer moves a row that already exists. It notes the move the turn owes
+# (`turn_context.pending_moves`) and chat/transcript.py makes it when the reply is stored.
+
+
+def _shown(position=4) -> SimpleNamespace:
+    """A pitch row that sits under an earlier reply."""
+    return SimpleNamespace(id=uuid4(), turn_id=uuid4(), turn_position=position, because_tropes=[], because_title=None)
+
+
+def _present_again(
+    picks, shown, *, already=None, next_position=0, commit_fails=False, in_turn=True, note_reaches_the_tool=True
+):
+    """present_recommendations in a later turn, where `shown` {work_id: row} are rows that
+    sit under earlier replies. `already` is what the turn re-pitched in an earlier call.
+    `note_reaches_the_tool=False` is a turn id with no pending-move note beside it: a
+    backend whose tools run where the turn's context was not carried whole.
+    Returns (result, the turn's pending moves afterwards, mocks)."""
+
+    def _record(_session, **kw):
+        row = shown.get(kw["work_id"])
+        if row is not None:
+            return row, False
+        return _shown_fresh(kw), True
+
+    def _shown_fresh(kw):
+        return SimpleNamespace(
+            id=uuid4(),
+            turn_id=kw["turn_id"],
+            turn_position=kw["turn_position"],
+            because_tropes=[],
+            because_title=None,
+        )
+
+    with (
+        as_user(_ME),
+        as_turn(uuid4(), uuid4() if in_turn else None),
+        patch.object(server, "db_manager") as db,
+        patch.object(server, "advisory_xact_lock"),
+        patch.object(server, "_next_turn_position", return_value=next_position if in_turn else None) as next_pos,
+        patch.object(server, "_latest_completions", return_value={}),
+        patch.object(server.pitches, "block_reason", return_value=None) as block_reason,
+        patch.object(server.pitches, "clear_dismissal"),
+        patch.object(server.pitches, "validate_because", return_value=([], None)),
+        patch.object(server.pitches, "record_pitch", side_effect=_record) as record_pitch,
+        patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}),
+    ):
+        session = db.get_session.return_value.__enter__.return_value
+        session.execute.return_value.scalar_one_or_none.return_value = "Book"
+        if commit_fails:
+            db.get_session.return_value.__exit__.side_effect = RuntimeError("commit failed")
+        if note_reaches_the_tool:
+            turn_context.pending_moves().update(already or {})
+        else:
+            turn_context.current_pending_moves.set(None)  # as_turn restores it on exit
+        out = server.present_recommendations(picks)
+        moves = dict(turn_context.pending_moves() or {})
+    return out, moves, SimpleNamespace(block_reason=block_reason, record_pitch=record_pitch, next_position=next_pos)
+
+
+def test_a_repitched_row_is_noted_for_the_reply_with_its_place_among_the_turns_books():
+    before, again, after = uuid4(), uuid4(), uuid4()
+    row = _shown()
+    shown_under = (row.turn_id, row.turn_position)
+
+    out, moves, mocks = _present_again([_book(before), _book(again, reader_asked=True), _book(after)], {again: row})
+
+    assert [p["work_id"] for p in out["presented"]] == [str(before), str(again), str(after)]
+    assert out["refused"] == []
+    assert moves == {row.id: 1}
+    # the re-pitched book takes a place, so the next book is one further on
+    assert _recorded(mocks.record_pitch) == [(before, 0), (again, 1), (after, 2)]
+    assert (row.turn_id, row.turn_position) == shown_under  # the tool does not move it
+
+
+def test_a_second_call_in_the_turn_keeps_the_repitched_books_place():
+    again, new = uuid4(), uuid4()
+    row = _shown()
+
+    out, moves, mocks = _present_again([_book(again), _book(new)], {again: row}, already={row.id: 0}, next_position=1)
+
+    assert out["refused"] == []
+    assert moves == {row.id: 0}  # not moved to the position this call offered it
+    assert _recorded(mocks.record_pitch) == [(again, 1), (new, 1)]  # so `new` takes that position
+    # both rules that ask "this turn?" are told which rows the turn re-pitched
+    for call in (*mocks.block_reason.call_args_list, *mocks.record_pitch.call_args_list):
+        assert row.id in call.kwargs["repitched"]
+
+
+def test_the_next_position_counts_the_moves_the_turn_owes():
+    out, _moves, mocks = _present_again([_book(uuid4())], {}, already={uuid4(): 0})
+    assert out["refused"] == []
+    (call,) = mocks.next_position.call_args_list
+    assert list(call.args[3].values()) == [0]
+
+
+def test_a_call_whose_transaction_fails_owes_no_move():
+    """The tool reported that nothing was presented; a reply stored afterwards must not
+    move a row for a pitch that was rolled back. Moves noted by an earlier call stay."""
+    again, earlier = uuid4(), uuid4()
+    row = _shown()
+
+    out, moves, _mocks = _present_again(
+        [_book(again, reader_asked=True)], {again: row}, already={earlier: 0}, next_position=1, commit_fails=True
+    )
+
+    assert out["presented"] == [] and "Nothing was presented" in out["error"]
+    assert moves == {earlier: 0}
+
+
+def test_a_failed_calls_notes_are_gone_before_its_lock_is_so_a_parallel_call_makes_its_own():
+    """PR #297 review. Two presenting calls of one turn in parallel, both with the book that
+    is pitched again. Call 1 notes its move under the reader's lock, then fails on another
+    pick. If its note outlived the lock, call 2 (waiting for the lock) would see the book
+    already noted and not note it itself, and call 1's handler would then drop the only
+    note: the reply would name the book and its card would stay under the earlier reply.
+
+    Call 2 runs here at the exact moment call 1's session ends, which is when the rollback
+    releases the lock: after the `with` body, before call 1's error handler."""
+    again, breaks = uuid4(), uuid4()
+    row = _shown()
+    second_call: dict = {}
+
+    def _record(_session, **kw):
+        if kw["work_id"] == breaks:
+            raise RuntimeError("the database went away")
+        return row, False
+
+    def _release_the_lock_and_let_the_waiting_call_run(exc_type, _exc, _traceback):
+        if exc_type is not None and "started" not in second_call:
+            second_call["started"] = True
+            second_call["out"] = server.present_recommendations([_book(again, reader_asked=True)])
+        return False
+
+    with (
+        as_user(_ME),
+        as_turn(uuid4(), uuid4()),
+        patch.object(server, "db_manager") as db,
+        patch.object(server, "advisory_xact_lock"),
+        patch.object(server, "_next_turn_position", return_value=0),
+        patch.object(server, "_latest_completions", return_value={}),
+        patch.object(server.pitches, "block_reason", return_value=None),
+        patch.object(server.pitches, "clear_dismissal"),
+        patch.object(server.pitches, "validate_because", return_value=([], None)),
+        patch.object(server.pitches, "record_pitch", side_effect=_record),
+        patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}),
+    ):
+        session = db.get_session.return_value.__enter__.return_value
+        session.execute.return_value.scalar_one_or_none.return_value = "Book"
+        db.get_session.return_value.__exit__.side_effect = _release_the_lock_and_let_the_waiting_call_run
+        first_call = server.present_recommendations([_book(again, reader_asked=True), _book(breaks)])
+        moves = dict(turn_context.pending_moves())
+
+    assert first_call["presented"] == [] and "Nothing was presented" in first_call["error"]
+    assert [p["work_id"] for p in second_call["out"]["presented"]] == [str(again)]
+    assert moves == {row.id: 0}  # the move call 2 owes, noted by call 2 itself
+
+
+def test_a_turn_id_with_no_pending_move_note_is_reported_and_the_books_are_still_presented(caplog):
+    """PR #297 review: the note is shared by reference with the turn's own frame (GH #293).
+    A backend that hands the tool a turn id but not that dict would lose every re-pitched
+    book's move without a sound, so the tool says so."""
+    again = uuid4()
+    row = _shown()
+
+    with caplog.at_level("WARNING", logger=server.logger.name):
+        out, moves, _mocks = _present_again(
+            [_book(again, reader_asked=True)], {again: row}, note_reaches_the_tool=False
+        )
+
+    assert [p["work_id"] for p in out["presented"]] == [str(again)]
+    assert moves == {}
+    (record,) = caplog.records
+    assert record.levelname == "WARNING"
+    assert "has no pending-move note in this context" in record.getMessage()
+
+
+@pytest.mark.parametrize("in_turn", [True, False], ids=["a turn with its note", "no turn"])
+def test_no_warning_when_the_note_is_there_or_there_is_no_turn(caplog, in_turn):
+    again = uuid4()
+    with caplog.at_level("WARNING", logger=server.logger.name):
+        _present_again([_book(again, reader_asked=True)], {again: _shown()}, in_turn=in_turn)
+    assert caplog.records == []
+
+
+def test_without_a_turn_a_repitch_owes_no_move_and_is_still_presented():
+    again = uuid4()
+    row = _shown()
+
+    out, moves, _mocks = _present_again([_book(again, reader_asked=True)], {again: row}, in_turn=False)
+
+    assert [p["work_id"] for p in out["presented"]] == [str(again)]
+    assert moves == {}
+
+
+@pytest.mark.parametrize(
+    ("stored_max", "owed", "expected"),
+    [(None, {}, 0), (1, {}, 2), (None, {"a": 0}, 1), (1, {"a": 3}, 4), (5, {"a": 0, "b": None}, 6)],
+)
+def test_next_turn_position_is_past_stored_rows_and_owed_moves(stored_max, owed, expected):
+    session = MagicMock()
+    session.execute.return_value.scalar.return_value = stored_max
+    assert server._next_turn_position(session, _ME, uuid4(), owed) == expected
+
+
+def test_next_turn_position_without_a_turn_is_none():
+    assert server._next_turn_position(MagicMock(), _ME, None, {}) is None

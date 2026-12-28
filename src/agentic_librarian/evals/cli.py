@@ -1,0 +1,963 @@
+"""``librarian-eval``: the one command an operator runs the eval suite with.
+
+Commands, in the order a first-time setup uses them: ``db snapshot`` (read prod's catalog),
+``db restore`` (build the ``eval_base_<date>`` template from it), ``readers copy`` (the two
+consenting real readers), ``readers seed`` (the synthetic personas), ``readers holdout``
+(the hold-out variants, local only), ``readers preflight`` (a free look at one made-up reader
+before a paid run, ``evals/preflight.py``), ``cases check``, ``run``, ``report``, ``judge`` (the
+judge pass over stored runs, ``evals/judging.py``) and ``compare`` (two sets of runs side by
+side, ``evals/compare.py``). ``db clone``
+and ``db drop`` make and remove scratch copies. The ``db`` and ``readers`` commands, the
+settings, the engines and ``describe_error`` live in ``cli_db.py``.
+
+Settings come from the environment, never from arguments, so no secret reaches shell
+history or a process list: ``EVAL_PROD_URL`` (only ``db snapshot`` and ``readers copy``),
+``EVAL_READER_A_EMAIL`` / ``EVAL_READER_B_EMAIL``, ``EVAL_ADMIN_URL`` (else the app's
+``POSTGRES_*`` settings on the ``postgres`` database) and ``MLFLOW_TRACKING_URI``. Nothing
+printed carries a URL, a password, an address or a real reader's data; a failure prints the
+exception's type, and its message only when that is written to carry no data (the suite's
+own error classes, ``EvalInputError`` included; see ``describe_error``).
+
+Import order matters (see ``suite.py``): this module imports neither ``google.adk``, the
+``agentic_librarian.agents`` package nor MLflow at import time.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import logging
+import math
+import os
+import re
+import sys
+import time
+from collections import Counter
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TextIO
+from urllib.parse import urlparse
+
+from agentic_librarian.evals import review
+from agentic_librarian.evals.cases import Case, case_set_hash, load_cases, read_case_file
+from agentic_librarian.evals.cli_db import (
+    RefusedError,
+    admin_url,
+    cmd_db_clone,
+    cmd_db_drop,
+    cmd_db_restore,
+    cmd_db_snapshot,
+    cmd_readers_copy,
+    cmd_readers_holdout,
+    cmd_readers_preflight,
+    cmd_readers_seed,
+    describe_error,
+    require_env,
+    resolve_template,
+)
+from agentic_librarian.evals.config import (
+    COMPARISON_CAP_USD,
+    MONTH_CAP_USD,
+    SpendLedger,
+    estimate_usd,
+    load_config,
+    load_prices,
+    refuse_stray_switches,
+    text_sha256,
+)
+from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS, DEFAULT_PRICES, EVALS_DIR, REAL_READERS
+from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.personas import load_personas
+from agentic_librarian.evals.snapshot import DEFAULT_SNAPSHOT_ROOT
+from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+if TYPE_CHECKING:
+    from agentic_librarian.evals.verdicts import JudgeContext
+
+TRACKING_URI_ENV = "MLFLOW_TRACKING_URI"
+DEFAULT_EXPERIMENT = "librarian-eval"
+# The spike's recommendation turn, the heaviest turn it saw, made 12 model calls (config.py's
+# RECOMMEND_TURN_TOKENS come from the same turn). A planning figure, not the bound: what bounds
+# a turn is the configuration's ADK_MAX_LLM_CALLS (per ADK invocation, so per sub-agent call
+# too) and turn_timeout_seconds.
+MODEL_CALLS_PER_STEP = 12
+LOG_DIR = Path.home() / ".shelfwright-eval" / "logs"
+INTERRUPTED_EXIT = 130  # the shell convention: 128 + SIGINT
+
+PERSONAS_DIR = DEFAULT_PERSONAS
+CASES_DIR = DEFAULT_CASES
+PRICES_FILE = DEFAULT_PRICES
+RUBRICS_DIR = EVALS_DIR / "rubrics"
+JUDGE_PROGRESS_EVERY = 10
+
+
+# --- cases, run, report -----------------------------------------------------------------------
+
+
+def _load_cases(personas_dir: Path, cases_dir: Path) -> list[Case]:
+    return load_cases(cases_dir, [*load_personas(personas_dir), *REAL_READERS])
+
+
+def _message_steps(cases: Sequence[Case]) -> int:
+    return sum(1 for case in cases for step in case.steps if step.say is not None)
+
+
+def cmd_cases_check(args: argparse.Namespace) -> int:
+    """Validate the personas and cases and count the cases by tag and by reader."""
+    cases = _load_cases(args.personas_dir, args.cases_dir)
+    print(f"{len(cases)} cases, {_message_steps(cases)} message steps. Case-set hash: {case_set_hash(cases)}")
+    for heading, counts in (
+        ("By tag", Counter(tag for case in cases for tag in case.tags)),
+        ("By reader", Counter(case.reader for case in cases)),
+    ):
+        print(f"{heading}:")
+        for name, count in sorted(counts.items()):
+            print(f"  {name}: {count}")
+    return 0
+
+
+def select_cases(cases: list[Case], selector: str | None, personas_dir: Path) -> list[Case]:
+    """The cases ``--cases`` names: every case, those carrying a tag, or those in one file.
+
+    Raises:
+        RefusedError: If nothing matches.
+    """
+    if selector is None:
+        selected = cases
+    elif Path(selector).is_file():
+        path = Path(selector)
+        # Read through the loader's own check, so a malformed file is the same CaseFileError.
+        ids = {str(raw.get("id")) for raw in read_case_file(path)}
+        selected = [case for case in _load_cases(personas_dir, path.parent) if case.id in ids]
+    else:
+        selected = [case for case in cases if selector in case.tags]
+    if not selected:
+        raise RefusedError(f"no case matches --cases {selector!r} (a tag, or a case file)")
+    return selected
+
+
+def cmd_run(args: argparse.Namespace) -> int:
+    """Print the plan and its cost, then run the cases with every code scorer.
+
+    Refuses first, before any estimate or charge, a chat switch set in the environment that the
+    configuration does not set (``config.refuse_stray_switches``).
+
+    The model-call count is a planning figure: every message step at ``MODEL_CALLS_PER_STEP``
+    (12) calls, the heaviest turn seen in the spike. It is not the limit: a turn is bounded by
+    the configuration's ``ADK_MAX_LLM_CALLS`` setting (counted per ADK invocation, so each
+    sub-agent call has its own) and by ``turn_timeout_seconds``.
+    While the suite runs, everything it prints or logs goes to a file under ``LOG_DIR``, and
+    only ``evals.terminal``'s lines reach the terminal (see ``run_logging``).
+    """
+    if args.comparison is not None:
+        review.check_comparison(args.comparison)
+    config = load_config(args.config)
+    refuse_stray_switches(config)
+    role = args.role or ("base" if config.name == "baseline" else "candidate")
+    repeats = 1 if args.smoke else args.repeats
+    if repeats is not None:
+        config = config.model_copy(update={"repeats": repeats})
+    cases = select_cases(
+        _load_cases(args.personas_dir, args.cases_dir), "smoke" if args.smoke else args.cases, args.personas_dir
+    )
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    admin = admin_url()
+    template = resolve_template(admin, args.template)
+
+    ledger = SpendLedger()
+    today = date.today()
+    estimate = estimate_usd(cases, config, load_prices(args.prices))
+    spent = ledger.month_total(today)
+    cap = min(config.max_usd, COMPARISON_CAP_USD)
+    steps = _message_steps(cases)
+    print(f"Plan: {len(cases)} cases, {steps} message steps per repeat, {config.repeats} repeats.")
+    print(f"Estimate: ${estimate:.2f} (this run's cap ${cap:.2f}; ${cap - estimate:.2f} left under it).")
+    print(
+        f"Spent this month: ${spent:.2f} of ${MONTH_CAP_USD:.2f}; ${MONTH_CAP_USD - spent - estimate:.2f} left"
+        " after this estimate."
+    )
+    pending = ledger.pending(today)
+    if pending:
+        print(
+            f"Of that, ${sum(float(e['usd']) for e in pending):.2f} is {len(pending)} pending entr"
+            f"{'y' if len(pending) == 1 else 'ies'} from today at the estimate: a run under way, or one that"
+            " was killed before it was charged."
+        )
+    print(
+        f"Model calls: about {steps * config.repeats * MODEL_CALLS_PER_STEP} model calls at {MODEL_CALLS_PER_STEP}"
+        " per message step, the heaviest turn seen in the spike; a planning figure, not a limit."
+    )
+    if urlparse(tracking_uri).scheme not in ("http", "https"):
+        print(
+            "MLFLOW_TRACKING_URI is not an MLflow server: run artifacts (the prompt files) go to the experiment's"
+            f" artifact location, for a new experiment {Path.cwd() / 'mlruns'}"
+        )
+    sys.stdout.flush()
+
+    from agentic_librarian.evals import suite
+    from agentic_librarian.evals.scorers import mlflow_scorers
+
+    in_flight = suite.InFlight()
+    experiments: dict[str, str] = {}
+    with run_logging(args.experiment, held=in_flight) as log:
+        print(f"Log file: {log.path}", file=log.terminal, flush=True)
+        run_ids = suite.run_suite(
+            config,
+            cases,
+            admin_url=admin,
+            template=template,
+            tracking_uri=tracking_uri,
+            experiment=args.experiment,
+            keep_database=args.keep_database,
+            scorers=mlflow_scorers(),
+            prices_path=args.prices,
+            ledger=ledger,
+            personas_dir=args.personas_dir,
+            in_flight=in_flight,
+            comparison=args.comparison,
+            role=role,
+            experiment_ids=experiments,
+        )
+    print(f"MLflow runs: {' '.join(run_ids)}")
+    for run_id in run_ids:
+        link = review.run_link(tracking_uri, experiments[run_id], run_id) if run_id in experiments else None
+        if link is not None:
+            print(f"Run link: {link}")
+    print(f"Next: librarian-eval report {' '.join(run_ids)}")
+    return 0
+
+
+class _TerminalOnly(logging.Filter):
+    """Admits records from ``evals.terminal``'s logger, which writes only safe-by-construction lines."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.name == TERMINAL_LOGGER
+
+
+@dataclass(frozen=True)
+class RunLog:
+    """Where a run's output goes.
+
+    Attributes:
+        path: The run's log file.
+        terminal: The real standard output, for the command's own messages during the run.
+    """
+
+    path: Path
+    terminal: TextIO
+
+
+def _private_log_file(experiment: str) -> Path:
+    """A new log file under ``LOG_DIR``: directory 0o700, file 0o600 where the platform honours modes."""
+    LOG_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.suppress(OSError):
+        os.chmod(LOG_DIR, 0o700)  # mkdir leaves an existing directory's mode alone
+    safe_name = re.sub(r"[^A-Za-z0-9_.-]", "_", experiment)
+    path = LOG_DIR / f"{safe_name}-{datetime.now():%Y%m%d-%H%M%S}.log"
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600))
+    return path
+
+
+@contextmanager
+def run_logging(experiment: str, held: Callable[[], bool] = lambda: False) -> Iterator[RunLog]:
+    """Send everything a run prints or logs to a private log file; the terminal is default-deny.
+
+    For the duration: ``sys.stdout`` and ``sys.stderr`` are the log file, so whatever the app
+    or a library prints (``core.search_log``'s JSON lines, which can carry a book title;
+    MLflow's progress bars and its logger, whose handler writes to whatever ``sys.stderr`` is
+    at the time; tracebacks) lands there, from any thread. The root logger writes every record
+    to the file and, through a handler on the real stderr, shows only ``evals.terminal``'s
+    records. A handler built earlier that holds the real stdout or stderr is pointed at the
+    file. The ``agentic_librarian`` logger is cleared and propagates. Everything is restored
+    afterwards, error or not; an exception leaves the block after the streams are back, so
+    ``main`` prints it on the real terminal.
+
+    Except when ``held()`` says a case is still in flight at the moment of leaving, whatever
+    the exception: then nothing is restored, so the case's output keeps reaching the file;
+    only the terminal logger's lines (which say so) reach the terminal.
+
+    Covered: Python-level writes to ``sys.stdout`` / ``sys.stderr`` and logging. Not covered:
+    a native library writing to the process's file descriptors 1 and 2 directly (none is known
+    in the eval path). Cases run in parallel threads, so their lines can interleave in the file.
+
+    Args:
+        experiment: The MLflow experiment, used in the file's name.
+
+    Yields:
+        The log file and the real standard output.
+    """
+    path = _private_log_file(experiment)
+    real_out, real_err = sys.stdout, sys.stderr
+    terminal_streams = {id(stream) for stream in (real_out, real_err, sys.__stdout__, sys.__stderr__) if stream}
+    root, app = logging.getLogger(), logging.getLogger("agentic_librarian")
+    saved = (root.handlers[:], root.level, app.handlers[:], app.level, app.propagate)
+    log_stream = path.open("a", encoding="utf-8", buffering=1)
+    to_file = logging.StreamHandler(log_stream)
+    to_file.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    to_terminal = logging.StreamHandler(real_err)
+    to_terminal.addFilter(_TerminalOnly())
+    to_terminal.setFormatter(logging.Formatter("%(levelname)s: %(message)s"))
+    pointed: list[tuple[logging.StreamHandler, Any]] = []
+    try:
+        for logger in [logging.getLogger(name) for name in list(logging.root.manager.loggerDict)]:
+            for handler in logger.handlers if isinstance(logger, logging.Logger) else []:
+                if isinstance(handler, logging.StreamHandler) and id(handler.stream) in terminal_streams:
+                    pointed.append((handler, handler.setStream(log_stream)))
+        root.handlers = [to_file, to_terminal]
+        root.setLevel(logging.INFO)
+        app.handlers, app.propagate = [], True
+        app.setLevel(logging.NOTSET)
+        sys.stdout = sys.stderr = log_stream
+        yield RunLog(path=path, terminal=real_out)
+    finally:
+        # Cases still mid-turn keep writing: their lines must keep landing in the log file.
+        if not held():
+            sys.stdout, sys.stderr = real_out, real_err
+            for handler, stream in pointed:
+                handler.setStream(stream)
+            root.handlers, app.handlers = saved[0], saved[2]
+            root.setLevel(saved[1])
+            app.setLevel(saved[3])
+            app.propagate = saved[4]
+            log_stream.close()
+
+
+def cmd_report(args: argparse.Namespace) -> int:
+    """Print the markdown summary of one or more runs, refusing a run MLflow cannot read or that holds no case.
+
+    Exits 1, after printing the summary, when any run had more than ``report.ERROR_FAIL_SHARE``
+    of its message steps errored. ``--prices`` should be the file the runs were run with; a
+    different file is warned about (each run records ``prices_sha256``).
+    """
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    import mlflow
+    from mlflow.exceptions import MlflowException
+
+    from agentic_librarian.evals import report
+
+    mlflow.set_tracking_uri(tracking_uri)
+    judge = _judge_context(args.rubrics_dir)
+    repeats = []
+    for run_id in args.run_ids:
+        try:
+            repeats.append(report.read_repeat(run_id, judge))
+        except MlflowException:
+            raise RefusedError(
+                f"MLflow could not read run {run_id!r}: check the run id and MLFLOW_TRACKING_URI"
+            ) from None
+    try:
+        wide = report.experiment_agreement(repeats, judge)
+    except MlflowException:
+        raise RefusedError("MLflow could not read the experiment's traces: check MLFLOW_TRACKING_URI") from None
+    summary = report.summarise_repeats(
+        repeats,
+        load_prices(args.prices),
+        prices_sha256=text_sha256(Path(args.prices)),
+        experiment_agreement=wide[0] if wide else None,
+        skipped_traces=wide[1] if wide else 0,
+    )
+    for warning in summary.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    print(report.to_markdown(summary))
+    print(f"Next: librarian-eval judge {' '.join(args.run_ids)}")
+    if summary.too_many_errors:
+        print(f"error: a run had more than {report.ERROR_FAIL_SHARE:.0%} of its message steps errored", file=sys.stderr)
+        return 1
+    return 0
+
+
+def cmd_compare(args: argparse.Namespace) -> int:
+    """Print the comparison of a base and a candidate set of runs as markdown.
+
+    The runs are given as ``--base ... --candidate ...`` or found by ``--comparison`` (the
+    ``eval.comparison`` tag, sides by ``eval.role``; ``--candidate-config`` picks the candidate
+    configuration by ``eval.config`` when several ran under the name). Refuses sides that are not like for like
+    (``compare.SideMismatch``, naming each parameter). Exits 1, after printing, when either side
+    had a repeat with more than ``report.ERROR_FAIL_SHARE`` of its message steps errored.
+    """
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    import mlflow
+    from mlflow.exceptions import MlflowException
+
+    from agentic_librarian.evals import compare, report
+
+    mlflow.set_tracking_uri(tracking_uri)
+    if args.comparison is not None:
+        try:
+            base, candidate = compare.find_comparison_runs(
+                review.check_comparison(args.comparison), candidate_config=args.candidate_config
+            )
+        except MlflowException as error:
+            raise _mlflow_refused(error) from None
+    else:
+        base, candidate = args.base, args.candidate
+    comparison = compare.compare_sides(base, candidate, judge=_judge_context(args.rubrics_dir), prices_path=args.prices)
+    for warning in comparison.warnings:
+        print(f"Warning: {warning}", file=sys.stderr)
+    print(compare.comparison_markdown(comparison, tracking_uri))
+    if comparison.too_many_errors:
+        sides = " and ".join(comparison.unreliable_sides)
+        print(
+            f"error: the {sides} side had a run with more than {report.ERROR_FAIL_SHARE:.0%} of its message steps"
+            " errored",
+            file=sys.stderr,
+        )
+        return 1
+    return 0
+
+
+def _judge_context(rubrics_dir: Path) -> JudgeContext | None:
+    """The current rubrics and judge model, or None (said on stderr, no detail of any case) when unreadable."""
+    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
+    from agentic_librarian.evals.verdicts import JudgeContext
+
+    try:
+        rubrics = load_rubrics(rubrics_dir)
+        if not rubrics:
+            raise EvalInputError(f"no rubric files found in {rubrics_dir}")
+        return JudgeContext(rubrics, load_judge_settings(rubrics_dir / JUDGE_SETTINGS_FILE).model)
+    except (EvalInputError, OSError) as error:
+        print(
+            f"Warning: the rubric files could not be loaded ({describe_error(error)}); judge verdicts are not read",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _labelling_inputs(args: argparse.Namespace) -> tuple[Any, str]:
+    """The rubrics and judge model for ``label`` and ``agreement``; refuses when they cannot be loaded."""
+    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
+
+    rubrics = load_rubrics(args.rubrics_dir)
+    if not rubrics:
+        raise RefusedError(f"no rubric files found in {args.rubrics_dir}")
+    return rubrics, load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE).model
+
+
+def _mlflow_refused(error: Exception) -> RefusedError:
+    """A curated refusal for an MLflow error: its type and code, never its message (it can echo trace data)."""
+    return RefusedError(f"MLflow refused the request ({type(error).__name__}, {getattr(error, 'error_code', '')})")
+
+
+def _plural(count: int, noun: str) -> str:
+    return f"{count} {noun}{'' if count == 1 else 's'}"
+
+
+# Where the owner finds a trace's review view: MLflow 3.18.1's review pane shows the trace's
+# previews and never its tags, and the trace view that shows the tags also shows the judge's
+# feedback (labels.py's module docstring has the evidence).
+REVIEW_VIEW_WHERE = (
+    "In the queues whose names end in -tag, the custom view does not hold what the judge was shown (the trace ran"
+    " before the evidence was saved, or its saved evidence differs from the judge's input rebuilt now). There it"
+    " is in the trace tag eval.review.<rubric>: the numbered steps and which of them the question is about,"
+    " every book with its stored genres, tropes and style tags, the case note, the reader's profile. MLflow's"
+    " review pane does not show trace tags: in the pane click 'View full trace', then in the Tags row at the top"
+    " of the trace view hover over the eval.review.<rubric> tag to read it, or click it to copy it and paste it"
+    " into a text editor. That trace view also shows the judge's verdicts and reasons in its right-hand pane, so"
+    " this route is not blind: read the tag, not that pane, until the question is answered."
+)
+CUSTOM_VIEW_WHERE = (
+    "In the queues whose names do not end in -tag, switch the display above the trace from the default view to"
+    " the custom view '{name}': it shows the questions asked, the reader's profile and the conversation with"
+    " every book's stored genres, tropes and style tags and the case notes, exactly as the judge is given them,"
+    " and no verdict. Answer from it; do not click 'View full trace' before answering (that view shows the"
+    " judge's verdicts)."
+)
+
+
+def _print_review_views(views: Any) -> None:
+    from agentic_librarian.evals.evidence import CUSTOM_VIEW_NAME
+
+    if views.in_evidence:
+        total = sum(views.in_evidence.values())
+        print(
+            f"Evidence in the review pane (custom view '{CUSTOM_VIEW_NAME}') for {_plural(total, 'trace-question pair')}:"
+        )
+        for name, count in views.in_evidence.items():
+            print(f"  judge.{name}: {count}")
+    if views.evidence_differs:
+        print(
+            f"{_plural(views.evidence_differs, 'trace-question pair')}: the evidence saved when the case ran differs"
+            " from the judge's input rebuilt now (a rubric file, the judge settings or a real reader's template"
+            " changed since the run, or the persona files with --allow-changed-personas), and which of the two the"
+            " judge had cannot be told from here. The rebuilt evidence is written as the eval.review tag, and these"
+            " pairs go to the -tag queues, never to a queue the custom view serves."
+        )
+    if views.traces or not views.in_evidence:
+        print(f"Review views written on {_plural(views.traces, 'trace')} (trace tags eval.review.<rubric>):")
+        for name, count in views.written.items():
+            print(f"  judge.{name}: {count}")
+    if views.cut:
+        print(
+            f"{_plural(views.cut, 'view')} longer than a trace tag holds (8000 characters) end in a note saying"
+            " where the rest was cut."
+        )
+
+
+def _print_where(views: Any) -> None:
+    from agentic_librarian.evals.evidence import CUSTOM_VIEW_NAME
+
+    if views.in_evidence:
+        print(CUSTOM_VIEW_WHERE.format(name=CUSTOM_VIEW_NAME))
+    if views.traces:
+        print(REVIEW_VIEW_WHERE)
+
+
+def _install_view(experiment_id: str) -> None:
+    import mlflow
+
+    from agentic_librarian.evals.evidence import CUSTOM_VIEW_NAME, VIEW_CHECKED_WITH_MLFLOW, install_custom_view
+
+    outcome = install_custom_view(experiment_id)
+    print(f"Custom view '{CUSTOM_VIEW_NAME}' on experiment {experiment_id}: {outcome}.")
+    if mlflow.__version__ != VIEW_CHECKED_WITH_MLFLOW:
+        # The view's format is undocumented: a newer UI can draw it empty, which would send the
+        # owner to the tag route (not blind) with no tag written.
+        print(
+            f"Warning: the custom view '{CUSTOM_VIEW_NAME}' was checked with MLflow {VIEW_CHECKED_WITH_MLFLOW}, and"
+            f" this is MLflow {mlflow.__version__}. Before labelling, open one queue item in the custom view and"
+            " check that its cards show the questions, the profile and the conversation; if they are empty, stop."
+        )
+
+
+def cmd_label(args: argparse.Namespace) -> int:
+    """Queue a sample of judged traces for the owner, one review queue per rubric; or refresh the review views.
+
+    Without a flag: choose the sample (``labels.plan_labelling``), write each queued trace's
+    review view for its rubric where its ``review_evidence`` span does not already hold exactly
+    what the judge is given (``labels.write_review_views``, which refuses changed persona files
+    as the judge pass does unless ``--allow-changed-personas``), save the custom view that shows
+    the span on the runs' experiment (``evidence.install_custom_view``, idempotent), then make
+    the queues (``labels.create_queues``: the pairs the custom view serves apart from the pairs
+    whose evidence is in the tag), and print each queue's name, trace count and link. With
+    ``--refresh-view``: the same views and custom view for every case trace of the runs the judge
+    pass would judge, and no queue. With ``--install-view``: only the custom view. Prints counts,
+    queue names and links only; never a queue's members, a case id, a reason or anything of a
+    review view. The owner labels in the UI; the labels' comments and the views stay in MLflow.
+    """
+    from agentic_librarian.evals import labels
+    from agentic_librarian.evals.review import check_comparison
+    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings
+
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    comparison = None if args.comparison is None else check_comparison(args.comparison)
+    if args.refresh_view and comparison is not None:
+        raise RefusedError("--refresh-view writes the review views only; it takes no --comparison")
+    if args.install_view and (comparison is not None or args.refresh_view):
+        raise RefusedError("--install-view saves the custom view only; it takes no --comparison or --refresh-view")
+    rubrics, model = _labelling_inputs(args)
+    real_readers = load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE).real_readers
+    allow_changed = args.allow_changed_personas
+    if args.install_view and allow_changed:
+        raise RefusedError("--install-view saves the custom view only; it takes no --allow-changed-personas")
+    import mlflow
+    from mlflow.exceptions import MlflowException
+
+    mlflow.set_tracking_uri(tracking_uri)
+    runs = " ".join(args.run_ids)
+    if args.install_view:
+        try:
+            _install_view(labels._experiment_of(args.run_ids))
+        except MlflowException as error:
+            raise _mlflow_refused(error) from None
+        return 0
+    if args.refresh_view:
+        try:
+            views = labels.write_review_views(
+                args.run_ids,
+                rubrics,
+                real_readers=real_readers,
+                personas_dir=args.personas_dir,
+                allow_changed_personas=allow_changed,
+            )
+            _install_view(labels._experiment_of(args.run_ids))
+        except MlflowException as error:
+            raise _mlflow_refused(error) from None
+        _print_review_views(views)
+        _print_where(views)
+        print(f"Next: librarian-eval label {runs}")
+        return 0
+    try:
+        plan = labels.plan_labelling(args.run_ids, rubrics, n=args.n, seed=args.seed, model=model)
+        for name in plan.by_rubric:
+            labels.owner_question(name)  # refused before anything is written
+        views = labels.write_review_views(
+            args.run_ids,
+            rubrics,
+            real_readers=real_readers,
+            personas_dir=args.personas_dir,
+            only=plan.by_rubric,
+            allow_changed_personas=allow_changed,
+        )
+        _install_view(plan.experiment_id)
+        labelling = labels.create_queues(plan, rubrics, comparison=comparison, views=views)
+    except MlflowException as error:
+        raise _mlflow_refused(error) from None
+    chosen = len(labelling.chosen)
+    print(f"Queued {chosen} of {labelling.requested} requested traces.")
+    if chosen < labelling.requested:
+        print(f"Only {_plural(chosen, 'judged trace')} qualified; judge more runs for more.")
+    print("Queues, one per question, each asking it only on the traces the judge answered it on:")
+    for queue in labelling.queues:
+        link = queue.link or "no link (the tracking store is not an HTTP server)"
+        where = "; evidence in the trace tag, not blind" if queue.tag else ""
+        print(f"  {queue.name} ({queue.question}, {_plural(queue.queued, 'trace')}{where}): {link}")
+    if labelling.left_out:
+        print(
+            f"{_plural(labelling.left_out, 'trace-question pair')} of the sample went into no queue: the judge would"
+            " not be asked them now, so what it was given cannot be shown."
+        )
+    _print_review_views(views)
+    _print_where(views)
+    if any(queue.question == labels.PREFERENCE_NAME for queue in labelling.queues):
+        print(f"Set {labels.PREFERENCE_NAME} on the candidate run's traces while reading them beside the base run's.")
+    print(f"Next (after labelling in the queues): librarian-eval agreement {runs}")
+    return 0
+
+
+def cmd_agreement(args: argparse.Namespace) -> int:
+    """Print how far each judge agrees with the owner's labels, and the label names that match no rubric.
+
+    Counts and names only: no case id, judge reason or owner comment is printed, and the real
+    readers' cases appear as a count.
+    """
+    from agentic_librarian.evals import labels
+
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    rubrics, model = _labelling_inputs(args)
+    import mlflow
+    from mlflow.exceptions import MlflowException
+
+    mlflow.set_tracking_uri(tracking_uri)
+    try:
+        found, unmatched, skipped = labels.measure_agreement(
+            args.run_ids, rubrics, model=model, these_runs_only=args.these_runs_only
+        )
+    except MlflowException as error:
+        raise _mlflow_refused(error) from None
+    print(
+        "Scope: the runs given only"
+        if args.these_runs_only
+        else "Scope: every trace in the experiment of the runs given (trust belongs to the rubric)"
+    )
+    if skipped:
+        from agentic_librarian.evals.report import skipped_traces_line
+
+        print(skipped_traces_line(skipped))
+    print(labels.format_table(found, unmatched))
+    print(
+        f"Next: librarian-eval compare --base {' '.join(args.run_ids)} --candidate <candidate run ids>"
+        " (or --comparison <name>, with --candidate-config <configuration> when it holds several)"
+    )
+    return 0
+
+
+def cmd_judge(args: argparse.Namespace) -> int:
+    """Judge the stored cases of runs with Claude on the owner's subscription; print counts only.
+
+    Refuses before anything else when the ``claude`` extra is missing or a variable that routes
+    the call away from the subscription is set (``judging.refuse_api_key``). Prints the plan
+    (calls and judge model) and an estimated duration before the first call, a progress line
+    with the elapsed time every ``JUDGE_PROGRESS_EVERY`` pairs, and each rubric's counts at the
+    end. While the pass runs, everything printed or logged goes to a private log file under
+    ``LOG_DIR`` (``run_logging``): only this command's own lines and ``evals.terminal``'s reach
+    the terminal, so a library's log line (the SDK quotes a CLI output line it cannot parse)
+    does not. No line names a case, a rationale or a reply: verdicts and reasons live on the
+    traces in MLflow. When the pass stops early (a subscription limit, failures in a row, MLflow
+    unwritable) it prints why and how many calls were made and exits 1; on Ctrl-C the same
+    line, exit 130. What was written stays, and the same command resumes.
+    """
+    from agentic_librarian.evals import judging
+    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings, load_rubrics
+
+    judging.require_claude_extra()
+    judging.refuse_api_key()
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    rubrics = load_rubrics(args.rubrics_dir)
+    unknown = sorted(set(args.rubric or ()) - set(rubrics))
+    if unknown:
+        raise RefusedError(f"no rubric named {', '.join(unknown)}; the rubrics are {', '.join(rubrics)}")
+    chosen = [rubrics[name] for name in dict.fromkeys(args.rubric)] if args.rubric else list(rubrics.values())
+    settings = load_judge_settings(args.rubrics_dir / JUDGE_SETTINGS_FILE)
+    client = judging.ClaudeSubscriptionJudge(settings.model)
+
+    import mlflow
+
+    mlflow.set_tracking_uri(tracking_uri)
+    started = time.monotonic()
+    terminal: list[TextIO] = [sys.stdout]
+
+    def say(line: str) -> None:
+        print(line, file=terminal[0], flush=True)
+
+    def announce(plan: judging.JudgePlan) -> None:
+        say(
+            f"Plan: {plan.calls} judge call{'' if plan.calls == 1 else 's'} over {plan.cases} cases with"
+            f" {plan.model} (up to {plan.max_attempts} attempts each); real readers: {settings.real_readers}."
+            " No dollars against the caps; the calls draw on the subscription's limits."
+        )
+        minutes = math.ceil(plan.estimated_seconds / 60)
+        say(
+            f"Estimated duration: about {minutes} minute{'' if minutes == 1 else 's'} with no retry (an estimate:"
+            f" {judging.SECONDS_PER_CALL_ESTIMATE:.0f} s a call, from one measured call that included the CLI's start)."
+        )
+
+    def on_progress(done: int, total: int) -> None:
+        if done % JUDGE_PROGRESS_EVERY == 0 or done == total:
+            say(f"progress: {done} of {total} pairs, {_elapsed(time.monotonic() - started)} elapsed")
+
+    def calls_made(calls: int) -> str:
+        return f"{calls} judge call{'' if calls == 1 else 's'} made"
+
+    resume = "the verdicts written so far stay on their traces; run the same command again to resume"
+    progress = judging.JudgeProgress()
+    try:
+        with run_logging("judge") as log:
+            terminal[0] = log.terminal
+            say(f"Log file: {log.path}")
+            summary = judging.judge_runs(
+                args.run_ids,
+                chosen,
+                settings,
+                client,
+                cases=args.cases,
+                rerun=args.rerun,
+                allow_changed_personas=args.allow_changed_personas,
+                personas_dir=args.personas_dir,
+                announce=announce,
+                on_progress=on_progress,
+                progress=progress,
+            )
+    except judging.JudgePassStopped as stopped:
+        _print_judge_counts(stopped.summary, chosen)
+        print(f"stopped: {stopped.reason}; {calls_made(stopped.calls)}; {resume}", file=sys.stderr)
+        return 1
+    except (KeyboardInterrupt, asyncio.CancelledError) as stop:
+        print(f"stopped: interrupted; {calls_made(progress.calls)}; {resume}", file=sys.stderr)
+        if isinstance(stop, KeyboardInterrupt):
+            raise
+        return INTERRUPTED_EXIT
+    except judging.EvalInputError:
+        # A refusal raised mid-pass (the client's routing check); main prints the refusal itself.
+        # Planning refusals come before any call and need no count.
+        if progress.calls:
+            print(f"stopped: refused; {calls_made(progress.calls)}; {resume}", file=sys.stderr)
+        raise
+    print(f"Judge pass with {summary.model}: {calls_made(summary.calls)}.")
+    _print_judge_counts(summary, chosen)
+    if any(counts.errors for counts in summary.rubrics.values()):
+        print("Errors are written as error feedback; run the same command again to judge them again.")
+    print(f"Next: librarian-eval label {' '.join(args.run_ids)}")
+    return 0
+
+
+def _elapsed(seconds: float) -> str:
+    """``m:ss``, or ``h:mm:ss`` from an hour on."""
+    whole = int(seconds)
+    hours, rest = divmod(whole, 3600)
+    minutes, secs = divmod(rest, 60)
+    return f"{hours}:{minutes:02}:{secs:02}" if hours else f"{minutes}:{secs:02}"
+
+
+def _print_judge_counts(summary: Any, chosen: Sequence[Any]) -> None:
+    for name, counts in summary.rubrics.items():
+        print(counts.line(name))
+    if any("reader_profile" in rubric.needs for rubric in chosen):
+        print(
+            "Rubrics that need the reader's profile count hold-out cases as not applicable (the hold-out grader"
+            " grades those), and cases whose reader's profile is empty (the judge could only answer cannot tell)."
+        )
+
+
+# --- parsing ----------------------------------------------------------------------------------
+
+
+def _positive(value: str) -> int:
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return number
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """The argument parser; each command's namespace carries its ``handler``."""
+    parser = argparse.ArgumentParser(
+        prog="librarian-eval",
+        description="Run the Librarian eval suite: snapshot, eval databases, readers, cases, runs and reports.",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+
+    def add(group: Any, name: str, handler: Any, help_text: str) -> argparse.ArgumentParser:
+        sub = group.add_parser(name, help=help_text, description=help_text)
+        sub.set_defaults(handler=handler)
+        return sub
+
+    def template_option(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument("--template", help="eval_base_<id> database (default: the newest)")
+
+    def data_options(sub: argparse.ArgumentParser) -> None:
+        sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
+        sub.add_argument("--cases-dir", type=Path, default=CASES_DIR)
+
+    db = commands.add_parser("db", help="snapshots and eval databases").add_subparsers(dest="action", required=True)
+    sub = add(db, "snapshot", cmd_db_snapshot, "copy prod's catalog tables (reads prod)")
+    sub.add_argument("--dry-run", action="store_true", help="only count rows")
+    sub.add_argument("--yes", action="store_true", help="the owner approved reading prod for this snapshot")
+    sub.add_argument("--snapshot-root", type=Path, default=DEFAULT_SNAPSHOT_ROOT)
+    sub = add(db, "restore", cmd_db_restore, "build the eval_base_<id> template from a snapshot")
+    sub.add_argument("--snapshot", help="snapshot id (default: the newest)")
+    sub.add_argument("--snapshot-root", type=Path, default=DEFAULT_SNAPSHOT_ROOT)
+    sub = add(db, "clone", cmd_db_clone, "copy the template under a new eval_ name")
+    sub.add_argument("--as", dest="as_name", required=True, help="the new database's name (eval_...)")
+    template_option(sub)
+    sub = add(db, "drop", cmd_db_drop, "drop a local eval_ database (a run's or a clone; never a template)")
+    sub.add_argument("name")
+
+    readers = commands.add_parser("readers", help="template readers").add_subparsers(dest="action", required=True)
+    sub = add(readers, "seed", cmd_readers_seed, "seed the synthetic personas into the template")
+    template_option(sub)
+    sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
+    sub = add(readers, "copy", cmd_readers_copy, "copy the two consenting real readers from prod (reads prod)")
+    sub.add_argument("--yes", action="store_true", help="the owner approved reading prod for this copy")
+    template_option(sub)
+    sub = add(readers, "holdout", cmd_readers_holdout, "make readers' hold-out variants in the template (local only)")
+    sub.add_argument("--readers", help="comma-separated reader keys (default: every reader of a hold-out case)")
+    template_option(sub)
+    data_options(sub)
+
+    sub = add(
+        readers,
+        "preflight",
+        cmd_readers_preflight,
+        "show a made-up reader's two taste-tool results and how their cases' picks checks sort their own books"
+        " (local template, read-only, no model call)",
+    )
+    sub.add_argument("--reader", required=True, help="a persona key")
+    template_option(sub)
+    data_options(sub)
+
+    cases = commands.add_parser("cases", help="case files").add_subparsers(dest="action", required=True)
+    data_options(add(cases, "check", cmd_cases_check, "validate personas and cases; count them"))
+
+    sub = add(commands, "run", cmd_run, "run the suite (calls models; prints the cost first)")
+    sub.add_argument("--config", type=Path, required=True)
+    which = sub.add_mutually_exclusive_group()
+    which.add_argument("--cases", help="a tag, or one case file (default: every case)")
+    which.add_argument("--smoke", action="store_true", help="the cases tagged smoke, one repeat")
+    sub.add_argument("--repeats", type=_positive, help="overrides the configuration's repeats")
+    sub.add_argument("--keep-database", action="store_true")
+    sub.add_argument("--comparison", help="names the comparison the runs belong to ([a-z0-9_-]+)")
+    sub.add_argument(
+        "--role",
+        choices=("base", "candidate"),
+        help="default: base for the configuration named baseline, else candidate",
+    )
+    sub.add_argument("--experiment", default=DEFAULT_EXPERIMENT)
+    sub.add_argument("--prices", type=Path, default=PRICES_FILE)
+    template_option(sub)
+    data_options(sub)
+
+    sub = add(commands, "report", cmd_report, "summarise MLflow runs as markdown")
+    sub.add_argument("run_ids", nargs="+", metavar="run_id")
+    sub.add_argument("--prices", type=Path, default=PRICES_FILE, help="the prices file the runs were run with")
+    sub.add_argument(
+        "--rubrics-dir", type=Path, default=RUBRICS_DIR, help="the rubric files that decide which judge verdicts count"
+    )
+
+    sub = add(commands, "compare", cmd_compare, "compare a base and a candidate set of runs, case by case")
+    sides = sub.add_mutually_exclusive_group(required=True)
+    sides.add_argument("--comparison", help="the runs tagged eval.comparison=<name>, split by eval.role")
+    sides.add_argument("--base", nargs="+", metavar="run_id", help="the base runs (one per repeat)")
+    sub.add_argument("--candidate", nargs="+", metavar="run_id", help="the candidate runs (with --base)")
+    sub.add_argument(
+        "--candidate-config",
+        help="with --comparison: the candidate configuration (its runs' eval.config tag), when several ran under the name",
+    )
+    sub.add_argument("--prices", type=Path, default=PRICES_FILE, help="the prices file the runs were run with")
+    sub.add_argument(
+        "--rubrics-dir", type=Path, default=RUBRICS_DIR, help="the rubric files that decide which judge verdicts count"
+    )
+
+    sub = add(commands, "judge", cmd_judge, "judge stored runs with Claude on the subscription (verdicts to MLflow)")
+    sub.add_argument("run_ids", nargs="+", metavar="run_id")
+    sub.add_argument("--rubric", action="append", help="a rubric to judge (repeatable; default: every rubric)")
+    sub.add_argument("--cases", help="only stored cases carrying this tag")
+    sub.add_argument("--rerun", action="store_true", help="judge again cases already judged with this rubric")
+    sub.add_argument(
+        "--allow-changed-personas",
+        action="store_true",
+        help="judge persona cases with today's persona files even if they changed since the run (marked)",
+    )
+    sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
+    sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
+
+    sub = add(commands, "label", cmd_label, "put a sample of judged traces in MLflow review queues (one per rubric)")
+    sub.add_argument("run_ids", nargs="+", metavar="run_id")
+    sub.add_argument("--n", type=_positive, default=40, help="how many traces to queue (default 40)")
+    sub.add_argument("--seed", type=int, default=0, help="the sampling seed")
+    sub.add_argument("--comparison", help="a comparison name: also creates owner.preference")
+    sub.add_argument(
+        "--refresh-view",
+        action="store_true",
+        help="write the review views (eval.review.<rubric> trace tags) onto every case trace of the runs; queue nothing",
+    )
+    sub.add_argument(
+        "--install-view",
+        action="store_true",
+        help="only save the custom view that shows a trace's review evidence on the runs' experiment (idempotent)",
+    )
+    sub.add_argument(
+        "--allow-changed-personas",
+        action="store_true",
+        help="show persona profiles from today's persona files even if they changed since the run; only when the"
+        " judge pass judged the runs with these same files (its --allow-changed-personas)",
+    )
+    sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
+    sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
+
+    sub = add(commands, "agreement", cmd_agreement, "how far the judges agree with the owner's labels")
+    sub.add_argument("run_ids", nargs="+", metavar="run_id")
+    sub.add_argument(
+        "--these-runs-only", action="store_true", help="count only the given runs' traces, not the whole experiment"
+    )
+    sub.add_argument("--rubrics-dir", type=Path, default=RUBRICS_DIR)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run one command.
+
+    Args:
+        argv: The arguments; None means the process's own, and then ``.env`` is loaded first
+            (as the app does), without overriding variables already set.
+
+    Returns:
+        The exit code: 0 on success, 1 on a refusal or failure (2 for bad arguments), ``INTERRUPTED_EXIT`` on Ctrl-C.
+    """
+    if argv is None:
+        from dotenv import load_dotenv
+
+        load_dotenv()
+    args = build_parser().parse_args(argv)
+    if getattr(args, "smoke", False) and args.repeats is not None:
+        build_parser().error("--smoke runs one repeat; it takes no --repeats")
+    if args.command == "compare" and (args.base is None) != (args.candidate is None):
+        build_parser().error("compare takes --base with --candidate, or --comparison alone")
+    if args.command == "compare" and args.candidate_config is not None and args.comparison is None:
+        build_parser().error("--candidate-config goes with --comparison (with --base and --candidate, name the runs)")
+    try:
+        return args.handler(args)
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return INTERRUPTED_EXIT
+    except Exception as error:
+        print(f"error: {describe_error(error)}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

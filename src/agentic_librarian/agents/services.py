@@ -3,16 +3,19 @@ import functools
 import inspect
 import logging
 import os
-from typing import Literal
+from typing import Any, Literal
 
 from google.adk.agents import LlmAgent
 from google.adk.models.google_llm import Gemini
-from google.adk.tools import AgentTool, FunctionTool
+from google.adk.tools import AgentTool, BaseTool, FunctionTool, ToolContext
 from google.adk.tools.google_search_tool import GoogleSearchTool
-from pydantic import BaseModel
+from google.adk.utils import _schema_utils as _adk_schema_utils
+from google.genai import types as genai_types
+from pydantic import BaseModel, ValidationError
 
-from agentic_librarian.agents import prompts
-from agentic_librarian.agents.schemas import Targets
+from agentic_librarian.agents import genre_list, prompts, style_tags, switches
+from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets, TargetsWithGenres
+from agentic_librarian.chat.interactions import INTERACTIONS_API_SETTING, interactions_api_allowed
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
 from agentic_librarian.llm_retry import RETRY_OPTIONS
@@ -20,7 +23,10 @@ from agentic_librarian.mcp.server import (
     add_book_to_history,
     check_reading_history,
     enrich_and_persist_work,
+    get_reader_profile,
+    get_reader_profile_with_genres,
     get_recommendation_candidates,
+    get_recommendation_candidates_with_genres,
     get_to_read_list,
     get_user_trope_preferences,
     get_work_details,
@@ -28,9 +34,12 @@ from agentic_librarian.mcp.server import (
     recall_pitches,
     save_to_read,
     search_internal_database,
+    search_internal_database_with_genres,
     update_reading_status,
     update_suggestion_status,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def make_async_tool(fn):
@@ -102,26 +111,81 @@ def _log_explorer_search(callback_context, llm_response) -> None:
     return None
 
 
+_warned_interactions_ignored = False
+
+
+def librarian_uses_interactions_api() -> bool:
+    """Whether the evaluation-only ``CHAT_INTERACTIONS_API`` switch is on (GH #193).
+
+    On, the Librarian's model calls go through Gemini's Interactions API; the specialists stay
+    on generate_content, since each AgentTool call runs them in a fresh nested session and there
+    is nothing to chain. Read when the mesh is built, and by the eval's opener, which keeps the
+    interaction ids between turns (``chat/interactions.py``).
+
+    The variable counts only in a process that called ``allow_interactions_api`` (the eval):
+    Google retains Interactions API conversations, and this mesh also serves the web chat. Set
+    anywhere else it is ignored with one warning, never an error, so a stray variable cannot
+    take the chat down.
+    """
+    global _warned_interactions_ignored
+    if not switches.switched_on(INTERACTIONS_API_SETTING):
+        return False
+    if interactions_api_allowed():
+        return True
+    if not _warned_interactions_ignored:
+        _warned_interactions_ignored = True
+        logger.warning(
+            "%s=on is ignored: the Interactions API is allowed only in the eval process", INTERACTIONS_API_SETTING
+        )
+    return False
+
+
 def _gemini(model_name: str) -> Gemini:
     """Wrap a model id in an ADK Gemini model carrying the shared transient-error retry config, so
     every mesh agent rides through 429/5xx demand spikes instead of crashing the run (REC-020)."""
     return Gemini(model=model_name, retry_options=RETRY_OPTIONS)
 
 
+def _interactions_gemini(model_name: str) -> Gemini:
+    """``_gemini`` on Gemini's Interactions API: the Librarian's model with CHAT_INTERACTIONS_API on.
+
+    A separate function so the switch-off path still calls ``_gemini`` exactly as before.
+    """
+    return Gemini(model=model_name, retry_options=RETRY_OPTIONS, use_interactions_api=True)
+
+
 # --- SPECIALIST AGENTS ---
 
 
 class AnalystAgent(LlmAgent):
-    """The Strategist. Decomposes vibes into structured tropes/styles and manages User Profile."""
+    """The Strategist. Decomposes vibes into structured tropes/styles and manages User Profile.
+
+    With ``CHAT_READER_PROFILE`` on (GH #258, ADR-103) its one tool is ``get_reader_profile``
+    and its instruction is ``analyst_profile``; off, which is what production runs, both are
+    as before. Read here, when the agent is built, so the eval can set it per configuration.
+
+    With ``CHAT_GENRE_SEARCH`` on as well (GH #334, ADR-112) the profile rates its genres, and
+    the Analyst also names the genres to look for, from the catalog's list.
+    """
 
     def __init__(self):
+        reader_profile = switches.reader_profile_on()
+        genre_search = switches.genre_search_on()
+        if genre_search:
+            taste_tool = FunctionTool(make_async_tool(get_reader_profile_with_genres))
+        elif reader_profile:
+            taste_tool = FunctionTool(make_async_tool(get_reader_profile))
+        else:
+            taste_tool = FunctionTool(make_async_tool(get_user_trope_preferences))
         super().__init__(
             model=_gemini(model_for("analyst")),
             name="Analyst",
             description="Specializes in extracting structured book attributes and analyzing user taste.",
-            instruction=prompts.ANALYST_INSTRUCTION,
-            tools=[FunctionTool(make_async_tool(get_user_trope_preferences))],
-            output_schema=Targets,
+            instruction=style_tags.analyst_instruction(
+                reader_profile=reader_profile, genre_tags=genre_list.current() if genre_search else None
+            ),
+            tools=[taste_tool],
+            output_schema=TargetsWithGenres if genre_search else Targets,
             output_key="targets",
         )
 
@@ -130,6 +194,17 @@ class ExplorerAgent(LlmAgent):
     """The Scout. External web discovery via grounded search (ADR-035)."""
 
     def __init__(self):
+        extra: dict[str, Any] = {}
+        if switches.switched_on("CHAT_EXPLORER_LIST"):
+            # Evaluation only. The schema goes in the request config, not output_schema, which ADK
+            # enforces through function calling and so cannot share a request with the built-in
+            # search. ADK refuses response_schema here but not response_json_schema. The eval's paid
+            # smoke (run 5493a2b6586f45ba836df2cae6c770c4, 2026-12-16) showed ADK 2.14.1 and the
+            # Gemini API both accept it with search kept: both Explorer answers were Discoveries JSON.
+            extra["generate_content_config"] = genai_types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_json_schema=Discoveries.model_json_schema(),
+            )
         super().__init__(
             model=_gemini(_grounding_model()),
             name="Explorer",
@@ -142,6 +217,7 @@ class ExplorerAgent(LlmAgent):
             tools=[GoogleSearchTool(bypass_multi_tools_limit=True)],
             output_key="discoveries",
             after_model_callback=_log_explorer_search,
+            **extra,
         )
 
 
@@ -154,10 +230,19 @@ class CriticAgent(LlmAgent):
 
     output_schema: the one-shot pipeline passes CriticVerdict so each pick arrives with its own
     work id and rationale (GH #128). Function tools and output_schema combine (ADR-040, as on the
-    Analyst). The conversational mesh leaves it unset: there the Librarian reads prose."""
+    Analyst). The conversational mesh leaves it unset: there the Librarian reads prose.
+
+    With ``CHAT_GENRE_SEARCH`` on (GH #334) both of its search tools take genres."""
 
     def __init__(self, output_key: str | None = None, output_schema: type[BaseModel] | None = None):
-        instruction = prompts.CRITIC_INSTRUCTION
+        if switches.genre_search_on():
+            instruction = prompts.CRITIC_GENRES_INSTRUCTION
+            search_tool = FunctionTool(make_async_tool(search_internal_database_with_genres))
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_genres))
+        else:
+            instruction = prompts.CRITIC_INSTRUCTION
+            search_tool = FunctionTool(make_async_tool(search_internal_database))
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         if output_schema is not None:
             instruction += prompts.CRITIC_VERDICT_INSTRUCTION
         super().__init__(
@@ -168,12 +253,58 @@ class CriticAgent(LlmAgent):
             output_key=output_key,
             output_schema=output_schema,
             tools=[
-                FunctionTool(make_async_tool(search_internal_database)),
+                search_tool,
                 FunctionTool(make_async_tool(get_work_details)),
                 FunctionTool(make_async_tool(check_reading_history)),
-                FunctionTool(make_async_tool(get_recommendation_candidates)),
+                candidates_tool,
             ],
         )
+
+
+def _raised_by_schema_check(error: ValidationError, schema: object) -> bool:
+    """Whether ``error`` came from ADK's own check of a final answer against ``schema``.
+
+    Read off the traceback: the frame of ADK's ``validate_schema`` holding this very schema.
+    A pydantic error raised anywhere else inside the specialist (one of its tools, say) has no
+    such frame. If ADK renames that function, this returns False and the error propagates as
+    it did before GH #279, which is the safe way to fail.
+    """
+    tb = error.__traceback__
+    while tb is not None:
+        frame = tb.tb_frame
+        if frame.f_code.co_name == "validate_schema" and frame.f_globals.get("__name__") == _adk_schema_utils.__name__:
+            return frame.f_locals.get("schema") is schema
+        tb = tb.tb_next
+    return False
+
+
+def _specialist_schema_failure(
+    tool: BaseTool, args: dict[str, Any], tool_context: ToolContext, error: Exception
+) -> dict[str, str] | None:
+    """The Librarian's ``on_tool_error_callback`` (GH #279).
+
+    ADK checks a specialist's ``output_schema`` only after the model has answered, so a
+    specialist that replies in prose raises a ValidationError out of its AgentTool and would
+    end the reader's turn. That one failure becomes a short error result the Librarian can
+    carry on from; the prose is not passed on. Any other error returns None, which makes ADK
+    re-raise it unchanged (the call ceiling and cancellation included).
+    """
+    if not isinstance(tool, AgentTool) or not isinstance(error, ValidationError):
+        return None
+    schema = getattr(tool.agent, "output_schema", None)
+    if schema is None or not _raised_by_schema_check(error, schema):
+        return None
+    # Only the error kinds: the request carries the reader's words and the error holds the prose.
+    kinds = ", ".join(sorted({e["type"] for e in error.errors(include_url=False, include_input=False)}))
+    logger.warning(
+        "specialist %s answered outside its output schema %s (%s); the Librarian is told it returned no result",
+        tool.name,
+        getattr(schema, "__name__", type(schema).__name__),
+        kinds,
+    )
+    return {
+        "error": f"The {tool.name} returned no result: its answer was not in its required format. Carry on without it."
+    }
 
 
 # --- THE ORCHESTRATOR ---
@@ -184,19 +315,32 @@ ADK_LIBRARIAN_INSTRUCTION = prompts.ADK_LIBRARIAN_INSTRUCTION
 
 
 class LibrarianAgent(LlmAgent):
-    """The Orchestrator. Manages delegation and conversational feedback."""
+    """The Orchestrator. Manages delegation and conversational feedback.
+
+    With ``CHAT_GENRE_SEARCH`` on (GH #334) its candidate search takes genres."""
 
     def __init__(self, analyst, explorer, critic):
+        if switches.genre_search_on():
+            instruction = prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_genres))
+        else:
+            instruction = ADK_LIBRARIAN_INSTRUCTION
+            candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         super().__init__(
-            model=_gemini(model_for("librarian")),
+            model=(
+                _interactions_gemini(model_for("librarian"))
+                if librarian_uses_interactions_api()
+                else _gemini(model_for("librarian"))
+            ),
             name="Librarian",
             description="The entry point for users. Orchestrates the recommendation process.",
-            instruction=ADK_LIBRARIAN_INSTRUCTION,
+            instruction=instruction,
+            on_tool_error_callback=_specialist_schema_failure,
             tools=[
                 AgentTool(analyst),
                 AgentTool(explorer),
                 AgentTool(critic),
-                FunctionTool(make_async_tool(get_recommendation_candidates)),
+                candidates_tool,
                 FunctionTool(make_async_tool(check_reading_history)),
                 FunctionTool(make_async_tool(add_book_to_history)),
                 FunctionTool(make_async_tool(enrich_and_persist_work)),
@@ -217,7 +361,8 @@ def create_agent_mesh():
     """Initializes and connects the agents using the AgentTool delegation pattern."""
     analyst = AnalystAgent()
     explorer = ExplorerAgent()
-    critic = CriticAgent()
+    # CHAT_CRITIC_VERDICT=on (evaluation only): the Librarian then receives the verdict JSON.
+    critic = CriticAgent(output_schema=CriticVerdict if switches.switched_on("CHAT_CRITIC_VERDICT") else None)
 
     # The Librarian is initialized with its staff of specialists
     librarian = LibrarianAgent(analyst=analyst, explorer=explorer, critic=critic)

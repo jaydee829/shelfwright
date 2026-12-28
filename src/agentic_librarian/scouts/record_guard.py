@@ -3,9 +3,9 @@
 Both API scouts search by words and can hand back a different book: a more-read series opener
 for a sequel, a first hit that only shares a word, a study guide. Before this guard that
 book's ISBN, page count, description and genres landed on the work asked for, and prod ended
-up with one ISBN on several works. `ScoutManager.enrich` is the only place a scout record
-enters a persisted row; it asks `judge_record` about each catalog source's record and
-discards, whole, a record that is refused. A refusal of every source means "book not found",
+up with one ISBN on several works. `ScoutManager.merge` (the second half of `enrich`) is the
+only place a scout record enters a persisted row; it asks `judge_record` about each catalog
+source's record and discards, whole, a record that is refused. A refusal of every source means "book not found",
 so the rule has to accept the ways one book's title is commonly written. The shapes below
 were checked against live Hardcover and Google Books responses (test/data/scout_live).
 
@@ -41,14 +41,44 @@ Lunar Chronicles").
       record belongs to (`series_names`), and the record's title must not be one of them:
       a book that names its series, asked for with something after the colon, is taken to be
       another volume. A source with no series data (Google Books) gets no match this way.
+- SERIES IN FRONT (GH #230): the record's part after its first colon is the title asked for
+  and the source lists the part before it as one of the record's series ("Orris and Timble:
+  The Beginning" for "The Beginning"). A subtitle match, under every condition above that is
+  not about which title is longer. A source with no series data gets no match this way.
 - Anything else is another book.
 
+AUTHORS are compared by `author_listed`: one name's words contain the other's, or the two
+are one spelling by persist's author-row rule (`persist.same_author_spelling`: initials and
+name particles written together or apart, "CG Drews" / "C.G. Drews"). That is NOT the
+catalog lookup's author fold (`two_phase._author_key`), which is wider: it takes "Jo Walton"
+as "J. O. Walton".
+
 RESIDUALS, by design of a check on titles, names and what the source says about series:
+- A name that is BOTH shortened and respelled is refused: "Ursula Le Guin" against "Ursula K.
+  LeGuin" (the words rule needs the same words, the spelling rule the same letters).
+- Initials in a name written all in capitals are not recognised ("CG DREWS" against "C.G.
+  Drews"), as in persist's rule.
+- The spelling rule equates more than initials: any words written together or apart ("De La
+  Cruz" / "Delacruz", "St John" / "Stjohn", "Mary Ann Shaffer" / "Maryann Shaffer", "Li Na" /
+  "Lina", "村上 春樹" / "村上春樹"), and a word in capitals is read as initials when the
+  name also has lower case ("JO Walton" / "J. O. Walton", "ED Smith" / "E. D. Smith"). Two
+  different people whose names are the same letters are one author to it. The title must
+  still match for a record to be accepted.
+- Selection ranks authors before titles (`candidate_rank`), so a hit by the author for
+  ANOTHER book outranks the asked title with no author listed, and is then refused: no
+  record from that source. So it was for an author spelled as the source spells them; it is
+  now so for a respelled one too, where the title-only hit used to be picked and accepted
+  (asked "Hazelthorn" by "CG Drews": hits "Hazelthorn" listing nobody and "Don't Let the
+  Forest In" by "C.G. Drews").
 - Two books with the same title and a matching author name pass as DIRECT.
 - Google Books gives no series data. Asked for a short title that is also a series name,
   with only a later volume "Series: Volume Title" by the same author among its results and
   no direct match, the weaker match passes.
-- Hardcover series data and alternative titles are trusted as given.
+- Hardcover series data and alternative titles are trusted as given. An alternative title can
+  make an adaptation a direct match: the comic "Robert Jordan's Wheel of Time: Eye of the World
+  #1" lists "The Eye of the World: Book One of The Wheel of Time" (GH #230). Selection ranks a
+  match by the book's own title above it, and `contradiction` below lets another source
+  overrule it.
 - The derivative words are a list; a guide titled without any of them is not recognised.
 - Mirrored titles ("Of Dawn and Darkness" / "Of Darkness and Dawn") are refused only because
   they are different strings; nothing here knows they are a pair.
@@ -107,12 +137,25 @@ _DERIVATIVE = re.compile(
 )
 
 
+# Longer than any real title: no label is looked for in one (as `title_match.MAX_TITLE_CHARS`).
+MAX_LABEL_TITLE_CHARS = 500
+
+
 def strip_labels(title: str, *, series_label: bool = False) -> str:
     """`title` without trailing kind-of-book and edition labels, and for a record's title
     (`series_label`) without a trailing series label. A title that is nothing but a label
-    is returned unchanged."""
+    is returned unchanged, and so is a title that carries none (the same string, so a caller
+    can compare the answer with what it gave).
+
+    The patterns run on the title with its whitespace collapsed, and not at all on a title
+    longer than `MAX_LABEL_TITLE_CHARS` (PR #317 review; the class PR #306 fixed in the
+    catalog lookup): on a title as written, 480 spaces inside a bracket took about four
+    seconds a call, and the scouts call this for every candidate and every edition."""
+    collapsed = " ".join(title.split())
+    if len(collapsed) > MAX_LABEL_TITLE_CHARS:
+        return title
     labels = (*_LABELS, _SERIES_LABEL) if series_label else _LABELS
-    current = title
+    current = collapsed
     for _ in range(3):
         shorter = current
         for label in labels:
@@ -120,7 +163,7 @@ def strip_labels(title: str, *, series_label: bool = False) -> str:
         if shorter == current or not shorter.strip():
             break
         current = shorter
-    return current
+    return title if current == collapsed else current
 
 
 def search_title(title: str) -> str:
@@ -248,8 +291,17 @@ def person_key(name: object) -> frozenset[str] | object:
 
 
 def author_listed(author: str, names: list) -> bool | None:
-    """Whether `names` include `author`: one name's words contain the other's ("Dennis
-    Taylor" / "Dennis E. Taylor", "R.F. Kuang" / "R. F Kuang").
+    """Whether `names` include `author`. Either of two rules says so:
+
+    - one name's words contain the other's ("Dennis Taylor" / "Dennis E. Taylor", "R.F.
+      Kuang" / "R. F Kuang");
+    - the two are one spelling written with other spacing or punctuation, by the rule
+      persist credits a book to an existing author row with (`persist.same_author_spelling`,
+      GH #285; narrower than the catalog lookup's author fold): "CG Drews" is "C.G.
+      Drews", "JRR Tolkien" is "J.R.R. Tolkien", "LeGuin" is "Le Guin". By words alone those
+      are different names ("cg" is not "c" and "g"), and a source's record of the right book
+      was refused for its author. That rule's negative cases stay negative here: "Jo Walton"
+      is not "J. O. Walton", "Ali Smith" is not "A. Li Smith", "Homer" is not "H. Omer".
 
     Returns:
         None when there is nothing to compare: no author asked for, or no usable name listed.
@@ -258,7 +310,12 @@ def author_listed(author: str, names: list) -> bool | None:
     listed = [tokens for tokens in (_name_tokens(name) for name in names) if tokens]
     if not wanted or not listed:
         return None
-    return any(tokens <= wanted or wanted <= tokens for tokens in listed)
+    if any(tokens <= wanted or wanted <= tokens for tokens in listed):
+        return True
+    # Imported here: persist imports the scouts package.
+    from agentic_librarian.etl.persist import same_author_spelling
+
+    return any(isinstance(name, str) and same_author_spelling(author, name) for name in names)
 
 
 def contributor_names(record: dict) -> list:
@@ -293,6 +350,35 @@ def _direct_by_other_name(
     return is_alias(alternative_titles, asked) or names_series_position(asked, series_names, series_position)
 
 
+# A record's series name in front of a colon. Only the first colon is a cut.
+SERIES_IN_FRONT = "series"
+
+
+def _series_in_front(record: str | None, asked: str, series_names: object) -> bool | None:
+    """Whether a record titled "<lead>: <rest>" is the title asked for with its series named
+    in front (GH #230; seen live: Hardcover's "Orris and Timble: The Beginning" for "The
+    Beginning" by Kate DiCamillo, in the series "Orris and Timble").
+
+    Returns:
+        None when the record's part after its first colon is not the title asked for (not
+        this shape). Otherwise whether the lead is one of the record's series names; False
+        too when the source gives no series data (Google Books, Open Library).
+    """
+    from agentic_librarian.pitches import title_match
+
+    if not record or not isinstance(asked, str):
+        return None
+    lead, colon, rest = strip_labels(record, series_label=True).partition(":")
+    if not colon or not lead.strip() or not rest.strip():
+        return None
+    if title_match.match_strength(rest.strip(), strip_labels(asked)) != title_match.DIRECT:
+        return None
+    if not isinstance(series_names, list):
+        return False
+    folded = title_match.fold_title(lead)
+    return any(isinstance(name, str) and title_match.fold_title(name) == folded for name in series_names)
+
+
 def candidate_rank(
     title: object,
     subtitle: object,
@@ -319,6 +405,8 @@ def candidate_rank(
         asked, alternative_titles=alternative_titles, series_names=series_names, series_position=series_position
     ):
         tier = DIRECT
+    if tier == NO_MATCH and _series_in_front(full_title, asked, series_names):
+        tier = SUBTITLE
     listed = author_listed(author, names)
     plain = bool(full_title) and strip_labels(full_title, series_label=True) == full_title
     plain = plain and not _TRAILING_BRACKET.search(full_title or "")
@@ -356,6 +444,8 @@ def _subtitle_refusal(record: dict, *, full_title: str, title: str, longer: str 
         return "the source had a direct title match among its results, or does not say"
     if _numbers(strip_labels(full_title, series_label=True)) != _numbers(strip_labels(title)):
         return "the two titles hold different numbers"
+    if longer == SERIES_IN_FRONT:
+        return None
     series = _folded_series(record)
     if longer == "asked":
         if series is None:
@@ -398,6 +488,11 @@ def judge_record(record: dict, *, title: str, author: str) -> str | None:
         series_position=record.get("series_position"),
     ):
         tier, longer = DIRECT, None
+    # Only a lead the source lists as the record's series makes it this shape (as in
+    # `candidate_rank`); without that proof it stays another book's, which the ISBN
+    # cross-check reads as a refutation (PR #331 review).
+    if tier == NO_MATCH and _series_in_front(full_title, title, record.get("series_names")):
+        tier, longer = SUBTITLE, SERIES_IN_FRONT
     if tier == NO_MATCH:
         return "title: it is another book's"
     listed = author_listed(author, contributor_names(record))
@@ -476,3 +571,157 @@ def english_isbn(isbn: object) -> str | None:
     if len(digits) != 13 or not digits.isdigit() or not digits.startswith(_ENGLISH_ISBN_PREFIXES):
         return None
     return digits
+
+
+# --- an edition whose source gives it no language (GH #304) ------------------------------------
+#
+# Hardcover leaves the language empty on many editions. Its country names are the ones it sends
+# (seen in test/data/scout_live). Short on purpose: an English edition published anywhere else
+# is refused with the translations, which costs a detail and never stores a wrong one.
+ENGLISH_SPEAKING_COUNTRIES = frozenset(
+    {
+        "United States of America",
+        "United Kingdom of Great Britain and Northern Ireland",
+        "United Kingdom",
+        "Canada",
+        "Australia",
+        "New Zealand",
+        "Ireland",
+    }
+)
+
+# How a translation's title says so in a bracket. Three shapes, all lists: a language or a
+# word that is not on them is not recognised.
+#
+# 1. An English language name with "edition", "translation" or "version", anywhere in the
+#    title: "Dune (German Edition)", "Dune (Japanese Edition) (Vol. 1)".
+_OTHER_LANGUAGES = (
+    "afrikaans|albanian|arabic|armenian|basque|bengali|bulgarian|catalan|chinese|croatian|czech|danish|dutch"
+    "|esperanto|estonian|filipino|finnish|french|galician|georgian|german|greek|gujarati|hebrew|hindi|hungarian"
+    "|icelandic|indonesian|irish|italian|japanese|korean|latin|latvian|lithuanian|macedonian|malay|marathi"
+    "|norwegian|persian|polish|portuguese|punjabi|romanian|russian|scots|serbian|slovak|slovenian|spanish|swahili"
+    "|swedish|tagalog|tamil|telugu|thai|turkish|ukrainian|urdu|vietnamese|welsh"
+)
+_OTHER_LANGUAGE_BRACKET = re.compile(
+    rf"[(\[][^()\[\]]*\b(?:{_OTHER_LANGUAGES})(?:[\s-]+language)?\s+(?:edition|translation|version)\b[^()\[\]]*[)\]]",
+    re.IGNORECASE,
+)
+# 2. Another language's own word for an edition, or for itself, anywhere in a bracket:
+#    "Dune (Deutsche Ausgabe)", "Dune (Edición española)", "Dune (Version française)".
+_FOREIGN_EDITION_WORDS = (
+    "ausgabe|deutsche|edición|edicion|española|espanola|édition|française|francaise|edizione|italiana"
+    "|edição|edicao|portuguesa|versión|versione|versão|uitgave|nederlandse|wydanie|издание"
+)
+_FOREIGN_EDITION_BRACKET = re.compile(rf"[(\[][^()\[\]]*\b(?:{_FOREIGN_EDITION_WORDS})\b[^()\[\]]*[)\]]", re.IGNORECASE)
+# 3. A language's name alone in the LAST bracket: "Dune (French)", "Dune [German]".
+_OWN_LANGUAGE_NAMES = "deutsch|français|francais|español|espanol|italiano|português|portugues|nederlands"
+_BARE_LANGUAGE_BRACKET = re.compile(
+    rf"[(\[]\s*(?:{_OTHER_LANGUAGES}|{_OWN_LANGUAGE_NAMES})\s*[)\]][\s.,;!]*$", re.IGNORECASE
+)
+
+
+def names_another_language(title: object) -> bool:
+    """Whether a title says, in a bracket, that it is an edition in a language other than
+    English (the three shapes above). The title comparison drops a trailing bracket
+    (`title_tier`), so without this such an edition is the book itself.
+
+    Not recognised, by design of a check on words: a bracket that holds the translation's
+    own series name or subtitle ("Cinder (Luna-Chroniken, Band 1)", "Cinder (Chroniques
+    lunaires)"), and any language or word the lists lack."""
+    if not isinstance(title, str) or len(title) > MAX_LABEL_TITLE_CHARS:
+        return False
+    return bool(
+        _OTHER_LANGUAGE_BRACKET.search(title)
+        or _FOREIGN_EDITION_BRACKET.search(title)
+        or _BARE_LANGUAGE_BRACKET.search(title)
+    )
+
+
+# --- another source contradicts a record (GH #230) --------------------------------------------
+#
+# Seen live: asked for the novel "The Eye of the World" by Robert Jordan, Hardcover's lookup
+# answered with the first issue of its comic adaptation. The guard accepts that record (it
+# lists Robert Jordan, and carries the novel's title among its alternative titles), while
+# Google Books and Open Library both described the novel, listing Robert Jordan alone.
+#
+# THE RULE (`contradiction`). Another source's record, itself accepted as the book and
+# listing the author, contradicts a record when ALL of:
+#   * the two do not share an English ISBN (a shared one says they are one book);
+#   * the record's genres name comics, a graphic novel or manga, the other record HAS genres
+#     and none of them does, and the title asked for names none of them;
+#   * the record lists a contributor the other record does not (the adapter or artist), and
+#     the other record lists someone.
+# Each marker alone separates pairs that are one book: a co-authored novel that one source
+# credits to one author (extra contributor, no comics genre), a comics genre a reader tagged
+# on a novel (no extra contributor), a graphic novel a source files under "Fiction" (no extra
+# contributor when both list the artist). Publication years are not compared: Google Books
+# dates are often a reprint's. Open Library's records carry no genres, so in practice the
+# other source is Google Books.
+# Whole genres only, as slugs: Hardcover's tags come as slugs ("science-fiction", sometimes
+# with an id appended), its search documents and Google Books as names ("Comics", "Comics &
+# Graphic Novels"), and both fold to the same slug. A word inside another genre does not count:
+# "comic-fantasy", "Comic Novel" and "comical" are not comics (PR #331 review).
+_GRAPHIC_GENRES = frozenset(
+    {
+        "comic",
+        "comics",
+        "comic-book",
+        "comic-books",
+        "graphic-novel",
+        "graphic-novels",
+        "manga",
+        "comics-graphic-novels",
+        "graphic-novels-comics",
+        "comics-and-graphic-novels",
+        "graphic-novels-and-comics",
+    }
+)
+_SLUG_ID = re.compile(r"-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+_GRAPHIC_TITLE = re.compile(r"\b(?:comics?|graphic\s+novels?|manga)\b", re.IGNORECASE)
+
+
+def _genre_slug(genre: str) -> str:
+    return _SLUG_ID.sub("", re.sub(r"[^a-z0-9]+", "-", genre.casefold().replace("&", " ")).strip("-"))
+
+
+def _graphic_genres(genres: object) -> bool | None:
+    """Whether genres name comics, a graphic novel or manga; None when there are none."""
+    if not isinstance(genres, list | set | tuple | frozenset):
+        return None
+    names = [genre for genre in genres if isinstance(genre, str) and genre.strip()]
+    if not names:
+        return None
+    return any(_genre_slug(genre) in _GRAPHIC_GENRES for genre in names)
+
+
+def contradiction(record: dict, other: dict, *, title: str) -> str | None:
+    """Why another source's accepted record of the book says `record` is a different work
+    (an adaptation), or None when it does not. See THE RULE above.
+
+    Args:
+        record: The record in question (Hardcover's, in `ScoutManager.collect`).
+        other: Another catalog source's record that the guard accepts and that lists the
+            author asked for.
+        title: The title asked for.
+    """
+    own_isbn, other_isbn = english_isbn(record.get("isbn_13")), english_isbn(other.get("isbn_13"))
+    if own_isbn and own_isbn == other_isbn:
+        return None
+    if isinstance(title, str) and _GRAPHIC_TITLE.search(title):
+        return None
+    if _graphic_genres(record.get("genres")) is not True or _graphic_genres(other.get("genres")) is not False:
+        return None
+    other_names = [name for name in contributor_names(other) if isinstance(name, str) and name.strip()]
+    if not other_names:
+        return None
+    extra = [
+        name
+        for name in contributor_names(record)
+        if isinstance(name, str) and name.strip() and author_listed(name, other_names) is not True
+    ]
+    if not extra:
+        return None
+    return (
+        f"its genres name comics or a graphic novel and the other record's do not, and it lists "
+        f"{', '.join(extra)}, whom the other record does not"
+    )

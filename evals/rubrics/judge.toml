@@ -1,0 +1,21 @@
+# Settings of the judge pass, read by agentic_librarian.evals.rubrics.load_judge_settings.
+
+# One judge model for every configuration compared, pinned by exact id. Judge scores from
+# two different models are not compared.
+model = "claude-sonnet-5-5"
+
+# The least time between two judge calls, and calls per case and rubric before that case's
+# verdict is recorded as an error.
+min_interval_seconds = 2.0
+max_attempts = 3
+
+# How long one judge call may take before it is cancelled (the Claude CLI with it) and counted
+# as a failed attempt. The one measured call took about 24 s, CLI start included.
+call_timeout_seconds = 180.0
+
+# The real readers' cases go to the judge: the owner's decision 1 of 2026-12-16 (plan
+# docs/superpowers/plans/2026-12-16-librarian-eval-part2.md), taken with both readers'
+# consent. Their cases send exactly what a made-up reader's case sends. "none" stops every
+# judge call for them before any prompt is built. The environment variable JUDGE_REAL_READERS
+# ("send" or "none") overrides this line, so it can be switched off in one place.
+real_readers = "send"

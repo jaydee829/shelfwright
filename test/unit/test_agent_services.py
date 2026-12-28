@@ -1,3 +1,5 @@
+import pytest
+
 from agentic_librarian.agents.services import create_agent_mesh
 
 
@@ -212,3 +214,74 @@ def test_the_explorer_ignores_the_per_agent_settings(monkeypatch):
     for name in ("LIBRARIAN_MODEL", "ANALYST_MODEL", "CRITIC_MODEL"):
         monkeypatch.setenv(name, "other-model")
     assert create_agent_mesh()["explorer"].model.model == "gemini-3.5-flash-lite"
+
+
+def test_critic_verdict_setting_sets_the_schema(monkeypatch):
+    from agentic_librarian.agents import prompts
+    from agentic_librarian.agents.schemas import CriticVerdict
+
+    monkeypatch.delenv("CHAT_CRITIC_VERDICT", raising=False)
+    off = create_agent_mesh()["critic"]
+    assert off.output_schema is None
+    assert off.instruction == prompts.CRITIC_INSTRUCTION
+
+    monkeypatch.setenv("CHAT_CRITIC_VERDICT", "on")
+    on = create_agent_mesh()["critic"]
+    assert on.output_schema is CriticVerdict
+    assert on.instruction == prompts.CRITIC_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION
+    assert [t.name for t in on.tools] == [t.name for t in off.tools]
+
+
+@pytest.mark.parametrize("value", ["", "off", "1", "true"])
+def test_only_the_word_on_enables_the_critic_verdict(monkeypatch, value):
+    monkeypatch.setenv("CHAT_CRITIC_VERDICT", value)
+    assert create_agent_mesh()["critic"].output_schema is None
+
+
+def test_the_librarian_covers_a_critic_with_a_schema_by_the_same_callback_as_the_analyst(monkeypatch):
+    """ADR-099: the Librarian's callback reads each AgentTool's output_schema, so the Critic is
+    covered exactly when the setting gives it one (the driven turn is in
+    test_specialist_schema_failure.py)."""
+    from google.adk.tools import AgentTool
+
+    from agentic_librarian.agents.schemas import CriticVerdict
+    from agentic_librarian.agents.services import _specialist_schema_failure
+
+    monkeypatch.setenv("CHAT_CRITIC_VERDICT", "on")
+    librarian = create_agent_mesh()["librarian"]
+    assert librarian.on_tool_error_callback is _specialist_schema_failure
+    agents = {t.name: t.agent for t in librarian.tools if isinstance(t, AgentTool)}
+    assert agents["Analyst"].output_schema is not None
+    assert agents["Critic"].output_schema is CriticVerdict
+
+
+def test_explorer_list_setting_sets_json_schema_and_keeps_search(monkeypatch):
+    from google.adk.tools.google_search_tool import GoogleSearchTool
+
+    from agentic_librarian.agents.schemas import Discoveries
+
+    monkeypatch.delenv("CHAT_EXPLORER_LIST", raising=False)
+    off = create_agent_mesh()["explorer"]
+    assert off.generate_content_config is None
+    assert off.output_schema is None
+
+    monkeypatch.setenv("CHAT_EXPLORER_LIST", "on")
+    on = create_agent_mesh()["explorer"]
+    config = on.generate_content_config
+    assert config.response_mime_type == "application/json"
+    assert config.response_json_schema == Discoveries.model_json_schema()
+    assert config.response_schema is None
+    # The schema rides in the request config, never as output_schema: ADK enforces that through
+    # function calling, which cannot share a request with the built-in search.
+    assert on.output_schema is None
+    assert [type(t) for t in on.tools] == [GoogleSearchTool]
+    assert on.instruction == off.instruction
+    assert on.model.model == off.model.model
+    assert on.output_key == off.output_key == "discoveries"
+    assert on.after_model_callback == off.after_model_callback
+
+
+@pytest.mark.parametrize("value", ["", "off", "1", "true"])
+def test_only_the_word_on_enables_the_explorer_list(monkeypatch, value):
+    monkeypatch.setenv("CHAT_EXPLORER_LIST", value)
+    assert create_agent_mesh()["explorer"].generate_content_config is None

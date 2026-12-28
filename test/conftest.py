@@ -226,6 +226,43 @@ def _no_real_catalog_lookups(request, monkeypatch):
     monkeypatch.setattr(APIScout, "_send", _refuse)
 
 
+@pytest.fixture(autouse=True)
+def _no_style_tags_prime_at_startup(monkeypatch):
+    """GH #220: the app lifespan starts loading the approved style tags in a background thread.
+    A test driving the lifespan would otherwise query whatever database DATABASE_URL (or .env)
+    names, and leave a thread filling the process cache after the test ends. Tests of the
+    start-up wiring install their own recorder over this."""
+    from agentic_librarian.agents import style_tags
+
+    monkeypatch.setattr(style_tags, "prime", lambda *args, **kwargs: None)
+
+
+@pytest.fixture(autouse=True)
+def _reader_profile_switch_off_by_default(monkeypatch):
+    """GH #258: every test builds the chat agents with `CHAT_READER_PROFILE` unset, as
+    production does, whatever the developer's environment or .env holds. Tests of the switch
+    set it themselves. The same for `CHAT_GENRE_SEARCH` (GH #334)."""
+    monkeypatch.delenv("CHAT_READER_PROFILE", raising=False)
+    monkeypatch.delenv("CHAT_GENRE_SEARCH", raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _no_cloud_tasks_queue_by_default(monkeypatch):
+    """GH #304: a logged read or a Start reading that creates an edition queues its fill, so
+    most write-path tests now reach `enqueue_edition_completion`. With no queue configured
+    that is a logged no-op; make it so whatever CLOUD_TASKS_QUEUE the developer's environment
+    or .env holds. Tests of the enqueue itself set the variable again.
+
+    The eval harness replaces that enqueue for a run (`evals.suite.recording_enrichment`) and,
+    by design, leaves the replacement in place while a case is still in flight. Its tests of
+    that put back only the seams they know of, so this one is put back here after every test:
+    a recorder left behind would answer "queued" for every later test in the process."""
+    from agentic_librarian.enrichment import edition_fill
+
+    monkeypatch.delenv("CLOUD_TASKS_QUEUE", raising=False)
+    monkeypatch.setattr(edition_fill, "enqueue_edition_completion", edition_fill.enqueue_edition_completion)
+
+
 def pytest_collection_modifyitems(config, items):
     if is_db_reachable():
         return

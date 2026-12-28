@@ -58,10 +58,7 @@ def test_persist_row_warms_before_session(monkeypatch):
     class FakeSession:
         def __enter__(self):
             session_state["open"] += 1
-            m = MagicMock()
-            # dedup query chain returns None (no existing work) so enrich_fast proceeds to scouts
-            m.query.return_value.join.return_value.join.return_value.filter.return_value.filter.return_value.first.return_value = None
-            return m
+            return MagicMock()
 
         def __exit__(self, *a):
             session_state["open"] -= 1
@@ -70,6 +67,8 @@ def test_persist_row_warms_before_session(monkeypatch):
     fake_manager = MagicMock()
     fake_manager.get_session = lambda: FakeSession()
     monkeypatch.setattr(two_phase, "db_manager", fake_manager)
+    # No existing work, so enrich_fast proceeds to the scouts.
+    monkeypatch.setattr(two_phase, "find_existing_work", lambda session, title, author: None)
 
     row = {
         "Title": "New Book",

@@ -158,3 +158,34 @@ def test_merge_works_apply_success_prints_applied_counts_and_orphan_pointer(monk
     out = capsys.readouterr().out
     assert "merge_edition" in out
     assert "2 author(s) may be orphaned — run --dedup-for-constraints dry-run to sweep." in out
+
+
+def test_merge_works_apply_rolls_back_and_refuses_on_a_stale_title(monkeypatch, capsys, tmp_path):
+    """PR #303 review: a refusal raised from inside the apply was printed and the session then
+    COMMITTED on leaving its block. A survivor whose title is no longer the planned one refuses
+    with exit 1, and whatever the transaction held is rolled back."""
+    rolled_back = []
+
+    class _RollbackSess(_Sess):
+        def rollback(self):
+            rolled_back.append(True)
+
+    _patch_db(monkeypatch)
+    monkeypatch.setattr(
+        clean_catalog, "DatabaseManager", lambda db_url: type("M", (), {"get_session": lambda s: _RollbackSess()})()
+    )
+    report = tmp_path / "works-merge-reviewed.txt"
+    report.write_text("irrelevant: apply_works_merge is stubbed\n", encoding="utf-8")
+
+    def _stale(session, reviewed_report_path):
+        raise clean_catalog.dedup_backfill.WorksMergeStaleTitleError("REFUSING apply_works_merge: the title moved")
+
+    monkeypatch.setattr(clean_catalog.dedup_backfill, "apply_works_merge", _stale)
+
+    rc = clean_catalog.main(["--merge-works-apply", "--yes", "--report", str(report)])
+
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "REFUSING --merge-works-apply: REFUSING apply_works_merge: the title moved" in out
+    assert "applied:" not in out
+    assert rolled_back == [True]

@@ -1,25 +1,31 @@
 from __future__ import annotations
 
+import inspect
 import logging
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from uuid import UUID
 
 import numpy as np
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select
-from sqlalchemy.orm import joinedload, selectinload
+from sqlalchemy import ColumnElement, Select, case, func, or_, select
+from sqlalchemy.orm import aliased, joinedload, selectinload
 
 from agentic_librarian.api.tropes import ranked_tropes
 from agentic_librarian.availability import service as availability_service
 from agentic_librarian.availability.links import build_links
+from agentic_librarian.chat import transcript
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.formats import FORMAT_CHOICES, canonical_format
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
     TROPE_APPROVED,
-    Author,
+    Conversation,
     Edition,
+    Message,
     ReadingHistory,
     Suggestions,
     ToRead,
@@ -30,12 +36,14 @@ from agentic_librarian.db.models import (
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
-from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
+from agentic_librarian.etl.genre_match import AskedGenre, asked_genres
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
-from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength
+from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, match_strength, names_title
+from agentic_librarian.reader_profile import ranking as reader_profile_ranking
+from agentic_librarian.reader_profile import reads as reader_profile_reads
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.style_vocab import reads as style_reads
@@ -119,6 +127,11 @@ _POOL_OVERFETCH = 3  # each arm over-fetches limit*3; exclusion/merge trims back
 _EXCLUDE_DEMOTE_DISTANCE = 0.35  # candidates this close to a negative rank below all clean ones
 # untuned heuristic knob — real embedding-distance distributions should tune it (follow-up)
 
+# GH #334, ADR-112: what the distance of a book in a wanted genre is multiplied by. On the
+# design's measured case 0.9 put 5 books of the wanted genre in the top ten, 0.8 put 8 and 0.7
+# all 10: 0.8 leaves room for books of other genres that fit the tropes best.
+GENRE_FACTOR = 0.8
+
 
 def _trope_rank_select(query_vector, trope_ids, pool_limit: int, exclude_work_ids=None):
     """Works ranked by their best-matching trope: cosine distance to the query vector,
@@ -135,6 +148,71 @@ def _trope_rank_select(query_vector, trope_ids, pool_limit: int, exclude_work_id
     if exclude_work_ids:
         stmt = stmt.where(WorkTrope.work_id.notin_(exclude_work_ids))
     return stmt.group_by(WorkTrope.work_id).order_by(score).limit(pool_limit)
+
+
+def _genre_key_sql(tag: ColumnElement[str]) -> ColumnElement[str]:
+    """`etl.genre_match.genre_key` in SQL; change both together."""
+    return func.regexp_replace(func.lower(tag), "[^0-9a-z]", "", "g")
+
+
+def _genre_carriers_select(keys: Sequence[str]) -> Select:
+    """(work id, key) for each work with a genre tag that folds to one of ``keys``."""
+    tag = func.unnest(Work.genres).column_valued("tag", joins_implicitly=True)
+    # `works` first in FROM: `unnest(works.genres)` can only refer to a table before it.
+    return select(Work.id, _genre_key_sql(tag).label("key")).select_from(Work).where(_genre_key_sql(tag).in_(keys))
+
+
+def _latest_reads_select(user_id: UUID) -> Select:
+    """(work id, latest finish date) for each work ``user_id`` has finished in any edition."""
+    return (
+        select(Edition.work_id, func.max(ReadingHistory.date_completed).label("last_read"))
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id)
+        .group_by(Edition.work_id)
+    )
+
+
+def _genre_trope_rank_select(
+    query_vector: Sequence[float],
+    trope_ids: Collection[UUID],
+    wanted_ids: Collection[UUID],
+    pool_limit: int,
+    exclude_work_ids: Collection[UUID] = (),
+) -> Select:
+    """`_trope_rank_select` with the works of the wanted genres lifted into the pool (GH #334).
+
+    A wanted work is reached by any of its tropes, not only the nearest ones (``trope_ids``),
+    and its score is multiplied by `GENRE_FACTOR`. Any other work is reached and scored as in
+    `_trope_rank_select`: a genre removes nothing.
+
+    Returns (work id, score, raw score). The score orders. The raw score is for exclusions
+    (`_apply_exclusions`) and has no factor: the best link among the nearest tropes, which is
+    `_trope_rank_select`'s score, or over all the work's tropes when it has none among them. A
+    better link outside the nearest does not count, or it would keep a book that search drops.
+
+    Each trope's distance is computed once (MATERIALIZED), not once per link: a common genre
+    reaches thousands of links.
+    """
+    distances = (
+        select(Trope.id, Trope.embedding.cosine_distance(query_vector).label("dist"))
+        .where(Trope.embedding.isnot(None), Trope.status == TROPE_APPROVED)
+        .cte("d")
+        .prefix_with("MATERIALIZED", dialect="postgresql")
+    )
+    best = func.min(distances.c.dist * (2.0 - WorkTrope.relevance_score))
+    wanted = WorkTrope.work_id.in_(wanted_ids)
+    nearest = WorkTrope.trope_id.in_(trope_ids)
+    score = (best * case((wanted, GENRE_FACTOR), else_=1.0)).label("score")
+    raw_score = func.coalesce(best.filter(nearest), best).label("raw_score")
+    stmt = (
+        select(WorkTrope.work_id, score, raw_score)
+        .select_from(WorkTrope)
+        .join(distances, distances.c.id == WorkTrope.trope_id)
+        .where(or_(nearest, wanted))
+    )
+    if exclude_work_ids:
+        stmt = stmt.where(WorkTrope.work_id.notin_(exclude_work_ids))
+    return stmt.group_by(WorkTrope.work_id).order_by(score, WorkTrope.work_id).limit(pool_limit)
 
 
 def _neg_trope_distance_select(query_vector, work_ids):
@@ -158,18 +236,25 @@ def _merge_min(*score_maps: dict) -> dict:
     return merged
 
 
-def _apply_exclusions(pos_scores: dict, neg_scores: dict) -> list:
+def _apply_exclusions(
+    pos_scores: dict, neg_scores: dict, order_scores: dict | None = None, wanted: Collection = frozenset()
+) -> list:
     """Order candidates by positive score. DROP any at least as close to a negative
     target as to the positives (ties go to the exclusion — user feedback wins); DEMOTE
     near-misses (within _EXCLUDE_DEMOTE_DISTANCE of a negative) below all clean ones.
     pos_scores carry the relevance penalty while neg distances are raw — deliberate
     asymmetry: weak positive evidence earns less protection from a user's exclusion.
     A candidate with no links in an exclusion's space has no measured distance and is
-    kept un-demoted (fail-open by design — no evidence to measure)."""
+    kept un-demoted (fail-open by design — no evidence to measure).
+
+    A search with genres (GH #334) orders by ``order_scores`` instead, in which the works in
+    ``wanted`` are lifted, a wanted work first on a tie. Drop and demote stay on
+    ``pos_scores``, so the lift protects no book from an exclusion."""
+    order = pos_scores if order_scores is None else order_scores
     kept, demoted = [], []
     # Equal scores order by id: works sharing a tag score identically (GH #72), and the
     # cut at `limit` must not depend on the order rows happened to arrive in.
-    for wid in sorted(pos_scores, key=lambda w: (pos_scores[w], str(w))):
+    for wid in sorted(pos_scores, key=lambda w: (order[w], w not in wanted, str(w))):
         neg = neg_scores.get(wid)
         if neg is None:
             kept.append(wid)
@@ -180,6 +265,24 @@ def _apply_exclusions(pos_scores: dict, neg_scores: dict) -> list:
         else:
             kept.append(wid)
     return kept + demoted
+
+
+def _fill_up(ranked: list, lifted: Collection, limit: int) -> list:
+    """The books of a genre search with an exclusion (GH #334): every survivor of the lifted pool,
+    and the best of the others only where those are fewer than ``limit``.
+
+    The others are what the search without genres would return. Ranked against the lifted books
+    outright, those clear of the exclusion would push out every wanted book that is a near miss.
+
+    Args:
+        ranked: The surviving books of both, in the final order, which is kept.
+        lifted: The works of the lifted pool.
+        limit: How many books the search may return.
+    """
+    others = [wid for wid in ranked if wid not in lifted]
+    short = max(limit - (len(ranked) - len(others)), 0)
+    taken = set(others[:short])
+    return [wid for wid in ranked if wid in lifted or wid in taken]
 
 
 def _warm_embeddings(texts: list[str]) -> None:
@@ -223,6 +326,227 @@ def _map_style_requests(session, embed, target_styles, exclude_styles):
         return None
 
 
+@dataclass(frozen=True)
+class CatalogSearch:
+    """What a catalog search found.
+
+    Attributes:
+        rows: The books, best first.
+        unknown_genres: The genres asked for that no book carries, as they were spelled.
+    """
+
+    rows: list[dict]
+    unknown_genres: list[str]
+
+
+@dataclass(frozen=True)
+class _GenreScope:
+    """What the genres of a search come to in this catalog, for this reader (GH #334).
+
+    Attributes:
+        wanted: The works that carry one of them. Empty when no genre was named or none is
+            known; the search is then the one without genres.
+        recent: The works the reader finished too recently to be offered again. Held back while
+            genres lift their kind: otherwise the reader's own recent reads rise with it and are
+            dropped after the cut. Empty when ``wanted`` is.
+        unknown: The genres no book carries, as they were spelled.
+    """
+
+    wanted: frozenset[UUID]
+    recent: frozenset[UUID]
+    unknown: list[str]
+
+
+def _genre_scope(session, asked: Sequence[AskedGenre], user_id: UUID) -> _GenreScope:
+    keys = list(dict.fromkeys(key for genre in asked for key in genre.keys))
+    carriers = session.execute(_genre_carriers_select(keys)).all() if keys else []
+    known = {key for _work_id, key in carriers}
+    unknown = [genre.spelled for genre in asked if known.isdisjoint(genre.keys) and not genre.passed_over]
+    if unknown:
+        # A count only: a genre can be in the reader's own words.
+        logger.info("catalog search: %d of %d genres asked for are on no book", len(unknown), len(asked))
+    if not carriers:
+        return _GenreScope(frozenset(), frozenset(), unknown)
+    last_read = session.execute(_latest_reads_select(user_id)).all()
+    return _GenreScope(
+        wanted=frozenset(work_id for work_id, _key in carriers),
+        recent=frozenset(work_id for work_id, finished in last_read if not reread_eligibility(finished)[0]),
+        unknown=unknown,
+    )
+
+
+def search_catalog(
+    target_tropes: list[str],
+    target_styles: list[str] | None = None,
+    limit: int = 10,
+    exclude_tropes: list[str] | None = None,
+    exclude_styles: list[str] | None = None,
+    target_genres: list[str] | None = None,
+) -> CatalogSearch:
+    """The search behind `search_internal_database`, which also takes genres (GH #334).
+
+    Books in a wanted genre move up, and are reached even when none of their tropes is among
+    the nearest. No book is removed for its genres, and genres alone do not search. With no
+    genre named, or none that any book carries, every ranking statement is the one
+    `search_internal_database` issues.
+
+    With an exclusion, the same search without genres is worked out too (its trope statement and
+    its style cut). A book it ranks is judged on the score it has there, so a book it drops stays
+    dropped. Where fewer than ``limit`` of the books the genres lifted survive, the books it
+    returns fill the places left, but for the reader's recent reads.
+
+    Args:
+        target_tropes: What the book should have, as free text.
+        target_styles: Style tags or free text.
+        limit: How many books to return at most.
+        exclude_tropes: What the book must not have.
+        exclude_styles: Styles the book must not have.
+        target_genres: Genre tags, matched as `etl.genre_match.asked_genres` reads them.
+
+    Returns:
+        The rows, and the genres that matched nothing.
+    """
+    limit = max(int(limit), 0)
+    if limit == 0:
+        return CatalogSearch(rows=[], unknown_genres=[])
+    _warm_embeddings([*(target_tropes or []), *(target_styles or []), *(exclude_tropes or []), *(exclude_styles or [])])
+    if target_styles or exclude_styles:
+        _warm_tag_embeddings()
+    asked = asked_genres(target_genres)
+
+    with db_manager.get_session() as session:
+        tm = TropeManager(session=session)
+        pool_limit = max(limit, 1) * _POOL_OVERFETCH
+        user_id = get_required_user_id()
+
+        # The pitch-memory rule (#163: on the list, dismissed, or pitched within the
+        # cooldown) is applied at the ranking source: a held-back title must not be
+        # retrievable by Critic-direct search, and it must not consume a result slot ahead
+        # of the limit (#125 follow-up).
+        suggested = list(pitches.excluded_work_ids(session, user_id=user_id))
+        genres = _genre_scope(session, asked, user_id)
+
+        # `plain_scores` is the pool of the search without genres. With genres it is needed only
+        # when an exclusion is given, and it keeps the recent reads: held back there too, the
+        # places they leave would let in books, and scores, that search does not have.
+        plain_scores: dict[UUID, float] = {}
+        plain_needed = not genres.wanted or bool(exclude_tropes or exclude_styles)
+        lifted_scores: dict[UUID, float] = {}
+        raw_scores: dict[UUID, float] = {}
+
+        # 1. Trope arm — ranked into the pool.
+        if target_tropes:
+            embeddings = [tm._get_embedding(t) for t in target_tropes]
+            avg_vector = np.mean(embeddings, axis=0).tolist()
+            trope_ids = [
+                t.id
+                for t in session.query(Trope)
+                .filter(Trope.embedding.isnot(None), Trope.status == TROPE_APPROVED)
+                .order_by(Trope.embedding.cosine_distance(avg_vector))
+                .limit(_POOL_NEAREST_TAGS)
+                .all()
+            ]
+            if trope_ids and plain_needed:
+                rows = session.execute(_trope_rank_select(avg_vector, trope_ids, pool_limit, suggested)).all()
+                plain_scores = _merge_min(plain_scores, dict(rows))
+            if trope_ids and genres.wanted:
+                held_back = [*suggested, *genres.recent]
+                rows = session.execute(
+                    _genre_trope_rank_select(avg_vector, trope_ids, genres.wanted, pool_limit, held_back)
+                ).all()
+                lifted_scores = _merge_min(lifted_scores, {wid: score for wid, score, _raw in rows})
+                raw_scores = _merge_min(raw_scores, {wid: raw for wid, _score, raw in rows})
+
+        # 2. Style arm — ranked into the pool. A work is scored by how many of the requested
+        # styles its tags carry, as a distance on the trope arm's scale (style_vocab/reads.py).
+        # An untagged work has no style and takes no part in this arm.
+        tag_requests = None
+        if target_styles or exclude_styles:
+            tag_requests = _map_style_requests(session, _embed_style, target_styles, exclude_styles)
+        if tag_requests is not None and tag_requests[0]:
+            if genres.wanted:
+                ranked = style_reads.rank_tagged_works_for_genres(
+                    session,
+                    tag_requests[0],
+                    pool_limit,
+                    suggested,
+                    wanted_ids=genres.wanted,
+                    factor=GENRE_FACTOR,
+                    recent_ids=genres.recent,
+                )
+                lifted_scores = _merge_min(lifted_scores, {wid: score for wid, _raw, score in ranked.lifted})
+                raw_scores = _merge_min(raw_scores, {wid: raw for wid, raw, _score in ranked.lifted})
+                if plain_needed:
+                    plain_scores = _merge_min(plain_scores, dict(ranked.today))
+            else:
+                ranked = style_reads.rank_tagged_works(session, tag_requests[0], pool_limit, suggested)
+                plain_scores = _merge_min(plain_scores, dict(ranked))
+
+        if genres.wanted:
+            # The books that search would return are ranked as well, to fill places the lifted pool
+            # leaves empty: an exclusion can fall on all of it (a genre whose books share a trope).
+            others = {wid: score for wid, score in plain_scores.items() if wid not in genres.recent}
+            order_scores = {
+                wid: score * GENRE_FACTOR if wid in genres.wanted else score for wid, score in others.items()
+            } | lifted_scores
+            # A book that search ranks is judged on the score it has there.
+            pos_scores = raw_scores | others
+        else:
+            order_scores = pos_scores = plain_scores
+
+        if not pos_scores:
+            return CatalogSearch(rows=[], unknown_genres=genres.unknown)
+
+        # 3. Negative targets: best distance from each candidate to each exclusion.
+        candidate_ids = list(pos_scores)
+        neg_scores: dict[UUID, float] = {}
+        for text in exclude_tropes or []:
+            vec = tm._get_embedding(text)
+            neg_scores = _merge_min(
+                neg_scores, dict(session.execute(_neg_trope_distance_select(vec, candidate_ids)).all())
+            )
+        # Style exclusions: a candidate is checked against its own tags. An untagged candidate
+        # has no measured distance and is kept (fail-open, as for a work with no tropes).
+        if tag_requests is not None and exclude_styles:
+            neg_scores = _merge_min(
+                neg_scores, style_reads.exclusion_distances(session, tag_requests[1], candidate_ids)
+            )
+
+        ranked_ids = _apply_exclusions(pos_scores, neg_scores, order_scores, genres.wanted)
+        if genres.wanted:
+            ranked_ids = _fill_up(ranked_ids, raw_scores, limit)
+        ordered_ids = ranked_ids[:limit]
+        if not ordered_ids:
+            return CatalogSearch(rows=[], unknown_genres=genres.unknown)
+
+        # 4. Final retrieval; restore the ranked order.
+        works = (
+            session.query(Work)
+            .options(
+                joinedload(Work.contributors).joinedload(WorkContributor.author),
+                # one extra query for all the works' tropes, however many works (no N+1)
+                selectinload(Work.tropes).joinedload(WorkTrope.trope),
+            )
+            .filter(Work.id.in_(ordered_ids))
+            .all()
+        )
+        works_by_id = {w.id: w for w in works}
+        rows = [
+            {
+                "id": str(w.id),
+                "title": w.title,
+                "authors": [c.author.name for c in w.contributors],
+                "genres": w.genres,
+                "description": w.description,
+                "tropes": tool_trope_names(w),
+                **({"in_wanted_genres": wid in genres.wanted} if genres.wanted else {}),
+            }
+            for wid in ordered_ids
+            if (w := works_by_id.get(wid)) is not None
+        ]
+        return CatalogSearch(rows=rows, unknown_genres=genres.unknown)
+
+
 @mcp.tool()
 def search_internal_database(
     target_tropes: list[str],
@@ -241,96 +565,42 @@ def search_internal_database(
     Results never include books on the reader's To Read list, books they marked
     Not for me, or books pitched to them recently.
     """
-    limit = max(int(limit), 0)
-    if limit == 0:
-        return []
-    _warm_embeddings([*(target_tropes or []), *(target_styles or []), *(exclude_tropes or []), *(exclude_styles or [])])
-    if target_styles or exclude_styles:
-        _warm_tag_embeddings()
+    return search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles).rows
 
-    with db_manager.get_session() as session:
-        tm = TropeManager(session=session)
-        pool_limit = max(limit, 1) * _POOL_OVERFETCH
-        pos_scores: dict[UUID, float] = {}
 
-        # The pitch-memory rule (#163: on the list, dismissed, or pitched within the
-        # cooldown) is applied at the ranking source: a held-back title must not be
-        # retrievable by Critic-direct search, and it must not consume a result slot ahead
-        # of the limit (#125 follow-up).
-        suggested = list(pitches.excluded_work_ids(session, user_id=get_required_user_id()))
+# --- Tools offered only with CHAT_GENRE_SEARCH on (GH #334, ADR-112) -------------------------------
+# Each takes the place of an existing tool under that tool's name, so the model sees one tool that
+# can do more. They are not registered with FastMCP, whose server follows no switch.
 
-        # 1. Trope arm — ranked into the pool.
-        if target_tropes:
-            embeddings = [tm._get_embedding(t) for t in target_tropes]
-            avg_vector = np.mean(embeddings, axis=0).tolist()
-            trope_ids = [
-                t.id
-                for t in session.query(Trope)
-                .filter(Trope.embedding.isnot(None), Trope.status == TROPE_APPROVED)
-                .order_by(Trope.embedding.cosine_distance(avg_vector))
-                .limit(_POOL_NEAREST_TAGS)
-                .all()
-            ]
-            if trope_ids:
-                rows = session.execute(_trope_rank_select(avg_vector, trope_ids, pool_limit, suggested)).all()
-                pos_scores = _merge_min(pos_scores, dict(rows))
 
-        # 2. Style arm — ranked into the pool. A work is scored by how many of the requested
-        # styles its tags carry, as a distance on the trope arm's scale (style_vocab/reads.py).
-        # An untagged work has no style and takes no part in this arm.
-        tag_requests = None
-        if target_styles or exclude_styles:
-            tag_requests = _map_style_requests(session, _embed_style, target_styles, exclude_styles)
-        if tag_requests is not None and tag_requests[0]:
-            ranked = style_reads.rank_tagged_works(session, tag_requests[0], pool_limit, suggested)
-            pos_scores = _merge_min(pos_scores, dict(ranked))
+def _offered_as(original: Callable, description: str) -> Callable[[Callable], Callable]:
+    """Name a switched variant after the tool it replaces, and give it its description."""
 
-        if not pos_scores:
-            return []
+    def rename(variant: Callable) -> Callable:
+        variant.__name__ = variant.__qualname__ = original.__name__
+        variant.__doc__ = description
+        return variant
 
-        # 3. Negative targets: best distance from each candidate to each exclusion.
-        candidate_ids = list(pos_scores)
-        neg_scores: dict[UUID, float] = {}
-        for text in exclude_tropes or []:
-            vec = tm._get_embedding(text)
-            neg_scores = _merge_min(
-                neg_scores, dict(session.execute(_neg_trope_distance_select(vec, candidate_ids)).all())
-            )
-        # Style exclusions: a candidate is checked against its own tags. An untagged candidate
-        # has no measured distance and is kept (fail-open, as for a work with no tropes).
-        if tag_requests is not None and exclude_styles:
-            neg_scores = _merge_min(
-                neg_scores, style_reads.exclusion_distances(session, tag_requests[1], candidate_ids)
-            )
+    return rename
 
-        ordered_ids = _apply_exclusions(pos_scores, neg_scores)[:limit]
-        if not ordered_ids:
-            return []
 
-        # 4. Final retrieval; restore the ranked order.
-        works = (
-            session.query(Work)
-            .options(
-                joinedload(Work.contributors).joinedload(WorkContributor.author),
-                # one extra query for all the works' tropes, however many works (no N+1)
-                selectinload(Work.tropes).joinedload(WorkTrope.trope),
-            )
-            .filter(Work.id.in_(ordered_ids))
-            .all()
-        )
-        works_by_id = {w.id: w for w in works}
-        return [
-            {
-                "id": str(w.id),
-                "title": w.title,
-                "authors": [c.author.name for c in w.contributors],
-                "genres": w.genres,
-                "description": w.description,
-                "tropes": tool_trope_names(w),
-            }
-            for wid in ordered_ids
-            if (w := works_by_id.get(wid)) is not None
-        ]
+# Added to each search tool's own description, which stays as it is.
+_TARGET_GENRES_DOC = """
+target_genres: kinds of book the reader wants, as genre tags ("History"). Books carrying one
+move up; nothing is removed, and genres alone do not search. in_wanted_genres on a result
+says whether it carries one."""
+
+
+@_offered_as(search_internal_database, inspect.getdoc(search_internal_database) + _TARGET_GENRES_DOC)
+def search_internal_database_with_genres(
+    target_tropes: list[str],
+    target_styles: list[str] = None,
+    limit: int = 10,
+    exclude_tropes: list[str] = None,
+    exclude_styles: list[str] = None,
+    target_genres: list[str] | None = None,
+) -> list[dict]:
+    return search_catalog(target_tropes, target_styles, limit, exclude_tropes, exclude_styles, target_genres).rows
 
 
 def _as_limit(value, default: int) -> int:
@@ -534,41 +804,66 @@ def get_excluded_work_ids() -> set[str]:
         return {str(wid) for wid in pitches.excluded_work_ids(session, user_id=user_id)}
 
 
-def reread_eligibility(date_completed: date) -> tuple[bool, float]:
-    """The re-read rule in ONE place: a finished book becomes re-read-eligible more than
-    2.0 years after completion. Returns (is_re_read_candidate, years_since_completion)."""
-    years_since = (date.today() - date_completed).days / 365.25
-    return years_since > 2.0, years_since
+# The re-read rule and the history matcher live with the pitch rules (pitches.service), where
+# the chat rows use them too; these names are what the tools and the eval suite import.
+reread_eligibility = pitches.reread_eligibility
+
+
+def reading_history_select(user_id: UUID, work_ids: Collection[UUID]) -> Select:
+    """(date completed, rating, work id, work title) of every read `user_id` logged on any of
+    `work_ids`. Column-explicit, and scoped to that one reader in the statement itself."""
+    return (
+        select(ReadingHistory.date_completed, ReadingHistory.user_rating, Work.id, Work.title)
+        .select_from(ReadingHistory)
+        .join(Edition, Edition.id == ReadingHistory.edition_id)
+        .join(Work, Work.id == Edition.work_id)
+        .where(ReadingHistory.user_id == user_id, Edition.work_id.in_(work_ids))
+    )
 
 
 @mcp.tool()
 def check_reading_history(title: str, author: str) -> dict:
     """Checks if a book has been read and determines re-read eligibility."""
+    # The book is found by the catalog's own rule (GH #285): compared exactly, a reader whose
+    # import stored "Fourth Wing (The Empyrean, #1)" was told "Unread" for "Fourth Wing". EVERY
+    # work the title and author name is read, not the one best match: until duplicate works
+    # are merged a reader's history can sit on either copy, and the tool always read across
+    # all works with the pair asked for.
+    if not _valid_name(title) or not _valid_name(author):
+        return {
+            "status": "Error",
+            "error": "title and author must be non-empty strings of at most 500 characters. Nothing was looked up.",
+        }
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
-        entry = (
-            session.query(ReadingHistory)
-            .join(Edition)
-            .join(Work)
-            .join(WorkContributor)
-            .join(Author)
-            .filter(ReadingHistory.user_id == user_id)
-            .filter(Work.title == title)
-            .filter(Author.name == author)
-            .order_by(ReadingHistory.date_completed.desc())
-            .first()
-        )
-
-        if entry:
-            is_candidate, years_since = reread_eligibility(entry.date_completed)
-            return {
-                "status": "Read",
-                "date_completed": entry.date_completed.isoformat(),
-                "years_since_completion": round(years_since, 2),
-                "is_re_read_candidate": is_candidate,
-                "rating": entry.user_rating,
-            }
+        work_ids = two_phase.find_existing_works(session, title, author)
+        reads = session.execute(reading_history_select(user_id, work_ids)).all() if work_ids else []
+        reads = [tuple(read) for read in reads]
+    if not reads:
         return {"status": "Unread", "is_re_read_candidate": True}
+    # The latest read decides. When two copies hold it, the better match is named
+    # (`find_existing_works` lists the work spelled as asked first), a rated row before an
+    # unrated one.
+    best_first = {work_id: position for position, work_id in enumerate(work_ids)}
+    completed, rating, _work_id, stored_title = min(
+        reads, key=lambda read: (-read[0].toordinal(), best_first[read[2]], read[1] is None)
+    )
+    is_candidate, years_since = reread_eligibility(completed)
+    return {
+        "status": "Read",
+        # The catalog's title, so the model sees which book the read is on.
+        "title": stored_title,
+        "date_completed": completed.isoformat(),
+        "years_since_completion": round(years_since, 2),
+        "is_re_read_candidate": is_candidate,
+        "rating": rating,
+        # Distinct dates: one read recorded on both copies of a duplicate pair is one read.
+        # It is a count of DATES, not of reads: a read stored as a year only (1 January, see
+        # update_reading_status) on one copy and with its exact date on the other counts as
+        # two, and the number can differ from `add_read_event`'s `read_number`, which counts
+        # the rows of one work.
+        "times_read": len({read[0] for read in reads}),
+    }
 
 
 @mcp.tool()
@@ -696,6 +991,32 @@ def get_recommendation_candidates(
     )
 
 
+@_offered_as(
+    get_recommendation_candidates,
+    inspect.getdoc(get_recommendation_candidates)
+    + _TARGET_GENRES_DOC
+    + " unknown_genres lists genres no book carries.",
+)
+def get_recommendation_candidates_with_genres(
+    target_tropes: list[str],
+    target_styles: list[str] | None = None,
+    limit: int = 10,
+    exclude_tropes: list[str] | None = None,
+    exclude_styles: list[str] | None = None,
+    target_genres: list[str] | None = None,
+) -> dict:
+    from agentic_librarian.agents.candidates import curate_candidates
+
+    return curate_candidates(
+        target_tropes,
+        target_styles,
+        limit=limit,
+        exclude_tropes=exclude_tropes,
+        exclude_styles=exclude_styles,
+        target_genres=target_genres,
+    )
+
+
 _READING_STATUSES = ("read", "reading")
 ASK_FORMAT_REPLY = "Ask the reader which format (ebook, audiobook, paperback, hardcover), then call again with format."
 
@@ -705,22 +1026,31 @@ def _valid_name(value, max_len: int = 500) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
 
 
-def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None) -> str:
+def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None) -> tuple[str, str | None]:
     """Move the reader's entry for a work to 'reading', putting the book on the list first
-    if it is not there. Writes nothing when no format is known. Never writes history."""
+    if it is not there. Writes nothing when no format is known. Never writes history.
+
+    GH #304: the work gets an edition in the chosen format in the same transaction.
+
+    Returns:
+        (the reply, the format whose edition this call created or None). The caller queues
+        that edition's fill once the session has committed (`edition_fill.request`).
+    """
     entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
     if entry is not None and entry.state == "reading":
-        return f"'{title}' is already marked as reading."
+        return f"'{title}' is already marked as reading.", None
     chosen = fmt or (canonical_format(entry.format) if entry is not None else None)
     if chosen is None:
-        return ASK_FORMAT_REPLY
+        return ASK_FORMAT_REPLY, None
     if entry is None:
         pitch = pitches.latest_pitch(session, user_id=user_id, work_id=work_id)
         entry, _created = toread.save(
             session, user_id=user_id, work_id=work_id, source="chat", suggestion_id=pitch.id if pitch else None
         )
     toread.start(session, user_id=user_id, entry_id=entry.id, fmt=chosen)
-    return f"Marked '{title}' as reading ({chosen}). It is under Reading now on the To Read list."
+    edition_created = edition_fill.ensure(session, work_id=work_id, fmt=chosen)
+    reply = f"Marked '{title}' as reading ({chosen}). It is under Reading now on the To Read list."
+    return reply, chosen if edition_created else None
 
 
 @mcp.tool()
@@ -795,47 +1125,51 @@ def update_reading_status(
             assumed_today = True
 
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
+    started: tuple[str, str | None] | None = None
     try:
         with db_manager.get_session() as session:
             # The work is the one the title AND author name, never a work id from elsewhere
-            # (ADR-073). Ordered, so two catalog rows with the same title and author always
-            # resolve to the same one.
-            work = (
-                session.query(Work)
-                .join(WorkContributor)
-                .join(Author)
-                .filter(_normalized_col(Work.title) == _normalize(title))
-                .filter(_normalized_col(Author.name) == _normalize(author))
-                .order_by(Work.id)
-                .first()
-            )
+            # (ADR-073), found by the rule enrich_and_persist_work uses (GH #285). With two
+            # rules, a book stored as "Title (Series, #1)" was "not found" here by its bare
+            # title while enrich_and_persist_work answered with that same work's id: no call
+            # could ever mark it. Several matching rows always resolve to the same one.
+            work_id = two_phase.find_existing_work(session, title, author)
+            work = session.get(Work, work_id) if work_id is not None else None
             if not work:
                 return f"Work '{title}' by {author} not found in database."
-            work_id = work.id
+            # The replies carry the catalog title, so the model sees which book it marked.
+            stored_title = work.title
             if canonical == "reading":
-                # The reply carries the catalog title, so the model sees which book it marked.
-                return _start_reading(session, user_id=user_id, work_id=work_id, title=work.title, fmt=chosen_fmt)
-            # Format for the history row: what the reader said, else what they chose at Start
-            # reading, else the work's own edition format when it is unambiguous (exactly one
-            # edition). With none of those the reader is asked: nothing is guessed and nothing
-            # is written (GH #81; this used to log the read as "Unknown"). Scalars captured
-            # before the session closes to avoid a DetachedInstanceError on the ORM object.
-            entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
-            editions = session.query(Edition).filter(Edition.work_id == work_id).all()
-            edition_fmt = (
-                chosen_fmt
-                or (canonical_format(entry.format) if entry is not None else None)
-                or (canonical_format(editions[0].format) if len(editions) == 1 else None)
-            )
-            if edition_fmt is None:
-                return f"Error: nothing was logged for '{work.title}'. {ASK_FORMAT_REPLY}"
+                started = _start_reading(session, user_id=user_id, work_id=work_id, title=stored_title, fmt=chosen_fmt)
+            else:
+                # Format for the history row: what the reader said, else what they chose at
+                # Start reading, else the work's own edition format when it is unambiguous
+                # (exactly one edition). With none of those the reader is asked: nothing is
+                # guessed and nothing is written (GH #81; this used to log the read as
+                # "Unknown"). Scalars captured before the session closes to avoid a
+                # DetachedInstanceError on the ORM object.
+                entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
+                editions = session.query(Edition).filter(Edition.work_id == work_id).all()
+                edition_fmt = (
+                    chosen_fmt
+                    or (canonical_format(entry.format) if entry is not None else None)
+                    or (canonical_format(editions[0].format) if len(editions) == 1 else None)
+                )
+                if edition_fmt is None:
+                    return f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
+        if started is not None:
+            reply, created_fmt = started
+            # GH #304: below the `with`, so the edition is committed and no session is open.
+            if created_fmt is not None:
+                edition_fill.request(work_id, created_fmt, user_id=user_id)
+            return reply
         logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
         if logged["already_logged"]:
-            return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
+            return f"'{stored_title}' is already logged as completed {completed.isoformat()}. No new entry written."
         note = (
             " (completion date assumed today — ask the user when they read it if it matters)" if assumed_today else ""
         )
-        return f"Successfully updated status for '{title}' to {status}.{note}"
+        return f"Successfully updated status for '{stored_title}' to {status}.{note}"
     except Exception as e:
         return f"Error updating status: {str(e)}"
 
@@ -899,9 +1233,14 @@ def add_book_to_history(
         logged = two_phase.add_read_event(work_id, completed=completed, rating=rating, notes=notes, fmt=format)
     except Exception as e:  # noqa: BLE001
         return f"Error adding to reading history: {e}"
+    # The replies carry the catalog title, as update_reading_status's do (PR #306 review): the
+    # work may be stored under a series label the request did not give, and the model should
+    # see which book the read is on.
+    stored = logged.get("title")
+    shown = stored if isinstance(stored, str) and stored.strip() else title
     if logged["already_logged"]:
-        return f"'{title}' is already logged as completed {completed.isoformat()}. No new entry written."
-    msg = f"Added '{title}' to your reading history (work {work_id}, read #{logged['read_number']})."
+        return f"'{shown}' is already logged as completed {completed.isoformat()}. No new entry written."
+    msg = f"Added '{shown}' to your reading history (work {work_id}, read #{logged['read_number']})."
     if created and enqueued:
         msg += (
             " I'm still analyzing this book in the background (~1-2 minutes) — its tropes and"
@@ -1005,7 +1344,7 @@ def log_suggestion(work_id: str, context: str, justification: str, conversation_
 
 
 MAX_PICKS_PER_CALL = 10
-PRESENT_LOCK_NAMESPACE = 163  # advisory-lock class; 137 is reserved (retired legacy styles, db/get_or_create.py)
+PRESENT_LOCK_NAMESPACE = pitches.PRESENT_LOCK_NAMESPACE
 
 _PRESENT_MISMATCH_HELP = (
     "Nothing was recorded for this pick. Present the work you are actually recommending: enrich it with"
@@ -1025,9 +1364,15 @@ _STATUS_MISMATCH_HELP = (
 )
 
 
-def _next_turn_position(session, user_id: UUID, turn_id: UUID | None) -> int | None:
+def _next_turn_position(
+    session, user_id: UUID, turn_id: UUID | None, pending: Mapping[UUID, int | None] | None = None
+) -> int | None:
     """The position the next pitch of this turn takes under the reply; None with no turn.
-    Callers hold the reader's presenting lock, or two calls would read the same answer."""
+    Callers hold the reader's presenting lock, or two calls would read the same answer.
+
+    `pending` is the turn's `turn_context.pending_moves()`: a book pitched again has its
+    place under the reply to come, but its row still sits under the earlier reply (GH #293),
+    so the stored rows alone would hand its position out twice."""
     if turn_id is None:
         return None
     last = session.execute(
@@ -1035,7 +1380,29 @@ def _next_turn_position(session, user_id: UUID, turn_id: UUID | None) -> int | N
             Suggestions.user_id == user_id, Suggestions.turn_id == turn_id
         )
     ).scalar()
-    return 0 if last is None else last + 1
+    taken = [last, *(pending or {}).values()]
+    return max((position for position in taken if position is not None), default=-1) + 1
+
+
+@contextmanager
+def _notes_dropped_on_error(pending: dict[UUID, int | None] | None, noted: list[UUID]) -> Iterator[None]:
+    """Take a presenting call's own pending-move notes back if its body fails, BEFORE the
+    session around it ends (enter this after the session, so it exits first).
+
+    The session's rollback releases the reader's presenting lock. A parallel call of the
+    same turn that was waiting for the lock must not find a note this call is about to
+    drop: it would not note the book itself, and the move would be lost (PR #297 review).
+    `noted` is emptied, so the caller's own handler cannot drop a note that the parallel
+    call has made since.
+    """
+    try:
+        yield
+    except Exception:
+        if pending is not None:
+            for pitch_id in noted:
+                pending.pop(pitch_id, None)
+        noted.clear()
+        raise
 
 
 _REFUSALS = {
@@ -1049,12 +1416,25 @@ _REFUSALS = {
         "You pitched this book to this reader recently. Recommend a different book. Only if the reader named or"
         " described this book in this conversation, call again with reader_asked=true."
     ),
+    "already_read": (
+        "The reader finished this book less than 2 years ago. Recommend a different book. Only if the reader"
+        " wrote this book's title in this conversation and asked for it, call again with reader_asked=true."
+    ),
     "too_many": f"At most {MAX_PICKS_PER_CALL} books per call.",
     "missing_title": (
         "Each pick needs 'title': the title you are using for this book in your reply. Nothing was recorded for"
         " this pick. Call again with it."
     ),
 }
+
+# GH #282: reader_asked was set on books the reader had not asked for (a series named, a volume
+# already read presented), so for a recent read the tool checks the reader's own words.
+_UNNAMED_READ = (
+    "The reader finished this book less than 2 years ago, and they have not written its title in this"
+    " conversation, so reader_asked does not apply. Nothing was recorded for this pick: leave it out of your"
+    " reply. If you think they want it again, tell them it is one they finished recently and that they can"
+    " name it to see it again."
+)
 
 # The titles in a refusal are catalog text (web-derived) and model text: one line, bounded.
 _MAX_ECHO_CHARS = 120
@@ -1148,7 +1528,10 @@ class RecommendationPick(BaseModel):
         default=False,
         description=(
             "true ONLY when the reader named or described this book in this conversation and asked for it."
-            " It overrides the hold on recently pitched and Not for me books."
+            " Naming a series, an author or a genre is not naming the book, and asking what to read next in a"
+            " series never asks for a volume already read. It overrides the hold on recently pitched, recently"
+            " read and Not for me books; for a book the reader finished less than 2 years ago it works only when"
+            " the reader wrote the book's title in this conversation."
         ),
     )
     # Plain list / str with empty defaults, not `| None`: the declaration Gemini is given
@@ -1164,10 +1547,65 @@ class RecommendationPick(BaseModel):
     because_title: str = Field(
         default="",
         description=(
-            "Optional. The exact title of ONE book from the reader's history that this pick echoes. Shown on"
-            " the book's card. A title that is not in their history is dropped. Leave empty rather than guess."
+            "Optional. The exact title of ONE book from the reader's history or their To Read list that this"
+            " pick echoes. Shown on the book's card. A title that is in neither is dropped. Leave empty"
+            " rather than guess."
         ),
     )
+
+
+_latest_completions = pitches.latest_completions
+
+
+def _reader_messages_select(user_id: UUID, conversation_id: UUID) -> Select:
+    """The newest stored messages of one of the reader's own conversations, as many as the
+    model is seeded with (`transcript.seed_limit`), newest first, with their role."""
+    return (
+        select(Message.role, Message.content)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .where(Message.conversation_id == conversation_id, Conversation.user_id == user_id)
+        .order_by(Message.created_at.desc(), Message.id.desc())
+        .limit(transcript.seed_limit())
+    )
+
+
+def _reader_texts(session, user_id: UUID, conversation_id: UUID | None) -> list[str]:
+    """What the reader wrote in this conversation: the running turn's message, which is
+    stored only after the reply (chat/turn.py), then the stored ones; one query. With no
+    conversation (the CLI, the Claude backend) only the turn's message, if any, is known."""
+    current = turn_context.get_reader_message()
+    texts = [current] if current else []
+    if conversation_id is not None:
+        rows = session.execute(_reader_messages_select(user_id, conversation_id)).all()
+        texts.extend(content for role, content in rows if role == "user")
+    return texts
+
+
+_SIBLING_POOL = 500  # other works by the pick's authors looked at; more than any author has
+
+
+def _sibling_titles_select(work_id: UUID) -> Select:
+    """Titles of the other catalog works that share an author with `work_id`."""
+    by_pick = aliased(WorkContributor)
+    return (
+        select(Work.title)
+        .distinct()
+        .join(WorkContributor, WorkContributor.work_id == Work.id)
+        .where(
+            Work.id != work_id,
+            WorkContributor.role == "Author",
+            WorkContributor.author_id.in_(
+                select(by_pick.author_id).where(by_pick.work_id == work_id, by_pick.role == "Author")
+            ),
+        )
+        .limit(_SIBLING_POOL)
+    )
+
+
+def _sibling_titles(session, work_id: UUID) -> list[str]:
+    """`_sibling_titles_select`, run: what `names_title` needs to tell "Dune" from "Dune
+    Messiah" and a series name before a colon from a title."""
+    return list(session.execute(_sibling_titles_select(work_id)).scalars())
 
 
 def _coerce_pick(raw) -> tuple[str, str, str, bool, object, object]:
@@ -1207,11 +1645,16 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
     enrich_and_persist_work and present that.
 
     Returns {"presented": [{work_id, title, authors, state, because_tropes, because_title,
-    note?}], "refused": [{work_id, reason, message}]}. title and authors are the CATALOG
-    title and authors of the book that was recorded: that is the book the reader gets a row
-    for, so name that book in your reply. state is what the reader has done with the
-    book: "none", "saved", "reading", "finished" or "dismissed". A "note" means that book's
-    justification was not stored: call again for that work_id with a shorter one.
+    re_read, finished_on, note?}], "refused": [{work_id, reason, message}]}. title and
+    authors are the CATALOG title and authors of the book that was recorded: that is the
+    book the reader gets a row for, so name that book in your reply. state is what the
+    reader has done with the book: "none", "saved", "reading", "finished" or "dismissed". A
+    "note" means that book's justification was not stored: call again for that work_id with
+    a shorter one.
+
+    re_read is true when the reader has finished that book before, by their history;
+    finished_on is the date they last finished it (null when never). The book's row shows it
+    as a re-read with that year, so say in your reply that it is a re-read.
 
     because_tropes and because_title in the result are what was KEPT of the ones you sent:
     a trope that is not on the book, or a title that is not in the reader's history, is
@@ -1219,18 +1662,33 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
 
     A refused book gets no row, so do not recommend it in your reply. Reasons: "cooldown"
     (you pitched it to this reader recently), "dismissed" (the reader marked it Not for me),
-    "unknown_work" / "invalid_work_id" (not a catalog id), "title_mismatch" (the title is
-    not this work_id's title), "missing_title", "too_many". The other books in the same call
-    are still presented.
+    "already_read" (the reader finished it less than 2 years ago), "unknown_work" /
+    "invalid_work_id" (not a catalog id), "title_mismatch" (the title is not this
+    work_id's title), "missing_title", "too_many". The other books in the same call
+    are still presented. For "already_read", reader_asked lifts the refusal only when the
+    reader wrote the book's title in this conversation; when they did not, the message says
+    so.
 
     Args:
         picks: The books, at most 10. Each has work_id, title, justification, reader_asked
             (true only when the reader named or described that book in this conversation),
             and optionally because_tropes (up to 3 tropes of that book that drove the match)
-            and because_title (one book from the reader's history that it echoes).
+            and because_title (one book from the reader's history or To Read list that it echoes).
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
+    # GH #293: a book pitched again keeps its row under the reply that shows it until this
+    # turn's reply is stored. The turn is told the move it owes; nothing is moved here.
+    pending = turn_context.pending_moves() if turn_id is not None else None
+    if turn_id is not None and pending is None:
+        # A chat backend must run tools in a context that shares the turn's note (rule 4 in
+        # chat/backend.py). Without it nothing can move a card, and nothing else would say so.
+        logger.warning(
+            "present_recommendations: turn %s has no pending-move note in this context;"
+            " a book pitched again will stay under the earlier reply",
+            turn_id,
+        )
+    noted: list[UUID] = []
     if isinstance(picks, (dict, BaseModel)):
         picks = [picks]  # one book sent bare instead of in a list
     if not isinstance(picks, list):
@@ -1248,14 +1706,17 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
         refused.append({"work_id": work_id, "reason": reason, "message": message or _REFUSALS[reason]})
 
     try:
-        with db_manager.get_session() as session:
+        with db_manager.get_session() as session, _notes_dropped_on_error(pending, noted):
             # One presenting call per reader at a time. The model may issue several calls in
             # one turn in parallel (each would read the same "next position"), and two tabs
             # presenting overlapping books in opposite orders could otherwise deadlock on
             # each other's pitch rows.
             advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
             now = datetime.now(UTC)
-            position = _next_turn_position(session, user_id, turn_id)
+            position = _next_turn_position(session, user_id, turn_id, pending)
+            candidate_ids = [_parse_uuid(raw_id) for raw_id, *_rest in coerced[:MAX_PICKS_PER_CALL]]
+            last_read = _latest_completions(session, user_id, [wid for wid in candidate_ids if wid is not None])
+            reader_texts: list[str] | None = None  # read once, only if a pick needs it
             seen: set[UUID] = set()
             for index, (raw_id, given, justification, reader_asked, raw_tropes, raw_title) in enumerate(coerced):
                 if index >= MAX_PICKS_PER_CALL:
@@ -1280,10 +1741,29 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     continue
                 if work_id in seen:
                     continue  # the same book twice in one call is one row
+                # The candidate-search rule (reread_eligibility), applied here too because
+                # the model can present ids from anywhere. Unlike block_reason's holds, a
+                # To Read entry does not lift it: the book is still one they just read.
+                recently_read = work_id in last_read and not reread_eligibility(last_read[work_id])[0]
+                if reader_asked and recently_read:
+                    if reader_texts is None:
+                        reader_texts = _reader_texts(session, user_id, conversation_id)
+                    if not names_title(reader_texts, title, _sibling_titles(session, work_id)):
+                        _refuse(raw_id, "already_read", _UNNAMED_READ)
+                        continue
                 if reader_asked:
                     pitches.clear_dismissal(session, user_id=user_id, work_id=work_id, now=now)
                 else:
-                    reason = pitches.block_reason(session, user_id=user_id, work_id=work_id, turn_id=turn_id, now=now)
+                    reason = pitches.block_reason(
+                        session,
+                        user_id=user_id,
+                        work_id=work_id,
+                        turn_id=turn_id,
+                        repitched=pending or (),
+                        now=now,
+                    )
+                    if reason is None and recently_read:
+                        reason = "already_read"
                     if reason is not None:
                         _refuse(raw_id, reason)
                         continue
@@ -1308,10 +1788,23 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     because_tropes=because_tropes,
                     because_title=because_title,
                     because_supplied=pitches.supplies_because(raw_tropes, raw_title),
+                    repitched=pending or (),
                 )
-                if position is not None and pitch.turn_position == position:
+                shown_at = pitch.turn_position
+                if pending is not None and pitch.turn_id != turn_id:
+                    # Noted while the reader's presenting lock is held, so a parallel call
+                    # of this turn sees it. A second pitch in the turn keeps the first place.
+                    if pitch.id not in pending:
+                        pending[pitch.id] = position
+                        noted.append(pitch.id)
+                    shown_at = pending[pitch.id]
+                if position is not None and shown_at == position:
                     position += 1
-                row = pitches.rec_item(session, pitch)
+                # Only the latest finish is at hand. The pitch is made today, so it is the one on
+                # or before the pitch; this row is read for authors and state only, and the
+                # result's finished_on comes from last_read below.
+                row = pitches.rec_item(session, pitch, history={w: [d] for w, d in last_read.items()})
+                finished_on = last_read.get(work_id)
                 item = {
                     "work_id": str(work_id),
                     # the catalog's title and authors: what the reader's row will say
@@ -1321,6 +1814,9 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
                     # what the row holds, so the Librarian never claims a dropped reason
                     "because_tropes": list(pitch.because_tropes or []),
                     "because_title": pitch.because_title,
+                    # stated from the reader's history, so the reply can say so (GH #282)
+                    "re_read": finished_on is not None,
+                    "finished_on": finished_on.isoformat() if finished_on is not None else None,
                 }
                 if problem:
                     item["note"] = problem
@@ -1328,6 +1824,13 @@ def present_recommendations(picks: list[RecommendationPick]) -> dict:
         return {"presented": presented, "refused": refused}
     except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop
         logger.exception("present_recommendations failed")
+        if pending is not None:
+            # Only a failed COMMIT gets here with notes left (a failed body dropped them
+            # under the lock, above). The pitches were rolled back, so the turn owes no move
+            # for them. RESIDUAL: the lock is already released, so a parallel call of this
+            # turn that pitched the same book in between relied on a note dropped here.
+            for pitch_id in noted:
+                pending.pop(pitch_id, None)
         return {"presented": [], "refused": refused, "error": f"Nothing was presented: {e}"}
 
 
@@ -1362,8 +1865,8 @@ def save_to_read(
             not stored (the book is still saved, and the reply says so).
         because_tropes: Optional. Up to 3 tropes of this book that drove the match, spelled
             exactly as a tool returned them for it. Others are dropped.
-        because_title: Optional. The exact title of one book from the reader's history that
-            this book echoes. Dropped if it is not in their history.
+        because_title: Optional. The exact title of one book from the reader's history or
+            To Read list that this book echoes. Dropped if it is in neither.
     """
     uuid_obj = _parse_uuid(work_id)
     if uuid_obj is None:
@@ -1422,7 +1925,7 @@ def save_to_read(
                     justification=rationale,
                     conversation_id=conversation_id,
                     turn_id=turn_id,
-                    turn_position=_next_turn_position(session, user_id, turn_id),
+                    turn_position=_next_turn_position(session, user_id, turn_id, turn_context.pending_moves()),
                     because_tropes=kept_tropes,
                     because_title=kept_title,
                 )
@@ -1597,6 +2100,61 @@ def get_user_trope_preferences(limit: int = 20) -> list[str]:
         )
 
         return _lift_ranked(user_counts, catalog_counts, user_works, catalog_works, limit)
+
+
+def _raised_at(error: BaseException) -> str:
+    """``module:line`` of the innermost frame of an exception's traceback; no message, no values."""
+    tb = error.__traceback__
+    if tb is None:
+        return "unknown"
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    return f"{tb.tb_frame.f_globals.get('__name__', 'unknown')}:{tb.tb_lineno}"
+
+
+def _read_reader_profile(*, rated_genres: bool) -> dict:
+    user_id = get_required_user_id()  # before try: an unset context must raise, not soft-fail (ADR-048)
+    try:
+        with db_manager.get_session() as session:
+            inputs = reader_profile_reads.load_inputs(session, user_id)
+        # Built after the session closes: the arithmetic needs no connection.
+        return reader_profile_ranking.build_profile(inputs, rated_genres=rated_genres)
+    except Exception as error:  # noqa: BLE001 - the Analyst answers from the request instead (GH #258)
+        # The class and where it was raised, so a failure that repeats for one reader can be
+        # found. Never the message: a driver error quotes the statement and its parameters.
+        logger.warning(
+            "get_reader_profile could not read the profile (%s at %s); returning an error result",
+            type(error).__name__,
+            _raised_at(error),
+        )
+        return {"error": "The reader's profile could not be read. Work from the reader's request alone."}
+
+
+@mcp.tool()
+def get_reader_profile() -> dict:
+    """The reader's taste profile, from the books they have read and how they rated them.
+    Names and counts only.
+
+    - books_read, books_rated: how many books it rests on.
+    - basis: "ratings" (enough rated books to show likes and dislikes), "reads_only" (too few
+      ratings: the order means "reads often") or "thin" (few books: weak evidence).
+    - tropes: strongest evidence of liking first. Each has books (how many of the reader's
+      books carry it), liked (rated above their usual) and rated_low (rated below it).
+    - genres: what they read most, with book counts; not what they liked.
+    - style: books_tagged, usual (their usual tag per style scale) and tags (other approved
+      style tags, counted and ordered like tropes).
+    """
+    return _read_reader_profile(rated_genres=False)
+
+
+_COUNTED_GENRES_DOC = "- genres: what they read most, with book counts; not what they liked."
+_RATED_GENRES_DOC = """- genres: the genres they read, each with books, liked and rated_low as for tropes. A genre
+  read often can stand high although it was rated low: read the counts."""
+
+
+@_offered_as(get_reader_profile, inspect.getdoc(get_reader_profile).replace(_COUNTED_GENRES_DOC, _RATED_GENRES_DOC))
+def get_reader_profile_with_genres() -> dict:
+    return _read_reader_profile(rated_genres=True)
 
 
 @mcp.tool()

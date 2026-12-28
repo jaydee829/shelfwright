@@ -48,11 +48,18 @@ URL switches, for screenshots and for states the nav cannot reach:
 - `qc.html?reader=tagged#/analysis` shows Analysis for a reader whose books carry style tags
   (GH #72): the radar from scale positions, and a style cloud of vocabulary tags (hyphenated,
   multi-word, "Single POV"). Without the switch the fixture is a reader with legacy styles.
+  In "Compare with your top authors", two authors have no shape, each with its own note
+  when picked: Susanna Clarke (too few tagged books) and the invented Tamsin Rooke (four
+  tagged books, but only one with a Warmth tag and two with a Humor tag; GH #267).
 - `qc.html?reader=heavy#/analysis` shows a long-time reader (GH #255) at the sizes the API
   sends: 10 tropes and 20 style tags, with long names. The trope counts have one runaway trope
   and nine close together (200, 70, 60, … 45); `?reader=even` has the same names with an even
   slope (60 down to 16). Add `&slow=800` to answer `/analysis` 800 ms late, so the clouds mount
   after the page has rendered.
+- `qc.html?reader=runaway|flat|long#/analysis` are the three count shapes of the
+  no-word-dropped check (GH #265), each 10 tropes and 20 style tags: one leader far ahead,
+  every count within 20% of the largest, and several labels of 30+ characters. The fixtures
+  live in `src/test/cloudShapes.ts`, shared with the unit tests.
 - `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 
@@ -63,7 +70,7 @@ with Undo, including one long title beside the two choices and one beside a stat
 Undo, Undo returns the row to undecided, and a saved book then appears on the To Read tab.
 
 `qc.html?chat=long#/` repeats that conversation to 38 messages (the page scrolls; use it to check
-anything pinned in the thread, such as the message bar with New chat above the phone tab bar) `?chat=short` is two plain messages and `?chat=empty` has none. The
+anything pinned in the thread, such as the message bar with New chat above the phone tab bar) `?chat=short` is two plain messages and `?chat=empty` has none. `?chat=dormant` opens the blank chat that offers to continue a conversation last active yesterday (GH #264; press Continue to load it), and `?chat=expired` the blank chat with nothing to continue. The
 page, not the thread, is the scroll container: scroll with `scrollTo({ top, behavior: 'instant' })`.
 
 The To Read stub **keeps state**: Start reading, Put back, Remove, Undo, Finished and Add a book
@@ -139,6 +146,28 @@ for (const v of views) {
 console.log('CONSOLE_ERRORS', JSON.stringify(errors))
 await browser.close()
 ```
+
+### No word dropped from the word clouds (GH #265)
+
+d3-cloud silently leaves out a word it cannot place, and a screenshot does not show what is
+missing. `frontend/qc-cloud-check.mjs` (committed; Playwright stays uninstalled) loads each
+count shape at 360, 390 and 412 px wide, waits for both clouds to settle, and compares the
+words drawn with the words given (the cloud's `aria-label`), and checks every word lies inside
+the visible svg (a phone cloud is trimmed to its words' height). It exits 1 if any word is
+missing or clipped, and names them.
+
+```bash
+cd frontend
+npm i --no-save playwright && npx playwright install chromium   # once
+npm run dev -- --port 5180 --strictPort                         # another shell
+BASE=http://localhost:5180/qc.html node qc-cloud-check.mjs 5    # 5 loads per shape and width
+```
+
+`WIDTHS=1280` checks a desktop, `SHAPES=heavy,even,tagged` the other readers, and `SIZES=1`
+prints each word's size in rank order (`v` = drawn vertically). Run it after any change to
+`wordCloudLayout.ts`, the cloud's CSS width or the font. The unit tests check the same
+property on a browserless model of d3-cloud (`src/test/cloudPacker.ts`), which is stricter
+than the real layout and is evidence, not proof.
 
 ### Inspect computed styles (debugging a CSS issue)
 

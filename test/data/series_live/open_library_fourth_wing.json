@@ -1,0 +1,296 @@
+{
+ "recorded": "2026-12-24",
+ "asked": {
+  "title": "Fourth Wing (The Empyrean, #1)",
+  "author": "Rebecca Yarros",
+  "format": "ebook"
+ },
+ "responses": [
+  {
+   "url": "/search.json",
+   "params": {
+    "title": "Fourth Wing",
+    "fields": "key,title,subtitle,author_name,first_publish_year,series_key,series_name,series_position",
+    "limit": 10,
+    "author": "Rebecca Yarros"
+   },
+   "status": 200,
+   "body": {
+    "numFound": 7,
+    "docs": [
+     {
+      "key": "/works/OL29226517W",
+      "title": "Fourth Wing",
+      "author_name": [
+       "Rebecca Yarros"
+      ],
+      "first_publish_year": 2023,
+      "series_key": [
+       "OL331363L"
+      ],
+      "series_name": [
+       "The Empyrean"
+      ],
+      "series_position": [
+       "1"
+      ]
+     },
+     {
+      "key": "/works/OL42434087W",
+      "title": "Empyrean Series, 3 Books Collection Set, Fourth Wing, Iron Flame, Onyx Storm, by Rebecca Yarros",
+      "author_name": [
+       "Rebecca Yarros"
+      ],
+      "first_publish_year": 2025
+     },
+     {
+      "key": "/works/OL43724891W",
+      "title": "Fourth Wing (Wing and Claw Collection)",
+      "author_name": [
+       "Rebecca Yarros"
+      ],
+      "first_publish_year": 2025
+     },
+     {
+      "key": "/works/OL45399884W",
+      "title": "Fourth Wing Tarot",
+      "author_name": [
+       "Rebecca Yarros"
+      ]
+     },
+     {
+      "key": "/works/OL45702715W",
+      "title": "Fourth wing",
+      "subtitle": "T.1,5 Chapitres bonus",
+      "author_name": [
+       "Rebecca Yarros"
+      ],
+      "first_publish_year": 2024
+     },
+     {
+      "key": "/works/OL45106194W",
+      "title": "Fourth Wing (Special Edition)",
+      "author_name": [
+       "Rebecca Yarros"
+      ]
+     },
+     {
+      "key": "/works/OL44575865W",
+      "title": "Empyrean Serise, Fourth Wing and Iron Flame. Set of 2 Books",
+      "author_name": [
+       "Rebecca Yarros"
+      ],
+      "first_publish_year": 2023
+     }
+    ]
+   }
+  },
+  {
+   "url": "/works/OL29226517W/editions.json",
+   "params": {
+    "limit": 50
+   },
+   "status": 200,
+   "body": {
+    "size": 15,
+    "entries": [
+     {
+      "publish_date": "may 2023"
+     },
+     {
+      "title": "Τέταρτη πτέρυγα",
+      "languages": [
+       {
+        "key": "/languages/gre"
+       }
+      ],
+      "number_of_pages": 483,
+      "publish_date": "2023",
+      "series": [
+       "The Empyrean"
+      ]
+     },
+     {
+      "title": "Fourth WIng",
+      "isbn_13": [
+       "9781649377371"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Paperback",
+      "number_of_pages": 541,
+      "publish_date": "2024",
+      "series": [
+       "Painted Edges Paperback"
+      ]
+     },
+     {
+      "title": "Fourth Wing",
+      "subtitle": "Flammengeküsst",
+      "isbn_13": [
+       "9783423284127"
+      ],
+      "languages": [
+       {
+        "key": "/languages/ger"
+       }
+      ],
+      "physical_format": "Gebundene Ausgabe",
+      "number_of_pages": 768,
+      "publish_date": "2025"
+     },
+     {
+      "title": "Fourth Wing - The Empyrean #1",
+      "subtitle": "Fly…or die",
+      "isbn_13": [
+       "9781649376169"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Hardcover",
+      "number_of_pages": 518,
+      "publish_date": "2023",
+      "series": [
+       "The Empyrean"
+      ]
+     },
+     {
+      "title": "Alas de Sangre",
+      "subtitle": "Edición Coleccionista Enriquecida y Limitada / Fourth Wing",
+      "isbn_13": [
+       "9786073916240"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "physical_format": "Hardcover",
+      "number_of_pages": 544,
+      "publish_date": "2024"
+     },
+     {
+      "title": "Fourth Wing",
+      "isbn_13": [
+       "9781649374042"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Hardcover",
+      "number_of_pages": 517,
+      "publish_date": "2023",
+      "series": [
+       "The Empyrean (#1)"
+      ]
+     },
+     {
+      "title": "Fourth Wing",
+      "isbn_13": [
+       "9798885799263"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2024"
+     },
+     {
+      "title": "Fourth Wing",
+      "publish_date": "05-02-2023"
+     },
+     {
+      "title": "Alas de Sangre",
+      "isbn_13": [
+       "9786073901802",
+       "9786073902427"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "number_of_pages": 730,
+      "publish_date": "2023",
+      "series": [
+       "Empireo 1"
+      ]
+     },
+     {
+      "title": "Fourth Wing",
+      "isbn_13": [
+       "9781960854117"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2023"
+     },
+     {
+      "title": "Fourth Wing",
+      "isbn_13": [
+       "9780349437019"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 500,
+      "publish_date": "2023"
+     },
+     {
+      "title": "Fourth Wing",
+      "isbn_13": [
+       "9780349436999"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2023"
+     },
+     {
+      "title": "Fourth Wing",
+      "isbn_13": [
+       "9780349437002"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 498,
+      "publish_date": "2023"
+     },
+     {
+      "title": "Fourth Wing",
+      "isbn_13": [
+       "9781649374080"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "ebook",
+      "number_of_pages": 526,
+      "publish_date": "2023"
+     }
+    ]
+   }
+  }
+ ]
+}

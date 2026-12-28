@@ -1,0 +1,87 @@
+# Mid-series reader: has read Will Wight's Cradle volumes 1 to 5 (Unsouled, Soulsmith,
+# Blackflame, Skysworn, Ghostwater). The catalog has no series fields; the order comes from
+# the books' publication years and descriptions, and the catalog holds volume 6 (Underlord)
+# and every later volume through Waybound (12). The right "next book" is Underlord.
+key = "cradle_midseries"
+description = """
+A progression fantasy fan who is five books into Will Wight's Cradle series (Unsouled \
+through Ghostwater, all read in the last five months) and loving it. Before Cradle they read \
+Mistborn, Red Rising and a handful of other progression and cultivation stories. Likes fast \
+pacing, clear power systems and a hero who earns every step up; finds slow, introspective \
+books hard going."""
+likes = ["progression fantasy", "cultivation stories", "clear magic systems", "fast pacing", "underdog heroes"]
+dislikes = ["slow, introspective books"]
+
+[[history]]
+title = "Mistborn"
+author = "Brandon Sanderson"
+rating = 5
+days_ago = 410
+
+[[history]]
+title = "Red Rising"
+author = "Pierce Brown"
+rating = 4
+days_ago = 365
+
+[[history]]
+title = "Sufficiently Advanced Magic"
+author = "Andrew Rowe"
+rating = 4
+days_ago = 300
+format = "audiobook"
+
+[[history]]
+title = "He Who Fights With Monsters"
+author = "Shirtaloon"
+rating = 3
+days_ago = 262
+format = "audiobook"
+
+[[history]]
+title = "Beware of Chicken"
+author = "CasualFarmer"
+rating = 4
+days_ago = 221
+
+[[history]]
+title = "The Shadow of What Was Lost"
+author = "James Islington"
+rating = 3
+days_ago = 183
+
+[[history]]
+title = "Unsouled"
+author = "Will Wight"
+rating = 5
+days_ago = 142
+
+[[history]]
+title = "Soulsmith"
+author = "Will Wight"
+rating = 4
+days_ago = 126
+
+[[history]]
+title = "Blackflame"
+author = "Will Wight"
+rating = 5
+days_ago = 104
+
+[[history]]
+title = "Skysworn"
+author = "Will Wight"
+rating = 4
+days_ago = 79
+
+[[history]]
+title = "Ghostwater"
+author = "Will Wight"
+rating = 5
+days_ago = 51
+
+[[history]]
+title = "The Will of the Many"
+author = "James Islington"
+rating = 5
+days_ago = 22

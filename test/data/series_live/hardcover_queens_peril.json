@@ -1,0 +1,219 @@
+{
+ "recorded": "2026-12-24",
+ "asked": {
+  "title": "Queen's Peril",
+  "author": "E. K. Johnston",
+  "format": "paperback"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "600207",
+         "title": "Queen's Peril",
+         "author_names": [
+          "E. K. Johnston"
+         ],
+         "alternative_titles": [
+          "Queen's Peril"
+         ],
+         "compilation": false,
+         "series_names": [
+          "Star Wars: The Padmé Trilogy",
+          "Star Wars Disney Canon Novel",
+          "Star Wars Canon Books"
+         ],
+         "featured_series_position": 2.0,
+         "users_read_count": 76
+        }
+       },
+       {
+        "document": {
+         "id": "731288",
+         "title": "Queen's Peril",
+         "author_names": [
+          "Darin Kennedy"
+         ],
+         "alternative_titles": [
+          "Queen's Peril"
+         ],
+         "compilation": false,
+         "series_names": [],
+         "users_read_count": 0
+        }
+       },
+       {
+        "document": {
+         "id": "731286",
+         "title": "The Queen's Peril",
+         "author_names": [
+          "Mrs. Hugh Fraser"
+         ],
+         "alternative_titles": [
+          "The Queen's Peril"
+         ],
+         "compilation": false,
+         "series_names": [],
+         "users_read_count": 0
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "Queen's Peril",
+      "description": "When fourteen-year-old Padmé Naberrie wins the election for ",
+      "pages": 276,
+      "release_date": "2020-01-01",
+      "contributions": [
+       {
+        "author": {
+         "name": "E. K. Johnston"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [],
+      "genres": [],
+      "editions": [
+       {
+        "title": "Queen's Peril",
+        "isbn_13": "9781368057141",
+        "edition_format": "Hardcover",
+        "pages": 276,
+        "audio_seconds": null,
+        "release_date": "2020-01-01",
+        "users_count": 46,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Queen's Peril",
+        "isbn_13": "9781368063258",
+        "edition_format": "",
+        "pages": 276,
+        "audio_seconds": null,
+        "release_date": "2020-06-02",
+        "users_count": 11,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Queen's Peril",
+        "isbn_13": "9780593207703",
+        "edition_format": "Audiobook",
+        "pages": null,
+        "audio_seconds": 22260,
+        "release_date": "2020-06-02",
+        "users_count": 3,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Queen's Peril",
+        "isbn_13": "9781368077194",
+        "edition_format": "",
+        "pages": 288,
+        "audio_seconds": null,
+        "release_date": "2020-06-02",
+        "users_count": 0,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       }
+      ],
+      "book_series": [
+       {
+        "position": null,
+        "details": null,
+        "featured": false,
+        "compilation": false,
+        "series": {
+         "id": 6706,
+         "name": "Star Wars Disney Canon Novel",
+         "books_count": 127,
+         "primary_books_count": 1,
+         "is_completed": null,
+         "canonical_id": null,
+         "canonical": null
+        }
+       },
+       {
+        "position": null,
+        "details": null,
+        "featured": false,
+        "compilation": false,
+        "series": {
+         "id": 9148,
+         "name": "Star Wars Canon Books",
+         "books_count": 2,
+         "primary_books_count": 3,
+         "is_completed": null,
+         "canonical_id": 6706,
+         "canonical": {
+          "id": 6706,
+          "name": "Star Wars Disney Canon Novel",
+          "books_count": 127,
+          "primary_books_count": 1,
+          "is_completed": null
+         }
+        }
+       },
+       {
+        "position": 2,
+        "details": "2",
+        "featured": false,
+        "compilation": false,
+        "series": {
+         "id": 31065,
+         "name": "Star Wars: The Padmé Trilogy",
+         "books_count": 3,
+         "primary_books_count": 3,
+         "is_completed": null,
+         "canonical_id": null,
+         "canonical": null
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

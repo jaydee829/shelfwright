@@ -1,0 +1,823 @@
+{
+ "recorded": "2026-12-26",
+ "asked": {
+  "id": 10000
+ },
+ "purpose": "universe list (Enderverse) expected",
+ "hardcover_response": {
+  "data": {
+   "series": [
+    {
+     "id": 10000,
+     "name": "The Enderverse",
+     "books_count": 21,
+     "primary_books_count": 16,
+     "is_completed": null,
+     "canonical_id": null,
+     "state": "active",
+     "book_series": [
+      {
+       "position": 1,
+       "details": "1",
+       "compilation": false,
+       "book": {
+        "id": 158268,
+        "title": "Ender's Game",
+        "users_count": 9588,
+        "book_series": [
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 1059,
+           "name": "Ender's Saga",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 2,
+       "details": "2",
+       "compilation": false,
+       "book": {
+        "id": 196551,
+        "title": "Earth Afire",
+        "users_count": 386,
+        "book_series": [
+         {
+          "position": 14,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10611,
+           "name": "The First Formic War",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 3,
+       "details": "3",
+       "compilation": false,
+       "book": {
+        "id": 362672,
+        "title": "Earth Awakens",
+        "users_count": 341,
+        "book_series": [
+         {
+          "position": 15,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 10611,
+           "name": "The First Formic War",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 4,
+       "details": "4",
+       "compilation": false,
+       "book": {
+        "id": 115691,
+        "title": "The Swarm",
+        "users_count": 258,
+        "book_series": [
+         {
+          "position": 16,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 7935,
+           "name": "The Second Formic War",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 5,
+       "details": "5",
+       "compilation": false,
+       "book": {
+        "id": 491673,
+        "title": "The Hive",
+        "users_count": 195,
+        "book_series": [
+         {
+          "position": 17,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 7935,
+           "name": "The Second Formic War",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 5.5,
+       "details": "5.5, 5.6, 11.5",
+       "compilation": false,
+       "book": {
+        "id": 341379,
+        "title": "First Meetings in Ender's Universe",
+        "users_count": 378,
+        "book_series": [
+         {
+          "position": 0.5,
+          "compilation": false,
+          "series": {
+           "id": 1059,
+           "name": "Ender's Saga",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5.5,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": null,
+          "compilation": false,
+          "series": {
+           "id": 10619,
+           "name": "Ender's Saga short stories",
+           "primary_books_count": 14,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 6.5,
+       "details": "6.5",
+       "compilation": false,
+       "book": {
+        "id": 310748,
+        "title": "A War of Gifts: An Ender Battle School Story",
+        "users_count": 422,
+        "book_series": [
+         {
+          "position": 1.1,
+          "compilation": false,
+          "series": {
+           "id": 1059,
+           "name": "Ender's Saga",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 10,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6.5,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 7,
+       "details": "7",
+       "compilation": false,
+       "book": {
+        "id": 264175,
+        "title": "Ender's Shadow",
+        "users_count": 1666,
+        "book_series": [
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 1051,
+           "name": "The Shadow Series",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 8,
+       "details": "8",
+       "compilation": false,
+       "book": {
+        "id": 123427,
+        "title": "Shadow of the Hegemon",
+        "users_count": 1012,
+        "book_series": [
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 1051,
+           "name": "The Shadow Series",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 9,
+       "details": "9",
+       "compilation": false,
+       "book": {
+        "id": 427351,
+        "title": "Shadow Puppets",
+        "users_count": 867,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 1051,
+           "name": "The Shadow Series",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 9,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 10,
+       "details": "10",
+       "compilation": false,
+       "book": {
+        "id": 329688,
+        "title": "Shadow of the Giant",
+        "users_count": 797,
+        "book_series": [
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 1051,
+           "name": "The Shadow Series",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 9,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 10,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 11,
+       "details": "11",
+       "compilation": false,
+       "book": {
+        "id": 312,
+        "title": "Ender in Exile",
+        "users_count": 919,
+        "book_series": [
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 1059,
+           "name": "Ender's Saga",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 11,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 11,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 12,
+       "details": "12",
+       "compilation": false,
+       "book": {
+        "id": 50772,
+        "title": "Speaker for the Dead",
+        "users_count": 3079,
+        "book_series": [
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 1059,
+           "name": "Ender's Saga",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 12,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 13,
+       "details": "13",
+       "compilation": false,
+       "book": {
+        "id": 9743,
+        "title": "Xenocide",
+        "users_count": 1979,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 1059,
+           "name": "Ender's Saga",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 13,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 14,
+       "details": "14",
+       "compilation": false,
+       "book": {
+        "id": 136580,
+        "title": "Children of the Mind",
+        "users_count": 1545,
+        "book_series": [
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 1059,
+           "name": "Ender's Saga",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 14,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 15,
+       "details": "15",
+       "compilation": false,
+       "book": {
+        "id": 434290,
+        "title": "Shadows in Flight",
+        "users_count": 500,
+        "book_series": [
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 1051,
+           "name": "The Shadow Series",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 12,
+          "compilation": false,
+          "series": {
+           "id": 5616,
+           "name": "Enderverse:  Publication Order",
+           "primary_books_count": 17,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 15,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 16,
+       "details": "16",
+       "compilation": false,
+       "book": {
+        "id": 434225,
+        "title": "The Last Shadow",
+        "users_count": 475,
+        "book_series": [
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 1051,
+           "name": "The Shadow Series",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 1059,
+           "name": "Ender's Saga",
+           "primary_books_count": 6,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 16,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": null,
+       "details": null,
+       "compilation": false,
+       "book": {
+        "id": 494478,
+        "title": "Ender's World: Fresh Perspectives on the SF Classic Ender's Game",
+        "users_count": 33,
+        "book_series": [
+         {
+          "position": null,
+          "compilation": false,
+          "series": {
+           "id": 10000,
+           "name": "The Enderverse",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

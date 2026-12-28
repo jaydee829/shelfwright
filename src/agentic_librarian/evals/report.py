@@ -1,0 +1,1016 @@
+"""Summarise eval runs: pass rates per scorer and per tag, spread across repeats, cost and speed.
+
+``summarise`` reads each MLflow run back (one run per repeat, as ``suite.run_suite`` logs
+them): for every trace of the run, the case (the ``case`` expectation), the record (the
+root span's outputs) and each scorer's feedback. ``summarise_repeats`` does the counting
+on what was read, and ``to_markdown`` writes it down.
+
+Counting rules: a scorer value of True passes and False fails; None is "not checkable"; a
+feedback carrying an error is a "scorer error", never a pass or a fail; a number (a rate
+scorer) is averaged. The pass rate is passes over checkable (passes plus fails) and is
+None, shown as "n/a", when nothing was checkable. The spread is the lowest and highest
+per-repeat pass rate.
+
+Where the scores come from: code scorers' feedback, and a judge's feedback only when it
+counts (``verdicts``: the current rubric version and file, the pinned judge model, the latest
+of several). The owner's own feedback (``HUMAN``) is never a score; it is read as labels and
+set against the judge's verdicts as an agreement measure (``labels``).
+
+The real readers' cases count in every total, but the markdown names no title, author,
+work id or case id of theirs.
+
+Like ``suite.py`` this module imports MLflow only inside ``summarise``.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from itertools import combinations
+from pathlib import Path
+from typing import Any
+
+from agentic_librarian.core.search_log import is_rerouted
+from agentic_librarian.evals import constants
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.config import Prices, errored_message_steps, load_prices, text_sha256
+from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.evidence import EVIDENCE_SPAN
+from agentic_librarian.evals.labels import Agreement, agreement_by_name
+from agentic_librarian.evals.records import CaseRecord
+from agentic_librarian.evals.rubrics import applies_to_case
+from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
+from agentic_librarian.evals.verdicts import (
+    FEEDBACK_PREFIX,
+    JudgeContext,
+    label_is_stale,
+    label_value,
+    latest_human,
+    read_judge_feedback,
+)
+
+REAL_READERS = frozenset(constants.REAL_READERS)
+GENERIC_TAG = "generic"
+CASE_EXPECTATION = "case"
+# suite.run_suite logs prompt.<name>.version and prompt.<name>.sha256 for each chat prompt.
+PROMPT_PARAM_PREFIX = "prompt."
+PROMPT_DIGEST_WIDTH = 12
+DEFAULT_PRICES = constants.DEFAULT_PRICES
+# Run metrics suite.run_suite logs per repeat; older runs lack them, which reads as zero.
+CALLS_NOT_TRACED = "steps_calls_not_traced"
+FAILED_BEFORE_CALL = "steps_failed_before_model_call"
+# The root agent's name in the turn records (ModelCall.agent).
+LIBRARIAN_AGENT = "Librarian"
+
+# More than this share of a repeat's message steps errored: a warning in the summary...
+ERROR_WARN_SHARE = 0.1
+# ...and more than this share makes `librarian-eval report` exit non-zero.
+ERROR_FAIL_SHARE = 0.2
+NOT_RUN = "not_run"
+
+# cost_and_speed's totals; every other measure it returns is a per-step average.
+_TOTAL_MEASURES = (
+    "message_steps",
+    "explorer_calls_without_search_count",
+    "unpriced_model_calls",
+    "rerouted_model_calls",
+)
+
+
+@dataclass(frozen=True)
+class CaseResult:
+    """One case in one repeat, as read back.
+
+    Attributes:
+        case: The case.
+        record: What it did; None when the case produced no record.
+        scores: Each scorer's value (True, False, a rate, or None when not checkable).
+        errors: Scorers that raised instead of scoring.
+        rationales: Each scorer's rationale.
+        labels: The owner's latest label per feedback name (HUMAN feedback): True for yes,
+            False for no, None for cannot tell, any other text as written. Never a score.
+        uncounted_judges: Judge feedback names whose feedback counts for nothing (another
+            rubric version, rubric file or judge model, a name no rubric has, or the rubric
+            files could not be loaded).
+        stale_labels: Label names (in ``labels``) made before the earliest counting verdict
+            they would be compared with: never compared (see ``verdicts``).
+        trace_id: The case's trace.
+        judge_applicable: Judge feedback names (``judge.<rubric>``) of the current rubrics
+            that apply to this case (``rubrics.applies_to_case``); empty without the rubric
+            files.
+        evidence: The outputs of the trace's ``review_evidence`` span (``evidence``), written
+            when the case ran; None for a trace without one or one read without its spans.
+    """
+
+    # Out of the repr: these hold conversation text, a reader's profile or the judge's reasons,
+    # and a stray %r or assertion message would carry them into output or a log.
+    case: Case = field(repr=False)
+    record: CaseRecord | None = field(repr=False)
+    scores: Mapping[str, bool | float | None]
+    errors: frozenset[str] = frozenset()
+    rationales: Mapping[str, str] = field(default_factory=dict, repr=False)
+    labels: Mapping[str, bool | str | None] = field(default_factory=dict)
+    uncounted_judges: frozenset[str] = frozenset()
+    trace_id: str = ""
+    stale_labels: frozenset[str] = frozenset()
+    judge_applicable: frozenset[str] = frozenset()
+    evidence: Mapping[str, Any] | None = field(default=None, repr=False)
+
+    def has_verdict(self, name: str) -> bool:
+        """Whether a counting verdict of judge ``name`` is on this trace (cannot tell included; an error is none)."""
+        return name in self.scores and name not in self.errors
+
+
+@dataclass(frozen=True)
+class RepeatResult:
+    """One MLflow run: one repeat of every case.
+
+    Attributes:
+        run_id: The MLflow run id.
+        params: The run's parameters (configuration, models, revision, snapshot, ...).
+        metrics: The run's metrics (``measured_usd``).
+        cases: Each case's result.
+        judges_unavailable: Judge feedback was found but the rubric files were not given, so
+            none of it was read.
+        experiment_id: The run's experiment ("" when unknown).
+    """
+
+    run_id: str
+    params: Mapping[str, str]
+    metrics: Mapping[str, float]
+    cases: tuple[CaseResult, ...]
+    judges_unavailable: bool = False
+    experiment_id: str = ""
+
+
+@dataclass(frozen=True)
+class Tally:
+    """One scorer's results over a set of cases and repeats.
+
+    Attributes:
+        passed: Results that passed.
+        failed: Results that failed.
+        not_checkable: Results that could not be checked.
+        scorer_errors: Results where the scorer raised.
+        values: The values of a rate scorer.
+        repeat_rates: The pass rate of each repeat (None when nothing was checkable in it).
+    """
+
+    passed: int = 0
+    failed: int = 0
+    not_checkable: int = 0
+    scorer_errors: int = 0
+    values: tuple[float, ...] = ()
+    repeat_rates: tuple[float | None, ...] = ()
+
+    @property
+    def pass_rate(self) -> float | None:
+        """Passes over checkable results; None when nothing was checkable."""
+        checkable = self.passed + self.failed
+        return self.passed / checkable if checkable else None
+
+    @property
+    def spread(self) -> tuple[float, float] | None:
+        """The lowest and highest per-repeat pass rate; None when no repeat had one."""
+        rates = [r for r in self.repeat_rates if r is not None]
+        return (min(rates), max(rates)) if rates else None
+
+    @property
+    def mean(self) -> float | None:
+        """The mean of a rate scorer's values; None when there are none."""
+        return sum(self.values) / len(self.values) if self.values else None
+
+
+@dataclass(frozen=True)
+class Failure:
+    """One failed scorer on one case in one repeat."""
+
+    repeat: int
+    case_id: str
+    reader: str
+    scorer: str
+    rationale: str
+
+
+@dataclass(frozen=True)
+class RunSummary:
+    """What a set of repeats measured.
+
+    Attributes:
+        run_ids: The MLflow runs, in the order given.
+        params: Each run's parameters.
+        scorers: Each scorer's tally over every case.
+        by_tag: Per tag, each scorer's tally over the cases carrying the tag.
+        measures: Cost and speed per message step over every record (``cost_and_speed``),
+            weighted by message steps; ``message_steps`` and ``explorer_calls_without_search_count`` are totals.
+        measured_usd: The runs' ``measured_usd`` metrics added up.
+        steps_calls_not_traced: Message steps whose turn ran but whose model calls the trace
+            did not capture, over every run (a missing metric counts as zero).
+        steps_failed_before_model_call: Message steps whose turn failed before its first model
+            request, over every run (a missing metric counts as zero).
+        persona_overlap: Mean Jaccard overlap of presented work ids between cases of different
+            personas sending the same messages, on cases tagged ``generic``, within a repeat;
+            lower is more customized. None without such a pair.
+        overlap_pairs: The pairs that mean is over.
+        failures: Every failed result.
+        cases_read: How many cases (traces) were read back from each run, in run order.
+        warnings: Things that make the numbers suspect, e.g. repeats of one configuration
+            that read different numbers of cases, many errored steps, a rerouted model call,
+            or a prices file unlike the one the runs were priced with.
+        errors: Each repeat's errored message steps.
+        answering_models: Per agent, the distinct model versions that answered (the
+            requested model where the response named none).
+        rerouted_calls: Model calls answered by another model than the one requested.
+        chained_librarian_turns: Per run, the turns whose first Librarian request continued
+            the previous turn's interaction (``chained_librarian_turns``); all zero when the
+            switch is off.
+        model_calls_without_usage: Per run, model calls that recorded zero input tokens
+            (``model_calls_without_usage``): usage missing, priced at $0.
+        token_totals: Over the calls whose response gave a total token count: how many, their
+            input plus output tokens, and the total as recorded by ADK (reported by the API, or
+            on the Interactions path filled in by ADK as input plus output when the API omits it).
+        librarian_token_totals: The same over the Librarian's calls only: the Interactions path
+            is the Librarian's alone, and the specialists' calls would dilute a discrepancy.
+        agreement: Per judge feedback name (``judge.<rubric>``), how far the judge agrees with
+            the owner's labels.
+        agreement_scope: ``"experiment"`` when ``agreement`` counts every labelled trace of the
+            runs' experiment (trust is a property of the rubric, not of one run), else ``"runs"``.
+        judge_coverage: Per judge feedback name, (case traces with a counting verdict, case
+            traces it applies to), over the traces it applies to (``judge_coverage``).
+    """
+
+    run_ids: tuple[str, ...]
+    params: tuple[Mapping[str, str], ...]
+    scorers: dict[str, Tally]
+    by_tag: dict[str, dict[str, Tally]]
+    measures: dict[str, float]
+    measured_usd: float
+    steps_calls_not_traced: int
+    steps_failed_before_model_call: int
+    persona_overlap: float | None
+    overlap_pairs: int
+    failures: tuple[Failure, ...]
+    cases_read: tuple[int, ...] = ()
+    warnings: tuple[str, ...] = ()
+    errors: tuple[RepeatErrors, ...] = ()
+    answering_models: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    rerouted_calls: int = 0
+    chained_librarian_turns: tuple[int, ...] = ()
+    model_calls_without_usage: tuple[int, ...] = ()
+    token_totals: tuple[int, int, int] = (0, 0, 0)
+    librarian_token_totals: tuple[int, int, int] = (0, 0, 0)
+    agreement: dict[str, Agreement] = field(default_factory=dict)
+    agreement_scope: str = "runs"
+    judge_coverage: dict[str, tuple[int, int]] = field(default_factory=dict)
+
+    @property
+    def too_many_errors(self) -> bool:
+        """Whether any repeat had more than ``ERROR_FAIL_SHARE`` of its message steps errored."""
+        return any(e.share > ERROR_FAIL_SHARE for e in self.errors)
+
+
+@dataclass(frozen=True)
+class RepeatErrors:
+    """The errored message steps of one repeat, read from its records.
+
+    Attributes:
+        run_id: The MLflow run.
+        message_steps: The message steps its cases script.
+        by_kind: Errored message steps per ``records.error_kind_of`` kind; a scripted step
+            missing from its record, or a case with no record, counts as ``not_run``.
+        errored_cases: Cases with at least one errored message step.
+    """
+
+    run_id: str
+    message_steps: int
+    by_kind: dict[str, int]
+    errored_cases: int
+
+    @property
+    def share(self) -> float:
+        """Errored over scripted message steps; 0 when there are none."""
+        return sum(self.by_kind.values()) / self.message_steps if self.message_steps else 0.0
+
+
+class EmptyRunError(LookupError):
+    """A run gave back no case: wrong run id, wrong tracking store, or traces not written."""
+
+
+# --- counting ---------------------------------------------------------------------------------
+
+
+@dataclass
+class _Counts:
+    passed: int = 0
+    failed: int = 0
+    not_checkable: int = 0
+    scorer_errors: int = 0
+    values: list[float] = field(default_factory=list)
+
+    def add(self, value: bool | float | None, errored: bool) -> None:
+        if errored:
+            self.scorer_errors += 1
+        elif value is None:
+            self.not_checkable += 1
+        elif isinstance(value, bool):
+            if value:
+                self.passed += 1
+            else:
+                self.failed += 1
+        else:
+            self.values.append(float(value))
+
+
+def _scorer_names(results: Iterable[CaseResult]) -> list[str]:
+    seen = {name for r in results for name in (*r.scores, *r.errors)}
+    known = [name for name in SCORER_FUNCTIONS if name in seen]
+    return known + sorted(seen - set(known))
+
+
+def _tallies(repeats: Sequence[Sequence[CaseResult]]) -> dict[str, Tally]:
+    names = _scorer_names(r for repeat in repeats for r in repeat)
+    tallies: dict[str, Tally] = {}
+    for name in names:
+        per_repeat: list[_Counts] = []
+        for repeat in repeats:
+            counts = _Counts()
+            for result in repeat:
+                if name in result.scores or name in result.errors:
+                    counts.add(result.scores.get(name), name in result.errors)
+            per_repeat.append(counts)
+        tallies[name] = Tally(
+            passed=sum(c.passed for c in per_repeat),
+            failed=sum(c.failed for c in per_repeat),
+            not_checkable=sum(c.not_checkable for c in per_repeat),
+            scorer_errors=sum(c.scorer_errors for c in per_repeat),
+            values=tuple(v for c in per_repeat for v in c.values),
+            repeat_rates=tuple(c.passed / (c.passed + c.failed) if c.passed + c.failed else None for c in per_repeat),
+        )
+    return tallies
+
+
+def _presented(record: CaseRecord | None) -> frozenset[str]:
+    if record is None:
+        return frozenset()
+    return frozenset(pick.work_id for step in record.steps for pick in step.picks)
+
+
+def _overlaps(repeat: Sequence[CaseResult]) -> list[float]:
+    """Jaccard overlaps of generic cases with the same messages and different readers."""
+    groups: dict[tuple[str, ...], list[CaseResult]] = defaultdict(list)
+    for result in repeat:
+        if GENERIC_TAG in result.case.tags and result.record is not None:
+            messages = tuple(step.say for step in result.case.steps if step.say is not None)
+            groups[messages].append(result)
+    overlaps: list[float] = []
+    for group in groups.values():
+        for one, other in combinations(group, 2):
+            if one.case.reader == other.case.reader:
+                continue
+            a, b = _presented(one.record), _presented(other.record)
+            if a | b:
+                overlaps.append(len(a & b) / len(a | b))
+    return overlaps
+
+
+# Why an applicable trace can lack a verdict: "applicable" is read from the stored case alone,
+# so some traces counted here can never be judged, and re-judging cannot fill them.
+MISSING_VERDICT_REASONS = (
+    "A trace can lack a verdict because the judge pass has not reached it (a pass stopped early, or run"
+    " with --cases or on other runs), or because it can never get one: every step the rubric applies to"
+    " errored, the reader's profile is empty for a rubric that needs it, or real readers are set to none."
+    " When `librarian-eval judge` on these runs plans 0 judge calls, nothing more can be judged."
+)
+
+
+def judge_coverage(results: Iterable[CaseResult]) -> dict[str, tuple[int, int]]:
+    """Per judge, how many of the case traces it applies to carry a counting verdict.
+
+    A trace counts toward a judge when ``CaseResult.judge_applicable`` names it; a cannot-tell
+    verdict is a verdict, an error feedback is not. A pass stopped early, run with ``--cases``
+    or on some runs only leaves traces without one.
+
+    Args:
+        results: Case results read with the judge context.
+
+    Returns:
+        ``judge.<rubric>`` to (traces with a counting verdict, applicable traces), in name order.
+    """
+    found: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for result in results:
+        for name in result.judge_applicable:
+            found[name][1] += 1
+            found[name][0] += result.has_verdict(name)
+    return {name: (judged, applicable) for name, (judged, applicable) in sorted(found.items())}
+
+
+def _measures(records: Iterable[CaseRecord], prices: Prices) -> dict[str, float]:
+    sums: dict[str, float] = defaultdict(float)
+    for record in records:
+        measures = cost_and_speed(record, prices)
+        steps = measures.get("message_steps", 0.0)
+        for key, value in measures.items():
+            sums[key] += value if key in _TOTAL_MEASURES else value * steps
+    steps = sums.get("message_steps", 0.0)
+    if not steps:
+        return {}
+    return {key: value if key in _TOTAL_MEASURES else value / steps for key, value in sums.items()}
+
+
+def _case_count_warnings(repeats: Sequence[RepeatResult]) -> tuple[str, ...]:
+    """Repeats of one configuration and case set should read the same number of cases."""
+    groups: dict[tuple[str, str], list[RepeatResult]] = defaultdict(list)
+    for repeat in repeats:
+        key = (str(repeat.params.get("config.name", "")), str(repeat.params.get("case_set_hash", "")))
+        groups[key].append(repeat)
+    warnings = []
+    for (name, _hash), group in groups.items():
+        if len({len(r.cases) for r in group}) > 1:
+            counts = ", ".join(f"{r.run_id}: {len(r.cases)}" for r in group)
+            warnings.append(
+                f"repeats of configuration {name or '(unnamed)'} read different numbers of cases ({counts});"
+                " compare their rates with care"
+            )
+    return tuple(warnings)
+
+
+def _repeat_errors(repeat: RepeatResult) -> RepeatErrors:
+    by_kind: Counter[str] = Counter()
+    steps = errored = 0
+    for result in repeat.cases:
+        scripted = sum(1 for step in result.case.steps if step.say is not None)
+        steps += scripted
+        counts = errored_message_steps(result.record, result.case) if result.record else Counter({NOT_RUN: scripted})
+        by_kind += counts
+        errored += bool(counts)
+    return RepeatErrors(repeat.run_id, steps, dict(by_kind), errored)
+
+
+def _answering_models(records: Iterable[CaseRecord]) -> tuple[dict[str, tuple[str, ...]], int]:
+    models: dict[str, set[str]] = defaultdict(set)
+    rerouted = 0
+    for record in records:
+        for step in record.steps:
+            for call in step.model_calls:
+                models[call.agent or "(unknown agent)"].add(call.model_version or call.model or "(unnamed)")
+                rerouted += bool(call.model and call.model_version and is_rerouted(call.model, call.model_version))
+    return {agent: tuple(sorted(names)) for agent, names in sorted(models.items())}, rerouted
+
+
+def chained_librarian_turns(record: CaseRecord) -> int:
+    """The case's Librarian turns whose first request continued the previous turn's interaction.
+
+    Counted from the stored model calls only, so it also reads old records (0 there). A message
+    step after the case's first counts when its FIRST Librarian model call carried a previous
+    interaction id (``ModelCall.previous_interaction_id``, what the request was sent with)
+    equal to the newest interaction id the Librarian's calls returned in the message step
+    before it. Ids coming back alone prove nothing: with the switch on every response carries
+    one, so a broken store or seeding would still return ids on every turn. A stale id (from an
+    earlier turn) does not count either.
+
+    Args:
+        record: The case record.
+
+    Returns:
+        The number of chained turns.
+    """
+    chained = 0
+    previous_newest: str | None = None
+    for step in record.steps:
+        if step.kind != "message":
+            continue
+        librarian = [call for call in step.model_calls if call.agent == LIBRARIAN_AGENT]
+        if previous_newest is not None and librarian and librarian[0].previous_interaction_id == previous_newest:
+            chained += 1
+        returned = [call.interaction_id for call in librarian if call.interaction_id]
+        previous_newest = returned[-1] if returned else None
+    return chained
+
+
+def model_calls_without_usage(record: CaseRecord) -> int:
+    """The case's model calls that recorded zero input tokens.
+
+    Every model call sends a prompt, so zero input tokens means the usage was missing from
+    the response or the span, not a free call. Such a call is priced at $0 like any other
+    (pricing is unchanged); this count is what tells a configuration that looks cheap from
+    one whose usage was not recorded.
+
+    Args:
+        record: The case record.
+
+    Returns:
+        The number of such calls.
+    """
+    return sum(1 for step in record.steps for call in step.model_calls if call.input_tokens == 0)
+
+
+def _token_totals(records: Iterable[CaseRecord], agent: str | None = None) -> tuple[int, int, int]:
+    """Over the calls (of ``agent``, or every agent) whose response gave a total:
+    (calls, input + output, the total as recorded).
+
+    The recorded total is the API's, except that on the Interactions path ADK 2.14.1 fills it in
+    as input plus output when the API omits it (``models/interactions_utils.py``
+    ``_build_usage_metadata``), so a match there can be ADK's own sum.
+    """
+    calls = summed = total = 0
+    for record in records:
+        for step in record.steps:
+            for call in step.model_calls:
+                if call.total_tokens is not None and (agent is None or call.agent == agent):
+                    calls += 1
+                    summed += call.input_tokens + call.output_tokens
+                    total += call.total_tokens
+    return calls, summed, total
+
+
+def _measured_warnings(
+    errors: Sequence[RepeatErrors], rerouted: int, repeats: Sequence[RepeatResult], prices_sha256: str | None
+) -> list[str]:
+    warnings = [
+        f"run {e.run_id}: {e.share:.1%} of its message steps errored ({sum(e.by_kind.values())} of"
+        f" {e.message_steps}); its rates are over the rest"
+        for e in errors
+        if e.share > ERROR_WARN_SHARE
+    ]
+    if rerouted:
+        warnings.append(
+            f"{rerouted} model calls were rerouted to another model than the one requested (see the answering"
+            " models); they were priced at the model that answered"
+        )
+    if prices_sha256 is not None:
+        stale = [r.run_id for r in repeats if r.params.get("prices_sha256") not in (None, prices_sha256)]
+        if stale:
+            warnings.append(
+                f"the prices file used here differs from the one run(s) {', '.join(stale)} were priced with;"
+                " cost measures here and measured_usd there use different prices"
+            )
+    return warnings
+
+
+def _judge_warnings(repeats: Sequence[RepeatResult]) -> list[str]:
+    warnings = []
+    unread = [r.run_id for r in repeats if r.judges_unavailable]
+    if unread:
+        warnings.append(
+            f"run(s) {', '.join(unread)} carry judge verdicts, but the rubric files could not be loaded, so their"
+            " version cannot be checked; the judge columns are left out"
+        )
+    counted = sum(len(result.uncounted_judges) for r in repeats if not r.judges_unavailable for result in r.cases)
+    if counted:
+        warnings.append(
+            f"{counted} judge feedbacks were not counted: written under another rubric version, rubric file or"
+            " judge model than the current ones, under a name no rubric has, or by something other than the judge"
+            " (they stay on their traces)"
+        )
+    return warnings
+
+
+def skipped_traces_line(count: int) -> str:
+    """What the report and ``agreement`` say about experiment traces ``read_experiment`` skipped."""
+    return (
+        f"{count} traces in this experiment could not be read as eval cases (any owner labels on them are not counted)"
+    )
+
+
+def summarise_repeats(
+    repeats: Sequence[RepeatResult],
+    prices: Prices,
+    *,
+    prices_sha256: str | None = None,
+    experiment_agreement: Mapping[str, Agreement] | None = None,
+    skipped_traces: int = 0,
+) -> RunSummary:
+    """Count what a set of repeats measured (the pure half of ``summarise``).
+
+    Args:
+        repeats: One result per MLflow run.
+        prices: Token and search prices for the cost measures.
+        prices_sha256: The sha256 of the prices file ``prices`` came from, to compare with
+            each run's ``prices_sha256`` parameter; None to skip the comparison.
+        experiment_agreement: Agreement over every labelled trace of the runs' experiment
+            (``experiment_agreement()``); None counts the labels on these runs only.
+        skipped_traces: Traces of that experiment the agreement read could not read (warned).
+
+    Returns:
+        The summary.
+
+    Raises:
+        EmptyRunError: If a run has no case, naming the first such run.
+    """
+    for repeat in repeats:
+        if not repeat.cases:
+            raise EmptyRunError(f"run {repeat.run_id} has no case traces: check the run id and MLFLOW_TRACKING_URI")
+    cases = [repeat.cases for repeat in repeats]
+    tags = sorted({tag for repeat in cases for result in repeat for tag in result.case.tags})
+    by_tag = {tag: _tallies([[r for r in repeat if tag in r.case.tags] for repeat in cases]) for tag in tags}
+    overlaps = [value for repeat in cases for value in _overlaps(repeat)]
+    failures = tuple(
+        Failure(number, result.case.id, result.case.reader, name, result.rationales.get(name, ""))
+        for number, repeat in enumerate(cases, start=1)
+        for result in repeat
+        for name, value in result.scores.items()
+        if value is False and name not in result.errors
+    )
+    errors = tuple(_repeat_errors(repeat) for repeat in repeats)
+    records = [r.record for repeat in cases for r in repeat if r.record is not None]
+    answering, rerouted = _answering_models(records)
+    return RunSummary(
+        run_ids=tuple(repeat.run_id for repeat in repeats),
+        params=tuple(repeat.params for repeat in repeats),
+        scorers=_tallies(cases),
+        by_tag=by_tag,
+        measures=_measures((r.record for repeat in cases for r in repeat if r.record is not None), prices),
+        measured_usd=sum(float(repeat.metrics.get("measured_usd", 0.0)) for repeat in repeats),
+        steps_calls_not_traced=sum(int(repeat.metrics.get(CALLS_NOT_TRACED, 0)) for repeat in repeats),
+        steps_failed_before_model_call=sum(int(repeat.metrics.get(FAILED_BEFORE_CALL, 0)) for repeat in repeats),
+        persona_overlap=sum(overlaps) / len(overlaps) if overlaps else None,
+        overlap_pairs=len(overlaps),
+        failures=failures,
+        cases_read=tuple(len(repeat.cases) for repeat in repeats),
+        warnings=(
+            *_case_count_warnings(repeats),
+            *_measured_warnings(errors, rerouted, repeats, prices_sha256),
+            *_judge_warnings(repeats),
+            *([skipped_traces_line(skipped_traces)] if skipped_traces else []),
+        ),
+        errors=errors,
+        answering_models=answering,
+        rerouted_calls=rerouted,
+        chained_librarian_turns=tuple(
+            sum(chained_librarian_turns(r.record) for r in repeat if r.record is not None) for repeat in cases
+        ),
+        model_calls_without_usage=tuple(
+            sum(model_calls_without_usage(r.record) for r in repeat if r.record is not None) for repeat in cases
+        ),
+        token_totals=_token_totals(records),
+        librarian_token_totals=_token_totals(records, LIBRARIAN_AGENT),
+        agreement=dict(experiment_agreement)
+        if experiment_agreement is not None
+        else agreement_by_name([r for repeat in cases for r in repeat]),
+        agreement_scope="runs" if experiment_agreement is None else "experiment",
+        judge_coverage=judge_coverage(r for repeat in cases for r in repeat),
+    )
+
+
+# --- reading MLflow ---------------------------------------------------------------------------
+
+
+def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
+    """One trace's case, record, scores, labels and judge feedback (see ``verdicts`` for what counts)."""
+    expectation = trace.search_assessments(CASE_EXPECTATION, type="expectation")
+    if not expectation:
+        raise EvalInputError(f"trace {trace.info.trace_id} has no {CASE_EXPECTATION!r} expectation")
+    case = Case.model_validate(expectation[0].expectation.value)
+    root = next((span for span in trace.data.spans if span.parent_id is None), None)
+    outputs = root.outputs if root is not None else None
+    record = CaseRecord.from_dict(outputs) if isinstance(outputs, Mapping) else None
+    evidence = next(
+        (s.outputs for s in trace.data.spans if s.name == EVIDENCE_SPAN and isinstance(s.outputs, Mapping)), None
+    )
+    scores: dict[str, bool | float | None] = {}
+    errors: set[str] = set()
+    rationales: dict[str, str] = {}
+    feedbacks = trace.search_assessments(type="feedback")
+    misnamed: set[str] = set()
+    for feedback in feedbacks:
+        # HUMAN feedback is a label and LLM_JUDGE feedback goes through the trust rule: neither
+        # may write a score here, whatever it is named.
+        source_type = str(feedback.source.source_type)
+        if source_type in ("HUMAN", "LLM_JUDGE"):
+            continue
+        if feedback.name.startswith(FEEDBACK_PREFIX):
+            # Only the judge pass writes judge.<rubric>; another source must not bypass the trust rule.
+            misnamed.add(feedback.name)
+            continue
+        if feedback.feedback.error is not None:
+            errors.add(feedback.name)
+        scores[feedback.name] = feedback.feedback.value
+        rationales[feedback.name] = feedback.rationale or ""
+    reading = read_judge_feedback(feedbacks, judge)
+    for name, verdict in reading.verdicts.items():
+        scores[name] = verdict.feedback.value
+        rationales[name] = verdict.rationale or ""
+    for name in reading.errors:
+        scores[name] = None
+        rationales[name] = ""
+    errors |= reading.errors
+    humans = latest_human(feedbacks)
+    labels = {name: label_value(human.feedback.value) for name, human in humans.items()}
+    stale = {name for name, human in humans.items() if label_is_stale(human, reading.first_judged.get(name))}
+    applicable = (
+        frozenset()
+        if judge is None
+        else frozenset(
+            FEEDBACK_PREFIX + name for name, rubric in judge.rubrics.items() if applies_to_case(rubric, case)
+        )
+    )
+    return CaseResult(
+        case=case,
+        record=record,
+        scores=scores,
+        errors=frozenset(errors),
+        rationales=rationales,
+        labels=labels,
+        uncounted_judges=reading.uncounted | misnamed,
+        trace_id=trace.info.trace_id,
+        stale_labels=frozenset(stale),
+        judge_applicable=applicable,
+        evidence=evidence,
+    )
+
+
+def read_experiment(experiment_id: str, judge: JudgeContext | None) -> tuple[list[CaseResult], int]:
+    """Every case trace of an experiment, read for its assessments only.
+
+    The traces are listed without their spans (``include_spans=False``), as the judge pass
+    plans: only the feedback and the ``case`` expectation are needed, so no record is read
+    and ``CaseResult.record`` is None. Unlike the per-run read, this one is never fatal: an
+    experiment keeps old traces, and a trace with no ``case`` expectation, or one that no longer
+    validates as a ``Case`` (the suite changed since), is skipped and counted. It still parses
+    the case, because ``CaseResult`` carries one; skipping is the price of that, and only what
+    cannot be read is skipped.
+
+    Args:
+        experiment_id: The MLflow experiment id.
+        judge: The current rubrics and judge model.
+
+    Returns:
+        One result per readable case trace, and how many traces were skipped.
+    """
+    import mlflow
+    from pydantic import ValidationError
+
+    traces = mlflow.search_traces(locations=[experiment_id], return_type="list", include_spans=False)
+    results: list[CaseResult] = []
+    skipped = 0
+    for trace in traces:
+        try:
+            results.append(_case_result(trace, judge))
+        except (EvalInputError, ValidationError):
+            skipped += 1
+    return results, skipped
+
+
+def experiment_agreement(
+    repeats: Sequence[RepeatResult], judge: JudgeContext | None
+) -> tuple[dict[str, Agreement], int] | None:
+    """Agreement of each judge with the owner over the whole experiment of the runs.
+
+    A judge's trust belongs to the rubric, so labels made on an earlier run count for a later
+    one in the same experiment. Reads nothing (returns None) when the runs hold no judge score,
+    when the rubric files are unavailable or when no run's experiment is known; a judge-free
+    report is therefore unchanged.
+
+    Args:
+        repeats: The runs read.
+        judge: The current rubrics and judge model.
+
+    Returns:
+        ``judge.<rubric>`` to its agreement and the number of traces skipped as unreadable
+        (``read_experiment``), or None.
+    """
+    judged = any(name.startswith(FEEDBACK_PREFIX) for r in repeats for c in r.cases for name in (*c.scores, *c.errors))
+    experiments = sorted({r.experiment_id for r in repeats if r.experiment_id})
+    if judge is None or not judged or not experiments:
+        return None
+    read = [read_experiment(experiment, judge) for experiment in experiments]
+    return agreement_by_name([result for results, _ in read for result in results]), sum(n for _, n in read)
+
+
+def read_repeat(run_id: str, judge: JudgeContext | None = None) -> RepeatResult:
+    """Read one evaluation run back from the current MLflow tracking store.
+
+    Args:
+        run_id: The MLflow run id.
+        judge: The current rubrics and judge model, which decide what judge feedback counts;
+            None when the rubric files could not be loaded (judge feedback is then left out
+            and the result says so).
+
+    Returns:
+        The run's parameters, metrics and per-case results.
+    """
+    import mlflow
+
+    run = mlflow.get_run(run_id)
+    traces = mlflow.search_traces(run_id=run_id, locations=[run.info.experiment_id], return_type="list")
+    results = sorted((_case_result(trace, judge) for trace in traces), key=lambda r: r.case.id)
+    return RepeatResult(
+        run_id=run_id,
+        params=dict(run.data.params),
+        metrics=dict(run.data.metrics),
+        cases=tuple(results),
+        judges_unavailable=judge is None and any(r.uncounted_judges for r in results),
+        experiment_id=str(run.info.experiment_id),
+    )
+
+
+def summarise(
+    run_ids: list[str], *, prices_path: Path = DEFAULT_PRICES, judge: JudgeContext | None = None
+) -> RunSummary:
+    """Summarise one or more runs (one per repeat) from the current MLflow tracking store.
+
+    Args:
+        run_ids: The MLflow run ids, e.g. those ``librarian-eval run`` printed.
+        prices_path: The prices file for the cost measures; warned about when it differs
+            from the one a run was priced with.
+        judge: The current rubrics and judge model (see ``read_repeat``).
+
+    Returns:
+        The summary.
+    """
+    repeats = [read_repeat(run_id, judge) for run_id in run_ids]
+    wide = experiment_agreement(repeats, judge)
+    return summarise_repeats(
+        repeats,
+        load_prices(prices_path),
+        prices_sha256=text_sha256(Path(prices_path)),
+        experiment_agreement=wide[0] if wide else None,
+        skipped_traces=wide[1] if wide else 0,
+    )
+
+
+# --- markdown ---------------------------------------------------------------------------------
+
+
+def _percent(rate: float | None) -> str:
+    return "n/a" if rate is None else f"{rate:.1%}"
+
+
+def _spread(tally: Tally) -> str:
+    spread = tally.spread
+    return "n/a" if spread is None else f"{spread[0]:.1%} to {spread[1]:.1%}"
+
+
+def _scorer_table(tallies: Mapping[str, Tally]) -> list[str]:
+    lines = [
+        "| Scorer | Passed | Failed | Not checkable | Scorer errors | Pass rate | Spread across repeats |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for name, tally in tallies.items():
+        if tally.values:
+            rate = f"mean {tally.mean:.3f} (a rate)"
+            spread = "n/a"
+        else:
+            rate, spread = _percent(tally.pass_rate), _spread(tally)
+        lines.append(
+            f"| {name} | {tally.passed} | {tally.failed} | {tally.not_checkable} | {tally.scorer_errors} | {rate} | {spread} |"
+        )
+    return lines
+
+
+def _agreement_lines(summary: RunSummary) -> list[str]:
+    """Under the scorer table: for each judge, whether the owner's labels have checked it."""
+    judges = [name for name in summary.scorers if name.startswith(FEEDBACK_PREFIX)]
+    if not judges:
+        return []
+    where = " in this experiment" if summary.agreement_scope == "experiment" else ""
+    lines = ["", "Judge agreement with the owner's labels (comparable yes / no labels only):", ""]
+    for name in judges:
+        found = summary.agreement.get(name)
+        lines.append(f"- {name}: {found.describe(where) if found else f'unchecked: 0 labels{where}'}")
+    covered = [name for name in judges if name in summary.judge_coverage]
+    if covered:
+        lines += [
+            "",
+            "Judge coverage (case traces a rubric applies to, by their stored case, with or without a verdict at"
+            f" the current rubric, model and prompt format). {MISSING_VERDICT_REASONS}",
+            "",
+        ]
+        for name in covered:
+            judged, applicable = summary.judge_coverage[name]
+            lines.append(
+                f"- {name}: {applicable - judged} of {applicable} applicable case traces have no counting verdict"
+            )
+    return lines
+
+
+def _joined(params: Sequence[Mapping[str, str]], key: str, width: int | None = None) -> str:
+    """One parameter across runs: its value, or the distinct values joined with " / "."""
+    values = [str(p.get(key, "(missing)")) for p in params]
+    return " / ".join(dict.fromkeys(v[:width] if width else v for v in values))
+
+
+def _parameter_rows(params: Sequence[Mapping[str, str]]) -> list[str]:
+    keys = sorted({key for p in params for key in p if not key.startswith(PROMPT_PARAM_PREFIX)})
+    rows = ["| Parameter | Value |", "|---|---|"]
+    rows += [f"| {key} | {_joined(params, key)} |" for key in keys]
+    prompts = sorted(
+        {key.split(".")[1] for p in params for key in p if key.startswith(PROMPT_PARAM_PREFIX) and key.count(".") == 2}
+    )
+    if prompts:
+        rows += ["", "| Prompt | Version | sha256 (first 12) |", "|---|---|---|"]
+        rows += [
+            f"| {name} | {_joined(params, f'prompt.{name}.version')} |"
+            f" {_joined(params, f'prompt.{name}.sha256', PROMPT_DIGEST_WIDTH)} |"
+            for name in prompts
+        ]
+    return rows
+
+
+def to_markdown(summary: RunSummary) -> str:
+    """Write a summary as markdown: what was measured first, then the results.
+
+    The real readers' cases appear only in counts and rates.
+
+    Args:
+        summary: The summary.
+
+    Returns:
+        The markdown, ending in a newline.
+    """
+    lines = ["# Librarian eval summary", "", "## What was measured", ""]
+    lines += _parameter_rows(summary.params)
+    lines += ["", "Cases read:", "", "| Run (one per repeat) | Cases read |", "|---|---|"]
+    lines += [f"| {run_id} | {count} |" for run_id, count in zip(summary.run_ids, summary.cases_read, strict=True)]
+    lines += [f"Warning: {warning}" for warning in summary.warnings]
+    lines += ["", "Errored message steps (a step that errored, or never ran, is not checkable):", ""]
+    kinds = sorted({kind for e in summary.errors for kind in e.by_kind})
+    lines += [
+        "| Run | Message steps | Errored | Errored cases | " + " | ".join(kinds) + (" |" if kinds else ""),
+        "|---|---|---|---|" + "---|" * len(kinds),
+    ]
+    lines += [
+        f"| {e.run_id} | {e.message_steps} | {sum(e.by_kind.values())} ({e.share:.1%}) | {e.errored_cases} | "
+        + " | ".join(str(e.by_kind.get(kind, 0)) for kind in kinds)
+        + (" |" if kinds else "")
+        for e in summary.errors
+    ]
+    lines += ["", "Models that answered, per agent:", ""]
+    if summary.answering_models:
+        lines += [f"- {agent}: {', '.join(names)}" for agent, names in summary.answering_models.items()]
+    else:
+        lines.append("- none recorded")
+    if summary.rerouted_calls:
+        lines.append(f"- {summary.rerouted_calls} calls were rerouted to another model than the one requested")
+    lines += [""]
+    lines += [f"Measured cost of the runs: ${summary.measured_usd:.2f}", ""]
+    per_run = ", ".join(str(n) for n in summary.chained_librarian_turns)
+    lines += [
+        "Chained Librarian turns (Interactions API; turns whose first Librarian request continued the"
+        f" previous turn's interaction): {sum(summary.chained_librarian_turns)} (per run: {per_run})",
+        "",
+    ]
+    lines += [
+        "A result is passed, failed, not checkable (nothing to check) or a scorer error (the scorer",
+        "raised). Pass rate = passed / (passed + failed); n/a when nothing was checkable. Spread is",
+        "the lowest and highest pass rate of a single repeat.",
+        "",
+        "## All cases",
+        "",
+    ]
+    lines += _scorer_table(summary.scorers)
+    lines += _agreement_lines(summary)
+    for tag, tallies in summary.by_tag.items():
+        lines += ["", f"## Tag: {tag}", ""]
+        lines += _scorer_table(tallies)
+
+    lines += ["", "## Cost and speed (per message step)", ""]
+    if summary.measures:
+        lines += ["| Measure | Value |", "|---|---|"]
+        lines += [f"| {key} | {value:.4g} |" for key, value in summary.measures.items()]
+    else:
+        lines.append("No message step was recorded.")
+    no_usage = ", ".join(str(n) for n in summary.model_calls_without_usage)
+    lines += [
+        "",
+        f"- Model calls without usage (zero input tokens, priced at $0): {sum(summary.model_calls_without_usage)}"
+        f" (per run: {no_usage})",
+    ]
+    for who, (calls, summed, total) in (
+        ("Model calls", summary.token_totals),
+        ("Librarian model calls", summary.librarian_token_totals),
+    ):
+        if calls:
+            lines.append(
+                f"- {who} whose response gave a total token count: {calls}; their input + output tokens: {summed};"
+                f" the total as recorded by ADK (reported by the API, or filled in by ADK as input plus output"
+                f" when the API omits it): {total}"
+            )
+    if summary.steps_calls_not_traced or summary.steps_failed_before_model_call:
+        lines += [
+            "",
+            f"- Message steps that ran but whose model calls were not traced: {summary.steps_calls_not_traced}",
+            f"- Message steps that failed before their first model call: {summary.steps_failed_before_model_call}",
+        ]
+
+    lines += ["", "## Persona overlap", ""]
+    if summary.persona_overlap is None:
+        lines.append("Persona overlap: n/a (no generic request was sent to two different personas)")
+    else:
+        lines.append(
+            f"Persona overlap: {summary.persona_overlap:.3f} (mean Jaccard overlap of presented books over"
+            f" {summary.overlap_pairs} pairs of personas given the same generic request; lower is more customized)"
+        )
+
+    lines += ["", "## Failures", ""]
+    synthetic = [f for f in summary.failures if f.reader not in REAL_READERS]
+    withheld = len(summary.failures) - len(synthetic)
+    # A judge's rationale can span lines; one line keeps the markdown list intact.
+    lines += [f"- repeat {f.repeat}, `{f.case_id}`, {f.scorer}: {' '.join(f.rationale.split())}" for f in synthetic]
+    if withheld:
+        plural = "" if withheld == 1 else "s"
+        lines.append(f"- {withheld} failure{plural} in the real readers' cases (details are not written down)")
+    if not summary.failures:
+        lines.append("None.")
+    return "\n".join(lines) + "\n"

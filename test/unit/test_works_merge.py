@@ -20,6 +20,8 @@ from uuid import uuid4
 import pytest
 
 from agentic_librarian.etl.dedup_backfill import (
+    PLAN_TOKENS_END,
+    PLAN_TOKENS_START,
     EditionMergeGroup,
     WorkMergeComposition,
     WorksMergeCluster,
@@ -707,7 +709,7 @@ def _composition(*, survivor=None, loser=None, with_edition_merge_group=False):
 
 
 def _with_token(lines: list[str], token: str) -> list[str]:
-    end = lines.index("== END PLAN TOKENS ==")
+    end = lines.index(PLAN_TOKENS_END)
     return [*lines[:end], token, *lines[end:]]
 
 
@@ -736,7 +738,7 @@ def test_token_round_trip_write_parse_equal(tmp_path):
     "mutate, match",
     [
         (
-            lambda lines: [line for line in lines if line != "== END PLAN TOKENS =="],
+            lambda lines: [line for line in lines if line != PLAN_TOKENS_END],
             "END PLAN TOKENS",
         ),
         (
@@ -859,3 +861,34 @@ def test_works_merge_delta_fresh_subset_of_reviewed_is_empty():
     delta = works_merge_delta(reviewed, [])  # everything vanished since review
 
     assert delta == set()
+
+
+# --------------------------------------------------------------------------------------------
+# The token block is versioned (PR #303 review): a report and the code that applies it must be
+# the same version. A plan from other code holds other tokens, and an older apply given a
+# newer report could apply WITHOUT what the newer plan added (the survivor's title).
+# --------------------------------------------------------------------------------------------
+
+
+def test_an_older_checkout_cannot_read_a_report_written_by_this_code():
+    """The apply before this change looked for the line '== PLAN TOKENS ==' (and its END line)
+    and refused a report without it. This code no longer writes either line."""
+    lines = render_works_merge_apply_report(WorksMergeClusters(), [_composition()]).splitlines()
+
+    # v3 since the series-link operations (GH #300; test_works_merge_series.py pins the number
+    # and that a v2 report is refused).
+    assert PLAN_TOKENS_START == "== PLAN TOKENS v3 ==" and PLAN_TOKENS_END == "== END PLAN TOKENS v3 =="
+    assert PLAN_TOKENS_START in lines and PLAN_TOKENS_END in lines
+    assert "== PLAN TOKENS ==" not in lines
+    assert "== END PLAN TOKENS ==" not in lines
+
+
+def test_a_report_written_by_older_code_is_refused_with_what_to_do():
+    lines = render_works_merge_apply_report(WorksMergeClusters(), [_composition()]).splitlines()
+    older = [
+        {PLAN_TOKENS_START: "== PLAN TOKENS ==", PLAN_TOKENS_END: "== END PLAN TOKENS =="}.get(line, line)
+        for line in lines
+    ]
+
+    with pytest.raises(ValueError, match="older version of this tool.*new --merge-works dry run"):
+        parse_works_merge_report("\n".join(older))

@@ -175,3 +175,28 @@ def test_promote_pair_repeatable_flag_promotes_two_pairs(monkeypatch, capsys):
     assert calls == [(UUID(WORK_A), UUID(WORK_B)), (UUID(work_c), UUID(work_d))]
     out = capsys.readouterr().out
     assert out.count("promoted: Title") == 2
+
+
+def test_promoting_a_pair_that_had_a_redirect_row_says_the_source_is_now_the_operators(monkeypatch, capsys):
+    """PR #303 review: the row stayed a redirect row and the tool said "already promoted"."""
+    _patch_db(monkeypatch)
+
+    def _fake_promote(session, work_id_a, work_id_b):
+        return clean_catalog.dedup_backfill.PromoteDuplicatePairResult(
+            work_id_a=work_id_a,
+            work_id_b=work_id_b,
+            title_a="Title A",
+            title_b="Title B",
+            already_existed=True,
+            previous_source="deep_pass_redirect",
+        )
+
+    monkeypatch.setattr(clean_catalog.dedup_backfill, "promote_detected_duplicate_pair", _fake_promote)
+
+    assert clean_catalog.main(["--promote-pair", WORK_A, WORK_B, "--yes"]) == 0
+    out = capsys.readouterr().out
+    assert (
+        f"promoted (the pair had a deep_pass_redirect row; its source is now operator): "
+        f"Title A {WORK_A} + Title B {WORK_B}"
+    ) in out
+    assert "already promoted" not in out

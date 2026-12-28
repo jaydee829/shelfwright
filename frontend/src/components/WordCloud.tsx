@@ -1,14 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useWordCloud, type Word } from '@isoterik/react-word-cloud'
 import type { Ranked } from '../api/client'
 import { prepareCloudWords } from './wordCloudText'
-import { LARGE_PX, colorClass, fitPx, rotateFor, sizeFor } from './wordCloudLayout'
+import { LARGE_PX, MIN_PX, NARROW_PX, colorClass, planCloud, trimmedBand } from './wordCloudLayout'
 import './WordCloud.css'
 
 // d3-cloud measures glyphs on a canvas using this exact string before render.
 // Keep in sync with `.word-cloud text { font-family }` (var(--font-display)) in WordCloud.css.
 const FONT = "'Literata Variable', Georgia, serif"
-const ASPECT = 0.6
 // Only where ResizeObserver is missing (jsdom); a browser always lays out at the measured width.
 const DEFAULT_WIDTH = 600
 // Each relayout starts a d3-cloud run that cannot be cancelled, so a drag-resize waits for
@@ -74,11 +73,7 @@ export default function WordCloud({ items }: { items: Ranked[] }) {
 }
 
 function CloudLayout({ words, width }: { words: Ranked[]; width: number }) {
-  // Spread is safe here: a cloud holds at most a few hundred words, far below the call-stack limit.
-  const counts = words.map((w) => w.count)
-  const lo = Math.min(...counts)
-  const hi = Math.max(...counts)
-  const height = Math.round(width * ASPECT)
+  const { height, placements } = useMemo(() => planCloud(words, width), [words, width])
 
   // Stabilise every hook input so the d3-cloud layout recomputes only when the words or
   // width actually change — NOT on a theme toggle or unrelated re-render. A fresh function
@@ -88,18 +83,21 @@ function CloudLayout({ words, width }: { words: Ranked[]; width: number }) {
   // CSS only. (Spiral placement uses d3-cloud's default RNG — useWordCloud@1.3.0 ignores a
   // `random` option — so the arrangement is fresh per page load, which is fine for a cloud.)
   const cloudWords = useMemo(() => words.map((w) => ({ text: w.name, value: w.count })), [words])
-  const fontSize = useCallback(
-    (word: Word) => fitPx(word.text, sizeFor(word.value, lo, hi, width), width, height),
-    [lo, hi, width, height],
+  const fontSize = useCallback((word: Word) => placements.get(word.text)?.size ?? MIN_PX, [placements])
+  const rotate = useCallback((word: Word) => placements.get(word.text)?.rotate ?? 0, [placements])
+  // d3-cloud truncates sizes to whole px; a large word is drawn bold (`.lg`), so it must be
+  // measured bold too, or it overruns the room the layout gave it.
+  const fontWeight = useCallback(
+    (word: Word) => (Math.trunc(placements.get(word.text)?.size ?? MIN_PX) >= LARGE_PX ? '600' : 'normal'),
+    [placements],
   )
-  const rotate = useCallback((word: Word) => rotateFor(word.text), [])
 
   const { computedWords = [] } = useWordCloud({
     words: cloudWords,
     width,
     height,
     font: FONT,
-    fontWeight: 'normal',
+    fontWeight,
     fontStyle: 'normal',
     fontSize,
     rotate,
@@ -107,11 +105,25 @@ function CloudLayout({ words, width }: { words: Ranked[]; width: number }) {
     spiral: 'archimedean',
   })
 
+  // Measured after the words render and before paint, so the page never shows the untrimmed
+  // cloud. jsdom has no SVG geometry (no getBBox): there the cloud keeps its full height.
+  const group = useRef<SVGGElement>(null)
+  const [band, setBand] = useState<{ y: number; height: number } | null>(null)
+  useLayoutEffect(() => {
+    const g = group.current
+    if (width >= NARROW_PX || !g || typeof g.getBBox !== 'function' || computedWords.length === 0) return
+    const box = g.getBBox()
+    const next = trimmedBand(box.y, box.height, height)
+    // Same band, same state: `computedWords` can be a fresh array on every render.
+    setBand((prev) => (prev && prev.y === next.y && prev.height === next.height ? prev : next))
+  }, [computedWords, width, height])
+
   const colorByText = new Map(words.map((w, i) => [w.name, colorClass(i)]))
+  const view = band ?? { y: 0, height }
 
   return (
-    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} aria-hidden="true">
-      <g transform={`translate(${width / 2},${height / 2})`}>
+    <svg width={width} height={view.height} viewBox={`0 ${view.y} ${width} ${view.height}`} aria-hidden="true">
+      <g ref={group} transform={`translate(${width / 2},${height / 2})`}>
         {computedWords.map((w) => (
           <text
             key={w.text}

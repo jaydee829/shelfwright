@@ -57,6 +57,7 @@ dependencies = [
 
 [project.scripts]
 librarian = "agentic_librarian.cli:main"
+librarian-eval = "agentic_librarian.evals.cli:main"
 
 [project.optional-dependencies]
 dev = [

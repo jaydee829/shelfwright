@@ -1,6 +1,7 @@
-"""Structured log lines for Gemini metering alerts (GH #193, ADR-089).
+"""Structured log lines for Gemini metering alerts (GH #193, ADR-089), one for an operator
+(GH #304), and one for the Hardcover alerts (GH #322, ADR-107).
 
-Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs parse into
+Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse into
 ``jsonPayload`` (``severity`` becomes the entry's severity):
 
 * ``grounded_search`` (INFO), one per grounded Gemini call. On Gemini 3+ Google bills
@@ -18,6 +19,21 @@ Two lines, each one JSON object on stdout, which Cloud Run and Cloud Run jobs pa
 * ``audiobook_answer_discarded_no_search`` (INFO), when the audiobook scout drops an answer
   whose record proves no search ran (ADR-093's evidence rule), so an operator can see the
   rule firing. It names the book's catalog title (not reader data) and the scout path.
+* ``edition_completion`` (INFO), one per fill the completion endpoint ran: the work id, the
+  format and the result (``done``, ``empty`` or ``missing``). The response body is not in
+  the request log, so without this line nobody can tell afterwards what a fill did; the
+  edition sweep's runbook reads it (docs/runbooks/edition-fill-sweep-304.md). No reader.
+  A log-based metric counts the ``gave_up`` lines by ``reason`` (GH #322).
+* ``scout_request_failed`` (WARNING), one per request made through
+  ``APIScout._make_request`` that got no usable answer, after the HTTP retries: the
+  ``source`` (the scout's class name), the ``kind`` of failure (``scouts/metadata_scout.py``
+  has the vocabulary) and the HTTP ``status`` when the source answered with one. That is
+  every Hardcover request and the Google Books search. Open Library and the ISBN cross-check
+  go through ``APIScout._fetch_json`` and write no such line.
+  A log-based metric counts Hardcover's by ``kind``, which is
+  how a refused key is told from a rate limit (the key expired unnoticed from 2026-12-20 to
+  2026-12-23). Never the URL (Google Books carries its key there), a header, the error's
+  text or anything about the book asked for.
 
 The lines are written directly, not through ``logging``: the app configures no logging, and
 a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
@@ -35,6 +51,8 @@ import threading
 GROUNDED_SEARCH = "grounded_search"
 MODEL_REROUTED = "gemini_model_rerouted"
 AUDIOBOOK_DISCARDED = "audiobook_answer_discarded_no_search"
+EDITION_COMPLETION = "edition_completion"
+SCOUT_REQUEST_FAILED = "scout_request_failed"
 
 _write_lock = threading.Lock()
 
@@ -90,6 +108,43 @@ def log_audiobook_discarded(*, caller: str, title: str, path: str) -> None:
     """
     with contextlib.suppress(Exception):  # the line must not fail the scout
         _emit("INFO", AUDIOBOOK_DISCARDED, {"caller": caller, "title": title, "path": path})
+
+
+def log_edition_completion(*, work_id: object, fmt: str, status: str, reason: str | None = None) -> None:
+    """Write one ``edition_completion`` line. Never raises.
+
+    Args:
+        work_id: The work whose edition the fill was for.
+        fmt: The edition's format, as the task named it.
+        status: What the pass answered: ``done``, ``empty``, ``missing``, or
+            ``source_unavailable`` (nothing stored; the queue delivers the task again); or
+            ``gave_up`` for a task the endpoint will not run again.
+        reason: Why, for ``source_unavailable`` and for a ``gave_up`` that followed one: the
+            source outage (``hardcover_unavailable``). The line has no ``reason`` key
+            otherwise.
+    """
+    with contextlib.suppress(Exception):  # the line must not fail the request it describes
+        fields = {"work_id": str(work_id), "format": fmt, "status": status}
+        if reason is not None:
+            fields["reason"] = reason
+        _emit("INFO", EDITION_COMPLETION, fields)
+
+
+def log_scout_request_failed(*, source: str, kind: str, status: int | None) -> None:
+    """Write one ``scout_request_failed`` line. Never raises.
+
+    Args:
+        source: The scout that made the request, by class name (``HardcoverScout``).
+        kind: The kind of failure, from a fixed vocabulary (``scouts/metadata_scout.py``).
+        status: The HTTP status the request ended on. None, and left out of the line, when
+            the source sent no answer (a timeout, a refused connection) or the status is not
+            known at the place that writes the line.
+    """
+    with contextlib.suppress(Exception):  # the line must not change what the request answers
+        fields: dict[str, object] = {"source": source, "kind": kind}
+        if isinstance(status, int) and not isinstance(status, bool):
+            fields["status"] = status
+        _emit("WARNING", SCOUT_REQUEST_FAILED, fields)
 
 
 def response_model_version(response) -> str | None:

@@ -12,6 +12,49 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-26 - GH #334: genres in the catalog search (slice 1)
+- **Status**: Merged (PR #336), off by default. Next: the eval's own PR and its comparison; switching it
+  on is the owner's separate decision.
+- **Description**: With `CHAT_GENRE_SEARCH` and `CHAT_READER_PROFILE` on, the Analyst names genres from
+  the reader's rated genres, and the search moves books of those genres up without removing any
+  (ADR-112).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/334
+- **Notes**: Design on PR #335. Slice 2 (the Critic judges fit to the reader) is not started.
+
+### 2026-12-25 - GH #230: rebuild a work's details from a fresh scout (first piece)
+- **Status**: PR open; NOT REHEARSED. The rehearsal, the prod dry run, the apply and the queue
+  step each wait for the owner. The issue stays open: finding the affected works (its audit) is
+  not part of this.
+- **Description**: Operator tool for works that hold another book's details: a read-only dry
+  run that scouts each named work under its own Author credits, an apply pinned to the
+  report's SHA-256 that replaces the details, clears tropes, style rows and edition details,
+  and a paced `--queue` of fills and deep passes (ADR-109).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/230
+- **Notes**: Runbook `docs/runbooks/work-rebuild-230.md`. Contributors are never changed by it
+  (the author-credit repair owns that).
+
+### 2026-12-25 - GH #322: alerts for a refused Hardcover key and for an edition fill given up on Hardcover
+- **Status**: PR open; applying the metrics and policies to prod (`infra/10-monitoring.sh`)
+  waits for the owner. The issue stays open: its other items (pacing imports, `Retry-After`,
+  the fast pass reading an outage as "no record") are not part of this.
+- **Description**: One JSON line per failed Hardcover request or Google Books search
+  (`scout_request_failed`: source, kind, status), two log-based metrics and two alert policies, `hardcover-key-refused` and
+  `hardcover-fill-gave-up` (ADR-107).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/322
+- **Notes**: Runbook `docs/runbooks/monitoring-alerts.md` ("The Hardcover alerts", and one
+  section per alert). Found and not fixed: a failed Google Books request prints its URL,
+  which carries that key.
+
+### 2026-12-24 - GH #300: store a book's series and its position (slice 1, first PR)
+- **Status**: PR open; the prod migration (`e1f2a3b4c5d6`) and the merge each wait for the owner.
+- **Description**: Two new tables (`series`, `work_series`) and their one writer; the scouts
+  keep the series data they fetch; a book added by the fast pass gets its links, a label that
+  disagrees with Hardcover is settled two-of-three with Open Library; the works merge moves or
+  drops a loser's links and never merges two volumes (ADR-104).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: Next PRs of slice 1: the links backfill tool and its runbook, the series merge,
+  the "order matters" decision. Rollout: `docs/runbooks/series-store-rollout.md`.
+
 ### 2026-12-13 - GH #72, #82, #178: legacy style system retired (archive, tags only)
 - **Status**: PR open (merges after #218 and #221; its migration is re-pointed onto #221's head).
 - **Description**: Every reader reads style tags only (an untagged work has no style); the
@@ -1008,13 +1051,13 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/236
 
 ### 2026-12-15 - Meter the chat Librarian's sub-agent model calls (GH #193; ADR-092)
-- **Status**: PR open (not merged).
+- **Status**: Completed (merged f6e7c25, PR #246).
 - **Description**: Usage metering moved from the outer runner's event loop to an ADK runner
   plugin inherited by AgentTool's nested runners; Analyst/Critic/Explorer calls in chat now get
   one usage row each, the one-shot pipeline still exactly one per call.
 
 ### 2026-12-15 - Grounded scouts on an enforced schema with search, over the Interactions API (GH #193 part B, project 1; ADR-093)
-- **Status**: PR open (branch `feat/193-grounded-json-schema`). Follow-ups: revisit the
+- **Status**: Completed (merged e70cc2d, PR #248). Follow-ups (not confirmed done): revisit the
   `gemini-search-queries-daily` alert threshold at rollout (about 2 searches per grounded call
   now counted); remove `GROUNDED_TRANSPORT` and the `generateContent` path after a few stable
   days on Interactions; move web identification's search and the ADK Explorer off the blind
@@ -1028,3 +1071,179 @@ This file tracks work history and ticket references.
   same answers with 30/30 calls searched (1.87 per call); billing shows about 2.04 billed
   searches per search-offering request.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/193
+
+### 2026-12-15 - GH #193: a model setting per chat agent; one turn driver for chat and eval
+- **Status**: Completed (merged 4b403d5, PR #249; merged 080da60, PR #250).
+- **Description**: `model_for(agent)` reads `LIBRARIAN_MODEL`, `ANALYST_MODEL` or `CRITIC_MODEL`,
+  then `GEMINI_MODEL`, then `gemini-3.1-flash-lite`; unset means no change. Separately, the
+  chat endpoint and the eval runner now share one turn implementation (`chat/turn.py`,
+  behaviour-preserving).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+
+### 2026-12-15 - GH #71: compare your top authors on the style radar
+- **Status**: Completed (merged 183e103, PR #254).
+- **Description**: The Analysis radar can overlay two or three of the reader's most-read authors
+  on the same 0 to 1 axes, told apart by colour, line style and marker. Style data is tags only
+  (ADR-087).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/71
+
+### 2026-12-15 - GH #255: word clouds cut off on phones (first fix)
+- **Status**: Completed (merged 377d2aa, PR #256). Superseded in part by #265 (PR #272).
+- **Description**: The word cloud library ignores new inputs while a layout runs, so a 600 px
+  layout could be drawn into a phone-width view box and clipped. Fixed by laying out only at the
+  measured width.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/255
+
+### 2026-12-15 - GH #14: chat and scout prompts move to versioned files (ADR-096)
+- **Status**: Completed (merged bab79ed, PR #261; merged 2c7bc14, PR #262).
+- **Description**: The chat agents' instructions (and the scouts' metadata and web-identification
+  prompts) are versioned files in the style scout's format (ADR-079): front matter version,
+  sha256 manifest, retired versions in `history/`. The Librarian's two copies became one file.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/14
+
+### 2026-12-16 - GH #265: word clouds on phones keep every word, sized by count
+- **Status**: Completed (merged 69e8792, PR #272).
+- **Description**: Sizes proportional to count; on phones a square layout trimmed to its
+  words, every word flat; long labels flat everywhere; an area budget on the cap; bold
+  words measured bold. QC harness shapes `?reader=runaway|flat|long` and
+  `frontend/qc-cloud-check.mjs` (no word dropped at 360/390/412 px); unit tests on a packing model.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/265
+
+### 2026-12-16 - GH #263: New chat and the message box stay in reach
+- **Status**: Completed (merged 07345a7, PR #266).
+- **Description**: New chat moved into the message bar; on phones the bar pins above the fixed
+  tab bar instead of behind it. See bugs.md 2026-12-15.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/263
+
+### 2026-12-16 - GH #264: chat conversations go dormant after 12 hours (ADR-097)
+- **Status**: Completed (merged 0cd2790, PR #273).
+- **Description**: Idle under 12 hours stays active; 12 hours to 7 days opens blank with a
+  "Continue your earlier chat" offer; later conversations are not offered. Judged from the
+  newest message, no stored flag.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/264
+
+### 2026-12-16 - GH #271: the Librarian sees its earlier replies as its own turns
+- **Status**: Completed (merged 99e1362, PR #274).
+- **Description**: Seeded replies carry the runner's agent name instead of `"librarian"`. See
+  bugs.md 2026-12-16.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/271
+
+### 2026-12-16 - GH #189, #190, #192: design for a reader's own Claude API key
+- **Status**: Completed as design only (merged aad40a1, PR #270; corrections merged 43cb88d, PR #276, and 6d50f2d, PR #278). Nothing is built beyond #189 stage 1.
+- **Description**: Provider-neutral chat backend, Claude on the Messages API, then a reader's key.
+  Staged: eval baseline, interface, Claude adapter for eval only, comparison, Claude in web chat,
+  reader's key last. #276 records the probe result and the kinds of key; #278 corrects a wrong
+  line (Gemini does accept a schema with search; the chat Explorer is plain text because ADK
+  enforces `output_schema` through function calling).
+- **URL**: docs/superpowers/specs/2026-12-16-own-claude-key-design.md
+
+### 2026-12-16 - GH #193: a saved book counts as a reason for a pick
+- **Status**: Completed (merged a7514ab, PR #277).
+- **Description**: `because_title` is kept when the title is in the reader's history or on their
+  To Read list (saved or reading), never the pitched book; history decides when the book is in
+  it. Worded "Because you saved ...".
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+
+### 2026-12-16 - GH #193: Librarian eval suite, part 1 (ADR-095)
+- **Status**: Completed (merged b3aa98f, PR #253); plan merged in PR #247.
+- **Description**: `librarian-eval` CLI: local catalog snapshot and throwaway reader copies, a
+  runner through the real web turn driver, code scorers, a report and the first baseline, under
+  spend caps per run and per month. How to run it is in key_facts.md.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+
+### 2026-12-16 - GH #193: plans for eval part 2 and the chat backend interface
+- **Status**: Completed (docs only; merged 36e783e, PR #280; merged 717e3bd, PR #281).
+- **Description**: The eval part 2 plan (Claude judges, comparison report, candidate
+  configurations) and the plan for #189 stage 1. Plans are in `docs/superpowers/plans/`.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+
+### 2026-12-16 - GH #193: presenting a recently read book is refused (ADR-098)
+- **Status**: Completed (merged 216912a, PR #251).
+- **Description**: `present_recommendations` refuses a pick finished less than 2 years ago with
+  reason `already_read` (also a duplicate work of it); `reader_asked` lifts the refusal (tightened
+  by ADR-100, see PR #289).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+
+### 2026-12-16 - GH #220: the chat agents read the approved style tags from the database (ADR-094)
+- **Status**: Completed (merged ebeea21, PR #252).
+- **Description**: The Analyst's `{style_tags}` is filled from the database's tags through a
+  per-process cache (five-minute lifetime) instead of the seed list. No prompt version change.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/220
+
+### 2026-12-16 - GH #279: a chat turn survives a specialist that answers outside its schema (ADR-099)
+- **Status**: Completed (merged a438567, PR #288).
+- **Description**: The Librarian's `on_tool_error_callback` turns a specialist's schema failure
+  into a short error result instead of a failed turn. See bugs.md 2026-12-16.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/279
+
+### 2026-12-16 - GH #193: the Librarian runs on gemini-3.5-flash-lite
+- **Status**: Completed (merged 2c95e52, PR #283).
+- **Description**: `deploy.yml` sets `LIBRARIAN_MODEL=gemini-3.5-flash-lite`; the Analyst and
+  Critic stay on `GEMINI_MODEL`. Removing the setting is the rollback. Chosen on the eval
+  comparison (details on #193). Deployed to prod 2026-12-16 (deploy run for 2c95e52 succeeded).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+
+### 2026-12-17 - GH #189: the chat backend interface, stage 1 of the Claude backend (ADR-101)
+- **Status**: Completed (merged 66e945c, PR #284 tests; merged 92671d2, PR #291).
+- **Description**: #284 pinned today's Gemini turn and ADK's tool declarations with
+  characterization tests. #291 put a provider-neutral interface (`chat/backend.py`, a lazy
+  registry) between a turn and the backend and moved ADK/Gemini behind it. No live behaviour
+  change. Stage 2 adds the Claude backend.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/189
+
+### 2026-12-17 - GH #282: a re-read is marked on the book's row (ADR-100)
+- **Status**: Completed (merged a592cb5, PR #289).
+- **Description**: The row states "Re-read, finished <year>" from the reader's history, and
+  `reader_asked` lifts `already_read` only when the reader wrote the book's title. Librarian
+  prompt version 4. See bugs.md 2026-12-17.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/282
+
+### 2026-12-17 - GH #193: Librarian eval suite, part 2 (ADR-102, ADR-106)
+- **Status**: PR #290 (branch `feat/193-eval-part2`) ready for the owner's merge decision since
+  2026-12-25.
+- **Description**: An LLM judge (Claude, through the owner's subscription, no API key) with five
+  rubrics and a trust rule against the owner's labels; paired-bootstrap comparisons; hold-out
+  readers; three off-by-default switches for candidate changes (Critic verdict, Explorer list,
+  Interactions API).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+- **Notes**: First comparison (2026-12-17): neither the Critic verdict nor the Explorer list is
+  adopted. Judge agreement (2026-12-25): two judges checked (`matches_move`,
+  `meets_case_note`), two under the 80% bar (`customized`, `justification_supported`), one
+  with too few labels (`stays_on_task`). Not done: new versions of the two rubrics under the
+  bar; a usable preference queue.
+
+### 2026-12-24 - GH #300: series links backfill tool and link corrections (ADR-105)
+- **Status**: In review (branch `feat/300-links-backfill`). Second PR of slice 1; the first
+  (PR #317, tables and the write path) is merged and live.
+- **Description**: `scripts/backfill_series_links.py` gives existing works their series links
+  through a reviewed report (Hardcover under every Author credit, the title's label, Open
+  Library on a disagreement; answers checkpointed), and corrects or removes one work's link
+  through the same gate. No migration. The prod dry run and apply are separate owner
+  approvals (`docs/runbooks/series-links-backfill.md`). Next: series merge and the rulings
+  file; then "does order matter".
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+
+### 2026-12-25 - GH #258: the Analyst's rating-aware reader profile, and the eval's side of it (ADR-103, ADR-108)
+- **Status**: Both PRs merged (#316, #324) and the paid comparison is done. On 2026-12-27 the owner
+  decided to switch it on for readers, knowing pass mark 1 is not met (ADR-108). The switch stays in
+  the code until genre search (GH #334) is settled.
+- **Description**: Behind `CHAT_READER_PROFILE` the Analyst reads one profile built from what
+  the reader read and how they rated it. The eval now knows the switch, has a candidate
+  configuration, eight made-up readers, fifteen more cases, four more scorers and a free look
+  at a reader before a paid run (`librarian-eval readers preflight`).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/258
+- **Notes**: The result is in ADR-108 and the switch in key_facts.md ("Reader profile for the
+  Analyst"). A reader whose liked kind is rare in the catalog is not helped; that is GH #334's part.
+
+### 2026-12-27 - GH #334: genres in the catalog search, and the eval's side of it (ADR-112, ADR-113)
+- **Status**: The search merged behind `CHAT_GENRE_SEARCH`, off in production (#336). The eval's side
+  is in review (branch `feat/334-eval-genre-search`). No run has been made or paid for.
+- **Description**: The eval knows the switch and refuses it without the reader profile, has a
+  configuration whose base is the reader profile, three more cases, two checks for the kind a reader
+  wants, three counts of genres reaching the search, and shows the rated genres in the preflight.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/334
+- **Notes**: What the comparison can show was worked out first (ADR-113), and corrected after an
+  independent review. Two limits of the search came out of it: in a search that also names styles,
+  genres do not bring in a kind that is rare among the books with those styles, and for one made-up
+  reader they also lift a kind that reader rated low. Open with the owner: whether the search changes
+  first, and which check says a `rare_kind` case passed.

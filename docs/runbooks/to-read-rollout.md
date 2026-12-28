@@ -143,10 +143,26 @@ print("picks resolved in the window (on the list, pick no longer Suggested):", c
   WHERE t.state IN ($$saved$$, $$reading$$) AND s.status <> $$Suggested$$
     AND t.updated_at = t.created_at AND t.created_at = s.suggested_at
   ORDER BY t.created_at""")).all())
+print("imported picks resolved in the window, or to review (finding, to_read id, work, state, candidate pick ids, their statuses):", c.execute(text("""
+  SELECT CASE WHEN count(*) = 1 THEN $$resolved$$ ELSE $$review$$ END AS finding,
+         t.id AS to_read_id, t.work_id, t.state,
+         array_agg(s.id ORDER BY s.id) AS candidate_suggestion_ids,
+         array_agg(s.status ORDER BY s.id) AS candidate_statuses
+  FROM to_read t
+  JOIN suggestions s ON s.user_id = t.user_id AND s.work_id = t.work_id
+    AND s.suggested_at = t.created_at
+    AND s.context LIKE $$imported%$$
+    AND (s.context = $$imported:currently-reading$$) = (t.state = $$reading$$)
+  WHERE t.source = $$import$$ AND t.suggestion_id IS NULL
+    AND t.state IN ($$saved$$, $$reading$$)
+    AND t.updated_at = t.created_at
+  GROUP BY t.id
+  HAVING count(*) > 1 OR bool_and(s.status <> $$Suggested$$)
+  ORDER BY 1, t.created_at, t.id""")).all())
 c.close()'
 ```
 
-Both lists empty is the expected result when §2 through §4 took minutes.
+All three lists empty is the expected result when §2 through §4 took minutes.
 
 What a non-empty list means, and what NOT to do:
 
@@ -160,9 +176,27 @@ What a non-empty list means, and what NOT to do:
 - The second list is only what the migration made and nobody has touched since: copied
   rows carry the pick's own `suggested_at` as both timestamps, and `updated_at` moves on
   every transition.
+- **Third list** (the same drift, for imported picks; GH #207). The first two lists cannot
+  see these rows: the copy gave an imported pick no `suggestion_id` (ADR-070), so the second
+  list's join never returns one, and the first list only reads picks that are still
+  'Suggested'. This query finds the pick a row was copied from by what the copy took from
+  it: the reader, the work, the import shelf, and `suggested_at`, which became the row's
+  `created_at`. It reads only rows nobody has touched since, like the second list.
+  - `resolved`: exactly one pick matches and it is no longer 'Suggested'. Same meaning as
+    the second list. `candidate_statuses` says what happened to the pick: 'Read' (the book
+    is in History and still on the list or under Reading now), 'Dismissed', 'Removed',
+    'Accepted' or 'Already Read'. 'Cleared' means the reader dismissed the book and later
+    saved it again: leave that row alone.
+  - `review`: more than one pick matches (same reader, work, shelf and microsecond; not
+    expected in real data). The query does not guess which one was copied. Read the
+    statuses: at most one can be 'Suggested', and if none is, the row is stale whichever
+    it was.
+  - It can be run again at any time. An import made after the migration writes no pick and
+    takes its `created_at` from the clock, so it matches nothing. (The first list cannot:
+    since GH #163 every pitch is 'Suggested' without being on the list.)
 
-Do not hand-edit prod from this runbook. Send the two lists to a Claude session with this
-file: the repair is a handful of rows, and it gets a dry-run listing the exact ids and
+Do not hand-edit prod from this runbook. Send the three lists to a Claude session with
+this file: the repair is a handful of rows, and it gets a dry-run listing the exact ids and
 your approval first, like every other prod backfill.
 
 ## Rollback

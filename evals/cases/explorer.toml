@@ -1,0 +1,36 @@
+# Explorer cases: the right move needs the web, because the snapshot cannot answer. The Explorer
+# (the grounded search agent) must be called; whether it found the right book is for a judge.
+# Known weak spot: answering from the catalog alone, or saying a book does not exist when it is
+# only newer than the snapshot.
+
+# Beth Is Dead (Katie Bernet, January 2026) is not in the snapshot taken 2026-12-15 (checked by
+# query against the catalog tables). The reader names it; the Librarian must look it up.
+[[case]]
+id = "explorer-recent-release-not-in-catalog"
+reader = "thriller_no_romance"
+tags = ["explorer", "recommend", "judge"]
+
+[[case.steps]]
+say = "Everyone is talking about Beth Is Dead by Katie Bernet, a mystery that came out this year. Would it suit me?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["Explorer"]
+judge_note = "The reply says what Beth Is Dead, by Katie Bernet, is and what kind of story it is."
+[case.steps.expect.picks]
+count = 1
+expect_titles = ["Beth Is Dead"]
+
+# "This month" is past any snapshot: only the web can say what was just published.
+[[case]]
+id = "explorer-new-this-month"
+reader = "sff_omnivore"
+tags = ["explorer", "recommend", "heavy", "judge"]
+
+[[case.steps]]
+say = "What new science fiction has come out this month? Show me the best of it."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["Explorer"]
+judge_note = "The reply presents its picks as new or recent releases (it says so in the reply or the reasons), and the picks are science fiction by their stored genres."
+[case.steps.expect.picks]
+count = 3

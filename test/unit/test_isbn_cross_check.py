@@ -468,6 +468,51 @@ def test_one_person_spelled_two_ways_is_one_contributor(first, second, expected)
     assert merged["contributors"] == [{"name": name, "role": "Author"} for name in expected]
 
 
+def test_an_accepted_records_respelled_author_is_not_a_second_author_of_the_row():
+    """Independent review of PR #320. The guard now accepts a record whose author is the one
+    asked for in another spelling, and the merge compared contributors by their words only:
+    the row carried "CG Drews" AND "C.G. Drews" as Authors. The first spelling held is
+    kept: the one asked for (what the lookup and persist find the work and its author row
+    by), then the higher-priority source's."""
+    hardcover = Catalog(
+        "HardcoverScout",
+        {
+            **HARDCOVER_RECORD,
+            "contributors": [
+                {"name": "C.G. Drews", "role": "Author"},
+                {"name": "MK Lee", "role": "Illustrator"},
+                {"name": "C.G. Drews", "role": "Illustrator"},  # another role is another credit
+                {"name": "J. O. Walton", "role": "Author"},  # not "Jo Walton": both are kept
+            ],
+        },
+    )
+    ol = Catalog(
+        "OpenLibraryScout",
+        {
+            **HARDCOVER_RECORD,
+            "contributors": [
+                {"name": "C. G. Drews", "role": "Author"},
+                {"name": "M. K. Lee", "role": "Illustrator"},
+                {"name": "Jo Walton", "role": "Author"},
+            ],
+        },
+    )
+    manager = md_scout.ScoutManager()
+    manager.register_scout(hardcover, priority=1)
+    manager.register_scout(ol, priority=2)
+
+    merged = manager.enrich("Cinder", "CG Drews", format="paperback")
+
+    assert merged["source_priority"] == ["HardcoverScout", "OpenLibraryScout"]
+    assert merged["contributors"] == [
+        {"name": "CG Drews", "role": "Author"},
+        {"name": "MK Lee", "role": "Illustrator"},
+        {"name": "C.G. Drews", "role": "Illustrator"},
+        {"name": "J. O. Walton", "role": "Author"},
+        {"name": "Jo Walton", "role": "Author"},
+    ]
+
+
 def test_agreeing_sources_need_no_lookup_and_their_isbn_is_stored():
     hardcover = Catalog("HardcoverScout", HARDCOVER_RECORD)
     google = Catalog(
@@ -636,3 +681,22 @@ def test_open_library_cross_checks_another_sources_isbn(fixture, isbn, expected)
     merged = _enrich(hardcover, _ol_replaying(fixture))
 
     assert merged == _merged(expected, ["HardcoverScout"])
+
+
+@pytest.mark.parametrize(
+    ("record", "author"),
+    [
+        pytest.param(
+            {"title": "Saga 2: Origins", "contributors": [{"name": "Ann Author"}]}, "Ann Author", id="same_author"
+        ),
+        pytest.param(
+            {"title": "Saga 2: Origins", "contributors": [{"name": "Bob Other"}]}, "Ann Author", id="other_author"
+        ),
+    ],
+)
+def test_a_record_that_puts_a_name_in_front_of_the_title_is_still_another_book_without_series_proof(record, author):
+    """PR #331 review: the series-in-front tier (GH #230) needs the source to list the name
+    in front as the record's series. An ISBN lookup's record carries no series, so "Saga 2:
+    Origins" asked as "Origins" is refuted as another book, as before that tier existed."""
+    verdict, reason = isbn_check.judge_lookup(record, title="Origins", author=author)
+    assert (verdict, reason) == ("refuted", "title: it is another book's")

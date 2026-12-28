@@ -1,0 +1,512 @@
+{
+ "recorded": "2026-12-24",
+ "asked": {
+  "title": "Ender's Shadow",
+  "author": "Orson Scott Card",
+  "format": "paperback"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "264175",
+         "title": "Ender's Shadow",
+         "author_names": [
+          "Orson Scott Card"
+         ],
+         "alternative_titles": [
+          "La Sombra de Ender",
+          "Ender's Shadow",
+          "Cień Endera",
+          "Ender's Game 05: Ender's Shadow",
+          "Enders Shadow",
+          "Ender - Ender's Shadow",
+          "Failing Test",
+          "La sombra de Ender",
+          "Umbra lui Ender",
+          "Enders Schatten",
+          "Hidden Shadows",
+          "L'ombra di Ender",
+          "Ender's Shadow (The Shadow Series)|Shadow Saga",
+          "Тень Эндера",
+          "La stratégie de l'ombre"
+         ],
+         "compilation": false,
+         "series_names": [
+          "Enderverse:  Publication Order",
+          "The Enderverse",
+          "The Shadow Series"
+         ],
+         "featured_series_position": 1.0,
+         "users_read_count": 1302
+        }
+       },
+       {
+        "document": {
+         "id": "781914",
+         "title": "Ender's Shadow: Command School (Graphic Novel)",
+         "author_names": [
+          "Mike Carey"
+         ],
+         "alternative_titles": [
+          "Ender's Shadow: Command School"
+         ],
+         "compilation": false,
+         "series_names": [
+          "Ender's Saga (Graphic Novels)"
+         ],
+         "users_read_count": 34
+        }
+       },
+       {
+        "document": {
+         "id": "1139502",
+         "title": "Shadow Bound",
+         "author_names": [
+          "Erin Kellison"
+         ],
+         "alternative_titles": [
+          "Shadow Bound",
+          "Ender's Shadow"
+         ],
+         "compilation": false,
+         "series_names": [
+          "Shadow"
+         ],
+         "featured_series_position": 1.0,
+         "users_read_count": 19
+        }
+       },
+       {
+        "document": {
+         "id": "3009725",
+         "title": "Ender's Shadow: Battle School (Graphic Novel)",
+         "author_names": [
+          "Mike Carey",
+          "Sebastian Fiumara"
+         ],
+         "alternative_titles": [
+          "Ender's Shadow: Battle School"
+         ],
+         "compilation": true,
+         "series_names": [
+          "Ender's Saga (Graphic Novels)",
+          "Ender's Shadow: Battle School"
+         ],
+         "featured_series_position": 1.0,
+         "users_read_count": 16
+        }
+       },
+       {
+        "document": {
+         "id": "1342922",
+         "title": "Ender's Shadow: Battle School #1",
+         "author_names": [
+          "Mike Carey",
+          "Orson Scott Card",
+          "Jim Cheung",
+          "Sebastian Fiumara",
+          "Jim Cheung"
+         ],
+         "alternative_titles": [
+          "Ender's Shadow: Battle School #1"
+         ],
+         "compilation": false,
+         "series_names": [
+          "Ender's Shadow: Battle School"
+         ],
+         "featured_series_position": 1.0,
+         "users_read_count": 5
+        }
+       },
+       {
+        "document": {
+         "id": "1135386",
+         "title": "Ender's Shadow Three-Book Set: Ender's Shadow, Shadow of the Hegemon, and Shadow Puppets",
+         "author_names": [
+          "Orson Scott Card"
+         ],
+         "alternative_titles": [
+          "Ender's Shadow Three-Book Set: Ender's Shadow, Shadow of the Hegemon, and Shadow Puppets"
+         ],
+         "compilation": true,
+         "series_names": [
+          "The Shadow"
+         ],
+         "featured_series_position": 1.0,
+         "users_read_count": 6
+        }
+       },
+       {
+        "document": {
+         "id": "2674318",
+         "title": "Ender's Shadow: Ultimate Collection",
+         "author_names": [
+          "Mike Carey",
+          "Sebastian Fiumara",
+          "Giulia Brusco"
+         ],
+         "alternative_titles": [
+          "Ender's Shadow: Ultimate Collection"
+         ],
+         "compilation": false,
+         "series_names": [
+          "Ender's Saga (Graphic Novels)"
+         ],
+         "users_read_count": 0
+        }
+       },
+       {
+        "document": {
+         "id": "3009654",
+         "title": "Ender's Shadow: Battle School #5",
+         "author_names": [
+          "Mike Carey",
+          "Orson Scott Card",
+          "Sebastian Fiumara",
+          "Timothy Green II"
+         ],
+         "alternative_titles": [
+          "Ender's Shadow: Battle School #5"
+         ],
+         "compilation": false,
+         "series_names": [
+          "Ender's Shadow: Battle School"
+         ],
+         "featured_series_position": 5.0,
+         "users_read_count": 0
+        }
+       },
+       {
+        "document": {
+         "id": "3009653",
+         "title": "Ender's Shadow: Battle School #4",
+         "author_names": [
+          "Mike Carey",
+          "Orson Scott Card",
+          "Sebastian Fiumara",
+          "Timothy Green II",
+          "Timothy Green II"
+         ],
+         "alternative_titles": [
+          "Ender's Shadow: Battle School #4"
+         ],
+         "compilation": false,
+         "series_names": [
+          "Ender's Shadow: Battle School"
+         ],
+         "featured_series_position": 4.0,
+         "users_read_count": 0
+        }
+       },
+       {
+        "document": {
+         "id": "600941",
+         "title": "The Ender's Shadow Series Box Set",
+         "author_names": [
+          "Orson Scott Card"
+         ],
+         "alternative_titles": [
+          "The Ender's Shadow Series Box Set"
+         ],
+         "compilation": true,
+         "series_names": [],
+         "users_read_count": 10
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "Ender's Shadow",
+      "description": "When Bean is sent to Battle School, he is constantly compare",
+      "pages": 469,
+      "release_date": "1999-01-01",
+      "contributions": [
+       {
+        "author": {
+         "name": "Orson Scott Card"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [],
+      "genres": [],
+      "editions": [
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9780765342409",
+        "edition_format": "Paperback",
+        "pages": 469,
+        "audio_seconds": null,
+        "release_date": "1999-10-01",
+        "users_count": 1205,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9780792737094",
+        "edition_format": "Audiobook",
+        "pages": null,
+        "audio_seconds": 56520,
+        "release_date": "1999-10-01",
+        "users_count": 30,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": null,
+        "edition_format": "Audible",
+        "pages": null,
+        "audio_seconds": 56541,
+        "release_date": "2005-08-12",
+        "users_count": 26,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Listened"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9780812575712",
+        "edition_format": "Mass Market Paperback",
+        "pages": 484,
+        "audio_seconds": null,
+        "release_date": "1999-10-01",
+        "users_count": 17,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9780312868604",
+        "edition_format": "Hardcover",
+        "pages": 384,
+        "audio_seconds": null,
+        "release_date": "1999-09-01",
+        "users_count": 11,
+        "country": {
+         "name": "Germany"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9781429963985",
+        "edition_format": null,
+        "pages": 384,
+        "audio_seconds": null,
+        "release_date": "1999-10-01",
+        "users_count": 10,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9780765374714",
+        "edition_format": null,
+        "pages": 448,
+        "audio_seconds": null,
+        "release_date": "1999-10-01",
+        "users_count": 4,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Failing Test",
+        "isbn_13": "9781451591286",
+        "edition_format": "Paperback",
+        "pages": 382,
+        "audio_seconds": null,
+        "release_date": "2010-01-01",
+        "users_count": 4,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9781857239980",
+        "edition_format": "Paperback",
+        "pages": 559,
+        "audio_seconds": null,
+        "release_date": "1999-10-01",
+        "users_count": 3,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9781435235045",
+        "edition_format": null,
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "1999-10-01",
+        "users_count": 2,
+        "country": null,
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9780613337540",
+        "edition_format": "Hardcover",
+        "pages": null,
+        "audio_seconds": null,
+        "release_date": "1999-10-01",
+        "users_count": 1,
+        "country": {
+         "name": "Poland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       },
+       {
+        "title": "Ender's Shadow",
+        "isbn_13": "9780765376114",
+        "edition_format": "",
+        "pages": 379,
+        "audio_seconds": null,
+        "release_date": "1999-10-01",
+        "users_count": 0,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       }
+      ],
+      "book_series": [
+       {
+        "position": 1,
+        "details": "1",
+        "featured": true,
+        "compilation": false,
+        "series": {
+         "id": 1051,
+         "name": "The Shadow Series",
+         "books_count": 6,
+         "primary_books_count": 6,
+         "is_completed": true,
+         "canonical_id": null,
+         "canonical": null
+        }
+       },
+       {
+        "position": 5,
+        "details": "5",
+        "featured": false,
+        "compilation": false,
+        "series": {
+         "id": 5616,
+         "name": "Enderverse:  Publication Order",
+         "books_count": 17,
+         "primary_books_count": 17,
+         "is_completed": true,
+         "canonical_id": null,
+         "canonical": null
+        }
+       },
+       {
+        "position": 7,
+        "details": "7",
+        "featured": false,
+        "compilation": false,
+        "series": {
+         "id": 10000,
+         "name": "The Enderverse",
+         "books_count": 21,
+         "primary_books_count": 16,
+         "is_completed": null,
+         "canonical_id": null,
+         "canonical": null
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

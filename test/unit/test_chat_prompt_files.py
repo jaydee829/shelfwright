@@ -19,6 +19,7 @@ from pathlib import Path
 import pytest
 
 from agentic_librarian.agents import prompts
+from agentic_librarian.agents.genre_list import SEED_GENRES
 from agentic_librarian.style_vocab import prompt_store
 from agentic_librarian.style_vocab.prompt_store import PromptFileError, PromptStore
 
@@ -71,12 +72,250 @@ def test_the_public_names_are_the_current_renderings():
     from agentic_librarian.agents import services
 
     assert prompts.render_chat_prompt("analyst") == prompts.ANALYST_INSTRUCTION
+    assert prompts.render_chat_prompt("analyst_profile") == prompts.ANALYST_PROFILE_INSTRUCTION
+    assert prompts.analyst_instruction(reader_profile=True) == prompts.ANALYST_PROFILE_INSTRUCTION
+    assert prompts.analyst_instruction(reader_profile=False) == prompts.ANALYST_INSTRUCTION
+    assert prompts.render_chat_prompt("analyst_profile_genres") == prompts.ANALYST_PROFILE_GENRES_INSTRUCTION
+    assert (
+        prompts.analyst_instruction(reader_profile=True, genre_tags=SEED_GENRES)
+        == prompts.ANALYST_PROFILE_GENRES_INSTRUCTION
+    )
+    assert prompts.render_chat_prompt("critic_genres") == prompts.CRITIC_GENRES_INSTRUCTION
+    assert prompts.render_librarian("adk", genre_search=True) == prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION
     assert prompts.render_chat_prompt("explorer") == prompts.EXPLORER_INSTRUCTION
     assert prompts.render_chat_prompt("critic") == prompts.CRITIC_INSTRUCTION
     assert prompts.render_chat_prompt("critic_verdict") == prompts.CRITIC_VERDICT_INSTRUCTION
     assert prompts.render_librarian("claude") == prompts.LIBRARIAN_INSTRUCTION
     assert prompts.render_librarian("adk") == services.ADK_LIBRARIAN_INSTRUCTION
-    assert _sha(services.ADK_LIBRARIAN_INSTRUCTION) == GOLDEN_SHA256["librarian_adk"]
+
+
+def test_librarian_version_2_differs_from_version_1_only_in_the_because_title_rule():
+    """2026-12-16: a saved book may be a pick's reason. Version 1 stays byte-identical to main's
+    (the golden tests above render it from history/); nothing else in the prompt moved."""
+    old = _words(prompts.render_librarian("adk", version=1))
+    new = _words(prompts.render_librarian("adk", version=2))
+    assert new == old.replace(
+        "only a book from the reader's history, by its exact title.",
+        "only a book from the reader's history or their To Read list, by its exact title.",
+    )
+    assert new != old
+
+
+def test_librarian_version_3_differs_from_version_2_only_in_the_already_read_and_reader_asked_rules():
+    """2026-12-16: present_recommendations refuses a book finished less than 2 years ago, and
+    reader_asked is not set by naming a series, an author or a genre."""
+    old = _words(prompts.render_librarian("adk", version=2))
+    new = _words(prompts.render_librarian("adk", version=3))
+    assert new == old.replace(
+        "they marked it Not for me.",
+        'they marked it Not for me; "already_read" means they finished it less than 2 years ago.',
+    ).replace(
+        'mentioned"). Never set it to get around a refusal.',
+        'mentioned"). Naming a series, an author or a genre is not naming the book, and asking what to read next'
+        " in a series never asks for a volume the reader has already read. Never set it to get around a refusal.",
+    )
+    assert new != old
+
+
+def test_librarian_version_4_differs_from_version_3_only_in_the_recent_read_title_rule():
+    """GH #282: for a book the reader finished recently, present_recommendations lifts
+    already_read only when the reader wrote its title, so "described" no longer counts there."""
+    old = _words(prompts.render_librarian("adk", version=3))
+    new = _words(prompts.render_librarian("adk", version=4))
+    assert new == old.replace(
+        'mentioned"). Naming a series,',
+        'mentioned"). For a book the reader finished recently, only its title, written by the reader, counts.'
+        " Naming a series,",
+    )
+    assert new != old
+    assert prompts.chat_prompt_versions()["librarian"].version == 4
+
+
+# --- the Analyst's second file (GH #258) ---------------------------------------------------------------
+
+ANALYST_TOOL_LINE = "Use the 'get_user_trope_preferences' tool to understand the user's historical taste."
+# Appendix B of the design (docs/superpowers/specs/2026-12-23-ratings-and-profile-in-picks-design.md),
+# the text the owner approved on 2026-12-24, word for word except three points changed after
+# review on PR #316:
+# - The appendix had "build targets from entries near the top with more liked than rated_low":
+#   for a reader who rates nothing, or rates everything the same, every entry has
+#   liked = rated_low = 0, so that wording left them no trope to build from.
+# - It ruled out every entry "with more rated_low than liked". One 1-star book among thirty
+#   unrated ones gives liked 0, rated_low 1: the rule cut a trope whose score had kept 98%,
+#   which the design's anti-goals forbid. The rule is now proportional.
+# - Its "reads_only" point said the reader had rated too few books to show dislikes, which
+#   contradicted the rule above for the entries that do have ratings.
+ANALYST_PROFILE_TOOL_TEXT = """
+Call 'get_reader_profile' once to see this reader's taste. It is built from the books they
+have read and how they rated them.
+- The reader's request comes first. When they say what they want, take your targets from
+  the request. Use the profile only to fill in what the request leaves open.
+- tropes is one list, strongest evidence of liking first. Each entry gives three counts:
+  books (how many of the reader's books carry it), liked (how many of those they rated
+  above their usual) and rated_low (how many they rated below it). The tags in the style
+  section are ordered and counted the same way.
+- When the request is open ("what next?"), build targets from entries near the top and
+  from the style section, preferring entries with more liked than rated_low. An entry
+  with liked and rated_low both 0 is unrated, not disliked: it still says what the
+  reader reads. Choose a few that belong together; do not list them all.
+- An entry is something the reader read but did not enjoy only when rated_low is more
+  than liked AND rated_low is about half of its books or more. Do not choose such an
+  entry as a target. One or two low ratings on an entry with many books are not a
+  dislike. Do NOT add a low-rated entry to session_constraints: only things the reader
+  says they want to avoid in this conversation go there.
+- An entry with books = 1 rests on a single book: weak evidence.
+- genres says what the reader reads most, not what they liked.
+- When basis is "reads_only", the reader has rated few books: most entries have no
+  ratings, and for them the order means "reads often".
+- When basis is "thin", the reader has few books and the profile is weak evidence. Lean
+  on the request.
+"""
+
+
+def test_the_profile_analyst_prompt_is_the_analyst_prompt_with_only_its_tool_line_replaced():
+    """Change `analyst.md` and this fails until `analyst_profile.md` follows: the two are one
+    text apart from the lines about the tool."""
+    analyst = _words(prompts.ANALYST_INSTRUCTION)
+    assert analyst.count(ANALYST_TOOL_LINE) == 1
+    assert _words(prompts.ANALYST_PROFILE_INSTRUCTION) == analyst.replace(
+        ANALYST_TOOL_LINE, _words(ANALYST_PROFILE_TOOL_TEXT)
+    )
+    store = PromptStore(CHAT_PACKAGE)
+    assert store.load("analyst_profile").version == 1
+    # Same layout as analyst.md: every line of the new text sits at the prompt's indent.
+    added = set(prompts.ANALYST_PROFILE_INSTRUCTION.splitlines()) - set(prompts.ANALYST_INSTRUCTION.splitlines())
+    assert len(added) == len(ANALYST_PROFILE_TOOL_TEXT.strip().splitlines())
+    assert all(line.startswith(" " * 12) and not line.startswith(" " * 15) for line in added)
+
+
+def test_the_profile_analyst_prompt_names_the_tool_and_every_field_it_explains():
+    text = prompts.ANALYST_PROFILE_INSTRUCTION
+    assert "'get_reader_profile'" in text and "get_user_trope_preferences" not in text
+    for field in ("tropes", "books", "liked", "rated_low", "genres", "basis", '"reads_only"', '"thin"', "style"):
+        assert field in text, field
+    # Steer, never hide (the owner's decision 2): a low-rated entry is never an exclusion.
+    assert "Do NOT add a low-rated entry to session_constraints" in _words(text)
+    # The reader's request wins over the profile.
+    assert "The reader's request comes first." in text
+
+
+def test_the_profile_analyst_prompt_leaves_an_unrated_readers_tropes_usable():
+    """Most readers rate little or nothing, and for them every entry has liked = rated_low = 0.
+    The only entries the prompt rules out are those with MORE rated_low than liked; "more liked
+    than rated_low" is a preference, never the condition for using an entry."""
+    words = _words(prompts.ANALYST_PROFILE_INSTRUCTION)
+    assert "An entry with liked and rated_low both 0 is unrated, not disliked" in words
+    assert "preferring entries with more liked than rated_low" in words
+    assert "entries near the top with more liked than rated_low" not in words
+
+
+def test_the_profile_analyst_prompt_rules_an_entry_out_only_when_low_ratings_are_much_of_it():
+    """One low rating must not sink a trope the reader has read many times (a design anti-goal).
+    `books 30, liked 0, rated_low 1` has more rated_low than liked; so does Dana's
+    `books 20, liked 0, rated_low 16`. Only the second is a dislike, so the rule needs both
+    conditions, and the "reads_only" point must not contradict it."""
+    words = _words(prompts.ANALYST_PROFILE_INSTRUCTION)
+    assert (
+        "An entry is something the reader read but did not enjoy only when rated_low is more than liked"
+        " AND rated_low is about half of its books or more. Do not choose such an entry as a target."
+    ) in words
+    assert "One or two low ratings on an entry with many books are not a dislike." in words
+    assert "An entry with more rated_low than liked is something the reader has read" not in words
+    assert words.count("Do not choose") == 1
+    assert "too few books to show likes and dislikes" not in words
+    assert (
+        'When basis is "reads_only", the reader has rated few books: most entries have no ratings,'
+        ' and for them the order means "reads often".'
+    ) in words
+
+
+# --- the three files of genre search (GH #334) ----------------------------------------------------------
+#
+# Appendix A of docs/superpowers/specs/2026-12-26-genres-in-candidate-search-design.md, as
+# (what the original says, what the copy says). Each copy is its original with exactly these
+# changes: edit one file of a pair and its test fails until the other follows.
+
+ANALYST_GENRES_CHANGES = [
+    (
+        "- genres says what the reader reads most, not what they liked.",
+        "- genres is counted like tropes. A genre the reader reads often can stand high although they rated it"
+        " low, so go by the counts: more liked than rated_low is a kind they enjoy.",
+    ),
+    (
+        "Respond with the structured fields tropes, styles, session_constraints.",
+        "Respond with the structured fields tropes, styles, genres, session_constraints.",
+    ),
+]
+ANALYST_GENRES_ADDED = """
+GENRES: in genres, name the kinds of book to look for, at most three, as exact tags from the
+list below. When the request names a kind ("a history book"), use that; if it is not on the
+list, write it in the user's words. When the request leaves the kind open, choose from the
+profile's genres with more liked than rated_low. If neither points to a kind, leave genres
+empty. Genres move matching books up and exclude nothing: never put a kind to avoid there.
+Genre tags:
+"""
+LIBRARIAN_GENRES_CHANGES = [
+    ("structured trope/style targets", "structured trope/style/genre targets"),
+    (
+        "read-status-tagged, novelty-balanced candidates plus a has_unread flag.",
+        "read-status-tagged, novelty-balanced candidates plus a has_unread flag. Pass the {analyst}'s genres as"
+        " target_genres, and any kind of book the user names. They move matching books up and exclude nothing.",
+    ),
+    (
+        "Give the {critic} the session constraints too",
+        "Give the {critic} the target genres and the session constraints too",
+    ),
+]
+CRITIC_GENRES_CHANGES = [
+    (
+        "with the target tropes and styles to get",
+        "with the target tropes, styles and genres (target_genres, also on 'search_internal_database') to get",
+    ),
+    (
+        "You may also use 'search_internal_database' for extra nuance.",
+        "You may also use 'search_internal_database' for extra nuance. in_wanted_genres marks a book of a kind the"
+        " reader wants; a book without it is not disqualified.",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("copy", "original", "changes", "added"),
+    [
+        ("analyst_profile_genres", "analyst_profile", ANALYST_GENRES_CHANGES, ANALYST_GENRES_ADDED + "{genre_tags}"),
+        ("librarian_genres", "librarian", LIBRARIAN_GENRES_CHANGES, ""),
+        ("critic_genres", "critic", CRITIC_GENRES_CHANGES, ""),
+    ],
+)
+def test_a_genre_search_prompt_is_its_original_with_only_the_approved_changes(copy, original, changes, added):
+    store = PromptStore(CHAT_PACKAGE)
+    before, after = store.load(original).body, store.load(copy).body
+    expected = _words(before)
+    for old, new in changes:
+        assert expected.count(old) == 1, old
+        expected = expected.replace(old, new)
+    assert _words(after) == _words(f"{expected} {added}")
+    assert store.load(copy).version == 1
+    # Same layout: every line the copy does not share sits at the prompt's indent, and the text
+    # ends the way the original does.
+    fresh = [line for line in after.splitlines() if line not in before.splitlines() and line != "{genre_tags}"]
+    assert fresh and all(line.startswith(" " * 12) and line == line.rstrip() for line in fresh)
+    assert max(len(line) for line in fresh) <= max(len(line) for line in before.splitlines())
+    assert (after[-1] == "\n") == (before[-1] == "\n")
+
+
+def test_the_genre_analyst_prompt_lists_the_genres_it_is_given():
+    rendered = prompts.analyst_instruction(reader_profile=True, genre_tags=("History", "Science Fiction"))
+    assert rendered.endswith("Genre tags:\n" + " " * 14 + "History, Science Fiction\n")
+    assert prompts.style_tag_list(indent=" " * 14) in rendered
+    seeded = prompts.ANALYST_PROFILE_GENRES_INSTRUCTION
+    assert seeded.endswith("Genre tags:\n" + " " * 14 + ", ".join(SEED_GENRES) + "\n")
+
+
+def test_genres_are_written_only_for_an_analyst_with_the_reader_profile():
+    """Without the profile there is no such prompt: genre search needs both switches."""
+    with pytest.raises(ValueError, match="reader profile"):
+        prompts.analyst_instruction(genre_tags=SEED_GENRES)
 
 
 # --- one Librarian file, two renderings ---------------------------------------------------------------
@@ -109,11 +348,15 @@ def test_the_backend_terms_fill_exactly_the_librarian_placeholders():
     assert set(prompts.LIBRARIAN_TERMS["adk"]) == set(prompts.LIBRARIAN_TERMS["claude"]) == placeholders
 
 
-def test_the_analyst_style_list_is_filled_at_render_time():
-    analyst = PromptStore(CHAT_PACKAGE).load("analyst")
+@pytest.mark.parametrize(
+    ("name", "rendered"),
+    [("analyst", prompts.ANALYST_INSTRUCTION), ("analyst_profile", prompts.ANALYST_PROFILE_INSTRUCTION)],
+)
+def test_the_analyst_style_list_is_filled_at_render_time(name, rendered):
+    analyst = PromptStore(CHAT_PACKAGE).load(name)
     assert analyst.placeholders() == {"style_tags"}
     assert analyst.body.endswith("Approved style tags:\n{style_tags}\n")
-    assert prompts.ANALYST_INSTRUCTION.endswith(prompts.style_tag_list(indent="              ") + "\n")
+    assert rendered.endswith(prompts.style_tag_list(indent="              ") + "\n")
 
 
 @pytest.mark.parametrize("name", ["explorer", "critic_verdict"])
@@ -133,9 +376,13 @@ def test_adk_session_state_templating_sees_what_it_saw_before():
     adk_state_var = re.compile(r"(?<![\$\{\\]){+\s*[A-Za-z_][A-Za-z0-9_:]*\??\s*}+")
     texts = [
         prompts.ANALYST_INSTRUCTION,
+        prompts.ANALYST_PROFILE_INSTRUCTION,
         prompts.EXPLORER_INSTRUCTION,
         prompts.CRITIC_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION,
         prompts.render_librarian("adk"),
+        prompts.ANALYST_PROFILE_GENRES_INSTRUCTION,
+        prompts.CRITIC_GENRES_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION,
+        prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION,
     ]
     for text in texts:
         assert adk_state_var.search(text) is None
@@ -146,13 +393,27 @@ def test_adk_session_state_templating_sees_what_it_saw_before():
 
 def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
     versions = prompts.chat_prompt_versions()
-    assert list(versions) == ["analyst", "explorer", "critic", "critic_verdict", "librarian"]
+    assert list(versions) == [
+        "analyst",
+        "analyst_profile",
+        "explorer",
+        "critic",
+        "critic_verdict",
+        "librarian",
+        "analyst_profile_genres",
+        "critic_genres",
+        "librarian_genres",
+    ]
     expected_text = {
         "analyst": prompts.ANALYST_INSTRUCTION,
+        "analyst_profile": prompts.ANALYST_PROFILE_INSTRUCTION,
         "explorer": prompts.EXPLORER_INSTRUCTION,
         "critic": prompts.CRITIC_INSTRUCTION,
         "critic_verdict": prompts.CRITIC_VERDICT_INSTRUCTION,
         "librarian": prompts.render_librarian("adk"),
+        "analyst_profile_genres": prompts.ANALYST_PROFILE_GENRES_INSTRUCTION,
+        "critic_genres": prompts.CRITIC_GENRES_INSTRUCTION,
+        "librarian_genres": prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION,
     }
     store = PromptStore(CHAT_PACKAGE)
     for key, record in versions.items():
@@ -161,6 +422,14 @@ def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
         assert record.version == store.load(key).version
         assert record.text == expected_text[key]
         assert record.sha256 == _sha(record.text)
+
+
+def test_chat_prompt_versions_records_the_genre_list_it_is_given():
+    plain, given = prompts.chat_prompt_versions(), prompts.chat_prompt_versions(genre_tags=("History",))
+    assert given["analyst_profile_genres"].text == prompts.analyst_instruction(
+        reader_profile=True, genre_tags=("History",)
+    )
+    assert {name for name in plain if plain[name] != given[name]} == {"analyst_profile_genres"}
 
 
 def test_a_prompt_version_record_is_frozen():
@@ -247,7 +516,17 @@ def test_the_store_cli_checks_and_updates_another_package(tmp_path, monkeypatch,
 def test_every_chat_prompt_file_loads_through_importlib_resources():
     folder = resources.files(CHAT_PACKAGE).joinpath("prompt_files")
     on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
-    assert on_disk == ["analyst", "critic", "critic_verdict", "explorer", "librarian"]
+    assert on_disk == [
+        "analyst",
+        "analyst_profile",
+        "analyst_profile_genres",
+        "critic",
+        "critic_genres",
+        "critic_verdict",
+        "explorer",
+        "librarian",
+        "librarian_genres",
+    ]
     store = PromptStore(CHAT_PACKAGE)
     assert list(store.names()) == on_disk
     for name in on_disk:

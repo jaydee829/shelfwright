@@ -14,11 +14,7 @@ def test_enrich_fast_runs_scouts_outside_any_session(monkeypatch):
     class FakeSession:
         def __enter__(self):
             session_state["open"] += 1
-            m = MagicMock()
-            # the dedup query chain must return None (no existing work), or enrich_fast
-            # early-returns before ever reaching the scouts
-            m.query.return_value.join.return_value.join.return_value.filter.return_value.filter.return_value.first.return_value = None
-            return m
+            return MagicMock()
 
         def __exit__(self, *a):
             session_state["open"] -= 1
@@ -27,6 +23,8 @@ def test_enrich_fast_runs_scouts_outside_any_session(monkeypatch):
     fake_manager = MagicMock()
     fake_manager.get_session = lambda: FakeSession()
     monkeypatch.setattr(two_phase, "db_manager", fake_manager)
+    # No existing work, or enrich_fast returns before ever reaching the scouts.
+    monkeypatch.setattr(two_phase, "find_existing_work", lambda session, title, author: None)
 
     scout_seen = {}
 
@@ -170,9 +168,7 @@ def test_add_read_event_logs_against_the_canonical_format_edition(monkeypatch, g
 def test_enrich_fast_scouts_and_persists_the_canonical_format(monkeypatch, given, expected):
     class FakeSession:
         def __enter__(self):
-            m = MagicMock()
-            m.query.return_value.join.return_value.join.return_value.filter.return_value.filter.return_value.first.return_value = None
-            return m
+            return MagicMock()
 
         def __exit__(self, *a):
             return False
@@ -180,6 +176,7 @@ def test_enrich_fast_scouts_and_persists_the_canonical_format(monkeypatch, given
     fake_manager = MagicMock()
     fake_manager.get_session = lambda: FakeSession()
     monkeypatch.setattr(two_phase, "db_manager", fake_manager)
+    monkeypatch.setattr(two_phase, "find_existing_work", lambda session, title, author: None)
     seen = {}
     monkeypatch.setattr(two_phase, "_run_scouts", lambda manager, **kwargs: seen.update(kwargs))
     with patch.object(two_phase, "create_fast_scout_manager", return_value=MagicMock()):

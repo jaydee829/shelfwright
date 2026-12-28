@@ -1,0 +1,715 @@
+{
+ "recorded": "2026-12-24",
+ "asked": {
+  "title": "The Final Empire (Mistborn, #1)",
+  "author": "Brandon Sanderson",
+  "format": "paperback"
+ },
+ "responses": [
+  {
+   "url": "/search.json",
+   "params": {
+    "title": "The Final Empire",
+    "fields": "key,title,subtitle,author_name,first_publish_year,series_key,series_name,series_position",
+    "limit": 10,
+    "author": "Brandon Sanderson"
+   },
+   "status": 200,
+   "body": {
+    "numFound": 7,
+    "docs": [
+     {
+      "key": "/works/OL5738148W",
+      "title": "The Final Empire",
+      "author_name": [
+       "Brandon Sanderson"
+      ],
+      "first_publish_year": 2006
+     },
+     {
+      "key": "/works/OL25870671W",
+      "title": "Brandon Sanderson's Fantasy Firsts : (the Way of Kings, Mistborn: the Final Empire, Rithmatist, Alcatraz vs. the Evil Librarians)",
+      "author_name": [
+       "Brandon Sanderson"
+      ],
+      "first_publish_year": 2017
+     },
+     {
+      "key": "/works/OL36855325W",
+      "title": "Mistborn 7 Books Collection Set by Brandon Sanderson (Final Empire, Well of Ascension, Hero of Ages, Band of Mourning, Alloy of Law, Shadows of Self & the Lost Metal)",
+      "author_name": [
+       "Brandon Sanderson"
+      ],
+      "first_publish_year": 2023
+     },
+     {
+      "key": "/works/OL45966928W",
+      "title": "The Final Empire 1/3",
+      "author_name": [
+       "Brandon Sanderson"
+      ],
+      "first_publish_year": 2014
+     },
+     {
+      "key": "/works/OL46029930W",
+      "title": "The Final Empire (1 of 3)",
+      "author_name": [
+       "Brandon Sanderson"
+      ]
+     },
+     {
+      "key": "/works/OL46030160W",
+      "title": "The Final Empire (2 of 3)",
+      "author_name": [
+       "Brandon Sanderson"
+      ]
+     },
+     {
+      "key": "/works/OL46030161W",
+      "title": "The Final Empire (3 of 3)",
+      "author_name": [
+       "Brandon Sanderson"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "url": "/works/OL5738148W/editions.json",
+   "params": {
+    "limit": 50
+   },
+   "status": 200,
+   "body": {
+    "size": 46,
+    "entries": [
+     {
+      "title": "Mistborn",
+      "subtitle": "Original Trilogy Book 1",
+      "isbn_13": [
+       "9781409141143"
+      ],
+      "publish_date": "2011",
+      "series": [
+       "The Mistborn Saga"
+      ]
+     },
+     {
+      "title": "The Final Empire",
+      "isbn_13": [
+       "9781938570599"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Paperback",
+      "number_of_pages": 552,
+      "publish_date": "2025",
+      "series": [
+       "Mistborn"
+      ]
+     },
+     {
+      "title": "The Final Empire",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Paperback",
+      "number_of_pages": 657,
+      "publish_date": "2007",
+      "series": [
+       "Mistborn"
+      ]
+     },
+     {
+      "title": "Fills de la boira",
+      "subtitle": "L'imperi final",
+      "isbn_13": [
+       "9788410254145"
+      ],
+      "languages": [
+       {
+        "key": "/languages/cat"
+       }
+      ],
+      "physical_format": "Paperback",
+      "number_of_pages": 688,
+      "publish_date": "2024",
+      "series": [
+       "Fills de la boira"
+      ]
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9781250868282"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Papberback",
+      "number_of_pages": 552,
+      "publish_date": "2023",
+      "series": [
+       "The Mistborn Saga"
+      ]
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "Nascidos da Bruma O império final",
+      "isbn_13": [
+       "9788580448641"
+      ],
+      "languages": [
+       {
+        "key": "/languages/por"
+       }
+      ],
+      "physical_format": "Brochura",
+      "number_of_pages": 608,
+      "publish_date": "Abril 2014",
+      "series": [
+       "Mistborn Primeira Era"
+      ]
+     },
+     {
+      "title": "Kinder des Nebels",
+      "isbn_13": [
+       "9783492704793"
+      ],
+      "languages": [
+       {
+        "key": "/languages/ger"
+       }
+      ],
+      "physical_format": "Taschenbuch",
+      "number_of_pages": 896,
+      "publish_date": "01.03.2018",
+      "series": [
+       "Die Nebelgeborenen"
+      ]
+     },
+     {
+      "title": "Mistborn: The Final Empire",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Audible eAudiobook",
+      "publish_date": "2008-12-28",
+      "series": [
+       "The Mistborn Saga"
+      ]
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9780765377135"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "paperback",
+      "number_of_pages": 672,
+      "publish_date": "2006"
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "the final empire",
+      "isbn_13": [
+       "9780765350381"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "fantasy",
+      "number_of_pages": 655,
+      "publish_date": "2008",
+      "series": [
+       "Mistborn -- [bk. 1]"
+      ]
+     },
+     {
+      "title": "Nacidos de la Bruma : el Imperio Final / Mistborn",
+      "subtitle": "the Final Empire",
+      "isbn_13": [
+       "9788419260444"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "publish_date": "2024"
+     },
+     {
+      "title": "Final Empire",
+      "isbn_13": [
+       "9780575097742"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2010"
+     },
+     {
+      "title": "El Imperio Final",
+      "isbn_13": [
+       "9788418037214"
+      ],
+      "physical_format": "hardcover",
+      "number_of_pages": 672,
+      "publish_date": "Jul 08, 2021"
+     },
+     {
+      "title": "El Imperio Final",
+      "isbn_13": [
+       "9788490192955"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "publish_date": "1-Enero-2015",
+      "series": [
+       "Nacidos de la bruma"
+      ]
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9780765360960"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2008"
+     },
+     {
+      "title": "Mistborn",
+      "isbn_13": [
+       "9781484428627"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "publish_date": "2014"
+     },
+     {
+      "title": "The Final Empire (Mistborn, Book 1)",
+      "publish_date": "2006"
+     },
+     {
+      "title": "L'Empire Ultime",
+      "isbn_13": [
+       "9782253023609"
+      ],
+      "languages": [
+       {
+        "key": "/languages/fre"
+       }
+      ],
+      "physical_format": "pocket book",
+      "number_of_pages": 913,
+      "publish_date": "Oct 12, 2011"
+     },
+     {
+      "title": "ミストボーン  霧の落とし子　２  赤き血の太陽",
+      "isbn_13": [
+       "9784150204990"
+      ],
+      "publish_date": "Jul 25, 2009"
+     },
+     {
+      "title": "Z mgly zrodzony",
+      "isbn_13": [
+       "9788374805537"
+      ],
+      "languages": [
+       {
+        "key": "/languages/pol"
+       }
+      ],
+      "physical_format": "hardcover",
+      "number_of_pages": 672,
+      "publish_date": "2015"
+     },
+     {
+      "title": "Sissoylu - Son Imparatorluk 1",
+      "isbn_13": [
+       "9786052382462"
+      ],
+      "physical_format": "paperback",
+      "number_of_pages": 668,
+      "publish_date": "Apr 13, 2020"
+     },
+     {
+      "title": "Nokosareshi Chikara",
+      "isbn_13": [
+       "9784150205096"
+      ],
+      "publish_date": "Feb 15, 2010"
+     },
+     {
+      "title": "ミストボーン　1　灰色の帝国",
+      "subtitle": "Mistborn 1 \"gray empire\"",
+      "isbn_13": [
+       "9784150204952"
+      ],
+      "physical_format": "paperback bunko",
+      "publish_date": "May 15, 2009"
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9781250868282"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 576,
+      "publish_date": "2023"
+     },
+     {
+      "title": "Kinder des Nebels",
+      "subtitle": "Roman",
+      "isbn_13": [
+       "9783453523364"
+      ],
+      "languages": [
+       {
+        "key": "/languages/ger"
+       }
+      ],
+      "number_of_pages": 894,
+      "publish_date": "2010"
+     },
+     {
+      "title": "El imperio final",
+      "isbn_13": [
+       "9788413143194"
+      ],
+      "publish_date": "2021"
+     },
+     {
+      "title": "L'Empire Ultime",
+      "isbn_13": [
+       "9782360510108"
+      ],
+      "languages": [
+       {
+        "key": "/languages/fre"
+       }
+      ],
+      "physical_format": "paperback",
+      "number_of_pages": 616,
+      "publish_date": "Mar 17, 2010"
+     },
+     {
+      "title": "Imperio Final / the Final Empire",
+      "isbn_13": [
+       "9788413143194"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "number_of_pages": 680,
+      "publish_date": "2021"
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9781429914567"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 544,
+      "publish_date": "2010"
+     },
+     {
+      "title": "The Final Empire",
+      "isbn_13": [
+       "9781473216815"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Hardcover",
+      "number_of_pages": 752,
+      "publish_date": "2016-09-15"
+     },
+     {
+      "title": "El imperio final",
+      "isbn_13": [
+       "9788466659949"
+      ],
+      "physical_format": "paperback",
+      "number_of_pages": 672,
+      "publish_date": "Sep 21, 2016"
+     },
+     {
+      "title": "El imperio final",
+      "isbn_13": [
+       "9788417347291"
+      ],
+      "publish_date": "2020"
+     },
+     {
+      "title": "El imperio final",
+      "subtitle": "Nacidos de la bruma (MISTBORN) 1",
+      "isbn_13": [
+       "9788498726138"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "physical_format": "Paperback",
+      "number_of_pages": 669,
+      "publish_date": "2018",
+      "series": [
+       "Nacidos de la bruma (MISTBORN) 1"
+      ]
+     },
+     {
+      "title": "El imperio final",
+      "isbn_13": [
+       "9788466658898"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "number_of_pages": 663,
+      "publish_date": "2016"
+     },
+     {
+      "title": "Mi wu zhi zi",
+      "subtitle": "shou bu qu : zui hou di guo",
+      "isbn_13": [
+       "9789866712982"
+      ],
+      "languages": [
+       {
+        "key": "/languages/chi"
+       }
+      ],
+      "number_of_pages": 725,
+      "publish_date": "2010",
+      "series": [
+       "Best yan xuan -- 019",
+       "Bulandeng Shandesen zuo pin ji -- 2",
+       "Best yan xuan -- 019."
+      ]
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9780765360960"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Mass Market Paperback",
+      "publish_date": "2008"
+     },
+     {
+      "title": "Mistborn 1",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9781628510218"
+      ],
+      "physical_format": "audio cd",
+      "number_of_pages": 1,
+      "publish_date": "Dec 01, 2013"
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9781427275103"
+      ],
+      "physical_format": "audio cd",
+      "publish_date": "Sep 29, 2015"
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9781427227959"
+      ],
+      "physical_format": "preloaded digital audio player",
+      "publish_date": "May 01, 2012"
+     },
+     {
+      "title": "Imperio Final / the Final Empire",
+      "isbn_13": [
+       "9788417347291"
+      ],
+      "languages": [
+       {
+        "key": "/languages/spa"
+       }
+      ],
+      "number_of_pages": 672,
+      "publish_date": "2020"
+     },
+     {
+      "title": "Mistborn: The Final Empire - Leather Bound and SIGNED 10th Anniversary Edition",
+      "isbn_13": [
+       "9781938570131"
+      ],
+      "publish_date": "Jul 09, 2016"
+     },
+     {
+      "title": "The Final Empire (Mistborn, Book 1)",
+      "isbn_13": [
+       "9780765311788"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Hardcover",
+      "number_of_pages": 544,
+      "publish_date": "July 25, 2006"
+     },
+     {
+      "title": "The Final Empire (Mistborn, Book 1)",
+      "isbn_13": [
+       "9780765350381"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "Mass Market Paperback",
+      "number_of_pages": 672,
+      "publish_date": "July 31, 2007"
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "isbn_13": [
+       "9781250318541"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "mass market paperback",
+      "number_of_pages": 672,
+      "publish_date": "2019",
+      "series": [
+       "Mistborn"
+      ]
+     },
+     {
+      "title": "The Final Empire",
+      "subtitle": "Mistborn Book One",
+      "isbn_13": [
+       "9780575089914"
+      ],
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "physical_format": "paperback",
+      "number_of_pages": 647,
+      "publish_date": "2009",
+      "series": [
+       "Mistborn #1"
+      ]
+     },
+     {
+      "title": "Mistborn",
+      "subtitle": "The Final Empire",
+      "languages": [
+       {
+        "key": "/languages/eng"
+       }
+      ],
+      "number_of_pages": 541,
+      "publish_date": "2006",
+      "series": [
+       "The Mistborn Saga #1"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "url": "/works/OL5738148W.json",
+   "params": null,
+   "status": 200,
+   "body": {
+    "key": "/works/OL5738148W",
+    "title": "The Final Empire",
+    "subjects": [
+     "form:novel",
+     "series:The Mistborn Saga",
+     "series:Mistborn Original Trilogy",
+     "genre:high fantasy",
+     "Courts and courtiers",
+     "Women revolutionaries",
+     "Fiction",
+     "Adventure",
+     "Magic",
+     "Thieves",
+     "Nobility",
+     "Covert Operations",
+     "Mystical powers",
+     "Upraising",
+     "Epic",
+     "Good and evil",
+     "Slaves",
+     "Fantasía",
+     "Ficción",
+     "Magia",
+     "Adulto"
+    ]
+   }
+  }
+ ]
+}

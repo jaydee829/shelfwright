@@ -5,13 +5,17 @@ so both paths build the catalog identically (DRY)."""
 from __future__ import annotations
 
 import logging
+import unicodedata
+from collections.abc import Iterable
+from uuid import UUID
 
 import pandas as pd
 from sqlalchemy import func, select
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SAWarning, SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
+from agentic_librarian.core.publication_dates import plausible_edition_date, plausible_publication_year
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create, insert_or_requery
 from agentic_librarian.db.models import (
@@ -29,31 +33,141 @@ from agentic_librarian.etl.tag_cleaning import clean_genres, clean_moods, clean_
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.scouts.narrators import MODEL, is_placeholder_narrator, name_words, same_person_id
 from agentic_librarian.scouts.trope_manager import TropeManager
+from agentic_librarian.series import service as series_service
 
 logger = logging.getLogger(__name__)
+
+
+def _name_parts(name: str) -> list[str]:
+    """A name's words as written: cut at whitespace and punctuation, and nothing else changed.
+    No accent or mark is removed (in many scripts the mark is part of the letter)."""
+    parts: list[str] = []
+    word: list[str] = []
+    for ch in unicodedata.normalize("NFKC", name):
+        if ch.isspace() or unicodedata.category(ch)[0] in "PZC":
+            if word:
+                parts.append("".join(word))
+                word = []
+        else:
+            word.append(ch)
+    if word:
+        parts.append("".join(word))
+    return parts
+
+
+def same_author_spelling(a: str, b: str) -> bool:
+    """Whether two author names are one spelling written with other spacing or punctuation.
+
+    The rule by which persist credits a new book to an existing author row (GH #285). It is
+    deliberately narrower than the catalog lookup's author fold (`two_phase._author_key`),
+    which also needs the title to match: this one shares a row on the name alone, with no
+    review (PR #306 review).
+
+    - The letters, in order, are equal once case, spacing and punctuation are set aside. No
+      accent or mark is removed: "Renée" is not "Renee" here, and names in scripts where a
+      mark is part of the word never collapse.
+    - Where one name writes as one word what the other writes as several, and one of those
+      several is a single letter, the one word must be written entirely in capitals in a
+      name that also holds a lower-case letter: "CG Drews" is "C.G. Drews" and "TL Greylock"
+      is "T. L. Greylock", but "Jo Walton" is not "J. O. Walton", nor "Ali Smith" "A. Li
+      Smith", nor "Al Ewing" "A.L. Ewing". A name written all in capitals shows no initials:
+      "JO WALTON" is not "J. O. Walton", and "HOMER" is not "H. Omer". Words of several
+      letters may be written together or apart ("LeGuin" / "Le Guin", "McCarthy" / "Mc
+      Carthy").
+    - Letters regrouped across a word boundary are another name ("Ab Cole" / "A Bcole").
+
+    Residuals: initials in a name written all in capitals are not recognised ("CG DREWS"
+    beside "C.G. Drews" is a second row, as before this rule existed); the reviewed author
+    repair merges those. And it cannot tell apart two different people whose names are the
+    same letters ("LJ Andrews" and another "L. J. Andrews"). No rule on names can.
+    """
+    parts_a, parts_b = _name_parts(a), _name_parts(b)
+    if not parts_a or not parts_b:
+        return False
+    folded_a, folded_b = [part.casefold() for part in parts_a], [part.casefold() for part in parts_b]
+    if "".join(folded_a) != "".join(folded_b):
+        return False
+    i = j = 0
+    while i < len(parts_a) and j < len(parts_b):
+        if folded_a[i] == folded_b[j]:
+            i, j = i + 1, j + 1
+            continue
+        # One side writes as one word what the other writes as several.
+        if len(folded_a[i]) > len(folded_b[j]):
+            one, written_in, several_from, folded_several = parts_a[i], a, parts_b, folded_b
+            start, target = j, folded_a[i]
+        else:
+            one, written_in, several_from, folded_several = parts_b[j], b, parts_a, folded_a
+            start, target = i, folded_b[j]
+        end, joined = start, ""
+        while end < len(folded_several) and len(joined) < len(target):
+            joined += folded_several[end]
+            end += 1
+        if joined != target:
+            return False
+        # Capitals mark initials only where the name also uses lower case: in "JO WALTON"
+        # they mark nothing, and "JO" is as likely the word "Jo".
+        shows_initials = one.isupper() and any(letter.islower() for letter in written_in)
+        if any(len(piece) == 1 for piece in several_from[start:end]) and not shows_initials:
+            return False
+        if several_from is parts_b:
+            i, j = i + 1, end
+        else:
+            i, j = end, j + 1
+    return i == len(parts_a) and j == len(parts_b)
+
+
+def _one_author_spelled_like(name: str, rows: Iterable) -> UUID | None:
+    """The id of the ONE stored author whose name is `name` in another spacing or punctuation
+    (`same_author_spelling`), or None when no row or more than one row answers to it. Never a
+    guess between two rows: which of "C.G. Drews" and "CG Drews" a third spelling belongs to
+    is the reviewed author repair's decision (ADR-082)."""
+    matches = [row.id for row in rows if same_author_spelling(name, row.name)]
+    return matches[0] if len(matches) == 1 else None
 
 
 def find_person(session: Session, model: type[Author] | type[Narrator], name: str, *, same_person: bool = False):
     """The stored Author or Narrator row `name` names, or None.
 
     First the same name ignoring case (the `uq_*_name_lower` key, so a casing variant reuses
-    the row). With `same_person` (narrators, GH #236), a miss then compares every stored
-    name's words in order, ignoring case, accents and punctuation, so "Kobna Holdbrook Smith"
-    reuses "Kobna Holdbrook-Smith" (`narrators.same_person_id`). No looser rule: this attaches
-    a credit with no review, so a different word count or word order ("R. R. Smith" / "R.
-    Smith", "Lee James" / "James Lee") is a different narrator here; the reviewed narrator
-    repair decides those. Authors keep case-only matching: ADR-082 merges spelling variants of
-    an author only on a shared work, through the reviewed repair.
+    the row). On a miss:
 
-    The miss reads (id, name) of the whole table rather than narrowing in SQL: the narrators
-    table holds hundreds of rows, and a narrowing by last word or prefix would miss the accent
-    variants the fold treats as one name ("José García" / "Jose Garcia").
+    - Narrators with `same_person` (GH #236): every stored name's words are compared in order,
+      ignoring case, accents and punctuation, so "Kobna Holdbrook Smith" reuses "Kobna
+      Holdbrook-Smith" (`narrators.same_person_id`). No looser rule: this attaches a credit
+      with no review, so a different word count or word order ("R. R. Smith" / "R. Smith",
+      "Lee James" / "James Lee") is a different narrator here; the reviewed narrator repair
+      decides those.
+    - Authors (GH #285; ADR-082 as amended): the one stored row whose name is the same
+      spelling in another spacing or punctuation (`same_author_spelling`), so a new book by
+      "CG Drews" is credited to the existing "C.G. Drews" instead of a second row. With no
+      such row, or with several, the answer is None and the caller creates a row as before
+      (`_one_author_spelled_like`). The rule is asked for EVERY contributor of every row
+      persist writes, whatever the role (an illustrator or a translator too) and whatever the
+      path (chat, the import, the deep pass, the ETL asset), and the row it picks is the one
+      whose works feed that author's blended style profile.
+
+    The miss reads (id, name) of the whole table rather than narrowing in SQL: the tables hold
+    hundreds of rows, and a narrowing by last word or prefix would miss the variants the rules
+    treat as one name ("José García" / "Jose Garcia" for narrators, "LeGuin" / "Le Guin").
+
+    Residuals of the author rule: two different people whose names are the same letters
+    share a row from the second one's first book on, with no review; a variant the rule does
+    not take ("Jo Walton" beside "J. O. Walton", an accent, initials in a name written all in
+    capitals) still makes a second row; and
+    two concurrent first inserts of two spellings of one new author still make two rows (the
+    unique index is on `lower(name)`).
     """
     found = session.query(model).filter(func.lower(model.name) == name.lower()).first()
-    if found is not None or not same_person:
+    if found is not None:
         return found
-    rows = session.execute(select(model.id, model.name))
-    match = same_person_id(name, ((row.id, row.name) for row in rows))
+    if model is Author:
+        match = _one_author_spelled_like(name, session.execute(select(model.id, model.name)))
+    elif same_person:
+        rows = session.execute(select(model.id, model.name))
+        match = same_person_id(name, ((row.id, row.name) for row in rows))
+    else:
+        return None
     return session.get(model, match) if match is not None else None
 
 
@@ -69,6 +183,9 @@ def merge_edition_and_narrators(
     narrator_names=None,
     narrator_source=None,
     apply_metadata=True,
+    metadata_sources=None,
+    work_title=None,
+    fill_missing_publication_date=False,
 ):
     """Resolve narrators and get-or-create/merge the (work_id, fmt)
     Edition. Extracted from persist_enriched_work (history-format-edit spec) so the
@@ -87,6 +204,17 @@ def merge_edition_and_narrators(
     a later deep pass never puts a model's guess beside a catalog's credit; any other source
     (a catalog, a reader's import) adds to them. Placeholder names ("Various", "Full Cast")
     are never stored.
+
+    GH #241: a new edition's publication_date is stored only when it is a plausible edition
+    date (core/publication_dates.py); otherwise the edition is created with no date and a
+    warning names work_title, metadata_sources (the row's `source_priority`) and the value.
+
+    GH #304: an EXISTING edition's publication_date is left alone unless the caller passes
+    fill_missing_publication_date=True, and then only a missing one is filled, by the same
+    plausibility rule and warning; a stored date is never replaced. Only the
+    format-completion pass opts in: it always meets an edition that exists (created empty
+    for a reader's format), so without this the date it fetched was never stored. The deep
+    pass and the ETL do not opt in.
 
     Raises:
         UnknownFormatError: No edition has exactly this format and it is not one this catalog
@@ -148,7 +276,8 @@ def merge_edition_and_narrators(
                 format=fmt,
                 page_count=page_count,
                 audio_minutes=audio_minutes,
-                publication_date=publication_date,
+                # Judged here, and below for an undated edition whose caller asked for a fill.
+                publication_date=plausible_edition_date(publication_date, source=metadata_sources, title=work_title),
                 narrators=narrator_objs,
             ),
             lambda: session.query(Edition).filter_by(work_id=work_id, format=fmt).first(),
@@ -156,11 +285,15 @@ def merge_edition_and_narrators(
         session.flush()  # Ensure edition.id is populated for the caller's ReadingHistory check
     else:
         if apply_metadata:
-            # Update existing edition if new metadata found (publication_date intentionally
-            # not updated on existing editions — original behavior preserved).
+            # Update existing edition if new metadata found. A stored publication_date is
+            # never replaced; a missing one is filled only for a caller that asked (GH #304).
             edition.isbn_13 = isbn_13 or edition.isbn_13
             edition.page_count = page_count or edition.page_count
             edition.audio_minutes = audio_minutes or edition.audio_minutes
+            if fill_missing_publication_date and edition.publication_date is None:
+                edition.publication_date = plausible_edition_date(
+                    publication_date, source=metadata_sources, title=work_title
+                )
         if narrator_objs:
             edition.narrators = list(set(edition.narrators) | set(narrator_objs))
 
@@ -258,9 +391,65 @@ def collect_embedding_texts(row: dict) -> list[str]:
     return texts
 
 
+def _store_series_links(session: Session, work: Work, row: dict) -> None:
+    """Store the series links the row plans for its work (GH #300, ADR-104): `work_series`, a
+    list the fast pass puts there (`two_phase._plan_series`). A row without it (the deep pass,
+    the ETL, a NaN pandas filled in) stores nothing and touches nothing.
+
+    The book's own pending rows are flushed FIRST, outside the `try`: `begin_nested()` would
+    flush them itself before it issues the SAVEPOINT, and a flush error caught below would be
+    logged as a series failure while the enclosing transaction was already rolled back (the
+    caller would then meet PendingRollbackError instead of the cause; GH #137, PR #317
+    review). A flush that fails is the book's failure and is raised as itself.
+
+    The write then goes through the one writer (`series/service.py`) inside a SAVEPOINT, and
+    nothing the WRITER raises leaves this function: the savepoint is rolled back, the failure
+    is logged with its trace, and the book is persisted without its series. Series is an
+    addition to a book, so a missing table (a deploy ahead of its migration, which the
+    service also checks for and skips), a lost race or a fault in the writer must never fail
+    the add or the enrichment that carries it. Unlike `_safe_standardize`, the savepoint
+    makes this safe for database errors too: once it exists, the enclosing transaction stays
+    usable. (If the SAVEPOINT statement itself fails, the connection is gone and the next
+    statement of the caller says so.)
+
+    The writer bounds how long its writes wait for a lock on the two tables
+    (`series_service.SERIES_LOCK_WAIT`; the links backfill's apply locks them). A write that
+    gives up is one WARNING naming the work, and the book is stored without its links.
+
+    The one exception is an `SAWarning`: the test suite turns it into an error on purpose
+    (CLAUDE.md, "warnings are errors"), and caught here it would become a log line no test
+    fails on. It is raised. In production a warning is not an exception and never gets here."""
+    links = row.get("work_series")
+    if not isinstance(links, list | tuple) or not links:
+        return
+    session.flush()
+    try:
+        with session.begin_nested():
+            series_service.write_work_links(session, work.id, list(links))
+    except SAWarning:
+        raise
+    except OperationalError as error:
+        if getattr(error.orig, "pgcode", None) != series_service.LOCK_NOT_AVAILABLE:
+            logger.exception("series links not stored for work %s; the rest of the book is kept", work.id)
+            return
+        # Not a fault: the writer gave up waiting for a lock (the savepoint's rollback also
+        # undid its lock timeout). One line, the work's id only. "Probably": the same code
+        # is raised for the rarer wait behind another writer's uncommitted row of the series.
+        logger.warning(
+            "series links not stored for work %s: the series tables were locked for more than %s (probably "
+            "a links backfill apply); the book is kept and the next links backfill links it",
+            work.id,
+            series_service.SERIES_LOCK_WAIT,
+        )
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.exception("series links not stored for work %s; the rest of the book is kept", work.id)
+
+
 def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManager) -> Work | None:
     """Create/Update the Work graph for one enriched row. Returns the Work, or None if the
     row has no contributors. Does NOT commit — the caller controls the transaction.
+
+    A row that carries `work_series` also gets its series links stored (`_store_series_links`).
 
     Style keys a row may still carry from before GH #72 (``author_style``, ``work_style``,
     ``narrator_styles``) are ignored: the legacy style tables are archived, and style now
@@ -320,8 +509,9 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
         if key in seen_contributors:  # guard: never write the same author+role twice
             continue
         seen_contributors.add(key)
-        # Case-insensitive lookup so a casing variant ("casualfarmer" vs "Casualfarmer") reuses the
-        # existing row instead of creating a duplicate Author (complements the dedup backfill).
+        # A casing variant ("casualfarmer" vs "Casualfarmer") reuses the existing row, and so
+        # does a spacing or punctuation variant when exactly one row answers to it (GH #285),
+        # instead of creating a duplicate Author (complements the dedup backfill).
         author = find_person(session, Author, name)
         if not author:
             # GH #95: uq_authors_name_lower fires on lower(name), which an exact filter_by
@@ -333,13 +523,21 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
                 lambda name=name: find_person(session, Author, name),
             )
 
-        desired.append((author, role))
+        # Two spellings in one row can name one stored author ("C.G. Drews" and "CG Drews"
+        # from two sources): one link, or the work's contributor key is violated.
+        if (author, role) not in desired:
+            desired.append((author, role))
 
     # Coerce every enrichment/CSV field that pandas may deliver as NaN before it reaches the ORM.
     # Scalars -> None (SQL NULL); list-typed fields -> [] so downstream iteration/set() can't crash
     # on a float NaN. This single pass is the guard against both 'float object is not iterable' and
     # DatatypeMismatch (NaN into an Integer/Date column) across the whole persist path.
-    original_publication_year = _nan_to_none(row.get("original_publication_year"))
+    # GH #241: a year past the pre-order horizon is not stored; an ancient one is.
+    original_publication_year = plausible_publication_year(
+        _nan_to_none(row.get("original_publication_year")),
+        source=row.get("source_priority"),
+        title=row.get("Title"),
+    )
     description = _nan_to_none(row.get("description"))
     genres = clean_genres(_nan_to_list(row.get("genres")))
     moods = clean_moods(_nan_to_list(row.get("moods")))
@@ -389,6 +587,8 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
         narrator_names=row.get("narrator_names"),
         narrator_source=row.get("narrator_source"),
         apply_metadata=not row.get("skip_enrichment"),
+        metadata_sources=row.get("source_priority"),
+        work_title=row.get("Title"),
     )
 
     # 4. Reading History (The actual read event). pd.NaT/NaN are truthy, so guard with pd.isna
@@ -473,5 +673,8 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
                     )
                     if not existing_link:
                         session.add(WorkTrope(work=work, trope=standardized_trope))
+
+    # 6. Series links (GH #300). Last: the savepoint flushes everything above first.
+    _store_series_links(session, work, row)
 
     return work

@@ -249,7 +249,7 @@ def test_report_names_every_affected_entry_tagged_with_its_operation(session, tm
     # The human-readable section carries the same ids, so what the operator reads is what
     # the gate checks.
     for entry_id in (dropped.id, relinked.id, repointed.id):
-        assert str(entry_id) in report.split("== PLAN TOKENS ==")[0]
+        assert str(entry_id) in report.split(db_.PLAN_TOKENS_START)[0]
     assert {"repoint_to_read", "drop_duplicate_to_read", "relink_to_read"} <= set(db_.WORKS_MERGE_OPS)
 
 
@@ -265,7 +265,7 @@ def test_report_calls_out_a_dropped_entry_that_was_in_progress(session, tmp_path
     dropped = _entry(session, loser, state=loser_state, fmt="audiobook" if loser_state == "reading" else None)
 
     compositions, report_path = _plan_and_report(session, tmp_path)
-    human = report_path.read_text(encoding="utf-8").split("== PLAN TOKENS ==")[0]
+    human = report_path.read_text(encoding="utf-8").split(db_.PLAN_TOKENS_START)[0]
 
     (comp,) = compositions
     assert comp.drop_duplicate_to_read_ids == [dropped.id]

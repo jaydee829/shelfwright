@@ -18,11 +18,15 @@ approves the reviewed report, by its SHA-256, before any apply (ADR-091).
   - **Backfill** every audiobook edition (`format ILIKE '%audio%'`) from Hardcover: asked for
     the work's title and an Author-credited name, as an audiobook, with the edition's ISBN.
     No narrators stored and Hardcover's are verified (the credits of the edition Hardcover
-    selected, which has this edition's ISBN or, with no ISBN stored, is a reading and not a
-    dramatisation or abridgement): `fill`, added. Anything else needs your approval:
+    selected, which Hardcover labels English and which has this edition's ISBN or, with no
+    ISBN stored, is a reading and not a dramatisation or abridgement): `fill`, added. An
+    edition Hardcover gives no language is never verified (GH #304). Anything else needs your
+    approval:
     `fill_unverified` (no narrators stored, names not verified that way), `replace` (none of
     the stored names in Hardcover's list) or `add` (Hardcover has more). Length filled only
-    where NULL. ISBN and edition never touched. No record, or a record the guard refuses: the
+    where NULL, and never from an edition Hardcover gives no language (those are listed
+    under `audio_minutes_from_unlabelled_edition` and left alone). ISBN and edition never
+    touched. No record, or a record the guard refuses: the
     edition is left alone.
 - A narrator a replace leaves on no edition is deleted only when it has no style tags and no
   scout record; otherwise it stays and is listed (`unlinked_narrators_kept`).
@@ -89,7 +93,8 @@ Read the report (`gcloud storage cat <uri> | less`):
 - `report_only` (never applied):
   - `disagreements_not_approved`: `class` `fill_unverified`, `replace` or `add`, the stored
     names, Hardcover's names, `hardcover_provenance` (where Hardcover's names came from, the ISBN
-    of the edition it selected beside the stored one, whether that edition is a production),
+    of the edition it selected beside the stored one, whether that edition is a production,
+    whether Hardcover gives it no language),
     and an `approve_line`. **The owner's decisions.**
   - `excluded_narrators_left_alone`: editions whose change would touch an excluded narrator;
     never offered for approval.
@@ -99,6 +104,8 @@ Read the report (`gcloud storage cat <uri> | less`):
   - `hardcover_no_record`, `hardcover_refused`, `hardcover_failed`, `hardcover_no_author`,
     `hardcover_no_narrators`: left alone.
   - `stored_names_hardcover_lacks`: the edition credits someone Hardcover does not; kept.
+  - `audio_minutes_from_unlabelled_edition`: Hardcover's length comes from an edition it
+    gives no language; the stored length stays empty. Set it by hand if the edition is right.
   - `stale_answers`, `editions_not_asked` (with `--limit`), `unlinked_narrators_kept`.
 
 ## 2. Approve, then plan again

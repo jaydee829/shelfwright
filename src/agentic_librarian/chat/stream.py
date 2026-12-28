@@ -2,7 +2,8 @@
 single final reply into an ordered text/event-stream. The turn itself (the mesh call and the
 transcript writes) is chat/turn.py's `run_turn`, shared with the eval runner (GH #193).
 
-Beta scope: agent-activity streams live; on success the reply is one `text` event, then
+Every stream opens with a `conversation` event naming the conversation that took the message
+(GH #264). Beta scope: agent-activity streams live; on success the reply is one `text` event, then
 a `recommendations` event when the Librarian presented books (GH #163), then `done`; on
 failure a single `error` event ends the stream (never a false `done`).
 Token-level streaming is future work (the mesh runs in ADK's default non-streaming mode)."""
@@ -34,10 +35,11 @@ async def sse_turn(
     user_id: UUID,
     *,
     open_conversation: Callable[..., Awaitable],
+    prior_messages: list[dict] | None = None,
 ) -> AsyncGenerator[str, None]:
     """Run one turn (`turn.run_turn`) as an SSE stream.
 
-    Activity events stream live as the mesh works; then on success a `text` event, a
+    First a `conversation` event; activity events stream live as the mesh works; then on success a `text` event, a
     `recommendations` event when the turn presented books, and `done`, or on failure a
     single `error` event (never a false `done`).
 
@@ -46,6 +48,10 @@ async def sse_turn(
         message: The reader's own text.
         user_id: The reader whose turn this is; `run_turn` re-establishes it inside the turn.
         open_conversation: Opens the mesh conversation (see `turn.run_turn`).
+        prior_messages: For a turn moved into the reader's newest conversation
+            (`plan.ctx.moved`), that thread as the client shows it, before this turn. Sent in the
+            opening event so the client can show it without a second request, which could race
+            the turn's own writes and show this exchange twice.
 
     Yields:
         SSE frames.
@@ -64,6 +70,14 @@ async def sse_turn(
 
     task = asyncio.create_task(drive())
     try:
+        # GH #264: first, which conversation took the message. The client needs it to keep
+        # continuing the thread it shows, to show the new thread when a Continue arrived too
+        # late and the server started one (`started_new`), and to show the thread the turn was
+        # moved into (`moved`, with its `messages`).
+        opening = {"id": str(plan.ctx.conversation_id), "started_new": plan.ctx.started_new, "moved": plan.ctx.moved}
+        if prior_messages is not None:
+            opening["messages"] = prior_messages
+        yield _sse("conversation", opening)
         # Stream live activity until the driver signals it has finished.
         while True:
             item = await queue.get()

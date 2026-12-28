@@ -78,6 +78,89 @@ Extend `etl/dedup_backfill.py` (same module, same gate, same CLI home in
 4. `works_fuzzy_report_only`: high-similarity title pairs (trigram or token-set ratio)
    — REPORT ONLY, never auto-applied; operator promotes pairs by hand if real.
 
+*Added 2026-12-23 (GH #285; revised the same day after the review of PR #303), ranked between
+`works_same_identity` and `works_detected_duplicates`:*
+
+- `works_lookup_rule` (applyable): two works that are one book under the RULE of the catalog
+  lookup (`two_phase.find_existing_work`): an Author credit on each with the same name under
+  the lookup's author fold, and titles equal under `fold_title`, or one, in full, equal to the
+  other without its trailing series label ("Fourth Wing" / "Fourth Wing (The Empyrean, #1)").
+  The class calls the lookup's functions; it holds no copy of the rule. It is the rule, not the
+  lookup's answers: the lookup takes a credit in any role and returns one best match; the class
+  takes Author credits and every pair. Prod held 21 such pairs that no class above found (the
+  fold keeps the label's words, and the token overlap is under the fuzzy threshold), so the
+  only way in was `--promote-pair`, a write.
+- Only the two parts of the rule named above are merged on (`APPLYABLE_LOOKUP_KINDS`;
+  `two_phase.title_match` says which part matched). A pair matched by any other part is listed
+  under `works_lookup_rule_other_label` (REPORT ONLY) with the part and the dropped text. The
+  lookup's third part is one: a kind-of-book label ("X" / "X: A Novel",
+  `two_phase.WITHOUT_KIND_LABEL`). The lookup attaches one request on it; this tool would
+  delete a work on it, and the label can name another book ("X: Stories"). An operator's
+  promotion merges such a pair through the feed class, with a `NOTE:` naming the label.
+- `works_lookup_rule_conflict` (REPORT ONLY): the lookup's rule is not transitive ("X" is one
+  book with "X (S, #1)" and with "X (S, #2)"; the two volumes are not one book) and the tool
+  joins pairs transitively. A group of works connected by lookup pairs in which some two works
+  are not a pair is listed whole: every work, every pair, and which two works are different
+  books. It is never shortened because a feed row already joins some of its works, and its
+  lookup pairs are not applyable edges.
+- `works_conflict_blocked` (REPORT ONLY): a cluster the applyable classes built that must not
+  be merged, decided on the cluster's works and never on which of them survives: it holds two
+  works a conflict says are different books; or two of its works carry different series labels
+  of one title (the one exemption: a cluster of exactly two works that is itself an
+  operator-promoted pair, the way to merge one book stored under two label spellings); or a
+  feed row no operator promoted joins two works of one conflict, or two works whose titles
+  are one title only by a part of the rule this tool does not merge on ("X" / "X: A Novel":
+  the redirect row was written for two equal titles, so one was edited since, and nobody
+  judged the label). Listed with how it was joined and why.
+- Only an operator's feed row resolves a conflict (`"operator" in sources`, an allow-list). A
+  redirect row is written when persist's exact title-and-author match lands on another row;
+  it carries no judgement about the volume, and inside a conflict it can only be stale.
+  `--promote-pair` on a pair that already has a redirect row makes that row the operator's
+  (`ON CONFLICT ... DO UPDATE SET source`), and says so.
+- Every pair states why it was joined (`why:` lines: one per pair and class that found it; a
+  lookup pair with the part of the rule, the two titles and the author spellings; a feed pair
+  with its source and titles). A cluster joined by more than one class is marked `MIXED
+  EVIDENCE`. The reasons are not part of the apply gate's tokens: the gate checks operations.
+- **The survivor's title (the one exception to "the survivor's row is kept as it is").** The
+  survivor rule is unchanged, so the survivor is whichever copy is better enriched. When its
+  title has no recognised series label and a loser is its labelled copy, the survivor takes
+  that LABEL: its own title with the label appended ("The Stand" + "(Castle Rock, #1)"), not
+  the loser's string. Planned only when (survivor, that loser) is itself a lookup pair of the
+  kind "without series label"; a labelled loser reached any other way (another author through
+  `works_same_identity`, a hand-promoted pair) leaves the title as it is, with a `NOTE:`. An
+  operation of its own (`survivor takes title`, token `retitle_survivor:(survivor id, title
+  now, new title)`), applied in the merge's transaction and refused on drift like every other;
+  the survivor's title is read again in front of the first write. Otherwise the title the
+  survivor keeps is a token too (`keep_title:`). Why: until series are stored (GH #300) the
+  label is the only record of the series, and without it the next dry run offers the bare
+  survivor and ANOTHER volume as a clean pair. Nothing else of a loser's work row is carried
+  over: the survivor's first-publication year, description, genres and moods win.
+- What goes stale: `suggestions.because_title` (a pitch's "because you loved X") stores a
+  catalog title and is matched to the reader's history by the lookup's title rule
+  (`pitches.history_titles`), so a reason stops showing when it names a title of the
+  cluster that the survivor's final title does not match; no wrong book is named. Each
+  composition counts those in the plan and the report (display only; an estimate, by title
+  across readers, not a bound: a reason that names a title outside the cluster and showed
+  only through one of the cluster's titles is not counted). A reason naming a bare title
+  still matches its labelled copy. The availability
+  cache is keyed by title and
+  author strings too: a retitled survivor is looked up under its new title and the old rows
+  expire.
+- The token block is versioned (`== PLAN TOKENS v2 ==`): a report and the apply must come from
+  the same version of the code, and either mismatch refuses.
+- Per work the report shows the first-publication year and each edition's format and ISBN, and
+  notes a cluster whose works disagree on the year or whose series position is not one whole
+  number (#0.5, #1-3). Display only.
+- The terminal plan prints every applyable cluster and composition; a report-only class past 20
+  clusters says how many more and names the report.
+- `--merge-works` plans inside a `REPEATABLE READ, READ ONLY` transaction on Postgres.
+- Residuals, for the reader of the report: two authors whose names fold alike and two titles
+  that fold alike ("The Stand" / "Stand", "C++ Primer" / "C Primer") are pairs; two works alone,
+  "X" and "X (S, #2)", are an applyable pair nothing here can judge; classes still chain through
+  one union-find (blocked only as `works_conflict_blocked` says); and a deep pass in flight on
+  a survivor that takes a title persists by exact title and can recreate the bare work, so the
+  apply is run with the enrichment queue idle and followed by a dry run (see the runbook).
+
 **Survivor selection (deterministic, stated in the report):** most justified trope links,
 then `deep_enriched_at` newest, then most editions, then lowest UUID (tie determinism).
 

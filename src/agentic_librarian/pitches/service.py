@@ -20,6 +20,14 @@ second sees the other's write (Save clears the dismissal; Not for me finds the b
 the list and refuses). Callers that also hold a To Read row lock take it BEFORE calling
 in here (toread.save inserts its entry first), never after.
 
+WHERE A ROW IS SHOWN (GH #293): `turn_id`, `turn_position` and `conversation_id` say which
+reply shows the pitch. `record_pitch` writes them only when it inserts. A row that exists
+keeps them, because the reply of the turn pitching it again is not stored yet and may never
+be; `move_to_reply` writes them, called by chat/transcript.py in the transaction that
+stores that reply. So a row is never left under a turn that has no reply while an earlier
+reply showed it. A turn's own rules ("pitched in this turn?") are told which rows it pitched
+again (`repitched`), since those rows still carry the earlier turn's id.
+
 RESIDUAL: "latest verdict" is ordered by (suggested_at, id), as the design states. A
 reader who dismisses an OLDER row while a newer `Suggested` row for the same work exists
 is shown "Not for me" on that row, but the work is held back only by the newer row's
@@ -28,17 +36,18 @@ cooldown. New code creates such pairs only through the one-shot CLI path.
 
 from __future__ import annotations
 
+import logging
 import os
-from collections.abc import Iterable
-from datetime import UTC, datetime, timedelta
+from collections.abc import Collection, Iterable, Mapping
+from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, NamedTuple, TypedDict
 from uuid import UUID
 
-from sqlalchemy import Select, and_, case, exists, select, tuple_
+from sqlalchemy import ScalarSelect, Select, Update, and_, case, exists, func, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
-from agentic_librarian.db.get_or_create import insert_or_requery
+from agentic_librarian.db.get_or_create import advisory_xact_lock, insert_or_requery
 from agentic_librarian.db.models import (
     TO_READ_ACTIVE_STATES,
     TROPE_APPROVED,
@@ -54,16 +63,42 @@ from agentic_librarian.db.models import (
     WorkContributor,
     WorkTrope,
 )
-from agentic_librarian.enrichment.two_phase import _normalize, _normalized_col
+from agentic_librarian.enrichment.two_phase import (
+    _normalize,
+    _normalized_col,
+    _same_title,
+    _title_keys,
+    _TitleKeys,
+)
+from agentic_librarian.scouts.record_guard import author_listed
 from agentic_librarian.toread import service as toread
 
+logger = logging.getLogger(__name__)
+
 DEFAULT_PITCH_COOLDOWN_DAYS = 60
+
+# Advisory-lock class of "one presenting call per reader at a time" (ADR-071); 137 is
+# reserved (retired legacy styles, db/get_or_create.py). Held by the presenting tools and by
+# `move_to_reply`, the writers that touch several of a reader's pitch rows at once.
+PRESENT_LOCK_NAMESPACE = 163
+
+# How long `move_to_reply` may wait for any one lock (the reader's presenting lock, then each
+# pitch row). Storing a reply took no lock before GH #293, and a lock WAIT is not an error:
+# without a limit, a presenting transaction that is slow or stuck in another tab, or in a
+# tool thread a cancelled turn left running, would hold a finished reply back for as long as
+# it lives. A presenting call holds its lock for a few short queries, so two seconds is far
+# longer than a healthy wait and still short beside a model call. Past it the move is given
+# up and the reply is stored without it (chat/transcript.py).
+MOVE_LOCK_TIMEOUT_MS = 2000
+LOCK_TIMEOUT_NOW = text("SELECT current_setting('lock_timeout')")
+# is_local = true: SET LOCAL, so the setting cannot outlive the transaction.
+SET_LOCK_TIMEOUT = text("SELECT set_config('lock_timeout', :value, true)")
 
 MAX_BECAUSE_TROPES = 3
 # Longer than any real title: a longer string is the model's prose, not a title to look up.
 MAX_BECAUSE_TITLE_CHARS = 300
 
-BecauseKind = Literal["loved", "read"]
+BecauseKind = Literal["loved", "read", "saved"]
 
 ROW_STATES = ("none", "saved", "reading", "finished", "dismissed")
 
@@ -94,6 +129,10 @@ class RecItem(TypedDict):
     authors: list[str]
     state: str
     entry_id: str | None
+    # ISO date the reader last finished this book (or a duplicate work of it) on or before the
+    # day it was pitched, judged when the row is read; the row then shows it as a re-read
+    # (GH #282). None when they had not: a book finished after the pitch was new when offered.
+    finished_on: str | None
 
 
 def _now() -> datetime:
@@ -135,8 +174,8 @@ def _latest_dismissed_select(user_id: UUID, work_id: UUID | None = None) -> Sele
 
 
 def _cooling_select(user_id: UUID, cutoff: datetime, work_id: UUID | None = None) -> Select:
-    """(work_id, turn_id) of the user's 'Suggested' rows pitched at or after `cutoff`."""
-    stmt = select(Suggestions.work_id, Suggestions.turn_id).where(
+    """(work_id, turn_id, id) of the user's 'Suggested' rows pitched at or after `cutoff`."""
+    stmt = select(Suggestions.work_id, Suggestions.turn_id, Suggestions.id).where(
         Suggestions.user_id == user_id,
         Suggestions.status == "Suggested",
         Suggestions.suggested_at >= cutoff,
@@ -150,12 +189,22 @@ def _cutoff(now: datetime | None) -> datetime:
     return (now or _now()) - timedelta(days=pitch_cooldown_days())
 
 
+def dismissed_work_ids(session: Session, *, user_id: UUID) -> set[UUID]:
+    """Works whose latest verdict from the user is Not for me (no expiry)."""
+    return set(session.execute(_latest_dismissed_select(user_id)).scalars())
+
+
+def cooling_work_ids(session: Session, *, user_id: UUID, now: datetime | None = None) -> set[UUID]:
+    """Works pitched to the user within the cooldown and still without a verdict."""
+    return {wid for wid, _turn, _id in session.execute(_cooling_select(user_id, _cutoff(now)))}
+
+
 def excluded_work_ids(session: Session, *, user_id: UUID, now: datetime | None = None) -> set[UUID]:
     """Works that must not be offered to the user as fresh candidates: on their To Read
     list (saved or reading), dismissed (latest verdict, no expiry), or pitched within the
     cooldown. A book removed from the list is neutral: only its cooldown, if any, applies."""
-    dismissed = set(session.execute(_latest_dismissed_select(user_id)).scalars())
-    cooling = {wid for wid, _turn in session.execute(_cooling_select(user_id, _cutoff(now)))}
+    dismissed = dismissed_work_ids(session, user_id=user_id)
+    cooling = cooling_work_ids(session, user_id=user_id, now=now)
     return toread.active_work_ids(session, user_id=user_id) | dismissed | cooling
 
 
@@ -165,6 +214,7 @@ def block_reason(
     user_id: UUID,
     work_id: UUID,
     turn_id: UUID | None = None,
+    repitched: Collection[UUID] = (),
     now: datetime | None = None,
 ) -> Literal["dismissed", "cooldown"] | None:
     """Why the Librarian may not present this work right now, or None when it may.
@@ -172,32 +222,145 @@ def block_reason(
     A book on the reader's list may always be presented (the row shows its list state).
     A pitch made earlier in THIS turn is not inside its own cooldown: a second
     present_recommendations call in one turn (a retry) must not be refused.
+
+    Args:
+        session: An open session.
+        user_id: The reader.
+        work_id: The work the Librarian wants to present.
+        turn_id: The running turn, if any.
+        repitched: Ids of the pitch rows this turn pitched again. They still carry the
+            earlier reply's turn id (`move_to_reply`), so `turn_id` alone would not show
+            that they were pitched in this turn. Ignored without a turn.
+        now: The time to judge the cooldown against; the current time when omitted.
     """
     if toread.active_entry(session, user_id=user_id, work_id=work_id) is not None:
         return None
     if session.execute(_latest_dismissed_select(user_id, work_id)).first() is not None:
         return "dismissed"
-    for _wid, row_turn in session.execute(_cooling_select(user_id, _cutoff(now), work_id)):
-        if turn_id is not None and row_turn == turn_id:
+    for _wid, row_turn, pitch_id in session.execute(_cooling_select(user_id, _cutoff(now), work_id)):
+        if turn_id is not None and (row_turn == turn_id or pitch_id in repitched):
             continue
         return "cooldown"
     return None
+
+
+# --- what the reader has finished (#193, GH #282) ---------------------------------------------
+#
+# One matcher for "has this reader finished this book?", used by present_recommendations to
+# refuse a recent read and by the chat rows to mark a re-read.
+
+
+def reread_eligibility(date_completed: date, today: date | None = None) -> tuple[bool, float]:
+    """The re-read rule in ONE place: a finished book becomes re-read-eligible more than
+    2.0 years after completion. Returns (is_re_read_candidate, years_since_completion).
+    `today` defaults to the real date; the eval suite passes its own."""
+    years_since = ((today or date.today()) - date_completed).days / 365.25
+    return years_since > 2.0, years_since
+
+
+def _author_names(work: type[Work]) -> ScalarSelect:
+    """A correlated subquery for one work's author names.
+
+    Args:
+        work: The (aliased) `Work` entity whose contributors are collected.
+
+    Returns:
+        A scalar subquery yielding the names as one array (NULL when the work has no
+        author rows), so the names ride in the same statement as the history lookup.
+    """
+    return (
+        select(func.array_agg(Author.name))
+        .select_from(WorkContributor)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id == work.id)
+        .scalar_subquery()
+    )
+
+
+def completions_select(user_id: UUID, work_ids: list[UUID]) -> Select:
+    """For each given work, every work of the same normalized title that this reader has
+    finished (the work itself included) with all its completion dates and both works'
+    author names. History rows are per edition, so a work counts as read when any of its
+    editions was finished. Whether a same-title work is the same book is decided by
+    `completion_dates`, which compares the authors."""
+    pick = aliased(Work)
+    read = aliased(Work)
+    return (
+        select(
+            pick.id,
+            read.id,
+            func.array_agg(ReadingHistory.date_completed),
+            _author_names(pick),
+            _author_names(read),
+        )
+        .select_from(pick)
+        .join(read, _normalized_col(read.title) == _normalized_col(pick.title))
+        .join(Edition, Edition.work_id == read.id)
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id, pick.id.in_(work_ids))
+        .group_by(pick.id, read.id)
+    )
+
+
+def completion_dates(session: Session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, list[date]]:
+    """{work_id: every date this reader finished it, ascending} for the works they have
+    finished; one query.
+
+    A work counts as finished when the reader finished it or another work with the same
+    normalized title that shares an author with it: the catalog can hold one book twice
+    (the author spelled "James S.A. Corey" and "James S. A. Corey"), and the model may
+    present the copy the reader has no history on. Same title with no author in common is
+    a different book. Authors are compared as the scouts compare them (`author_listed`)."""
+    if not work_ids:
+        return {}
+    found: dict[UUID, set[date]] = {}
+    for pick_id, read_id, finished, pick_authors, read_authors in session.execute(
+        completions_select(user_id, work_ids)
+    ).all():
+        same_book = pick_id == read_id or any(author_listed(name, read_authors or []) for name in (pick_authors or []))
+        if same_book:
+            found.setdefault(pick_id, set()).update(finished or [])
+    return {work_id: sorted(days) for work_id, days in found.items() if days}
+
+
+def latest_completions(session: Session, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, date]:
+    """{work_id: latest date_completed} for the works this reader has finished, by
+    `completion_dates`; one query."""
+    return {work_id: days[-1] for work_id, days in completion_dates(session, user_id, work_ids).items()}
+
+
+def latest_on_or_before(days: Iterable[date], day: date) -> date | None:
+    """The latest of `days` that is on or before `day`; None when there is none."""
+    return max((d for d in days if d <= day), default=None)
+
+
+def _finished_by_pitch(history: dict[UUID, list[date]], pitch: Suggestions) -> str | None:
+    """The reader's latest finish of the pitched book on or before the day it was pitched
+    (GH #282): a book finished after the pitch was new when it was offered."""
+    days = history.get(pitch.work_id)
+    if not days:
+        return None
+    finished = latest_on_or_before(days, pitch.suggested_at.astimezone(UTC).date())
+    return finished.isoformat() if finished is not None else None
 
 
 # --- "why this rec" (GH #68) ----------------------------------------------------------------
 #
 # `because_tropes` and `because_title` are the Librarian's own account of a pitch. They are
 # checked for EXISTENCE only (the trope is on the work; the title is in this reader's
-# history), never for truth. A value that fails the check is dropped; the pick is never
+# history or on their To Read list, by the catalog lookup's title rule), never for truth. A value that fails the check is dropped; the pick is never
 # refused over it.
 
 
 class HistoryTitle(NamedTuple):
-    """A title in the reader's history, as `history_titles` found it."""
+    """A title that can be a pick's reason, as `history_titles` found it: a book in the
+    reader's history (`saved` False, `rating` their latest) or, failing that, one on their
+    To Read list (`saved` True, no rating)."""
 
     work_id: UUID | None
     title: str
     rating: int | None
+    saved: bool = False
 
 
 def because_kind(rating: int | None) -> BecauseKind | None:
@@ -248,41 +411,112 @@ def supplies_because(because_tropes: Any, because_title: Any) -> bool:
     return has_trope or (isinstance(because_title, str) and bool(because_title.strip()))
 
 
-def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) -> dict[str, HistoryTitle]:
-    """Which of `titles` are books this reader has read, keyed by normalized title. One
-    query however many titles.
-
-    The rating is the reader's LATEST rating: that of their most recent read that carries
-    one, so an unrated re-read does not hide an earlier five stars. When two catalog works
-    share a title, their reads are judged together and the most recently read one is named.
-    """
-    keys = {_normalize(t) for t in titles if _is_lookup_text(t)} - {""}
-    if not keys:
-        return {}
-    rows = session.execute(
+def reader_reads_select(user_id: UUID) -> Select:
+    """(work id, title, rating) of every read in one reader's history, newest read first.
+    Column-explicit; the reader is the only filter (see `history_titles` for why no title is)."""
+    return (
         select(Work.id, Work.title, ReadingHistory.user_rating)
         .join(Edition, Edition.work_id == Work.id)
         .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
-        .where(ReadingHistory.user_id == user_id, _normalized_col(Work.title).in_(keys))
+        .where(ReadingHistory.user_id == user_id)
         .order_by(ReadingHistory.date_completed.desc(), ReadingHistory.id)
     )
+
+
+def reader_list_select(user_id: UUID) -> Select:
+    """(work id, title) of one reader's To Read entries that are saved or being read, most
+    recently saved first."""
+    return (
+        select(Work.id, Work.title)
+        .join(ToRead, ToRead.work_id == Work.id)
+        .where(ToRead.user_id == user_id, ToRead.state.in_(TO_READ_ACTIVE_STATES))
+        .order_by(ToRead.created_at.desc(), ToRead.id)
+    )
+
+
+def _rows_titled(wanted: Mapping[str, _TitleKeys], rows: Iterable[Any]) -> dict[str, list[Any]]:
+    """For each wanted title, the rows (work id, title, ...) whose title is that book by the
+    lookup's title rule (`two_phase._same_title`), in the order given. Rows that match in
+    full, when there are any, and only then those that match once a label is dropped: a bare
+    title beside a bare copy and two volumes names the bare copy.
+
+    Two titles the rule takes for one book always share a folded form (the property the
+    creation lock rests on), so rows are indexed by form and the rule runs on candidates only.
+    """
+    rows = list(rows)
+    keyed: list[_TitleKeys] = []
+    by_form: dict[str, list[int]] = {}
+    seen: dict[str, _TitleKeys] = {}
+    for index, row in enumerate(rows):
+        keys = seen.get(row[1])
+        if keys is None:
+            keys = seen.setdefault(row[1], _title_keys(row[1]))
+        keyed.append(keys)
+        for form in keys.forms():
+            by_form.setdefault(form, []).append(index)
+    found: dict[str, list[Any]] = {}
+    for key, want in wanted.items():
+        candidates = sorted({index for form in want.forms() for index in by_form.get(form, ())})
+        same = [index for index in candidates if _same_title(keyed[index], want)]
+        chosen = [index for index in same if keyed[index].full == want.full] or same
+        if chosen:
+            found[key] = [rows[index] for index in chosen]
+    return found
+
+
+def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) -> dict[str, HistoryTitle]:
+    """Which of `titles` are books this reader has read, or failing that has on their To
+    Read list (saved or being read), keyed by normalized title AS GIVEN. One query however
+    many titles, plus one more for those not found in history.
+
+    A title is that of a reader's book by the catalog lookup's title rule (GH #285;
+    `two_phase._same_title`): equal in full by the lookup's fold, or equal once a Goodreads
+    series label is dropped. So a reason stored as "Fourth Wing" names the read stored as
+    "Fourth Wing (The Empyrean, #1)", and the other way round; "Mistborn" does not name
+    "Mistborn: Secret History". Because the rule is the lookup's own function, everything it
+    sets aside is set aside here: accents, apostrophes, punctuation, "&" for "and" and one
+    leading English article ("Martian" names "The Martian", which was a miss when titles
+    were compared by case and whitespace only), and its kind-of-book labels ("X" names "X: A
+    Novel"), with that rule's residuals. The title returned is the catalog's.
+
+    History decides whenever the book is in it, so a book both read and saved is judged by
+    its rating. Only a title not in history is looked up on the list (owner decision
+    2026-12-16); when two saved works match a title, the most recently saved one is named.
+
+    The rating is the reader's LATEST rating: that of their most recent read that carries
+    one, so an unrated re-read does not hide an earlier five stars. When two catalog works
+    match a title alike, their reads are judged together and the most recently read one is
+    named.
+
+    Residuals: the rule is applied in Python, so each call reads (work id, title, rating) of
+    the reader's whole history, and of their list when a title is not in history, instead of
+    the rows of the titles asked for. A bare title with no bare copy in history names any
+    volume carrying it ("Hollow Tide" beside "Hollow Tide (Marrow Coast, #1)" and "(..., #2)":
+    the two are judged together).
+    """
+    wanted = {_normalize(t): _title_keys(t) for t in titles if _is_lookup_text(t)}
+    wanted.pop("", None)
+    if not wanted:
+        return {}
     found: dict[str, HistoryTitle] = {}
-    for work_id, title, rating in rows:
-        key = _normalize(title)
-        hit = found.get(key)
-        if hit is None:
-            found[key] = HistoryTitle(work_id, title, rating)
-        elif hit.rating is None and rating is not None:
-            found[key] = hit._replace(rating=rating)
+    for key, reads in _rows_titled(wanted, session.execute(reader_reads_select(user_id))).items():
+        work_id, title, _rating = reads[0]
+        found[key] = HistoryTitle(work_id, title, next((r for _id, _title, r in reads if r is not None), None))
+    unread = {key: keys for key, keys in wanted.items() if key not in found}
+    if unread:
+        for key, listed in _rows_titled(unread, session.execute(reader_list_select(user_id))).items():
+            work_id, title = listed[0]
+            found[key] = HistoryTitle(work_id, title, None, saved=True)
     return found
 
 
 def because_line(hits: dict[str, HistoryTitle], stored_title: Any) -> tuple[str | None, BecauseKind | None]:
     """(title, kind) of the "because" line for a pitch's stored `because_title`, judged
     against the reader's history as it is NOW (`hits` from `history_titles`). Both are
-    None when the book has left their history or they have since rated it 1 or 2."""
+    None when the book has left their history (or their list, if it was only saved) or they
+    have since rated it 1 or 2."""
     hit = hits.get(_normalize(stored_title)) if isinstance(stored_title, str) else None
-    kind = because_kind(hit.rating) if hit else None
+    kind = ("saved" if hit.saved else because_kind(hit.rating)) if hit else None
     return (hit.title, kind) if hit and kind else (None, None)
 
 
@@ -298,8 +532,9 @@ def validate_because(
 
     Returns:
         (tropes, title). Tropes as `match_because_tropes` against the work's tropes. The
-        title as the catalog spells it, when it is in this reader's history, their latest
-        rating of it is not 1 or 2 stars, and it is not the pitched book itself; else None.
+        title as the catalog spells it, when it is in this reader's history (their latest
+        rating of it not 1 or 2 stars) or, if not in history, on their To Read list, and it
+        is not the pitched book itself; else None.
     """
     tropes = None
     if isinstance(because_tropes, list) and because_tropes:
@@ -345,12 +580,18 @@ def record_pitch(
     because_tropes: list[str] | None = None,
     because_title: str | None = None,
     because_supplied: bool = True,
+    repitched: Collection[UUID] = (),
 ) -> tuple[Suggestions, bool]:
     """Record that the Librarian pitched a work. One 'Suggested' row per (user, work): a
-    re-pitch refreshes it (`suggested_at`, `turn_id`, `conversation_id`, `turn_position`,
-    and `justification` when one is given) instead of inserting. A refresh within the
-    same turn keeps the row's `turn_position`, so a retried call cannot reorder the rows
-    (and `thread_state` orders by reply and position, never by `suggested_at`).
+    re-pitch refreshes it (`suggested_at`, and `justification` when one is given) instead
+    of inserting.
+
+    A re-pitch does NOT move the row (GH #293): `turn_id`, `turn_position` and
+    `conversation_id` are written on insert only. The row stays under the reply that shows
+    it until the reply of the turn pitching it again is stored; the caller notes the move
+    (`turn_context.pending_moves`) and `move_to_reply` makes it. `repitched` is that
+    note's pitch ids: a row in it was pitched again earlier in THIS turn, which its own
+    `turn_id` cannot say.
 
     `because_tropes` / `because_title` (already through `validate_because`) follow the
     latest pitch: a re-pitch through this function REPLACES both, with NULL when it has
@@ -392,19 +633,90 @@ def record_pitch(
             _requery,
         )
     if not created:
-        same_turn = turn_id is not None and row.turn_id == turn_id
+        same_turn = turn_id is not None and (row.turn_id == turn_id or row.id in repitched)
         if because_supplied or not same_turn:
             row.because_tropes = because_tropes or None
             row.because_title = because_title
         row.suggested_at = when
-        row.conversation_id = conversation_id
-        if not same_turn:
-            row.turn_id = turn_id
-            row.turn_position = turn_position
         if justification is not None:
             row.justification = justification
         session.flush()
     return row, created
+
+
+def _move_stmt(user_id: UUID, pitch_id: UUID, *, conversation_id: UUID, turn_id: UUID, position: int | None) -> Update:
+    """Put one of the user's pitch rows under a reply. Another reader's id matches nothing."""
+    return (
+        update(Suggestions)
+        .where(Suggestions.id == pitch_id, Suggestions.user_id == user_id)
+        .values(conversation_id=conversation_id, turn_id=turn_id, turn_position=position)
+        # No pitch row is loaded in the session that stores a reply, so there is nothing to
+        # keep in step.
+        .execution_options(synchronize_session=False)
+    )
+
+
+def move_to_reply(
+    session: Session,
+    *,
+    user_id: UUID,
+    conversation_id: UUID,
+    turn_id: UUID,
+    positions: Mapping[UUID, int | None],
+) -> None:
+    """Put the pitch rows a turn pitched again under that turn's reply (GH #293).
+
+    Call it in the transaction that stores the reply, and only there: a row then never
+    moves unless the reply it moves to is stored, so a turn that never stores a reply never
+    takes a card away from the reply that showed it. A row moves whatever its status is by
+    now: a book the reader dismissed while the turn ran moves as a dismissed row, as it
+    would have before.
+
+    Takes the reader's presenting lock first. This and a presenting call in another tab
+    both write several pitch rows, and could otherwise take them in opposite orders.
+
+    On Postgres no lock is waited for longer than `MOVE_LOCK_TIMEOUT_MS`; past it the
+    statement raises (SQLSTATE 55P03). CALL IT INSIDE A SAVEPOINT when the transaction must
+    survive that: rolling back to the savepoint also takes the timeout setting back. On
+    success the setting the transaction had before is put back here, because SET LOCAL lasts
+    to the end of the transaction, not of the savepoint, and whatever the caller does next
+    must not inherit a two-second limit. The manual names "a table, index, row, or other
+    database object" for `lock_timeout` and does not name advisory locks; that it cancels
+    the wait for one is pinned by a db_integration test on Postgres 16, the version prod
+    runs (test_transcript_store.py).
+
+    A noted row that no longer matches (deleted by a works merge, or not this reader's)
+    moves nothing; that is logged, since the reply then names a book whose card stayed.
+
+    Args:
+        session: The session that stores the reply; not committed here.
+        user_id: The reader. Only their own pitch rows move.
+        conversation_id: The conversation the reply is stored in.
+        turn_id: The turn whose reply is being stored.
+        positions: `{pitch id: position under the reply}`, as the presenting tools noted
+            them (`turn_context.pending_moves`). Empty: nothing is executed.
+    """
+    if not positions:
+        return
+    bounded = session.get_bind().dialect.name == "postgresql"
+    if bounded:
+        before = session.execute(LOCK_TIMEOUT_NOW).scalar()
+        session.execute(SET_LOCK_TIMEOUT, {"value": f"{MOVE_LOCK_TIMEOUT_MS}ms"})
+    advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
+    moved = 0
+    for pitch_id, position in positions.items():
+        result = session.execute(
+            _move_stmt(user_id, pitch_id, conversation_id=conversation_id, turn_id=turn_id, position=position)
+        )
+        moved += result.rowcount
+    if bounded:
+        # Not in a `finally`: after an error nothing can run in this transaction, and the
+        # rollback (to the caller's savepoint, or of everything) restores the setting.
+        session.execute(SET_LOCK_TIMEOUT, {"value": before})
+    if moved < len(positions):
+        logger.warning(
+            "moved %d of the %d re-pitched rows noted for the reply of turn %s", moved, len(positions), turn_id
+        )
 
 
 def _take_back(session: Session, row: Suggestions, when: datetime) -> None:
@@ -586,9 +898,19 @@ def _state_and_entry_id(pitch: Suggestions, entry: ToRead | None) -> tuple[str, 
     return state, (str(entry.id) if active else None)
 
 
-def rec_item(session: Session, pitch: Suggestions) -> RecItem:
-    """One pitch as a chat row, with its live state."""
+def rec_item(session: Session, pitch: Suggestions, *, history: dict[UUID, list[date]] | None = None) -> RecItem:
+    """One pitch as a chat row, with its live state.
+
+    Args:
+        session: An open session.
+        pitch: The pitch row.
+        history: `completion_dates` for this reader when the caller already has it
+            (present_recommendations does), or {} when the caller does not need
+            `finished_on` (the verdict routes); looked up when None.
+    """
     work_ids = {pitch.work_id}
+    if history is None:
+        history = completion_dates(session, pitch.user_id, [pitch.work_id])
     entry = _entries_by_work(session, pitch.user_id, work_ids).get(pitch.work_id)
     state, entry_id = _state_and_entry_id(pitch, entry)
     title = session.execute(select(Work.title).where(Work.id == pitch.work_id)).scalar_one()
@@ -599,12 +921,15 @@ def rec_item(session: Session, pitch: Suggestions) -> RecItem:
         "authors": _authors_by_work(session, work_ids)[pitch.work_id],
         "state": state,
         "entry_id": entry_id,
+        "finished_on": _finished_by_pitch(history, pitch),
     }
 
 
 def recommendations_for_turns(session: Session, *, user_id: UUID, turn_ids: list[UUID]) -> dict[UUID, list[RecItem]]:
     """The book rows of each given turn, in the order the Librarian presented them, each
-    with its live state. Turns with no pitch are absent from the result."""
+    with its live state and whether the reader had finished the book by the day it was
+    pitched (`finished_on`, from one history lookup for every row). Turns with no pitch are
+    absent from the result."""
     wanted = [t for t in turn_ids if t is not None]
     if not wanted:
         return {}
@@ -618,6 +943,7 @@ def recommendations_for_turns(session: Session, *, user_id: UUID, turn_ids: list
     work_ids = {pitch.work_id for pitch, _title in rows}
     authors = _authors_by_work(session, work_ids)
     entries = _entries_by_work(session, user_id, work_ids)
+    history = completion_dates(session, user_id, list(work_ids))
     by_turn: dict[UUID, list[RecItem]] = {}
     for pitch, title in rows:
         state, entry_id = _state_and_entry_id(pitch, entries.get(pitch.work_id))
@@ -629,6 +955,7 @@ def recommendations_for_turns(session: Session, *, user_id: UUID, turn_ids: list
                 "authors": authors[pitch.work_id],
                 "state": state,
                 "entry_id": entry_id,
+                "finished_on": _finished_by_pitch(history, pitch),
             }
         )
     return by_turn

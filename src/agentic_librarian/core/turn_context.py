@@ -8,6 +8,17 @@ forge it.
 Unlike the user id it is optional. The CLI, the one-shot pipeline and the Claude backend
 run tools with no turn, and `get_turn` then returns `(None, None)` instead of raising: a
 pitch recorded there simply has no chat row.
+
+The turn also carries the reader's own text of this turn (GH #282): it is stored only after
+the reply, and present_recommendations needs it to check that the reader named a book.
+
+And it carries the moves it owes (GH #293). A book pitched again keeps its one row, which
+sits under the earlier reply that showed it. The tool commits before the reply is stored, so
+it must not move the row: a turn that then fails would leave the card under no reply at all.
+The tool notes the move here instead, and chat/transcript.py makes it in the transaction
+that stores the reply. The note lives only as long as the turn; a turn that dies takes it
+along, which is the point. The book rows themselves still come from the database alone
+(ADR-071): this holds where a row will go, never what is shown.
 """
 
 from __future__ import annotations
@@ -19,16 +30,31 @@ from uuid import UUID
 
 current_conversation_id: ContextVar[UUID | None] = ContextVar("current_conversation_id", default=None)
 current_turn_id: ContextVar[UUID | None] = ContextVar("current_turn_id", default=None)
+current_reader_message: ContextVar[str | None] = ContextVar("current_reader_message", default=None)
+# {pitch id: position under this turn's reply}. One dict per turn, shared by reference with
+# every context copied from the turn's frame (asyncio.to_thread, tasks), so a tool thread
+# writes where the turn reads.
+current_pending_moves: ContextVar[dict[UUID, int | None] | None] = ContextVar("current_pending_moves", default=None)
 
 
 @contextmanager
-def as_turn(conversation_id: UUID | None, turn_id: UUID | None) -> Iterator[None]:
-    """Run a block as one chat turn of one conversation."""
+def as_turn(conversation_id: UUID | None, turn_id: UUID | None, reader_message: str | None = None) -> Iterator[None]:
+    """Run a block as one chat turn of one conversation.
+
+    Args:
+        conversation_id: The conversation the turn belongs to.
+        turn_id: The turn's id.
+        reader_message: The reader's own text of this turn, without the app note.
+    """
     conversation_token = current_conversation_id.set(conversation_id)
     turn_token = current_turn_id.set(turn_id)
+    message_token = current_reader_message.set(reader_message)
+    moves_token = current_pending_moves.set({})
     try:
         yield
     finally:
+        current_pending_moves.reset(moves_token)
+        current_reader_message.reset(message_token)
         current_turn_id.reset(turn_token)
         current_conversation_id.reset(conversation_token)
 
@@ -36,3 +62,18 @@ def as_turn(conversation_id: UUID | None, turn_id: UUID | None) -> Iterator[None
 def get_turn() -> tuple[UUID | None, UUID | None]:
     """(conversation_id, turn_id) of the running turn; `(None, None)` outside one."""
     return current_conversation_id.get(), current_turn_id.get()
+
+
+def get_reader_message() -> str | None:
+    """The reader's own text of the running turn; None outside a turn or when not given."""
+    return current_reader_message.get()
+
+
+def pending_moves() -> dict[UUID, int | None] | None:
+    """The moves the running turn owes: `{pitch id: position under this turn's reply}` for
+    the rows it pitched again that still sit under an earlier reply (GH #293).
+
+    Returns:
+        The turn's own dict, to read and to write; None outside a turn.
+    """
+    return current_pending_moves.get()

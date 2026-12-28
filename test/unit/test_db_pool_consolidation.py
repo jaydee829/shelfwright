@@ -49,3 +49,31 @@ def test_startup_consolidates_api_pools(_restore_db_managers):
         assert analysis_mod.db_manager is shared
         assert budgets_mod.db_manager is shared
         assert to_read_mod.db_manager is shared
+
+
+def test_startup_starts_loading_the_style_tags_from_the_shared_database(_restore_db_managers, monkeypatch):
+    """GH #220 review: the first chat turn should usually find the approved tags cached."""
+    from agentic_librarian.agents import style_tags
+    from agentic_librarian.mcp import server
+
+    monkeypatch.setattr(server, "db_manager", server.db_manager)  # restored after the lifespan swaps it
+    primed_against: list[object] = []
+    monkeypatch.setattr(style_tags, "prime", lambda: primed_against.append(server.db_manager))
+    with TestClient(main_mod.app):
+        assert primed_against == [main_mod.app.state.db_manager]
+
+
+def test_a_failure_to_start_the_style_tags_load_does_not_stop_startup(_restore_db_managers, monkeypatch, caplog):
+    from agentic_librarian.agents import style_tags
+    from agentic_librarian.mcp import server
+
+    monkeypatch.setattr(server, "db_manager", server.db_manager)
+
+    def broken() -> None:
+        raise RuntimeError("cannot start a thread")
+
+    monkeypatch.setattr(style_tags, "prime", broken)
+    with caplog.at_level("WARNING", logger=main_mod.__name__), TestClient(main_mod.app) as client:
+        assert client.get("/health").status_code == 200
+        assert main_mod.db_manager is main_mod.app.state.db_manager
+    assert any("approved style tags" in r.getMessage() for r in caplog.records)

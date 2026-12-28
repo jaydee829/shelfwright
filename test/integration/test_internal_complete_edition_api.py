@@ -108,6 +108,29 @@ def test_missing_work_is_404_non_retryable(client, monkeypatch):
     assert resp.status_code == 404
 
 
+@pytest.mark.parametrize(
+    ("retry_count", "status_code", "status"),
+    [("0", 503, "source_unavailable"), ("4", 503, "source_unavailable"), ("5", 200, "gave_up")],
+)
+def test_a_hardcover_outage_is_503_until_the_last_run_which_is_given_up_with_the_reason(
+    client, monkeypatch, retry_count, status_code, status
+):
+    """GH #304: outside 200-299 is what makes Cloud Tasks deliver the task again; the sixth
+    run stops the queue and says why."""
+    _as_queue(monkeypatch)
+    monkeypatch.setattr(internal_mod.two_phase, "complete_edition", lambda wid, fmt: "source_unavailable")
+    wid = uuid4()
+
+    resp = client.post(
+        f"/internal/complete-edition/{wid}?format=ebook",
+        headers={"Authorization": "Bearer ok", "X-CloudTasks-TaskRetryCount": retry_count},
+    )
+
+    answer = {"work_id": str(wid), "format": "ebook", "status": status, "reason": "hardcover_unavailable"}
+    assert resp.status_code == status_code
+    assert resp.json() == (answer if status_code == 200 else {"detail": answer})
+
+
 def test_empty_scouts_is_200_final(client, monkeypatch):
     _as_queue(monkeypatch)
     monkeypatch.setattr(internal_mod.two_phase, "complete_edition", lambda wid, fmt: "empty")

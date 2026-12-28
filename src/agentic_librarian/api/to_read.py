@@ -5,7 +5,8 @@ the auth context and every lookup is scoped to user.id (ADR-048): another reader
 id is a 404.
 
 None of these routes calls a model or writes a `messages` row, so a tap never costs a chat
-turn. Only /finish writes reading history, through two_phase.add_read_event.
+turn. Only /finish writes reading history, through two_phase.add_read_event. /start makes
+sure the work has an edition in the chosen format (GH #304, enrichment/edition_fill.py).
 
 Error bodies carry a plain-string `detail` the frontend shows as-is."""
 
@@ -26,7 +27,7 @@ from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.db.models import Edition, ReadingHistory, ToRead, Work
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.toread import service
@@ -336,10 +337,24 @@ def start_reading(
     req: StartRequest,
     user: AuthenticatedUser = Depends(get_current_user),  # noqa: B008
 ):
+    """'saved' -> 'reading' in the chosen format. GH #304: the work gets an edition in that
+    format in the same transaction, and when this request created it, its details are
+    queued for fetching once the transaction has committed (best-effort)."""
     fmt = _format(req.format)
     if fmt is None:
         raise HTTPException(status_code=422, detail=FORMAT_DETAIL)
-    return _transition(user.id, entry_id, lambda s: service.start(s, user_id=user.id, entry_id=entry_id, fmt=fmt))
+    edition_created_for: list[UUID] = []
+
+    def _start(session) -> None:
+        entry = service.start(session, user_id=user.id, entry_id=entry_id, fmt=fmt)
+        if edition_fill.ensure(session, work_id=entry.work_id, fmt=fmt):
+            edition_created_for.append(entry.work_id)
+
+    payload = _transition(user.id, entry_id, _start)
+    # _transition has returned: its session is committed and closed (edition_fill, ORDER).
+    for work_id in edition_created_for:
+        edition_fill.request(work_id, fmt, user_id=user.id)
+    return payload
 
 
 @router.post("/to-read/{entry_id}/put-back")

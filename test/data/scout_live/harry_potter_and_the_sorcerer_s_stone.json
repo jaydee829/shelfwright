@@ -1112,5 +1112,106 @@
     }
    ]
   }
- ]
+ ],
+ "hardcover_author_search": {
+  "recorded": "2026-12-25",
+  "query": "Harry Potter and the Sorcerer's Stone J.K. Rowling",
+  "answer": {
+   "data": {
+    "search": {
+     "results": {
+      "found": 5,
+      "hits": [
+       {
+        "document": {
+         "id": "328491",
+         "title": "Harry Potter and the Philosopher's Stone",
+         "author_names": [
+          "J.K. Rowling",
+          "Mary GrandPré"
+         ],
+         "users_read_count": 18250,
+         "series_names": [
+          "Harry Potter"
+         ],
+         "featured_series_position": 1.0,
+         "alternative_titles": [
+          "Harry Potter e a Pedra Filosofal",
+          "Harry Potter Books 1-7 Special Edition Boxed Set",
+          "Harry Potter Illustrated Box Set",
+          "Harry Potter en de Steen der Wijzen",
+          "Harry Potter and the Sorcerer's Stone",
+          "Harry Potter und der Stein der Weisen"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "749475",
+         "title": "Harry Potter and the Sorcerer's Stone: Spark Notes",
+         "author_names": [
+          "SparkNotes",
+          "J.K. Rowling"
+         ],
+         "users_read_count": 7,
+         "series_names": [],
+         "alternative_titles": [
+          "Harry Potter and the Sorcerer's Stone: Spark Notes"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "554590",
+         "title": "Harry Potter and the Sorcerer's Stone by J.K Rowling -- Summary & More!",
+         "author_names": [
+          "EZ-Summary"
+         ],
+         "users_read_count": 3,
+         "series_names": [],
+         "alternative_titles": [
+          "Harry Potter and the Sorcerer's Stone: Book 1 - Novel by J.K Rowling -- Summary & More!",
+          "Harry Potter and the Sorcerer's Stone: by J.K. Rowling - A Comprehensive Summary"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "2969917",
+         "title": "By J.K. Rowling: Harry Potter and the Sorcerer's Stone",
+         "author_names": [
+          "-Scholastic Press-"
+         ],
+         "users_read_count": 1,
+         "series_names": [],
+         "alternative_titles": [
+          "By J.K. Rowling: Harry Potter and the Sorcerer's Stone"
+         ],
+         "compilation": false
+        }
+       },
+       {
+        "document": {
+         "id": "3210094",
+         "title": "Harry Potter and the Chamber of Secrets, Harry Potter and the Sorcerer's Stone 2 book Set Year 1 and 2 New Wrapped in Cellophane",
+         "author_names": [
+          "J.K. Rowling"
+         ],
+         "users_read_count": 1,
+         "series_names": [],
+         "alternative_titles": [
+          "Harry Potter and the Chamber of Secrets, Harry Potter and the Sorcerer's Stone 2 book Set Year 1 and 2 New Wrapped in Cellophane"
+         ],
+         "compilation": false
+        }
+       }
+      ]
+     }
+    }
+   }
+  }
+ }
 }

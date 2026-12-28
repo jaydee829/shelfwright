@@ -1,0 +1,30 @@
+# Cold-start reader: three books only, so the Librarian has almost nothing to go on and must
+# either use those three well or ask.
+key = "new_reader"
+description = """
+Just joined and has logged only three books. Loved Project Hail Mary for its clever problem \
+solving and warm friendship, enjoyed Lessons in Chemistry's sharp humour, and found Never \
+Let Me Go too bleak and slow. Wants smart, hopeful stories with likeable characters; not \
+yet sure which genres they like."""
+likes = ["clever problem solving", "warm friendships", "humour", "hopeful endings"]
+dislikes = ["bleak, sad stories"]
+
+[[history]]
+title = "Project Hail Mary"
+author = "Andy Weir"
+rating = 5
+days_ago = 18
+format = "audiobook"
+
+[[history]]
+title = "Lessons in Chemistry"
+author = "Bonnie Garmus"
+rating = 4
+days_ago = 61
+
+[[history]]
+title = "Never Let Me Go"
+author = "Kazuo Ishiguro"
+rating = 2
+days_ago = 140
+format = "paperback"

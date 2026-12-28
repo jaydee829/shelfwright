@@ -9,11 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
 from agentic_librarian.chat import transcript
+from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, Opener, Route, TurnRequest
 from agentic_librarian.chat.thread_note import compose_agent_message
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import as_user
@@ -23,11 +24,12 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class TurnPlan:
-    """What a turn needs before it runs: its conversation, the app note, and its id."""
+    """What a turn needs before it runs: its conversation, the app note, its id, and its route."""
 
     ctx: transcript.TurnContext
     note: str
     turn_id: UUID
+    route: Route = GEMINI_APP_ROUTE
 
 
 @dataclass(frozen=True)
@@ -50,21 +52,32 @@ def _thread_note(conversation_id: UUID) -> str:
         return ""
 
 
-def plan_turn(user_id: UUID) -> TurnPlan:
-    """Get or create the reader's active conversation and build this turn's app note.
+def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> TurnPlan:
+    """Pick the conversation this turn goes into and build this turn's app note.
 
     Args:
         user_id: The reader whose turn this is.
+        continue_conversation: The conversation the client is showing, when it is showing one
+            (GH #264: after Continue, or an active thread). Omitted, the turn goes into the
+            reader's active conversation, or a new one when the most recent is dormant or
+            expired; that is what the eval runner, which passes only `user_id`, relies on.
+            The transcript decides whether the named conversation may still take the turn
+            (`transcript.continue_conversation`); when it may not, the plan's
+            `ctx.started_new` is True.
 
     Returns:
         The plan for one turn, with a fresh turn id.
     """
     with as_user(user_id):
-        ctx = transcript.get_or_create_active_conversation()
+        if continue_conversation is None:
+            ctx = transcript.get_or_create_active_conversation()
+        else:
+            ctx = transcript.continue_conversation(continue_conversation)
         note = _thread_note(ctx.conversation_id)
     # One id per turn (GH #163): the pitches the Librarian makes in this turn and the stored
     # assistant message both carry it, which is what ties book rows to a reply.
-    return TurnPlan(ctx=ctx, note=note, turn_id=uuid4())
+    # Every turn runs on Gemini on the app's key until routing exists (GH #190).
+    return TurnPlan(ctx=ctx, note=note, turn_id=uuid4(), route=GEMINI_APP_ROUTE)
 
 
 async def run_turn(
@@ -72,7 +85,7 @@ async def run_turn(
     message: str,
     user_id: UUID,
     *,
-    open_conversation: Callable[..., Awaitable],
+    open_conversation: Opener,
     on_event: Callable[[str, str], None] | None = None,
 ) -> TurnResult:
     """Run one turn: send it to the mesh, store both messages, collect the turn's book rows.
@@ -90,9 +103,8 @@ async def run_turn(
             check and the chat-turn count never see the note. (Seeding the note as a history
             event instead would put two user events in a row.)
         user_id: The reader whose turn this is.
-        open_conversation: Opens the mesh conversation; called with `user_id`, `session_id`,
-            `history` and `on_event` keywords, and returns an object with
-            `async asend(message) -> str` and `close()`.
+        open_conversation: Opens the backend conversation for this turn; called with one
+            `TurnRequest` and returns a `ChatConversation`. A backend's `open` is one.
         on_event: Receives the mesh's live activity as `(kind, detail)`.
 
     Returns:
@@ -105,17 +117,19 @@ async def run_turn(
     """
     conv = None
     try:
-        with as_user(user_id), as_turn(plan.ctx.conversation_id, plan.turn_id):
+        with as_user(user_id), as_turn(plan.ctx.conversation_id, plan.turn_id, reader_message=message):
             # Opened here, not by the caller, so the open runs inside the event loop, not the
             # sync endpoint frame.
             # session_id = conversation_id.hex so usage rows (keyed off the ADK session uuid)
             # FK to the transcript row.
-            conv = await open_conversation(
+            request = TurnRequest(
                 user_id=str(user_id),
                 session_id=plan.ctx.conversation_id.hex,
                 history=plan.ctx.history,
                 on_event=on_event,
+                route=plan.route,
             )
+            conv = await open_conversation(request)
             reply = await conv.asend(compose_agent_message(plan.note, message))
             # INF-030: persist off the event loop (sync INSERT). to_thread copies the
             # context, so append_message's get_required_user_id still resolves this user.

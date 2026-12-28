@@ -1,0 +1,137 @@
+{
+ "recorded": "2026-12-24",
+ "asked": {
+  "title": "The Assassin and the Pirate Lord",
+  "author": "Sarah J. Maas",
+  "format": "ebook"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "531378",
+         "title": "The Assassin and the Pirate Lord",
+         "author_names": [
+          "Sarah J. Maas"
+         ],
+         "alternative_titles": [
+          "Celaenas Geschichte",
+          "The Assassin and the Pirate Lord",
+          "The Assassin and the Captain",
+          "The Asssasin and the Pirate Lord",
+          "Клинок убийцы",
+          "La asesina y el señor de los piratas",
+          "L'assassina e il signore dei pirati"
+         ],
+         "compilation": false,
+         "series_names": [
+          "Throne of Glass"
+         ],
+         "featured_series_position": 0.1,
+         "users_read_count": 323
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "The Assassin and the Pirate Lord",
+      "description": "Celaena Sardothien has been sent by the Assassin's Guild to ",
+      "pages": 77,
+      "release_date": "2012-01-13",
+      "contributions": [
+       {
+        "author": {
+         "name": "Sarah J. Maas"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [],
+      "genres": [],
+      "editions": [
+       {
+        "title": "The Assassin and the Pirate Lord",
+        "isbn_13": "9788418359996",
+        "edition_format": "Kindle Edition",
+        "pages": 77,
+        "audio_seconds": null,
+        "release_date": "2012-01-13",
+        "users_count": 460,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Assassin and the Pirate Lord",
+        "isbn_13": "9781599909547",
+        "edition_format": "ebook",
+        "pages": 434,
+        "audio_seconds": null,
+        "release_date": "2012-01-01",
+        "users_count": 5,
+        "country": null,
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       },
+       {
+        "title": "The Assassin and the Pirate Lord",
+        "isbn_13": "9781408832868",
+        "edition_format": "ebook",
+        "pages": 419,
+        "audio_seconds": null,
+        "release_date": "2012-01-01",
+        "users_count": 2,
+        "country": {
+         "name": "United States of America"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Ebook"
+        }
+       }
+      ],
+      "book_series": [
+       {
+        "position": 0.1,
+        "details": "0.1",
+        "featured": true,
+        "compilation": false,
+        "series": {
+         "id": 5509,
+         "name": "Throne of Glass",
+         "books_count": 17,
+         "primary_books_count": 7,
+         "is_completed": true,
+         "canonical_id": null,
+         "canonical": null
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

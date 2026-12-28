@@ -1,0 +1,793 @@
+"""Eval configuration, prices, the cost estimate and the spend guard.
+
+No model is called and no database is touched: these are pure functions over small
+hand-built cases, prices and a ledger file in a temporary directory.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import replace
+from datetime import date
+from pathlib import Path
+
+import pytest
+from pydantic import ValidationError
+
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.config import (
+    COMPARISON_CAP_USD,
+    MODEL_SETTINGS,
+    MONTH_CAP_USD,
+    OTHER_TURN_TOKENS,
+    RECOMMEND_LIBRARIAN_SHARE,
+    RECOMMEND_TURN_TOKENS,
+    SEARCHES_PER_GROUNDED_REQUEST,
+    EvalConfig,
+    LedgerError,
+    MissingPriceError,
+    ModelPrice,
+    OverBudgetError,
+    Prices,
+    SpendLedger,
+    apply_config,
+    check_budget,
+    estimate_usd,
+    load_config,
+    load_prices,
+    measured_usd,
+    run_cost,
+)
+from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.records import CaseRecord, ModelCall, ReaderState, StepRecord
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+TODAY = date(2031, 3, 10)
+SOURCE = "https://example.invalid/pricing"
+
+
+def _config(**overrides: object) -> EvalConfig:
+    values: dict[str, object] = {
+        "name": "test",
+        "models": {"librarian": "lib-model", "analyst": "lib-model", "critic": "lib-model", "explorer": "lib-model"},
+        "repeats": 1,
+        "max_usd": 5.0,
+    }
+    values.update(overrides)
+    return EvalConfig.model_validate(values)
+
+
+def _price(input_usd: float, output_usd: float) -> ModelPrice:
+    return ModelPrice(input_per_million_usd=input_usd, output_per_million_usd=output_usd, source=SOURCE, read_on=TODAY)
+
+
+def _prices(**models: ModelPrice) -> Prices:
+    return Prices(models=models, search_per_1000_usd=14.0, search_source=SOURCE, search_read_on=TODAY)
+
+
+def _case(*moves: str, tools_none: list[str] | None = None) -> Case:
+    steps = [
+        {"say": f"message {i}", "expect": {"move": move, "tools_none": tools_none or []}}
+        for i, move in enumerate(moves)
+    ]
+    return Case.model_validate({"id": "c", "reader": "r", "steps": steps})
+
+
+# --- configuration ----------------------------------------------------------------------------
+
+
+def test_apply_config_sets_each_model_setting(monkeypatch: pytest.MonkeyPatch) -> None:
+    for setting in (*MODEL_SETTINGS.values(), "PITCH_COOLDOWN_DAYS"):
+        monkeypatch.setenv(setting, "before")  # monkeypatch restores what was there
+    config = _config(
+        models={"librarian": "m-lib", "analyst": "m-ana", "critic": "m-cri", "explorer": "m-exp"},
+        settings={"PITCH_COOLDOWN_DAYS": "7"},
+    )
+
+    apply_config(config)
+
+    assert os.environ["LIBRARIAN_MODEL"] == "m-lib"
+    assert os.environ["ANALYST_MODEL"] == "m-ana"
+    assert os.environ["CRITIC_MODEL"] == "m-cri"
+    # The Explorer's model is the grounding model (agents/services.py _grounding_model).
+    assert os.environ["GROUNDING_MODEL"] == "m-exp"
+    assert os.environ["PITCH_COOLDOWN_DAYS"] == "7"
+
+
+def test_a_text_files_digest_does_not_depend_on_its_line_endings(tmp_path: Path) -> None:
+    import hashlib
+
+    from agentic_librarian.evals.config import text_sha256
+
+    body = b'[models]\nname = "x"\n'
+    (tmp_path / "lf.toml").write_bytes(body)
+    (tmp_path / "crlf.toml").write_bytes(body.replace(b"\n", b"\r\n"))
+
+    # An LF file's digest is the plain sha256 of its bytes, so digests already recorded stay valid.
+    assert text_sha256(tmp_path / "lf.toml") == text_sha256(tmp_path / "crlf.toml") == hashlib.sha256(body).hexdigest()
+
+
+def test_config_needs_a_model_for_every_agent() -> None:
+    with pytest.raises(EvalInputError, match="explorer"):
+        _config(models={"librarian": "m", "analyst": "m", "critic": "m"})
+
+
+@pytest.mark.parametrize("key", ["DATABASE_URL", "LIBRARIAN_MODEL", "GROUNDING_MODEL"])
+def test_settings_may_not_name_the_database_or_a_model_setting(key: str) -> None:
+    with pytest.raises(EvalInputError, match=key):
+        _config(settings={key: "x"})
+
+
+def test_unknown_setting_is_refused() -> None:
+    from agentic_librarian.evals.config import KNOWN_SETTINGS
+
+    # A one-letter slip would otherwise run a whole comparison on the wrong arm, silently.
+    with pytest.raises(EvalInputError) as raised:
+        _config(settings={"CHAT_INTERACTION_API": "on"})
+    message = str(raised.value)
+    assert "CHAT_INTERACTION_API" in message
+    assert all(known in message for known in KNOWN_SETTINGS)
+
+
+def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
+    from agentic_librarian.evals import suite
+    from agentic_librarian.evals.config import CHAT_SWITCHES, KNOWN_SETTINGS
+
+    assert set(suite.AMBIENT_SETTINGS) <= KNOWN_SETTINGS
+    assert set(CHAT_SWITCHES) == {
+        "CHAT_CRITIC_VERDICT",
+        "CHAT_EXPLORER_LIST",
+        "CHAT_INTERACTIONS_API",
+        "CHAT_READER_PROFILE",
+        "CHAT_GENRE_SEARCH",
+    }
+    # A switch a run refuses when stray must also be one a configuration may set and a run records.
+    assert set(CHAT_SWITCHES) <= set(suite.AMBIENT_SETTINGS)
+    assert len(set(suite.AMBIENT_SETTINGS)) == len(suite.AMBIENT_SETTINGS)
+    assert frozenset(suite.AMBIENT_SETTINGS) == KNOWN_SETTINGS
+
+
+def test_the_reader_profile_switch_is_the_setting_the_analyst_reads() -> None:
+    from agentic_librarian.agents.switches import READER_PROFILE_SETTING
+    from agentic_librarian.evals.config import CHAT_SWITCHES, KNOWN_SETTINGS
+
+    # constants.py imports nothing from the app, so the name is written twice; this ties them.
+    assert READER_PROFILE_SETTING == "CHAT_READER_PROFILE"
+    assert READER_PROFILE_SETTING in KNOWN_SETTINGS and READER_PROFILE_SETTING in CHAT_SWITCHES
+
+
+def test_a_configuration_that_sets_the_reader_profile_switch_turns_it_on_for_the_mesh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from agentic_librarian.agents import switches
+
+    for setting in (*MODEL_SETTINGS.values(), "CHAT_READER_PROFILE"):
+        monkeypatch.setenv(setting, "")  # monkeypatch restores what was there
+    assert switches.reader_profile_on() is False
+
+    apply_config(_config(settings={"CHAT_READER_PROFILE": "on"}))
+
+    assert os.environ["CHAT_READER_PROFILE"] == "on"
+    assert switches.reader_profile_on() is True
+
+
+# The agents ignore genre search without the reader profile, so a configuration carries both.
+_BESIDE = {"CHAT_GENRE_SEARCH": {"CHAT_READER_PROFILE": "on"}}
+
+
+@pytest.mark.parametrize(
+    ("genres", "profile"),
+    [("on", "on"), (" ON ", "On"), ("on", None), ("on", "off"), ("On", "true"), ("on", ""), ("off", None), ("", None)],
+)
+def test_a_configuration_asking_for_genre_search_loads_only_when_the_agents_would_use_it(
+    monkeypatch: pytest.MonkeyPatch, genres: str, profile: str | None
+) -> None:
+    """The owner's rule (GH #334, question 9): with the profile off the agents ignore the switch,
+    and the run would be a plain baseline under another name."""
+    from agentic_librarian.agents import switches
+
+    settings = {"CHAT_GENRE_SEARCH": genres, **({} if profile is None else {"CHAT_READER_PROFILE": profile})}
+    for name in ("CHAT_GENRE_SEARCH", "CHAT_READER_PROFILE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in settings.items():
+        monkeypatch.setenv(name, value)
+    asked, used = switches.switched_on("CHAT_GENRE_SEARCH"), switches.genre_search_on()
+
+    if asked and not used:
+        with pytest.raises(EvalInputError, match="CHAT_GENRE_SEARCH needs CHAT_READER_PROFILE"):
+            _config(settings=settings)
+    else:
+        assert _config(settings=settings).settings == settings
+
+
+def test_a_configuration_file_with_genre_search_and_no_profile_is_refused_when_it_is_read(tmp_path: Path) -> None:
+    text = (REPO_ROOT / "evals" / "configs" / "genre-search.toml").read_text(encoding="utf-8")
+    assert 'CHAT_READER_PROFILE = "on"' in text
+    alone = tmp_path / "alone.toml"
+    alone.write_text(text.replace('CHAT_READER_PROFILE = "on"', ""), encoding="utf-8")
+
+    with pytest.raises(EvalInputError, match="CHAT_GENRE_SEARCH needs CHAT_READER_PROFILE"):
+        load_config(alone)
+
+
+def test_the_genre_search_switch_is_the_setting_the_agents_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.agents import switches
+    from agentic_librarian.evals.config import CHAT_SWITCHES, KNOWN_SETTINGS
+
+    assert switches.GENRE_SEARCH_SETTING == "CHAT_GENRE_SEARCH"
+    assert switches.GENRE_SEARCH_SETTING in KNOWN_SETTINGS and switches.GENRE_SEARCH_SETTING in CHAT_SWITCHES
+    for setting in (*MODEL_SETTINGS.values(), "CHAT_READER_PROFILE", "CHAT_GENRE_SEARCH", "ADK_MAX_LLM_CALLS"):
+        monkeypatch.setenv(setting, "")  # monkeypatch restores what was there
+    monkeypatch.setenv("WEB_FALLBACK_MODE", "")
+
+    apply_config(load_config(REPO_ROOT / "evals" / "configs" / "reader-profile.toml"))
+    assert switches.reader_profile_on() is True and switches.genre_search_on() is False
+    apply_config(load_config(REPO_ROOT / "evals" / "configs" / "genre-search.toml"))
+    assert switches.reader_profile_on() is True and switches.genre_search_on() is True
+
+
+@pytest.mark.parametrize(
+    "switch",
+    ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE", "CHAT_GENRE_SEARCH"],
+)
+def test_a_stray_chat_switch_is_refused_by_name_and_a_configured_one_is_not(switch: str) -> None:
+    from agentic_librarian.evals.config import refuse_stray_switches
+
+    with pytest.raises(EvalInputError) as raised:
+        refuse_stray_switches(_config(), {switch: "stray-value-913"})
+    message = str(raised.value)
+    assert switch in message and "stray-value-913" not in message
+    assert "'test'" in message and "[settings]" in message
+
+    # Even an "off" value around the run is refused: the configuration must be the one record.
+    with pytest.raises(EvalInputError, match=switch):
+        refuse_stray_switches(_config(), {switch: "off"})
+
+    refuse_stray_switches(_config(settings={switch: "on", **_BESIDE.get(switch, {})}), {switch: "anything"})
+    refuse_stray_switches(_config(), {})
+
+
+def test_every_stray_chat_switch_is_named_in_one_refusal() -> None:
+    from agentic_librarian.evals.config import refuse_stray_switches
+
+    with pytest.raises(EvalInputError) as raised:
+        refuse_stray_switches(_config(), {"CHAT_READER_PROFILE": "on", "CHAT_EXPLORER_LIST": "on", "PATH": "x"})
+    message = str(raised.value)
+    assert "CHAT_EXPLORER_LIST, CHAT_READER_PROFILE are set" in message and "PATH" not in message
+
+
+@pytest.mark.parametrize("path", sorted((REPO_ROOT / "evals" / "configs").glob("*.toml")), ids=lambda p: p.name)
+def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) -> None:
+    from agentic_librarian.evals.config import KNOWN_SETTINGS
+
+    assert path.name in {
+        "baseline.toml",
+        "critic-verdict.toml",
+        "explorer-list.toml",
+        "interactions.toml",
+        "reader-profile.toml",
+        "genre-search.toml",
+    }
+    assert set(load_config(path).settings) <= KNOWN_SETTINGS
+
+
+def test_baseline_config_and_prices_load_and_price_every_baseline_model() -> None:
+    config = load_config(REPO_ROOT / "evals" / "configs" / "baseline.toml")
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+
+    assert config.models == {
+        "librarian": "gemini-3.5-flash-lite",
+        "analyst": "gemini-3.1-flash-lite",
+        "critic": "gemini-3.1-flash-lite",
+        "explorer": "gemini-3.5-flash-lite",
+    }
+    # The owner raised the cap from $8 to $9 for the reader-profile comparison (ADR-108, 2026-12-26).
+    assert config.max_usd == 9.0
+    for model in set(config.models.values()):
+        price = prices.price_of(model)
+        assert price.input_per_million_usd > 0 and price.output_per_million_usd > 0
+        assert price.source.startswith("https://") and price.read_on == date(2026, 12, 15)
+    assert prices.search_per_1000_usd > 0 and prices.search_source.startswith("https://")
+
+
+def test_missing_model_price_is_an_error_not_zero() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 1.0)})
+    with pytest.raises(MissingPriceError, match="other-model"):
+        prices.price_of("other-model")
+    with pytest.raises(MissingPriceError, match="other-model"):
+        estimate_usd([_case("recommend")], _config(models={**_config().models, "critic": "other-model"}), prices)
+
+
+def test_prices_file_without_a_source_is_refused(tmp_path: Path) -> None:
+    path = tmp_path / "prices.toml"
+    path.write_text(
+        'search_per_1000_usd = 14.0\nsearch_source = "https://x.invalid"\nsearch_read_on = 2026-12-15\n'
+        '[models."m"]\ninput_per_million_usd = 1.0\noutput_per_million_usd = 2.0\n',
+        encoding="utf-8",
+    )
+    with pytest.raises(ValidationError, match="source"):
+        load_prices(path)
+
+
+# --- the estimate -----------------------------------------------------------------------------
+
+
+def _turn_usd(tokens: tuple[int, int], price: ModelPrice) -> float:
+    return (tokens[0] * price.input_per_million_usd + tokens[1] * price.output_per_million_usd) / 1e6
+
+
+def test_estimate_scales_with_turns_repeats_and_models() -> None:
+    cheap, dear = _price(1.0, 2.0), _price(10.0, 20.0)
+    prices = _prices(cheap=cheap, dear=dear)
+    all_cheap = {"librarian": "cheap", "analyst": "cheap", "critic": "cheap", "explorer": "cheap"}
+    search = SEARCHES_PER_GROUNDED_REQUEST * 14.0 / 1000
+
+    one_recommend = estimate_usd([_case("recommend")], _config(models=all_cheap), prices)
+    assert one_recommend == pytest.approx(_turn_usd(RECOMMEND_TURN_TOKENS, cheap) + search)
+
+    # A second turn (not a recommendation) adds the smaller per-turn default and no search.
+    two_turns = estimate_usd([_case("recommend", "answer")], _config(models=all_cheap), prices)
+    assert two_turns == pytest.approx(one_recommend + _turn_usd(OTHER_TURN_TOKENS, cheap))
+
+    # Repeats and cases multiply.
+    assert estimate_usd([_case("recommend")] * 2, _config(models=all_cheap, repeats=3), prices) == pytest.approx(
+        6 * one_recommend
+    )
+
+    # Every agent but the Librarian, and every turn that is not a recommendation, is priced at
+    # the dearest configured model (input and output separately): the spike did not split them.
+    config = _config(models={**all_cheap, "explorer": "dear"})
+    dear_explorer = estimate_usd([_case("recommend")], config, prices)
+    rest = 1 - RECOMMEND_LIBRARIAN_SHARE
+    delta = rest * (RECOMMEND_TURN_TOKENS[0] * (10.0 - 1.0) + RECOMMEND_TURN_TOKENS[1] * (20.0 - 2.0)) / 1e6
+    assert dear_explorer == pytest.approx(one_recommend + delta)
+    assert estimate_usd([_case("recommend", "answer")], config, prices) == pytest.approx(
+        dear_explorer + _turn_usd(OTHER_TURN_TOKENS, dear)
+    )
+
+
+def test_one_dear_specialist_prices_the_shared_part_at_the_dearest_input_and_output() -> None:
+    # Dear input on one model, dear output on another: each side takes its own maximum.
+    prices = _prices(cheap=_price(1.0, 2.0), dear_in=_price(10.0, 2.0), dear_out=_price(1.0, 30.0))
+    config = _config(models={"librarian": "cheap", "analyst": "dear_in", "critic": "dear_out", "explorer": "cheap"})
+    share = RECOMMEND_LIBRARIAN_SHARE
+    expected = (
+        share * (RECOMMEND_TURN_TOKENS[0] * 1.0 + RECOMMEND_TURN_TOKENS[1] * 2.0)
+        + (1 - share) * (RECOMMEND_TURN_TOKENS[0] * 10.0 + RECOMMEND_TURN_TOKENS[1] * 30.0)
+        + OTHER_TURN_TOKENS[0] * 10.0
+        + OTHER_TURN_TOKENS[1] * 30.0
+    ) / 1e6 + SEARCHES_PER_GROUNDED_REQUEST * 14.0 / 1000
+    assert estimate_usd([_case("recommend", "clarify")], config, prices) == pytest.approx(expected)
+
+
+def test_recommend_shares_follow_the_spike() -> None:
+    # Spike: about 41k of a recommendation turn's 57k input tokens were the Librarian's own.
+    assert abs(RECOMMEND_LIBRARIAN_SHARE - 41 / 57) < 1e-12
+    assert RECOMMEND_TURN_TOKENS == (57_000, 1_400) and OTHER_TURN_TOKENS == (9_000, 300)
+
+
+def test_estimate_leaves_out_search_only_when_the_case_forbids_the_explorer() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    with_search = estimate_usd([_case("recommend")], _config(), prices)
+    without = estimate_usd([_case("recommend", tools_none=["Explorer"])], _config(), prices)
+    assert with_search - without == pytest.approx(SEARCHES_PER_GROUNDED_REQUEST * 14.0 / 1000)
+
+
+def test_press_steps_cost_nothing() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    press_case = Case.model_validate(
+        {
+            "id": "c",
+            "reader": "r",
+            "steps": [{"say": "hi", "expect": {"move": "recommend"}}, {"press": "save", "pick": 1}],
+        }
+    )
+    assert estimate_usd([press_case], _config(), prices) == pytest.approx(
+        estimate_usd([_case("recommend")], _config(), prices)
+    )
+
+
+# --- the budget -------------------------------------------------------------------------------
+
+
+def test_budget_refuses_over_run_cap(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    with pytest.raises(OverBudgetError, match="5.00"):
+        check_budget(5.01, _config(max_usd=5.0), ledger, TODAY)
+    # The config cannot raise the cap past the standing per-comparison budget.
+    with pytest.raises(OverBudgetError, match="15.00"):
+        check_budget(COMPARISON_CAP_USD + 0.01, _config(max_usd=100.0), ledger, TODAY)
+    check_budget(5.0, _config(max_usd=5.0), ledger, TODAY)
+
+
+def test_budget_counts_what_this_run_already_spent_against_its_cap(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(4.0, "this-run-repeat-1", TODAY)  # already in the ledger, so not added twice for the month
+    check_budget(1.0, _config(max_usd=5.0), ledger, TODAY, spent_in_run=4.0)
+    with pytest.raises(OverBudgetError, match=r"4\.00 already spent"):
+        check_budget(1.01, _config(max_usd=5.0), ledger, TODAY, spent_in_run=4.0)
+
+
+def test_budget_refuses_when_month_would_pass_60(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(56.0, "earlier-run", TODAY.replace(day=1))
+    ledger.add(30.0, "last-month", date(2031, 2, 28))  # another month: not counted
+
+    check_budget(4.0, _config(), ledger, TODAY)
+    with pytest.raises(OverBudgetError, match="60.00"):
+        check_budget(4.01, _config(), ledger, TODAY)
+    assert MONTH_CAP_USD == 60.0
+
+
+def test_missing_ledger_is_zero(tmp_path: Path) -> None:
+    assert SpendLedger(tmp_path / "absent" / "spend.json").month_total(TODAY) == 0.0
+
+
+@pytest.mark.parametrize("content", ["{not json", '{"entries": [{"usd": "lots"}]}', "[]"])
+def test_unreadable_ledger_refuses(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "spend.json"
+    path.write_text(content, encoding="utf-8")
+    ledger = SpendLedger(path)
+    with pytest.raises(LedgerError):
+        ledger.month_total(TODAY)
+    with pytest.raises(LedgerError):
+        check_budget(0.01, _config(), ledger, TODAY)
+    with pytest.raises(LedgerError):
+        ledger.add(1.0, "run", TODAY)
+    assert path.read_text(encoding="utf-8") == content  # a corrupt ledger is never overwritten
+
+
+def test_ledger_add_keeps_every_entry(tmp_path: Path) -> None:
+    path = tmp_path / "dir" / "spend.json"
+    ledger = SpendLedger(path)
+    ledger.add(1.25, "run-1", TODAY)
+    ledger.add(0.5, "run-2", TODAY)
+
+    assert ledger.month_total(TODAY) == pytest.approx(1.75)
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert stored["entries"] == [
+        {"date": "2031-03-10", "run": "run-1", "usd": 1.25},
+        {"date": "2031-03-10", "run": "run-2", "usd": 0.5},
+    ]
+
+
+def test_a_pending_entry_counts_at_its_estimate_until_settled(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(1.0, "earlier", TODAY)
+    entry = ledger.add_pending(2.5, "eval_run_x", TODAY)
+
+    # A process killed now leaves the estimate counted as spent, and visible as pending.
+    assert ledger.month_total(TODAY) == pytest.approx(3.5)
+    assert [(e["run"], e["usd"]) for e in ledger.pending(TODAY)] == [("eval_run_x", 2.5)]
+
+    ledger.settle(entry, 1.75, "mlflow-run-1")
+    assert ledger.month_total(TODAY) == pytest.approx(2.75)
+    assert ledger.pending(TODAY) == []
+    runs = [e["run"] for e in json.loads((tmp_path / "spend.json").read_text(encoding="utf-8"))["entries"]]
+    assert runs == ["earlier", "mlflow-run-1"]
+
+
+def test_settling_an_unknown_entry_is_refused(tmp_path: Path) -> None:
+    ledger = SpendLedger(tmp_path / "spend.json")
+    ledger.add(1.0, "earlier", TODAY)
+    with pytest.raises(LedgerError, match="no entry"):
+        ledger.settle("missing", 1.0, "run")
+
+
+def test_default_ledger_lives_in_the_eval_home() -> None:
+    assert SpendLedger().path == Path.home() / ".shelfwright-eval" / "spend.json"
+
+
+# --- measured cost ----------------------------------------------------------------------------
+
+
+def _state() -> ReaderState:
+    empty: frozenset[str] = frozenset()
+    return ReaderState(empty, empty, empty, empty, empty, empty)
+
+
+def _record(*calls: ModelCall, case_id: str = "c", turn_id: str | None = None) -> CaseRecord:
+    step = StepRecord(
+        index=1,
+        kind="message",
+        turn_id=turn_id,
+        text="hi",
+        reply="hello",
+        tool_calls=(),
+        model_calls=calls,
+        picks=(),
+        refusals=(),
+        state_before=_state(),
+        state_after=_state(),
+        seconds=1.0,
+        error=None,
+        applicable=True,
+    )
+    return CaseRecord(case_id=case_id, reader="r", steps=(step,))
+
+
+def test_measured_cost_prices_each_call_and_bills_explorer_searches() -> None:
+    prices = _prices(cheap=_price(1.0, 2.0), dear=_price(10.0, 20.0))
+    records = [
+        _record(
+            ModelCall("Librarian", "cheap", None, 1_000_000, 100_000, None),
+            # The grounding record shows one query; a grounded request bills about two.
+            ModelCall("Explorer", "dear", None, 100_000, 10_000, 1),
+        ),
+        _record(ModelCall("Explorer", "dear", None, 0, 0, 5)),
+    ]
+    expected = (1.0 + 0.2) + (1.0 + 0.2) + (2 + 5) * 14.0 / 1000
+    assert measured_usd(records, prices) == pytest.approx(expected)
+
+
+def test_measured_cost_of_an_unpriced_model_uses_the_dearest_price() -> None:
+    prices = _prices(cheap=_price(1.0, 2.0), dear=_price(10.0, 20.0))
+    record = _record(ModelCall("Librarian", "unlisted", None, 1_000_000, 0, None))
+    assert measured_usd([record], prices) == pytest.approx(10.0)
+
+
+def test_a_turn_that_ran_without_recorded_model_calls_is_charged_its_estimate_never_zero() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    config = _config()
+    cases = {
+        "a": _case("recommend").model_copy(update={"id": "a"}),
+        "b": _case("answer").model_copy(update={"id": "b"}),
+    }
+    measured = ModelCall("Librarian", "lib-model", None, 1_000_000, 0, None)
+    records = [
+        _record(case_id="a", turn_id="t1"),  # ran, but the trace showed no model call
+        _record(measured, case_id="b", turn_id="t2"),  # measured: charged what it used
+        _record(case_id="b"),  # never ran (no turn id): nothing to charge
+    ]
+
+    cost = run_cost(records, cases, config, prices)
+
+    assert cost.usd == pytest.approx(estimate_usd([cases["a"]], config, prices) + 1.0)
+    assert cost.unmeasured_steps == 1
+    assert (cost.untraced_case_ids, cost.failed_early_case_ids) == (("a",), ())
+
+
+def test_a_turn_that_failed_before_any_model_call_is_told_apart_from_lost_calls() -> None:
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    cases = {"a": _case("answer").model_copy(update={"id": "a"}), "b": _case("answer").model_copy(update={"id": "b"})}
+    failed = replace(_record(case_id="b", turn_id="t2").steps[0], error="RuntimeError: opener failed")
+    records = [_record(case_id="a", turn_id="t1"), CaseRecord(case_id="b", reader="r", steps=(failed,))]
+
+    cost = run_cost(records, cases, _config(), prices)
+
+    # Both are charged their estimate; only the diagnosis differs.
+    assert cost.usd == pytest.approx(2 * estimate_usd([cases["a"]], _config(), prices))
+    assert (cost.untraced_steps, cost.untraced_case_ids) == (1, ("a",))
+    assert (cost.failed_early_steps, cost.failed_early_case_ids) == (1, ("b",))
+    assert cost.unmeasured_steps == 2
+    assert cost.message_steps == 2 and cost.errored_steps == {"failed_before_model_call": 1}
+
+
+def test_a_trace_that_could_not_be_read_is_its_own_kind_and_charged_its_estimate() -> None:
+    from agentic_librarian.evals.records import NOT_RUN, TRACE_UNREADABLE
+
+    prices = _prices(**{"lib-model": _price(1.0, 2.0)})
+    cases = {
+        "a": _case("answer", "answer").model_copy(update={"id": "a"}),
+        "b": _case("answer").model_copy(update={"id": "b"}),
+    }
+    unreadable = replace(
+        _record(case_id="a", turn_id="t1").steps[0], error="could not read the trace", error_kind=TRACE_UNREADABLE
+    )
+    not_run = replace(
+        _record(case_id="b").steps[0], error="not run: the run was stopped", error_kind=NOT_RUN, reply=None
+    )
+    records = [
+        CaseRecord(case_id="a", reader="r", steps=(unreadable,)),  # its second step never ran
+        CaseRecord(case_id="b", reader="r", steps=(not_run,)),
+    ]
+
+    cost = run_cost(records, cases, _config(), prices)
+
+    assert cost.usd == pytest.approx(estimate_usd([cases["b"]], _config(), prices))
+    assert (cost.trace_unreadable_steps, cost.trace_unreadable_case_ids) == (1, ("a",))
+    assert (cost.untraced_steps, cost.failed_early_steps) == (0, 0)
+    # Three scripted message steps: one unreadable, two that never ran (one recorded, one missing).
+    assert cost.message_steps == 3
+    assert cost.errored_steps == {TRACE_UNREADABLE: 1, NOT_RUN: 2}
+
+
+def test_the_baseline_pins_the_web_fallback_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.enrichment import web_fallback
+
+    config = load_config(REPO_ROOT / "evals" / "configs" / "baseline.toml")
+    assert config.settings["WEB_FALLBACK_MODE"] == "off"
+    monkeypatch.setenv("WEB_FALLBACK_MODE", "on")  # prod's value
+    for setting in MODEL_SETTINGS.values():
+        monkeypatch.setenv(setting, "")
+    monkeypatch.setenv("ADK_MAX_LLM_CALLS", "")
+    apply_config(config)
+    assert web_fallback.enabled() is False
+
+
+def test_cached_input_tokens_are_priced_at_the_cached_rate() -> None:
+    cached = ModelPrice(
+        input_per_million_usd=1.0,
+        output_per_million_usd=2.0,
+        cached_input_per_million_usd=0.1,
+        source=SOURCE,
+        read_on=TODAY,
+    )
+    prices = _prices(m=cached, plain=_price(1.0, 2.0))
+    call = ModelCall("Librarian", "m", None, 1_000_000, 0, None, cached_input_tokens=400_000)
+    # 600k at the full rate, 400k at the cached rate.
+    assert measured_usd([_record(call)], prices) == pytest.approx(0.6 + 0.04)
+    # A model whose cached rate is not in the file pays the full input rate for cached tokens.
+    plain_call = replace(call, model="plain")
+    assert measured_usd([_record(plain_call)], prices) == pytest.approx(1.0)
+
+
+def test_baseline_prices_carry_a_cached_rate_below_the_input_rate() -> None:
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    for model in ("gemini-3.1-flash-lite", "gemini-3.5-flash-lite"):
+        price = prices.models[model]
+        assert price.cached_input_per_million_usd is not None
+        assert 0 < price.cached_input_per_million_usd < price.input_per_million_usd
+
+
+def test_a_stored_record_from_before_the_cached_and_kind_fields_still_loads() -> None:
+    old = _record(ModelCall("Librarian", "m", None, 10, 1, None)).to_dict()
+    for step in old["steps"]:
+        del step["error_kind"]
+        for model_call in step["model_calls"]:
+            del model_call["cached_input_tokens"]
+    loaded = CaseRecord.from_dict(old)
+    assert loaded.steps[0].model_calls[0].cached_input_tokens == 0
+    assert loaded.steps[0].error_kind is None
+
+
+def test_a_rerouted_call_is_priced_at_the_model_that_answered() -> None:
+    from agentic_librarian.evals.config import price_call
+
+    prices = _prices(cheap=_price(1.0, 2.0), dear=_price(10.0, 20.0))
+    same = price_call(ModelCall("Librarian", "cheap", "cheap-001", 1_000_000, 0, None), prices)
+    assert (same.usd, same.rerouted, same.unpriced) == (pytest.approx(1.0), False, False)
+    moved = price_call(ModelCall("Librarian", "cheap", "dear-002", 1_000_000, 0, None), prices)
+    assert (moved.usd, moved.rerouted, moved.priced_as, moved.unpriced) == (pytest.approx(10.0), True, "dear", False)
+    # Rerouted to a model the file does not price: the dearest, counted as unpriced.
+    lost = price_call(ModelCall("Librarian", "cheap", "mystery-model", 1_000_000, 0, None), prices)
+    assert (lost.usd, lost.rerouted, lost.unpriced) == (pytest.approx(10.0), True, True)
+    empty = price_call(ModelCall("Librarian", "", None, 1_000_000, 0, None), prices)
+    assert (empty.usd, empty.unpriced) == (pytest.approx(10.0), True)
+
+
+def test_two_writers_at_once_lose_no_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import threading
+
+    ledger = SpendLedger(tmp_path / "spend.json")
+    real_write = SpendLedger._write
+    inside, release = threading.Event(), threading.Event()
+    first = threading.Lock()
+
+    def paused_write(self: SpendLedger, entries: list[dict]) -> None:
+        # The first writer stops between reading the file and replacing it.
+        if first.acquire(blocking=False):
+            inside.set()
+            assert release.wait(30)
+        real_write(self, entries)
+
+    monkeypatch.setattr(SpendLedger, "_write", paused_write)
+    a = threading.Thread(target=ledger.add, args=(1.0, "run-a", TODAY))
+    b = threading.Thread(target=SpendLedger(tmp_path / "spend.json").add, args=(2.0, "run-b", TODAY))
+    a.start()
+    assert inside.wait(30)
+    b.start()
+    b.join(0.5)  # with the lock, b waits for a; without it, b would write now and be overwritten
+    release.set()
+    a.join(30)
+    b.join(30)
+
+    assert sorted(e["run"] for e in json.loads((tmp_path / "spend.json").read_text(encoding="utf-8"))["entries"]) == [
+        "run-a",
+        "run-b",
+    ]
+    assert not list(tmp_path.glob("*.tmp")) and not list(tmp_path.glob("*.lock"))
+
+
+def test_a_lock_held_too_long_is_refused_not_ignored(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.evals import config as config_module
+
+    monkeypatch.setattr(config_module, "LEDGER_LOCK_TIMEOUT_SECONDS", 0.05)
+    ledger = SpendLedger(tmp_path / "spend.json")
+    (tmp_path / "spend.json.lock").write_text("", encoding="utf-8")
+    with pytest.raises(LedgerError, match="locked"):
+        ledger.add(1.0, "run", TODAY)
+
+
+CONFIGS_DIR = REPO_ROOT / "evals" / "configs"
+
+
+def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
+    """What a candidate changes: each model that differs, each setting added, removed or
+    changed, and every other field except the name, which always differs, and the dollar cap.
+
+    The cap is bookkeeping, not something a run measures (``compare.FREE_WITHIN_SIDE``): the
+    owner raised it to $9 for the reader-profile comparison only (ADR-108), so the older
+    candidates keep $8 while the baseline holds $9."""
+    found = [f"models.{a}" for a in baseline.models if candidate.models[a] != baseline.models[a]]
+    for key in sorted(set(candidate.settings) | set(baseline.settings)):
+        if candidate.settings.get(key) != baseline.settings.get(key):
+            found.append(f"settings.{key}")
+    skipped = {"name", "models", "settings", "max_usd"}
+    found += [f for f in EvalConfig.model_fields if f not in skipped and getattr(candidate, f) != getattr(baseline, f)]
+    return found
+
+
+# What each candidate is compared with, where that is not the baseline: genre search needs the
+# reader profile, so its base is the profile alone (GH #334, question 6).
+_COMPARED_WITH = {"genre-search.toml": "reader-profile.toml"}
+
+
+def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    candidates = sorted(p for p in CONFIGS_DIR.glob("*.toml") if p.name != "baseline.toml")
+    assert {p.name for p in candidates} == {
+        "critic-verdict.toml",
+        "explorer-list.toml",
+        "interactions.toml",
+        "reader-profile.toml",
+        "genre-search.toml",
+    }
+    for path in candidates:
+        candidate, base = load_config(path), load_config(CONFIGS_DIR / _COMPARED_WITH.get(path.name, "baseline.toml"))
+        assert candidate.name == path.stem != baseline.name, path.name
+        assert len(_differences(candidate, base)) == 1, (path.name, _differences(candidate, base))
+
+
+def test_the_candidates_change_what_their_names_say() -> None:
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    assert _differences(load_config(CONFIGS_DIR / "critic-verdict.toml"), baseline) == ["settings.CHAT_CRITIC_VERDICT"]
+    assert _differences(load_config(CONFIGS_DIR / "explorer-list.toml"), baseline) == ["settings.CHAT_EXPLORER_LIST"]
+    assert load_config(CONFIGS_DIR / "critic-verdict.toml").settings["CHAT_CRITIC_VERDICT"] == "on"
+    assert load_config(CONFIGS_DIR / "explorer-list.toml").settings["CHAT_EXPLORER_LIST"] == "on"
+    assert _differences(load_config(CONFIGS_DIR / "interactions.toml"), baseline) == ["settings.CHAT_INTERACTIONS_API"]
+    assert load_config(CONFIGS_DIR / "interactions.toml").settings["CHAT_INTERACTIONS_API"] == "on"
+    assert _differences(load_config(CONFIGS_DIR / "reader-profile.toml"), baseline) == ["settings.CHAT_READER_PROFILE"]
+    assert load_config(CONFIGS_DIR / "reader-profile.toml").settings["CHAT_READER_PROFILE"] == "on"
+    profile, genres = (load_config(CONFIGS_DIR / f"{name}.toml") for name in ("reader-profile", "genre-search"))
+    assert _differences(genres, profile) == ["settings.CHAT_GENRE_SEARCH"]
+    assert genres.settings["CHAT_GENRE_SEARCH"] == "on" and genres.max_usd == profile.max_usd == 9.0
+
+
+@pytest.mark.parametrize(("name", "base"), [("reader-profile", "baseline"), ("genre-search", "reader-profile")])
+def test_a_candidate_costs_and_caps_what_its_base_does(name: str, base: str) -> None:
+    """Both arms of the comparison run the same cases under the same cap, at the same estimate."""
+    from agentic_librarian.evals.cases import load_cases
+    from agentic_librarian.evals.personas import load_personas
+
+    baseline = load_config(CONFIGS_DIR / f"{base}.toml")
+    candidate = load_config(CONFIGS_DIR / f"{name}.toml")
+    personas = load_personas(REPO_ROOT / "evals" / "personas")
+    cases = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+
+    assert candidate.models == baseline.models and candidate.max_usd == baseline.max_usd
+    assert candidate.max_usd == 9.0
+    assert estimate_usd(cases, candidate, prices) == estimate_usd(cases, baseline, prices)
+    # A full run of the shipped cases must fit under the configuration's own cap, or `run` refuses it.
+    assert estimate_usd(cases, candidate, prices) < min(candidate.max_usd, COMPARISON_CAP_USD)
+
+
+def test_the_one_change_check_catches_zero_and_two_differences() -> None:
+    baseline = load_config(CONFIGS_DIR / "baseline.toml")
+    assert _differences(baseline.model_copy(update={"name": "same"}), baseline) == []
+    two = baseline.model_copy(
+        update={
+            "models": {**baseline.models, "critic": "other-model"},
+            "settings": {**baseline.settings, "CHAT_CRITIC_VERDICT": "on"},
+        }
+    )
+    assert len(_differences(two, baseline)) == 2
+
+
+def test_the_baseline_leaves_both_chat_switches_unset() -> None:
+    settings = load_config(CONFIGS_DIR / "baseline.toml").settings
+    assert "CHAT_CRITIC_VERDICT" not in settings and "CHAT_EXPLORER_LIST" not in settings
+    assert "CHAT_INTERACTIONS_API" not in settings
+    assert "CHAT_READER_PROFILE" not in settings and "CHAT_GENRE_SEARCH" not in settings

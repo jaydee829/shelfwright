@@ -18,6 +18,7 @@ import HistoryEditView from './src/views/HistoryEditView'
 import HistoryView from './src/views/HistoryView'
 import ImportView from './src/views/ImportView'
 import ToReadView from './src/views/ToReadView'
+import { CLOUD_SHAPES, EVEN_SHAPE, HEAVY_SHAPE, type CloudShape } from './src/test/cloudShapes'
 
 // ---- fixtures ----
 // One entry of every source and state the To Read tab can show. `?empty=1` starts with none.
@@ -42,6 +43,13 @@ const seedToRead = [
     id: 't7', work_id: 'w7', title: 'Aurora', authors: ['Kim Stanley Robinson'], genres: ['science-fiction'],
     source: 'import', state: 'reading', started_at: '2026-11-20T09:00:00+00:00',
     tropes: ['Generation ship', 'Ship as narrator', 'Fragile ecosystems'],
+  }),
+  entry({
+    // reason is a book on the To Read list, not yet read (because_kind 'saved')
+    id: 't9', work_id: 'w9', title: 'Station Eleven', authors: ['Emily St. John Mandel'], genres: ['science-fiction'],
+    justification: 'A travelling theatre company crosses a ruined continent. Quiet and elegiac, like the book you saved last week.',
+    tropes: ['Post-apocalyptic', 'Interwoven timelines', 'Art survives'],
+    because_title: 'The Dispossessed', because_kind: 'saved',
   }),
   entry({
     id: 't1', work_id: 'w1', title: 'Project Hail Mary', authors: ['Andy Weir'], genres: ['science-fiction'],
@@ -125,13 +133,18 @@ const analysis = {
     { name: 'Ornate', count: 2 },
   ],
   // GH #71: top authors for the comparison. Susanna Clarke has too few tagged books, so the
-  // defaults skip her (select her to see the not-enough-data note).
+  // defaults skip her (select her to see the not-enough-data note). GH #267: Tamsin Rooke
+  // (an invented author) has four tagged books but only one with a Warmth tag and two with
+  // a Humor tag, so her shape is withheld and the note names those spokes.
   author_radars: {
     min_tagged_works: 3,
+    min_axis_works: 3,
     authors: [
       { author_id: 'a1', author: 'Brandon Sanderson', work_count: 9, tagged_work_count: 9, enough_data: true,
         scores: { pace: 0.83, density: 0.3, depth: 0.45, inner_focus: 0.35, humor: 0.4, warmth: 0.62, lexicon: 0.3, world_building: 1 } },
       { author_id: 'a2', author: 'Susanna Clarke', work_count: 6, tagged_work_count: 1, enough_data: false, scores: null },
+      { author_id: 'a6', author: 'Tamsin Rooke', work_count: 5, tagged_work_count: 4, enough_data: false, scores: null,
+        axis_work_counts: { pace: 4, density: 4, depth: 4, inner_focus: 3, humor: 2, warmth: 1, lexicon: 4, world_building: 4 } },
       { author_id: 'a3', author: 'Ursula K. Le Guin', work_count: 5, tagged_work_count: 5, enough_data: true,
         scores: { pace: 0.27, density: 0.6, depth: 0.93, inner_focus: 0.8, humor: 0.1, warmth: 0.55, lexicon: 0.67, world_building: 0.85 } },
       { author_id: 'a4', author: 'N. K. Jemisin', work_count: 4, tagged_work_count: 4, enough_data: true,
@@ -165,26 +178,18 @@ const taggedAnalysis = {
 // `?reader=heavy`: a long-time reader (GH #255), at the sizes the API sends — its top 10
 // tropes and top 20 style tags — with long names. The trope counts have one runaway trope
 // and nine close together, the shape a real heavy reader has. `?reader=even` keeps the
-// same names with an even slope. Synthetic names only. `&slow=<ms>` delays the /analysis
-// answer so the clouds mount after the page.
-const TROPE_NAMES = ['Found Family', 'Enemies to Lovers', 'Unreliable Narrator Reveals the Truth',
-  'Reluctant Chosen One', 'Morally Grey Mentor', 'Hidden Heir to the Throne', 'Slow-Burn Romance',
-  'Court Intrigue and Betrayal', 'Outsider Hero', 'Prophecy Misread']
-const STYLE_NAMES = ['Third-Person Limited', 'Atmospheric', 'Rotating POVs', 'Dark', 'Detailed Imagery',
-  'Witty Banter', 'Emotionally Intense', 'Single POV', 'Nonlinear Timeline', 'Lyrical', 'Hopeful',
-  'Distinct Character Voices', 'First-Person', 'Earnest', 'Linear', 'Suspenseful', 'Irreverent',
-  'Stream of Consciousness', 'Cinematic', 'Present Tense']
-const ranked = (names: string[], counts: number[]) => names.map((name, i) => ({ name, count: counts[i] }))
-const RUNAWAY_TROPES = [200, 70, 60, 60, 55, 55, 50, 48, 47, 45]
-const EVEN_TROPES = [60, 50, 43, 37, 34, 28, 23, 22, 21, 16]
-const STYLE_COUNTS = STYLE_NAMES.map((_, i) => Math.round(90 - (i * (90 - 12)) / 19))
-const heavyAnalysis = {
-  ...taggedAnalysis,
-  top_tropes: ranked(TROPE_NAMES, RUNAWAY_TROPES),
-  style_cloud: ranked(STYLE_NAMES, STYLE_COUNTS),
+// same names with an even slope. `?reader=runaway|flat|long` are the three count shapes the
+// no-word-dropped check runs (GH #265; `src/test/cloudShapes.ts`). Synthetic names only.
+// `&slow=<ms>` delays the /analysis answer so the clouds mount after the page.
+const withClouds = (shape: CloudShape) => ({ ...taggedAnalysis, top_tropes: shape.tropes, style_cloud: shape.styles })
+const readers: Record<string, typeof analysis> = {
+  tagged: taggedAnalysis,
+  heavy: withClouds(HEAVY_SHAPE),
+  even: withClouds(EVEN_SHAPE),
+  runaway: withClouds(CLOUD_SHAPES.runaway),
+  flat: withClouds(CLOUD_SHAPES.flat),
+  long: withClouds(CLOUD_SHAPES.long),
 }
-const evenAnalysis = { ...heavyAnalysis, top_tropes: ranked(TROPE_NAMES, EVEN_TROPES) }
-const readers: Record<string, typeof analysis> = { heavy: heavyAnalysis, even: evenAnalysis, tagged: taggedAnalysis }
 const analysisFor = (reader: string | null) => readers[reader ?? ''] ?? analysis
 
 // Chat: one book row in every state a reply can load with (none / saved / reading / finished /
@@ -216,6 +221,20 @@ const baseConversation = {
     },
   ],
 }
+// #282: `?chat=reread` is one reply with a book the reader finished years ago (its row says
+// "Re-read · finished 2021") beside two new books, one with a long title.
+const rereadMessages = [
+  { role: 'user', content: 'Something to sink into over the holidays — I would not mind an old favourite.' },
+  {
+    role: 'assistant',
+    content: 'An old friend first: **The Lantern Cartographer** — you read it in 2021, and it rewards a second pass. New to you: **Saltglass Harbour**, and **The Unhurried Ledger of the Thirteenth Lighthouse Keeper** for something slower.',
+    recommendations: [
+      rec({ pitch_id: 'r1', work_id: 'r-w1', title: 'The Lantern Cartographer', authors: ['Odile Varnay'], finished_on: '2021-03-14' }),
+      rec({ pitch_id: 'r2', work_id: 'r-w2', title: 'Saltglass Harbour', authors: ['Peregrine Holt'] }),
+      rec({ pitch_id: 'r3', work_id: 'r-w3', title: 'The Unhurried Ledger of the Thirteenth Lighthouse Keeper', authors: ['Imogen Achterberg'] }),
+    ],
+  },
+]
 // `?chat=long` repeats the exchange above to 34 messages (scroll tests for the sticky toolbar);
 // `?chat=short` is two plain messages; `?chat=empty` is no messages.
 const chatMode = new URLSearchParams(location.search).get('chat')
@@ -231,9 +250,20 @@ const conversation = {
           ]
         : chatMode === 'empty'
           ? []
-          : baseConversation.messages,
+          : chatMode === 'reread'
+            ? rereadMessages
+            : baseConversation.messages,
 }
-const chatBooks = conversation.messages.flatMap((m) => ('recommendations' in m ? m.recommendations ?? [] : []))
+// #264: `?chat=dormant` opens a blank chat offering to continue the conversation above (last
+// active yesterday); `?chat=expired` opens a blank chat with nothing to continue.
+const yesterday = new Date(Date.now() - 24 * 3600 * 1000).toISOString()
+const currentConversation =
+  chatMode === 'dormant'
+    ? { id: null, messages: [], resumable: { id: 'c0', last_active_at: yesterday, messages: baseConversation.messages } }
+    : chatMode === 'expired'
+      ? { id: null, messages: [], resumable: null }
+      : { ...conversation, resumable: null }
+const chatBooks = (chatMode === 'dormant' ? baseConversation : conversation).messages.flatMap((m) => ('recommendations' in m ? m.recommendations ?? [] : []))
 
 // ---- fetch stub ----
 const json = (data: unknown, status = 200) =>
@@ -309,7 +339,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
     const slow = Number(params.get('slow') ?? 0)
     return slow > 0 ? new Promise<Response>((r) => setTimeout(() => r(answer), slow)) : Promise.resolve(answer)
   }
-  if (path === '/conversations/current') return Promise.resolve(json(conversation))
+  if (path === '/conversations/current') return Promise.resolve(json(currentConversation))
   // fixture badges and links (the real endpoint queries OverDrive, which a no-backend harness cannot)
   if (path === '/availability') return Promise.resolve(json(availability))
   // other POST mutations (add / new conversation) — benign OK so the UI doesn't error

@@ -1,11 +1,13 @@
 """One chat turn, as the web chat and the eval runner both drive it (chat/turn.py, GH #193)."""
 
 import asyncio
+from dataclasses import replace
 from uuid import UUID, uuid4
 
 import pytest
 
 from agentic_librarian.chat import transcript, turn
+from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, Route, TurnRequest
 from agentic_librarian.chat.thread_note import compose_agent_message
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import current_user_id
@@ -64,9 +66,9 @@ def store(monkeypatch):
             raise RuntimeError("db hiccup")
         return _ITEMS
 
-    async def _open(*, user_id, session_id, history, on_event):
-        calls["open"].append(({"user_id": user_id, "session_id": session_id, "history": history}, _context()))
-        calls["conv"] = _Conv(on_event, fail=calls["fail"])
+    async def _open(request):
+        calls["open"].append((request, _context()))
+        calls["conv"] = _Conv(request.on_event, fail=calls["fail"])
         return calls["conv"]
 
     monkeypatch.setattr(transcript, "append_message", _append)
@@ -102,12 +104,57 @@ def test_run_turn_sends_note_and_stores_the_readers_own_text(store):
 
 def test_run_turn_opens_the_conversation_in_the_turn_with_the_stored_history(store):
     _run(store)
-    assert store["open"] == [
-        (
-            {"user_id": str(_USER), "session_id": _CONVERSATION.hex, "history": _HISTORY},
-            (_USER, (_CONVERSATION, _TURN)),
+    ((request, context),) = store["open"]
+    assert (request.user_id, request.session_id, request.history) == (str(_USER), _CONVERSATION.hex, _HISTORY)
+    assert context == (_USER, (_CONVERSATION, _TURN))
+
+
+def test_run_turn_opens_the_backend_with_one_request_carrying_the_plans_route(store):
+    def on_event(kind, detail):
+        return None
+
+    _run(store, on_event=on_event)
+    ((request, context),) = store["open"]
+    assert request == TurnRequest(
+        user_id=str(_USER), session_id=_CONVERSATION.hex, history=_HISTORY, on_event=on_event, route=GEMINI_APP_ROUTE
+    )
+    assert request.on_event is on_event and request.history is _HISTORY
+    assert context == (_USER, (_CONVERSATION, _TURN))  # opened inside the turn, as before
+
+
+def test_run_turn_passes_a_plans_own_route_through_unchanged(store):
+    route = Route(provider="gemini", key_source="app")
+    asyncio.run(turn.run_turn(replace(_plan(), route=route), "hi", _USER, open_conversation=store["open_conversation"]))
+    assert store["open"][0][0].route is route
+
+
+def test_run_turn_opens_the_plans_own_conversation_when_it_was_moved_or_continued(store):
+    """Review Focus 2 (GH #264): the request carries the plan's conversation and its history,
+    not the reader's newest, and the messages are stored there too."""
+    other = uuid4()
+    ctx = transcript.TurnContext(conversation_id=other, history=[{"role": "user", "content": "older"}], moved=True)
+    asyncio.run(
+        turn.run_turn(
+            turn.TurnPlan(ctx=ctx, note="", turn_id=_TURN), "hi", _USER, open_conversation=store["open_conversation"]
         )
-    ]
+    )
+    request = store["open"][0][0]
+    assert (request.session_id, request.history) == (other.hex, [{"role": "user", "content": "older"}])
+    assert [m[0][0] for m in store["messages"]] == [other, other]
+
+
+def test_a_first_turn_sends_an_empty_history(store):
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=[], started_new=True)
+    asyncio.run(
+        turn.run_turn(
+            turn.TurnPlan(ctx=ctx, note="", turn_id=_TURN), "hi", _USER, open_conversation=store["open_conversation"]
+        )
+    )
+    assert store["open"][0][0].history == []
+
+
+def test_a_plan_built_without_a_route_runs_on_gemini_on_the_apps_key():
+    assert _plan().route == GEMINI_APP_ROUTE
 
 
 def test_run_turn_sets_user_and_turn_during_asend_and_clears_them_after(store):
@@ -118,6 +165,23 @@ def test_run_turn_sets_user_and_turn_during_asend_and_clears_them_after(store):
     finally:
         current_user_id.reset(token)
     assert store["conv"].context_during_asend == (_USER, (_CONVERSATION, _TURN))
+
+
+def test_run_turn_gives_the_tools_the_readers_own_text_not_the_note(store, monkeypatch):
+    """GH #282: present_recommendations checks reader_asked against what the reader wrote.
+    The message is stored only after the reply, so the turn hands it to the tools; the app
+    note (which names pitched books) must not count as the reader's words."""
+    seen = []
+    original = _Conv.asend
+
+    async def _asend(self, message):
+        seen.append(turn_context.get_reader_message())
+        return await original(self, message)
+
+    monkeypatch.setattr(_Conv, "asend", _asend)
+    _run(store, message="Tell me about Brass Meridian again")
+    assert seen == ["Tell me about Brass Meridian again"]
+    assert turn_context.get_reader_message() is None
 
 
 def test_run_turn_without_a_note_sends_the_message_alone(store):
@@ -145,6 +209,46 @@ def test_asend_error_propagates_stores_nothing_and_closes(store):
     assert store["conv"].closed == 1
 
 
+def test_a_move_a_tool_notes_during_the_turn_is_there_when_the_reply_is_stored(store, monkeypatch):
+    """GH #293: a re-pitched row moves under the reply only when the reply is stored. The
+    tool notes the move off the event loop (asyncio.to_thread, as ADK runs it) and the store
+    reads it off the loop too, so both must see the turn's own dict; and it ends with the turn."""
+    pitch_id = uuid4()
+    original = _Conv.asend
+    seen = []
+
+    async def _asend(self, message):
+        await asyncio.to_thread(lambda: turn_context.pending_moves().__setitem__(pitch_id, 0))
+        return await original(self, message)
+
+    def _append(conversation_id, role, content, turn_id=None):
+        seen.append((role, turn_id, dict(turn_context.pending_moves())))
+
+    monkeypatch.setattr(_Conv, "asend", _asend)
+    monkeypatch.setattr(transcript, "append_message", _append)
+    _run(store)
+
+    assert seen == [("user", None, {pitch_id: 0}), ("assistant", _TURN, {pitch_id: 0})]
+    assert turn_context.pending_moves() is None
+
+
+def test_a_turn_that_fails_after_a_tool_noted_a_move_stores_nothing(store, monkeypatch):
+    """The interrupted re-pitch: with no reply stored there is nothing to move the row to."""
+    original = _Conv.asend
+
+    async def _asend(self, message):
+        await asyncio.to_thread(lambda: turn_context.pending_moves().__setitem__(uuid4(), 0))
+        return await original(self, message)
+
+    monkeypatch.setattr(_Conv, "asend", _asend)
+    store["fail"] = RuntimeError("the stream was cut")
+    with pytest.raises(RuntimeError, match="the stream was cut"):
+        _run(store)
+
+    assert store["messages"] == []
+    assert turn_context.pending_moves() is None
+
+
 def test_persist_error_propagates_skips_collect_and_closes(store, monkeypatch):
     def _append(*args, **kwargs):
         raise RuntimeError("insert failed")
@@ -158,7 +262,10 @@ def test_persist_error_propagates_skips_collect_and_closes(store, monkeypatch):
 
 
 def test_open_error_propagates_and_stores_nothing(store):
-    async def _open(**kwargs):
+    attempts = []
+
+    async def _open(request):
+        attempts.append(request.session_id)
         raise RuntimeError("could not open")
 
     store["open_conversation"] = _open
@@ -166,9 +273,9 @@ def test_open_error_propagates_and_stores_nothing(store):
         _run(store)
     assert store["messages"] == []
     assert store["collect"] == []
-    # No conversation object exists, so there is nothing to close: close runs only after a
-    # successful open.
-    assert store["conv"] is None
+    # The open was attempted once, and not retried. (No conversation object reached run_turn,
+    # so there is nothing it could have sent to or closed.)
+    assert attempts == [_CONVERSATION.hex]
 
 
 # --- plan_turn ------------------------------------------------------------------------------
@@ -201,6 +308,7 @@ def test_plan_turn_uses_the_active_conversation_and_its_note(monkeypatch):
     assert isinstance(first.turn_id, UUID)
     assert first.turn_id != second.turn_id  # one id per turn
     assert seen[:2] == [("active", _USER), ("note", _USER, _CONVERSATION)]
+    assert first.route == GEMINI_APP_ROUTE
 
 
 def test_plan_turn_fails_open_to_no_note(monkeypatch):
@@ -214,3 +322,47 @@ def test_plan_turn_fails_open_to_no_note(monkeypatch):
 
     plan = turn.plan_turn(_USER)
     assert (plan.ctx, plan.note) == (ctx, "")
+
+
+def test_plan_turn_continues_the_conversation_the_reader_asked_for(monkeypatch):
+    """GH #264: a turn sent after Continue names the earlier conversation; the transcript
+    decides whether it may still take the message (it is tested against the database)."""
+    asked = uuid4()
+    ctx = transcript.TurnContext(conversation_id=asked, history=_HISTORY)
+    seen = []
+
+    def _continue(conversation_id):
+        seen.append(("continue", current_user_id.get(), conversation_id))
+        return ctx
+
+    def _active():
+        raise AssertionError("a turn that names a conversation must not take the active-conversation path")
+
+    def _note(conversation_id):
+        seen.append(("note", current_user_id.get(), conversation_id))
+        return _NOTE
+
+    monkeypatch.setattr(transcript, "continue_conversation", _continue)
+    monkeypatch.setattr(transcript, "get_or_create_active_conversation", _active)
+    monkeypatch.setattr(transcript, "thread_note", _note)
+
+    plan = turn.plan_turn(_USER, continue_conversation=asked)
+
+    assert (plan.ctx, plan.note) == (ctx, _NOTE)
+    assert seen == [("continue", _USER, asked), ("note", _USER, asked)]
+    assert plan.route == GEMINI_APP_ROUTE
+
+
+def test_plan_turn_without_a_conversation_takes_the_active_path(monkeypatch):
+    """The eval runner calls plan_turn(user_id) alone: that must not touch the continue path."""
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=[])
+
+    def _continue(conversation_id):
+        raise AssertionError("no conversation was named")
+
+    monkeypatch.setattr(transcript, "continue_conversation", _continue)
+    monkeypatch.setattr(transcript, "get_or_create_active_conversation", lambda: ctx)
+    monkeypatch.setattr(transcript, "thread_note", lambda conversation_id: "")
+
+    assert turn.plan_turn(_USER, continue_conversation=None).ctx == ctx
+    assert turn.plan_turn(_USER).ctx == ctx

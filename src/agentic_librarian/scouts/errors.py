@@ -12,3 +12,20 @@ class SourceSkippedError(SourceUnavailableError):
     """The request was never sent: the source's own pacing had no turn soon enough, or it is
     paused after a failure. The cross-check asks no further source about that ISBN, so a busy
     Open Library does not move every lookup onto the Google Books daily quota."""
+
+
+class RequiredSourceUnavailableError(Exception):
+    """A source the caller named as one it cannot do without did not answer
+    (`ScoutManager.collect(must_answer=...)`, GH #304).
+
+    Deliberately NOT a `SourceUnavailableError`: a handler of that one reads an unavailable
+    source as having said nothing, and that reading is what this error exists to prevent.
+
+    Attributes:
+        source_name: The source that did not answer. The cause is the scout's own
+            `SourceUnavailableError` (`__cause__`).
+    """
+
+    def __init__(self, source_name: str):
+        super().__init__(f"{source_name} did not answer")
+        self.source_name = source_name

@@ -1,0 +1,98 @@
+{
+ "recorded": "2026-12-24",
+ "asked": {
+  "title": "Dungeon Crawler Carl: 3 Books Collection Set",
+  "author": "Matt Dinniman",
+  "format": "paperback"
+ },
+ "hardcover_responses": [
+  {
+   "data": {
+    "search": {
+     "results": {
+      "hits": [
+       {
+        "document": {
+         "id": "2612424",
+         "title": "Dungeon Crawler Carl: 3 Books Collection Set",
+         "author_names": [
+          "Matt Dinniman"
+         ],
+         "alternative_titles": [
+          "Dungeon Crawler Carl: 3 Books Collection Set",
+          "Dungeon Crawler Carl"
+         ],
+         "compilation": true,
+         "series_names": [
+          "Dungeon Crawler Carl"
+         ],
+         "featured_series_position": 1.0,
+         "users_read_count": 23
+        }
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "data": {
+    "books": [
+     {
+      "title": "Dungeon Crawler Carl: 3 Books Collection Set",
+      "description": "NEW YORK TIMES BESTSELLER • The apocalypse will be televised",
+      "pages": 1456,
+      "release_date": "2020-09-10",
+      "contributions": [
+       {
+        "author": {
+         "name": "Matt Dinniman"
+        },
+        "contribution": "Author"
+       }
+      ],
+      "moods": [],
+      "genres": [],
+      "editions": [
+       {
+        "title": "Dungeon Crawler Carl: 3 Books Collection Set",
+        "isbn_13": "9780660633947",
+        "edition_format": "Hardcover",
+        "pages": 1456,
+        "audio_seconds": null,
+        "release_date": "2026-02-17",
+        "users_count": 47,
+        "country": {
+         "name": "United Kingdom of Great Britain and Northern Ireland"
+        },
+        "language": {
+         "code2": "en"
+        },
+        "reading_format": {
+         "format": "Read"
+        }
+       }
+      ],
+      "book_series": [
+       {
+        "position": 1,
+        "details": "1-3",
+        "featured": true,
+        "compilation": true,
+        "series": {
+         "id": 12717,
+         "name": "Dungeon Crawler Carl",
+         "books_count": 9,
+         "primary_books_count": 9,
+         "is_completed": null,
+         "canonical_id": null,
+         "canonical": null
+        }
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ]
+}

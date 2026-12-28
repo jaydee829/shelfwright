@@ -666,7 +666,11 @@ GRAPHQL_ERROR = {"errors": [{"message": "field 'audio_editions' not found in typ
 
 def test_a_rejected_audio_query_is_retried_without_its_audio_parts(monkeypatch, caplog):
     plain_book = _book_response(editions=[_edition("Audiobook", users=8, isbn="9781780628493", audio_seconds=36840)])
-    scout, recorder = _scout(monkeypatch, _search_response(), GRAPHQL_ERROR, plain_book)
+    # GH #304: the editions with no language are dropped first. GH #300: then the series
+    # links (still with the audio parts); when that fails too the audio parts were the cause,
+    # and the query goes out without them and WITH the series links. A refused audio field
+    # therefore fails three times and costs no series.
+    scout, recorder = _scout(monkeypatch, _search_response(), GRAPHQL_ERROR, GRAPHQL_ERROR, GRAPHQL_ERROR, plain_book)
     caplog.set_level("WARNING", logger=md_scout.__name__)
 
     record = scout.search(TITLE, AUTHOR, format="audiobook")
@@ -676,10 +680,15 @@ def test_a_rejected_audio_query_is_retried_without_its_audio_parts(monkeypatch, 
     assert record["audio_minutes"] == 614
     assert record["description"] == "The third Rivers of London novel."
     assert record["narrator_names"] == []
-    assert len(recorder.requests) == 3
-    assert "audio_editions" in recorder.requests[1]["query"]
-    assert "audio_editions" not in recorder.requests[2]["query"]
-    assert recorder.requests[2]["query"].count("contributions") == 1  # the book's own credits only
+    assert len(recorder.requests) == 5
+    queries = [request["query"] for request in recorder.requests[1:]]
+    assert [("unlabelled_editions" in q, "book_series" in q, "audio_editions" in q) for q in queries] == [
+        (True, True, True),
+        (False, True, True),
+        (False, False, True),
+        (False, True, False),
+    ]
+    assert queries[3].count("contributions") == 1  # the book's own credits only
     messages = " ".join(r.getMessage() for r in caplog.records)
     assert "field 'audio_editions' not found" in messages
     assert "replayed" not in messages  # the API key never reaches the log
@@ -691,14 +700,26 @@ def test_an_audio_query_answered_with_no_data_is_retried_once(monkeypatch):
 
     assert scout.search(TITLE, AUTHOR, format="audiobook")["isbn_13"] == "9781780628493"
     assert len(recorder.requests) == 3
+    # GH #304: the one retry leaves out only the editions with no language.
+    retry = recorder.requests[2]["query"]
+    assert "unlabelled_editions" not in retry and "audio_editions" in retry and "book_series" in retry
 
 
-def test_a_failing_plain_query_is_logged_and_not_retried(monkeypatch, caplog):
-    scout, recorder = _scout(monkeypatch, _search_response(), {"errors": [{"message": "rate limited"}]})
+def test_a_failing_plain_query_is_logged_and_retried_once_for_each_optional_part(monkeypatch, caplog):
+    """GH #300, GH #304: one more attempt without the editions that have no language, one
+    more without the series links; the plain query is not sent twice."""
+    refused = {"errors": [{"message": "rate limited"}]}
+    scout, recorder = _scout(monkeypatch, _search_response(), refused, refused, refused)
     caplog.set_level("WARNING", logger=md_scout.__name__)
 
     assert scout.search(TITLE, AUTHOR, format="paperback") == {}
-    assert len(recorder.requests) == 2
+    assert len(recorder.requests) == 4
+    queries = [request["query"] for request in recorder.requests[1:]]
+    assert [("unlabelled_editions" in q, "book_series" in q) for q in queries] == [
+        (True, True),
+        (False, True),
+        (False, False),
+    ]
     assert "rate limited" in " ".join(r.getMessage() for r in caplog.records)
 
 

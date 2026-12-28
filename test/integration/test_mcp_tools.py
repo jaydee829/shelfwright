@@ -295,7 +295,10 @@ def test_add_book_logs_a_read_event(db_url, seeded_work_id, monkeypatch):
     out = mcp_server.add_book_to_history(
         title="Seeded Book", author="Seeded Author", date_completed="2026-06-01", rating=5, notes="great"
     )
-    assert "Added 'Seeded Book'" in out and "read #1" in out
+    # The stub resolves "Seeded Book" to the seeded work, which is stored as "Security Test
+    # Work": the reply names the stored title, so the model sees which book the read is on
+    # (PR #306 review).
+    assert "Added 'Security Test Work'" in out and "read #1" in out
     with mcp_server.db_manager.get_session() as session:
         rows = session.query(ReadingHistory).join(Edition).filter(Edition.work_id == UUID(seeded_work_id)).all()
         assert len(rows) == 1

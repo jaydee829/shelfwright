@@ -1,0 +1,837 @@
+{
+ "recorded": "2026-12-26",
+ "asked": {
+  "n": "The Realm of the Elderlings"
+ },
+ "purpose": "umbrella of trilogies read in order (blind spot)",
+ "hardcover_response": {
+  "data": {
+   "series": [
+    {
+     "id": 7744,
+     "name": "The Realm of the Elderlings",
+     "books_count": 21,
+     "primary_books_count": 16,
+     "is_completed": null,
+     "canonical_id": null,
+     "state": "active",
+     "book_series": [
+      {
+       "position": 0,
+       "details": "- Her Father's Sword",
+       "compilation": false,
+       "book": {
+        "id": 990598,
+        "title": "The Book of Swords",
+        "users_count": 91,
+        "book_series": [
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 6770,
+           "name": "Sir Hereward and Mister Fitz",
+           "primary_books_count": 2,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 0,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 14275,
+           "name": "Baldemar",
+           "primary_books_count": 1,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1.5,
+          "compilation": false,
+          "series": {
+           "id": 14276,
+           "name": "Quillifer",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 0.5,
+       "details": "0.5",
+       "compilation": false,
+       "book": {
+        "id": 518528,
+        "title": "The Wilful Princess and the Piebald Prince",
+        "users_count": 383,
+        "book_series": [
+         {
+          "position": 0.5,
+          "compilation": false,
+          "series": {
+           "id": 5513,
+           "name": "The Farseer Trilogy",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 0.5,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 1,
+       "details": "1",
+       "compilation": false,
+       "book": {
+        "id": 427336,
+        "title": "Assassin's Apprentice",
+        "users_count": 7063,
+        "book_series": [
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 5513,
+           "name": "The Farseer Trilogy",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 10896,
+           "name": "L'Assassin royal",
+           "primary_books_count": 19,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 1.5,
+       "details": "1.5",
+       "compilation": false,
+       "book": {
+        "id": 543679,
+        "title": "Words Like Coins",
+        "users_count": 94,
+        "book_series": [
+         {
+          "position": 1.5,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 2,
+       "details": "2",
+       "compilation": false,
+       "book": {
+        "id": 54244,
+        "title": "Royal Assassin",
+        "users_count": 3335,
+        "book_series": [
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 5513,
+           "name": "The Farseer Trilogy",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 3,
+       "details": "3",
+       "compilation": false,
+       "book": {
+        "id": 149300,
+        "title": "Assassin's Quest",
+        "users_count": 2968,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 5513,
+           "name": "The Farseer Trilogy",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": true,
+          "series": {
+           "id": 10896,
+           "name": "L'Assassin royal",
+           "primary_books_count": 19,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 4,
+       "details": "4",
+       "compilation": false,
+       "book": {
+        "id": 445824,
+        "title": "Ship of Magic",
+        "users_count": 2427,
+        "book_series": [
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 5991,
+           "name": "The Liveship Traders",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 10815,
+           "name": "Die Zauberschiffe",
+           "primary_books_count": 2,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 4.5,
+       "details": "4.5",
+       "compilation": false,
+       "book": {
+        "id": 512656,
+        "title": "The Inheritance & Other Stories",
+        "users_count": 40,
+        "book_series": [
+         {
+          "position": 0.5,
+          "compilation": false,
+          "series": {
+           "id": 6193,
+           "name": "The Rain Wild Chronicles",
+           "primary_books_count": 4,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 4.5,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 5,
+       "details": "5",
+       "compilation": false,
+       "book": {
+        "id": 446127,
+        "title": "The Mad Ship",
+        "users_count": 1434,
+        "book_series": [
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 5991,
+           "name": "The Liveship Traders",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 6,
+       "details": "6",
+       "compilation": false,
+       "book": {
+        "id": 378786,
+        "title": "Ship of Destiny",
+        "users_count": 1387,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 5991,
+           "name": "The Liveship Traders",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 6,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 7,
+       "details": "7",
+       "compilation": false,
+       "book": {
+        "id": 104450,
+        "title": "Fool's Errand",
+        "users_count": 1626,
+        "book_series": [
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 6035,
+           "name": "The Tawny Man",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 7,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 11619,
+           "name": "The Tawny Man (Alternate Split)",
+           "primary_books_count": 4,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 11620,
+           "name": "The Tawny Man (Portuguese Split)",
+           "primary_books_count": 5,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 8,
+       "details": "8",
+       "compilation": false,
+       "book": {
+        "id": 386715,
+        "title": "The Golden Fool",
+        "users_count": 1281,
+        "book_series": [
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 6035,
+           "name": "The Tawny Man",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 8,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 11619,
+           "name": "The Tawny Man (Alternate Split)",
+           "primary_books_count": 4,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 9,
+       "details": "9",
+       "compilation": false,
+       "book": {
+        "id": 23273,
+        "title": "Fool's Fate",
+        "users_count": 1258,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 6035,
+           "name": "The Tawny Man",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 9,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 9.5,
+       "details": "9.5",
+       "compilation": false,
+       "book": {
+        "id": 497166,
+        "title": "Legends II",
+        "users_count": 89,
+        "book_series": [
+         {
+          "position": 17.5,
+          "compilation": false,
+          "series": {
+           "id": 1027,
+           "name": "Dragonriders of Pern (Publication Order)",
+           "primary_books_count": 24,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 5.99,
+          "compilation": false,
+          "series": {
+           "id": 3125,
+           "name": "Tales of Alvin Maker",
+           "primary_books_count": 7,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": null,
+          "compilation": false,
+          "series": {
+           "id": 5957,
+           "name": "Pern (Chronological Order)",
+           "primary_books_count": 25,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 9.5,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 10,
+       "details": "10",
+       "compilation": false,
+       "book": {
+        "id": 384242,
+        "title": "The Dragon Keeper",
+        "users_count": 1113,
+        "book_series": [
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 6193,
+           "name": "The Rain Wild Chronicles",
+           "primary_books_count": 4,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 10,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 11,
+       "details": "11",
+       "compilation": false,
+       "book": {
+        "id": 197775,
+        "title": "Dragon Haven",
+        "users_count": 857,
+        "book_series": [
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 6193,
+           "name": "The Rain Wild Chronicles",
+           "primary_books_count": 4,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 11,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 12,
+       "details": "12",
+       "compilation": false,
+       "book": {
+        "id": 459207,
+        "title": "City of Dragons",
+        "users_count": 824,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 6193,
+           "name": "The Rain Wild Chronicles",
+           "primary_books_count": 4,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 12,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 13,
+       "details": "13",
+       "compilation": false,
+       "book": {
+        "id": 297007,
+        "title": "Blood of Dragons",
+        "users_count": 799,
+        "book_series": [
+         {
+          "position": 4,
+          "compilation": false,
+          "series": {
+           "id": 6193,
+           "name": "The Rain Wild Chronicles",
+           "primary_books_count": 4,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 13,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 14,
+       "details": "14",
+       "compilation": false,
+       "book": {
+        "id": 448515,
+        "title": "Fool's Assassin",
+        "users_count": 1366,
+        "book_series": [
+         {
+          "position": 1,
+          "compilation": false,
+          "series": {
+           "id": 6001,
+           "name": "Fitz and the Fool",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 14,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 15,
+       "details": "15",
+       "compilation": false,
+       "book": {
+        "id": 458644,
+        "title": "Fool's Quest",
+        "users_count": 1022,
+        "book_series": [
+         {
+          "position": 2,
+          "compilation": false,
+          "series": {
+           "id": 6001,
+           "name": "Fitz and the Fool",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 15,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      },
+      {
+       "position": 16,
+       "details": "16",
+       "compilation": false,
+       "book": {
+        "id": 468291,
+        "title": "Assassin's Fate",
+        "users_count": 979,
+        "book_series": [
+         {
+          "position": 3,
+          "compilation": false,
+          "series": {
+           "id": 6001,
+           "name": "Fitz and the Fool",
+           "primary_books_count": 3,
+           "canonical_id": null,
+           "canonical": null
+          }
+         },
+         {
+          "position": 16,
+          "compilation": false,
+          "series": {
+           "id": 7744,
+           "name": "The Realm of the Elderlings",
+           "primary_books_count": 16,
+           "canonical_id": null,
+           "canonical": null
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ }
+}

@@ -29,8 +29,10 @@ comma alone:
   match no row are created only with `--create-missing-authors`, only when at least one part
   matched and the rest are full names. Anything else is listed and left alone;
 * two rows are near-duplicates only when both are linked to the SAME work and
-  `author_credit_names.near_duplicate` says one person. The survivor is the row with more
-  links. Left for the operator: a spelling difference with equal links, and a group where
+  `author_credit_names.near_duplicate` says one person, or (GH #285, basis ``spacing``) the
+  two names are one name under the catalog lookup's author fold: "C.G. Drews" / "CG Drews",
+  "LeGuin" / "Le Guin" (`same_person`). The survivor is the row with more
+  links. Left for the operator: a spelling or spacing difference with equal links, and a group where
   any two names are not near-duplicates of each other (two different initials). The
   survivor row never keeps an ALL-CAPS or oddly spaced name when a well-formed variant is in
   the group (`rename_author`); accents are not judged. `--survivor` lets the operator pick
@@ -109,9 +111,11 @@ from sqlalchemy.orm import Session
 from agentic_librarian.db import legacy_styles
 from agentic_librarian.db.models import Author, Work, WorkContributor
 from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.enrichment import two_phase
 from agentic_librarian.etl import merge_repair, report_store, style_tag_merge
 from agentic_librarian.etl.author_credit_names import (
     COMBINED,
+    SPELLING,
     credit_shape,
     full_name_shaped,
     name_key,
@@ -315,6 +319,32 @@ def _validate_inputs(catalog: Catalog, inputs: PlanInputs) -> None:
             raise PlanError(f"cannot remove {list(link)}: its author is excluded")
 
 
+SPACING = "spacing"
+
+
+def same_person(a: str, b: str) -> str | None:
+    """Why two author names on one work read as one person, or None.
+
+    The name rules compare word by word (`author_credit_names.near_duplicate`), so initials
+    written together ("CG" beside "C.G.", two words once the periods go) and a surname
+    written as one word or two ("LeGuin" / "Le Guin") were never one person there. Those are
+    one author to the catalog lookup (`two_phase._author_key`: case, spacing, punctuation and
+    decomposable accents removed), which already attaches a book asked for under either
+    spelling to the same work (GH #285). That fold is called here, not copied.
+
+    Like every basis here it is asked of any two rows credited on one work, whatever their
+    roles: an author and an illustrator whose names fold alike are one person to it.
+
+    Returns:
+        The name rules' basis when they give one, SPACING when only the lookup's fold makes
+        the names equal, else None.
+    """
+    basis = near_duplicate(a, b)
+    if basis is None and a.strip() and b.strip() and two_phase._author_key(a) == two_phase._author_key(b):
+        return SPACING
+    return basis
+
+
 def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     """Decide every operation. Pure: the same catalog and inputs always give the same plan.
 
@@ -408,7 +438,7 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
         candidates = sorted(a for a in authors_on[work] if shapes[a].kind != COMBINED and a not in excluded)
         for index, first in enumerate(candidates):
             for second in candidates[index + 1 :]:
-                basis = near_duplicate(catalog.authors[first], catalog.authors[second])
+                basis = same_person(catalog.authors[first], catalog.authors[second])
                 if basis:
                     edges[(first, second)] = basis
 
@@ -421,12 +451,15 @@ def plan_repair(catalog: Catalog, inputs: PlanInputs) -> Plan:
     grouped = merge_repair.merge_groups(
         catalog.authors,
         edges,
-        basis=lambda a, b: near_duplicate(catalog.authors[a], catalog.authors[b]),
+        basis=lambda a, b: same_person(catalog.authors[a], catalog.authors[b]),
         rank=rank,
         link_count=lambda a: len(links_of[a]),
         chosen=inputs.survivors,
         kind="author",
         exclude_flag="--exclude-authors",
+        # PR #303 review: `rank` prefers more words and the longer name, which picks "Cormac
+        # Mc Carthy" over "Cormac McCarthy". Which spacing is right is not in the names.
+        tie_left_to_operator={SPELLING: "spelling differs", SPACING: "spacing or punctuation differs"},
     )
     report_only["near_duplicate_needs_decision"] = grouped.needs_decision
     plan.renames = [(RENAME_AUTHOR, *rename) for rename in grouped.renames]

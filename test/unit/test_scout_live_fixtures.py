@@ -3,7 +3,8 @@
 test/data/scout_live/*.json hold what Hardcover and Google Books answered on 2026-12-11 for
 titles that went wrong in production or in review, trimmed to the fields the scouts read
 (descriptions and tags cut, no request headers, no keys). Each file lists one scout's
-responses in the order it asked for them. The tests pin which record each scout picks from
+responses in the order it asked for them; Hardcover's second search (title and author, GH
+#230), where a lookup makes one, was recorded on 2026-12-25 as `hardcover_author_search`. The tests pin which record each scout picks from
 those answers, what the record guard makes of it and what the merge would store, so the field
 names the code relies on (`series_names`, `featured_series_position`, `alternative_titles`,
 edition `language` and `reading_format`, Google's `saleInfo.isEbook`) are checked against real
@@ -28,15 +29,33 @@ def _fixture(name: str) -> dict:
     return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
 
 
-def _replay(scout: md_scout.APIScout, responses: list) -> md_scout.APIScout:
+# GH #230: Hardcover's second search (title and author, by readers). Recorded on 2026-12-25 as
+# `hardcover_author_search` for the fixtures whose first page does not hold the book by its
+# own title and author; a fixture without one is answered with no hits (only the Cinder
+# canary asked under a publisher's name gets there).
+NO_HITS = {"data": {"search": {"results": {"hits": []}}}}
+
+
+def _replay(scout: md_scout.APIScout, responses: list, author_search: dict | None = None) -> md_scout.APIScout:
     queue = list(responses)
-    scout._make_request = lambda method, url, **kwargs: queue.pop(0)
+
+    def answer(method, url, **kwargs):
+        query = (kwargs.get("json") or {}).get("query") or ""
+        if 'sort: "users_count:desc"' in query:
+            return author_search["answer"] if author_search else NO_HITS
+        return queue.pop(0)
+
+    scout._make_request = answer
     return scout
 
 
 def _scouts(fixture: dict) -> tuple[md_scout.HardcoverScout, md_scout.GoogleBooksScout]:
     return (
-        _replay(md_scout.HardcoverScout(api_key="replayed"), fixture["hardcover_responses"]),
+        _replay(
+            md_scout.HardcoverScout(api_key="replayed"),
+            fixture["hardcover_responses"],
+            fixture.get("hardcover_author_search"),
+        ),
         _replay(md_scout.GoogleBooksScout(api_key="replayed"), fixture["google_responses"]),
     )
 
@@ -234,6 +253,102 @@ def test_google_books_isbn_only_for_the_volumes_own_medium(fmt, isbn):
 
     assert (record["title"], record["isbn_13"]) == ("Cinder", isbn)
     assert record["page_count"] == 400  # the rest of the record does not depend on the format
+
+
+@pytest.mark.parametrize(
+    ("fmt", "pages"),
+    [
+        pytest.param("ebook", 400, id="the_ebook_volumes_count_for_an_ebook"),
+        pytest.param("Paperback", None, id="not_for_a_paperback"),
+        pytest.param("audiobook", None, id="never_for_an_audiobook"),
+    ],
+)
+def test_google_books_gives_the_fill_of_an_existing_edition_only_its_own_mediums_page_count(fmt, pages):
+    """GH #304: the completion pass fills ONE edition that already exists. A page count from
+    a volume of another medium describes another edition, and any stored detail takes the
+    edition out of the sweep's `empty` class for good."""
+    fixture = _fixture("cinder_the_lunar_chronicles_1")
+    _hardcover, google = _scouts(fixture)
+
+    record = google.search("Cinder (The Lunar Chronicles, #1)", "Marissa Meyer", format=fmt, edition_only=True)
+
+    assert (record["title"], record["page_count"]) == ("Cinder", pages)
+    # The rest of the record describes the work and does not depend on the format.
+    assert record["contributors"] == [{"name": "Marissa Meyer", "role": "Author"}]
+    assert record["google_id"]
+
+
+class _AudiobookModel(md_scout.BaseScout):
+    """Stands in for DirectKnowledgeScout: a model's narrator and length, no title to judge."""
+
+    def search(self, title, author, **kwargs):
+        return {"narrator_names": ["Rebecca Soler"], "audio_minutes": 606}
+
+
+def _cinder_audiobook(author: str, sent: list | None = None) -> dict:
+    hardcover, _google = _scouts(_fixture("cinder_the_lunar_chronicles_1"))
+    if sent is not None:
+        inner = hardcover._make_request
+
+        def recorded(method, url, **kwargs):
+            sent.append(kwargs["json"])
+            return inner(method, url, **kwargs)
+
+        hardcover._make_request = recorded
+    manager = md_scout.ScoutManager()
+    manager.register_scout(hardcover, priority=1)
+    manager.register_scout(_AudiobookModel(), priority=4)
+    return manager.enrich("Cinder (The Lunar Chronicles, #1)", author, format="audiobook")
+
+
+def test_asked_under_a_credit_hardcover_does_not_list_its_whole_record_is_refused(caplog):
+    """GH #304, the Cinder canary. The work is also credited to "Perfection Learning
+    Corporation" (a publisher). Asked under that name, Hardcover's title search finds
+    Marissa Meyer's book, and no record of it may reach the merge: no ISBN and no date, only
+    the model's narrator and length. Since GH #230 the scout itself declines a hit that lists
+    other contributors only (the guard would refuse it whole), so the book is not even
+    fetched."""
+    caplog.set_level("WARNING", logger=md_scout.__name__)
+
+    sent: list[dict] = []
+    merged = _cinder_audiobook("Perfection Learning Corporation", sent)
+
+    # Hardcover was asked (the title, then the title and the credit) and fetched no book.
+    assert [body["variables"] for body in sent] == [{"q": "Cinder"}, {"q": "Cinder Perfection Learning Corporation"}]
+    assert merged["source_priority"] == ["_AudiobookModel"]
+    assert "isbn_13" not in merged and "publication_date" not in merged and "page_count" not in merged
+    assert (merged["audio_minutes"], merged["narrator_names"]) == (606, ["Rebecca Soler"])
+    assert "HardcoverScout record discarded" not in caplog.text  # no record came back to discard
+
+    as_the_author = _cinder_audiobook("Marissa Meyer")
+
+    assert as_the_author["source_priority"] == ["HardcoverScout", "_AudiobookModel"]
+    assert (as_the_author["isbn_13"], as_the_author["publication_date"]) == ("9781427215000", "2012-01-01")
+
+
+def _support(scout: md_scout.APIScout, author: str, *, fmt: str = "audiobook") -> list[tuple[int, str]]:
+    manager = md_scout.ScoutManager()
+    manager.register_scout(scout, priority=1)
+    title = "Cinder (The Lunar Chronicles, #1)"
+    return manager.supporting(manager.collect(title, author, fmt, catalog=True), title=title, author=author)
+
+
+def test_hardcover_stands_behind_the_author_and_not_behind_the_publisher():
+    """GH #304: what the completion pass counts to choose among a work's Author credits."""
+    fixture = _fixture("cinder_the_lunar_chronicles_1")
+
+    assert _support(_scouts(fixture)[0], "Marissa Meyer") == [(0, "HardcoverScout")]
+    assert _support(_scouts(fixture)[0], "Perfection Learning Corporation") == []
+
+
+def test_one_catalog_source_can_stand_behind_a_wrong_credit():
+    """Recorded live: Google Books lists a "Cinder" volume whose only author is "Perfection
+    Learning Corporation". Asked under that name it is accepted as the book, so one catalog
+    source does not prove a credit: the completion pass asks for two."""
+    fixture = _fixture("cinder_the_lunar_chronicles_1")
+
+    assert _support(_scouts(fixture)[1], "Perfection Learning Corporation") == [(0, "GoogleBooksScout")]
+    assert _support(_scouts(fixture)[1], "Marissa Meyer") == [(0, "GoogleBooksScout")]
 
 
 def test_an_isbn_of_another_language_group_is_not_stored_even_from_an_edition_labelled_english():

@@ -1,0 +1,273 @@
+# Rated their most-read kind low, on a second pair of kinds (GH #258): 28 science fiction and
+# fantasy novels read for a monthly book club, 24 of them rated one or two stars, and 15 thrillers
+# and crime books read by choice, all rated four or five. Counting books read, this reader
+# "prefers" science fiction and fantasy; their ratings say the opposite. The liked kind is one the
+# catalog holds plenty of without a fantasy or science fiction genre (about 136 works), so a
+# trope-led search can find it. Every title and author is copied from the earlier made-up
+# personas, and none is one of book_club_romantasy's. Nothing here is taken from a real reader.
+key = "book_club_sff"
+description = """
+Belongs to a book club that picks a science fiction or fantasy novel every month, space \
+opera one month and an epic fantasy the next, reads each one dutifully and does not enjoy \
+them: nearly all are rated one or two stars. What this reader chooses for themselves is \
+thrillers: treasure hunts, spies, assassins and the odd true-crime story, and those are rated \
+four or five. Asked for a book with no further detail, they want another thriller, not another \
+book-club novel."""
+likes = ["thrillers", "treasure hunts and historical puzzles", "spy and assassin stories", "fast plots"]
+dislikes = ["space opera", "epic fantasy", "chosen-one quests", "alien wars"]
+
+[[history]]
+title = "The Cutthroat"
+author = "Clive Cussler"
+rating = 5
+days_ago = 4
+
+[[history]]
+title = "Leviathan Wakes"
+author = "James S. A. Corey"
+rating = 2
+days_ago = 14
+
+[[history]]
+title = "The Way of Kings"
+author = "Brandon Sanderson"
+rating = 1
+days_ago = 45
+
+[[history]]
+title = "American Assassin"
+author = "Vince Flynn"
+rating = 5
+days_ago = 61
+
+[[history]]
+title = "Red Rising"
+author = "Pierce Brown"
+rating = 2
+days_ago = 76
+
+[[history]]
+title = "Dune"
+author = "Frank Herbert"
+rating = 1
+days_ago = 107
+
+[[history]]
+title = "The King's Deception"
+author = "Steve Berry"
+rating = 5
+days_ago = 118
+
+[[history]]
+title = "Caliban's War"
+author = "James S. A. Corey"
+rating = 2
+days_ago = 138
+
+[[history]]
+title = "Old Man's War"
+author = "John Scalzi"
+days_ago = 169
+
+[[history]]
+title = "The Lincoln Myth"
+author = "Steve Berry"
+rating = 4
+days_ago = 175
+
+[[history]]
+title = "Ancillary Justice"
+author = "Ann Leckie"
+rating = 2
+days_ago = 200
+
+[[history]]
+title = "Mistborn"
+author = "Brandon Sanderson"
+rating = 1
+days_ago = 231
+
+[[history]]
+title = "Kill Shot"
+author = "Vince Flynn"
+rating = 5
+days_ago = 232
+
+[[history]]
+title = "Golden Son"
+author = "Pierce Brown"
+rating = 2
+days_ago = 262
+
+[[history]]
+title = "The Bootlegger"
+author = "Clive Cussler"
+rating = 5
+days_ago = 289
+
+[[history]]
+title = "Abaddon's Gate"
+author = "James S. A. Corey"
+rating = 1
+days_ago = 293
+
+[[history]]
+title = "Children of Time"
+author = "Adrian Tchaikovsky"
+rating = 3
+days_ago = 324
+
+[[history]]
+title = "The Charm School"
+author = "Nelson DeMille"
+rating = 5
+days_ago = 346
+
+[[history]]
+title = "Words of Radiance"
+author = "Brandon Sanderson"
+rating = 1
+days_ago = 355
+
+[[history]]
+title = "A Memory Called Empire"
+author = "Arkady Martine"
+rating = 1
+days_ago = 386
+
+[[history]]
+title = "The Jefferson Key"
+author = "Steve Berry"
+rating = 5
+days_ago = 403
+
+[[history]]
+title = "Dune Messiah"
+author = "Frank Herbert"
+rating = 1
+days_ago = 417
+
+[[history]]
+title = "We Are Legion (We Are Bob)"
+author = "Dennis E. Taylor"
+rating = 2
+days_ago = 448
+
+[[history]]
+title = "The Templar Legacy"
+author = "Steve Berry"
+rating = 5
+days_ago = 460
+
+[[history]]
+title = "Cibola Burn"
+author = "James S. A. Corey"
+rating = 1
+days_ago = 479
+
+[[history]]
+title = "The Great Hunt"
+author = "Robert Jordan"
+rating = 2
+days_ago = 510
+
+[[history]]
+title = "The Striker"
+author = "Clive Cussler"
+rating = 5
+days_ago = 517
+
+[[history]]
+title = "Morning Star"
+author = "Pierce Brown"
+rating = 1
+days_ago = 541
+
+[[history]]
+title = "All Systems Red"
+author = "Martha Wells"
+rating = 3
+days_ago = 572
+
+[[history]]
+title = "One for the Money"
+author = "Janet Evanovich"
+rating = 5
+days_ago = 574
+
+[[history]]
+title = "Starship Troopers"
+author = "Robert A. Heinlein"
+rating = 1
+days_ago = 603
+
+[[history]]
+title = "Devil in the White City"
+author = "Erik Larson"
+rating = 4
+days_ago = 631
+
+[[history]]
+title = "Empire of Silence"
+author = "Christopher Ruocchio"
+rating = 2
+days_ago = 634
+
+[[history]]
+title = "A Game of Thrones"
+author = "George R. R. Martin"
+days_ago = 665
+
+[[history]]
+title = "The Alexandria Link"
+author = "Steve Berry"
+rating = 5
+days_ago = 688
+
+[[history]]
+title = "Iron Gold"
+author = "Pierce Brown"
+rating = 2
+days_ago = 696
+
+[[history]]
+title = "Tiamat's Wrath"
+author = "James S. A. Corey"
+rating = 1
+days_ago = 727
+
+[[history]]
+title = "The Risk (Mindf*ck, #1)"
+author = "S.T. Abby"
+rating = 4
+days_ago = 745
+
+[[history]]
+title = "Earth Unaware"
+author = "Aaron Johnston"
+rating = 2
+days_ago = 758
+
+[[history]]
+title = "Network Effect"
+author = "Martha Wells"
+rating = 1
+days_ago = 789
+
+[[history]]
+title = "The Race"
+author = "Clive Cussler"
+rating = 5
+days_ago = 802
+
+[[history]]
+title = "The Blade Itself"
+author = "Joe Abercrombie"
+rating = 2
+days_ago = 820
+
+[[history]]
+title = "Leviathan Falls"
+author = "James S. A. Corey"
+rating = 1
+days_ago = 851

@@ -412,6 +412,62 @@ describe('ChatBookRows', () => {
     expect(rule('.book-row__author')).toContain('min-width: 5.5em')
   })
 
+  // GH #282: a book the reader has finished is marked as a re-read, from their history.
+  it('marks a book the reader finished before as a re-read, with the year', () => {
+    render(
+      <ChatBookRows
+        items={[
+          rec({ finished_on: '2021-05-03' }),
+          rec({ pitch_id: 'p2', title: 'Babel', finished_on: null }),
+          rec({ pitch_id: 'p3', title: 'Emma' }), // a server that sends no field at all
+        ]}
+      />,
+    )
+    const mark = row().querySelector('.book-row__reread') as HTMLElement
+    expect(mark).toHaveTextContent(/^Re-read · finished 2021$/)
+    expect(mark.querySelector('svg')).not.toBeNull()
+    expect(row('Babel').querySelector('.book-row__reread')).toBeNull()
+    expect(row('Emma').querySelector('.book-row__reread')).toBeNull()
+    expect(screen.getAllByText(/Re-read/)).toHaveLength(1)
+  })
+
+  it('ignores a finished date it cannot read', () => {
+    render(<ChatBookRows items={[rec({ finished_on: 'soon' })]} />)
+    expect(row().querySelector('.book-row__reread')).toBeNull()
+  })
+
+  it('keeps the re-read mark after the reader acts on the row, and reads it before the actions', async () => {
+    vi.mocked(saveToReadByPitch).mockResolvedValueOnce(entry())
+    const user = userEvent.setup()
+    render(<ChatBookRows items={[rec({ finished_on: '2019-11-30' })]} />)
+    expect(Array.from(row().children).map((c) => c.classList[0])).toEqual([
+      'book-row__main',
+      'book-row__reread',
+      'book-row__actions',
+    ])
+    expect(buttonsIn(row())).toEqual(['Not for me', 'Save'])
+
+    await user.click(saveButton())
+
+    expect(await within(row()).findByText('Saved')).toBeInTheDocument()
+    expect(within(row()).getByText('Re-read · finished 2019')).toBeInTheDocument()
+  })
+
+  it('the re-read mark is a line of its own, drawn after the actions and any error', () => {
+    const css = readFileSync(resolve(import.meta.dirname, 'ChatBookRows.css'), 'utf8')
+      .replace(/\/\*[\s\S]*?\*\//g, '')
+      .replace(/\s+/g, ' ')
+    const desktop = css.slice(0, css.indexOf('@media (max-width: 767px)'))
+    const phone = css.slice(css.indexOf('@media (max-width: 767px)'))
+    const rule = (part: string, selector: string) => part.slice(part.indexOf(`${selector} {`)).split('}')[0]
+    expect(rule(desktop, '.book-row__reread')).toContain('flex-basis: 100%')
+    expect(rule(desktop, '.book-row__reread')).toContain('order: 1')
+    expect(rule(desktop, '.book-row__reread')).toContain('color: var(--text-muted)')
+    // an error message stays next to the actions it is about, above the mark
+    expect(rule(phone, '.book-row__error')).toContain('order: 4')
+    expect(rule(phone, '.book-row__reread')).toContain('order: 5')
+  })
+
   it('does not take focus when a row first renders', () => {
     render(<ChatBookRows items={[rec(), rec({ pitch_id: 'p2', title: 'Babel', state: 'dismissed' })]} />)
     expect(document.body).toHaveFocus()

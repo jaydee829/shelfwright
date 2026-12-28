@@ -102,3 +102,16 @@
 @media (max-width: 767px) {
   .chat-input { bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px)); }
 }
+
+/* The blank chat's offer to pick up a dormant conversation (#264): a quiet line at the top of the
+   thread, away from the message bar, so it never crowds New chat on a phone. */
+.chat-resume {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) var(--space-2);
+  margin: 0;
+  font-size: var(--fs-sm);
+}
+.chat-resume .link-btn { padding: 10px 2px; }
+.chat-resume__when { color: var(--text-muted); }
