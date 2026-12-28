@@ -12,17 +12,21 @@ import logging
 import subprocess
 import sys
 from collections.abc import Callable, Iterator
+from datetime import date
 from uuid import uuid4
 
 import pytest
 
 from agentic_librarian.chat import brief as briefs
 from agentic_librarian.chat.brief import BLOCK_FOOTER, BLOCK_HEADER, MAX_BLOCK_CHARS, Brief
+from agentic_librarian.chat.thread_note import date_line
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.turn_context import as_turn
 
 MESSAGE = "Less fantasy please, I'm in a science fiction mood."
 REQUEST = "Rank the candidates for the reader."
+TODAY = date(2026, 12, 28)
+DATE_LINE = "Today's date: Monday, 28 December 2026 (2026-12-28)."
 SIGNAL = {"id": "11111111-aaaa-4aaa-8aaa-000000000001", "title": "The Quiet Signal", "authors": ["Ada Vane"]}
 HARBOUR = {
     "id": "11111111-aaaa-4aaa-8aaa-000000000002",
@@ -98,7 +102,7 @@ def searching(result: object, calls: list[dict] | None = None, found: tuple[dict
 def turn() -> Iterator[Brief]:
     """A running turn with a brief, as `run_turn` starts it."""
     brief = Brief(offered=OFFERED)
-    with as_turn(uuid4(), uuid4(), reader_message=MESSAGE, brief=brief):
+    with as_turn(uuid4(), uuid4(), reader_message=MESSAGE, brief=brief, today=TODAY):
         yield brief
 
 
@@ -154,6 +158,7 @@ def test_the_critic_gets_the_words_the_targets_what_to_avoid_the_books_and_the_r
 def test_the_explorer_gets_the_words_what_to_avoid_and_what_not_to_suggest(turn: Brief) -> None:
     fill()
     assert block("Explorer") == [
+        DATE_LINE,
         'The reader wrote: "Less fantasy please, I\'m in a science fiction mood."',
         "Avoid (a book that matches one is out): high fantasy setting; Whimsical",
         "Do not suggest these again. They were offered earlier in this chat:",
@@ -185,11 +190,11 @@ def test_the_analyst_gets_only_the_offered_books(turn: Brief) -> None:
 
 def test_an_empty_part_is_left_out() -> None:
     """The first message of a chat, and a hand-over before any search."""
-    with as_turn(uuid4(), uuid4(), reader_message=MESSAGE, brief=Brief()):
+    with as_turn(uuid4(), uuid4(), reader_message=MESSAGE, brief=Brief(), today=TODAY):
         assert briefs.with_facts("Analyst", REQUEST) == REQUEST
         assert block("Critic") == [f'The reader wrote: "{MESSAGE}"']
         explorer = block("Explorer")
-        assert explorer[0] == f'The reader wrote: "{MESSAGE}"' and len(explorer) == 2
+        assert explorer[:2] == [DATE_LINE, f'The reader wrote: "{MESSAGE}"'] and len(explorer) == 3
         briefs.note_answer("Analyst", {"tropes": [], "styles": ["Weighty"]})
         briefs.librarians_search(searching(candidates()))(target_tropes=["x"], exclude_tropes=[" ", ""])
         assert block("Critic") == [f'The reader wrote: "{MESSAGE}"', "Style: Weighty"]
@@ -377,7 +382,8 @@ def test_the_block_never_passes_its_limit_and_never_loses_the_avoid_line(agent: 
         if agent != "Analyst":
             (avoid,) = (line for line in lines if line.startswith("Avoid"))
             assert "number 000" in avoid and "more)" in avoid
-            assert lines[0].startswith('The reader wrote (cut short): "word word') and lines[0].endswith('word"')
+            wrote = lines[1 if agent == "Explorer" else 0]
+            assert wrote.startswith('The reader wrote (cut short): "word word') and wrote.endswith('word"')
 
 
 def test_an_entry_that_is_cut_says_so(turn: Brief) -> None:
@@ -521,10 +527,12 @@ def test_without_a_turn_a_kind_to_avoid_is_not_moved_up_either() -> None:
 # --- nothing here may break a turn --------------------------------------------------------------------
 
 
-def test_without_a_brief_nothing_is_noted_and_nothing_is_added() -> None:
-    """A turn with the switch off, and the command line, which has no turn."""
+def test_without_a_brief_nothing_is_noted_and_only_the_explorer_is_told_the_date() -> None:
+    """A turn with the switch off, and the command line, which has no turn. The date is no part of
+    the switch: without it the Explorer asked the web for books of the year before."""
     result = candidates(SIGNAL)
-    for context in (as_turn(uuid4(), uuid4(), reader_message=MESSAGE), None):
+    for context in (as_turn(uuid4(), uuid4(), reader_message=MESSAGE, today=TODAY), None):
+        day = TODAY if context is not None else date.today()
         calls: list[dict] = []
         if context is not None:
             context.__enter__()
@@ -532,7 +540,9 @@ def test_without_a_brief_nothing_is_noted_and_nothing_is_added() -> None:
             briefs.note_answer("Analyst", ANSWER)
             assert briefs.librarians_search(searching(result, calls))(["x"], exclude_tropes=["gore"]) is result
             assert critic_call()["exclude_tropes"] is None
-            assert [briefs.with_facts(a, REQUEST) for a in ("Analyst", "Critic", "Explorer")] == [REQUEST] * 3
+            assert [briefs.with_facts(a, REQUEST) for a in ("Analyst", "Critic")] == [REQUEST] * 2
+            assert block("Explorer") == [date_line(day)]
+            assert briefs.with_facts("Explorer", None) is None
             assert turn_context.current_brief.get() is None
         finally:
             if context is not None:

@@ -1,7 +1,8 @@
 """The brief in whole turns on ADK, with scripted models (GH #182).
 
-Off, nothing about the agents or a turn may differ: the pinned declarations, prompt hashes and
-golden turns say so for the web chat's configuration, and the first tests here for the rest. On,
+Off, a helper is told the date alone, and only the Explorer (`test_todays_date.py`): the pinned
+declarations, prompt hashes and golden turns say so for the web chat's configuration, and the first
+tests here for the rest. On,
 the only thing a model is shown that it was not before is the block behind a helper's request, and
 the only thing a tool is asked for is the Critic's searches with the turn's exclusions. No model,
 network or database; the text of the block is pinned in `test_agent_brief.py`.
@@ -27,6 +28,7 @@ from agentic_librarian.agents.tool_registry import AGENT_TOOLS, FunctionToolSpec
 from agentic_librarian.chat import brief as briefs
 from agentic_librarian.chat import transcript, turn
 from agentic_librarian.chat.brief import BLOCK_FOOTER, BLOCK_HEADER
+from agentic_librarian.chat.thread_note import date_line
 from agentic_librarian.chat.transcript import TurnContext
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import get_required_user_id
@@ -38,6 +40,7 @@ from test.unit.chat_conformance import (
     MESSAGE,
     NOTE,
     REPLY,
+    TODAY,
     TURN,
     USER,
     CallTools,
@@ -173,17 +176,20 @@ def test_off_the_agents_hold_the_very_functions_they_held(monkeypatch, mesh, gen
         for name in names:
             assert functions[name] is getattr(server, name + suffix)
         assert functions.get(LOOK_UP) is (server.enrich_and_persist_work if agent == "librarian" else None)
-    for agent in agents.values():
-        assert not agent.before_tool_callback and not agent.after_tool_callback
+    # One callback stays: it hands the Explorer the date.
+    assert {name: agent.before_tool_callback for name, agent in agents.items() if agent.before_tool_callback} == {
+        "librarian": services._tell_the_helper
+    }
+    assert not [name for name, agent in agents.items() if agent.after_tool_callback]
     assert genres or agent_tools() is AGENT_TOOLS
 
 
 def test_off_a_turn_keeps_no_brief_and_calls_nothing_of_it(monkeypatch, mesh, ran) -> None:
-    for name in ("with_facts", "note_answer", "_run", "_block"):
+    for name in ("note_answer", "_run"):
         monkeypatch.setattr(briefs, name, lambda *_a, **_k: pytest.fail("the brief was used"))
     monkeypatch.setattr(turn, "Brief", lambda **_k: pytest.fail("a brief was started"))
     monkeypatch.setattr(transcript, "thread_items", lambda _id: pytest.fail("the books were read apart"))
-    monkeypatch.setattr(transcript, "thread_note", lambda _id: NOTE)
+    monkeypatch.setattr(transcript, "thread_note", lambda _id, _today: NOTE)
     monkeypatch.setattr(
         transcript, "get_or_create_active_conversation", lambda: TurnContext(conversation_id=CONVERSATION, history=[])
     )
@@ -248,7 +254,9 @@ def test_on_the_registry_holds_the_functions_the_agents_hold(monkeypatch, mesh, 
 
 
 def test_on_a_turn_shows_the_models_the_blocks_and_nothing_else(monkeypatch, mesh) -> None:
-    """The scripted turn of the golden tests, off and on: every model call is compared whole."""
+    """The scripted turn of the golden tests, off and on: every model call is compared whole. Off,
+    the Explorer has a block with the date in it; on, it still has one block and one date."""
+    dated = f"{BLOCK_HEADER}\n{date_line(TODAY)}\n"
     full_mesh_script(mesh)
     off = asyncio.run(_drive(mesh))
     before = mesh.received()
@@ -271,7 +279,12 @@ def test_on_a_turn_shows_the_models_the_blocks_and_nothing_else(monkeypatch, mes
         (role, (request,)), *rest = new.contents
         (old_role, (old_request,)), *old_rest = old.contents
         assert (role, rest) == (old_role, old_rest)
-        assert request.startswith(f"{old_request}\n\n{BLOCK_HEADER}\n") and request.endswith(f"\n{BLOCK_FOOTER}")
+        typed = old_request
+        if new.agent == "Explorer":
+            typed = old_request.removesuffix(f"\n\n{dated}{BLOCK_FOOTER}")
+            assert typed != old_request and request.startswith(f"{typed}\n\n{dated}The reader wrote")
+        assert request.startswith(f"{typed}\n\n{BLOCK_HEADER}\n") and request.endswith(f"\n{BLOCK_FOOTER}")
+        assert (request.count(BLOCK_HEADER), request.count("Today's date")) == (1, int(new.agent == "Explorer"))
         told.append(new.agent)
     # The Critic answers in two calls. The Analyst has no offered book to hear of; the Librarian's
     # own history holds what it wrote, so it is among the calls that are equal.
@@ -575,7 +588,7 @@ def test_the_plan_reads_the_note_and_the_brief_from_the_same_books(monkeypatch, 
     )
     plan = turn.plan_turn(USER)
     assert reads == [CONVERSATION] and plan.offered == (ITEM, OLDER)
-    assert "Dragons of Ash" in plan.note and plan.note == transcript.build_note([ITEM, OLDER])
+    assert "Dragons of Ash" in plan.note and plan.note == transcript.build_note([ITEM, OLDER], plan.today)
 
 
 def test_a_plan_whose_books_cannot_be_read_still_runs(monkeypatch, on) -> None:
@@ -587,7 +600,7 @@ def test_a_plan_whose_books_cannot_be_read_still_runs(monkeypatch, on) -> None:
         transcript, "get_or_create_active_conversation", lambda: TurnContext(conversation_id=CONVERSATION, history=[])
     )
     plan = turn.plan_turn(USER)
-    assert (plan.note, plan.offered) == ("", ())
+    assert (plan.note, plan.offered) == (transcript.build_note([], plan.today), ())
 
 
 def test_every_helper_hears_of_the_offered_books_and_the_result_carries_the_brief(mesh, ran, on) -> None:

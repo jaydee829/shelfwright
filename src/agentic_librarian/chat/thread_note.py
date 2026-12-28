@@ -1,10 +1,13 @@
-"""The app note (GH #163): what the Librarian is told, before each turn, about the books it
+"""The app note (GH #163): what the Librarian is told, before each turn: today's date, the books it
 pitched in this conversation and what the reader did with them.
 
 The mesh is rebuilt every turn from text-only history, so the Librarian never sees its own
 earlier tool calls. This note is therefore the only place it can learn the work ids of
 books it pitched in previous turns ("save the second one") and the only way it sees a tap
 on Save or Not for me.
+
+The date is here because a model does not know it, and not in the Librarian's instructions because
+those come first in every request, the same bytes each time, so that the provider can cache them.
 
 The note is prefixed to the message handed to the agent and exists nowhere else: it is
 never a `messages` row, never returned to the client, never counted as a chat turn.
@@ -15,6 +18,8 @@ text cannot add a line, close the note early or fake a field.
 """
 
 from __future__ import annotations
+
+from datetime import date
 
 NOTE_HEADER = "[APP NOTE - written by the app, not by the reader. Never quote or mention it.]"
 NOTE_INTRO = "Books you pitched in this conversation and what the reader did, newest first:"
@@ -40,18 +45,27 @@ def clean_field(text: object, limit: int = MAX_FIELD_CHARS) -> str:
     return " ".join(str(text or "").translate(_STRUCTURAL).split())[:limit]
 
 
-def build_note(items: list[dict]) -> str:
-    """Render thread-state items (pitches.service.thread_state) as the app note.
+def date_line(today: date) -> str:
+    """Today's date as an agent is told it: in words, as a web search wants it, with the weekday to
+    count back from ("last Tuesday"), and as YYYY-MM-DD, the form the history tools take. The brief
+    (chat/brief.py) tells the Explorer with it too."""
+    return f"Today's date: {today:%A}, {today.day} {today:%B %Y} ({today.isoformat()})."
+
+
+def build_note(items: list[dict], today: date) -> str:
+    """Render the date and the thread-state items (pitches.service.thread_state) as the app note.
 
     Args:
-        items: Newest first; each has work_id, title, authors, outcome, changed.
+        items: Newest first; each has work_id, title, authors, outcome, changed. Empty in a new
+            conversation: the note is then the date alone.
+        today: The turn's date.
 
     Returns:
-        The note, or "" when there is nothing to say (a new conversation).
+        The note.
     """
-    if not items:
-        return ""
-    lines = [NOTE_HEADER, NOTE_TITLES, NOTE_INTRO]
+    lines = [NOTE_HEADER, date_line(today)]
+    if items:
+        lines += [NOTE_TITLES, NOTE_INTRO]
     for item in items[:MAX_NOTE_ITEMS]:
         authors = clean_field(", ".join(str(a) for a in item.get("authors") or [])) or "unknown author"
         changed = CHANGED_MARKER if item.get("changed") else ""

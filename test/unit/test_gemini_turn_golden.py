@@ -17,6 +17,7 @@ import json
 import logging
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import date
 from uuid import UUID
 
 import pytest
@@ -65,6 +66,13 @@ HISTORY = [
 ]
 NOTE = "[APP NOTE]\n- The Quiet Orchard\n[END APP NOTE]"
 MESSAGE = "Another like that?"
+# What the turn's date adds to every request to the Explorer (2026-12-28), and to no other helper's.
+TODAY = date(2026, 12, 28)
+EXPLORER_TOLD = (
+    "[FROM THE APP. Facts for this request, also where the text above leaves them out.]\n"
+    "Today's date: Monday, 28 December 2026 (2026-12-28).\n"
+    "[END]"
+)
 REPLY = "Try The Lantern Keeper."
 ITEMS = [{"pitch_id": "p-1", "title": "The Lantern Keeper"}]
 RECALLED = [{"title": "The Quiet Orchard", "status": "pitched"}]
@@ -132,8 +140,9 @@ _AFTER_CRITIC = [
     ),
 ]
 # Every model call of the scripted turn, in order, as the model received it: the specialists
-# see only the Librarian's request (an AgentTool runs them in a fresh session), and each tool
-# result reaches the caller wrapped as ADK wraps it.
+# see only the Librarian's request (an AgentTool runs them in a fresh session), the Explorer with
+# the turn's date behind it, and each tool result reaches the caller wrapped as ADK wraps it. The
+# Librarian reads back the request it wrote.
 EXPECTED_CALLS = [
     ("Librarian", _SEEN),
     ("Analyst", [("user", ["gentle"])]),
@@ -148,7 +157,7 @@ EXPECTED_CALLS = [
         ],
     ),
     ("Librarian", _AFTER_CRITIC),
-    ("Explorer", [("user", ["new gentle books"])]),
+    ("Explorer", [("user", ["new gentle books\n\n" + EXPLORER_TOLD])]),
     (
         "Librarian",
         [
@@ -192,7 +201,9 @@ def _script(s: dict[str, list]) -> None:
 
 
 def _plan() -> TurnPlan:
-    return TurnPlan(ctx=TurnContext(conversation_id=CONVERSATION, history=HISTORY), note=NOTE, turn_id=TURN)
+    return TurnPlan(
+        ctx=TurnContext(conversation_id=CONVERSATION, history=HISTORY), note=NOTE, turn_id=TURN, today=TODAY
+    )
 
 
 def _sha256(value: str) -> str:

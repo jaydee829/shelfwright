@@ -2,13 +2,14 @@
 
 import asyncio
 from dataclasses import replace
+from datetime import date
 from uuid import UUID, uuid4
 
 import pytest
 
 from agentic_librarian.chat import transcript, turn
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, Route, TurnRequest
-from agentic_librarian.chat.thread_note import compose_agent_message
+from agentic_librarian.chat.thread_note import build_note, compose_agent_message
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import current_user_id
 
@@ -17,6 +18,7 @@ _CONVERSATION = uuid4()
 _TURN = uuid4()
 _HISTORY = [{"role": "user", "content": "earlier"}, {"role": "assistant", "content": "earlier reply"}]
 _NOTE = "[APP NOTE]\n- a book\n[END APP NOTE]"
+_TODAY = date(2026, 12, 28)
 _ITEMS = [{"pitch_id": str(uuid4()), "work_id": str(uuid4()), "title": "Piranesi"}]
 
 
@@ -184,6 +186,30 @@ def test_run_turn_gives_the_tools_the_readers_own_text_not_the_note(store, monke
     assert turn_context.get_reader_message() is None
 
 
+def test_a_turn_keeps_its_plans_day_past_midnight_and_the_readers_words_stay_theirs(store, monkeypatch):
+    """The Explorer is told the day later in the turn than the Librarian, from the turn's context."""
+    seen = []
+    original = _Conv.asend
+
+    async def _asend(self, message):
+        seen.append((turn_context.get_today(), turn_context.get_reader_message()))
+        return await original(self, message)
+
+    monkeypatch.setattr(_Conv, "asend", _asend)
+    plan = replace(_plan(build_note([], _TODAY)), today=_TODAY)
+    _on(monkeypatch, date(2026, 12, 29))
+
+    asyncio.run(turn.run_turn(plan, "I finished it today", _USER, open_conversation=store["open_conversation"]))
+
+    assert seen == [(_TODAY, "I finished it today")]
+    assert "2026-12-28" in store["conv"].received[0]
+    assert [call[0][1:3] for call in store["messages"]] == [
+        ("user", "I finished it today"),
+        ("assistant", "Here are some books."),
+    ]
+    assert turn_context.get_today() == date(2026, 12, 29)
+
+
 def test_run_turn_without_a_note_sends_the_message_alone(store):
     _run(store, message="hello", note="")
     assert store["conv"].received == ["hello"]
@@ -289,7 +315,7 @@ def test_plan_turn_uses_the_active_conversation_and_its_note(monkeypatch):
         seen.append(("active", current_user_id.get()))
         return ctx
 
-    def _note(conversation_id):
+    def _note(conversation_id, today):
         seen.append(("note", current_user_id.get(), conversation_id))
         return _NOTE
 
@@ -311,17 +337,36 @@ def test_plan_turn_uses_the_active_conversation_and_its_note(monkeypatch):
     assert first.route == GEMINI_APP_ROUTE
 
 
-def test_plan_turn_fails_open_to_no_note(monkeypatch):
-    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=[])
+def _on(monkeypatch, day: date) -> None:
+    """The app's clock says this day."""
+    monkeypatch.setattr(turn_context, "date", type("_Clock", (date,), {"today": classmethod(lambda _cls: day)}))
 
-    def _boom(conversation_id):
+
+def test_plan_turn_tells_each_turn_its_own_day(monkeypatch):
+    """The process serves turns for days: a date read once, at import or when the agents are first
+    built, would go on being told after midnight."""
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=_HISTORY)
+    book = {"work_id": "w1", "title": "Piranesi", "authors": ["Susanna Clarke"], "outcome": "no response yet"}
+    monkeypatch.setattr(transcript, "get_or_create_active_conversation", lambda: ctx)
+    monkeypatch.setattr(transcript, "thread_items", lambda conversation_id: [book])
+    for day in (date(2026, 12, 31), date(2027, 1, 1)):
+        _on(monkeypatch, day)
+        plan = turn.plan_turn(_USER)
+        assert (plan.today, plan.note) == (day, build_note([book], day))
+
+
+def test_plan_turn_without_the_books_still_tells_the_date(monkeypatch):
+    ctx = transcript.TurnContext(conversation_id=_CONVERSATION, history=[])
+    _on(monkeypatch, _TODAY)
+
+    def _boom(conversation_id, today):
         raise RuntimeError("note query failed")
 
     monkeypatch.setattr(transcript, "get_or_create_active_conversation", lambda: ctx)
     monkeypatch.setattr(transcript, "thread_note", _boom)
 
     plan = turn.plan_turn(_USER)
-    assert (plan.ctx, plan.note) == (ctx, "")
+    assert (plan.ctx, plan.note, plan.today) == (ctx, build_note([], _TODAY), _TODAY)
 
 
 def test_plan_turn_continues_the_conversation_the_reader_asked_for(monkeypatch):
@@ -338,7 +383,7 @@ def test_plan_turn_continues_the_conversation_the_reader_asked_for(monkeypatch):
     def _active():
         raise AssertionError("a turn that names a conversation must not take the active-conversation path")
 
-    def _note(conversation_id):
+    def _note(conversation_id, today):
         seen.append(("note", current_user_id.get(), conversation_id))
         return _NOTE
 
@@ -362,7 +407,7 @@ def test_plan_turn_without_a_conversation_takes_the_active_path(monkeypatch):
 
     monkeypatch.setattr(transcript, "continue_conversation", _continue)
     monkeypatch.setattr(transcript, "get_or_create_active_conversation", lambda: ctx)
-    monkeypatch.setattr(transcript, "thread_note", lambda conversation_id: "")
+    monkeypatch.setattr(transcript, "thread_note", lambda conversation_id, today: "")
 
     assert turn.plan_turn(_USER, continue_conversation=None).ctx == ctx
     assert turn.plan_turn(_USER).ctx == ctx

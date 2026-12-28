@@ -187,7 +187,7 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
     monkeypatch.setattr(runner, "reader_state", fake.reader_state)
     monkeypatch.setattr(runner, "picks_for_turn", fake.picks_for_turn)
     monkeypatch.setattr(transcript, "get_or_create_active_conversation", fake.get_or_create_active_conversation)
-    monkeypatch.setattr(transcript, "thread_note", lambda conversation_id: "")
+    monkeypatch.setattr(transcript, "thread_note", lambda conversation_id, today: "")
     monkeypatch.setattr(transcript, "append_message", fake.append_message)
     monkeypatch.setattr(transcript, "turn_recommendations", lambda turn_id: [])
     monkeypatch.setattr(to_read_api, "add_to_read", fake.add_to_read)

@@ -10,7 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from datetime import date
 from uuid import UUID, uuid4
 
 from agentic_librarian.agents import switches
@@ -18,7 +19,7 @@ from agentic_librarian.chat import transcript
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, Opener, Route, TurnRequest
 from agentic_librarian.chat.brief import Brief
 from agentic_librarian.chat.thread_note import build_note, compose_agent_message
-from agentic_librarian.core.turn_context import as_turn
+from agentic_librarian.core.turn_context import as_turn, get_today
 from agentic_librarian.core.user_context import as_user
 
 logger = logging.getLogger(__name__)
@@ -26,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class TurnPlan:
-    """What a turn needs before it runs: its conversation, the app note, its id, and its route.
+    """What a turn needs before it runs: its conversation, the app note, its id, its route and its date.
 
     With CHAT_AGENT_BRIEF on (GH #182), also the books the app note is made of, for the brief."""
 
@@ -35,6 +36,7 @@ class TurnPlan:
     turn_id: UUID
     route: Route = GEMINI_APP_ROUTE
     offered: tuple[dict, ...] = ()
+    today: date = field(default_factory=get_today)
 
 
 @dataclass(frozen=True)
@@ -51,18 +53,18 @@ class TurnResult:
     brief: Brief | None = None
 
 
-def _thread_note(conversation_id: UUID) -> tuple[str, tuple[dict, ...]]:
+def _thread_note(conversation_id: UUID, today: date) -> tuple[str, tuple[dict, ...]]:
     """The app note for this turn and, with CHAT_AGENT_BRIEF on, the books it is made of. Failing
-    open: without them the agents only lose sight of taps and earlier work ids for one turn, which
-    is better than refusing the turn."""
+    open: with the date alone the agents only lose sight of taps and earlier work ids for one turn,
+    which is better than refusing the turn."""
     try:
         if switches.agent_brief_on():
             items = transcript.thread_items(conversation_id)
-            return build_note(items), tuple(items)
-        return transcript.thread_note(conversation_id), ()
+            return build_note(items, today), tuple(items)
+        return transcript.thread_note(conversation_id, today), ()
     except Exception:  # noqa: BLE001 - the budgets.chat_turn_allowed precedent
-        logger.warning("could not build the app note; sending the turn without it", exc_info=True)
-        return "", ()
+        logger.warning("could not build the app note; sending the turn with the date alone", exc_info=True)
+        return build_note([], today), ()
 
 
 def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> TurnPlan:
@@ -81,16 +83,17 @@ def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None) -> Tu
     Returns:
         The plan for one turn, with a fresh turn id.
     """
+    today = get_today()
     with as_user(user_id):
         if continue_conversation is None:
             ctx = transcript.get_or_create_active_conversation()
         else:
             ctx = transcript.continue_conversation(continue_conversation)
-        note, offered = _thread_note(ctx.conversation_id)
+        note, offered = _thread_note(ctx.conversation_id, today)
     # One id per turn (GH #163): the pitches the Librarian makes in this turn and the stored
     # assistant message both carry it, which is what ties book rows to a reply.
     # Every turn runs on Gemini on the app's key until routing exists (GH #190).
-    return TurnPlan(ctx=ctx, note=note, turn_id=uuid4(), route=GEMINI_APP_ROUTE, offered=offered)
+    return TurnPlan(ctx=ctx, note=note, turn_id=uuid4(), route=GEMINI_APP_ROUTE, offered=offered, today=today)
 
 
 async def run_turn(
@@ -134,7 +137,7 @@ async def run_turn(
     try:
         with (
             as_user(user_id),
-            as_turn(plan.ctx.conversation_id, plan.turn_id, reader_message=message, brief=brief),
+            as_turn(plan.ctx.conversation_id, plan.turn_id, reader_message=message, brief=brief, today=plan.today),
         ):
             # Opened here, not by the caller, so the open runs inside the event loop, not the
             # sync endpoint frame.
