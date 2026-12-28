@@ -61,8 +61,8 @@ genres, moods and release dates, but we have not tried to search by them. Both g
 
 - **1 to 6: agreed.** On 1 he asked whether the agents can also go back and forth: the Analyst and the Explorer
   for a few rounds, the Critic asking for a substitute. They can, with code carrying the request: see 2.6.
-- **7: re-reads stay possible.** Only books finished at least five years ago, and at most one in a set. The first
-  is his decision. The second is open; this design recommends keeping it: see 2.2.
+- **7: re-reads stay possible.** Only books finished at least five years ago, and at most one in a set, unless the
+  reader asks for re-reads: see 2.2.
 - **The Analyst may use a stronger model**, for more creativity. The trial in slice 1, step A compares models.
 - **Scouts that find books by genre or mood** are wanted beside the web search: slice 3.
 
