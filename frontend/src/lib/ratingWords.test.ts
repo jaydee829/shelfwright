@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { HistoryItem } from '../api/client'
-import { articled, entryLabel, monthYear, notSavedYet, ordinal, plural, readName, starCount } from './ratingWords'
+import { articled, entryLabel, monthYear, noLongerThere, notSavedYet, ordinal, plural, readName, starCount } from './ratingWords'
 
 const book = (over: Partial<HistoryItem> = {}): HistoryItem => ({
   id: 'a', title: 'The Lantern Road', authors: ['Odile Varnay'], date_completed: '2026-06-21', rating: null,
@@ -21,6 +21,11 @@ describe('rating words', () => {
     expect(notSavedYet([rating, rating])).toBe('2 ratings are not saved yet.')
     expect(notSavedYet([skip])).toBe('1 answer is not saved yet.')
     expect(notSavedYet([rating, skip])).toBe('2 answers are not saved yet.')
+  })
+
+  it('names one deleted book, and counts more', () => {
+    expect(noLongerThere([book()])).toBe('Not saved: The Lantern Road is no longer in your History.')
+    expect(noLongerThere([book(), book()])).toBe('Not saved: 2 books are no longer in your History.')
   })
 
   it.each([

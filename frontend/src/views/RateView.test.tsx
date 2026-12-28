@@ -392,15 +392,37 @@ describe('the rating screen: saves that fail', () => {
     expect(saves()).toEqual([['a', 4], ['a', 4]])
   })
 
-  it('says when a book was deleted meanwhile, and does not count it', async () => {
+  it('says when a book was deleted meanwhile, once, and does not count it', async () => {
     vi.mocked(client.updateHistory).mockRejectedValueOnce(Object.assign(new Error('404'), { status: 404 }))
+    vi.mocked(client.getHistory).mockResolvedValue([ashfall, lantern])
     await open()
     await rate(4)
     expect(status()).toBe('Not saved: Saltglass is no longer in your History.')
     expect(screen.queryByRole('button', { name: 'Try again' })).not.toBeInTheDocument()
     fireEvent.click(button('Done'))
     await pass()
+    expect(screen.getByText('Ashfall')).toBeInTheDocument()
     expect(screen.queryByText(/You rated/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/no longer in your History/)).not.toBeInTheDocument()
+  })
+
+  it.each([
+    ['only once the reader is back in History', 'after Done'],
+    ['while another book was the last one answered', 'before Done'],
+  ])('leaves it to History to say that a book was deleted when that is known %s', async (_name, when) => {
+    const save = deferred<client.HistoryItem>()
+    const refuse = () => act(async () => save.reject(Object.assign(new Error('404'), { status: 404 })))
+    vi.mocked(client.updateHistory).mockReturnValueOnce(save.promise)
+    vi.mocked(client.getHistory).mockResolvedValue([ashfall, lantern])
+    await open()
+    await rate(4)
+    await rate(2)
+    if (when === 'before Done') await refuse()
+    expect(screen.queryByText(/no longer in your History/)).not.toBeInTheDocument()
+    fireEvent.click(button('Done'))
+    await pass()
+    if (when === 'after Done') await refuse()
+    expect(screen.getByRole('alert').textContent).toBe('Not saved: Saltglass is no longer in your History.')
   })
 
   it.each([
@@ -420,6 +442,11 @@ describe('the rating screen: saves that fail', () => {
     expect(screen.getByText('You rated no books this time.')).toBeInTheDocument()
     expect(screen.queryByText(/up again next time/)).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /skipped book/ })).not.toBeInTheDocument()
+    vi.mocked(client.getHistory).mockResolvedValue([ashfall])
+    fireEvent.click(button('Back to History'))
+    await pass()
+    expect(screen.getByText('Ashfall')).toBeInTheDocument()
+    expect(screen.queryByText(/no longer in your History/)).not.toBeInTheDocument() // said once
   })
 
   it('does not ask again about a book whose rating is still unsaved', async () => {
@@ -435,6 +462,23 @@ describe('the rating screen: saves that fail', () => {
     await pass()
     expect(title()).toBe('Ashfall')
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['is still on its way', () => new Promise<void>(() => {})],
+    ['was not saved', () => Promise.reject(offline())],
+  ])('does not ask again about a book whose skip %s', async (_name, skipping) => {
+    vi.mocked(client.getRatingCounts).mockResolvedValue({ rated: 0, unrated: 9, skipped: 0 })
+    vi.mocked(client.skipRating).mockImplementationOnce(skipping)
+    await open()
+    fireEvent.click(button("Don't remember, skip"))
+    await pass(SETTLE_MS)
+    fireEvent.click(button('Done'))
+    await pass()
+    vi.mocked(client.getBooksToRate).mockResolvedValueOnce(answer([saltglass, ashfall]))
+    fireEvent.click(screen.getByRole('link', { name: 'Rate past books' }))
+    await pass(2000) // the screen waits a moment for answers on their way
+    expect(title()).toBe('Ashfall')
   })
 })
 
@@ -670,6 +714,30 @@ describe('the rating screen: its end, and coming back', () => {
       expect(rated()).toBe(0)
     },
   )
+
+  it('asks again about a skipped book whose other read was given a rating and lost it again', async () => {
+    vi.mocked(client.getRatingCounts).mockResolvedValue({ rated: 0, unrated: 9, skipped: 0 })
+    vi.mocked(client.getHistory).mockResolvedValue([
+      ashfall, book('a-first', 'Saltglass', { authors: ['Peregrine Holt'], rating: null, read_number: 1, read_count: 2 }),
+    ])
+    await open()
+    fireEvent.click(button("Don't remember, skip"))
+    await pass(SETTLE_MS)
+    fireEvent.click(button('Done'))
+    await pass()
+    const first = within(screen.getByRole('radiogroup', { name: /^Rating for Saltglass, first read/ }))
+    fireEvent.click(first.getByRole('radio', { name: '4 stars' }))
+    await pass(1000) // past the time in which a second tap is a slip
+    fireEvent.click(first.getByRole('radio', { name: '4 stars' }))
+    await pass()
+    expect(saves()).toEqual([['a-first', 4], ['a-first', null]])
+    vi.mocked(client.getBooksToRate).mockResolvedValueOnce(answer([saltglass, ashfall]))
+    fireEvent.click(screen.getByRole('link', { name: 'Rate past books' }))
+    await pass()
+    expect(title()).toBe('Saltglass')
+    expect(button("Don't remember, skip")).toBeInTheDocument()
+    expect(document.querySelector('.quick-ends .now')!.textContent).toBe('')
+  })
 
   it('forgets the summary in History once the reader has been elsewhere', async () => {
     await open()
