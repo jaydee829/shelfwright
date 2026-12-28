@@ -4,14 +4,15 @@ The Librarian hands work to the Analyst, the Critic and the Explorer, and each o
 the one text the Librarian writes for it: not the chat, not the app note. With `CHAT_AGENT_BRIEF`
 on, a short block of facts follows that text, whatever the Librarian wrote (ADR-116). The facts
 are the turn's own records, never a model's prose: the reader's message, the Analyst's structured
-answer, the exclusions the Librarian's searches ran with, the books they offered, and the books
-offered earlier in this chat with the reader's reaction.
+answer, the exclusions the Librarian's searches ran with, the books they offered or it looked up,
+and the books offered earlier in this chat with the reader's reaction.
 
 One module for every provider. A backend calls `with_facts` on the request before a helper runs
-and `note_answer` with what the helper answered. The rest happens in the two search wrappers,
+and `note_answer` with what the helper answered. The rest happens in the tool wrappers,
 which come with the tools (`agents/tool_registry.py`): `librarians_search` notes what a search
-left out and what it offered, and `critics_search` leaves out what the Librarian's searches of
-this turn left out. `run_turn` starts the brief and puts it in the turn context.
+left out and what it offered, `librarians_look_up` which book a title was resolved to, and
+`critics_search` leaves out what the Librarian's searches of this turn left out. `run_turn` starts
+the brief and puts it in the turn context.
 
 Nothing here may break a turn. A failure leaves the request, or the search, exactly as the model
 wrote it, and the log gets the kind of the error alone: its message can hold the reader's words.
@@ -28,7 +29,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, NamedTuple
 
-from agentic_librarian.chat.thread_note import MAX_NOTE_ITEMS, clean_field
+from agentic_librarian.chat.thread_note import MAX_FIELD_CHARS, MAX_NOTE_ITEMS, clean_field
 from agentic_librarian.core import turn_context
 from agentic_librarian.etl.genre_match import without_avoided
 
@@ -46,10 +47,10 @@ _FOUND = "Books found this turn. Open one with get_work_details and its work_id:
 _OFFERED = "Offered earlier in this chat, with the reader's reaction up to this message:"
 _NOT_AGAIN = "Do not suggest these again. They were offered earlier in this chat:"
 # The Explorer is also sent to look up one named book, which may be one of those listed, or one that
-# has what the reader otherwise avoids.
+# has what the reader otherwise avoids. "Books like X" names X too, and must not bring X back.
 _EXPLORER_NOTE = (
-    "If the text above names a book or a series, find that one, whatever these lines say:"
-    " they are for choosing between books."
+    "If the text above asks for one particular book, or for the books of a series, find that, whatever"
+    " these lines say. A book it only compares with is not the one to find."
 )
 
 # The whole block. The limits below keep the lines that are not books well under it, so that only
@@ -109,12 +110,14 @@ class Brief:
         targets: The Analyst's latest answer; None before the first.
         searches: What each search of the Librarian and the Critic ran with.
         candidates: The books each search of the Librarian offered.
+        looked_up: The work ids the Librarian got for titles it looked up.
     """
 
     offered: Sequence[Mapping[str, Any]] = ()
     targets: Targets | None = None
     searches: list[Search] = field(default_factory=list)
     candidates: list[tuple[Candidate, ...]] = field(default_factory=list)
+    looked_up: list[str] = field(default_factory=list)
 
     def left_out(self) -> tuple[list[str], list[str]]:
         """The tropes and the styles the Librarian's searches of this turn left out, each once.
@@ -172,7 +175,7 @@ def note_answer(agent: str, answer: object) -> None:
         _log_failure("note the Analyst's answer", error)
 
 
-# --- the search tools -----------------------------------------------------------------------------------
+# --- the tools ------------------------------------------------------------------------------------------
 
 
 @functools.cache
@@ -219,6 +222,31 @@ def critics_search(search: Callable[..., Any]) -> Callable[..., Any]:
         return _run(CRITIC, search, args, kwargs)
 
     return constrained
+
+
+@functools.cache
+def librarians_look_up(look_up: Callable[..., Any]) -> Callable[..., Any]:
+    """The tool that resolves a title to a work id, for the Librarian: the brief notes the id.
+
+    The turn's found books hold the title. They cannot say which ids a look-up gave: a search that
+    held a book back noted it there as well.
+
+    Args:
+        look_up: The tool.
+
+    Returns:
+        A tool with the same name, signature and description.
+    """
+
+    @functools.wraps(look_up)
+    def noted(*args: Any, **kwargs: Any) -> Any:
+        work_id = look_up(*args, **kwargs)
+        brief = turn_context.current_brief.get()
+        if brief is not None and isinstance(work_id, str):
+            brief.looked_up.append(work_id)
+        return work_id
+
+    return noted
 
 
 def _run(agent: str, search: Callable[..., Any], args: tuple, kwargs: dict[str, Any]) -> Any:
@@ -301,7 +329,7 @@ def _message_line() -> list[str]:
 
 def _line(label: str, texts: Iterable[str], limit: int = _MAX_AVOID_CHARS) -> list[str]:
     """One labelled list, or no line at all. What passes the limit is counted, not dropped unsaid."""
-    entries = [entry for text in _once(texts) if (entry := clean_field(text).replace(";", ","))]
+    entries = [entry for text in _once(texts) if (entry := _entry(text))]
     shown = 0
     length = 0
     for entry in entries:
@@ -313,6 +341,12 @@ def _line(label: str, texts: Iterable[str], limit: int = _MAX_AVOID_CHARS) -> li
     return [f"{label}: {'; '.join(entries[:shown])}{rest}"] if entries else []
 
 
+def _entry(text: str) -> str:
+    """A text of a list. A cut is said here too: "love stories, but a small romance is fine"."""
+    entry = clean_field(text, MAX_FIELD_CHARS + 1).replace(";", ",")
+    return entry if len(entry) <= MAX_FIELD_CHARS else f"{entry[:MAX_FIELD_CHARS].rstrip()} (cut short)"
+
+
 def _found_lines(brief: Brief) -> list[str]:
     """The books this turn found for the Critic, with the id that opens each.
 
@@ -320,19 +354,10 @@ def _found_lines(brief: Brief) -> list[str]:
     then what its searches offered, the newest search first. A book a search found and held back
     (finished lately, say) is not among them: the turn's found books hold it, the candidates do not.
     """
-    books: dict[str, turn_context.FoundBook] = {}
-    sought: set[tuple[str, tuple[str, ...]]] = set()
-    looked_up: list[str] = []
-    for book in list(turn_context.found_books() or ()):
-        if book.work_id is None:
-            sought.add((book.title, book.authors))
-            continue
-        books.setdefault(book.work_id, book)
-        if (book.title, book.authors) in sought:
-            looked_up.append(book.work_id)
+    books = {book.work_id: book for book in list(turn_context.found_books() or ()) if book.work_id}
     searches = list(brief.candidates)
     standing = {book.work_id: book.standing for search in searches for book in search}
-    order = dict.fromkeys([*looked_up, *(book.work_id for search in reversed(searches) for book in search)])
+    order = dict.fromkeys([*brief.looked_up, *(book.work_id for search in reversed(searches) for book in search)])
     return [
         f"{_title_line(books[work_id].title, books[work_id].authors)} | work_id={work_id}"
         f" | {standing.get(work_id, 'looked up by title, reading history not checked')}"

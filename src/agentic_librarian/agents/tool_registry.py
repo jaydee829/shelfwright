@@ -14,7 +14,8 @@ asks ``agent_tools()``, which follows ``CHAT_READER_PROFILE`` as the mesh does (
 the Analyst holds ``get_reader_profile`` in place of ``get_user_trope_preferences``. With
 ``CHAT_GENRE_SEARCH`` on as well (GH #334) the search tools take genres and the profile rates
 them: other functions under the same names. With ``CHAT_AGENT_BRIEF`` on (GH #182) the search
-tools of the Librarian and the Critic are wrapped, whichever of those they are.
+tools of the Librarian and the Critic are wrapped, whichever of those they are, and so is the
+Librarian's look-up by title.
 
 This module imports no ADK, so the evaluation and a Claude backend can load it without it.
 """
@@ -140,18 +141,18 @@ def _with_genres(spec: ToolSpec) -> ToolSpec:
     return FunctionToolSpec(_WITH_GENRES.get(spec.fn, spec.fn)) if isinstance(spec, FunctionToolSpec) else spec
 
 
-# With CHAT_AGENT_BRIEF on: whose search tools are wrapped, and in what.
-_SEARCHES = ("get_recommendation_candidates", "search_internal_database")
-_WITH_BRIEF: Mapping[str, Callable[[Callable[..., Any]], Callable[..., Any]]] = {
-    brief.LIBRARIAN: brief.librarians_search,
-    brief.CRITIC: brief.critics_search,
+# With CHAT_AGENT_BRIEF on: which tools are wrapped, by agent and tool name, and in what.
+_WITH_BRIEF: Mapping[tuple[str, str], Callable[[Callable[..., Any]], Callable[..., Any]]] = {
+    (brief.LIBRARIAN, "get_recommendation_candidates"): brief.librarians_search,
+    (brief.LIBRARIAN, "enrich_and_persist_work"): brief.librarians_look_up,
+    (brief.CRITIC, "get_recommendation_candidates"): brief.critics_search,
+    (brief.CRITIC, "search_internal_database"): brief.critics_search,
 }
 
 
 def _with_brief(agent: str, spec: ToolSpec) -> ToolSpec:
-    if agent in _WITH_BRIEF and isinstance(spec, FunctionToolSpec) and spec.name in _SEARCHES:
-        return FunctionToolSpec(_WITH_BRIEF[agent](spec.fn))
-    return spec
+    wrap = _WITH_BRIEF.get((agent, spec.name)) if isinstance(spec, FunctionToolSpec) else None
+    return FunctionToolSpec(wrap(spec.fn)) if wrap else spec
 
 
 def agent_tools(
@@ -164,8 +165,8 @@ def agent_tools(
             ``CHAT_READER_PROFILE`` now, as ``services.AnalystAgent`` does when it is built.
         genre_search: Whether the searches take genres. None reads ``CHAT_GENRE_SEARCH`` now.
             Counts only with the reader profile, as in the mesh.
-        agent_brief: Whether the searches keep to the turn's brief (GH #182). None reads
-            ``CHAT_AGENT_BRIEF`` now.
+        agent_brief: Whether the tools fill the turn's brief and keep to it (GH #182). None
+            reads ``CHAT_AGENT_BRIEF`` now.
 
     Returns:
         ``AGENT_TOOLS`` itself when every switch is off; otherwise the same mapping with the

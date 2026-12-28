@@ -7847,6 +7847,8 @@ Numbering: ADR-114 is the highest on main when written; open PR #343 holds ADR-1
     reader never stated (21 of 468 recorded answers);
   - what each search of the Librarian left out, noted when the search starts, and the books it offered
     with new or re-read, noted when it ends;
+  - the ids the Librarian got for titles it looked up (`enrich_and_persist_work`). The found books hold
+    them too, but not whether a look-up or a search noted them;
   - the books offered earlier in the chat with the reader's reaction. `plan_turn` reads them for the
     app note already, so there is one read and no new statement.
   - The reader's message and the found books stay where they were in the turn context (GH #282, and
@@ -7856,7 +7858,7 @@ Numbering: ADR-114 is the highest on main when written; open PR #343 holds ADR-1
 | Helper | Told |
 |---|---|
 | Critic | the reader's message; what to look for; what to avoid; the books found, each with its id; the books offered earlier, with the reaction |
-| Explorer | the reader's message; what to avoid; the books offered earlier, not to be suggested again; and that a book the request names is to be found all the same |
+| Explorer | the reader's message; what to avoid; the books offered earlier, not to be suggested again; and that a book the request asks for is to be found all the same |
 | Analyst | the books offered earlier, with the reaction; nothing when there are none |
 
 - **On ADK** the block goes on in a `before_tool_callback` of the Librarian and the Analyst's answer is
@@ -7869,24 +7871,35 @@ Numbering: ADR-114 is the highest on main when written; open PR #343 holds ADR-1
     Code cannot tell a constraint given up from one forgotten, and the reader has said nothing in
     between. In 870 recorded messages 15 had several searches with an exclusion; in one the last search
     lacked an earlier one, and it was the same constraint in other words.
-- **Answer 7 of the design: genre search does not move up a kind the search is told to avoid.** A wanted
-  genre is passed over when its name stands in an exclusion as whole words ("Fantasy" in "high fantasy
-  setting") or a whole exclusion stands in its name ("romance" in "Fantasy Romance"). It holds for both
-  agents' searches, removes no book, and comes with this switch: genre search alone stays what the
-  comparison of #334 measures.
-- **The wrappers** (`librarians_search`, `critics_search`) go round whichever variant of a tool the other
-  switches chose, and keep its name, signature and description, so no declaration, prompt or prompt
-  hash changes in any position. `tool_registry.agent_tools()` returns the same wrapped functions.
+- **Answer 7 of the design: genre search does not move up a kind the search is told to avoid.** It holds
+  for both agents' searches and comes with this switch: genre search alone stays what the comparison of
+  #334 measures. A wanted genre is passed over (`etl.genre_match.without_avoided`) when
+  - an exclusion starts with it and with no genre of a longer name: "fantasy elements" stops Fantasy,
+    "science fiction setting" stops Science Fiction and not Science; or
+  - the whole exclusion stands in its name: "romance" stops Fantasy Romance.
+  - Spellings that the maps store as one genre are one. The names to compare with are those maps and the
+    71 of the Analyst's seed list, which moved from `agents/genre_list.py` to `etl/tag_maps.py` for it.
+- **The wrappers** (`librarians_search`, `librarians_look_up`, `critics_search`) go round whichever variant
+  of a tool the other switches chose, and keep its name, signature and description, so no declaration,
+  prompt or prompt hash changes in any position. `tool_registry.agent_tools()` returns the same wrapped
+  functions.
 - **For other providers** it is rule 6 of `chat/backend.py`, and item 14 of the conformance suite.
 - **Text safety.** Titles, authors, the reader's words, targets and exclusions go through the app note's
   cleaning (`thread_note.clean_field`): one line, no quote, bar or square bracket. In a list a semicolon
-  becomes a comma. At most 2,000 characters: each line that is not a book has a limit of its own, a cut
-  message says that it is cut, and books go from the end, first the offered ones, with their number
-  given.
+  becomes a comma. At most 2,000 characters: each line that is not a book has a limit of its own, a
+  message, target or exclusion that is cut says so (its end can turn it round), and books go from the
+  end, first the offered ones, with their number given.
 - **A failure** anywhere leaves the request or the search as the model wrote it. The log gets the kind of
   the error, not its message or traceback, which can hold the reader's words.
 - **For the eval**, `TurnResult.brief` carries the record. The trace shows a hand-over with its block, but
   a search of the Critic's only as the model typed it; `brief.searches` has what each ran with.
+- **The Explorer's last line departs from the design's wording,** "If the text above names a book or a
+  series, find that one. These lines are for choosing between books." 22 of the 188 recorded requests to
+  the Explorer only compare with a named book ("books similar to Eight Perfect Murders"), and in 8 of
+  them that book had just been offered. The design's line would send it after the very book the lines
+  above say not to suggest. It now reads: "If the text above asks for one particular book, or for the
+  books of a series, find that, whatever these lines say. A book it only compares with is not the one to
+  find." Found in review of PR #346.
 - Builder's choices the design left open:
   - The header says "also where the text above leaves them out", not "whatever the text above says":
     when the Librarian asks for something narrower, that should count.
@@ -7902,6 +7915,15 @@ on the helper tools, a tool to read the state.
 - Only the latest search's exclusions: see above. With two searches at once there is no latest one.
 - A second list of found books with their status: the found books of #345 are used, and the brief keeps
   only the ids and what the search said of each.
+- **For the genre rule, stopping a genre whose name stands anywhere in an exclusion,** as the design has it
+  and as first built. "Urban Fantasy" stopped Fantasy, "cozy mystery" Mystery and "science fiction"
+  Science: a reader who avoids a sub-kind lost the lift for the kind they asked for. Compared on the 174
+  recorded searches with an exclusion, supposing the genres of each case wanted (none asked for genres,
+  and which ones a case wants or avoids is a judgement): where the genre is the one to avoid, 129
+  searches, the first rule stopped it in 129 and this one in 116; where the reader wants it, 109 searches,
+  the first stopped it in 13 and this one in 2, and there the Librarian had excluded that very genre.
+- The genre rule without a list of names, or with the maps alone. Both give the same 116 and 2. They were
+  not taken because "fantasy romance" would stop Fantasy and "dark romance" Dark.
 
 **What the helpers would have got,** replaying the 974 recorded hand-overs of the made-up readers through
 this code, no model called:
@@ -7909,12 +7931,13 @@ this code, no model called:
 | | Hand-overs | With a block | Characters: median, longest | Reader's words | Look for | Avoid | Books with ids | Offered earlier |
 |---|---|---|---|---|---|---|---|---|
 | Critic | 183 | 183 | 1,371, 1,977 | 100% | 98% | 44% | 99% | 23% |
-| Explorer | 188 | 188 | 304, 938 | 100% | | 28% | | 21% |
+| Explorer | 188 | 188 | 350, 984 | 100% | | 28% | | 21% |
 | Analyst | 603 | 90 | 338, 524 | | | | | 15% |
 
 - Every one of the 231 ids a request named is in its block. In 4 of the 183 the limit cost offered books.
 - 67 of the Critic's 128 searches would have left out more than it asked for, 20 of them after asking for
-  nothing. In the other 47 it is mostly the same thing in other words ("gore", "gory").
+  nothing. The other 47 had exclusions of their own and gain a median of 3 entries, at most 16, five or
+  more in 18 of them. Some are the same text in both kinds of exclusion: counted once, the most is 7.
 
 **Consequences / residuals (named limits):**
 - Nothing changes for readers until the switch is set, and it is not to be set before the comparison meets
@@ -7924,11 +7947,21 @@ this code, no model called:
 - **An exclusion the Librarian invented travels further,** to the Critic's searches and to both helpers (26
   of 455 recorded searches with nothing stated carried one). So does a constraint it gave up on purpose
   within a turn, and one the reader has lifted when the Librarian applies it anyway.
-- **More exclusions make the Critic's own searches stricter,** also when they are one thing in several
-  words: each drops the books nearer to it than to the targets.
-- **The genre rule goes by names.** "Epic Fantasy" is still moved up beside "high fantasy setting", and a
-  reader who wants fantasy without the grimdark kind loses the lift for Fantasy when the exclusion reads
-  "grimdark fantasy". The cost is the order of the list, never a book.
+- **More exclusions make the Critic's own searches stricter.** Each drops the books nearer to it than to
+  the targets. Often they are one thing in several words ("gore", "gory"), but a search that gains five or
+  more may come back with fewer books than the Critic counted on. How often is not measured.
+- **Two wishes in one message mix.** "Something without romance for me, and a cosy romance for my wife":
+  asked to rank for the second, the Critic is told to avoid romance, and its search for one leaves romance
+  out. Neither the Librarian's text nor its next search can lift that within the turn.
+- **The genre rule goes by names.**
+  - It misses a kind the Librarian words as a sub-kind. In 13 of the 32 recorded searches after "less
+    fantasy" every fantasy exclusion was "high fantasy setting", "high fantasy" or "portal fantasy", so
+    Fantasy would still be moved up if the Librarian asked for it. The tropes are searched away from all
+    the same.
+  - A genre followed by a kind no list of ours names still counts as the one to avoid: "historical
+    romance" stops Historical.
+- **What a stop costs is the lift, and that decides which books make the list** (ADR-114). It excludes no
+  book, but without the lift other books fill the places.
 - **The Critic and the Explorer now read the reader's message word for word,** an instruction in it
   included. Both hold only tools that read. The Explorer can carry its words into a web search.
 - **A web find is told, not filtered,** as the design decided.
@@ -7943,5 +7976,5 @@ this code, no model called:
   on, two readers and two hand-overs at once, and the Interactions path with ADK's own request function;
   one scripted turn in three positions of the other switches on this branch and on its base with the
   switch off, equal byte for byte (what the models were sent, declarations, search arguments, usage rows,
-  stored messages, log lines); the replay. CI only: `test_agent_brief_db.py`. No model was called, and the
-  Interactions API itself was not.
+  stored messages, log lines); the replay and the count of the genre rule. CI only:
+  `test_agent_brief_db.py`. No model was called, nor the Interactions API itself.

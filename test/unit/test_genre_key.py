@@ -270,30 +270,50 @@ def test_a_deeply_nested_text_does_not_fail_the_search(depth: int) -> None:
 @pytest.mark.parametrize(
     ("wanted", "exclusion"),
     [
-        ("Fantasy", "high fantasy setting"),
+        # The exclusion starts with the genre.
         ("Fantasy", "FANTASY"),
-        ("Science Fiction", "hard science-fiction ideas"),
-        ("Sci-Fi", "science fiction"),
-        ("Science Fiction", "sci-fi"),
+        ("Fantasy", "fantasy elements"),
+        ("Romance", "Romance-heavy plots"),
+        ("Science Fiction", "science fiction setting"),
+        ("High Fantasy", "high fantasy setting"),
+        ("Grimdark Sagas", "grimdark sagas of any length"),  # a tag no list of ours names
+        # The whole exclusion stands in the genre's name.
         ("Fantasy Romance", "romance"),
+        ("Hard Science Fiction", "sci-fi"),
         ("Dark Academia", "Dark"),
+        # Spellings the maps store as one genre are one, on either side.
+        ("Sci-Fi", "science fiction setting"),
+        ("Science Fiction", "sci-fi technology"),
+        ("Humor", "humour throughout"),
+        ("Fantasy", "science fiction & fantasy mashups"),  # stored as both
     ],
 )
-def test_a_genre_and_an_exclusion_that_name_one_kind_are_told(wanted: str, exclusion: str) -> None:
-    """The genre's name in the exclusion, or the whole exclusion in the genre's name."""
+def test_a_genre_the_exclusion_is_about_is_not_moved_up(wanted: str, exclusion: str) -> None:
     assert without_avoided([wanted, "Travel"], ["gore", exclusion]) == (["Travel"], (wanted,))
 
 
 @pytest.mark.parametrize(
     ("wanted", "exclusion"),
     [
+        # A sub-kind to avoid leaves the kind alone: the reader may well want the rest of it.
+        ("Fantasy", "Urban Fantasy"),
+        ("Fantasy", "high fantasy setting"),
+        ("Mystery", "cozy mystery"),
+        ("Science Fiction", "soft science fiction"),
+        ("Horror", "body horror"),
+        # The exclusion starts with another genre, whose name is longer.
+        ("Science", "science fiction"),
+        ("Science", "science fiction setting"),
+        ("Fantasy", "fantasy romance tropes"),
+        ("Dark", "dark romance"),
+        ("Space", "space opera"),
+        # Not the genre's name.
         ("Fantasy", "phantasy elements"),
         ("War", "warm tone"),
-        ("Science Fiction", "literary fiction"),
         ("History", "historical setting"),
-        ("Epic Fantasy", "high fantasy setting"),  # a limit of the rule: neither name is in the other
+        ("Science Fiction", "literary fiction"),
         ("Fantasy", ""),
-        ("Fantasy", "奇幻"),
+        ("Fantasy", "\u5947\u5e7b"),
     ],
 )
 def test_other_genres_stay_as_they_were_given(wanted: str, exclusion: str) -> None:

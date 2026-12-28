@@ -59,6 +59,7 @@ SIGNAL = {"id": "11111111-aaaa-4aaa-8aaa-000000000001", "title": "The Quiet Sign
 HARBOUR = {"id": "11111111-aaaa-4aaa-8aaa-000000000002", "title": "Harbour of Glass", "authors": ["Ben Okoro"]}
 ANSWER = {"tropes": ["First Contact"], "styles": ["Weighty"], "session_constraints": ["high fantasy setting"]}
 SEARCHES = ("get_recommendation_candidates", "search_internal_database")
+LOOK_UP = "enrich_and_persist_work"
 
 
 # --- the harness: the real mesh and the real tools, down to the catalog search ------------------------
@@ -164,12 +165,14 @@ def test_off_the_agents_hold_the_very_functions_they_held(monkeypatch, mesh, gen
         monkeypatch.setenv(GENRE_SEARCH_SETTING, "on")
     monkeypatch.setattr(briefs, "librarians_search", lambda _fn: pytest.fail("a tool was wrapped"))
     monkeypatch.setattr(briefs, "critics_search", lambda _fn: pytest.fail("a tool was wrapped"))
+    monkeypatch.setattr(briefs, "librarians_look_up", lambda _fn: pytest.fail("a tool was wrapped"))
     agents = services.create_agent_mesh()
     suffix = "_with_genres" if genres else ""
     for agent, names in (("librarian", SEARCHES[:1]), ("critic", SEARCHES)):
         functions = {t.name: t.func.__wrapped__ for t in agents[agent].tools if hasattr(t, "func")}
         for name in names:
             assert functions[name] is getattr(server, name + suffix)
+        assert functions.get(LOOK_UP) is (server.enrich_and_persist_work if agent == "librarian" else None)
     for agent in agents.values():
         assert not agent.before_tool_callback and not agent.after_tool_callback
     assert genres or agent_tools() is AGENT_TOOLS
@@ -235,7 +238,12 @@ def test_on_the_registry_holds_the_functions_the_agents_hold(monkeypatch, mesh, 
             if spec != before:
                 assert spec.fn.__wrapped__ is before.fn  # whichever variant the other switches chose
                 wrapped.append((name, spec.name))
-    assert sorted(wrapped) == [("Critic", SEARCHES[0]), ("Critic", SEARCHES[1]), ("Librarian", SEARCHES[0])]
+    assert sorted(wrapped) == [
+        ("Critic", SEARCHES[0]),
+        ("Critic", SEARCHES[1]),
+        ("Librarian", LOOK_UP),
+        ("Librarian", SEARCHES[0]),
+    ]
     assert agent_tools(agent_brief=False) == unwrapped
 
 
@@ -342,6 +350,19 @@ def test_the_next_turn_starts_with_an_empty_brief(mesh, ran, on) -> None:
     assert turn_context.current_brief.get() is None
 
 
+def test_a_book_the_librarian_looks_up_is_listed_for_the_critic(monkeypatch, mesh, on) -> None:
+    """The real tool, down to the look-up itself."""
+    monkeypatch.setattr(server.two_phase, "enrich_fast", lambda *_args: (UUID(HARBOUR["id"]), False))
+    mesh.script("Librarian", [_call(LOOK_UP, title=HARBOUR["title"], author=HARBOUR["authors"][0]), ASK_CRITIC, DONE])
+    mesh.script("Critic", [Reply("It.", 10, 1)])
+    _run(mesh)
+    (request,) = _request_to(mesh, "Critic")
+    assert (
+        f'- "Harbour of Glass" by Ben Okoro | work_id={HARBOUR["id"]}'
+        " | looked up by title, reading history not checked\n"
+    ) in request
+
+
 def test_a_specialist_that_answers_in_prose_costs_only_its_targets(mesh, ran, on) -> None:
     """GH #279: the error the Librarian gets for a prose answer is no answer of the Analyst's."""
     mesh.script("Librarian", [ASK_ANALYST, ASK_CRITIC, DONE])
@@ -355,7 +376,7 @@ def test_a_specialist_that_answers_in_prose_costs_only_its_targets(mesh, ran, on
 def test_genre_search_moves_up_no_kind_the_reader_asked_to_avoid(monkeypatch, mesh, ran, on) -> None:
     monkeypatch.setenv(READER_PROFILE_SETTING, "on")
     monkeypatch.setenv(GENRE_SEARCH_SETTING, "on")
-    wanted = {"target_genres": ["Fantasy", "Science Fiction"]}
+    wanted = {"target_genres": ["High Fantasy", "Science Fiction"]}
     mesh.script(
         "Librarian",
         [
@@ -382,7 +403,7 @@ def test_with_the_brief_off_genres_go_to_the_search_as_asked(monkeypatch, mesh, 
     """Answer 7 comes with the brief: genre search alone is what the comparison of #334 measures."""
     monkeypatch.setenv(READER_PROFILE_SETTING, "on")
     monkeypatch.setenv(GENRE_SEARCH_SETTING, "on")
-    asked = {"target_genres": ["Fantasy"]} if genres else {}
+    asked = {"target_genres": ["High Fantasy"]} if genres else {}
     mesh.script(
         "Librarian", [_call(SEARCHES[0], target_tropes=["x"], exclude_tropes=["high fantasy setting"], **asked), DONE]
     )
@@ -401,8 +422,8 @@ def test_two_hand_overs_at_once_each_get_their_own_block(mesh, ran, on) -> None:
     _run(mesh)
     (critic,), (explorer,) = _request_to(mesh, "Critic"), _request_to(mesh, "Explorer")
     assert critic.startswith("Rank them.\n\n") and explorer.startswith("New ones.\n\n")
-    assert "work_id=" in critic and "find that one" not in critic
-    assert "work_id=" not in explorer and "find that one" in explorer
+    assert "work_id=" in critic and "only compares with" not in critic
+    assert "work_id=" not in explorer and "only compares with" in explorer
     assert all("Avoid (a book that matches one is out): high fantasy setting" in text for text in (critic, explorer))
 
 
@@ -543,17 +564,18 @@ def test_a_failure_anywhere_leaves_the_turn_as_it_is_today(monkeypatch, caplog, 
 # --- the plan and the result --------------------------------------------------------------------------------
 
 ITEM = {"work_id": SIGNAL["id"], "title": "Dragons of Ash", "authors": ["Fay Holt"], "outcome": "marked Not for me"}
+OLDER = {"work_id": HARBOUR["id"], "title": "The Tin Orchard", "authors": ["Gus Penn"], "outcome": "no response yet"}
 
 
 def test_the_plan_reads_the_note_and_the_brief_from_the_same_books(monkeypatch, on) -> None:
     reads = []
-    monkeypatch.setattr(transcript, "thread_items", lambda conversation: reads.append(conversation) or [ITEM])
+    monkeypatch.setattr(transcript, "thread_items", lambda conversation: reads.append(conversation) or [ITEM, OLDER])
     monkeypatch.setattr(
         transcript, "get_or_create_active_conversation", lambda: TurnContext(conversation_id=CONVERSATION, history=[])
     )
     plan = turn.plan_turn(USER)
-    assert reads == [CONVERSATION] and plan.offered == (ITEM,)
-    assert "Dragons of Ash" in plan.note and plan.note == transcript.build_note([ITEM])
+    assert reads == [CONVERSATION] and plan.offered == (ITEM, OLDER)
+    assert "Dragons of Ash" in plan.note and plan.note == transcript.build_note([ITEM, OLDER])
 
 
 def test_a_plan_whose_books_cannot_be_read_still_runs(monkeypatch, on) -> None:

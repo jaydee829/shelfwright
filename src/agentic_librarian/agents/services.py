@@ -346,8 +346,8 @@ class LibrarianAgent(LlmAgent):
     """The Orchestrator. Manages delegation and conversational feedback.
 
     With ``CHAT_GENRE_SEARCH`` on (GH #334) its candidate search takes genres. With
-    ``CHAT_AGENT_BRIEF`` on (GH #182) that search is noted in the turn's brief, and what the
-    specialists are asked carries the brief's facts for them."""
+    ``CHAT_AGENT_BRIEF`` on (GH #182) that search and the look-up by title are noted in the turn's
+    brief, and what the specialists are asked carries the brief's facts for them."""
 
     def __init__(self, analyst, explorer, critic):
         if switches.genre_search_on():
@@ -356,9 +356,11 @@ class LibrarianAgent(LlmAgent):
         else:
             instruction = ADK_LIBRARIAN_INSTRUCTION
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
+        look_up_tool = FunctionTool(make_async_tool(enrich_and_persist_work))
         around_tools: dict[str, Any] = {}
         if switches.agent_brief_on():
             candidates_tool = _wrapped(candidates_tool, brief.librarians_search)
+            look_up_tool = _wrapped(look_up_tool, brief.librarians_look_up)
             around_tools = {"before_tool_callback": _tell_the_helper, "after_tool_callback": _note_the_answer}
         super().__init__(
             model=(
@@ -377,7 +379,7 @@ class LibrarianAgent(LlmAgent):
                 candidates_tool,
                 FunctionTool(make_async_tool(check_reading_history)),
                 FunctionTool(make_async_tool(add_book_to_history)),
-                FunctionTool(make_async_tool(enrich_and_persist_work)),
+                look_up_tool,
                 FunctionTool(make_async_tool(update_reading_status)),
                 FunctionTool(make_async_tool(update_suggestion_status)),
                 FunctionTool(make_async_tool(present_recommendations)),

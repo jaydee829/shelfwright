@@ -110,6 +110,18 @@ def fill(result: dict | None = None, **exclusions: object) -> None:
     briefs.librarians_search(searching(result))(target_tropes=["First Contact"], **exclusions)
 
 
+def look_up(title: str, author: str, work_id: str | None) -> None:
+    """The Librarian looks a book up by its title, and gets this id. Notes it as the real tool does."""
+
+    def enrich_and_persist_work(title: str, author: str) -> str | None:
+        turn_context.note_found([{"id": None, "title": title, "authors": [author]}])
+        if work_id is not None:
+            turn_context.note_found([{"id": work_id, "title": title, "authors": [author]}])
+        return work_id
+
+    assert briefs.librarians_look_up(enrich_and_persist_work)(title, author) == work_id
+
+
 def block(agent: str, request: str = REQUEST) -> list[str]:
     """The lines of the block a helper gets; the request in front of it is checked here."""
     text = briefs.with_facts(agent, request)
@@ -147,9 +159,19 @@ def test_the_explorer_gets_the_words_what_to_avoid_and_what_not_to_suggest(turn:
         "Do not suggest these again. They were offered earlier in this chat:",
         '- "Dragons of Ash" by Fay Holt | marked Not for me, since the last reply',
         '- "The Tin Orchard" by Gus Penn | no response yet',
-        "If the text above names a book or a series, find that one, whatever these lines say:"
-        " they are for choosing between books.",
+        "If the text above asks for one particular book, or for the books of a series, find that, whatever"
+        " these lines say. A book it only compares with is not the one to find.",
     ]
+
+
+def test_a_book_the_request_only_compares_with_is_not_the_one_to_find(turn: Brief) -> None:
+    """22 of 188 recorded requests to the Explorer ask for books like a named one, which has often
+    just been offered. Both lines are about it, so they must not contradict each other."""
+    lines = block("Explorer", "books similar to Dragons of Ash by Fay Holt")
+    again = lines.index("Do not suggest these again. They were offered earlier in this chat:")
+    assert lines[again + 1].startswith('- "Dragons of Ash" by Fay Holt')
+    assert lines[-1].endswith("A book it only compares with is not the one to find.")
+    assert "names a book" not in lines[-1]
 
 
 def test_the_analyst_gets_only_the_offered_books(turn: Brief) -> None:
@@ -209,8 +231,8 @@ def test_books_looked_up_come_first_then_the_newest_search(turn: Brief) -> None:
     search = briefs.librarians_search
     search(searching(candidates(SIGNAL, HARBOUR)))(["x"])
     search(searching(candidates(HARBOUR, reread=(RECENT,))))(["y"])
-    turn_context.note_found([{**WEB, "id": None}, {"id": None, "title": "Never Written", "authors": ["Nobody"]}])
-    turn_context.note_found([WEB])
+    look_up("Never Written", "Nobody", None)
+    look_up(WEB["title"], WEB["authors"][0], WEB["id"])
     listed = [line for line in block("Critic") if "work_id=" in line]
     assert [line.split('"')[1] for line in listed] == [
         "Fresh From Orbit",
@@ -223,9 +245,36 @@ def test_books_looked_up_come_first_then_the_newest_search(turn: Brief) -> None:
 
 def test_a_book_looked_up_that_a_search_offered_keeps_what_the_search_said(turn: Brief) -> None:
     briefs.librarians_search(searching(candidates(SIGNAL)))(["x"])
-    turn_context.note_found([{**SIGNAL, "id": None}, SIGNAL])
+    look_up(SIGNAL["title"], SIGNAL["authors"][0], SIGNAL["id"])
     (line,) = (line for line in block("Critic") if "work_id=" in line)
     assert line.endswith("| new")
+
+
+@pytest.mark.parametrize("author", [RECENT["authors"][0], "Somebody Else"])
+def test_a_look_up_that_failed_does_not_list_a_book_a_search_held_back(turn: Brief, author: str) -> None:
+    """The held-back book has the title that was looked up in vain, and its author or another one."""
+    look_up(RECENT["title"], author, None)
+    briefs.librarians_search(searching(candidates(SIGNAL), found=(RECENT, SIGNAL)))(["x"])
+    listed = [line for line in block("Critic") if "work_id=" in line]
+    assert len(listed) == 1 and SIGNAL["id"] in listed[0]
+
+
+def test_a_look_up_answers_as_it_did(turn: Brief) -> None:
+    calls: list[tuple] = []
+
+    def enrich_and_persist_work(title: str, author: str, format: str = "ebook") -> str | None:  # noqa: A002
+        """Looks a book up."""
+        calls.append((title, author, format))
+        return None if title == "Never Written" else WEB["id"]
+
+    wrapped = briefs.librarians_look_up(enrich_and_persist_work)
+    assert wrapped("Fresh From Orbit", author="Eli Shaw") == WEB["id"]
+    assert wrapped("Never Written", "Nobody", "audiobook") is None
+    assert calls == [("Fresh From Orbit", "Eli Shaw", "ebook"), ("Never Written", "Nobody", "audiobook")]
+    assert turn.looked_up == [WEB["id"]]
+    assert (wrapped.__name__, inspect.getdoc(wrapped)) == ("enrich_and_persist_work", "Looks a book up.")
+    assert inspect.signature(wrapped) == inspect.signature(enrich_and_persist_work)
+    assert briefs.librarians_look_up(enrich_and_persist_work) is wrapped
 
 
 def test_an_agent_without_a_block_and_a_request_that_is_no_text_stay_as_they_are(turn: Brief) -> None:
@@ -331,6 +380,18 @@ def test_the_block_never_passes_its_limit_and_never_loses_the_avoid_line(agent: 
             assert lines[0].startswith('The reader wrote (cut short): "word word') and lines[0].endswith('word"')
 
 
+def test_an_entry_that_is_cut_says_so(turn: Brief) -> None:
+    """The end of a sentence can turn it round."""
+    long = "love stories that take over the plot and push everything else in the book aside, chapter after chapter"
+    fits, cut = "n" * 120, f"{long}, but a small romance is fine"
+    assert len(cut) > 120 and "small romance" not in cut[:120]
+    briefs.note_answer("Analyst", {"tropes": [cut, "First Contact"]})
+    briefs.librarians_search(searching(candidates()))(["x"], exclude_tropes=[fits, cut])
+    lines = block("Critic")
+    assert f"Avoid (a book that matches one is out): {fits}; {cut[:120].rstrip()} (cut short)" in lines
+    assert f"Looking for: {cut[:120].rstrip()} (cut short); First Contact" in lines
+
+
 def test_a_repeated_exclusion_is_named_once(turn: Brief) -> None:
     search = briefs.librarians_search(searching(candidates()))
     search(["x"], exclude_tropes=["Romance", "romance "], exclude_styles=["ROMANCE", "Dark"])
@@ -422,12 +483,12 @@ def test_the_wrappers_look_like_the_tool_they_wrap() -> None:
 def test_the_brief_keeps_what_each_search_ran_with(turn: Brief) -> None:
     """For the eval: a trace shows only what the model typed."""
     fill()
-    critic_call(exclude_tropes=["gore"], target_genres=["Fantasy", "History"])
+    critic_call(exclude_tropes=["gore"], target_genres=["High Fantasy", "History"])
     librarian, critic = turn.searches
     assert (librarian.agent, librarian.tool) == ("Librarian", "get_recommendation_candidates")
     assert (librarian.exclude_tropes, librarian.exclude_styles) == (("high fantasy setting",), ("Whimsical",))
     assert (critic.agent, critic.exclude_tropes) == ("Critic", ("gore", "high fantasy setting"))
-    assert (critic.exclude_styles, critic.not_moved_up) == (("Whimsical",), ("Fantasy",))
+    assert (critic.exclude_styles, critic.not_moved_up) == (("Whimsical",), ("High Fantasy",))
 
 
 # --- a kind the reader wants to avoid is not moved up (answer 7) ---------------------------------------
@@ -437,24 +498,24 @@ def test_the_brief_keeps_what_each_search_ran_with(turn: Brief) -> None:
 def test_a_wanted_genre_named_by_an_exclusion_is_not_moved_up(turn: Brief, wrap: str) -> None:
     calls: list[dict] = []
     search = getattr(briefs, wrap)(searching(candidates(), calls))
-    search(["x"], exclude_tropes=["high fantasy setting"], target_genres=["Science Fiction", "Fantasy"])
+    search(["x"], exclude_tropes=["fantasy elements"], target_genres=["Science Fiction", "Fantasy"])
     search(["x"], exclude_styles=["Fantasy"], target_genres=["Fantasy"])
-    search(["x"], exclude_tropes=["high fantasy setting"], target_genres=["Science Fiction"])
+    search(["x"], exclude_tropes=["fantasy elements"], target_genres=["Science Fiction"])
     assert [c["target_genres"] for c in calls] == [["Science Fiction"], [], ["Science Fiction"]]
     # No book is ruled out for it: what the search leaves out is what it was given.
-    assert [(c["exclude_tropes"], c["exclude_styles"]) for c in calls[:1]] == [(["high fantasy setting"], None)]
+    assert [(c["exclude_tropes"], c["exclude_styles"]) for c in calls[:1]] == [(["fantasy elements"], None)]
 
 
 def test_the_critic_moves_up_no_kind_the_librarian_searched_away_from(turn: Brief) -> None:
     fill()
-    assert critic_call(target_genres=["Fantasy", "Science Fiction"])["target_genres"] == ["Science Fiction"]
+    assert critic_call(target_genres=["High Fantasy", "Science Fiction"])["target_genres"] == ["Science Fiction"]
 
 
 def test_without_a_turn_a_kind_to_avoid_is_not_moved_up_either() -> None:
     """The rule needs nothing but the search's own arguments."""
     assert turn_context.current_brief.get() is None
-    call = critic_call(exclude_tropes=["high fantasy setting"], target_genres=["Fantasy"])
-    assert (call["target_genres"], call["exclude_tropes"]) == ([], ["high fantasy setting"])
+    call = critic_call(exclude_tropes=["fantasy elements"], target_genres=["Fantasy"])
+    assert (call["target_genres"], call["exclude_tropes"]) == ([], ["fantasy elements"])
 
 
 # --- nothing here may break a turn --------------------------------------------------------------------
