@@ -6,7 +6,7 @@ from fastapi.testclient import TestClient
 from agentic_librarian.api import auth
 from agentic_librarian.api import main as api_main
 from agentic_librarian.chat import transcript
-from agentic_librarian.chat.thread_note import build_note, compose_agent_message, date_line
+from agentic_librarian.chat.thread_note import NOTE_FOOTER, build_note, compose_agent_message, date_line
 from agentic_librarian.core import budgets
 from agentic_librarian.core import usage as usage_mod
 from agentic_librarian.core.turn_context import get_today
@@ -38,7 +38,10 @@ def client(db_url, monkeypatch):
 
     class _FakeConv:
         async def asend(self, message):
-            return f"echo:{message}"
+            # Answers the reader's words, as the Librarian does: every message has the app note in front.
+            note, _, typed = message.partition(f"{NOTE_FOOTER}\n\n")
+            assert date_line(get_today()) in note
+            return f"echo:{typed}"
 
         def close(self): ...
 
