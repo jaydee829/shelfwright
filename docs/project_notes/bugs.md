@@ -12,6 +12,18 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-28 - A year the Librarian sent as text was refused, and a book was logged as read today
+- **Issue**: `update_reading_status(year="2025")` answered "year must be between 1900 and 2026; got
+  '2025'". The review of PR #352 counted 19 calls with a year in the recorded eval runs of the made-up
+  readers: all 19 sent text and were refused, and after one of them the book was logged as read today.
+- **Root Cause**: the check took only an `int`. The declaration says integer, but ADK does not convert what
+  the model sends. `api/to_read.py` already accepted a year in text; the chat tool did not.
+- **Solution**: `_as_year` reads four digits with or without spaces round them, and a whole float. Anything
+  else is refused and logs nothing, a blank included: taken for "not given" it would log a read of today.
+- **Not changed**: `add_book_to_history` has no `year`. ADK drops an argument a tool does not have, so a
+  year sent to it by mistake is lost without a word and the read is logged as today.
+- **Prevention**: a tool checks what models send, not what its declaration asks for (`_as_limit`, `_as_year`).
+
 ### 2026-12-28 - No chat agent was told today's date
 - **Issue**: in all 15 recorded eval runs of "What new science fiction has come out this month?", made
   in December 2026, the Librarian or the Explorer asked the web about 2025. The Librarian also had
