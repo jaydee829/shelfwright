@@ -8240,6 +8240,8 @@ both hold ADR-117, so one of them moves to 118.
 - The scout's answer is in force before the owner reads it. Nothing uses the flag yet.
 - A run that is killed while it asks, or whose answer cannot be written, loses the question until a book of a
   later day or the report. A task and an operator's run that ask about one series at once both pay.
+- A question that outlasts its request (300 s) and fails before the redelivery, some 10 s later, is asked and
+  paid for again: the claim is gone by then and nothing records the attempt (Codex on #353).
 - The endpoint's five redeliveries are fewer than the queue's twelve, and an outage longer than about five
   minutes loses the task.
 - While Hardcover is down, five new series due in the same ten minutes make 25 failed attempts and page

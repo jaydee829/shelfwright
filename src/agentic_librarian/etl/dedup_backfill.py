@@ -3616,9 +3616,9 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
 # operator spots by eye, never surfaced by any detection class) becomes applyable — by writing a
 # source='operator' row into the SAME feed the #141/#143 deep-pass redirect writes into, so
 # plan_works_merge's existing works_detected_duplicates class picks it up on the next
-# --merge-works dry-run with zero new planner logic. Mirrors two_phase.enrich_deep's ON CONFLICT
-# DO NOTHING insert shape exactly (see test_detected_duplicates_upsert.py) — a re-run of the same
-# ordered pair is a no-op, not a duplicate row.
+# --merge-works dry-run with zero new planner logic. Unlike two_phase.enrich_deep's insert (ON
+# CONFLICT DO NOTHING), a pair that already has a row becomes the operator's
+# (`promote_pair_statement` says why); a re-run of the same ordered pair changes nothing.
 # --------------------------------------------------------------------------------------------
 
 
