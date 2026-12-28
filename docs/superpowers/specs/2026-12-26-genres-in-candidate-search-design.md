@@ -1,8 +1,9 @@
 # Genres in the candidate search, and the Critic's part in fit to the reader (GH #334)
 
 Design. Status: approved by the owner (2026-12-27); he answered all ten questions. Slice 1's search is
-built and merged behind a switch that is off (PR #336; see "As built"). The eval's side of slice 1 and
-all of slice 2 are not built yet. The text describes the code as it was before slice 1.
+built and merged behind a switch that is off (PR #336; see "As built"), and so is its eval's side (PR
+#338). The product side of slice 2 is built behind its own switch, off (PR #343; see "As built: slice
+2"); its eval's side is not. The text describes the code as it was before slice 1.
 
 Items marked **(owner, 2026-12-26)** are his answers and are not reopened. Items marked
 **(owner)** are his earlier words on issue #334. Items marked **(call)** are the author's
@@ -691,6 +692,28 @@ reader asked for.
 A reader-aware Critic can turn down a bad pick but cannot create a good one: today's top ten holds
 one history book. Genre search fixes the supply. Then 3 of the top ten still carry a science fiction
 or fantasy tag, and the Critic is the check on those.
+
+### As built: slice 2 (PR #343)
+
+Six points differ from the text above. ADR-115 describes the result and holds the measurements. No model
+has run with it.
+
+1. **The record is sorted.** `genres`, `tropes` and `styles` each hold two lists, `rated_low` and
+   `liked`, of the entries described above. The model compares two lists instead of two numbers for
+   every entry.
+2. **Only clear entries are listed,** by the profile's threshold, applied in code: on five books or more,
+   more on one side than on the other, two in five or more there. The rest would not decide a judgment.
+3. **A dislike also needs a low average,** half a star or more under the reader's baseline. Without that,
+   a reader who gives mostly threes and fours has their own main kind held against most of what they
+   would read next: the baseline is their own average, so whatever they read most has many books under
+   it. The threshold above has this hole wherever it is used to rule something out.
+4. **Genres alone decide, and a mixed record has a rule.** A book is set aside when one of its rated-low
+   genres has no liked book at all, or when it has more rated-low genres than liked ones. The threshold
+   on any genre would set aside 83 of 200 books of the kinds three made-up readers like; this sets
+   aside 2, and 76 of 80 of the kinds they rated low. Tropes and styles only order.
+5. **A record that does not rest on ratings lists nothing,** so a thin record cannot be used against a
+   book. The design asked for it to be read as weak.
+6. **`load_inputs` is called without its two catalog counts,** which the record does not use.
 
 ## Goals
 

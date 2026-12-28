@@ -7703,3 +7703,132 @@ rows as shipped; a unit test holds the first two):
   recorded traces of that made-up reader. The replays and the simulation were done again after an
   independent review of the PR found that the first ones left searches out. CI only: the preflight's
   statements (`test_reader_profile_db.py`). Not executed anywhere: any run with genre search on.
+
+### ADR-115: Behind `CHAT_READER_AWARE_CRITIC`, each candidate says how this reader rated the books like it, and the Critic, or the Librarian ranking alone, may set a book aside for its genres; the switch is off by default and needs `CHAT_GENRE_SEARCH` (2026-12-27)
+
+Numbering: ADR-113 is the highest on main when written; open PR #342 holds ADR-114.
+
+**Context:**
+- GH #334, slice 2 of the design (PR #335,
+  `docs/superpowers/specs/2026-12-26-genres-in-candidate-search-design.md`). The owner: "Shouldn't
+  [the Critic] be looking at suggestion from the Analyst and saying 'they don't like fantasy, don't
+  suggest that'?" The Analyst stays broad, the search only moves books, and the Critic judges.
+- Until now the Critic saw no rating but that of a single named book. ADR-113's replay showed why it
+  matters: asking for Mystery also lifts fantasy detectives for a reader who rated fantasy low.
+- The owner decided on 2026-12-27 to build this before the comparison is paid for.
+
+**Decision:**
+- **The switch.** `switches.reader_aware_critic_on()` is true only when genre search is on, which needs
+  the reader profile. Production sets none of it; `deploy.yml` is untouched.
+- **`reader_record`** (`reader_profile/record.py`) is on each candidate of
+  `get_recommendation_candidates` and in `get_work_details`. It holds `basis`, and for the book's own
+  `genres`, `tropes` and `styles` the names this reader rated clearly one way, under `rated_low` or
+  `liked`, each `{name, books, liked, rated_low}`. The counts come from the profile's own functions
+  (`ranking.rank_items`, `baseline`, `basis`), over its own `load_inputs`, read once a call.
+- **What is listed.** A name on five or more of the reader's books, with more of them on one side than
+  on the other and two in five or more there.
+  - That is the profile's threshold for a dislike, which the Analyst is told in words. Here code applies
+    it, so one rating can never be a reason.
+  - `rated_low` also needs the average rating of those books to be half a star or more under the
+    reader's baseline. **This is an addition to the design, and it matters.** The baseline is the
+    reader's own average, so whatever they read most has many books under it. By the counts alone,
+    simulated readers who rate both their kinds alike, mostly threes and fours, had a plain book of
+    their main kind set aside in 52 to 68 of 100 cases; with fives and threes only, in 60 to 81. With
+    the average: 0 and at most 1 (at most 4 for ratings spread evenly over 1 to 5).
+  - The five umbrella tags of genre search (Fiction, Young Adult and so on) are never listed.
+  - All clear genres are listed, because they decide. At most two tropes and two style tags a side are,
+    because they only help to order. A name rated unevenly or read little of is left out: it would not
+    decide anything.
+- **Readers with little to go on.** Unless `basis` is `ratings` the record is `{"basis": ...}` and no
+  list, so there is nothing to set a book aside on. Of 15 production readers 14 are in that case.
+- **The rule**, one text in both prompts (`critic_genres_reader.md`, `librarian_genres_reader.md`): a
+  book is set aside only when (a) one of its genres under `rated_low` has `liked` 0, also when it has
+  liked genres too, or (b) it has more genres under `rated_low` than under `liked`. Tropes and styles
+  never set a book aside. Never a book the reader asked for by title or kind, nor one they read before
+  and rated 4 or 5.
+- **How it is said.** In prose, one line a book after the recommendation: `Set aside: <title> -
+  <reason>`. In JSON, `CriticVerdictWithSetAside`, which is `CriticVerdict` with `set_aside:
+  [{work_id, reason}]`, and `critic_verdict_set_aside.md`. When every candidate is set aside the Critic
+  says so and the Librarian goes to the Explorer. The Librarian does not repeat the lines unless asked.
+- **The presenting tool is unchanged.** A rating is never a refusal there.
+- **A failed read costs the record only.** The books come back without it, and the log names the
+  exception's class and place, as the profile's tool does.
+- **Off means unchanged, and is tested.** Every pin from before passes without an edit: the three
+  declaration files, every prompt hash, the frozen search statements. The `CriticVerdict` schema was
+  pinned first, in a commit of its own. New: a fourth declaration file, and a test that each new prompt
+  is its original with only the stated changes.
+
+**What the rule would set aside, worked out before any model ran it.** The real record of every
+candidate in 32 recorded searches of three made-up readers (ADR-113), with genre search on, and the
+rule applied by a script. "Rated low" is a book of the kind the reader rated low; "liked" is one of the
+kind they like that is clear of it; "neither" is the rest.
+
+| Reader | Rated low | Liked | Neither |
+|---|---|---|---|
+| `book_club_rare_kind` | 31 of 31 | 0 of 56 | 0 of 8 |
+| `book_club_sff` | 37 of 41 | 2 of 45 | 0 of 4 |
+| `book_club_romantasy` | 8 of 8 | 0 of 99 | 1 of 16 |
+
+At least three books stay in every search. The alternatives, all readers together:
+
+| Rule | Rated low, of 80 | Liked, of 200 |
+|---|---|---|
+| **As built** | 76 | 2 |
+| The design's threshold on any genre, without the average | 80 | 83 |
+| The same with the average: any genre under `rated_low` | 80 | 56 |
+| A genre under `rated_low` and none under `liked` | 25 | 0 |
+| Only (b), more rated low than liked | 51 | 0 |
+| Any genre, trope or style under `rated_low` | 80 | 115 |
+| As built, without the average | 79 | 7 |
+
+- Any rated-low genre as a reason sets aside 53 of the 99 mysteries and thrillers of a reader who likes
+  fantasy detectives. The row with tropes and styles is why those only order.
+- A second check: each reader's own rated books, judged on the record without that book. The three
+  above: 72 of 72 rated low, 1 of 53 liked. `sff_omnivore`, 189 books and the least tidy: 28 of 51
+  rated low, 1 of 56 liked, 10 of 82 in between. The other made-up readers: nothing set aside.
+- **This measures the rule, not the model.** Whether a model applies it is the eval's question. The rule
+  was also chosen on the same three readers it is measured on, who were written to have one kind they
+  like and one they do not; real readers will be less clear.
+
+**Cost.**
+- Size: 3,200 to 4,300 characters a call of about ten candidates (the most, 5,260), beside about 10,000
+  of descriptions. Listing everything the reader has read would take 8,000 to 12,000.
+- Time: 9 to 17 ms of statements for the reader's books, 2 ms for ten candidates, 6 to 15 ms of
+  counting, on the local template; nine statements, whatever the number of candidates.
+  `load_inputs(catalog_counts=False)` leaves out the two counts over the catalog, which the record does
+  not use and which took four fifths of the time.
+- `get_work_details` reads the reader's books again for each book the Critic opens.
+- The new prompt text is about 2,000 characters for the Critic and 2,100 for the Librarian.
+
+**Alternatives considered:**
+- The design's flat lists of `genres`, `tropes` and `styles`. Sorting each into the two sides in code
+  spares a small model the comparison of two numbers for every entry of every book.
+- An entry for two genres together ("Fantasy with Mystery: 3 books, 3 liked"). It is the sharper
+  evidence in principle, and it did no better on the lists, for more text.
+- A finished verdict per book, worked out in code. The model would have less to get wrong. It is not
+  what was approved ("model, reading data on each candidate"), and it is the next step if the eval
+  shows the model miscounting.
+- Counting every genre the reader has read, or from two books up. Small incidental genres ("Literary",
+  four books) then set liked books aside.
+
+**Consequences / residuals (named limits):**
+- Nothing changes for readers until the three switches are set, which waits for the eval and the owner.
+- **The Analyst has the threshold without the average.** Its instruction (ADR-103) tells it, in words,
+  not to choose an entry that more books rated low than liked and about half of its books or more. A
+  reader who gives mostly threes and fours can meet that with the very kind they read most. Not changed
+  here: it is another prompt, with its own switch and its own comparison behind it.
+- **The eval does not know the switch.** Its side is a later PR. Until then a configuration cannot set
+  it, and a run with the variable in its environment would use it unrecorded.
+- **A kind the reader has read fewer than five of never counts.** The made-up `thriller_no_romance`
+  rated all four of their romances low, and a romance would not be set aside for it.
+- **Genre tags carry their errors.** *The Hot Zone*, non-fiction, is filed under Science Fiction, so it
+  is set aside for a reader who never liked science fiction. A fantasy novel filed only under
+  sub-genres the reader has read little of is not. One genre in two spellings counts twice.
+- The limits (five books, two in five, half a star) are judgment. With exactly half in place of two in
+  five, 60 of the 80 are set aside.
+- What the Librarian sets aside when it ranks alone leaves no line anywhere.
+- That the reader asked for a kind reaches the Critic only through the Librarian's words.
+- Executed locally, no database and no model: the counting, the tools on a counting stand-in for the
+  database, a scripted turn, both positions of the switch, the compiled statements. CI only: the
+  statements (`test_reader_record_db.py`). The measurements used exports of the local template and
+  read-only queries on it; the scripts are not in the repository.

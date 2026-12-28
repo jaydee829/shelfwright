@@ -688,7 +688,7 @@ This file tracks important project configuration, constants, and environment det
      A change to `LIBRARIAN_TERMS` or the Analyst's style list changes the rendered text
      without touching the file: bump `librarian` / `analyst` too.
 - **Recording**: `prompts.chat_prompt_versions()` gives `{name: PromptVersion(name, version,
-  sha256 of the rendered text, text)}` for the nine prompts as the web chat sends them; the
+  sha256 of the rendered text, text)}` for the twelve prompts as the web chat sends them; the
   eval runner records it. Chat turns themselves record no prompt version.
 - **`analyst_profile.md`** (ADR-103, GH #258) is the Analyst's text when `CHAT_READER_PROFILE`
   is on: `analyst.md` with its tool line replaced. `test_chat_prompt_files.py` fails if the two
@@ -1045,6 +1045,25 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   covers a persona's case. The six older persona files did not change, so the flag is safe
   for those runs today; but it is now always needed for them, so it no longer signals a real
   edit of an older persona file.
+
+## The reader-aware Critic (ADR-115, GH #334)
+- **Switch**: `CHAT_READER_AWARE_CRITIC=on`, which counts only with genre search on, so with all three
+  switches (`switches.reader_aware_critic_on()`). Off by default; production does not set it. The
+  command-line Claude backend ignores it.
+- **Code**: `reader_profile/record.py` (what a book's `reader_record` lists, and the limits),
+  `reader_profile/reads.load_book_tags`, `mcp.server.read_reader_records` and the two
+  `*_with_reader_record` tools, `CriticVerdictWithSetAside`.
+- **Prompts**: `critic_genres_reader.md`, `librarian_genres_reader.md`, `critic_verdict_set_aside.md`:
+  copies of `critic_genres.md`, `librarian_genres.md` and `critic_verdict.md`. A change to an original
+  goes into its copy. The rules for setting a book aside are one text in the first two; change both.
+- **Rules to keep** (`test_reader_record.py`): a reader without enough ratings gets no list; the kind a
+  reader mostly reads is not held against it for how they spread their ratings; the counts are the
+  profile's; only genres decide.
+- **Tests**: `test_reader_record*.py`, `test_reader_aware_critic_*.py` (unit),
+  `test/integration/test_reader_record_db.py` (CI). Snapshot:
+  `test/data/chat/adk_mesh_declarations_reader_aware_critic.json`.
+- **Not built yet**: the eval's side. It does not know the switch, so a run with the variable in its
+  environment would use it unrecorded.
 
 ## Genre search (ADR-112, GH #334)
 - **Switch**: `CHAT_GENRE_SEARCH=on`, which counts only with `CHAT_READER_PROFILE=on`
