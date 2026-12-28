@@ -19,6 +19,9 @@
 .step-q { font-weight: 600; color: var(--text); }
 .step-inline, .step-field { display: inline-flex; align-items: center; gap: var(--space-2); }
 .step-field { flex-wrap: wrap; }
+/* five thumb-sized stars and their label do not fit one line in a phone's card */
+.step-inline:has(.rate) { flex-wrap: wrap; row-gap: 0; }
+.step-inline .rate { margin-left: -10px; }
 .opt { font-size: var(--fs-xs); color: var(--text-muted); font-style: italic; }
 .step-error { color: var(--danger); font-weight: 600; }
 
@@ -29,13 +32,6 @@
 .finish-step .step-year { width: 6.5rem; }
 :root[data-theme="dark"] .finish-step input[type="date"] { color-scheme: dark; }
 .finish-step .btn { padding: 7px 12px; }
-
-.stars { display: inline-flex; gap: 2px; }
-.stars button {
-  background: none; border: none; padding: 2px; font-size: 1.15rem; line-height: 1;
-  color: var(--text-faint); cursor: pointer;
-}
-.stars button.on { color: var(--star); }
 
 .choices { display: inline-flex; flex-wrap: wrap; gap: var(--space-2); }
 .choice {
@@ -53,8 +49,7 @@
   .choices { display: grid; grid-template-columns: 1fr 1fr; flex-basis: 100%; }
   /* the question takes its own line; the fields line up beneath it */
   .step-q--lead { flex-basis: 100%; }
-  /* thumb-sized stars and text actions */
-  .stars button { padding: 6px; font-size: 1.35rem; }
+  /* thumb-sized text actions */
   .finish-step .link-btn { padding: 11px 4px; }
 }
 

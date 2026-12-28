@@ -353,7 +353,7 @@ def test_shifted_columns_are_every_date_and_timestamp_of_the_copied_tables() -> 
     # A new date column on any of these tables fails here until someone decides whether a
     # clone moves it.
     assert SHIFTED_COLUMNS == {
-        "reading_history": ("date_started", "date_completed"),
+        "reading_history": ("date_started", "date_completed", "rating_skipped_at"),
         "suggestions": ("suggested_at", "verdict_at"),
         "to_read": ("started_at", "resolved_at", "created_at", "updated_at"),
     }
@@ -498,5 +498,9 @@ def test_the_real_reader_copy_shifts_exactly_the_shifted_columns() -> None:
     for table, columns in SHIFTED_COLUMNS.items():
         row = by_table[table]
         for column in columns:
+            if (table, column) == ("reading_history", "rating_skipped_at"):
+                # Never read from prod (GH #334), so the copy has no skip to move.
+                assert getattr(row, column) is None
+                continue
             original = rows[table][0][column]
             assert getattr(row, column) == original + timedelta(days=3), (table, column)

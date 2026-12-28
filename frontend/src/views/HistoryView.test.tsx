@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { MemoryRouter } from 'react-router'
 import HistoryView from './HistoryView'
 import * as client from '../api/client'
 import { deferred } from '../test/deferred'
+import { withRatings } from '../test/withRatings'
 
 // The auto-mock of '../api/client' imports the real module to derive its shape,
 // which transitively loads firebase (getAuth throws without env keys under test).
@@ -15,7 +15,7 @@ function item(id: string, title: string): client.HistoryItem {
   return { id, title, authors: ['A. Uthor'], date_completed: '2024-01-01', rating: 4, format: 'ebook' }
 }
 
-const renderView = () => render(<HistoryView />, { wrapper: MemoryRouter })
+const renderView = () => render(<HistoryView />, { wrapper: withRatings() })
 
 afterEach(() => vi.clearAllMocks())
 
@@ -114,8 +114,8 @@ describe('HistoryView pagination', () => {
     renderView()
     await screen.findByText('Jhereg')
     await userEvent.click(screen.getByRole('button', { name: /actions for Jhereg/i }))
-    expect(screen.getByRole('button', { name: /^edit$/i })).toBeInTheDocument()
-    expect(screen.getByRole('button', { name: /^delete$/i })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: /^edit$/i })).toBeInTheDocument()
+    expect(screen.getByRole('menuitem', { name: /^delete$/i })).toBeInTheDocument()
   })
 
   it('confirms then deletes the row', async () => {
@@ -124,7 +124,7 @@ describe('HistoryView pagination', () => {
     renderView()
     await screen.findByText('Jhereg')
     await userEvent.click(screen.getByRole('button', { name: /actions for Jhereg/i }))
-    await userEvent.click(screen.getByRole('button', { name: /^delete$/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /^delete$/i }))
     await userEvent.click(screen.getByRole('button', { name: /delete entry/i }))
     expect(client.deleteHistory).toHaveBeenCalledWith('a0')
     await waitFor(() => expect(screen.queryByText('Jhereg')).not.toBeInTheDocument())
@@ -136,7 +136,7 @@ describe('HistoryView pagination', () => {
     renderView()
     await screen.findByText('Jhereg')
     await userEvent.click(screen.getByRole('button', { name: /actions for Jhereg/i }))
-    await userEvent.click(screen.getByRole('button', { name: /^delete$/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /^delete$/i }))
     await userEvent.click(screen.getByRole('button', { name: /delete entry/i }))
     expect(await screen.findByText(/couldn't delete that entry/i)).toBeInTheDocument()
     expect(screen.getByText('Jhereg')).toBeInTheDocument()  // row stays
@@ -147,7 +147,7 @@ describe('HistoryView pagination', () => {
     renderView()
     await screen.findByText('Jhereg')
     await userEvent.click(screen.getByRole('button', { name: /actions for Jhereg/i }))
-    await userEvent.click(screen.getByRole('button', { name: /^delete$/i }))
+    await userEvent.click(screen.getByRole('menuitem', { name: /^delete$/i }))
     await userEvent.click(screen.getByRole('button', { name: /cancel/i }))
     expect(client.deleteHistory).not.toHaveBeenCalled()
     expect(screen.getByText('Jhereg')).toBeInTheDocument()

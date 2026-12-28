@@ -1,0 +1,54 @@
+import type { HistoryItem } from '../api/client'
+
+export function plural(n: number, one: string, many = `${one}s`): string {
+  return `${n} ${n === 1 ? one : many}`
+}
+
+export function starCount(n: number): string {
+  return plural(n, 'star')
+}
+
+/** "2 ratings are not saved yet.", or "answers" when a skip is among them. */
+export function notSavedYet(stuck: { skipped: boolean }[]): string {
+  const what = stuck.some((s) => s.skipped) ? 'answer' : 'rating'
+  return `${plural(stuck.length, `${what} is`, `${what}s are`)} not saved yet.`
+}
+
+const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth']
+
+export function ordinal(n: number): string {
+  if (n >= 1 && n <= ORDINALS.length) return ORDINALS[n - 1]
+  const teen = n % 100 >= 11 && n % 100 <= 13
+  return `${n}${teen ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th')}`
+}
+
+/** "second read", for a book read more than once; null for a book read once. */
+export function readName(entry: HistoryItem): string | null {
+  if (!entry.read_number || !entry.read_count || entry.read_count < 2) return null
+  return `${ordinal(entry.read_number)} read`
+}
+
+export function capitalised(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/** The entry's name for a screen reader: two reads of one book share a title. */
+export function entryLabel(entry: HistoryItem): string {
+  const read = readName(entry)
+  return read ? `${entry.title}, ${read}` : entry.title
+}
+
+const MONTHS = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+]
+
+/** "June 2026" from YYYY-MM-DD. Read from the text: `new Date('2026-06-01')` is midnight UTC,
+ *  which is still May for a reader in the Americas. */
+export function monthYear(isoDate: string): string {
+  return `${MONTHS[Number(isoDate.slice(5, 7)) - 1]} ${isoDate.slice(0, 4)}`
+}
+
+export function articled(noun: string): string {
+  return `${/^[aeiou]/i.test(noun) ? 'an' : 'a'} ${noun}`
+}

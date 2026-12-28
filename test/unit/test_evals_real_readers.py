@@ -327,7 +327,7 @@ def test_every_reader_column_is_copied_or_deliberately_left_out() -> None:
     # A new column on these tables fails here until someone decides whether prod's value
     # may be copied into the template.
     left_out = {
-        "reading_history": {"id", "user_id", "user_notes"},
+        "reading_history": {"id", "user_id", "user_notes", "rating_skipped_at"},
         "suggestions": {"user_id", "context", "conversation_id", "turn_id"},
         "to_read": {"id", "user_id"},
     }

@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from agentic_librarian.api import main as api_main
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
 from agentic_librarian.api.main import app
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
@@ -197,6 +198,18 @@ def test_get_history_tropes_prefer_real_over_slugs(tropes, expected_names):
         assert response.status_code == 200
         data = response.json()
         assert data[0]["tropes"] == expected_names
+
+
+@pytest.mark.parametrize(("stored", "sent"), [(1, 1), (5, 5), (None, None), (0, None), (6, None), (-1, None)])
+def test_a_stored_rating_outside_the_scale_is_sent_as_no_rating(stored, sent):
+    """GH #334: an import may have stored 0. The count of unrated books and the reader profile take
+    it for no rating, so the page must not be told the book has one."""
+    row = MagicMock()
+    row.user_rating = stored
+    row.date_completed = date(2024, 1, 1)
+    row.edition.work.contributors = []
+    row.edition.work.tropes = []
+    assert api_main._history_item(row)["rating"] == sent
 
 
 def _patch_with_mock_row(json_body):

@@ -23,17 +23,17 @@
 .history-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: var(--space-3); }
 
 /* ---- history card (extends .book-card) ---- */
+.history-item { position: relative; }
 .history-row { display: flex; flex-direction: column; gap: var(--space-2); }
 
 .history-main { display: flex; flex-direction: column; gap: 2px; }
 .history-title {
   font-family: var(--font-display); font-weight: 500; font-size: var(--fs-title);
-  color: var(--text);
+  color: var(--text); padding-right: 28px; /* clear of the ⋮ */
 }
 .history-authors { color: var(--text-muted); font-size: var(--fs-sm); font-style: italic; }
 
 .history-meta { display: flex; gap: var(--space-3); align-items: center; font-size: var(--fs-sm); color: var(--text-muted); }
-.history-rating { color: var(--star); }
 .history-format { text-transform: capitalize; }
 
 /* ---- chips row ---- */
@@ -52,25 +52,76 @@
 .history-enriching { font-size: var(--fs-xs); color: var(--text-faint); font-style: italic; }
 
 /* ---- kebab action menu ---- */
-/* right offset clears the 12px book-card fore-edge decoration */
-.history-actions { position: absolute; top: var(--space-2); right: var(--space-5); }
+/* Beside the card, not in it: the card clips what overflows it, which would cut the menu off.
+   The right offset clears the card's 12px fore-edge decoration. */
+.history-actions { position: absolute; top: 0; right: 13px; }
 .kebab {
+  width: 44px; height: 44px; display: grid; place-items: center;
   background: none; border: none; font-size: 18px; line-height: 1;
-  padding: 2px 6px; cursor: pointer; color: var(--text-muted);
+  padding: 0; cursor: pointer; color: var(--text-muted);
 }
 .kebab:hover { color: var(--text); }
+.kebab:focus-visible { outline-offset: -4px; }
 .row-menu {
-  position: absolute; right: 0; top: 100%; z-index: 5;
+  position: absolute; right: 6px; top: 42px; z-index: 5;
   background: var(--surface); border: 1px solid var(--border);
   border-radius: var(--radius); box-shadow: 0 4px 12px var(--menu-shadow);
-  display: flex; flex-direction: column; min-width: 96px;
+  display: flex; flex-direction: column; min-width: 140px; overflow: hidden;
 }
 .row-menu button {
   background: none; border: none; text-align: left;
-  padding: var(--space-2) var(--space-3); cursor: pointer; color: var(--text);
+  min-height: 44px; padding: 0 var(--space-4); cursor: pointer; color: var(--text);
   font-size: var(--fs-sm);
 }
 .row-menu button:hover { background: var(--surface-2); }
+.row-menu button:focus-visible { outline-offset: -3px; }
+
+/* ---- the stars in a row, and what they say (GH #334) ---- */
+.history-meta { flex-wrap: wrap; row-gap: 0; }
+/* the 44px targets reach into the space around the row, so the card grows by only a few pixels */
+.history-meta .rate { margin: -6px 0 -6px -10px; }
+.rate-facts { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); }
+.rate-note { display: inline-flex; align-items: center; gap: 2px; min-height: 32px; color: var(--text-muted); }
+.rate-note svg { color: var(--ok); }
+.rate-note .link-btn, .rate-problem .link-btn, .rate-line .link-btn {
+  display: inline-flex; align-items: center; justify-content: center;
+  min-height: 44px; min-width: 44px; padding: 0 6px; margin: -6px 0;
+}
+.rate-problem {
+  flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2);
+  color: var(--danger); font-weight: 600; margin-top: var(--space-1);
+}
+.rate-problem .link-btn { color: var(--text); }
+@media (max-width: 599px) {
+  /* stars and Undo fit one line on a 360px phone, so the card does not grow when a rating saves */
+  .history-meta { column-gap: var(--space-1); }
+  .rate-note .link-btn { padding: 0 4px; }
+  /* kept for a screen reader; the check mark says it on a narrow row */
+  .rate-note .word { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .rate-facts { flex-basis: 100%; margin-top: var(--space-1); }
+}
+@media (min-width: 600px) { .rate-note { order: 2; } .rate-problem { order: 3; } }
+
+/* ---- the page's title row and the quiet line above the books (GH #334) ---- */
+.view-head .view-title { margin-right: auto; }
+.view-title:focus { outline: none; }
+.view-head:has(.view-title) { flex-wrap: wrap; }
+.view-title ~ .btn { min-height: 44px; }
+.rate-line {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3);
+  margin: 0 0 var(--space-3); font-size: var(--fs-sm); line-height: 1.5; color: var(--text-muted);
+}
+.rate-line p { margin: 0; flex: 1 1 18rem; text-wrap: pretty; }
+.rate-line-actions { display: flex; gap: var(--space-3); margin-left: -6px; }
+.rate-line-actions .link-btn { margin: 0; }
+.rate-line .link-btn--accent { color: var(--accent); }
+.rate-line.rate-problem { color: var(--danger); }
+.rate-line :focus-visible, .view-title ~ :focus-visible { outline-color: var(--star-edge); }
+@media (max-width: 599px) {
+  /* two buttons do not fit beside the title: they share the row below it */
+  .view-head:has(.btn + .btn) .view-title { flex-basis: 100%; }
+  .view-head:has(.btn + .btn) .btn { flex: 1 1 auto; justify-content: center; white-space: nowrap; padding-inline: 10px; }
+}
 
 /* ---- load more ---- */
 .history-load-more { display: block; margin: var(--space-4) auto 0; }

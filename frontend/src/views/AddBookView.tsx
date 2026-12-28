@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useLocation } from 'react-router'
 import { addBook } from '../api/client'
+import StarRating from '../components/StarRating'
 import './AddBookView.css'
 
 function today(): string {
@@ -17,7 +18,7 @@ export default function AddBookView() {
   const [title, setTitle] = useState(prefill.title ?? '')
   const [author, setAuthor] = useState(prefill.author ?? '')
   const [format, setFormat] = useState('ebook')
-  const [rating, setRating] = useState('')
+  const [rating, setRating] = useState<number | null>(null)
   const [notes, setNotes] = useState('')
   const [dateFinished, setDateFinished] = useState(today())
   const [busy, setBusy] = useState(false)
@@ -36,7 +37,7 @@ export default function AddBookView() {
         title: title.trim(),
         author: author.trim(),
         format,
-        rating: rating ? Number(rating) : null,
+        rating,
         notes: notes.trim() || null,
         date_completed: dateFinished || null,
       })
@@ -75,15 +76,10 @@ export default function AddBookView() {
             <option value="hardcover">hardcover</option>
           </select>
         </label>
-        <label>
-          Rating
-          <select value={rating} onChange={(e) => setRating(e.target.value)}>
-            <option value="">—</option>
-            {[1, 2, 3, 4, 5].map((n) => (
-              <option key={n} value={n}>{'★'.repeat(n)}</option>
-            ))}
-          </select>
-        </label>
+        <div className="rating-field">
+          <span aria-hidden="true">Rating</span>
+          <StarRating label="Rating" value={rating} onPick={setRating} />
+        </div>
         <label>
           Date finished
           <input type="date" value={dateFinished} onChange={(e) => setDateFinished(e.target.value)} />

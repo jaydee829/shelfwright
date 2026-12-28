@@ -28,6 +28,9 @@ vi.mock('./views/AddBookView', () => ({ default: () => <div>add-view</div> }))
 vi.mock('./views/HistoryEditView', () => ({ default: () => <div>history-edit-view</div> }))
 vi.mock('./views/ImportView', () => ({ default: () => <div>ImportView</div> }))
 vi.mock('./views/SettingsView', () => ({ default: () => <div>settings-view</div> }))
+vi.mock('./views/RateView', () => ({ default: () => <div>rate-view</div> }))
+// The shell holds the ratings being saved, which reach the API client and through it firebase.
+vi.mock('./auth/firebase', () => ({ getIdToken: vi.fn() }))
 
 import App from './App'
 
