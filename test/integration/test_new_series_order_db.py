@@ -97,7 +97,9 @@ def manager(db_url, monkeypatch):
 @pytest.fixture
 def model(manager, monkeypatch) -> Model:
     fake = Model(manager)
-    monkeypatch.setattr(tool, "_order_scout", lambda **_kwargs: SeriesOrderScout(api_key="fake", model_name=MODEL, llm=fake))
+    monkeypatch.setattr(
+        tool, "_order_scout", lambda **_kwargs: SeriesOrderScout(api_key="fake", model_name=MODEL, llm=fake)
+    )
     return fake
 
 
