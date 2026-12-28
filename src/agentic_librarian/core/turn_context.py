@@ -44,9 +44,14 @@ current_pending_moves: ContextVar[dict[UUID, int | None] | None] = ContextVar("c
 
 
 class FoundBook(NamedTuple):
-    """A catalog book a search of the running turn returned, or a title was resolved to."""
+    """A book the running turn met: one a search returned, or one looked up by its title.
 
-    work_id: str
+    `work_id` is None for a title that was looked up and got no id, or has none yet. No book can
+    be opened from that, but it says that a book of this title and author was meant, so the title
+    alone no longer means a found book by somebody else.
+    """
+
+    work_id: str | None
     title: str
     authors: tuple[str, ...]
 
@@ -101,7 +106,7 @@ def pending_moves() -> dict[UUID, int | None] | None:
 
 
 def found_books() -> list[FoundBook] | None:
-    """The books found so far in the running turn, whichever agent looked (GH #182).
+    """The books met so far in the running turn, whichever agent looked (GH #182).
 
     Returns:
         The turn's own list, to read and to append to; None outside a turn.
@@ -110,10 +115,11 @@ def found_books() -> list[FoundBook] | None:
 
 
 def note_found(rows: Iterable[Mapping]) -> None:
-    """Add what a search returned to the running turn's found books. Outside a turn, nothing.
+    """Add books to the running turn's found books. Outside a turn, nothing.
 
     Args:
-        rows: The books as the search tools return them, with `id`, `title` and `authors`.
+        rows: The books as the search tools return them, with `id`, `title` and `authors`; `id`
+            is None for a title that was looked up and has no id.
     """
     found = found_books()
     if found is not None:

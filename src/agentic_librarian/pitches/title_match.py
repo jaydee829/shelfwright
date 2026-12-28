@@ -37,7 +37,7 @@ import re
 import unicodedata
 from collections import Counter
 from collections.abc import Iterable
-from itertools import islice
+from itertools import chain, islice, permutations, product
 from typing import NamedTuple
 
 from agentic_librarian.enrichment.two_phase import _normalize
@@ -377,22 +377,42 @@ def titles_match(given: object, catalog: object) -> bool:
 #
 # Used to open a book by its title. The checks above compare a title with a book whose id came
 # along; here the title is all there is, so it is stricter: only a series label the catalog
-# title carries itself and a subtitle that names no volume may differ. A cut at a colon or at any
-# bracket, as `match_strength` makes, would take "Dune" for "Dune: House Atreides".
+# title carries itself and a subtitle that says no more than the kind of book may be left off. A
+# cut at a colon or at any bracket, as `match_strength` makes, would take "Dune" for "Dune: House
+# Atreides".
 
-_KIND_SUBTITLE = r"a (?:novel|memoir|thriller)"
-_KIND_AT_END = re.compile(rf" {_KIND_SUBTITLE}$")
-_KIND_AT_START = re.compile(rf"^{_KIND_SUBTITLE}(?: |$)")
+# ": A Novel", " - A Memoir", "(A Thriller)", at the end or with the author after it. It must be
+# set off by a mark: "How to Write a Novel" is another book than "How to Write".
+_KIND = re.compile(
+    r"(?:\s*[:,(]|\s[-–—])\s*a (?P<kind>novel|memoir|thriller)\b\)?(?=\s*(?:$|by\b|[-–—,.(]))", re.IGNORECASE
+)
 _IS_NUMBER = re.compile(rf"^{_NUMBER}$")
+
+
+def _with_and_without_kind(title: str) -> list[tuple[str, str | None]]:
+    """`title` folded, and, when it names its kind of book, folded without that and the kind."""
+    text = _compat(title)
+    out: list[tuple[str, str | None]] = [(fold_title(text), None)]
+    if (found := _KIND.search(text)) is not None:
+        out.append((fold_title(f"{text[: found.start()]} {text[found.end() :]}"), found["kind"].lower()))
+    return out
 
 
 def _is_author(words: list[str], authors: Iterable[object]) -> bool:
     """Whether `words` are all taken from the names of `authors`, each at most as often as it
-    stands there, and name somebody: an initial alone may be a volume number ("Vicious V")."""
-    names = Counter(word for author in authors for word in _fold(author, strip_article=False).split())
-    if Counter(words) - names:
+    stands there, and name somebody: an initial or a number alone may be a volume's ("Vicious V").
+    An "and" may join the names of two of them ("&" is folded to it)."""
+    names = [_fold(author, strip_article=False).split() for author in authors]
+    joins = {
+        place
+        for place in range(1, len(words) - 1)
+        if words[place] == "and"
+        and any(words[place - 1] in one and words[place + 1] in other for one, other in permutations(names, 2))
+    }
+    taken = Counter(word for place, word in enumerate(words) if place not in joins)
+    if taken - Counter(chain.from_iterable(names)):
         return False
-    return any(len(word) > 1 and not _IS_NUMBER.match(word) for word in words)
+    return any(len(word) > 1 and not _IS_NUMBER.match(word) for word in taken)
 
 
 def is_title_of(given: object, catalog: object, authors: Iterable[object] = ()) -> bool:
@@ -405,19 +425,22 @@ def is_title_of(given: object, catalog: object, authors: Iterable[object] = ()) 
         authors: The names of the people credited on the book.
 
     Returns:
-        False when anything else follows the title, whoever it may be about, and for a blank,
-        over-long or non-string title on either side.
+        False when anything else follows the title, whoever it may be about, when the two name
+        different kinds of book ("A Memoir", "A Novel"), and for a blank, over-long or non-string
+        title on either side.
     """
     if not isinstance(given, str) or not isinstance(catalog, str):
         return False
     if len(given) > MAX_TITLE_CHARS or len(catalog) > MAX_TITLE_CHARS:
         return False
-    asked, credited = fold_title(given), list(authors)
-    for title in (catalog, without_series_label(catalog)):
-        name = _KIND_AT_END.sub("", fold_title(title))
-        if not name or not f"{asked} ".startswith(f"{name} "):
+    credited = list(authors)
+    titles = [
+        name for title in (catalog, without_series_label(catalog)) if title for name in _with_and_without_kind(title)
+    ]
+    for (asked, asked_kind), (name, kind) in product(_with_and_without_kind(given), titles):
+        if not name or not f"{asked} ".startswith(f"{name} ") or (asked_kind and kind and asked_kind != kind):
             continue
-        rest = _KIND_AT_START.sub("", asked[len(name) + 1 :]).split()
+        rest = asked[len(name) + 1 :].split()
         if not rest or _is_author(rest[1:] if rest[0] == "by" else rest, credited):
             return True
     return False

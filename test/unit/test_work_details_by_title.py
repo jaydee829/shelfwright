@@ -239,14 +239,98 @@ def test_a_discovery_that_shares_a_candidates_title_makes_the_bare_title_open_no
         assert server.get_work_details("Relentless by Jack Campbell")["work_id"] == ids["campbell"]
 
 
-def test_a_title_that_did_not_resolve_is_not_a_find(catalog, ids, enriches) -> None:
-    enriches(None)
+def _enrich_fails(monkeypatch: pytest.MonkeyPatch, how: str) -> tuple[str, ...]:
+    """Make every look-up of a discovery fail in this way; returns extra arguments it needs."""
+
+    def enrich_fast(*_args: object) -> None:
+        if how == "raises":
+            raise RuntimeError("scout down")
+
+    monkeypatch.setattr(server.two_phase, "enrich_fast", enrich_fast)
+    return ("papyrus",) if how == "wrong format" else ()
+
+
+FAILURES = ("nothing found", "raises", "wrong format")
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_title_that_did_not_resolve_opens_nothing_itself(catalog, ids, monkeypatch, how) -> None:
+    """It is kept without an id: the turn knows that such a book was meant, not which one it is."""
+    extra = _enrich_fails(monkeypatch, how)
     with _turn():
-        assert server.enrich_and_persist_work("Cibola Burn", "James S. A. Corey") is None
-        assert server.enrich_and_persist_work("Cibola Burn", "James S. A. Corey", "papyrus").startswith("Error:")
-        assert turn_context.found_books() == []
+        answer = server.enrich_and_persist_work("Cibola Burn", "James S. A. Corey", *extra)
+        assert (answer or "").startswith("Error:") if extra else answer is None
+        assert turn_context.found_books() == [FoundBook(None, "Cibola Burn", ("James S. A. Corey",))]
         assert server.get_work_details("Cibola Burn") == NOT_OPENED
+        assert server.get_work_details("Cibola Burn by James S. A. Corey") == NOT_OPENED
     assert catalog.opened == []
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_web_book_looked_up_in_vain_keeps_its_title_from_opening_a_namesake(
+    catalog, ids, search_finds, monkeypatch, how
+) -> None:
+    search_finds(ids["campbell"])
+    extra = _enrich_fails(monkeypatch, how)
+    with _turn():
+        server.get_recommendation_candidates(["x"])
+        assert server.get_work_details("Relentless")["work_id"] == ids["campbell"]
+        server.enrich_and_persist_work("Relentless", "R. A. Salvatore", *extra)
+        catalog.opened.clear()
+        assert server.get_work_details("Relentless") == NOT_OPENED
+        assert server.get_work_details("Relentless by R. A. Salvatore") == NOT_OPENED
+        assert catalog.opened == []
+        assert server.get_work_details("Relentless by Jack Campbell")["work_id"] == ids["campbell"]
+    with _turn():  # it does not outlive its turn either
+        server.get_recommendation_candidates(["x"])
+        assert server.get_work_details("Relentless")["work_id"] == ids["campbell"]
+
+
+@pytest.mark.parametrize("how", FAILURES)
+def test_a_failed_look_up_of_the_found_book_itself_does_not_close_it(
+    catalog, ids, search_finds, monkeypatch, how
+) -> None:
+    search_finds(ids["campbell"])
+    extra = _enrich_fails(monkeypatch, how)
+    with _turn():
+        server.get_recommendation_candidates(["x"])
+        server.enrich_and_persist_work("Relentless", "Jack Campbell", *extra)
+        assert server.get_work_details("Relentless")["work_id"] == ids["campbell"]
+
+
+def test_a_second_try_that_resolves_opens_the_book(catalog, ids, enriches, monkeypatch) -> None:
+    _enrich_fails(monkeypatch, "raises")
+    with _turn():
+        assert server.enrich_and_persist_work("Third Game", "J. L. Barnes") is None
+        enriches(ids["gambit"])
+        assert server.enrich_and_persist_work("Third Game", "J. L. Barnes") == ids["gambit"]
+        assert server.get_work_details("Third Game")["work_id"] == ids["gambit"]
+
+
+def test_a_look_up_that_still_runs_already_counts(catalog, ids, search_finds, monkeypatch) -> None:
+    """The scouts take seconds, and the Critic can be asked in the same breath."""
+    search_finds(ids["campbell"])
+    during: list[dict] = []
+
+    def enrich_fast(*_args: object) -> tuple[UUID, bool]:
+        during.append(server.get_work_details("Relentless"))
+        return UUID(ids["koontz"]), False
+
+    monkeypatch.setattr(server.two_phase, "enrich_fast", enrich_fast)
+    with _turn():
+        server.search_internal_database(["x"])
+        assert server.enrich_and_persist_work("Relentless", "Dean Koontz") == ids["koontz"]
+        assert server.get_work_details("Relentless by Dean Koontz")["work_id"] == ids["koontz"]
+    assert during == [NOT_OPENED]
+
+
+@pytest.mark.parametrize(("title", "author"), [("", "Jack Campbell"), (None, "Jack Campbell"), ("Relentless", " ")])
+def test_a_look_up_refused_for_its_arguments_leaves_no_trace(catalog, ids, search_finds, title, author) -> None:
+    search_finds(ids["campbell"])
+    with _turn():
+        server.search_internal_database(["x"])
+        assert server.enrich_and_persist_work(title, author) is None
+        assert [book.work_id for book in turn_context.found_books()] == [ids["campbell"]]
 
 
 # --- what opens nothing ----------------------------------------------------------------------------
@@ -282,9 +366,21 @@ def test_an_id_no_book_has_opens_nothing_and_says_so(catalog, ids) -> None:
     assert catalog.opened == [unknown, unknown]
 
 
-def test_the_answer_for_a_failed_look_up_asks_for_the_id() -> None:
+def test_a_found_book_that_has_left_the_catalog_opens_nothing(catalog, ids, search_finds) -> None:
+    """Works are merged and rebuilt while readers chat."""
+    search_finds(ids["burn"])
+    with _turn():
+        server.search_internal_database(["x"])
+        del catalog.works[UUID(ids["burn"])]
+        assert server.get_work_details("Cibola Burn") == NOT_OPENED
+    assert catalog.opened == [UUID(ids["burn"])]
+
+
+def test_the_answer_for_a_failed_look_up_asks_for_the_id_and_gives_a_way_out() -> None:
+    """A book from the web has no id to send, and the Critic must not keep looking for one."""
     assert "says nothing about the book" in server._NOT_OPENED_REPLY
     assert "id exactly as a search returned it" in server._NOT_OPENED_REPLY
+    assert "do not keep trying" in server._NOT_OPENED_REPLY
 
 
 def test_a_catalog_book_that_no_search_of_this_turn_found_is_not_opened(catalog, ids, search_finds) -> None:

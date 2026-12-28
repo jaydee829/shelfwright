@@ -23,18 +23,25 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   what the catalog searches returned, whichever agent searched, and the id `enrich_and_persist_work`
   resolved a title to. `get_work_details` opens a title, alone or followed by its author, when exactly
   one of them has it (`title_match.is_title_of`), and then also returns that book's `work_id` and
-  `authors`. In a turn a look-up that opens nothing answers with an error result; outside a turn it is
-  `{}` as before. The declaration the model sees is unchanged. Replayed on the recorded look-ups: 172
-  of the 212 now name a book, each the one meant; 40 still open nothing (ids cut short or made up,
-  titles with a series number or a year behind them, books no search of the turn found).
+  `authors`. A title `enrich_and_persist_work` was asked for is noted before the look-up, without an
+  id: when that fails, the turn still knows that a book of this title and author was meant, and the
+  title alone no longer opens a namesake. In a turn a look-up that opens nothing answers with an error
+  result; outside a turn it is `{}` as before. The declaration the model sees is unchanged. Replayed on
+  the recorded look-ups: 172 of the 212 now name a book, 170 of them checked by title and author; 40
+  still open nothing (ids cut short or made up, titles with a series number or a year behind them,
+  books no search of the turn found).
 - **Why not simply the one catalog work with that title**: it repairs no more (171), and it would open
   a namesake whenever the book meant is one from the web that the catalog lacks. Two pairs of different
   books share a title among 1,186 works ("Relentless", "Insatiable"). `match_strength` is too loose
   here as well: of the 15 catalog titles with a colon, several start with the name of a series or of
   another volume, so "Mistborn" would open "Mistborn: Secret History".
-- **Residual**: a bare title still opens the found book when the Librarian means a web find of the same
-  title that it has not looked up. None of the 526 recorded web finds shares its title with another
-  author's catalog book.
+- **Residual**: a bare title still opens the found book when the Librarian means another book of that
+  title which the turn has not noted: a web find it never tried to look up, or one it knows from
+  `get_to_read_list`, `recall_pitches` or the app note. None of the 526 recorded web finds shares its
+  title with another author's catalog book. Three of the 172 open a record that mixes two books of one
+  title: "The Kingdom" (credited to Nesbø, Cussler and Blackwood) and, twice, "The Pioneers" (credited
+  to McCullough and Cooper; asked for as McCullough's, its description is Cooper's). Their ids open the
+  same records: the fault is the catalog's (#230), not the look-up's.
 - **Prevention**: a tool whose input a model copies from another model's prose must expect the prose
   form, and a failed look-up says that it failed. An empty result is an answer.
 

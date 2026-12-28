@@ -403,7 +403,9 @@ def test_a_pathological_title_is_cheap_to_strip(title):
 # Used to open a book when no id came with the title, so nothing else checks which book it is.
 
 COREY = ("James S. A. Corey",)
-KINGDOM = ("Jo Nesbø", "Narrator Of It")
+# As the catalog credits it: one record that mixes Nesbø's book with another of the same title.
+KINGDOM = ("Clive Cussler", "Grant Blackwood", "Jo Nesbø")
+OMENS = ("Neil Gaiman", "Terry Pratchett")
 
 
 @pytest.mark.parametrize(
@@ -420,6 +422,13 @@ KINGDOM = ("Jo Nesbø", "Narrator Of It")
         ("the_cornwalls_are_gone_dubois_patterson", "The Cornwalls Are Gone", ("James Patterson", "Brendan DuBois")),
         ("The Kingdom by Jo Nesbø", "The Kingdom", KINGDOM),
         ("mondays-not-coming-jackson", "Monday's Not Coming", ("Tiffany D. Jackson",)),
+        # two authors, with and without a joining word; one credit can hold both names
+        ("Good Omens by Neil Gaiman and Terry Pratchett", "Good Omens", OMENS),
+        ("Good Omens by Terry Pratchett & Neil Gaiman", "Good Omens", OMENS),
+        ("Good Omens - Gaiman and Pratchett", "Good Omens", OMENS),
+        ("Good Omens by Neil Gaiman, Terry Pratchett", "Good Omens", OMENS),
+        ("The Return by A. Ash, B. Birch and C. Cole", "The Return", ("A. Ash", "B. Birch", "C. Cole")),
+        ("Relic by Preston and Child", "Relic", ("Douglas Preston and Lincoln Child",)),
         # case, punctuation, stray spaces
         ("the BOOK that wouldnt burn", "The Book That Wouldn't Burn ", ("Mark Lawrence",)),
         ("Dear Girls - Intimate Tales", "Dear Girls: Intimate Tales", ("Ali Wong",)),
@@ -435,6 +444,10 @@ KINGDOM = ("Jo Nesbø", "Narrator Of It")
         ("First Lie Wins", "First Lie Wins: A Novel", ("Ashley Elston",)),
         ("First Lie Wins: A Novel", "First Lie Wins", ("Ashley Elston",)),
         ("First Lie Wins: A Novel by Ashley Elston", "First Lie Wins", ("Ashley Elston",)),
+        ("First Lie Wins (A Novel)", "First Lie Wins", ("Ashley Elston",)),
+        ("First Lie Wins: A Novel - Ashley Elston", "First Lie Wins: A Novel", ("Ashley Elston",)),
+        ("first-lie-wins-a-novel", "First Lie Wins: A Novel", ("Ashley Elston",)),
+        ("Legends & Lattes", "Legends & Lattes: A Novel (Legends & Lattes, #1)", ("Travis Baldree",)),
         # a title with "by" in it, and one that is a number
         ("Stand by Me", "Stand by Me", ("Judi Curtin",)),
         ("1984 by George Orwell", "1984", ("George Orwell",)),
@@ -468,9 +481,29 @@ def test_is_title_of_the_book_it_names(given, catalog, authors):
         ("Dune Messiah by Frank Herbert", "Dune", ("Frank Herbert",)),
         ("Throne of Glass Stories", "Throne of Glass", ("Sarah J. Maas",)),
         ("Now or Never", "Now", ("Antoine Laurain",)),
-        # a volume number that is also one of the author's initials
+        # a volume number that is also one of the author's initials, or a part of the name
         ("Vicious V", "Vicious", ("V. E. Schwab",)),
         ("Vicious V - V. E. Schwab", "Vicious", ("V. E. Schwab",)),
+        ("Vicious II", "Vicious", ("Henry Adams II",)),
+        # another title made of this one and a word of the author's name
+        ("Emma Jane by Austen", "Emma", ("Jane Austen",)),
+        ("Love, Grace and Hope", "Love", ("Grace Hope",)),
+        # "and" joins two credited people, nothing else
+        ("Good Omens by Neil Gaiman and", "Good Omens", OMENS),
+        ("Good Omens and Terry Pratchett", "Good Omens", OMENS),
+        ("Good Omens by Neil and Gaiman", "Good Omens", OMENS),
+        ("Good Omens by Neil Gaiman and and Terry Pratchett", "Good Omens", OMENS),
+        ("Dune by Frank Herbert and Brian Herbert", "Dune", ("Frank Herbert",)),
+        # two different kinds of book
+        ("Insatiable: A Memoir", "Insatiable: A Novel", ()),
+        ("Insatiable: A Memoir by Meg Cabot", "Insatiable: A Novel", ("Meg Cabot",)),
+        ("Insatiable: A Thriller", "Insatiable: A Novel (The Edge, #1)", ()),
+        # a title that ends in a kind: no mark sets it off, so it is no subtitle
+        ("How to Write", "How to Write a Novel", ()),
+        ("How to Write a Novel", "How to Write", ()),
+        ("how-to-write-a-novel", "How to Write", ()),
+        ("This Is Not a Memoir", "This Is Not a Novel", ("David Markson",)),
+        ("Hunger: A Novel Approach", "Hunger", ()),
         # words nobody can vouch for
         ("cold-days-dresden-14", "Cold Days", ("Jim Butcher",)),
         ("The-Captain-UUID", "The Captain", ("Will Wight",)),

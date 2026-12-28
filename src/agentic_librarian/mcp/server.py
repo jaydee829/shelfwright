@@ -107,9 +107,17 @@ def _found_by_title(given) -> UUID | None:
     """The id of the one book found in this turn whose title `given` is, alone or with its author.
 
     None when no such book or more than one was found, and outside a turn. The rest of the catalog
-    is not looked at: the caller may mean a book from the web that has the same title.
+    is not looked at: the caller may mean a book from the web that has the same title. For the same
+    reason a title looked up without getting an id counts as one more book, unless it was the found
+    book that was looked up.
     """
-    ids = {book.work_id for book in turn_context.found_books() or () if is_title_of(given, book.title, book.authors)}
+    named = [book for book in turn_context.found_books() or () if is_title_of(given, book.title, book.authors)]
+    found = [book for book in named if book.work_id]
+    for sought in (book for book in named if not book.work_id):
+        in_full = f"{sought.title} by {' and '.join(sought.authors)}"
+        if not any(is_title_of(in_full, book.title, book.authors) for book in found):
+            return None
+    ids = {book.work_id for book in found}
     return _parse_uuid(ids.pop()) if len(ids) == 1 else None
 
 
@@ -2175,6 +2183,7 @@ def get_reader_profile_with_genres() -> dict:
 _NOT_OPENED_REPLY = (
     "No book was opened, so this says nothing about the book. What you passed is neither the id of a catalog"
     " book nor the title of exactly one book found in this turn. Pass the book's id exactly as a search returned it."
+    " If it has none, say that the book could not be opened; do not keep trying."
 )
 
 
@@ -2247,6 +2256,8 @@ def enrich_and_persist_work(title: str, author: str, format: str = "ebook") -> s
     if not _valid_name(author):
         logger.warning("enrich_and_persist_work rejected invalid author %r", author)
         return None
+    # Before the look-up, so that it stands however that ends, and while it still runs.
+    turn_context.note_found([{"id": None, "title": title, "authors": [author]}])
     fmt = canonical_format(format) if format is not None and str(format).strip() else "ebook"
     if fmt is None:
         logger.warning("enrich_and_persist_work rejected unrecognised format %r", format)
