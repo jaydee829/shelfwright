@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import inspect
 import logging
+import math
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -150,6 +151,11 @@ _EXCLUDE_DEMOTE_DISTANCE = 0.35  # candidates this close to a negative rank belo
 # all 10: 0.8 leaves room for books of other genres that fit the tropes best.
 GENRE_FACTOR = 0.8
 
+# GH #334, ADR-114: the part of a list that comes from the wanted genres, if enough of their books
+# may be offered. The factor alone cannot see to it: a book that meets every style asked for is at
+# distance 0, and no factor takes another book past it.
+WANTED_SHARE = 0.5
+
 
 def _trope_rank_select(query_vector, trope_ids, pool_limit: int, exclude_work_ids=None):
     """Works ranked by their best-matching trope: cosine distance to the query vector,
@@ -194,14 +200,14 @@ def _genre_trope_rank_select(
     query_vector: Sequence[float],
     trope_ids: Collection[UUID],
     wanted_ids: Collection[UUID],
-    pool_limit: int,
+    pool_limit: int | None,
     exclude_work_ids: Collection[UUID] = (),
 ) -> Select:
     """`_trope_rank_select` with the works of the wanted genres lifted into the pool (GH #334).
 
     A wanted work is reached by any of its tropes, not only the nearest ones (``trope_ids``),
     and its score is multiplied by `GENRE_FACTOR`. Any other work is reached and scored as in
-    `_trope_rank_select`: a genre removes nothing.
+    `_trope_rank_select`: a genre removes nothing. ``pool_limit`` None returns every work reached.
 
     Returns (work id, score, raw score). The score orders. The raw score is for exclusions
     (`_apply_exclusions`) and has no factor: the best link among the nearest tropes, which is
@@ -303,6 +309,47 @@ def _fill_up(ranked: list, lifted: Collection, limit: int) -> list:
     return [wid for wid in ranked if wid in lifted or wid in taken]
 
 
+def _short_of_wanted(listed: Collection[UUID], wanted: Collection[UUID], limit: int) -> int:
+    """How many more wanted works a list of at most ``limit`` needs to hold `WANTED_SHARE`."""
+    return math.ceil(limit * WANTED_SHARE) - sum(wid in wanted for wid in listed)
+
+
+def _give_wanted_places(
+    listed: Sequence[UUID], ranked: Sequence[UUID], wanted: Collection[UUID], near_misses: Collection[UUID], limit: int
+) -> list[UUID]:
+    """Bring wanted works into a list that is short of them (GH #334, ADR-114).
+
+    Best first, each takes an empty place, or that of the lowest-ranked work that is not wanted,
+    until the list holds `WANTED_SHARE` or none is left. A near miss of an exclusion never takes
+    the place of a work clear of it: the exclusion is the reader's own word.
+
+    Args:
+        listed: The list as the scores alone make it, best first.
+        ranked: ``listed`` and every wanted work that may be offered, in the final order: works
+            clear of the exclusions before near misses.
+        wanted: The works that carry a wanted genre.
+        near_misses: The works close to an exclusion.
+        limit: How many works the list may hold.
+
+    Returns:
+        The list in the order of ``ranked``. It is never shorter than ``listed``, and the works
+        that stay keep their order.
+    """
+    already = set(listed)
+    spare = [wid for wid in ranked if wid in wanted and wid not in already]
+    chosen = list(listed)
+    for wid in spare[: _short_of_wanted(listed, wanted, limit)]:
+        if len(chosen) >= limit:
+            # There is one: while the list is short of the share, not all of a full list is wanted.
+            last = next(other for other in reversed(chosen) if other not in wanted)
+            if wid in near_misses and last not in near_misses:
+                break
+            chosen.remove(last)
+        chosen.append(wid)
+    places = set(chosen)
+    return [wid for wid in ranked if wid in places]
+
+
 def _warm_embeddings(texts: list[str]) -> None:
     """GH #123: warm the embedding LRU before the session opens so in-session
     _get_embedding calls are cache hits, not network round-trips held under a pooled
@@ -342,6 +389,24 @@ def _map_style_requests(session, embed, target_styles, exclude_styles):
     except style_reads.TagMappingError:
         logger.warning("style request could not be mapped to tags; styles left out of this search", exc_info=True)
         return None
+
+
+def _exclusion_distances(
+    session,
+    trope_vectors: Sequence[Sequence[float]],
+    styles: Sequence[style_reads.TargetMatch],
+    work_ids: Sequence[UUID],
+) -> dict[UUID, float]:
+    """Each work's distance from the nearest exclusion. A work with nothing to measure (no trope,
+    or an untagged work against a style) is absent, and is kept (fail-open)."""
+    if not work_ids:
+        return {}
+    distances: dict[UUID, float] = {}
+    for vector in trope_vectors:
+        rows = session.execute(_neg_trope_distance_select(vector, work_ids)).all()
+        distances = _merge_min(distances, dict(rows))
+    # Style exclusions: a candidate is checked against its own tags.
+    return _merge_min(distances, style_reads.exclusion_distances(session, styles, work_ids))
 
 
 @dataclass(frozen=True)
@@ -404,9 +469,14 @@ def search_catalog(
     """The search behind `search_internal_database`, which also takes genres (GH #334).
 
     Books in a wanted genre move up, and are reached even when none of their tropes is among
-    the nearest. No book is removed for its genres, and genres alone do not search. With no
+    the nearest. No book is ruled out for its genres, and genres alone do not search. With no
     genre named, or none that any book carries, every ranking statement is the one
     `search_internal_database` issues.
+
+    At least `WANTED_SHARE` of ``limit`` comes from the wanted genres, if they have enough books
+    that may be offered. Where the scores alone give them fewer places, their best other books
+    take the last ones (`_give_wanted_places`), however far those are from the targets. A list
+    that holds the share is left as it is.
 
     With an exclusion, the same search without genres is worked out too (its trope statement and
     its style cut). A book it ranks is judged on the score it has there, so a book it drops stays
@@ -443,6 +513,7 @@ def search_catalog(
         # of the limit (#125 follow-up).
         suggested = list(pitches.excluded_work_ids(session, user_id=user_id))
         genres = _genre_scope(session, asked, user_id)
+        held_back = [*suggested, *genres.recent]
 
         # `plain_scores` is the pool of the search without genres. With genres it is needed only
         # when an exclusion is given, and it keeps the recent reads: held back there too, the
@@ -453,6 +524,7 @@ def search_catalog(
         raw_scores: dict[UUID, float] = {}
 
         # 1. Trope arm — ranked into the pool.
+        trope_ids: list[UUID] = []
         if target_tropes:
             embeddings = [tm._get_embedding(t) for t in target_tropes]
             avg_vector = np.mean(embeddings, axis=0).tolist()
@@ -468,7 +540,6 @@ def search_catalog(
                 rows = session.execute(_trope_rank_select(avg_vector, trope_ids, pool_limit, suggested)).all()
                 plain_scores = _merge_min(plain_scores, dict(rows))
             if trope_ids and genres.wanted:
-                held_back = [*suggested, *genres.recent]
                 rows = session.execute(
                     _genre_trope_rank_select(avg_vector, trope_ids, genres.wanted, pool_limit, held_back)
                 ).all()
@@ -479,6 +550,7 @@ def search_catalog(
         # styles its tags carry, as a distance on the trope arm's scale (style_vocab/reads.py).
         # An untagged work has no style and takes no part in this arm.
         tag_requests = None
+        cut_by_style: list[tuple[UUID, float, float]] = []
         if target_styles or exclude_styles:
             tag_requests = _map_style_requests(session, _embed_style, target_styles, exclude_styles)
         if tag_requests is not None and tag_requests[0]:
@@ -494,6 +566,7 @@ def search_catalog(
                 )
                 lifted_scores = _merge_min(lifted_scores, {wid: score for wid, _raw, score in ranked.lifted})
                 raw_scores = _merge_min(raw_scores, {wid: raw for wid, raw, _score in ranked.lifted})
+                cut_by_style = ranked.cut_wanted
                 if plain_needed:
                     plain_scores = _merge_min(plain_scores, dict(ranked.today))
             else:
@@ -516,28 +589,49 @@ def search_catalog(
             return CatalogSearch(rows=[], unknown_genres=genres.unknown)
 
         # 3. Negative targets: best distance from each candidate to each exclusion.
-        candidate_ids = list(pos_scores)
-        neg_scores: dict[UUID, float] = {}
-        for text in exclude_tropes or []:
-            vec = tm._get_embedding(text)
-            neg_scores = _merge_min(
-                neg_scores, dict(session.execute(_neg_trope_distance_select(vec, candidate_ids)).all())
-            )
-        # Style exclusions: a candidate is checked against its own tags. An untagged candidate
-        # has no measured distance and is kept (fail-open, as for a work with no tropes).
-        if tag_requests is not None and exclude_styles:
-            neg_scores = _merge_min(
-                neg_scores, style_reads.exclusion_distances(session, tag_requests[1], candidate_ids)
-            )
+        avoided_tropes = [tm._get_embedding(text) for text in exclude_tropes or []]
+        avoided_styles = tag_requests[1] if tag_requests is not None else []
+        neg_scores = _exclusion_distances(session, avoided_tropes, avoided_styles, list(pos_scores))
 
         ranked_ids = _apply_exclusions(pos_scores, neg_scores, order_scores, genres.wanted)
         if genres.wanted:
             ranked_ids = _fill_up(ranked_ids, raw_scores, limit)
         ordered_ids = ranked_ids[:limit]
+
+        # 4. The wanted genres' share. The books for it are often in the pool already, but each arm
+        # cut that before the share was known: for a rare genre, or styles alone, it can hold too few.
+        # So what the cuts left out is read as well. A list that holds the share never comes this
+        # far, and costs nothing more.
+        if genres.wanted and _short_of_wanted(ordered_ids, genres.wanted, limit) > 0:
+            all_scores = _merge_min(lifted_scores, {wid: score for wid, _raw, score in cut_by_style})
+            all_raw = _merge_min(raw_scores, {wid: raw for wid, raw, _score in cut_by_style})
+            if trope_ids:
+                rows = session.execute(
+                    _genre_trope_rank_select(avg_vector, trope_ids, genres.wanted, None, held_back)
+                ).all()
+                all_scores = _merge_min(all_scores, {wid: score for wid, score, _raw in rows})
+                all_raw = _merge_min(all_raw, {wid: raw for wid, _score, raw in rows})
+            # A listed book keeps the score it is listed on, and so its place among the others.
+            order_scores = {wid: score for wid, score in all_scores.items() if wid in genres.wanted} | {
+                wid: order_scores[wid] for wid in ordered_ids
+            }
+            # A book already judged against the exclusions keeps the score it was judged on: over both
+            # whole arms it can have a better one than the search without genres drops it on.
+            judged = all_raw | pos_scores
+            unmeasured = [wid for wid in order_scores if wid not in pos_scores]
+            neg_scores = _merge_min(
+                neg_scores, _exclusion_distances(session, avoided_tropes, avoided_styles, unmeasured)
+            )
+            ranked_ids = _apply_exclusions(
+                {wid: judged[wid] for wid in order_scores}, neg_scores, order_scores, genres.wanted
+            )
+            near_misses = {wid for wid, distance in neg_scores.items() if distance <= _EXCLUDE_DEMOTE_DISTANCE}
+            ordered_ids = _give_wanted_places(ordered_ids, ranked_ids, genres.wanted, near_misses, limit)
+
         if not ordered_ids:
             return CatalogSearch(rows=[], unknown_genres=genres.unknown)
 
-        # 4. Final retrieval; restore the ranked order.
+        # 5. Final retrieval; restore the ranked order.
         works = (
             session.query(Work)
             .options(

@@ -258,6 +258,25 @@ def test_exclusions_are_judged_on_one_score_and_the_order_on_another() -> None:
     assert server._apply_exclusions(judged, near, order) == ["a", "c", "d"]
 
 
+@pytest.mark.parametrize("genres", [None, ["History"]], ids=["no genres", "genres"])
+@pytest.mark.parametrize("avoided", [["gore", "war"], ["war", "gore"]], ids=" then ".join)
+def test_every_stated_exclusion_counts_whichever_is_named_first(
+    monkeypatch: pytest.MonkeyPatch, avoided: list[str], genres: list[str] | None
+) -> None:
+    """A carries what one exclusion names, B what the other does, C is near one, D clear of both."""
+    catalog = LinkedCatalog(
+        carries=[(D, "history")],
+        links={A: [(1, 1.0)], B: [(2, 1.0)], C: [(3, 1.0)], D: [(4, 1.0)]},
+        to_target={1: 0.10, 2: 0.11, 3: 0.12, 4: 0.20},
+        to_exclusion={"gore": {1: 0.0, 2: 0.9, 3: 0.9, 4: 0.9}, "war": {1: 0.9, 2: 0.0, 3: 0.3, 4: 0.9}},
+        near_count=4,
+    )
+    install(monkeypatch, catalog)
+
+    assert _ids(_search(target_genres=genres)) == [A, B, C, D]
+    assert _ids(_search(target_genres=genres, exclude_tropes=avoided)) == [D, C]
+
+
 # --- a book today's search drops for a stated exclusion stays dropped ------------------------------------
 
 
@@ -349,9 +368,11 @@ def test_a_trope_candidate_of_today_is_not_saved_by_the_places_recent_reads_leav
     judged = _spy(monkeypatch)
     _search(**arguments)
     assert judged[-1].scores[F] == pytest.approx(0.80) and F not in judged[-1].kept
-    _search(**arguments, target_genres=["History"])
-    assert judged[-1].order[F] == pytest.approx(0.5)
-    assert judged[-1].scores[F] == pytest.approx(0.80) and F not in judged[-1].kept
+    judged.clear()
+    found = _ids(_search(**arguments, target_genres=["History"]))
+    assert judged[0].order[F] == pytest.approx(0.5)
+    assert judged[0].scores[F] == pytest.approx(0.80) and F not in judged[0].kept
+    assert F not in found
 
 
 # --- an exclusion that falls on the wanted books: the others fill the places left ---------------------------------
@@ -517,14 +538,17 @@ def test_on_generated_catalogs_everything_today_drops_for_an_exclusion_is_absent
         for targets in TARGETS:
             judged.clear()
             _search(limit=2, **STATED, **targets)
-            _search(limit=2, **STATED, **targets, target_genres=["History"])
+            found = _ids(_search(limit=2, **STATED, **targets, target_genres=["History"]))
             if len(judged) < 2:
                 continue
-            today, genres = judged
-            assert not today.dropped & set(genres.kept), (seed, targets)
-            # A candidate of today keeps today's score whatever the genres opened.
-            shared = today.scores.keys() & genres.scores.keys()
-            assert {w: genres.scores[w] for w in shared} == {w: today.scores[w] for w in shared}, (seed, targets)
+            # The second pass, where there is one, is over the books that make up the wanted share.
+            today, genres, *_share = judged
+            assert not today.dropped & set(found), (seed, targets)
+            for searched in judged[1:]:
+                assert not today.dropped & set(searched.kept), (seed, targets)
+                # A candidate of today keeps today's score whatever the genres opened.
+                shared = today.scores.keys() & searched.scores.keys()
+                assert {w: searched.scores[w] for w in shared} == {w: today.scores[w] for w in shared}, (seed, targets)
             dropped_in_all += len(today.dropped - recent)
             wanted_dropped += len(today.dropped & wanted & genres.scores.keys())
     # Not a vacuous pass: the sample is full of the books the rule is about.

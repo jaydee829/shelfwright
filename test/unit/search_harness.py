@@ -110,13 +110,13 @@ class Bound:
         near: The nearest tropes.
         wanted: The works that carry a wanted genre; empty without genres.
         held: The works that may not be returned.
-        limit: How many rows it may return.
+        limit: How many rows it may return; None for all of them.
     """
 
     near: frozenset[str]
     wanted: frozenset[str]
     held: frozenset[str]
-    limit: int
+    limit: int | None
 
 
 @dataclass
@@ -195,17 +195,18 @@ def compiled(statement: object) -> Statement:
     return Statement(str(text), {name: _plain(value) for name, value in text.params.items()})
 
 
-def _bound(statement: Statement) -> Bound:
-    def ids(pattern: str) -> frozenset[str]:
-        found = re.search(pattern + r" \(__\[POSTCOMPILE_(\w+)\]\)", statement.sql)
-        return frozenset(statement.params[found[1]]) if found else frozenset()
+def _ids_in(statement: Statement, pattern: str) -> frozenset[str]:
+    found = re.search(pattern + r" \(__\[POSTCOMPILE_(\w+)\]\)", statement.sql)
+    return frozenset(statement.params[found[1]]) if found else frozenset()
 
+
+def _bound(statement: Statement) -> Bound:
     limit = re.search(r"LIMIT %\((\w+)\)s", statement.sql)
     return Bound(
-        near=ids(r"work_tropes\.trope_id IN"),
-        wanted=ids(r"work_tropes\.work_id IN"),
-        held=ids(r"work_tropes\.work_id NOT IN"),
-        limit=statement.params[limit[1]],
+        near=_ids_in(statement, r"work_tropes\.trope_id IN"),
+        wanted=_ids_in(statement, r"work_tropes\.work_id IN"),
+        held=_ids_in(statement, r"work_tropes\.work_id NOT IN"),
+        limit=statement.params[limit[1]] if limit else None,
     )
 
 
@@ -262,7 +263,10 @@ class SearchHarness:
             return _result(["work_id", "score"], catalog.trope_rows(_bound(statement)))
         if "FROM work_tropes" in sql:
             text = next(t for t, v in VECTORS.items() if v in statement.params.values())
-            return _result(["work_id", "distance"], catalog.exclusion_rows(text))
+            asked = _ids_in(statement, r"work_tropes\.work_id IN")
+            return _result(
+                ["work_id", "distance"], [row for row in catalog.exclusion_rows(text) if str(row[0]) in asked]
+            )
         if "FROM tropes" in sql:
             return _result(["id"], [(trope_id(n),) for n in catalog.nearest()])
         if "FROM works" in sql:

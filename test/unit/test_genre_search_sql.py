@@ -80,6 +80,15 @@ def test_the_trope_statement_reaches_every_trope_of_a_wanted_work_and_holds_back
     assert params[where[4]] == 30
 
 
+def test_without_a_pool_limit_the_trope_statement_is_the_same_but_for_the_limit() -> None:
+    """What reads the wanted books past the pool (ADR-114): the same scores, the same order."""
+    cut = compiled(server._genre_trope_rank_select(VEC, NEAR, WANTED, 30, HELD))
+    whole = compiled(server._genre_trope_rank_select(VEC, NEAR, WANTED, None, HELD))
+    text, limit = re.fullmatch(r"(.*?)\s*LIMIT %\((\w+)\)s", cut.sql, re.DOTALL).groups()
+    assert whole.sql.rstrip() == text
+    assert whole.params == {name: value for name, value in cut.params.items() if name != limit}
+
+
 def test_the_trope_statement_names_no_held_back_work_when_there_is_none() -> None:
     assert "NOT IN" not in _flat(server._genre_trope_rank_select(VEC, NEAR, WANTED, 30, []))
 
@@ -93,5 +102,5 @@ def test_the_latest_read_of_each_work_is_read_for_one_reader() -> None:
     assert sql.endswith("GROUP BY editions.work_id")
 
 
-def test_the_factor_is_the_one_the_design_measured() -> None:
-    assert server.GENRE_FACTOR == 0.8
+def test_the_factor_and_the_share_are_the_ones_the_owner_approved() -> None:
+    assert (server.GENRE_FACTOR, server.WANTED_SHARE) == (0.8, 0.5)

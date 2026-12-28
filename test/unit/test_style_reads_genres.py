@@ -64,6 +64,19 @@ def test_the_cut_is_made_after_the_lift(monkeypatch: pytest.MonkeyPatch) -> None
     assert [row[0] for row in _rank(monkeypatch, limit=2, wanted=[ALSO_ONE]).lifted] == [BOTH, ALSO_ONE]
 
 
+def test_the_wanted_works_the_cut_leaves_out_are_kept_apart_in_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    rank = _rank(monkeypatch, limit=1, wanted=[ALSO_ONE, WEAK])
+    assert [row[0] for row in rank.lifted] == [BOTH]
+    # ONE is cut too and is not wanted; the two wanted ones keep their raw distance and score.
+    assert rank.cut_wanted == [
+        (ALSO_ONE, 0.5, pytest.approx(0.4)),
+        (WEAK, pytest.approx(0.7), pytest.approx(0.56)),
+    ]
+    assert _rank(monkeypatch, wanted=[ALSO_ONE, WEAK]).cut_wanted == []
+    assert _rank(monkeypatch, limit=1, wanted=[ALSO_ONE, WEAK], recent=[WEAK]).cut_wanted == rank.cut_wanted[:1]
+    assert _rank(monkeypatch, limit=1, wanted=[ALSO_ONE, WEAK], held=[ALSO_ONE]).cut_wanted == rank.cut_wanted[1:]
+
+
 def test_todays_cut_is_the_unlifted_ranking_and_keeps_the_recent_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without the recent reads in it, their places would go to books today's search never
     ranks here, and a stated exclusion could be judged on a score today's search does not have."""
