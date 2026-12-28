@@ -415,3 +415,71 @@ def style_scout(
         except Exception:  # noqa: BLE001 - what is left stays unscouted for the re-scout tool
             logger.exception("style scout re-enqueue failed for work %s", work_id)
     return {**base, "status": "done", "requeued": requeued, **summary.to_dict()}
+
+
+# A series-order task comes back when a source or the scout failed, when it found a claim that
+# may be its own dead run's, or when it crashed or outran the request. Five redeliveries, for
+# the edition fill's reasons above; and at the queue's 10 s minimum backoff they span 310 s, so
+# the last one comes after the lease of a claim left by the first (order.CLAIM_LEASE_SECONDS;
+# pinned in test_new_series_order.py). Each run of an outage costs one Hardcover request, or
+# one request and a failed model call.
+SERIES_ORDER_GIVE_UP_AFTER_RETRIES = 5
+
+
+@router.post("/internal/series-order/{series_id}")
+def series_order(
+    series_id: UUID,
+    authorization: str | None = Header(None),  # noqa: B008
+    x_cloudtasks_taskretrycount: str | None = Header(None),  # noqa: B008
+    user_id: UUID | None = Query(None),  # noqa: B008
+):
+    """Whether a new series' order matters (GH #300; enrichment/new_series_order.py). Same OIDC
+    gate as /internal/enrich. 200 for everything a redelivery would not change; 503 for what it
+    could, until the last run allowed, which answers 200 `gave_up` with the reason. A series
+    given up stays "order matters" with no answer, and the order report asks about it."""
+    _require_queue_caller(authorization)
+    from agentic_librarian.enrichment import new_series_order, tasks
+
+    base = {"series_id": str(series_id)}
+    try:
+        retry_count = int(x_cloudtasks_taskretrycount) if x_cloudtasks_taskretrycount is not None else 0
+    except ValueError:
+        retry_count = 0
+    if retry_count > SERIES_ORDER_GIVE_UP_AFTER_RETRIES:
+        logger.warning("series order gave up after %d redeliveries: series_id=%s", retry_count, series_id)
+        search_log.log_series_order(series_id=series_id, status="gave_up")
+        return {**base, "status": "gave_up"}
+
+    # Before the budget: the books of one new series each queue a task, and those with nothing
+    # left to ask must not each be put off to tomorrow.
+    nothing_to_ask = new_series_order.settled(series_id, db_manager=two_phase.db_manager)
+    if nothing_to_ask is not None:
+        return {**base, "status": nothing_to_ask}
+    allowed, why = budgets.enrichment_allowed(user_id)
+    if not allowed:
+        when = budgets.next_utc_day_start_with_jitter()
+        try:
+            deferred = tasks.enqueue_series_order(
+                str(series_id), user_id=str(user_id) if user_id is not None else None, schedule_time=when
+            )
+        except Exception:  # noqa: BLE001 - deferral is best-effort; the order report is the backstop
+            logger.exception("series order deferral failed for series %s", series_id)
+            deferred = False
+        if not deferred:
+            logger.warning("over budget and could not defer the order of series %s (%s)", series_id, why)
+            return {**base, "status": "deferred_enqueue_failed"}
+        return {**base, "status": "deferred", "until": when.isoformat()}
+
+    ctx = as_user(user_id) if user_id is not None else contextlib.nullcontext()
+    with ctx:
+        outcome = new_series_order.decide(series_id, db_manager=two_phase.db_manager, redelivered=retry_count > 0)
+    status, reason = outcome.status, outcome.reason
+    last_run = retry_count >= SERIES_ORDER_GIVE_UP_AFTER_RETRIES
+    if outcome.retry and last_run:
+        status, reason = "gave_up", outcome.status
+        logger.warning("series order gave up after %d redeliveries (%s): series_id=%s", retry_count, reason, series_id)
+    search_log.log_series_order(series_id=series_id, status=status, reason=reason)
+    answer = {**base, "status": status, **({"reason": reason} if reason is not None else {})}
+    if outcome.retry and not last_run:
+        raise HTTPException(status_code=503, detail=answer)
+    return answer

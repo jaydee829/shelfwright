@@ -493,6 +493,19 @@ def _request_style_scout(work_id: UUID) -> None:
         logger.exception("style scout request failed for work %s", work_id)
 
 
+def _request_series_order(work_id: UUID) -> None:
+    """GH #300: after a new book is stored, queue the order question of each of its series that
+    has no answer yet (a task of its own; enrichment/new_series_order.py). Called with NO
+    session open, once the series rows are committed, and it never raises: the book is saved.
+    Nothing is asked here: this pass runs inside chat turns."""
+    try:
+        from agentic_librarian.enrichment import new_series_order
+
+        new_series_order.request_for_work(work_id, db_manager=db_manager, user_id=current_user_id.get())
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.exception("series order request failed for work %s", work_id)
+
+
 def _warm_embeddings(row: dict) -> None:
     """GH #123: warm the embedding LRU with every text the persist will standardize, so no
     network embed happens inside the write session (the pool's 5+2 sizing depends on it).
@@ -575,7 +588,8 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
 
     GH #300: a NEW work's series links are decided between the scouts and the write session
     (`_plan_series`) and stored by persist. A lookup that finds an existing work stores none:
-    existing works get theirs from the backfill."""
+    existing works get theirs from the backfill. Once the new work is committed, the order
+    question of its series is queued (`_request_series_order`)."""
     # GH #81: raises before any session or scout call; nothing is looked up or written.
     fmt = require_format(fmt or "ebook")
 
@@ -631,7 +645,11 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
             work.metadata_source = web_fallback.WEB_SEARCH
         session.flush()
         web_fallback.mark(session, search_id, search_outcome, work.id)
-        return work.id, True
+        work_id = work.id  # a scalar, captured before close (detached-instance rule)
+    # Below the `with`: the series rows are committed and no session is open.
+    if row.get("work_series"):
+        _request_series_order(work_id)
+    return work_id, True
 
 
 def _resolve_active_pick(session, *, work_id: UUID, user_id: UUID) -> bool:
