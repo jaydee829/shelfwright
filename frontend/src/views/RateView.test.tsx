@@ -311,6 +311,22 @@ describe('the rating screen: saves that fail', () => {
     expect(skips()).toEqual(['c', 'c'])
   })
 
+  it('counts again in History when the last rating lands while History is loading', async () => {
+    const [save, rows] = [deferred<client.HistoryItem>(), deferred<client.HistoryItem[]>()]
+    vi.mocked(client.updateHistory).mockReturnValueOnce(save.promise)
+    vi.mocked(client.getHistory).mockReturnValueOnce(rows.promise)
+    vi.mocked(client.getRatingCounts)
+      .mockResolvedValueOnce({ rated: 0, unrated: 9, skipped: 0 }) // asked before the rating landed
+      .mockResolvedValue({ rated: 1, unrated: 8, skipped: 0 })
+    await open()
+    fireEvent.click(star(4))
+    fireEvent.click(button('Done'))
+    await act(async () => save.resolve(saltglass))
+    await act(async () => rows.resolve([ashfall]))
+    await pass()
+    expect(screen.getByText('You rated 1 book. 8 are left to rate.')).toBeInTheDocument()
+  })
+
   it('takes the unsaved ratings along to History, where they can be tried again', async () => {
     vi.mocked(client.updateHistory).mockRejectedValueOnce(offline())
     // The server still counts the book whose rating it has not got; to the reader it is done.

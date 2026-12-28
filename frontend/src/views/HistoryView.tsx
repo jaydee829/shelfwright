@@ -45,6 +45,8 @@ interface Shelf {
   reading: ToReadEntry[]
   /** How many books have no rating (GH #334); null while it is not known. */
   counts: RatingCounts | null
+  /** `store.saves` when the counts were asked for: a later save has changed them. */
+  countedAt: number
 }
 
 /** In-progress books are an addition to this page, not what it is for: if that call fails
@@ -75,8 +77,9 @@ async function loadRows(store: RatingStore, ...page: Parameters<typeof getHistor
 }
 
 async function loadFirstPage(store: RatingStore): Promise<Shelf> {
+  const countedAt = store.saves
   const [page, reading, counts] = await Promise.all([loadRows(store, PAGE_SIZE, 0), loadReading(), loadCounts()])
-  return { items: page, hasMore: page.length === PAGE_SIZE, reading, counts }
+  return { items: page, hasMore: page.length === PAGE_SIZE, reading, counts, countedAt }
 }
 
 /** The history row for a book just finished, built from the finish response. */
@@ -206,6 +209,11 @@ export default function HistoryView() {
       void recount()
     })
   }, [store, recount])
+  // A save that landed while the page was loading: there was no page yet to count again for.
+  const countedAt = shelf.data?.countedAt
+  useEffect(() => {
+    if (countedAt !== undefined && countedAt !== store.saves) void recount()
+  }, [countedAt, store, recount])
 
   // "Saved" belongs to the rating just given on this page, not to one given before leaving it.
   useEffect(() => store.forgetLast(), [store])
