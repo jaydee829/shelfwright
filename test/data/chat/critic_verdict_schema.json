@@ -1,0 +1,41 @@
+{
+  "$defs": {
+    "CriticPick": {
+      "properties": {
+        "justification": {
+          "default": "",
+          "description": "One or two sentences on why this book fits the reader. About this book only: no other titles.",
+          "title": "Justification",
+          "type": "string"
+        },
+        "work_id": {
+          "default": "",
+          "description": "Catalog work id (UUID) of one recommended book, exactly as the tools returned it.",
+          "title": "Work Id",
+          "type": "string"
+        }
+      },
+      "title": "CriticPick",
+      "type": "object"
+    }
+  },
+  "description": "The one-shot Critic's answer: the reply the user reads, plus each pick on its own (GH #128).",
+  "properties": {
+    "picks": {
+      "description": "One entry per recommended book, in ranked order.",
+      "items": {
+        "$ref": "#/$defs/CriticPick"
+      },
+      "title": "Picks",
+      "type": "array"
+    },
+    "recommendation": {
+      "default": "",
+      "description": "The complete recommendation text shown to the user.",
+      "title": "Recommendation",
+      "type": "string"
+    }
+  },
+  "title": "CriticVerdict",
+  "type": "object"
+}

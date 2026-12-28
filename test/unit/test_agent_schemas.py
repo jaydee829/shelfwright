@@ -1,4 +1,20 @@
-from agentic_librarian.agents.schemas import Discoveries, Targets, TargetsWithGenres
+import json
+from pathlib import Path
+
+from agentic_librarian.agents.schemas import CriticVerdict, Discoveries, Targets, TargetsWithGenres
+
+# The schema ADK sends with the one-shot Critic's request, and with the web chat's when
+# CHAT_CRITIC_VERDICT is on, as main had it at efdb983. It changes only when that answer is
+# changed on purpose.
+CRITIC_VERDICT_SCHEMA = Path(__file__).resolve().parents[1] / "data" / "chat" / "critic_verdict_schema.json"
+
+
+def test_the_critics_verdict_schema_is_the_pinned_one():
+    schema = CriticVerdict.model_json_schema()
+    assert schema == json.loads(CRITIC_VERDICT_SCHEMA.read_text(encoding="utf-8"))
+    # Equal as dicts could still differ in order, which the model reads.
+    assert list(schema["properties"]) == ["recommendation", "picks"]
+    assert list(schema["$defs"]["CriticPick"]["properties"]) == ["work_id", "justification"]
 
 
 def test_targets_schema_validates():
