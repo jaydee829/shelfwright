@@ -53,7 +53,8 @@ This file tracks work history and ticket references.
   would have refused 18% of the recorded picks of the made-up readers.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/300
 - **Notes**: Left to the redesign (`2026-12-28-agent-jobs-design.md`): the candidate search and the agents'
-  tools. Next is the eval's side, in a PR of its own: the switch, the scorer and the cases.
+  tools. Next is the eval's side, in a PR of its own: the switch, the scorer and the cases. Before it is
+  switched on: volumes without a series link are linked in production, and PR #353 is deployed (ADR-118).
 
 ### 2026-12-24 - GH #300: store a book's series and its position (slice 1, first PR)
 - **Status**: PR open; the prod migration (`e1f2a3b4c5d6`) and the merge each wait for the owner.

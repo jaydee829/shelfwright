@@ -8019,24 +8019,42 @@ Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-1
   ruled 13 umbrella series "order matters" whose parts are ordered too. The smallest alone would send the
   model to the first book of a part, which the umbrella refuses in turn.
 - **No going round in a circle.** Every message ends in a way on that does not need the next volume: "a
-  different book". A next volume the catalog lacks is to be looked up, and given up on if it is not found.
-  One that is held back itself (two numberings of the same books) is named and not suggested.
-- **The reader's word against the history.** The message says "by their reading history", and that a reader
-  who has read further is to be offered to have those books logged. It does not tell the model to log them:
-  that would make a history write a way past the refusal.
+  different book". A next volume that is held back itself (two numberings of the same books) is named and
+  not suggested.
+- **The message says no more than the links show.** The reader's place is "what we can place of their
+  reading history", and a place without a book is "no book is recorded at that place", which may be a missing
+  book or a missing link. What it tells the model:
+
+| What code knows of the next volume | The model is told |
+|---|---|
+| A book is linked there | Its title and id: present it, or a different book |
+| None is, and the reader has finished no unlinked book of the author | To look the volume up and present it, or a different book |
+| None is, and the reader has finished books of the author that have no series link | Those titles (the last three), one of which may be it. If it is: not to present it, but to tell the reader which volume comes after it and that they can write its title to see it |
+| A book is linked there, and the reader has finished another copy of it | The same, with that title |
+
+  - The finished books are a hint and never a read. They move no reader forward and lift nothing; only the
+    title written by the reader does.
+  - A reader who says they have read further is to be offered to have those books logged. The model is not
+    told to log them: that would make a history write a way past the refusal.
 - **The switch.** `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. On,
   the Librarian holds another function under the same tool name, as genre search does: the same body with
   the rule on. Its description is the old one with a paragraph added, which gives the reason's name, what
   the message holds, what lifts it, and that a reply or a reason may mention a later volume. No instruction
   file, parameter or other tool differs, in any position of the other switches.
 - **Cost:** one more statement for a presenting call, whatever the number of books, inside the session the
-  tool already holds. For a later volume sent with `reader_asked`, also the conversation (once a call) and
-  that book's sibling titles, as `already_read` reads them. Off, nothing more.
+  tool already holds, and a second when no book is linked to the next volume of a book it holds back. For a
+  later volume sent with `reader_asked`, also the conversation (once a call) and that book's sibling titles,
+  as `already_read` reads them. Off, nothing more.
+- **The first statement reads the series of the books, and the other series of every book in those.** So all
+  that decides about a next volume is there, and the answer about a book does not depend on which others are
+  asked about with it. On the snapshot below: 51 rows for ten books (median), 128 at most.
 
 **For the redesign:** `read_places(session, user_id=..., work_ids=...)` gives each book's places, smallest
 series first: name, position, size, whether order matters, the highest volume read, the next volume (number,
-work id, title, and whether another series holds it back), `is_next` and `ahead`. `refusing(places)` gives
-the series that holds a book back, whose `next` is the book to put in its place.
+work id, title, and whether another of its series holds it back), `is_next` and `ahead`. `refusing(places)`
+gives the series that holds a book back. Its `next` is the book to put in its place when it has a `work_id`,
+is not `held_back`, and passes the other holds, which this does not know: dismissed, pitched lately, on the
+list, finished in another copy. With no `work_id`, `unplaced_reads(...)` gives the finished books that may be it.
 
 **Alternatives considered:**
 - Reading the switch inside the tool: the mesh and the registry could then disagree with what the tool does.
@@ -8057,7 +8075,8 @@ configurations), with the catalog snapshot of 2026-12-26 and the order decisions
 | Not in the snapshot, so not judged | 349 | |
 | **Would be refused** | **599** | 18% of all; 20% of the 3,045 judged |
 | of these, the reader has read nothing of the series | 483 | 81% |
-| of these, the next volume is in the catalog | 440 | 73% |
+| of these, a book is linked to the next volume | 440 | 73% |
+| of these, no book is linked to the next volume | 159 | 27% |
 | Were the reader's next volume in at least one series | 510 | |
 
 - 469 of the 1,269 turns with picks (37%) had one; in 26 every pick was one. The share is 17% to
@@ -8065,30 +8084,58 @@ configurations), with the catalog snapshot of 2026-12-26 and the order decisions
 - They are 65 books of 40 series: Rivers of London 157 and The Murderbot Diaries 131, then Skyward, The Last
   Horizon, The Dresden Files and Children of Time. The cases repeat, so this is not 599 separate findings; 42
   of the 49 pairs of reader and case with picks had at least one.
-- No book that a case expects would be refused. 19 of them were sent with `reader_asked` though the reader had
-  not written the title.
+- 18 of them were sent with `reader_asked` though the reader had not written the title.
+- **One book that a case expects is refused, wrongly.** In `audiobook-next-in-series-already-saved` the reader
+  has finished Rivers of London 1 to 5 and the note for the judge expects The Hanging Tree, volume 6. The
+  rule refuses it in all 11 recorded picks, because volume 5, Foxglove Summer, has no series link. An earlier
+  version of this ADR said that no expected book is refused: the check behind it read only the cases'
+  `expect_titles`, and this case names the book in its `judge_note`. Found in review.
+- **The size of that gap.** 54 of the 599 are of readers who had finished the "next" volume (all of them
+  Foxglove Summer). 62 of the 159 without a linked book are about a volume the catalog holds: those 54, and 8
+  about Memory Man (Amos Decker 1). The first version of the message called all 159 "not in the catalog".
+  Now none of the 599 sends the model to a book the reader has finished: 440 name the next volume, 103 say
+  that no book is recorded there, 56 name the finished book that may be it (54 rightly).
+- **Known volumes without a link,** in series that are read in order: Foxglove Summer and False Value (Rivers of
+  London 5 and 8), Memory Man, The Ninth House (Ninth House 1), The Castle of Noobtown (Noobtown 3) and The
+  Camel Club box set (1 to 3). With these linked the count would be 619: the 11 wrong refusals go, and 31
+  later volumes that get through today are held back, 27 of them False Value.
+- On production the same rule finds 38 of 233 suggestions to real readers (16%), judged on the day of each
+  (read-only count of 2026-12-28, posted on PR #354).
 - No refusal names a next volume that is held back itself. For a reader who has read nothing, seven series have
   an opener that a larger series holds back (Wax & Wayne by The Mistborn Saga, for one), six by the owner's
-  rulings and Shift, in Silo, by the scout's. The larger one's opener may be offered each time, or is missing
-  from the catalog.
+  rulings and Shift, in Silo, by the scout's. The larger one's opener may be offered each time, or has no book
+  linked to it.
 - Limits: a book logged at any point of a turn counts as read for all of it, and what the model would do after
   a refusal cannot be replayed.
+
+**Before it is switched on** (each is a condition):
+1. **The unlinked volumes of ordered series are linked,** in production: the six above and any other the check
+   there finds. A data step of its own, with the owner's go-ahead (`docs/runbooks/series-links-backfill.md`).
+2. **New series get their order decision by themselves** (PR #353). A series that a chat look-up creates counts
+   as "order matters" until it is decided. On the whole snapshot, for a reader who has read nothing, that would
+   refuse 492 books where the decisions in force refuse 368: 124 (25%) for want of a decision alone. With #353 a
+   new series still counts as ordered for the one to two hours before its task runs.
+3. The eval's comparison, and the owner's word.
 
 **Consequences / residuals (named limits):**
 - Nothing changes for readers until the switch is set. The eval does not know it yet, so a configuration
   cannot set it, and a run with it in its environment would use it unrecorded.
 - **The search still offers later volumes.** Until the redesign, the model meets the rule only when it
   presents, and a refusal costs it one more call.
-- **A read without a series link does not count**, a duplicate work or an omnibus logged under its first
-  novel. The volume after it is then refused, and the message names a volume the reader has read.
+- **A read without a series link does not count**: a volume or a duplicate work nobody linked, or an omnibus
+  logged under its first novel. The volume after it is then refused, wrongly, until the reader writes its
+  title. The message names the finished book when it has no series link and shares an author with the pick.
+- **A volume without a link is never refused**, however far on it is.
 - **A book being read now is not finished,** so the volume after it is refused until it is. "What comes after
   the one I'm reading?" gets the book they are reading. Put to the owner on the PR.
 - A compilation whose range is not stored counts for its first volume alone.
-- A number that a series skips is still the next volume, and the catalog does not hold it.
+- A number that a series skips is still the next volume, and no book is ever linked to it.
 - **A wrong position or a wrong order flag refuses wrongly.** The message names what the catalog believes, and
   the reader can write the title.
 - A read logged in the same moment as the presenting call may be missed; the call can be repeated.
 - `log_suggestion` (one-shot pipeline), `save_to_read` and the command-line Claude backend do not apply it.
 - Executed locally: the pure rule, the tool with a mocked session, the declarations in four positions of the
-  other switches, and one mutant for each clause of the rule. The statement was compiled locally and runs in
-  CI only (`test_later_volume_db.py`, `test_user_isolation.py`). No model was called.
+  other switches, and 30 deliberate faults, each caught by a test. (The first version claimed a fault for every
+  clause; it had 11, and the review found four that no test caught. They are among the 30.) The two statements
+  were compiled locally and run in CI only (`test_later_volume_db.py`, `test_user_isolation.py`). No model was
+  called.
