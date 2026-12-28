@@ -1,0 +1,114 @@
+"""A helper's one call on Gemini (`agents/helpers.py`, ADR-122): generateContent with the answer's JSON
+schema enforced and no tools.
+
+Not ADK's agent tool: that runs an agent in a session of its own, raises when the answer is outside the format
+(GH #279), and ties the helper to one framework. Metering is therefore done here, on the response, and not by
+the plugin of `agents/metering.py`, which sees only what ADK runs. The two cannot count one call twice.
+
+The row carries the answering model's name, as the chat's other rows do (ADR-089). `gemini-3.5-flash-lite` is
+also the grounding model, whose rows the daily grounded budgets count (`core/budgets.py`), so a helper on it
+uses one of a reader's 300 a day although it searches nothing. The Librarian's own calls already do.
+"""
+
+from __future__ import annotations
+
+import logging
+from functools import lru_cache
+from typing import Any
+
+from google import genai
+from google.genai import types
+
+from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, T, read_answer
+from agentic_librarian.core import turn_context
+from agentic_librarian.core.api_keys import GEMINI_KEY_ENV, gemini_api_key
+from agentic_librarian.core.provider_errors import status_code_of
+from agentic_librarian.core.search_log import response_model_version, warn_if_rerouted
+from agentic_librarian.core.usage import record_llm_call
+from agentic_librarian.llm_retry import RETRY_OPTIONS
+from agentic_librarian.scouts.grounded_llm import gemini_token_counts
+
+logger = logging.getLogger(__name__)
+
+# One more try, soon: a reader is waiting, and the caller has something to fall back on. (The scouts try five
+# times over half a minute, `llm_retry`.)
+_RETRY = types.HttpRetryOptions(
+    attempts=2, initial_delay=0.5, max_delay=2.0, http_status_codes=RETRY_OPTIONS.http_status_codes
+)
+
+
+@lru_cache(maxsize=1)
+def _shared_client() -> genai.Client:
+    """One client a process, so that a turn does not open a new connection for each helper."""
+    key = gemini_api_key()
+    if not key:
+        raise ValueError(f"{GEMINI_KEY_ENV} is not set")
+    return genai.Client(api_key=key)
+
+
+def _client() -> genai.Client:
+    return _shared_client()
+
+
+def _config(request: HelperRequest[Any]) -> types.GenerateContentConfig:
+    # No thinking level: the model's own default is what the trial of 2026-12-28 chose. No temperature either.
+    return types.GenerateContentConfig(
+        system_instruction=request.instructions,
+        response_mime_type="application/json",
+        response_json_schema=request.answer.model_json_schema(),
+        max_output_tokens=request.max_output_tokens,
+        http_options=types.HttpOptions(timeout=int(request.timeout_seconds * 1000), retry_options=_RETRY),
+    )
+
+
+def run(request: HelperRequest[T]) -> HelperAnswer[T]:
+    """Send one request to Gemini (a `helpers.Run`)."""
+    try:
+        response = _client().models.generate_content(
+            model=request.model, contents=request.text, config=_config(request)
+        )
+    except Exception as error:  # noqa: BLE001 - rule 4 of `helpers`: a problem, not an exception
+        # Never the message: Google's can quote the request, and an error about a key the key.
+        status = status_code_of(error)
+        return HelperAnswer(problem="failed", detail=" ".join(filter(None, (type(error).__name__, _text(status)))))
+    _meter(request, response)
+    return _read(request, response)
+
+
+def _read(request: HelperRequest[T], response: types.GenerateContentResponse) -> HelperAnswer[T]:
+    candidate = (response.candidates or [None])[0]
+    if candidate is None:
+        feedback = response.prompt_feedback
+        blocked = _text(feedback.block_reason) if feedback else ""
+        return HelperAnswer(problem="refused", detail=blocked or "no answer")
+    reason = _text(candidate.finish_reason)
+    if reason == types.FinishReason.MAX_TOKENS.value:
+        return HelperAnswer(problem="cut_off", detail=reason)
+    if reason not in ("", types.FinishReason.STOP.value):
+        return HelperAnswer(problem="refused", detail=reason)
+    parts = (candidate.content.parts if candidate.content else None) or []
+    return read_answer("".join(part.text for part in parts if part.text and not part.thought), request)
+
+
+def _meter(request: HelperRequest[Any], response: types.GenerateContentResponse) -> None:
+    """One usage row for the call, whatever its answer is worth. Never raises: the answer is paid for."""
+    try:
+        warn_if_rerouted(request.model, response, f"helper.{request.helper.lower()}")
+        if response.usage_metadata is None:
+            return
+        input_tokens, output_tokens = gemini_token_counts(response.usage_metadata)
+        conversation_id, _turn_id = turn_context.get_turn()
+        record_llm_call(
+            vendor="gemini",
+            model=response_model_version(response) or request.model,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            conversation_id=conversation_id,
+        )
+    except Exception as error:  # noqa: BLE001
+        logger.warning("usage metering failed for a helper (%s); the turn continues", type(error).__name__)
+
+
+def _text(value: object) -> str:
+    """An enum's value, a status or nothing, as text."""
+    return "" if value is None else str(getattr(value, "value", value))

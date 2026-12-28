@@ -1,0 +1,528 @@
+"""The catalog searched for each of the Analyst's ideas by itself (GH #347, ADR-122).
+
+One idea's answer is an `IdeaResult`: the good matches that may be offered as new, best first, each with what
+it shares with the idea; whether the idea is **met**; books to read again; and, only when it is not met, the
+nearest books, kept apart and named as such. What a good match is stands in `match`; what was asked for and
+what to avoid is read in `phrases`.
+
+A book is left out, whatever it shares, when
+
+- it is on the reader's To Read list, marked "Not for me" or pitched lately (`pitches.excluded_work_ids`, the
+  one rule of every search);
+- it has what the reader wants to avoid, or is known to lack what they asked for;
+- they have read it, in this or another copy, unless it may be offered as a re-read;
+- it is further on in a series than their next volume (`series/place.py`). That next volume is a good match
+  only if it is one by itself, and is then found by itself. If it merely shares something with the idea, it is
+  named among the nearest, with the volume it stands in for: a heist in the fifteenth volume does not make the
+  first one a heist.
+
+A **re-read** is a good match that the reader finished at least five years ago and did not rate low. It is
+marked, never counts towards "met", and is kept apart: how many of them a set may hold is for the caller, who
+sees the set.
+
+Read-only, and no model or embedding call, so a session may stay open for it. All three ideas are answered in
+one pass of ten statements, or eleven when a story element is asked for or to be avoided, however many books
+they find. It needs the two series tables, so no tool that can run before migration f2a3b4c5d6e7 may import it.
+
+Residuals:
+- Two ideas can find the same book. The caller picks.
+- `CHECKED` books of an idea are looked at for a series and a second copy: a match behind them is not seen.
+- A book whose series nobody linked counts as in none.
+"""
+
+from __future__ import annotations
+
+from collections import Counter, defaultdict
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date
+from typing import Literal, NamedTuple
+from uuid import UUID
+
+from sqlalchemy import Select, func, select, true
+from sqlalchemy.orm import Session, aliased, joinedload, selectinload
+
+from agentic_librarian.core import turn_context
+from agentic_librarian.db.models import TROPE_APPROVED, Trope, Work, WorkContributor, WorkTrope
+from agentic_librarian.ideas.answer import Brainstorm, Idea
+from agentic_librarian.ideas.match import MATCHES_NEEDED, Likeness, best_first, nearest_first
+from agentic_librarian.ideas.names import CatalogNames
+from agentic_librarian.ideas.phrases import Kind, Reading, Tags, read_kind, read_request
+from agentic_librarian.mcp.server import tool_trope_names
+from agentic_librarian.pitches import service as pitches
+from agentic_librarian.reader_profile.ranking import Book as ReadBook
+from agentic_librarian.reader_profile.ranking import baseline, collapse_reads, is_rated_low
+from agentic_librarian.reader_profile.reads import history_select
+from agentic_librarian.series.place import SeriesPlace, read_places, refusing
+from agentic_librarian.series.service import AUTHOR_ROLE
+
+# The owner, 2026-12-28: a book may be offered again five years after it was finished.
+REREAD_YEARS = 5.0
+
+GOOD_PER_IDEA = 5
+NEAREST_PER_IDEA = 3
+# How many of an idea's good matches, and of the nearest others, are looked at for a series and a second copy.
+CHECKED = 40
+CHECKED_NEAREST = 10
+
+# "New" is this year or the last one: a book of last December is still new in January.
+_NEW_FOR_YEARS = 1
+
+WhyNot = Literal["held_back", "already_read", "to_avoid", "not_as_asked", "not_new", "another_kind", "later_volume"]
+
+
+# --- what a search answers ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FoundBook:
+    """A catalog book found for an idea.
+
+    Attributes:
+        work_id: The book.
+        title: Its title in the catalog.
+        authors: Its authors.
+        genres: Its genres.
+        description: Its description; empty when there is none.
+        tropes: Its top story elements, as the other tools name them, for a pick's `because_tropes`.
+        shares: The idea's story elements that it carries: why it was found. One that a fifth of all books
+            carry is not among them.
+        of_kind: True when its genres say that it is of the idea's kind, None when they do not tell.
+        not_known: What the reader asked for and nobody has noted about this book. Empty on a good match.
+        re_read: Whether the reader has read it.
+        last_read: When they last finished it.
+        rating: Their rating of it.
+        stands_in_for: Of a book named because it is the reader's next volume: the title of the later volume
+            that matched the idea.
+    """
+
+    work_id: UUID
+    title: str
+    authors: tuple[str, ...]
+    genres: tuple[str, ...]
+    description: str = field(repr=False)
+    tropes: tuple[str, ...]
+    shares: tuple[str, ...]
+    of_kind: bool | None
+    not_known: tuple[str, ...] = ()
+    re_read: bool = False
+    last_read: date | None = None
+    rating: int | None = None
+    stands_in_for: str | None = None
+
+
+@dataclass(frozen=True)
+class IdeaResult:
+    """What the catalog holds for one idea.
+
+    Attributes:
+        idea: The idea.
+        good: The good matches that are new to the reader, best first, at most `GOOD_PER_IDEA`.
+        good_count: How many there are in all, among those looked at.
+        re_reads: Good matches the reader finished long enough ago, best first. They do not count.
+        nearest: When the idea is not met, the nearest other books. They are NO match for it.
+        unknown_tropes: The idea's story elements that the catalog has no name for.
+        left_out: How many books that share enough with the idea were left out, by reason.
+    """
+
+    idea: Idea
+    good: tuple[FoundBook, ...] = ()
+    good_count: int = 0
+    re_reads: tuple[FoundBook, ...] = ()
+    nearest: tuple[FoundBook, ...] = ()
+    unknown_tropes: tuple[str, ...] = ()
+    left_out: Mapping[WhyNot, int] = field(default_factory=dict)
+
+    @property
+    def met(self) -> bool:
+        """Whether the catalog holds enough good matches. If not, the idea goes to the web."""
+        return self.good_count >= MATCHES_NEEDED
+
+
+@dataclass(frozen=True)
+class CatalogAnswer:
+    """What the catalog holds for a request.
+
+    Attributes:
+        ideas: One result per idea, in the Analyst's order.
+        unchecked: What was asked for, or is to be avoided, and no name of the catalog says: nobody has looked
+            whether these books have it.
+    """
+
+    ideas: tuple[IdeaResult, ...]
+    unchecked: tuple[str, ...]
+
+
+# --- the statements ----------------------------------------------------------------------------------------------
+
+
+def _carriers(trope_ids: Collection[UUID]) -> Select:
+    """The works that carry any of these story elements. Only a justified link counts (`names.tropes_select`)."""
+    link = aliased(WorkTrope)  # its own, inside statements that read the links as well
+    return select(link.work_id).where(link.trope_id.in_(sorted(trope_ids)), link.justification.is_not(None))
+
+
+def likeness_select(trope_ids: Collection[UUID], measured: Collection[UUID]) -> Select:
+    """(work id, one of ``measured``, distance to the nearest story element the work carries, whether it
+    carries that very one), for every work that carries one of ``trope_ids``.
+
+    Each pair of story elements is measured once (MATERIALIZED), not once per book.
+    """
+    wanted = select(Trope.id, Trope.embedding).where(Trope.id.in_(sorted(measured))).cte("wanted")
+    apart = (
+        select(
+            wanted.c.id.label("wanted_id"),
+            Trope.id.label("trope_id"),
+            Trope.embedding.cosine_distance(wanted.c.embedding).label("distance"),
+        )
+        .select_from(Trope)
+        .join(wanted, true())
+        .where(Trope.status == TROPE_APPROVED)
+        .cte("apart")
+        .prefix_with("MATERIALIZED", dialect="postgresql")
+    )
+    return (
+        select(
+            WorkTrope.work_id,
+            apart.c.wanted_id,
+            func.min(apart.c.distance).label("distance"),
+            func.bool_or(WorkTrope.trope_id == apart.c.wanted_id).label("carries"),
+        )
+        .select_from(WorkTrope)
+        .join(apart, apart.c.trope_id == WorkTrope.trope_id)
+        .where(WorkTrope.justification.is_not(None), WorkTrope.work_id.in_(_carriers(trope_ids)))
+        .group_by(WorkTrope.work_id, apart.c.wanted_id)
+    )
+
+
+def facts_select(trope_ids: Collection[UUID]) -> Select:
+    """(work id, title, genres, moods, year) of the works that `likeness_select` measures."""
+    return select(Work.id, Work.title, Work.genres, Work.moods, Work.original_publication_year).where(
+        Work.id.in_(_carriers(trope_ids))
+    )
+
+
+def asked_tropes_select(trope_ids: Collection[UUID], asked: Collection[UUID]) -> Select:
+    """(work id, story element): which of those works carry one that is asked for or to be avoided."""
+    return select(WorkTrope.work_id, WorkTrope.trope_id).where(
+        WorkTrope.trope_id.in_(sorted(asked)),
+        WorkTrope.justification.is_not(None),
+        WorkTrope.work_id.in_(_carriers(trope_ids)),
+    )
+
+
+# --- the search --------------------------------------------------------------------------------------------------
+
+
+def search_for_ideas(
+    session: Session,
+    *,
+    user_id: UUID,
+    brainstorm: Brainstorm,
+    names: CatalogNames,
+    today: date | None = None,
+    reread_years: float = REREAD_YEARS,
+) -> CatalogAnswer:
+    """What the catalog holds for each idea, for one reader.
+
+    Args:
+        session: An open session. Nothing is written.
+        user_id: The reader.
+        brainstorm: The Analyst's answer.
+        names: The catalog's names (`names.refresh`).
+        today: The reader's date; the running turn's when omitted.
+        reread_years: How long ago a book must have been finished to be offered again.
+
+    Returns:
+        One result per idea, in the Analyst's order. An idea with no story element that the catalog has a name
+        for, or only such as say little, is not met, and nothing is near it.
+    """
+    reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
+    wanted = [_Wanted.of(idea, names) for idea in brainstorm.ideas]
+    looked_for = {trope_id for want in wanted for trope_id in want.telling}
+    if not looked_for:
+        return CatalogAnswer(tuple(_result(want, _Chosen(), {}, {}, {}) for want in wanted), reading.unchecked)
+
+    carried: dict[UUID, set[UUID]] = defaultdict(set)
+    distances: dict[UUID, dict[UUID, float | None]] = defaultdict(dict)
+    measured = {trope_id for want in wanted for trope_id in want.tropes}
+    for work_id, trope_id, distance, carries in session.execute(likeness_select(looked_for, measured)):
+        distances[work_id][trope_id] = distance
+        if carries:
+            carried[work_id].add(trope_id)
+    facts = _read_facts(session, looked_for, reading)
+    shelf = _Shelf.read_from(session, user_id, today or turn_context.get_today(), reread_years)
+
+    why_not = {
+        work_id: reason
+        for work_id, book in facts.items()
+        if (reason := shelf.why_not(work_id) or _unsuitable(book, reading, brainstorm.recent, shelf.today))
+    }
+    compared = [
+        [
+            Likeness(
+                work_id=work_id,
+                shared=shared,
+                distances={trope_id: distances[work_id].get(trope_id) for trope_id in want.tropes},
+                kind=want.kind.of(book.tags.genres),
+                not_known=reading.not_known_of(book.tags),
+            )
+            for work_id, book in facts.items()
+            if (shared := want.telling.intersection(carried.get(work_id, ())))
+        ]
+        for want in wanted
+    ]
+    checked = {like.work_id for likes in compared for like in _to_check(likes, why_not)}
+    ahead = _look_closer(session, user_id, checked, facts, shelf, reading, why_not)
+
+    chosen = [_choose(likes, checked, why_not, shelf.may_reread, ahead) for likes in compared]
+    books = _load(session, {like.work_id for lists in chosen for like in lists.all()})
+    results = [_result(want, lists, books, facts, shelf.may_reread) for want, lists in zip(wanted, chosen, strict=True)]
+    return CatalogAnswer(tuple(results), reading.unchecked)
+
+
+@dataclass(frozen=True)
+class _Wanted:
+    """One idea in the catalog's terms.
+
+    Attributes:
+        idea: The idea.
+        tropes: Its story elements that the catalog has a name for: the stored name by id.
+        telling: Those of them that say something when shared.
+        unknown: Those the catalog has no name for.
+        kind: Its kind, in the catalog's genres.
+    """
+
+    idea: Idea
+    tropes: Mapping[UUID, str]
+    telling: frozenset[UUID]
+    unknown: tuple[str, ...]
+    kind: Kind
+
+    @classmethod
+    def of(cls, idea: Idea, names: CatalogNames) -> _Wanted:
+        found = {name: names.trope(name) for name in idea.tropes}
+        tropes = {trope_id: stored for stored, trope_id in filter(None, found.values())}
+        return cls(
+            idea=idea,
+            tropes=tropes,
+            telling=frozenset(trope_id for trope_id, stored in tropes.items() if not names.says_little(stored)),
+            unknown=tuple(name for name, trope in found.items() if trope is None),
+            kind=read_kind(idea.kind, names.dictionary),
+        )
+
+
+class _Facts(NamedTuple):
+    """What the rules need to know of a book."""
+
+    title: str
+    tags: Tags
+    year: int | None
+
+
+def _read_facts(session: Session, trope_ids: Collection[UUID], reading: Reading) -> dict[UUID, _Facts]:
+    asked: dict[UUID, set[UUID]] = defaultdict(set)
+    if reading.tropes():
+        for work_id, trope_id in session.execute(asked_tropes_select(trope_ids, reading.tropes())):
+            asked[work_id].add(trope_id)
+    return {
+        work_id: _Facts(title, Tags(_tags(genres), _tags(moods), frozenset(asked.get(work_id, ()))), year)
+        for work_id, title, genres, moods, year in session.execute(facts_select(trope_ids))
+    }
+
+
+def _tags(values: Iterable[object] | None) -> frozenset[str]:
+    return frozenset(value for value in values or () if isinstance(value, str))
+
+
+def _unsuitable(book: _Facts, reading: Reading, recent: bool, today: date) -> WhyNot | None:
+    """Why the request itself leaves a book out."""
+    if reading.has_what_to_avoid(book.tags):
+        return "to_avoid"
+    if reading.lacks_what_is_asked(book.tags):
+        return "not_as_asked"
+    if recent and (book.year or 0) < today.year - _NEW_FOR_YEARS:
+        return "not_new"
+    return None
+
+
+@dataclass(frozen=True)
+class _Shelf:
+    """The reader's side: what they have read and what is held back.
+
+    Attributes:
+        today: The reader's date.
+        years: How long ago a book must have been finished to be offered again.
+        read: Every book they have finished.
+        may_reread: Those they may be offered again.
+        held: The books held back from every search.
+    """
+
+    today: date
+    years: float
+    read: Mapping[UUID, ReadBook]
+    may_reread: Mapping[UUID, ReadBook]
+    held: Collection[UUID]
+
+    @classmethod
+    def read_from(cls, session: Session, user_id: UUID, today: date, years: float) -> _Shelf:
+        read = collapse_reads(tuple(row) for row in session.execute(history_select(user_id)))
+        usual = baseline(read)
+        may_reread = {
+            work_id: book
+            for work_id, book in read.items()
+            if _years_since(book.finished, today) >= years and not is_rated_low(book.rating, usual)
+        }
+        return cls(today, years, read, may_reread, pitches.excluded_work_ids(session, user_id=user_id))
+
+    def why_not(self, work_id: UUID) -> WhyNot | None:
+        """Why the reader's side leaves a book out, by its own record alone."""
+        if work_id in self.held:
+            return "held_back"
+        return "already_read" if work_id in self.read and work_id not in self.may_reread else None
+
+    def rules_out(self, work_id: UUID, last_finish: date) -> bool:
+        """Whether the last finish of ANY copy of a book rules it out. One read only in another copy is not
+        offered again: its rating stands with that copy."""
+        return work_id not in self.may_reread or _years_since(last_finish, self.today) < self.years
+
+
+def _years_since(finished: date, today: date) -> float:
+    return (today - finished).days / 365.25
+
+
+def _to_check(likes: Sequence[Likeness], why_not: Mapping[UUID, WhyNot]) -> list[Likeness]:
+    """The books worth a closer look: an idea's best matches, and the nearest others."""
+    left = [like for like in likes if like.work_id not in why_not]
+    return [*best_first(like for like in left if like.is_good)[:CHECKED], *nearest_first(left)[:CHECKED_NEAREST]]
+
+
+def _look_closer(
+    session: Session,
+    user_id: UUID,
+    checked: Collection[UUID],
+    facts: Mapping[UUID, _Facts],
+    shelf: _Shelf,
+    reading: Reading,
+    why_not: dict[UUID, WhyNot],
+) -> dict[UUID, SeriesPlace]:
+    """Add to ``why_not`` what only a closer look shows: a place in a series, another copy read.
+
+    Returns:
+        The later volumes among ``checked``, each with the place that holds it back.
+    """
+    places = read_places(session, user_id=user_id, work_ids=checked)
+    ahead = {work_id: place for work_id, its in places.items() if (place := refusing(its)) is not None}
+    # The volume to read first is held against the same rules, another copy included.
+    following = {place.next.work_id for place in ahead.values() if place.next and place.next.work_id in facts}
+    look_at = {*checked, *following} - why_not.keys()
+    finished = pitches.latest_completions(session, user_id, sorted(look_at))
+    for work_id in look_at:
+        if work_id in finished and shelf.rules_out(work_id, finished[work_id]):
+            why_not[work_id] = "already_read"
+        elif reading.standalone and (work_id in places or work_id in following):
+            why_not[work_id] = "not_as_asked"
+        elif work_id in ahead:
+            why_not[work_id] = "later_volume"
+    return ahead
+
+
+class _Chosen(NamedTuple):
+    """The books of one idea's result, before they are loaded."""
+
+    good: Sequence[Likeness] = ()
+    re_reads: Sequence[Likeness] = ()
+    nearest: Sequence[Likeness] = ()
+    # {the reader's next volume: the later volume it stands in for}
+    stands_in: Mapping[UUID, UUID] = {}
+    left_out: Mapping[WhyNot, int] = {}
+
+    def all(self) -> list[Likeness]:
+        return [*self.good[:GOOD_PER_IDEA], *self.re_reads[:GOOD_PER_IDEA], *self.nearest]
+
+
+def _choose(
+    likes: Sequence[Likeness],
+    checked: Collection[UUID],
+    why_not: Mapping[UUID, WhyNot],
+    may_reread: Collection[UUID],
+    ahead: Mapping[UUID, SeriesPlace],
+) -> _Chosen:
+    left = [like for like in likes if like.work_id in checked and like.work_id not in why_not]
+    ranked = best_first(like for like in left if like.is_good)
+    good = [like for like in ranked if like.work_id not in may_reread]
+    re_reads = [like for like in ranked if like.work_id in may_reread]
+    left_out = Counter(
+        why_not.get(like.work_id, "another_kind")
+        for like in likes
+        if like.shares_enough and (like.work_id in why_not or like.kind == "other")
+    )
+    if len(good) >= MATCHES_NEEDED:
+        return _Chosen(good, re_reads, left_out=left_out)
+
+    by_id = {like.work_id: like for like in likes}
+    stands_in: dict[UUID, UUID] = {}
+    for later in best_first(like for like in likes if like.is_good and why_not.get(like.work_id) == "later_volume"):
+        following = ahead[later.work_id].next
+        like = by_id.get(following.work_id) if following and not following.held_back else None
+        if like and like.kind != "other" and not like.is_good and like.work_id not in why_not:
+            stands_in.setdefault(like.work_id, later.work_id)
+    others = [like for like in nearest_first(left) if like.work_id not in may_reread and like.work_id not in stands_in]
+    nearest = [*(by_id[work_id] for work_id in stands_in), *others][:NEAREST_PER_IDEA]
+    return _Chosen(good, re_reads, nearest, stands_in, left_out)
+
+
+def _load(session: Session, work_ids: Collection[UUID]) -> dict[UUID, Work]:
+    """The chosen books with their authors and story elements."""
+    if not work_ids:
+        return {}
+    works = session.scalars(
+        select(Work)
+        .options(
+            joinedload(Work.contributors).joinedload(WorkContributor.author),
+            selectinload(Work.tropes).joinedload(WorkTrope.trope),
+        )
+        .where(Work.id.in_(sorted(work_ids)))
+    ).unique()
+    return {work.id: work for work in works}
+
+
+def _result(
+    want: _Wanted,
+    chosen: _Chosen,
+    books: Mapping[UUID, Work],
+    facts: Mapping[UUID, _Facts],
+    may_reread: Mapping[UUID, ReadBook],
+) -> IdeaResult:
+    def found(likes: Sequence[Likeness]) -> tuple[FoundBook, ...]:
+        # A book deleted since it was found is passed over.
+        return tuple(as_found(like, books[like.work_id]) for like in likes if like.work_id in books)
+
+    def as_found(like: Likeness, work: Work) -> FoundBook:
+        last = may_reread.get(like.work_id)
+        later = chosen.stands_in.get(like.work_id)
+        return FoundBook(
+            work_id=work.id,
+            title=work.title,
+            authors=tuple(c.author.name for c in work.contributors if c.role == AUTHOR_ROLE),
+            genres=tuple(work.genres or ()),
+            description=work.description or "",
+            tropes=tuple(tool_trope_names(work)),
+            shares=tuple(name for trope_id, name in want.tropes.items() if trope_id in like.shared),
+            of_kind=None if like.kind == "unknown" else True,
+            not_known=like.not_known,
+            re_read=last is not None,
+            last_read=last.finished if last else None,
+            rating=last.rating if last else None,
+            stands_in_for=facts[later].title if later else None,
+        )
+
+    return IdeaResult(
+        idea=want.idea,
+        good=found(chosen.good[:GOOD_PER_IDEA]),
+        good_count=len(chosen.good),
+        re_reads=found(chosen.re_reads[:GOOD_PER_IDEA]),
+        nearest=found(chosen.nearest),
+        unknown_tropes=want.unknown,
+        left_out=dict(chosen.left_out),
+    )

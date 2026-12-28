@@ -1,0 +1,266 @@
+"""One question to a helper agent, whichever provider answers (GH #189, GH #347, ADR-122).
+
+The Gemini SDK is real except for its transport: a fake HTTP client answers in the API's own JSON, so the
+tests see what the SDK makes of a blocked prompt, a cut-off answer or an error status. No call leaves the
+machine.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import subprocess
+import sys
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from google import genai
+from google.genai import types
+from pydantic import BaseModel
+
+from agentic_librarian.agents import gemini_helper, helpers
+from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
+from agentic_librarian.core.turn_context import as_turn
+
+REPO = Path(__file__).resolve().parents[2]
+SECRET = "the reader wrote: my divorce"
+
+
+class Reply(BaseModel):
+    words: list[str]
+
+
+def _request(**changes) -> HelperRequest[Reply]:
+    values = {
+        "helper": "Analyst",
+        "model": "gemini-3.5-flash-lite",
+        "instructions": "Fixed text.",
+        "text": SECRET,
+        "answer": Reply,
+    }
+    return HelperRequest(**{**values, **changes})
+
+
+def _body(text: str | None = '{"words": ["a"]}', *, reason: str = "STOP", **changes) -> dict:
+    parts = [] if text is None else [{"text": text}]
+    return {
+        "candidates": [{"content": {"parts": parts, "role": "model"}, "finishReason": reason, "index": 0}],
+        "usageMetadata": {"promptTokenCount": 8000, "candidatesTokenCount": 300, "thoughtsTokenCount": 20},
+        "modelVersion": "gemini-3.5-flash-lite",
+        **changes,
+    }
+
+
+@pytest.fixture
+def usage(monkeypatch) -> list[dict]:
+    rows: list[dict] = []
+    monkeypatch.setattr(gemini_helper, "record_llm_call", lambda **row: rows.append(row))
+    return rows
+
+
+@pytest.fixture
+def google(monkeypatch):
+    """Answers as Google would. ``google.replies`` are used in turn; ``google.sent`` holds the requests."""
+
+    class Google:
+        replies: list = []
+        sent: list[dict] = []
+
+        def __call__(self, request: httpx.Request) -> httpx.Response:
+            self.sent.append({"url": str(request.url), "body": json.loads(request.content)})
+            reply = self.replies.pop(0)
+            if isinstance(reply, Exception):
+                raise reply
+            status, body = reply if isinstance(reply, tuple) else (200, reply)
+            return httpx.Response(status, json=body)
+
+    fake = Google()
+    fake.replies, fake.sent = [], []
+
+    def client() -> genai.Client:
+        http = httpx.Client(transport=httpx.MockTransport(fake))
+        return genai.Client(api_key="not-a-key", http_options=types.HttpOptions(httpx_client=http))
+
+    monkeypatch.setattr(gemini_helper, "_client", client)
+    monkeypatch.setattr(gemini_helper, "_RETRY", types.HttpRetryOptions(attempts=2, initial_delay=0.0, max_delay=0.0))
+    return fake
+
+
+# --- a good answer ------------------------------------------------------------------------------------------
+
+
+def test_the_answer_comes_back_as_the_format_asked_for(google, usage) -> None:
+    google.replies = [_body()]
+
+    answer = helpers.ask(_request())
+
+    assert answer == HelperAnswer(data=Reply(words=["a"]))
+    assert answer.problem is None
+
+
+def test_the_fixed_text_is_the_system_instruction_and_no_tool_is_offered(google, usage) -> None:
+    """The provider can cache only what every request begins with, the same bytes each time."""
+    google.replies = [_body(), _body()]
+
+    helpers.ask(_request())
+    helpers.ask(_request(text="another reader"))
+
+    first, second = (sent["body"] for sent in google.sent)
+    assert first["systemInstruction"] == second["systemInstruction"]
+    assert first["systemInstruction"]["parts"] == [{"text": "Fixed text."}]
+    assert [c["parts"] for c in first["contents"]] == [[{"text": SECRET}]]
+    assert "tools" not in first
+    assert first["generationConfig"]["responseMimeType"] == "application/json"
+    assert first["generationConfig"]["responseJsonSchema"]["properties"].keys() == {"words"}
+    # The trial's model answers at its own default thinking level; naming one would change it.
+    assert "thinkingConfig" not in first["generationConfig"]
+    assert "models/gemini-3.5-flash-lite:generateContent" in google.sent[0]["url"]
+
+
+def test_a_call_is_metered_like_every_other_with_its_conversation(google, usage) -> None:
+    google.replies = [_body(modelVersion="gemini-3.5-flash-lite-001")]
+    conversation = uuid4()
+
+    with as_turn(conversation, uuid4()):
+        helpers.ask(_request())
+
+    assert usage == [
+        {
+            "vendor": "gemini",
+            "model": "gemini-3.5-flash-lite-001",  # the answering model, as the chat's other rows say it
+            "input_tokens": 8000,
+            "output_tokens": 320,  # thinking is billed as output
+            "conversation_id": conversation,
+        }
+    ]
+    assert isinstance(usage[0]["conversation_id"], UUID)
+
+
+# --- what can go wrong ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("body", "problem", "detail"),
+    [
+        (_body(None, reason="SAFETY"), "refused", "SAFETY"),
+        (_body('{"words": ["a"]}', reason="PROHIBITED_CONTENT"), "refused", "PROHIBITED_CONTENT"),
+        ({"promptFeedback": {"blockReason": "OTHER"}, "usageMetadata": {"promptTokenCount": 9}}, "refused", "OTHER"),
+        ({}, "refused", "no answer"),
+        (_body('{"words": ["a', reason="MAX_TOKENS"), "cut_off", "MAX_TOKENS"),
+        (_body(""), "wrong_format", "empty"),
+        (_body("Here are some ideas for you!"), "wrong_format", "json_invalid"),
+        (_body('{"words": "a"}'), "wrong_format", "list_type"),
+        (_body('{"word": []}'), "wrong_format", "missing"),
+    ],
+)
+def test_an_answer_that_cannot_be_used_says_why_and_never_raises(google, usage, caplog, body, problem, detail) -> None:
+    google.replies = [body]
+
+    with caplog.at_level(logging.DEBUG):
+        answer = helpers.ask(_request())
+
+    assert (answer.data, answer.problem, answer.detail) == (None, problem, detail)
+    assert len(google.sent) == 1  # asked once: the caller has something to fall back on
+    assert SECRET not in caplog.text and "ideas for you" not in caplog.text
+    # It is paid for all the same, wherever Google counted tokens.
+    assert len(usage) == ("usageMetadata" in body)
+
+
+def test_a_busy_provider_is_asked_once_more_and_then_given_up(google, usage) -> None:
+    busy = (503, {"error": {"code": 503, "message": f"overloaded, asked {SECRET}", "status": "UNAVAILABLE"}})
+    google.replies = [busy, busy]
+
+    answer = helpers.ask(_request())
+
+    assert (answer.data, answer.problem, answer.detail) == (None, "failed", "ServerError 503")
+    assert len(google.sent) == 2 and usage == []
+
+
+def test_a_refused_key_is_not_tried_again_and_its_message_is_not_logged(google, usage, caplog) -> None:
+    google.replies = [(403, {"error": {"code": 403, "message": "key AIzaSECRET", "status": "PERMISSION_DENIED"}})]
+
+    with caplog.at_level(logging.DEBUG):
+        answer = helpers.ask(_request())
+
+    assert (answer.problem, answer.detail) == ("failed", "ClientError 403")
+    assert len(google.sent) == 1 and usage == []
+    assert "AIzaSECRET" not in caplog.text
+
+
+def test_a_hung_call_ends_and_is_a_failure(google, usage) -> None:
+    google.replies = [httpx.ReadTimeout("slow"), httpx.ReadTimeout("slow")]
+
+    answer = helpers.ask(_request())
+
+    assert (answer.problem, answer.detail) == ("failed", "ReadTimeout")
+
+
+def test_a_missing_key_is_a_failure_like_any_other(monkeypatch, usage) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("GOOGLE_SEARCH_API_KEY", raising=False)
+    gemini_helper._shared_client.cache_clear()
+
+    answer = helpers.ask(_request())
+
+    assert (answer.data, answer.problem, answer.detail) == (None, "failed", "ValueError")
+
+
+def test_the_time_limit_goes_with_the_request(google, usage) -> None:
+    google.replies = [_body()]
+
+    config = gemini_helper._config(_request(timeout_seconds=7.5))
+    assert config.http_options.timeout == 7500
+    assert config.http_options.retry_options.attempts == 2
+
+
+# --- any provider -----------------------------------------------------------------------------------------------
+
+
+def test_another_provider_is_one_function(monkeypatch) -> None:
+    asked: list[HelperRequest] = []
+
+    def run(request: HelperRequest[Reply]) -> HelperAnswer[Reply]:
+        asked.append(request)
+        return helpers.read_answer('{"words": ["from elsewhere"]}', request)
+
+    answer = helpers.ask(_request(), run=run)
+
+    assert answer.data == Reply(words=["from elsewhere"])
+    assert asked == [_request()]
+
+
+def test_a_provider_that_raises_is_a_failure_and_its_message_stays_out_of_the_log(caplog) -> None:
+    def run(request: HelperRequest[Reply]) -> HelperAnswer[Reply]:
+        raise RuntimeError(f"could not send {request.text}")
+
+    with caplog.at_level(logging.DEBUG):
+        answer = helpers.ask(_request(), run=run)
+
+    assert (answer.problem, answer.detail) == ("failed", "RuntimeError")
+    assert SECRET not in caplog.text and "Analyst" in caplog.text
+
+
+def test_an_unknown_provider_is_a_programming_error() -> None:
+    with pytest.raises(ValueError, match="'nobody'"):
+        helpers.ask(_request(), provider="nobody")
+
+
+def test_neither_the_request_nor_the_answer_prints_the_readers_words() -> None:
+    assert SECRET not in repr(_request())
+    assert SECRET not in repr(HelperAnswer(data=Reply(words=[SECRET])))
+
+
+def test_asking_needs_no_agent_framework() -> None:
+    """Another provider must be able to run the helpers without ADK (GH #189)."""
+    code = (
+        "import sys\n"
+        "import agentic_librarian.agents.helpers, agentic_librarian.agents.gemini_helper\n"
+        "import agentic_librarian.ideas.analyst\n"
+        "print([m for m in sys.modules if m.startswith('google.adk')])"
+    )
+    env = {**os.environ, "PYTHONPATH": str(REPO / "src")}
+    result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, cwd=REPO, env=env)
+    assert result.stdout.strip().splitlines()[-1] == "[]"

@@ -1,0 +1,171 @@
+"""What the catalog calls things: its story elements, genres and moods (GH #347, ADR-122).
+
+The Analyst is given the trope names to copy from, and the search reads the Analyst's words against all
+three. They are loaded once per process and lifetime, as the style tags and the genre list are
+(`agents/loaded_cache.py`), so a turn pays no statement for them, and the text the Analyst is given stays
+the same from call to call, which is what lets the provider cache it.
+
+`current` never loads; `refresh` loads when the cache is stale and blocks, so call it off the event loop.
+While the database has never answered both give `NO_NAMES`, with which no idea can be thought up or looked
+for.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from functools import cached_property
+from uuid import UUID
+
+from sqlalchemy import Select, func, select
+from sqlalchemy.orm import Session
+
+from agentic_librarian.agents.loaded_cache import LoadedCache, bound_load, database_manager
+from agentic_librarian.db.models import TROPE_APPROVED, Trope, Work, WorkTrope
+from agentic_librarian.ideas.phrases import Dictionary, fold, says_little
+
+logger = logging.getLogger(__name__)
+
+# The names go into an instruction, which must not grow with the catalog without end. The catalog of
+# 2026-12-15 lists 798; past the limit the names on the most books are kept.
+MAX_LISTED_TROPES = 1000
+# The longest of them has 73 characters. The names were written by a model from web pages: one that is
+# much longer, or runs over a line, is no name and could pass for an instruction.
+MAX_TROPE_NAME_CHARS = 80
+
+
+@dataclass(frozen=True)
+class CatalogNames:
+    """The catalog's names.
+
+    Attributes:
+        tropes: Each approved trope's name with its id.
+        trope_books: How many books carry each of them. A name that is absent is on none.
+        genres: Each genre tag with the number of books that carry it.
+        moods: Each mood tag with the number of books that carry it.
+        books: How many books the catalog holds.
+    """
+
+    tropes: Mapping[str, UUID]
+    trope_books: Mapping[str, int]
+    genres: Mapping[str, int]
+    moods: Mapping[str, int]
+    books: int
+
+    @cached_property
+    def listed(self) -> tuple[str, ...]:
+        """The trope names the Analyst may copy, in name order: at most `MAX_LISTED_TROPES`.
+
+        A name that some book carries as a genre or a mood is left out ("Funny", "Lighthearted"). The
+        fast pass once stored those as tropes too, so the tropes of that name say nothing about the books
+        that really are funny.
+        """
+        tags = {fold(tag) for tag in (*self.genres, *self.moods)}
+        names = [name for name in self.tropes if fold(name) not in tags and _reads_as_a_name(name)]
+        kept = sorted(names, key=lambda name: (-self.trope_books.get(name, 0), name))[:MAX_LISTED_TROPES]
+        return tuple(sorted(kept))
+
+    @cached_property
+    def dictionary(self) -> Dictionary:
+        """All of the names by the words they say, for reading what a request asks for."""
+        return Dictionary(self.genres, self.moods, self.tropes, self.books)
+
+    @cached_property
+    def _by_fold(self) -> Mapping[str, tuple[str, UUID]]:
+        return {fold(name): (name, trope_id) for name, trope_id in sorted(self.tropes.items(), reverse=True)}
+
+    def trope(self, phrase: str) -> tuple[str, UUID] | None:
+        """The approved trope a phrase names, as (stored name, id), or None.
+
+        Only case, spaces and punctuation may differ. A name that is merely near is not taken: distance
+        says little here (90% of all pairs lie between 0.20 and 0.29 apart), and in the trial the model
+        copied 692 of 702 names.
+        """
+        return self._by_fold.get(fold(phrase)) if fold(phrase) else None
+
+    def says_little(self, trope: str) -> bool:
+        """Whether a story element, by its stored name, is on so many books that sharing it says little."""
+        return says_little(self.trope_books.get(trope, 0), self.books)
+
+
+NO_NAMES = CatalogNames({}, {}, {}, {}, 0)
+
+
+def _reads_as_a_name(name: str) -> bool:
+    return 0 < len(name) <= MAX_TROPE_NAME_CHARS and name == " ".join(name.split()) and bool(fold(name))
+
+
+def tropes_select() -> Select:
+    """(name, id, books) of every approved trope. Only a justified link counts: one without a
+    justification can be a genre or a mood that landed on a real trope (#70, #125)."""
+    return (
+        select(Trope.name, Trope.id, func.count(WorkTrope.work_id))
+        .outerjoin(WorkTrope, (WorkTrope.trope_id == Trope.id) & WorkTrope.justification.is_not(None))
+        .where(Trope.status == TROPE_APPROVED)
+        .group_by(Trope.name, Trope.id)
+    )
+
+
+def tags_select(tags: object) -> Select:
+    """(tag, books) of every genre or mood.
+
+    Args:
+        tags: `Work.genres` or `Work.moods`.
+    """
+    tag = func.unnest(tags).column_valued("tag", joins_implicitly=True)
+    # `works` first in FROM: `unnest(works.genres)` can only refer to a table before it.
+    return select(tag, func.count(Work.id.distinct())).select_from(Work).group_by(tag)
+
+
+def read_names(session: Session) -> CatalogNames:
+    """The names as the catalog in ``session``'s database holds them; four statements."""
+    tropes = [tuple(row) for row in session.execute(tropes_select())]
+    return CatalogNames(
+        tropes={name: trope_id for name, trope_id, _books in tropes},
+        trope_books={name: books for name, _trope_id, books in tropes if books},
+        genres=_counted(session.execute(tags_select(Work.genres))),
+        moods=_counted(session.execute(tags_select(Work.moods))),
+        books=session.execute(select(func.count(Work.id))).scalar_one(),
+    )
+
+
+def _counted(rows: Iterable) -> dict[str, int]:
+    return {tag: books for tag, books in rows if isinstance(tag, str) and tag.strip()}
+
+
+def load_from_database() -> CatalogNames:
+    """The names as the app's catalog holds them, in a session closed before returning."""
+    with database_manager().get_session() as session:
+        bound_load(session)
+        return read_names(session)
+
+
+def require_tropes(names: CatalogNames) -> CatalogNames:
+    """``names``, or ValueError when they hold no trope to list: no idea could then be looked for."""
+    if not names.listed:
+        raise ValueError("the catalog holds no approved trope")
+    return names
+
+
+_WHAT = "names of the catalog"
+
+_CACHE: LoadedCache[CatalogNames] = LoadedCache(
+    load_from_database,
+    seed=NO_NAMES,
+    check=require_tropes,
+    what=_WHAT,
+    size=lambda names: len(names.listed),
+    log=logger,
+    source=database_manager,
+)
+
+
+def current() -> CatalogNames:
+    """The cached names, or `NO_NAMES` before the first load. Never loads."""
+    return _CACHE.current()
+
+
+def refresh() -> CatalogNames:
+    """The names, loaded when the cache is stale. Blocking; never raises."""
+    return _CACHE.refresh()
