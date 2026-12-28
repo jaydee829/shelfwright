@@ -29,6 +29,13 @@ Items marked **(call)** are the author's choices; correct any of them.
 > - The dry run lists `merge_candidates` and `dismissal_candidates`, each entry with the line
 >   that would rule it.
 
+> **As built: the reader's place and the refusal of later volumes (2026-12-28, ADR-118).** From "Slice (b)",
+> only the function and part 4, the presenting tool, behind `CHAT_SERIES_ORDER`. Parts 1 to 3 (the agents'
+> new tool, the fields and the swap in the candidate search, the Critic) are replaced by
+> `2026-12-28-agent-jobs-design.md`. Two differences: when several series refuse a book, the message names
+> the smallest whose next volume may itself be offered, not simply the smallest; and a book the reader has
+> finished is never refused, also when the copy they read has no link to the series.
+
 Evidence markers:
 - **[V `path:line`]** read in the code at that place on `origin/main` (e9af14b), or on a named
   branch: `fix/285-catalog-match` (1ee07b9, PR #295; merged into `main` on 2026-12-23, after

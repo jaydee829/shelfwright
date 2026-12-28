@@ -33,6 +33,7 @@ from agentic_librarian.mcp.server import (
     get_user_trope_preferences,
     get_work_details,
     present_recommendations,
+    present_recommendations_in_order,
     recall_pitches,
     save_to_read,
     search_internal_database,
@@ -348,8 +349,9 @@ class LibrarianAgent(LlmAgent):
 
     With ``CHAT_GENRE_SEARCH`` on (GH #334) its candidate search takes genres. With
     ``CHAT_AGENT_BRIEF`` on (GH #182) that search and the look-up by title are noted in the turn's
-    brief, and what the specialists are asked carries the brief's facts for them. Whatever the
-    switches, what the Explorer is asked carries today's date."""
+    brief, and what the specialists are asked carries the brief's facts for them. With
+    ``CHAT_SERIES_ORDER`` on (GH #300) its presenting tool refuses volumes past the reader's next.
+    Whatever the switches, what the Explorer is asked carries today's date."""
 
     def __init__(self, analyst, explorer, critic):
         if switches.genre_search_on():
@@ -359,6 +361,10 @@ class LibrarianAgent(LlmAgent):
             instruction = ADK_LIBRARIAN_INSTRUCTION
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates))
         look_up_tool = FunctionTool(make_async_tool(enrich_and_persist_work))
+        if switches.series_order_on():
+            presenting_tool = FunctionTool(make_async_tool(present_recommendations_in_order))
+        else:
+            presenting_tool = FunctionTool(make_async_tool(present_recommendations))
         around_tools: dict[str, Any] = {"before_tool_callback": _tell_the_helper}
         if switches.agent_brief_on():
             candidates_tool = _wrapped(candidates_tool, brief.librarians_search)
@@ -384,7 +390,7 @@ class LibrarianAgent(LlmAgent):
                 look_up_tool,
                 FunctionTool(make_async_tool(update_reading_status)),
                 FunctionTool(make_async_tool(update_suggestion_status)),
-                FunctionTool(make_async_tool(present_recommendations)),
+                presenting_tool,
                 FunctionTool(make_async_tool(recall_pitches)),
                 FunctionTool(make_async_tool(save_to_read)),
                 FunctionTool(make_async_tool(get_to_read_list)),

@@ -45,6 +45,17 @@ This file tracks work history and ticket references.
   section per alert). Found and not fixed: a failed Google Books request prints its URL,
   which carries that key.
 
+### 2026-12-28 - GH #300: the reader's place in a series, and later volumes refused as picks (part of slice (b))
+- **Status**: In review (branch `feat/300-later-volume`). Behind `CHAT_SERIES_ORDER`, off in production. No
+  run has been made or paid for.
+- **Description**: One function says what a reader has read of a series, which volume is next and what is
+  ahead, for any number of books at once. The presenting tool uses it to refuse a later volume (ADR-118). It
+  would have refused 18% of the recorded picks of the made-up readers.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: Left to the redesign (`2026-12-28-agent-jobs-design.md`): the candidate search and the agents'
+  tools. Next is the eval's side, in a PR of its own: the switch, the scorer and the cases. Before it is
+  switched on: volumes without a series link are linked in production, and PR #353 is deployed (ADR-118).
+
 ### 2026-12-24 - GH #300: store a book's series and its position (slice 1, first PR)
 - **Status**: PR open; the prod migration (`e1f2a3b4c5d6`) and the merge each wait for the owner.
 - **Description**: Two new tables (`series`, `work_series`) and their one writer; the scouts

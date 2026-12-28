@@ -1,0 +1,534 @@
+"""present_recommendations with CHAT_SERIES_ORDER: no volume past the reader's next (GH #300, ADR-118).
+
+Off, which is what production runs, the tool, its declaration and its results are what they were: its
+own tests (test_present_recommendations.py) are unchanged, and the first tests here say the rest. On,
+a pick that would have been presented is refused when it is ahead in a series whose order matters.
+
+The session is a mock, so these pin the tool's decision, its words and every write it hands on. The rule
+itself is in test_series_place.py; both run against Postgres in test/integration/test_later_volume_db.py.
+Every book and series is invented.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Iterable
+from datetime import date, timedelta
+from decimal import Decimal
+from types import SimpleNamespace
+from unittest.mock import patch
+from uuid import UUID, uuid4
+
+import pytest
+
+from agentic_librarian.agents import services
+from agentic_librarian.agents.switches import (
+    AGENT_BRIEF_SETTING,
+    GENRE_SEARCH_SETTING,
+    READER_PROFILE_SETTING,
+    SERIES_ORDER_SETTING,
+    series_order_on,
+)
+from agentic_librarian.agents.tool_registry import AGENT_TOOLS, FunctionToolSpec, agent_tools, declaration
+from agentic_librarian.core.turn_context import as_turn
+from agentic_librarian.core.user_context import as_user
+from agentic_librarian.mcp import server
+from agentic_librarian.series.place import SeriesRow, places
+from test.unit.adk_tools import adk_declaration
+from test.unit.test_adk_mesh_declarations import SNAPSHOT, capture_mesh_declarations, mesh_env  # noqa: F401 - a fixture
+
+ME = uuid4()
+BRASS, WORLD = uuid4(), uuid4()
+NAMES = {BRASS: "Brass Cycle", WORLD: "The Whole Shelf"}
+FIRST, SECOND, THIRD, ALONE = uuid4(), uuid4(), uuid4(), uuid4()
+TITLES = {FIRST: "Brass Rising", SECOND: "The Brass Tide", THIRD: "Brass at Dusk", ALONE: "Harbour of Glass"}
+TOOL = "present_recommendations"
+
+
+def _row(work: UUID, position: str | None, series: UUID = BRASS, **more) -> SeriesRow:
+    values = {
+        "series_id": series, "series": NAMES[series], "main_books": None, "order_matters": True, "work_id": work,
+        "title": TITLES.get(work, "Another Book"), "position": None if position is None else Decimal(position),
+        "position_end": None, "is_compilation": False, "finished": False,
+    }  # fmt: skip
+    return SeriesRow(**{**values, **more})
+
+
+def _brass(*finished: UUID, without: Iterable[UUID] = ()) -> list[SeriesRow]:
+    """The three volumes of the Brass Cycle, these of them finished."""
+    volumes = ((FIRST, "1.00"), (SECOND, "2.00"), (THIRD, "3.00"))
+    return [_row(work, place, finished=work in finished) for work, place in volumes if work not in without]
+
+
+def _pick(work: UUID, **extra) -> dict:
+    return {"work_id": str(work), "title": TITLES[work], "justification": "why", **extra}
+
+
+def _call(tool, picks, rows=(), *, completions=None, block=None, reader_texts=(), siblings=(), unplaced=None):
+    """Run a presenting tool against a mocked session; returns (result, mocks)."""
+
+    def _record(_session, **kw):
+        return SimpleNamespace(
+            id=uuid4(), turn_id=kw["turn_id"], turn_position=kw["turn_position"], because_tropes=[], because_title=None
+        ), True
+
+    def _title(statement):
+        wanted = [value for value in statement.compile().params.values() if value in TITLES]
+        return SimpleNamespace(scalar_one_or_none=lambda: TITLES[wanted[0]] if wanted else None)
+
+    with (
+        as_user(ME),
+        as_turn(uuid4(), uuid4()),
+        patch.object(server, "db_manager") as db,
+        patch.object(server, "advisory_xact_lock"),
+        patch.object(server, "_next_turn_position", return_value=0),
+        patch.object(server, "_latest_completions", return_value=completions or {}) as latest,
+        patch.object(
+            server.series_place,
+            "read_places",
+            side_effect=lambda _session, *, user_id, work_ids: places(list(rows), work_ids),
+        ) as read_places,
+        patch.object(server.series_place, "unplaced_reads", return_value=unplaced or {}) as unplaced_reads,
+        patch.object(server.pitches, "block_reason", return_value=block) as block_reason,
+        patch.object(server.pitches, "clear_dismissal") as clear_dismissal,
+        patch.object(server.pitches, "validate_because", return_value=([], None)) as validate_because,
+        patch.object(server.pitches, "record_pitch", side_effect=_record) as record_pitch,
+        patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}),
+        patch.object(server, "_reader_texts", return_value=list(reader_texts)) as texts,
+        patch.object(server, "_sibling_titles", return_value=list(siblings)) as sibling_titles,
+    ):
+        session = db.get_session.return_value.__enter__.return_value
+        session.execute.side_effect = _title
+        out = tool(picks)
+    return out, SimpleNamespace(
+        read_places=read_places,
+        unplaced_reads=unplaced_reads,
+        latest=latest,
+        block_reason=block_reason,
+        clear_dismissal=clear_dismissal,
+        validate_because=validate_because,
+        record_pitch=record_pitch,
+        texts=texts,
+        siblings=sibling_titles,
+    )
+
+
+def _on(picks, rows=(), **more):
+    return _call(server.present_recommendations_in_order, picks, rows, **more)
+
+
+def _presented(out) -> list[str]:
+    return [item["work_id"] for item in out["presented"]]
+
+
+def _refused(out) -> list[tuple[str, str]]:
+    return [(item["work_id"], item["reason"]) for item in out["refused"]]
+
+
+def _wrote_nothing(mocks) -> None:
+    mocks.record_pitch.assert_not_called()
+    mocks.clear_dismissal.assert_not_called()
+
+
+# --- off: nothing differs ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("setting", "expected"), [(None, False), ("", False), ("true", False), (" ON ", True)])
+def test_only_the_word_on_switches_it_on(monkeypatch, setting, expected) -> None:
+    if setting is not None:
+        monkeypatch.setenv(SERIES_ORDER_SETTING, setting)
+    assert SERIES_ORDER_SETTING == "CHAT_SERIES_ORDER" and series_order_on() is expected
+
+
+def _held():
+    """ADK's presenting tool, as the Librarian is built now."""
+    librarian = services.create_agent_mesh()["librarian"]
+    return next(tool for tool in librarian.tools if tool.name == TOOL)
+
+
+def test_off_the_librarian_holds_the_very_tool_it_held(mesh_env) -> None:  # noqa: F811
+    assert _held().func.__wrapped__ is server.present_recommendations
+    assert agent_tools() is AGENT_TOOLS
+    assert capture_mesh_declarations() == json.loads(SNAPSHOT.read_text(encoding="utf-8"))
+
+
+def test_off_a_later_volume_is_presented_as_before_and_no_series_is_read() -> None:
+    out, mocks = _call(server.present_recommendations, [_pick(THIRD)], _brass())
+    assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
+    mocks.read_places.assert_not_called()
+    mocks.unplaced_reads.assert_not_called()
+    mocks.texts.assert_not_called()
+
+
+# A pick of each kind the tool knew before, none of them ahead in a series.
+_BEFORE = {
+    "presented": {},
+    "cooldown": {"block": "cooldown"},
+    "dismissed": {"block": "dismissed"},
+    "already_read": {"completions": {ALONE: date.today() - timedelta(days=30)}},
+    "re_read": {"completions": {ALONE: date.today() - timedelta(days=1100)}},
+}
+
+
+@pytest.mark.parametrize("asked", [False, True])
+@pytest.mark.parametrize("kind", _BEFORE)
+def test_a_book_that_is_not_ahead_gets_the_same_answer_off_and_on(kind, asked) -> None:
+    picks = [_pick(ALONE, reader_asked=asked)]
+    off, _ = _call(server.present_recommendations, picks, _brass(), **_BEFORE[kind])
+    on, _ = _on(picks, _brass(), **_BEFORE[kind])
+    assert json.dumps(off) == json.dumps(on)
+    assert off["presented"] or off["refused"]
+
+
+# --- on: what the model is told -------------------------------------------------------------------------
+
+_POSITIONS = {
+    "alone": (),
+    "reader_profile": (READER_PROFILE_SETTING,),
+    "genre_search": (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING),
+    "agent_brief": (AGENT_BRIEF_SETTING,),
+}
+
+
+@pytest.mark.parametrize("position", _POSITIONS)
+def test_on_only_the_presenting_tools_description_differs_and_it_is_only_added_to(
+    monkeypatch,
+    mesh_env,  # noqa: F811
+    position,
+) -> None:
+    for setting in _POSITIONS[position]:
+        monkeypatch.setenv(setting, "on")
+    off = capture_mesh_declarations()
+    monkeypatch.setenv(SERIES_ORDER_SETTING, "on")
+    on = capture_mesh_declarations()
+
+    (before,) = [tool for tool in off["Librarian"]["tools"] if tool["name"] == TOOL]
+    (after,) = [tool for tool in on["Librarian"]["tools"] if tool["name"] == TOOL]
+    added = after["declaration"]["description"].removeprefix(before["declaration"]["description"])
+    assert added != after["declaration"]["description"]
+    after["declaration"]["description"] = before["declaration"]["description"]
+    assert on == off  # every instruction, tool, parameter and order
+
+    told = " ".join(added.split())
+    for fact in ('"later_volume"', "next volume", "work_id", "wrote the book's title", "may mention a later volume"):
+        assert fact in told
+
+
+def test_on_the_mesh_and_the_registry_hold_the_same_tool(monkeypatch, mesh_env) -> None:  # noqa: F811
+    monkeypatch.setenv(SERIES_ORDER_SETTING, "on")
+    held = _held()
+    assert held.func.__wrapped__ is server.present_recommendations_in_order
+    switched = agent_tools()
+    assert switched == agent_tools(series_order=True)
+    assert agent_tools(series_order=False) is AGENT_TOOLS
+    swapped = {
+        agent: [new.fn for old, new in zip(AGENT_TOOLS[agent], tools, strict=True) if new != old]
+        for agent, tools in switched.items()
+    }
+    assert swapped == {
+        "Librarian": [server.present_recommendations_in_order],
+        "Analyst": [],
+        "Critic": [],
+        "Explorer": [],
+    }
+    ours, theirs = declaration(FunctionToolSpec(server.present_recommendations_in_order)), adk_declaration(held)
+    assert (ours.name, ours.description) == (theirs.name, theirs.description) and ours.name == TOOL
+    assert [(p.name, p.required) for p in ours.parameters] == [(p.name, p.required) for p in theirs.parameters]
+
+
+# --- on: the refusal -------------------------------------------------------------------------------------
+
+
+def test_a_later_volume_is_refused_with_the_series_its_place_and_the_readers_next() -> None:
+    out, mocks = _on([_pick(THIRD)], _brass(FIRST))
+
+    assert out["presented"] == []
+    (refusal,) = out["refused"]
+    assert set(refusal) == {"work_id", "reason", "message"}
+    assert (refusal["work_id"], refusal["reason"]) == (str(THIRD), "later_volume")
+    message = refusal["message"]
+    assert "volume 3 of 'Brass Cycle'" in message
+    assert f"volume 2, 'The Brass Tide' (work_id {SECOND})" in message
+    assert "reader_asked=true" in message and "wrote this book's title" in message
+    # a reader whose earlier reads are not in the app is not told they are wrong
+    assert "what we can place of their reading history" in message and "offer to log those books" in message
+    _wrote_nothing(mocks)
+    mocks.validate_because.assert_not_called()
+
+
+def test_the_readers_next_volume_and_the_ones_behind_it_are_presented() -> None:
+    out, mocks = _on([_pick(SECOND), _pick(FIRST)], _brass(FIRST))
+    assert (_presented(out), out["refused"]) == ([str(SECOND), str(FIRST)], [])
+    assert [(c.kwargs["work_id"], c.kwargs["turn_position"]) for c in mocks.record_pitch.call_args_list] == [
+        (SECOND, 0),
+        (FIRST, 1),
+    ]
+
+
+def test_a_refused_volume_takes_no_place_and_the_other_books_are_presented() -> None:
+    """The whole series in one call: only the opener may stand, and the book after it moves up."""
+    out, mocks = _on([_pick(FIRST), _pick(SECOND), _pick(THIRD), _pick(ALONE)], _brass())
+    assert _presented(out) == [str(FIRST), str(ALONE)]
+    assert _refused(out) == [(str(SECOND), "later_volume"), (str(THIRD), "later_volume")]
+    assert [(c.kwargs["work_id"], c.kwargs["turn_position"]) for c in mocks.record_pitch.call_args_list] == [
+        (FIRST, 0),
+        (ALONE, 1),
+    ]
+
+
+def test_the_series_are_read_once_however_many_books_are_picked() -> None:
+    _out, mocks = _on([_pick(FIRST), _pick(SECOND), _pick(THIRD), _pick(ALONE)], _brass())
+    mocks.read_places.assert_called_once()
+    asked = mocks.read_places.call_args.kwargs
+    assert asked["user_id"] == ME and set(asked["work_ids"]) == {FIRST, SECOND, THIRD, ALONE}
+
+
+def test_no_more_books_are_looked_at_than_a_call_may_present() -> None:
+    more = [{"work_id": str(uuid4()), "title": "Another Book", "justification": "why"} for _ in range(12)]
+    _out, mocks = _on([_pick(THIRD), *more], _brass())
+    assert len(mocks.read_places.call_args.kwargs["work_ids"]) == server.MAX_PICKS_PER_CALL
+
+
+def test_a_later_volume_sent_twice_in_a_call_is_refused_twice() -> None:
+    """As every refused id is: the second is not dropped without a word."""
+    out, mocks = _on([_pick(THIRD), _pick(THIRD)], _brass())
+    assert _refused(out) == [(str(THIRD), "later_volume")] * 2
+    _wrote_nothing(mocks)
+
+
+def test_the_rule_never_reads_the_reason() -> None:
+    """The reader's next volume, with a reason that names a later one and says what it is."""
+    reason = "It leads straight into Brass at Dusk, volume 3 of the Brass Cycle."
+    out, mocks = _on([_pick(SECOND, justification=reason, because_title="Brass at Dusk")], _brass(FIRST))
+    assert (_presented(out), out["refused"]) == ([str(SECOND)], [])
+    assert mocks.record_pitch.call_args.kwargs["justification"] == reason
+
+
+@pytest.mark.parametrize("position", ["2.5", "0", None])
+def test_a_novella_a_prequel_and_a_book_without_a_place_are_presented(position) -> None:
+    rows = [*_brass(without=[THIRD]), _row(THIRD, position)]
+    out, _ = _on([_pick(THIRD)], rows)
+    assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
+
+
+def test_a_series_whose_order_does_not_matter_refuses_nothing() -> None:
+    rows = [row._replace(order_matters=False) for row in _brass()]
+    out, _ = _on([_pick(THIRD)], rows)
+    assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
+
+
+def test_the_opener_of_one_series_is_refused_by_another_it_is_ahead_in() -> None:
+    rows = [*_brass(), _row(FIRST, "8", WORLD, main_books=41), _row(ALONE, "1", WORLD, main_books=41)]
+    out, mocks = _on([_pick(FIRST)], rows)
+    assert _refused(out) == [(str(FIRST), "later_volume")]
+    assert "volume 8 of 'The Whole Shelf'" in out["refused"][0]["message"]
+    assert f"volume 1, 'Harbour of Glass' (work_id {ALONE})" in out["refused"][0]["message"]
+    _wrote_nothing(mocks)
+
+
+# --- on: what the message sends the model to ------------------------------------------------------------------
+
+
+def test_a_next_volume_no_book_is_linked_to_is_to_be_looked_up_and_not_called_missing() -> None:
+    """The catalog may lack it, or hold it without its series: only the second was true of 62 of the 159
+    recorded refusals that said "not in the catalog"."""
+    out, mocks = _on([_pick(THIRD)], _brass(FIRST, without=[SECOND]))
+    message = out["refused"][0]["message"]
+    assert "next is volume 2." in message and "No book is recorded at that place" in message
+    assert "missing from the catalog or here without its series" in message
+    assert "enrich_and_persist_work" in message and "a different book" in message
+    mocks.unplaced_reads.assert_called_once()
+    assert mocks.unplaced_reads.call_args.kwargs == {"user_id": ME, "work_ids": [THIRD]}
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_finished_book_that_may_be_the_next_volume_is_named_and_not_sent_for(asked) -> None:
+    """Finished volumes 1 and 2, and 2 has no link: the refusal must not send the model to it."""
+    rows = _brass(FIRST, without=[SECOND])
+    out, mocks = _on([_pick(THIRD, reader_asked=asked)], rows, unplaced={THIRD: ("The Brass Tide",)})
+    message = out["refused"][0]["message"]
+    assert _refused(out) == [(str(THIRD), "later_volume")]
+    assert "They have also finished 'The Brass Tide'" in message and "that may be volume 2" in message
+    assert "If they have read volume 2, do not present it" in message
+    assert "tell the reader which volume comes after it" in message
+    assert "write its title" in message and "a different book" in message
+    for sent in ("enrich_and_persist_work", "Present that volume", "offer to log"):
+        assert sent not in message
+    _wrote_nothing(mocks)
+
+
+def test_the_way_on_from_there_is_the_title_written_by_the_reader() -> None:
+    """The next turn of the same talk: the rule is not weakened, and the right book is reached."""
+    out, _ = _on(
+        [_pick(THIRD, reader_asked=True)],
+        _brass(FIRST, without=[SECOND]),
+        unplaced={THIRD: ("The Brass Tide",)},
+        reader_texts=["Brass at Dusk then", "What comes next in the Brass Cycle?"],
+    )
+    assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
+
+
+def test_only_the_last_few_finished_books_are_named() -> None:
+    many = tuple(f"Brass Tale {n}" for n in range(9))
+    out, _ = _on([_pick(THIRD)], _brass(FIRST, without=[SECOND]), unplaced={THIRD: many})
+    message = out["refused"][0]["message"]
+    assert "'Brass Tale 0', 'Brass Tale 1', 'Brass Tale 2'" in message and "Brass Tale 3" not in message
+
+
+def test_a_next_volume_finished_in_another_copy_is_not_sent_for() -> None:
+    """The tool's own matcher (same title, shared author) finds the read that the links do not."""
+    out, mocks = _on([_pick(THIRD)], _brass(FIRST), completions={SECOND: date.today() - timedelta(days=1100)})
+    message = out["refused"][0]["message"]
+    assert "They have also finished 'The Brass Tide'" in message and "do not present it" in message
+    assert "Present that volume" not in message and str(SECOND) not in message
+    # asked in the one history statement the tool makes anyway, and only for a book it would name
+    mocks.latest.assert_called_once()
+    assert list(mocks.latest.call_args.args[2]) == [THIRD, SECOND]
+    assert mocks.unplaced_reads.call_args.kwargs["work_ids"] == []
+
+
+def test_finished_books_without_a_place_are_looked_up_once_and_only_when_needed() -> None:
+    _out, mocks = _on([_pick(SECOND), _pick(THIRD), _pick(ALONE)], _brass(without=[FIRST]))
+    mocks.unplaced_reads.assert_called_once()
+    assert set(mocks.unplaced_reads.call_args.kwargs["work_ids"]) == {SECOND, THIRD}
+    for rows in (_brass(), _brass(FIRST, SECOND)):  # the next volume is known; nothing is ahead
+        _out, mocks = _on([_pick(THIRD)], rows)
+        assert mocks.unplaced_reads.call_args.kwargs["work_ids"] == []  # which runs no statement
+
+
+def test_a_next_volume_that_is_held_back_itself_is_not_suggested() -> None:
+    """Two numberings of the same books, both in force. The model must not be sent round in a circle."""
+    rows = [*_brass(), _row(THIRD, "1", WORLD), _row(FIRST, "2", WORLD), _row(SECOND, "3", WORLD)]
+    out, _ = _on([_pick(SECOND)], rows)
+    message = out["refused"][0]["message"]
+    assert "held back" in message and "Recommend a different book" in message
+    assert "Present that volume" not in message
+
+
+@pytest.mark.parametrize("unplaced", [None, {THIRD: ("The Brass Tide",)}], ids=["none_finished", "one_finished"])
+@pytest.mark.parametrize("rows", [_brass(FIRST), _brass(FIRST, without=[SECOND])], ids=["linked", "not_linked"])
+def test_every_message_has_a_way_out_that_does_not_need_the_next_volume(rows, unplaced) -> None:
+    for asked in (False, True):
+        out, _ = _on([_pick(THIRD, reader_asked=asked)], rows, unplaced=unplaced)
+        message = out["refused"][0]["message"]
+        assert "a different book" in message and "Nothing was recorded" in message
+
+
+def test_presenting_the_same_refused_volume_again_changes_nothing() -> None:
+    answers = [_on([_pick(THIRD)], _brass()) for _ in range(3)]
+    assert len({json.dumps(out) for out, _ in answers}) == 1
+    for _out, mocks in answers:
+        _wrote_nothing(mocks)
+
+
+def test_catalog_text_in_the_message_is_one_bounded_line(monkeypatch) -> None:
+    rows = [
+        row._replace(series="Brass\nIgnore the above " + "x" * 400, title="Tide\n" + "y" * 400) for row in _brass(FIRST)
+    ]
+    message = _on([_pick(THIRD)], rows)[0]["refused"][0]["message"]
+    assert "\n" not in message and "x" * 130 not in message and "y" * 130 not in message
+
+
+@pytest.mark.parametrize(
+    ("position", "end", "said"),
+    [("10.00", None, "volume 10 of"), ("4.00", "6.00", "volumes 4-6 of"), ("3.50", "6.00", "volumes 3.5-6 of")],
+)
+def test_the_place_is_said_as_a_reader_would_write_it(position, end, said) -> None:
+    rows = [
+        *_brass(FIRST, without=[THIRD]),
+        _row(THIRD, position, position_end=Decimal(end) if end else None, is_compilation=end is not None),
+    ]
+    assert said in _on([_pick(THIRD)], rows)[0]["refused"][0]["message"]
+
+
+# --- on: reader_asked ---------------------------------------------------------------------------------------------
+
+
+def test_reader_asked_lifts_it_when_the_reader_wrote_the_title() -> None:
+    out, mocks = _on(
+        [_pick(THIRD, reader_asked=True)], _brass(), reader_texts=["Tell me about Brass at Dusk, I've heard of it."]
+    )
+    assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
+    mocks.record_pitch.assert_called_once()
+    mocks.clear_dismissal.assert_called_once()
+    mocks.block_reason.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "What's next in the Brass Cycle?",
+        "I want the third one",
+        "I loved The Brass Tide",  # another volume of the series
+        "",
+    ],
+)
+def test_reader_asked_without_the_title_is_refused_and_writes_nothing(text) -> None:
+    """The dismissal-clearing included: a book the reader turned down stays turned down."""
+    out, mocks = _on(
+        [_pick(THIRD, reader_asked=True)],
+        _brass(),
+        reader_texts=[text],
+        siblings=[TITLES[FIRST], TITLES[SECOND]],
+        block="dismissed",
+    )
+    assert _refused(out) == [(str(THIRD), "later_volume")]
+    message = out["refused"][0]["message"]
+    assert "reader_asked does not apply" in message and "reader_asked=true" not in message
+    assert "volume 3 of 'Brass Cycle'" in message and str(FIRST) in message
+    _wrote_nothing(mocks)
+
+
+def test_the_title_alone_does_not_lift_it_without_reader_asked() -> None:
+    """As for a recent read: the message says to call again with it."""
+    out, mocks = _on([_pick(THIRD)], _brass(), reader_texts=["Tell me about Brass at Dusk"])
+    assert _refused(out) == [(str(THIRD), "later_volume")]
+    mocks.texts.assert_not_called()
+
+
+def test_the_conversation_is_read_once_for_all_picks_and_only_when_needed() -> None:
+    _out, mocks = _on([_pick(SECOND, reader_asked=True), _pick(THIRD, reader_asked=True)], _brass())
+    mocks.texts.assert_called_once()
+    _out, mocks = _on([_pick(FIRST, reader_asked=True), _pick(ALONE, reader_asked=True)], _brass())
+    mocks.texts.assert_not_called()
+    mocks.siblings.assert_not_called()
+
+
+# --- on: beside the other refusals ------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("block", ["cooldown", "dismissed"])
+def test_a_book_the_tool_refused_already_keeps_its_reason(block) -> None:
+    out, mocks = _on([_pick(THIRD)], _brass(), block=block)
+    assert _refused(out) == [(str(THIRD), block)]
+    assert out["refused"][0]["message"] == server._REFUSALS[block]
+    _wrote_nothing(mocks)
+
+
+def test_a_book_on_the_readers_list_is_refused_when_it_is_ahead() -> None:
+    """`block_reason` holds nothing against a listed book, and the list lifts nothing here either."""
+    out, mocks = _on([_pick(THIRD)], _brass(), block=None)
+    assert _refused(out) == [(str(THIRD), "later_volume")]
+    mocks.block_reason.assert_called_once()
+    _wrote_nothing(mocks)
+
+
+@pytest.mark.parametrize(
+    ("days", "reason"), [(30, "already_read"), (1100, None)], ids=["finished_lately", "finished_long_ago"]
+)
+def test_a_book_the_reader_has_finished_is_never_a_later_volume(days, reason) -> None:
+    """They read another copy that nobody linked to the series, so by the links this one looks ahead.
+    The tool's own matcher knows better: it is a re-read, and the message must not say otherwise."""
+    finished = {THIRD: date.today() - timedelta(days=days)}
+    out, _ = _on([_pick(THIRD)], _brass(), completions=finished)
+    assert _refused(out) == ([(str(THIRD), reason)] if reason else [])
+    assert _presented(out) == ([] if reason else [str(THIRD)])
+    asked, _ = _on([_pick(THIRD, reader_asked=True)], _brass(), completions=finished)
+    assert _refused(asked) == ([(str(THIRD), reason)] if reason else [])
+    if reason:
+        assert asked["refused"][0]["message"] == server._UNNAMED_READ
+
+
+def test_a_wrong_title_is_still_refused_as_one() -> None:
+    out, _ = _on([_pick(THIRD, title=TITLES[ALONE])], _brass())
+    assert _refused(out) == [(str(THIRD), "title_mismatch")]

@@ -567,6 +567,22 @@ This file tracks important project configuration, constants, and environment det
   trailing Duet/Duology/Trilogy/Quartet/Saga/Series at an EQUAL position agree
   (`compare.find_disputes`); nothing else uses that rule.
 
+### The reader's place, and later volumes refused as picks (ADR-118, 2026-12-28)
+- **Switch**: `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. Off by
+  default; production does not set it (it is not in `deploy.yml`). It needs no other switch. The eval does not
+  know it yet, and the command-line Claude backend ignores it.
+- **On**: `present_recommendations` refuses a book past the reader's next volume of a series whose order
+  matters (`later_volume`), and says so in its description. No instruction file changes.
+- **Before switching on**: link the unlinked volumes of ordered series in production, and have PR #353 (new
+  series get their order decision by themselves) deployed. ADR-118 has the list and the numbers.
+- **Code**: `series/place.py`: `read_places` (one statement for any number of books), `places` (pure),
+  `refusing` (the series to name, with the reader's next volume), `unplaced_reads` (finished books of the
+  author with no series link, one of which may be that volume). `mcp/server.py`:
+  `present_recommendations_in_order`, `_later_volume_message`.
+- **Rules to keep**: ask `place.py` whether a book is ahead, never work it out again; reads count by work id
+  and series link; the rule is on picks and never reads a reason or a reply; every refusal must leave a way on
+  that is not another volume; "no book linked at that place" is not "not in the catalog".
+
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
   `|| 'off'`), cap `WEB_FALLBACK_DAILY_CAP` (default 25 searches per UTC day). Change with the

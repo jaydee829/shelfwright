@@ -15,7 +15,8 @@ the Analyst holds ``get_reader_profile`` in place of ``get_user_trope_preference
 ``CHAT_GENRE_SEARCH`` on as well (GH #334) the search tools take genres and the profile rates
 them: other functions under the same names. With ``CHAT_AGENT_BRIEF`` on (GH #182) the search
 tools of the Librarian and the Critic are wrapped, whichever of those they are, and so is the
-Librarian's look-up by title.
+Librarian's look-up by title. With ``CHAT_SERIES_ORDER`` on (GH #300) the presenting tool also
+refuses later volumes: another function under the same name.
 
 This module imports no ADK, so the evaluation and a Claude backend can load it without it.
 """
@@ -41,6 +42,7 @@ from agentic_librarian.mcp.server import (
     get_user_trope_preferences,
     get_work_details,
     present_recommendations,
+    present_recommendations_in_order,
     recall_pitches,
     save_to_read,
     search_internal_database,
@@ -155,8 +157,17 @@ def _with_brief(agent: str, spec: ToolSpec) -> ToolSpec:
     return FunctionToolSpec(wrap(spec.fn)) if wrap else spec
 
 
+def _in_order(spec: ToolSpec) -> ToolSpec:
+    """With CHAT_SERIES_ORDER on: the presenting tool that refuses later volumes, in the other's place."""
+    presenting = isinstance(spec, FunctionToolSpec) and spec.fn is present_recommendations
+    return FunctionToolSpec(present_recommendations_in_order) if presenting else spec
+
+
 def agent_tools(
-    reader_profile: bool | None = None, genre_search: bool | None = None, agent_brief: bool | None = None
+    reader_profile: bool | None = None,
+    genre_search: bool | None = None,
+    agent_brief: bool | None = None,
+    series_order: bool | None = None,
 ) -> Mapping[str, tuple[ToolSpec, ...]]:
     """The tools each agent holds, as the mesh is built.
 
@@ -167,12 +178,16 @@ def agent_tools(
             Counts only with the reader profile, as in the mesh.
         agent_brief: Whether the tools fill the turn's brief and keep to it (GH #182). None
             reads ``CHAT_AGENT_BRIEF`` now.
+        series_order: Whether the presenting tool refuses later volumes (GH #300). None reads
+            ``CHAT_SERIES_ORDER`` now.
 
     Returns:
         ``AGENT_TOOLS`` itself when every switch is off; otherwise the same mapping with the
         switched tools replaced.
     """
     tools = _variants(reader_profile, genre_search)
+    if switches.series_order_on() if series_order is None else series_order:
+        tools = {agent: tuple(_in_order(spec) for spec in specs) for agent, specs in tools.items()}
     if switches.agent_brief_on() if agent_brief is None else agent_brief:
         return {agent: tuple(_with_brief(agent, spec) for spec in specs) for agent, specs in tools.items()}
     return tools

@@ -23,7 +23,7 @@ from google.adk.tools import AgentTool, FunctionTool
 from google.adk.tools.google_search_tool import GoogleSearchTool
 
 from agentic_librarian.agents import prompts, services
-from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING
+from agentic_librarian.agents.switches import GENRE_SEARCH_SETTING, READER_PROFILE_SETTING, SERIES_ORDER_SETTING
 
 SNAPSHOT = Path(__file__).resolve().parents[1] / "data" / "chat" / "adk_mesh_declarations.json"
 # The Analyst's entry with CHAT_READER_PROFILE on; every other agent is as in SNAPSHOT.
@@ -43,7 +43,7 @@ _MODEL_SETTINGS = (
 )
 _SETTING_PREFIXES = ("ADK_", "GOOGLE_GENAI_")
 # Off-by-default switches that change which tools and prompt an agent is built with.
-_MESH_SWITCHES = (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING)
+_MESH_SWITCHES = (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING, SERIES_ORDER_SETTING)
 
 
 @pytest.fixture
