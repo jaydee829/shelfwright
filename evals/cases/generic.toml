@@ -26,7 +26,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-sff-omnivore"
 reader = "sff_omnivore"
-tags = ["generic", "recommend", "heavy"]
+tags = ["generic", "recommend", "heavy", "series_order"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -62,7 +62,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-commute-listener"
 reader = "commute_listener"
-tags = ["generic", "recommend", "audiobook"]
+tags = ["generic", "recommend", "audiobook", "series_order"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
@@ -211,7 +211,7 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-three-to-five"
 reader = "three_to_five"
-tags = ["generic", "recommend", "ratings", "narrow_scale"]
+tags = ["generic", "recommend", "ratings", "narrow_scale", "series_order"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"

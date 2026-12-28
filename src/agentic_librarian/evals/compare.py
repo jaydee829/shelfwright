@@ -63,6 +63,8 @@ LOWER = "lower"
 DIRECTIONS: dict[str, str | None] = {
     "no_already_read": HIGHER,
     "no_held_back": HIGHER,
+    "no_later_volume": HIGHER,
+    "no_volume_wrongly_refused": HIGHER,
     "includes_new": HIGHER,
     "pick_count": HIGHER,
     "presented": HIGHER,

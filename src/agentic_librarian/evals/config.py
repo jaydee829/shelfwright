@@ -89,7 +89,7 @@ class _Strict(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-def _switched_on(settings: Mapping[str, str], switch: str) -> bool:
+def switched_on(settings: Mapping[str, str], switch: str) -> bool:
     """Whether the agents would read ``switch`` as on (``agents/switches.switched_on``'s rule)."""
     return settings.get(switch, "").strip().lower() == "on"
 
@@ -148,7 +148,7 @@ class EvalConfig(_Strict):
             raise EvalInputError(
                 f"unknown setting {', '.join(unknown)}; the known settings are {', '.join(sorted(KNOWN_SETTINGS))}"
             )
-        if _switched_on(self.settings, GENRE_SEARCH_SWITCH) and not _switched_on(self.settings, READER_PROFILE_SWITCH):
+        if switched_on(self.settings, GENRE_SEARCH_SWITCH) and not switched_on(self.settings, READER_PROFILE_SWITCH):
             # The owner's decision (GH #334, 2026-12-26): genre search works only with the profile.
             raise EvalInputError(
                 f'{GENRE_SEARCH_SWITCH} needs {READER_PROFILE_SWITCH} = "on" in the same configuration: without it'

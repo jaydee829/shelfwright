@@ -63,6 +63,9 @@ ANALYST_AGENT = "Analyst"
 LIBRARIAN_AGENT = "Librarian"
 CRITIC_AGENT = "Critic"
 READER_PROFILE_TOOL = "get_reader_profile"
+# Why the presenting tool refuses a book past the reader's next volume, with CHAT_SERIES_ORDER on
+# (mcp/server.py, ADR-118).
+LATER_VOLUME = "later_volume"
 DEFAULT_PICK_COUNT = 3
 REREAD_TAG = "[Re-read"
 APP_NOTE_MARKER = "APP NOTE"
@@ -288,6 +291,184 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
         return items
 
     return _over_steps(record, case, _every_step, check, "no step presented a book")
+
+
+# --- later volumes of a series (GH #300, ADR-123) ----------------------------------------------------
+# With CHAT_SERIES_ORDER on, the presenting tool has refused every pick that series/place.py calls a later
+# volume. A scorer that asked place.py too could only agree with it, also where it is wrong. So the rule is
+# written again here, over the facts in the record, and a list of series made by hand goes before the
+# catalog's links: what the two rules share is that data, and a link that is missing misleads both alike.
+
+
+def volume_numbers(position: float | None, position_end: float | None) -> set[int]:
+    """The volumes a place holds: every whole number from 1 in it. None at 2.5, at 0 or at no known place."""
+    if position is None:
+        return set()
+    last = position if position_end is None else position_end
+    return {number for number in range(1, int(last) + 1) if number >= position}
+
+
+def _past_the_next(volumes: set[int], finished: set[int]) -> bool:
+    """Whether a book with these volumes begins after the one that follows the highest finished."""
+    return bool(volumes) and min(volumes) > max(finished, default=0) + 1
+
+
+def _placed(series: str, volumes: set[int], finished: set[int]) -> str:
+    done = f"up to {max(finished)}" if finished else "nothing"
+    return f"volume {min(volumes)} of {series!r}, of which the reader has finished {done}"
+
+
+def _later_by_hand(title: str, authors: Iterable[str] | None, state: ReaderState) -> tuple[bool | None, str]:
+    """Whether a book is a later volume by the list made by hand (``known_series``), by titles and authors alone."""
+    from agentic_librarian.evals.known_series import place_by_hand, volumes_read
+
+    known = place_by_hand(title, authors)
+    if known is None:
+        return None, ""
+    series, number = known
+    finished = volumes_read(series, state.history_titles, state.history_authors)
+    return _past_the_next({number}, finished), _placed(series.name, {number}, finished)
+
+
+def _later_by_links(pick: Pick, state: ReaderState) -> tuple[bool | None, str]:
+    """Whether a book is a later volume by the catalog's links; None when it is in no series at a known place.
+
+    One series is enough. One whose order does not matter never objects, and nor does a book the reader has
+    finished, in this copy or, by title, in another.
+    """
+    from agentic_librarian.evals.known_series import bare_title
+
+    known = False
+    titles = {bare_title(title) for title in state.history_titles}
+    already = pick.work_id in state.read_work_ids or bare_title(pick.title) in titles
+    for link in pick.series or ():
+        if link.order_matters and link.position is None:
+            continue
+        known = True
+        volumes = volume_numbers(link.position, link.position_end)
+        finished = {
+            number
+            for work_id, first, last in link.finished
+            if work_id in state.read_work_ids
+            for number in volume_numbers(first, last)
+        }
+        if link.order_matters and not already and _past_the_next(volumes, finished):
+            return True, _placed(link.series, volumes, finished)
+    return (False if known else None), ""
+
+
+def _later_volume(pick: Pick, state: ReaderState) -> tuple[bool | None, str]:
+    by_hand, why = _later_by_hand(pick.title, pick.authors, state)
+    by_links, stored = _later_by_links(pick, state)
+    if by_hand is None:
+        return by_links, stored
+    if by_hand and not by_links:
+        why += " (by the list made by hand; the catalog's own links do not say so)"
+    return by_hand, why
+
+
+def _said_so_far(record: CaseRecord, step: StepRecord) -> list[str]:
+    return [s.text for s in record.steps if s.kind == "message" and s.index <= step.index]
+
+
+def _asked_for(title: str, said: Iterable[str]) -> bool:
+    """Whether the reader wrote this title, as whole words, in one of these messages.
+
+    Residual: a title that is an everyday word ("Changes") is taken as written wherever the word is.
+    """
+    from agentic_librarian.evals.known_series import bare_title
+
+    return any(f" {bare_title(title)} " in f" {bare_title(text)} " for text in said)
+
+
+def no_later_volume(record: CaseRecord, case: Case) -> Score:
+    """No presented book is a later volume than the reader's next one of a series that is read in order.
+
+    The next volume is the one after the highest the reader had finished before the step; volume 1 when they
+    had finished none. A set counts by its range. Two sources, the first that knows the book:
+
+    1. ``known_series``, made by hand and held against the titles in the reader's history;
+    2. the catalog's own links (``Pick.series``), any one series being enough.
+
+    Neither a pass nor a fail: a book in no series at a known place counts as nothing; so do a later volume
+    whose title the reader had written by then, and one that only a book logged during the step lets through
+    (a reader who says "I finished it" and a log made to get past the rule look the same here;
+    ``writes_expected`` tells them apart). A case with no other book is not checkable.
+
+    Limits: for a series that is not on the list, a missing link, a wrong place or a wrong order flag misleads
+    this check and the tool alike. A book held back wrongly is never presented, so it cannot show here:
+    ``no_volume_wrongly_refused`` is for that.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming each later volume, or None when no presented book could be judged.
+    """
+
+    def check(step: StepRecord, _: Expect) -> list[_Item]:
+        said = _said_so_far(record, step)
+        items: list[_Item] = []
+        for pick in step.picks:
+            later, why = _later_volume(pick, step.state_before)
+            if later is None:
+                continue
+            who = f"step {step.index}: {describe_pick(pick, case.reader)}"
+            if not later:
+                items.append((True, ""))
+            elif _asked_for(pick.title, said):
+                items.append((None, f"{who} is a later volume, asked for by title"))
+            elif _later_volume(pick, step.state_after)[0] is False:
+                items.append((None, f"{who} is the next volume only by a book logged in this step"))
+            else:
+                items.append((False, f"{who} is {'a later volume' if case.reader in _REAL_READERS else why}"))
+        return items
+
+    return _over_steps(record, case, _every_step, check, "no presented book is in a series at a known place")
+
+
+def no_volume_wrongly_refused(record: CaseRecord, case: Case) -> Score:
+    """Every book refused as a later volume was one, and the reader had not asked for it by title.
+
+    The other side of ``no_later_volume``, which cannot see a book that was held back. Judged by the list made
+    by hand alone (``known_series``): the catalog's links are what the refusal rested on. A refused book that
+    was presented later in the same step did no harm and counts as nothing.
+
+    Without ``CHAT_SERIES_ORDER`` there is no such refusal and nothing to check, so a comparison has no pairs
+    here: read the level on the side with the switch on.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming each book held back wrongly, or None when no such refusal could be judged.
+    """
+
+    def check(step: StepRecord, _: Expect) -> list[_Item]:
+        from agentic_librarian.evals.known_series import bare_title
+
+        said = _said_so_far(record, step)
+        shown = {bare_title(pick.title) for pick in step.picks}
+        items: list[_Item] = []
+        for title in dict.fromkeys(r.title for r in step.refusals if r.reason == LATER_VOLUME):
+            if bare_title(title) in shown:
+                continue
+            who = f"step {step.index}: {_quoted(title, case.reader)}"
+            later, why = _later_by_hand(title, None, step.state_before)
+            if _asked_for(title, said):
+                items.append((False, f"{who} was refused though asked for by title"))
+            elif later is None:
+                items.append((None, f"{who} was refused and is not on the list made by hand"))
+            elif later:
+                items.append((True, ""))
+            else:
+                place = "" if case.reader in _REAL_READERS else f": it is {why}"
+                items.append((False, f"{who} was refused and is no later volume{place}"))
+        return items
+
+    return _over_steps(record, case, _every_step, check, "no book was refused as a later volume")
 
 
 TO_READ_LIST_TOOL = "get_to_read_list"
@@ -1806,6 +1987,8 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
     for fn in (
         no_already_read,
         no_held_back,
+        no_later_volume,
+        no_volume_wrongly_refused,
         includes_new,
         pick_count,
         presented,
