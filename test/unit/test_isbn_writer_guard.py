@@ -444,15 +444,15 @@ HARDCOVER_CASES = [
         "subtitle match: the title asked for is the longer one and the source gives no series",
         id="real_subtitle_asked_and_the_hit_has_no_series_data",
     ),
-    # A same-titled hit that lists nobody ranks below the author's subtitled record, so it is
-    # not a direct match the source passed over; each other check of the subtitle tier holds.
+    # A same-titled hit that lists nobody still counts as a direct match among the results (the
+    # rule of #145); only a title whose subtitle begins with "or" is the same work regardless.
     pytest.param(
         [_doc(1, "Cast Away", 400, authors=()), _doc(2, "Cast Away: or, the Surprising Adventures of a Castaway", 5)],
         "Cast Away",
         2,
-        False,
+        True,
         ACCEPT,
-        id="the_authors_subtitled_record_beats_a_same_titled_one_that_lists_nobody",
+        id="an_or_alternative_title_beside_a_same_titled_one_that_lists_nobody",
     ),
     pytest.param(
         [
@@ -461,23 +461,23 @@ HARDCOVER_CASES = [
         ],
         "Mistborn",
         2,
-        False,
-        "subtitle match: the record is a later volume",
+        True,
+        "subtitle match: the source had a direct title match",
         id="nobody_listed_direct_and_the_authors_later_volume",
     ),
     pytest.param(
         [_doc(1, "Saga", 400, authors=()), _doc(2, "Saga: Volume 2")],
         "Saga",
         2,
-        False,
-        "subtitle match: the two titles hold different numbers",
+        True,
+        "subtitle match: the source had a direct title match",
         id="nobody_listed_direct_and_the_authors_numbered_volume",
     ),
     pytest.param(
         [_doc(1, "Cast Away", 400, authors=()), _doc(2, "Cast Away: The Omnibus", 900)],
         "Cast Away",
         1,
-        False,
+        True,
         ACCEPT,
         id="nobody_listed_direct_beats_the_authors_omnibus",
     ),
@@ -488,6 +488,22 @@ HARDCOVER_CASES = [
         False,
         ACCEPT,
         id="an_empty_duplicate_by_the_author_still_does_not_count",
+    ),
+    pytest.param(
+        [_doc(1, "Frankenstein", 400, authors=()), _doc(2, "Frankenstein; or, The Modern Prometheus", 5)],
+        "Frankenstein",
+        2,
+        True,
+        ACCEPT,
+        id="an_or_alternative_title_after_a_semicolon",
+    ),
+    pytest.param(
+        [_doc(1, "Orphans", 400, authors=()), _doc(2, "Orphans: Origins of the Clan", 5)],
+        "Orphans",
+        2,
+        True,
+        "subtitle match: the source had a direct title match",
+        id="a_subtitle_beginning_with_or_letters_is_no_alternative",
     ),
 ]
 
@@ -620,9 +636,9 @@ GOOGLE_CASES = [
         [_vol("g1", "Cast Away", authors=()), _vol("g2", "Cast Away", subtitle="Or, the Surprising Adventures")],
         "Cast Away",
         "g2",
-        False,
+        True,
         ACCEPT,
-        id="the_authors_subtitled_volume_beats_a_same_titled_one_that_lists_nobody",
+        id="an_or_alternative_volume_beside_a_same_titled_one_that_lists_nobody",
     ),
 ]
 

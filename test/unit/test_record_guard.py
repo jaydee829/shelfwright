@@ -168,16 +168,30 @@ ACCEPT = None
             id="record_longer_series_opener",
         ),
         pytest.param(
-            _record("The Hobbit, or There and Back Again", direct_candidate=True),
+            _record("The Hobbit: There and Back Again", direct_candidate=True),
             "The Hobbit",
             "subtitle match: the source had a direct",
             id="direct_candidate_existed",
         ),
         pytest.param(
-            _record("The Hobbit, or There and Back Again", direct_candidate=None),
+            _record("The Hobbit: There and Back Again", direct_candidate=None),
             "The Hobbit",
             "subtitle match: the source had a direct",
             id="source_does_not_say",
+        ),
+        # An alternative title beginning with "or" is the same work (eval 2026-12-29): taken
+        # whatever the source's other results were.
+        pytest.param(
+            _record("The Hobbit, or There and Back Again", direct_candidate=True),
+            "The Hobbit",
+            ACCEPT,
+            id="or_alternative_with_a_direct_candidate",
+        ),
+        pytest.param(
+            _record("The Hobbit, or There and Back Again", direct_candidate=None),
+            "The Hobbit",
+            ACCEPT,
+            id="or_alternative_source_does_not_say",
         ),
         pytest.param(
             _record("The Hobbit, or There and Back Again", authors=()),
@@ -587,9 +601,7 @@ def test_candidate_rank_orders(better, worse):
     [
         pytest.param({"title": "Dune", "names": [AUTHOR]}, True, id="direct"),
         pytest.param({"title": "Dune", "subtitle": "A Novel", "names": [AUTHOR]}, True, id="direct_after_label"),
-        # Selection ranks the author's own hit above it, so it is no direct match the source
-        # passed over: counted, it refused the author's subtitled record ("Cast Away").
-        pytest.param({"title": "Dune", "names": []}, False, id="no_author_listed"),
+        pytest.param({"title": "Dune", "names": []}, True, id="no_author_listed"),
         pytest.param({"title": "Dune", "names": ["Somebody Else"]}, False, id="other_author"),
         pytest.param({"title": "Dune", "subtitle": "House Atreides", "names": [AUTHOR]}, False, id="subtitle_only"),
         pytest.param({"title": "Dune Messiah", "names": [AUTHOR]}, False, id="other_title"),
