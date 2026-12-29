@@ -6,7 +6,7 @@ or write history."""
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -125,8 +125,32 @@ def test_save_by_pitch_twice_returns_same_entry(client, manager):
     second = client.post("/api/to-read", json={"pitch_id": pitch_id})
 
     assert (first.status_code, second.status_code) == (200, 200)
-    assert first.json() == second.json()
+    assert (first.json()["created"], second.json()["created"]) == (True, False)
+    assert {**first.json(), "created": None} == {**second.json(), "created": None}
     assert len(_entries(manager)) == 1
+
+
+def test_a_stale_save_of_a_book_saved_meanwhile_reports_it_found_the_entry(client, manager):
+    """GH #309: tab B saved the pitch (entry E) after tab A loaded the reply. A's Save returns E
+    and says it did not create it, so A's row offers no Undo that would remove B's save."""
+    pitch_id, work_id = _pitch(manager)
+    with manager.get_session() as s:
+        entry, created = toread.save(s, user_id=ME, work_id=UUID(work_id), source="chat", suggestion_id=UUID(pitch_id))
+        s.flush()
+        entry_id = str(entry.id)  # captured while the session is open
+    assert created is True
+    (before,) = _entries(manager)
+    pitch_before = _pitch_row(manager, pitch_id)
+    counts_before = _counts(manager)
+
+    resp = client.post("/api/to-read", json={"pitch_id": pitch_id})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert (body["id"], body["created"], body["state"], body["source"]) == (entry_id, False, "saved", "chat")
+    assert _entries(manager) == [before]  # one active entry, untouched
+    assert _pitch_row(manager, pitch_id) == pitch_before
+    assert _counts(manager) == counts_before
 
 
 def test_save_by_pitch_of_a_reader_added_book_keeps_its_source_and_gains_the_link(client, manager):

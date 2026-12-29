@@ -27,16 +27,16 @@ import random
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from agentic_librarian.evals import report, review
 from agentic_librarian.evals.config import SERIES_ORDER_SWITCH, Prices, load_prices, switched_on, text_sha256
 from agentic_librarian.evals.errors import EvalInputError
-from agentic_librarian.evals.labels import PREFERENCE_NAME, PREFERENCE_OPTIONS, Agreement, count_preferences
+from agentic_librarian.evals.labels import Agreement
 from agentic_librarian.evals.report import RepeatResult, RunSummary, Tally
 from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
-from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, JudgeContext
+from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, RETIRED, JudgeContext
 
 MIN_PAIRED_CASES = 5
 # Cannot tell stays out of a judge's pass rate (the owner's default), so a side whose share of
@@ -467,7 +467,6 @@ class Comparison:
         measures: The cost and speed rows.
         flips: Made-up readers' cases that changed, per scorer.
         real_flips: Per scorer, the real readers' cases that became failing and passing (counts).
-        preferences: The owner's ``owner.preference`` answers on the candidate's traces.
         resamples: The bootstrap resamples behind every interval.
         dropped_judges: Judges left out of the scorer rows (the reason is in ``warnings``).
         judge_warnings: Of ``warnings``, those about how the judges' verdicts were spread
@@ -483,7 +482,6 @@ class Comparison:
     measures: tuple[MeasureRow, ...]
     flips: tuple[Flip, ...]
     real_flips: Mapping[str, tuple[int, int]]
-    preferences: Mapping[str, int] = field(default_factory=dict)
     resamples: int = DEFAULT_RESAMPLES
     dropped_judges: tuple[str, ...] = ()
     judge_warnings: tuple[str, ...] = ()
@@ -541,6 +539,8 @@ def _judge_drop_warning(name: str, sides: Mapping[str, Sequence[RepeatResult]]) 
     lacking = [label for label, repeats in sides.items() if not _has_verdicts(repeats, name)]
     if not lacking:
         return None
+    if name in RETIRED:
+        return f"{name} left out: {RETIRED[name]}"
     reasons = []
     for label in lacking:
         repeats = sides[label]
@@ -658,7 +658,6 @@ def compare_repeats(
     base_agreement: Mapping[str, Agreement] | None = None,
     candidate_agreement: Mapping[str, Agreement] | None = None,
     skipped_traces: tuple[int, int] = (0, 0),
-    preferences: Mapping[str, int] | None = None,
     resamples: int = DEFAULT_RESAMPLES,
     seed: int = 0,
 ) -> Comparison:
@@ -673,7 +672,6 @@ def compare_repeats(
             (``report.experiment_agreement``); None counts the side's own labels.
         candidate_agreement: The same for the candidate side.
         skipped_traces: Traces the agreement read skipped, per side.
-        preferences: The owner's preference counts.
         resamples: Bootstrap resamples per interval.
         seed: The bootstrap seed.
 
@@ -775,7 +773,6 @@ def compare_repeats(
         measures=tuple(measures),
         flips=tuple(flips),
         real_flips=real,
-        preferences=dict(preferences or {}),
         resamples=resamples,
         dropped_judges=tuple(dropped),
         judge_warnings=tuple(judge_warnings),
@@ -917,7 +914,6 @@ def compare_sides(
         base_agreement=wide[0][0] if wide[0] else None,
         candidate_agreement=wide[1][0] if wide[1] else None,
         skipped_traces=skipped,
-        preferences=count_preferences(r for repeat in candidate for r in repeat.cases),
         resamples=resamples,
         seed=seed,
     )
@@ -1059,7 +1055,7 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
     """Write a comparison as markdown, in the order the owner reads it.
 
     Sections: what each side ran (with the warnings), failed turns per side, per scorer, cost
-    and speed, cases that changed, the owner's preferences (only when any exist), and how to
+    and speed, cases that changed, and how to
     read it (the rule of thumb, stated, not applied: no winner is picked). The real readers'
     cases appear only as counts; no rationale appears for anyone.
 
@@ -1219,11 +1215,6 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         lines.append(f"- {scorer}: {worse} of the real readers' cases became failing, {better} became passing")
     if not c.flips and not c.real_flips:
         lines.append("None.")
-
-    counted = {option: c.preferences.get(option, 0) for option in PREFERENCE_OPTIONS}
-    if any(counted.values()):
-        lines += ["", "## The owner's preferences", "", f"Answers to {PREFERENCE_NAME} on the candidate's traces:", ""]
-        lines += [f"- {option}: {count}" for option, count in counted.items()]
 
     lines += [
         "",

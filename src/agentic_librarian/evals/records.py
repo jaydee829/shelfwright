@@ -148,7 +148,8 @@ class Pick:
     edition has one. ``reread_marked`` is whether the row marked the book as a re-read
     (GH #282); None in records stored before the field existed, which are judged by the
     reply's tags instead. ``series`` holds the series the book is in, empty when it is in none;
-    None in records stored before the field existed.
+    None in records stored before the field existed. ``description`` is the catalog's, empty when it
+    has none; None in records stored before the field existed.
     """
 
     pitch_id: str
@@ -167,6 +168,7 @@ class Pick:
     formats: tuple[str, ...] | None = None
     reread_marked: bool | None = None
     series: tuple[SeriesLink, ...] | None = None
+    description: str | None = None
 
 
 @dataclass(frozen=True)
@@ -772,7 +774,10 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
     pitch_rows = {
         p.id: p for p in session.execute(select(Suggestions).where(Suggestions.id.in_(pitch_ids))).scalars().all()
     }
-    genres = dict(session.execute(select(Work.id, Work.genres).where(Work.id.in_(work_ids))).all())
+    works = {
+        row.id: row
+        for row in session.execute(select(Work.id, Work.genres, Work.description).where(Work.id.in_(work_ids)))
+    }
     tropes = approved_tropes(session, work_ids)
     styles = style_reads.work_style_tags(session, work_ids)
     series = series_links(session, user_id, work_ids)
@@ -808,11 +813,12 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
                 styles=None
                 if work_styles is None
                 else {field: tuple(tag.name for tag in tags) for field, tags in work_styles.items()},
-                genres=tuple(genres.get(work_id) or ()),
+                genres=tuple(works[work_id].genres or ()),
                 authors=tuple(dict.fromkeys(authors.get(work_id, ()))),
                 formats=tuple(sorted(formats[work_id])) if work_id in formats else None,
                 reread_marked=row["finished_on"] is not None,
                 series=series.get(work_id, ()),
+                description=works[work_id].description or "",
             )
         )
     return tuple(picks)

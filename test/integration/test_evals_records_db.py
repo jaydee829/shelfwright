@@ -140,6 +140,7 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
         )
         works = {t: Work(id=uuid4(), title=t) for t in titles}
         works["Tagged Pick"].genres = ["Mystery", "Historical"]
+        works["Tagged Pick"].description = "Everyone in the village had a reason."
         session.add_all(works.values())
         session.flush()
         session.add_all(WorkContributor(work_id=w.id, author_id=author.id, role="Author") for w in works.values())
@@ -271,6 +272,7 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
             formats=("ebook",),
             reread_marked=False,
             series=(),  # looked up, and in none
+            description="Everyone in the village had a reason.",
         ),
         Pick(
             pitch_id=bare_id,
@@ -289,6 +291,7 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
             # another reader's history is not this reader's
             reread_marked=False,
             series=(),
+            description="",  # looked up, and the catalog has none
         ),
         Pick(
             pitch_id=reread_id,
@@ -306,6 +309,7 @@ def test_reader_state_and_picks_follow_the_app_rules(database: Engine) -> None:
             formats=("ebook",),
             reread_marked=True,
             series=(),
+            description="",
         ),
     )
 
