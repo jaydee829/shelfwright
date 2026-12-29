@@ -17,7 +17,7 @@ from sqlalchemy.orm import joinedload, selectinload
 # first turn on a cold instance would block the event loop (and every other request) for the
 # ADK import, and a broken import would fail each turn instead of the deploy.
 import agentic_librarian.agents.gemini_chat  # noqa: F401
-from agentic_librarian.agents import genre_list, style_tags
+from agentic_librarian.agents import genre_list, style_tags, switches
 from agentic_librarian.api import analysis, auth, history_reads
 from agentic_librarian.api import availability as availability_api
 from agentic_librarian.api import imports as imports_api
@@ -54,6 +54,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.enrichment.tasks import enqueue_edition_completion
+from agentic_librarian.ideas import names as catalog_names
 from agentic_librarian.imports import worker as imports_worker
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.reader_profile.ranking import valid_rating
@@ -120,12 +121,17 @@ async def lifespan(app: FastAPI):
     # GH #220: begin loading the chat agents' approved style tags now, through the shared
     # manager just set, so the first turn usually finds them cached. Fire-and-forget: a slow
     # or failed load is the turn path's to handle (it falls back to the seed list). The genre
-    # list (GH #334) the same way; that does nothing with genre search off.
+    # list (GH #334) the same way; that does nothing with genre search off. Nor are the catalog's
+    # names loaded (GH #347) unless the chat looks for books by way of ideas.
     try:
         style_tags.prime()
         genre_list.prime()
+        if switches.ideas_on():
+            catalog_names.prime()
     except Exception:  # noqa: BLE001 - never block or fail start-up on this
-        logger.warning("could not start loading the approved style tags or the genre list at start-up", exc_info=True)
+        logger.warning(
+            "could not start loading what the chat agents are told of the catalog at start-up", exc_info=True
+        )
     yield
 
 

@@ -19,6 +19,8 @@ IDEAS = 3
 TROPES_PER_IDEA = 3
 # How many of an idea's tropes the reader's profile should not hold, for the idea to go beyond it.
 NEW_TROPES_WANTED: dict[str, int] = {"close": 1, "stretch": 2}
+# "New" is this year or the last one: a book of last December is still new in January.
+NEW_FOR_YEARS = 1
 
 
 class Idea(BaseModel):

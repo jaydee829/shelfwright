@@ -13,6 +13,11 @@ Three more files are the texts with ``CHAT_GENRE_SEARCH`` on as well (GH #334, A
 ``critic_genres``. Each is a copy of its original with the genre lines changed, so a change to
 an original is made in its copy too (``test_chat_prompt_files.py``).
 
+And with ``CHAT_IDEAS`` on (GH #347, ADR-124) the Librarian is given ``librarian_ideas``: ``librarian``
+without the steps that code has taken over, and with how to use ``find_books``. The two helpers behind that
+tool have ``analyst_ideas`` and ``explorer_ideas``, which are not rendered here (``ideas/analyst.py``,
+``ideas/web.py``).
+
 The Librarian is ONE file for both backends. Its text is the ADK (web chat) instruction; the
 few words that name the specialists are placeholders, filled with ``LIBRARIAN_TERMS[backend]``:
 the ADK Librarian calls AgentTools ("Call the 'Analyst'"), the Claude backend's delegates to
@@ -153,21 +158,29 @@ def analyst_instruction(
     return render_chat_prompt("analyst_profile" if reader_profile else "analyst", vocabulary=vocabulary)
 
 
-def render_librarian(backend: Backend, version: int | None = None, *, genre_search: bool = False) -> str:
+def render_librarian(
+    backend: Backend, version: int | None = None, *, genre_search: bool = False, ideas: bool = False
+) -> str:
     """The Librarian's instruction in one backend's terms.
 
     Args:
         backend: ``"adk"`` for the web chat, ``"claude"`` for the Claude command-line backend.
         version: A specific version of the file; None is current.
         genre_search: Render ``librarian_genres`` (``CHAT_GENRE_SEARCH`` on), not ``librarian``.
+        ideas: Render ``librarian_ideas`` (``CHAT_IDEAS`` on), whatever ``genre_search`` says.
 
     Raises:
         ValueError: An unknown backend.
     """
     if backend not in LIBRARIAN_TERMS:
         raise ValueError(f"no Librarian terms for backend {backend!r}; known: {sorted(LIBRARIAN_TERMS)}")
+    terms = LIBRARIAN_TERMS[backend]
+    if ideas:
+        prompt = CHAT_PROMPTS.load("librarian_ideas", version)
+        # It names no Analyst, and a prompt refuses a value it has no place for.
+        return prompt.render(**{term: terms[term] for term in prompt.placeholders()})
     name = "librarian_genres" if genre_search else "librarian"
-    return CHAT_PROMPTS.load(name, version).render(**LIBRARIAN_TERMS[backend])
+    return CHAT_PROMPTS.load(name, version).render(**terms)
 
 
 @dataclass(frozen=True)
@@ -252,3 +265,5 @@ ADK_LIBRARIAN_INSTRUCTION = render_librarian("adk")
 ANALYST_PROFILE_GENRES_INSTRUCTION = analyst_instruction(reader_profile=True, genre_tags=SEED_GENRES)
 CRITIC_GENRES_INSTRUCTION = render_chat_prompt("critic_genres")
 ADK_LIBRARIAN_GENRES_INSTRUCTION = render_librarian("adk", genre_search=True)
+# What the Librarian is given with CHAT_IDEAS on (GH #347).
+ADK_LIBRARIAN_IDEAS_INSTRUCTION = render_librarian("adk", ideas=True)

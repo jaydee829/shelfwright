@@ -128,8 +128,11 @@ def _registered(provider: str) -> Run:
 
 def _in_time(run: Run, request: HelperRequest[T]) -> HelperAnswer[T]:
     """What ``run`` answers, or TimeoutError when the time or the turn is over. It runs in the caller's context."""
+    time_left = background.TimeLeft(request.timeout_seconds)
+    if time_left.is_up():  # the turn is over, or an earlier part took all the time: nothing is sent
+        raise TimeoutError
     came = background.start(lambda: run(request), f"helper-{request.helper}")
-    if not background.TimeLeft(request.timeout_seconds).wait(came):
+    if not time_left.wait(came):
         raise TimeoutError
     return came.result()
 

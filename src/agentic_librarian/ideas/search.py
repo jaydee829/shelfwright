@@ -68,7 +68,7 @@ from agentic_librarian.db.models import (
     WorkTrope,
 )
 from agentic_librarian.enrichment.two_phase import _author_key, _same_title, _title_keys
-from agentic_librarian.ideas.answer import Brainstorm, Idea
+from agentic_librarian.ideas.answer import NEW_FOR_YEARS, Brainstorm, Idea
 from agentic_librarian.ideas.match import MATCHES_NEEDED, Likeness, best_first, nearest_first
 from agentic_librarian.ideas.names import CatalogNames
 from agentic_librarian.ideas.phrases import (
@@ -97,8 +97,6 @@ NEAREST_PER_IDEA = 3
 CHECKED = 40
 CHECKED_NEAREST = 10
 
-# "New" is this year or the last one: a book of last December is still new in January.
-_NEW_FOR_YEARS = 1
 _NEW = "a new book"
 
 WhyNot = Literal["held_back", "already_read", "to_avoid", "not_as_asked", "not_new", "another_kind", "later_volume"]
@@ -382,17 +380,18 @@ def check_find(
     work = _load(session, {work_id}).get(work_id)
     if work is None:
         return None
+    today = today or turn_context.get_today()
     reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
     links = {link.trope.name: link.trope_id for link in work.tropes if link.justification is not None}
     tags = Tags(_tags(work.genres), _tags(work.moods), frozenset(links.values()))
     authors = frozenset(_author_key(c.author.name) for c in work.contributors if c.role == AUTHOR_ROLE)
     book = _Facts(work.title, authors, tags, work.original_publication_year or year)
-    shelf = _Shelf.read_from(session, user_id, today or turn_context.get_today(), REREAD_YEARS).without_re_reads()
+    shelf = _Shelf.read_from(session, user_id, today, REREAD_YEARS).without_re_reads()
 
-    if reason := shelf.why_not(work_id) or _unsuitable(book, reading, brainstorm.recent, shelf.today):
+    if reason := shelf.why_not(work_id) or unsuitable(
+        brainstorm, names, today=today, genres=tags.genres, moods=tags.moods, tropes=links, year=book.year
+    ):
         return reason
-    if own_names_show_what_is_refused(brainstorm.asked_for, brainstorm.avoid, tags.genres, tags.moods, links):
-        return "to_avoid"
     why_not: dict[UUID, WhyNot] = {}
     in_series, _twins = _look_closer(session, user_id, {work_id}, {work_id: book}, shelf, reading, why_not)
     if work_id in why_not:
@@ -406,6 +405,26 @@ def check_find(
         not_known=reading.not_known_of(tags) + ((_NEW,) if brainstorm.recent and book.year is None else ()),
     )
     return replace(_as_found(like, work, want, in_series), year=book.year)
+
+
+def unsuitable(
+    brainstorm: Brainstorm,
+    names: CatalogNames,
+    *,
+    today: date,
+    genres: Iterable[object] | None,
+    moods: Iterable[object] | None,
+    tropes: Mapping[str, UUID] | None = None,
+    year: int | None = None,
+) -> WhyNot | None:
+    """Why the request leaves out a book that the search did not find: also one that is not stored yet, from what
+    the book sources say of it. Its own names count as well as the catalog's (`own_names_show_what_is_refused`)."""
+    tropes = tropes or {}
+    tags = Tags(_tags(genres), _tags(moods), frozenset(tropes.values()))
+    if own_names_show_what_is_refused(brainstorm.asked_for, brainstorm.avoid, tags.genres, tags.moods, tropes):
+        return "to_avoid"
+    reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
+    return _unsuitable(_Facts("", frozenset(), tags, year), reading, brainstorm.recent, today)
 
 
 @dataclass(frozen=True)
@@ -474,7 +493,7 @@ def _unsuitable(book: _Facts, reading: Reading, recent: bool, today: date) -> Wh
         return "to_avoid"
     if reading.contradicts(book.tags):
         return "not_as_asked"
-    if recent and book.year is not None and book.year < today.year - _NEW_FOR_YEARS:
+    if recent and book.year is not None and book.year < today.year - NEW_FOR_YEARS:
         return "not_new"
     return None
 
