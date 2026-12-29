@@ -293,13 +293,15 @@ class Judgement:
         left_out: The books that are out, each with its reason.
         places: The judged books that are kept, by their place in the ranking.
         says: Its sentence for the reader, of those that have one.
-        overruled: How often it wanted to leave a book out for a reason that does not hold.
+        overruled: How often it wanted to leave a book out for a reason that does not count.
+        none_fitted: Whether it threw out every book, some for their idea alone. Those are unchecked.
     """
 
     left_out: Mapping[UUID, Reason] = field(default_factory=dict)
     places: Mapping[UUID, int] = field(default_factory=dict)
     says: Mapping[UUID, str] = field(default_factory=dict, repr=False)
     overruled: int = 0
+    none_fitted: bool = False
 
 
 def judge(answer: Verdicts, request: CriticRequest) -> Judgement:
@@ -334,7 +336,9 @@ def judge(answer: Verdicts, request: CriticRequest) -> Judgement:
             judged.setdefault(_label(one.book), one)  # its first word on a book counts
     out = {label: one.leave_out for label, one in judged.items() if holds(one, books[label])}
     overruled = sum(one.leave_out != KEEP and label not in out for label, one in judged.items())
-    if len(out) == len(books):
+    none_fitted = len(out) == len(books) and "not_the_idea" in out.values()
+    if none_fitted:
+        overruled += sum(reason == "not_the_idea" for reason in out.values())
         judged = {label: one for label, one in judged.items() if out[label] != "not_the_idea"}
         out = {label: reason for label, reason in out.items() if label in judged}
     ranked = [label for label in dict.fromkeys(map(_label, answer.best_first)) if label in judged and label not in out]
@@ -346,6 +350,7 @@ def judge(answer: Verdicts, request: CriticRequest) -> Judgement:
         places={ids[label]: place for place, label in enumerate(ranked)},
         says={ids[label]: sentence for label, sentence in said.items() if sentence},
         overruled=overruled,
+        none_fitted=none_fitted,
     )
 
 
@@ -399,7 +404,7 @@ def _ranked(picks: Sequence[Pick], judgement: Judgement) -> list[Pick]:
 def counts(picks: Sequence[Pick], judgement: Judgement | None, ideas: Sequence[ForIdea]) -> dict[str, object]:
     """What the Critic did, for the search's record. Counts alone.
 
-    ``overruled`` are the reasons that did not hold, ``moved`` the kept books that stand elsewhere within their idea
+    ``overruled`` are the reasons that did not count, ``moved`` the kept books that stand elsewhere within their idea
     than in code's order. That it leaves out what the web found, or the stretch, is counted by itself: those are the
     books that a cautious Critic would lose first.
     """

@@ -1,4 +1,4 @@
-"""What a reader's ratings say of the kinds of book they are offered (GH #334, GH #360, ADR-115, ADR-130). Pure.
+"""What a reader's ratings say of the kinds of book they are offered (GH #360, ADR-130). Pure.
 
 The counts are the profile's (`ranking.build_profile`), and so is what a dislike is (`ranking.is_disliked`, ADR-117). A
 name counts as liked by the mirror of its first three conditions: on five of the reader's books or more, more of them
@@ -6,8 +6,8 @@ liked than rated low, and two in five or more liked.
 
 **One book** (`ReaderRecord.against`): its kinds speak against it when one of them is a dislike they never liked a
 single book of, or when it has more disliked kinds than liked ones. A fantasy detective goes for a reader who never
-liked a fantasy, and stays for one who liked three. Only genres count: tropes and styles held against a book set aside
-too many good ones (ADR-115's table).
+liked a fantasy, and stays for one who liked three. Only genres count: with tropes and styles as well the rule threw out
+more than half of the books of a kind they like (ADR-130 has the numbers).
 
 Code works this out and not the Critic, which is a small model and would have to compare two numbers for every kind of
 every book. A reader whose profile does not rest on ratings has no likes and no dislikes here.

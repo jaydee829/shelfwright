@@ -582,6 +582,11 @@ class _Search:
         if judgement is None:
             return lambda given: critic.unchecked(among(given))
         self.critic_left_out = Counter(critic.WHY_LEFT_OUT[why] for why in judgement.left_out.values())
+        if judgement.none_fitted:
+            self.missing.append(
+                "The Critic found none of these books to be clearly what its idea describes. They are here all the same:"
+                " say so when you offer one."
+            )
         if len(judgement.left_out) == len(picks):
             self.missing.append("The Critic left out every book that was found. left_out says why.")
         return lambda given: critic.in_order(picks, judgement, ideas, rereads=self.rereads, given=given)

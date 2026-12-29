@@ -163,6 +163,19 @@ def test_fewer_books_are_handed_over_when_fewer_are_kept_and_none_when_none_is(l
     assert none["left_out"] == {"the Critic: has something they want to avoid": 6}
 
 
+def test_books_that_it_all_threw_out_for_their_ideas_come_back_with_a_word_that_it_doubts_them(look, lines) -> None:
+    answer = look(_world(Says(out=dict.fromkeys(ALL, ("not_the_idea", "")))))
+
+    assert _given(answer) == BY_CODE and all(book["unchecked"] for book in answer["books"])
+    assert answer["missing"] == [
+        "The Critic found none of these books to be clearly what its idea describes. They are here all the same: say so"
+        " when you offer one."
+    ]
+    assert "left_out" not in answer
+    critic = lines()[0]["critic"]
+    assert (critic["kept"], critic["unchecked"], critic["overruled"], critic["left_out"]) == (0, 6, 6, {})
+
+
 def test_good_books_behind_the_reserve_take_the_place_of_those_that_are_left_out(look) -> None:
     """It gets ten books where there are as many, though the answer holds six and the web's."""
     shelf = [kind(f"{kind.__name__} {n}") for kind in (vault, siege, garden) for n in range(5)]

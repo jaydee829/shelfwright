@@ -1,7 +1,7 @@
-"""What a reader's ratings say of the kinds of book they are offered (GH #334, GH #360, ADR-115, ADR-130). Pure.
+"""What a reader's ratings say of the kinds of book they are offered (GH #360, ADR-130). Pure.
 
 Taken over from the reader-aware Critic (PR #343). A dislike is the profile's own (`ranking.is_disliked`); the rule for
-one book is ADR-115's: a kind they rated low and never liked, or more kinds rated low than liked.
+one book is that branch's: a kind they rated low and never liked, or more kinds rated low than liked.
 """
 
 from __future__ import annotations
