@@ -8808,7 +8808,8 @@ anybody's.
   the letter. The rule is kept for each thread: none that asks a model, the web or a source holds a session.
 - *Only `request` and `count`, and limits found in the text:* reading refusals out of prose is what ADR-122 warns of.
 - *The web's find first:* more discovery, but it is the one nobody has checked. It leads wherever we hold no good match,
-  which was so for 33 of the 54 trial ideas.
+  which was so for 33 of the 54 trial ideas. Where we do, the web's find stands in reserve: it was looked up, stored
+  and is being analysed, and the reader hears of it only when another book has to go. For the owner to judge.
 
 **Consequences / residuals (named limits):**
 - **Nothing changes for readers** until the owner switches it on. The recommendation on #360 stands: not before the

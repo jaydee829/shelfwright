@@ -198,7 +198,8 @@ def answer(
         "asked_for": [_entry(entry) for entry in asked_for],
         "to_avoid": [_entry(entry) for entry in to_avoid],
         "not_checked": (
-            "Nobody has checked the books from the web against to_avoid: read what their pages say."
+            "Nobody has checked the books from the web against to_avoid, beyond the genres shown: read what their"
+            " pages say."
             if any(pick.find is not None and not pick.in_catalog_search for pick in shown)
             else ""
         ),
