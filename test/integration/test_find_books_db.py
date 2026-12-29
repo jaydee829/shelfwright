@@ -240,6 +240,8 @@ def test_the_critic_is_told_of_the_readers_own_dislikes_and_the_books_they_turne
         world.catalog.book(f"History {n}", genres=["History"], author=f"H {n}", read=[(ME, date(2020, 2, n + 1), 5)])
     world.catalog.book("Hearts", [HEIST, CREW], genres=["Romance", "Thriller"], author="B")
     world.catalog.book("Vault", [HEIST, CREW], genres=["Thriller"], author="A")
+    # A book it keeps: with every book thrown out, a disliked kind would not count (`critic.judge`).
+    world.catalog.book("Plain", [HEIST, CREW], genres=["Thriller"], author="C")
     _turned_down(world)
     world.critic = Says(out={"Hearts": ("disliked_kind", ""), "Vault": ("disliked_kind", "")})
 
@@ -249,7 +251,7 @@ def test_the_critic_is_told_of_the_readers_own_dislikes_and_the_books_they_turne
     assert "Mostly liked: History\nRead and did not enjoy: Romance\n" in told
     assert 'MARKED "NOT FOR ME"\n- "Newer No" (Western)\n- "Older No" (Fantasy)\n\n' in told
     assert told.count("MAY BE LEFT OUT as disliked_kind: Romance (10 read, 10 rated low, 0 liked)") == 1
-    assert titles(answer["books"]) == ["Vault"]  # nothing in their ratings speaks against a thriller
+    assert sorted(titles(answer["books"])) == ["Plain", "Vault"]  # nothing in their ratings speaks against a thriller
     assert answer["left_out"] == {"the Critic: is a kind they have rated low": 1}
 
 
