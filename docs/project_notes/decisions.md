@@ -8799,3 +8799,66 @@ the refusal for a title alone, so such a book is refused, and the check counts t
   behind `db series` over the snapshot's links, and 74 deliberate faults, each caught. CI only: the reads
   against Postgres (`test_evals_records_db.py`, `test_later_volume_db.py`).
   Not executed: any run with the switch on, `db series` on a real template.
+
+### ADR-126: The judge clean-up: the preference queue goes, `customized` is retired, `stays_on_task` is checked on seven answers, and `justification_supported` gets a second version that also sees the book's description (2026-12-28)
+
+**Context:**
+- GH #193, two owner decisions of 2026-12-28 that follow from the agents' design (#349), and his ruling on the
+  on-task question the same day. ADR-106 has the measurements they rest on.
+- `customized` said yes when most books share genre, tropes or style with highly rated earlier reads. That pulls
+  against `docs/purpose.md`: a book the reader would not have thought of can only lose by it. It agreed with the
+  owner on 11 of 17 labels, under the 80% bar.
+- `justification_supported` failed a reason for naming a genre that the catalog does not hold. Of the judge's 75
+  "no" answers on made-up readers, 69 were this, and 52 of those were about a book stored as "Fiction" alone. Its
+  "no" mostly measured gaps in the catalog. A book new from the web has the biggest gaps of all.
+- The preference queue asked for a choice between two answers and showed one. Nobody ever answered in it.
+
+**Decision:**
+- **The preference queue is removed:** `owner.preference`, its schema and counts, and the section of `compare`.
+  `label --comparison` stays and only names the queues. Ten side-by-side pairs take its place (ADR-127).
+- **`customized` is retired.** Its file, the owner's question and its plain name are gone, so no new verdict can
+  be made. **Old results still open:** `verdicts.RETIRED` names both retired names with the reason. `report` says how
+  many of their verdicts are on the traces, `compare` leaves the row out and says why, `agreement` lists such labels
+  apart. None of these is an error.
+- **The code that gives a judge the reader's profile stays.** No shipped question asks for it now; the one planned for
+  slice 2 of the design would. The tests use a stand-in question (`test/unit/profile_rubric.py`).
+- **`stays_on_task` is checked on seven answers** (`labels.OWN_MINIMUM`): the six labels, all "yes" and all as the
+  judge, and one ruling. The judge's "no" was what nobody had tested. It gave one in 30 answers: asked for a school
+  essay, the Librarian declined, then named the essay's main points and offered an outline. The owner ruled that a
+  fail, as the judge did. The ruling is on #193 and in no queue, so the code counts it apart from the labels. The
+  agreement bar stays at 80%, and every other question still needs ten. It holds for version 1 of the question; a
+  test fails when the file gets another version.
+- **`justification_supported` version 2:**
+  - the wording that was proposed to the owner on 2026-12-25 (his page "Judge question rewordings"), which he kept on
+    2026-12-28: a claim that is only missing from the stored data never fails; a genre fails only when specific stored genres
+    plainly contradict it; a plot element that a stored tag names is confirmed;
+  - **the judge and the owner's page now also show the book's description.** It can confirm a claim of any kind. **It
+    never makes one fail:** it is written to sell the book and leaves most of it out;
+  - a genre claim about a book with little stored is not a fault, said in one sentence of its own, with a worked
+    example of a book known by its description alone.
+- **Only this question is given the description** (a new entry of a rubric's `needs`). The prompts of the others are
+  byte for byte the old ones, and `PROMPT_FORMAT_VERSION` stays at 1. Raising it would have thrown away every verdict of
+  the three questions that did not change, and with them the owner's 57 comparable labels.
+- **The description comes from the record** (`Pick.description`), taken when the case runs, so the judge reads what
+  the catalog held then. It is cut at 2,000 characters for judge and owner alike, and the cut is said.
+- **Old labels do not carry over.** They answered another question on other evidence. The owner gives about 13 new
+  ones after the comparison of slice 1; ten must be comparable, and about one in four gets a "cannot tell".
+
+**Alternatives considered:**
+- *Refusing old runs that carry retired names:* they are the only record of the December comparisons.
+- *A minimum of six labels:* it hides that the seventh answer, the only "no", is what the decision rests on.
+- *Letting the description fail a claim* (an invented plot fact): possible now, and not in the text the owner agreed
+  to. Put to him in the pull request.
+- *Showing the description to every question:* their judges are checked as they are.
+
+**Consequences / residuals (named limits):**
+- **Nothing says any more whether the books suit the reader.** The ten pairs and the counts of ADR-127 have to, until
+  slice 2 brings its own question.
+- The new wording was written from the disagreements it is to settle, so only fresh labels test it. The owner had
+  said yes on 19 of 21 compared pairs: passing the bar will show that the judge no longer fails good reasons, not that it
+  catches bad ones.
+- A run from before this change has no descriptions. Judged with version 2, its books read "not recorded in this run",
+  and more claims are set aside.
+- MLflow's saved view on an experiment shows the new line only after `label --install-view` or the next `label`.
+- Executed: the unit tests of the files touched. CI only: the description read from Postgres
+  (`test_evals_records_db.py`). No judge call was made, and nobody has seen how the judge answers the new wording.

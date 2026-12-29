@@ -29,7 +29,6 @@ from agentic_librarian.evals.compare import (
     paired_difference,
 )
 from agentic_librarian.evals.config import ModelPrice, Prices
-from agentic_librarian.evals.labels import count_preferences
 from agentic_librarian.evals.records import CaseRecord, ModelCall, ReaderState, StepRecord
 from agentic_librarian.evals.report import CaseResult, RepeatResult
 from agentic_librarian.evals.rubrics import PROMPT_FORMAT_VERSION, Rubric
@@ -681,10 +680,8 @@ def test_the_report_has_its_sections_in_order_and_picks_no_winner() -> None:
     cases = [f"c{i}" for i in range(6)]
     base = _side("b", {c: [True, False] for c in cases})
     candidate = _side("c", {c: [True, True] for c in cases}, params={**PARAMS, "models.librarian": "m2"})
-    preferred = {"owner.preference": "candidate better"}
-    candidate = [replace(r, cases=tuple(replace(c, labels=preferred) for c in r.cases)) for r in candidate]
 
-    found = _compare(base, candidate, preferences=count_preferences(c for r in candidate for c in r.cases))
+    found = _compare(base, candidate)
     markdown = comparison_markdown(found, SERVER)
 
     headings = [line for line in markdown.splitlines() if line.startswith("## ")]
@@ -694,24 +691,34 @@ def test_the_report_has_its_sections_in_order_and_picks_no_winner() -> None:
         "## Per scorer",
         "## Cost and speed (per message step)",
         "## Cases that changed",
-        "## The owner's preferences",
         "## How to read this",
     ]
     assert "paired bootstrap over cases" in markdown and "2 repeats per side" in markdown
     assert "by chance" in markdown and "p-value" not in markdown
     assert "a change must not make any code scorer worse beyond noise" in markdown
     assert f"{SERVER}/#/experiments/7/runs/b-run-0" in markdown and f"{SERVER}/#/experiments/7/runs/c-run-1" in markdown
-    assert "candidate better: 12" in markdown
     assert "winner" not in markdown.lower().replace("picks no winner", "")
     row = next(line for line in markdown.splitlines() if line.startswith("| pick_count |"))
     assert "50.0%" in row and "100.0%" in row and "6" in row
 
 
-def test_the_owner_preferences_section_is_left_out_when_none_exist() -> None:
+def test_verdicts_and_answers_of_retired_questions_still_open_and_say_that_they_are_retired() -> None:
+    """Runs from before 2026-12-28 carry ``judge.customized`` verdicts and could carry ``owner.preference`` answers."""
     cases = [f"c{i}" for i in range(5)]
-    found = _compare(_side("b", {c: [True] for c in cases}), _side("c", {c: [True] for c in cases}))
+    sides = [_side(name, {c: [True] for c in cases}) for name in ("b", "c")]
+    old = {"uncounted_judges": frozenset({"judge.customized"}), "labels": {"owner.preference": "candidate better"}}
+    base, candidate = ([replace(r, cases=tuple(replace(c, **old) for c in r.cases)) for r in side] for side in sides)
 
-    assert "## The owner's preferences" not in comparison_markdown(found, None)
+    found = _compare(base, candidate)
+    markdown = comparison_markdown(found, None)
+
+    assert found.dropped_judges == ("judge.customized",)
+    (dropped,) = [w for w in found.warnings if w.startswith("judge.customized left out")]
+    assert "retired on 2026-12-28" in dropped and "another rubric version" not in dropped
+    shown = "5 verdicts of judge.customized are on these traces and are not shown: retired on 2026-12-28"
+    assert [w for w in found.warnings if shown in w and w.startswith("base side: ")]
+    assert not any("judge feedbacks were not counted" in w for w in found.warnings)
+    assert "owner.preference" not in markdown and "preferences" not in markdown
 
 
 # --- fix round 1 ------------------------------------------------------------------------------
