@@ -8924,6 +8924,23 @@ the number lifts it too, ADR-128.)
 - **2026-12-29, the look-ups 7 → 12 s (one search 25 → 30, a turn 37 → 42):** in the first look (#347) the look-ups were
   late in 6 of 6 searches. A new book took 5.0 s to look up and 7.2 at most, so an idea whose first find fell had no time
   for its second: 17 of 18 ideas had a find and 13 kept one. The search as a whole took 11.8 s, 12.7 at most.
+- **2026-12-29, a look-up asks its three sources at the same time (#347):** the second look took 16.2 s a reply, over
+  the design's 14; an idea's look-up of a new book took 4.6 s (median, 6.9 at most), and asked Hardcover, Google Books
+  and Open Library one after the other. Now `finds._look_up` passes `sources_at_once=True` through `look_up_book` and
+  `enrich_fast` to `ScoutManager.collect(at_once=True)`: each source in a thread of its own (`background.start`, one
+  copied context per thread, so the time limit, the turn and Hardcover's count go with it), waited for as long as the
+  look-up's time allows (`background.time_left_here()`); a source still asking then is left out and its next request is
+  not sent. The same requests as before, in the same priority, then `corroborate` with its bounce and the ISBN
+  cross-check after all of them, unchanged. **Kept in turn:** every other caller (the import, adding a book, To Read,
+  the Explorer's `enrich_and_persist_work`, the edition fill and the sweep that plans it, the deep pass): `at_once` is
+  off by default, and `collect` refuses it together with `must_answer`, which stops at the first required source that
+  did not answer. **No new switch:** only `find_books` reaches it, behind `CHAT_IDEAS`. **Hardcover:** a look-up's own
+  requests stay one after the other, so a search still has at most three in flight from its look-ups; they come closer
+  together. **Open Library:** each look-up still holds at most one turn of the process-wide pace at a time. **Expected
+  [estimated, not measured]:** about 1 to 2 s off a look-up and 1.2 to 1.8 s off a reply. The second look ran Open
+  Library without `OPEN_LIBRARY_CONTACT` (waits of 2 to 2.7 s in its log, which the identified pace of 0.34 s cannot
+  give), which production has; measure the next look with it set. *Residual:* a source left behind still ends by its
+  own timeout, and a late Open Library answer can still pause Open Library for 30 s for everybody, as before.
 
 - By the parts' usual times a search takes 7 to 8 seconds **[estimated, not measured]**: 1.8 for the ideas, 2 for the
   web, 3.4 for the slowest look-up. The design had put a whole answer with the web at 11.8 s on average.

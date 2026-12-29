@@ -1276,6 +1276,13 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   catalog), `web.py` (one web request for each idea), `finds.py` (looking up what the web named), `reply.py` (which
   books, in what order and words), `turn_state.py` (two searches and three new books a turn, and what the reader
   refuses), `record.py`.
+- **A look-up asks its sources at the same time** (*2026-12-29*, #347): `finds._look_up` passes
+  `look_up_book(..., sources_at_once=True)` → `enrich_fast` → `ScoutManager.collect(at_once=True)`, which asks Hardcover,
+  Google Books and Open Library each in a thread of its own (`background.start`, one copied context per thread) and waits
+  as long as `background.time_left_here()` allows; a source still asking then is left out. The answers keep priority
+  order, and `corroborate` and the ISBN cross-check run after all of them, as before. **Everybody else asks in turn**
+  (import, adding a book, the Explorer's `enrich_and_persist_work`, the edition fill and the sweep that plans it):
+  `at_once` is off by default and refused together with `must_answer`. No new switch: only `find_books` passes it.
 - **The order within an idea** is the owner's (2026-12-28, PR #364) and stands in `reply._in_order` alone: close, ours
   first and the web's second; stretch, the web's first. The find that is kept for an idea is always in the answer, with
   what its pages say.
