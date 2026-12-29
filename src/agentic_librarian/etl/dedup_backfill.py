@@ -947,6 +947,9 @@ class WorkStats:
     # series tables exist. Shown in the report, and what blocks a cluster whose works sit at
     # different positions of one series (`_why_not_applyable`). Not used to pick the survivor.
     series: dict[UUID, tuple[str, LinkPlace]] = field(default_factory=dict)
+    # Every folded name of those series, its key first and the old names after (`series.match_key`, `alias_keys`):
+    # a label names a series by any of them (ADR-129). Empty before the series tables exist.
+    series_keys: dict[UUID, tuple[str, ...]] = field(default_factory=dict)
 
 
 def pick_survivor(candidates: list[WorkStats]) -> WorkStats:
@@ -1213,8 +1216,8 @@ def _label_names_another_volume(labelled: WorkStats, bare: WorkStats) -> bool:
             bare.work_id,
             series_id,
             name,
-            match_key=series_key(name),
-            alias_keys=(),
+            match_key=bare.series_keys.get(series_id, (series_key(name),))[0],
+            alias_keys=bare.series_keys.get(series_id, ())[1:],
             main_books=None,
             position=place.position,
             position_end=place.position_end,
@@ -2051,6 +2054,7 @@ def _gather_work_stats(session: Session) -> dict[UUID, WorkStats]:
         editions[work_id].append(f"{fmt} isbn={isbn}")
     # GH #300: empty before migration e1f2a3b4c5d6 (the tables are not read until they exist).
     series = series_link_merge.catalog_series(session)
+    keys = series_link_merge.series_keys(session, {series_id for held in series.values() for series_id in held})
     out: dict[UUID, WorkStats] = {}
     # Column-explicit (Gemini review, #144): only the columns needed — full entity hydration
     # was pure overhead in a whole-catalog scan.
@@ -2068,6 +2072,7 @@ def _gather_work_stats(session: Session) -> dict[UUID, WorkStats]:
             original_publication_year=year,
             editions=editions.get(work_id, []),
             series=series.get(work_id, {}),
+            series_keys={series_id: keys[series_id] for series_id in series.get(work_id, {}) if series_id in keys},
         )
     return out
 

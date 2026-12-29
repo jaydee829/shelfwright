@@ -38,7 +38,7 @@ def _row(work_id: UUID, series_id: UUID, place: LinkPlace) -> LinkRow:
     )
 
 
-def _clusters(first: tuple[str, dict], second: tuple[str, dict], *, feed=(), tropes=(5, 0)):
+def _clusters(first: tuple[str, dict], second: tuple[str, dict], *, feed=(), tropes=(5, 0), keys=None):
     """The plan for two works, each (title, {series id: place}); the first is the survivor."""
     works = {FIRST: first, SECOND: second}
     stats = {
@@ -49,6 +49,7 @@ def _clusters(first: tuple[str, dict], second: tuple[str, dict], *, feed=(), tro
             deep_enriched_at=None,
             edition_count=0,
             series={series_id: (NAMES[series_id], place) for series_id, place in series.items()},
+            series_keys=keys or {},
         )
         for (work_id, (title, series)), links in zip(works.items(), tropes, strict=True)
     }
@@ -151,6 +152,14 @@ def test_a_bare_work_is_not_merged_with_another_volume_of_its_series(
     clusters = _clusters(*(pair if bare_first else pair[::-1]))
     assert len(applyable_works_merge_clusters(clusters)) == (1 if merged else 0)
     assert len(clusters.conflict_blocked) == (0 if merged else 1)
+
+
+def test_a_series_renamed_since_is_known_by_its_old_name(monkeypatch):
+    """The owner named Marrow Coast "Tidewater"; the label still says Marrow Coast (Codex on PR #371)."""
+    monkeypatch.setitem(NAMES, MARROW, "Tidewater")
+    keys = {MARROW: ("tidewater", "marrow coast")}
+    clusters = _clusters((BARE, {MARROW: _place(1)}), (VOLUME_TWO, {}), keys=keys)
+    assert applyable_works_merge_clusters(clusters) == [] and len(clusters.conflict_blocked) == 1
 
 
 def test_the_block_says_which_title_and_which_work():
