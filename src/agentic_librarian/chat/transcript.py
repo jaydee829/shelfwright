@@ -26,6 +26,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from agentic_librarian.chat.reply_text import without_links
 from agentic_librarian.chat.thread_note import build_note
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import get_required_user_id
@@ -370,8 +371,10 @@ def messages_with_recommendations(ctx: TurnContext) -> list[dict]:
     for index, message in enumerate(ctx.history):
         out = dict(message)
         turn_id = ctx.message_turn_ids[index] if index < len(ctx.message_turn_ids) else None
-        if message["role"] == "assistant" and turn_id in by_turn:
-            out["recommendations"] = by_turn[turn_id]
+        if message["role"] == "assistant":
+            out["content"] = without_links(message["content"])  # stored before replies were cleaned
+            if turn_id in by_turn:
+                out["recommendations"] = by_turn[turn_id]
         messages.append(out)
     return messages
 
