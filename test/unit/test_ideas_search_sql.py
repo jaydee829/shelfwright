@@ -62,3 +62,16 @@ def test_the_facts_name_their_columns() -> None:
     )
     assert "WHERE work_contributors.work_id = works.id) AS anon_1, works.genres, works.moods, works.orig" in sql
     assert " FROM works WHERE works.id IN (" in sql
+
+
+def test_the_readers_own_copies_are_theirs_alone_and_by_the_same_authors() -> None:
+    reader, held = trope_id(7), [trope_id(8)]
+
+    statement = search.readers_books_select(reader, [trope_id(1)], held)
+    sql = _flat(statement)
+
+    assert sql.count("reading_history.user_id = ") == 1 and str(reader) in compiled(statement).params.values()
+    assert "max(reading_history.date_completed) AS last" in sql and "LEFT OUTER JOIN (SELECT editions.work_id" in sql
+    assert ".author_id IN (SELECT work_contributors_2.author_id" in sql and "work_contributors_2.role = " in sql
+    assert "IS NOT NULL OR works.id IN (" in sql
+    assert sorted(map(len, _lists(statement))) == [1, 1]

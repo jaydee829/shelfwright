@@ -13,8 +13,10 @@ from agentic_librarian.ideas.phrases import (
     Dictionary,
     Tags,
     fold,
+    own_names_show_what_is_refused,
     read_kind,
     read_request,
+    refusals_missing,
     says_little,
     true_or_novel,
     words,
@@ -237,3 +239,41 @@ def test_a_name_on_more_than_a_fifth_of_all_books_says_little() -> None:
     assert not says_little(201, 1186)
     assert not says_little(20, 100)
     assert not says_little(0, 0)
+
+
+# --- a limit that must hold ----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("limits", "asked_for", "avoid", "missing"),
+    [
+        (["romance"], [], ["romance"], []),
+        (["no romance", "Love stories"], [], ["Romance"], []),  # the same thing in other words
+        (["romance"], [], [], ["romance"]),
+        (["romance"], [], ["explicit romance"], ["romance"]),  # the Analyst made less of it
+        (["gore", "romance"], [], ["gore"], ["romance"]),
+        (["romance"], ["no romance"], [], []),
+        (["romance"], ["romance"], [], ["romance"]),  # a wish for it is no refusal
+        (["romance"], ["a thriller with no romance"], [], ["romance"]),  # twice does no harm
+        (["romance", "no romance", " "], [], [], ["romance"]),
+        (["fiction"], [], ["fiction"], []),
+    ],
+)
+def test_a_limit_the_analyst_dropped_is_found_out(limits, asked_for, avoid, missing) -> None:
+    assert refusals_missing(limits, asked_for, avoid) == missing
+
+
+def test_a_book_brings_names_of_its_own() -> None:
+    """The dictionary is five minutes old at most, and the book came in a second ago."""
+    brought = {"genres": ["Paranormal Romance"], "moods": ["Gory"], "tropes": {"Fake Dating": _id(99)}}
+
+    def refused(*avoid: str, asked_for: tuple[str, ...] = ()) -> bool:
+        return own_names_show_what_is_refused(asked_for, avoid, **brought)
+
+    assert (
+        refused("romance")
+        and refused("anything gory")
+        and refused("fake dating")
+        and refused(asked_for=("no romance",))
+    )
+    assert not refused("horror") and not refused() and not refused(asked_for=("romance",))

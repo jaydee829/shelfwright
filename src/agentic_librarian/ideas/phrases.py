@@ -367,6 +367,44 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
     )
 
 
+def own_names_show_what_is_refused(
+    asked_for: Sequence[str],
+    avoid: Sequence[str],
+    genres: Collection[str],
+    moods: Collection[str],
+    tropes: Mapping[str, UUID],
+) -> bool:
+    """Whether a book's own names show something the reader refuses.
+
+    `Reading.has_what_is_refused` goes by the names the catalog had when it was read, and a book that has just come
+    from the web can bring one that no other book has.
+    """
+    own = Dictionary(dict.fromkeys(genres, 1), moods, tropes)
+    tags = Tags(frozenset(genres), frozenset(moods), frozenset(tropes.values()))
+    return read_request(asked_for, avoid, own).has_what_is_refused(tags)
+
+
+def refusals_missing(limits: Iterable[str], asked_for: Sequence[str], avoid: Sequence[str]) -> list[str]:
+    """Those of the reader's limits that the Analyst's two lists do not hold, each once.
+
+    A limit is there only when an entry says the same and no more: "explicit romance" is less than "romance". One
+    that is there in other words comes back as a second refusal, which costs nothing.
+    """
+    there = {_refused_thing(entry) for entry in avoid}
+    there |= {_refused_thing(entry) for entry in asked_for if _STARTS_WITH_NO.search(entry.lower())}
+    missing: dict[frozenset[str], str] = {}
+    for limit in filter(str.strip, limits):
+        if _refused_thing(limit) not in there:
+            missing.setdefault(_refused_thing(limit), limit)
+    return list(missing.values())
+
+
+def _refused_thing(entry: str) -> frozenset[str]:
+    """The words of a refusal without its "no"; the letters, when none of them says anything ("fiction")."""
+    thing = _STARTS_WITH_NO.sub(" ", entry.lower())
+    return frozenset(words(thing)) or frozenset({fold(thing)})
+
+
 # --- the kind of book --------------------------------------------------------------------------------------------
 
 KindSays = Literal["same", "broadly", "unknown", "other"]

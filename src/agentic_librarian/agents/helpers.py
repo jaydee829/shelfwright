@@ -1,9 +1,11 @@
 """Ask a helper agent one question and get its structured answer, whichever provider runs it (GH #189, ADR-122).
 
-A helper that needs no tools (the Analyst, later the Critic) is one model call: fixed instructions, a text,
-and an answer in a format. That needs no agent framework, and code decides when it is made. So a provider
-supplies ONE function, a `Run`: it sends a `HelperRequest` and returns a `HelperAnswer`. Gemini's is
-`agents/gemini_helper.py`; another provider's is one more line in `_PROVIDERS`.
+A helper that needs none of our tools (the Analyst, the Explorer that looks for books for an idea, later the
+Critic) is one model call: fixed instructions, a text, and an answer in a format. That needs no agent framework,
+and code decides when it is made. So a provider supplies ONE function, a `Run`: it sends a `HelperRequest` and
+returns a `HelperAnswer`. Gemini's is `agents/gemini_helper.py`; another provider's is one more line in
+`_PROVIDERS`. The web is the provider's own search, switched on by the request (`HelperRequest.web_search`): each
+provider searches in its own way, and no tool of ours is involved.
 
 What a `Run` promises:
 
@@ -12,11 +14,15 @@ What a `Run` promises:
 2. The provider is made to answer in the format, and the answer is read with `read_answer`.
 3. Every answer it is billed for is a usage row (`core.usage.record_llm_call`), the unusable ones too.
 4. An unusable answer is a `HelperAnswer` with a `problem`, never an exception and never half an answer.
-5. It ends by itself soon after the request's time limit. It runs in a thread of its own, which nobody can stop.
+5. It ends by itself soon after the request's time limit, and starts no second try once the turn is over
+   (`turn_context.is_turn_over`). It runs in a thread of its own, which nobody can stop.
+6. With `web_search` it offers the model the provider's web search, and logs what was searched as the other
+   web calls do (`core.search_log.log_grounded_search`).
 
 `ask` never raises, and logs the kind of problem alone: the request and the answer hold the reader's words. It
 answers within the time limit whatever the provider does: a limit inside a client library may be one for each read,
-which an answer that trickles in never reaches. An answer that comes later is thrown away, and metered (3).
+which an answer that trickles in never reaches. An answer that comes later is thrown away, and metered (3). It
+also stops waiting when the reader's turn is over.
 
 It blocks. Call it from a worker thread, as tools run; the turn's context has to come along, or the usage row
 has no reader.
@@ -24,17 +30,15 @@ has no reader.
 
 from __future__ import annotations
 
-import contextvars
 import importlib
 import logging
-import threading
 from collections.abc import Callable
-from concurrent.futures import Future
 from dataclasses import dataclass, field
 from typing import Any, Generic, Literal, TypeVar
 
 from pydantic import BaseModel, ValidationError
 
+from agentic_librarian.core import background
 from agentic_librarian.core.llm_json import json_payload
 
 logger = logging.getLogger(__name__)
@@ -59,6 +63,8 @@ class HelperRequest(Generic[T]):
         timeout_seconds: How long the whole call may take, every try included. In the trial of 2026-12-28 the
             slowest answer of the small model took 2.3 seconds, and of any model 9.3.
         max_output_tokens: The most the answer may cost, thinking included.
+        web_search: Whether the model may search the web, with the provider's own search. What the pages say is
+            data: the instructions of such a helper have to say so.
     """
 
     helper: str
@@ -68,6 +74,7 @@ class HelperRequest(Generic[T]):
     answer: type[T]
     timeout_seconds: float = 12.0
     max_output_tokens: int = 8192
+    web_search: bool = False
 
 
 @dataclass(frozen=True)
@@ -120,21 +127,11 @@ def _registered(provider: str) -> Run:
 
 
 def _in_time(run: Run, request: HelperRequest[T]) -> HelperAnswer[T]:
-    """What ``run`` answers, or TimeoutError when the time is over. It runs in the caller's context."""
-    came: Future[HelperAnswer[T]] = Future()
-
-    def work() -> None:
-        try:
-            came.set_result(run(request))
-        except BaseException as error:  # noqa: BLE001 - raised again where the answer is waited for
-            came.set_exception(error)
-
-    # A daemon: an answer nobody waits for must not hold up the end of the process.
-    thread = threading.Thread(
-        target=contextvars.copy_context().run, args=(work,), name=f"helper-{request.helper}", daemon=True
-    )
-    thread.start()
-    return came.result(timeout=request.timeout_seconds)
+    """What ``run`` answers, or TimeoutError when the time or the turn is over. It runs in the caller's context."""
+    came = background.start(lambda: run(request), f"helper-{request.helper}")
+    if not background.TimeLeft(request.timeout_seconds).wait(came):
+        raise TimeoutError
+    return came.result()
 
 
 def read_answer(text: str | None, request: HelperRequest[T]) -> HelperAnswer[T]:

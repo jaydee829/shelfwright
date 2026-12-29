@@ -7,6 +7,7 @@ machine.
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -26,6 +27,7 @@ from pydantic import BaseModel
 
 from agentic_librarian.agents import gemini_helper, helpers
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
+from agentic_librarian.core import background
 from agentic_librarian.core.turn_context import as_turn, get_turn
 
 REPO = Path(__file__).resolve().parents[2]
@@ -352,12 +354,74 @@ def test_a_missing_key_is_a_failure_like_any_other(monkeypatch, usage) -> None:
     assert (answer.data, answer.problem, answer.detail) == (None, "failed", "ValueError")
 
 
-def test_the_time_limit_goes_with_the_request(google, usage) -> None:
+@pytest.mark.parametrize(("limit", "sent"), [(12.5, 12500), (7.0, 10000)])
+def test_the_time_limit_goes_with_the_request_and_google_is_never_given_less_than_ten_seconds(limit, sent) -> None:
+    config = gemini_helper._config(_request(timeout_seconds=limit))
+    assert config.http_options.timeout == sent
+    assert config.http_options.retry_options is None  # the SDK's own retry knows no common limit
+
+
+# --- a helper that searches the web -----------------------------------------------------------------------------
+
+
+def test_a_helper_that_may_search_is_offered_googles_search_and_the_format_stays_enforced(google, usage) -> None:
     google.replies = [_body()]
 
-    config = gemini_helper._config(_request(timeout_seconds=7.5))
-    assert config.http_options.timeout == 7500
-    assert config.http_options.retry_options is None  # the SDK's own retry knows no common limit
+    answer = helpers.ask(_request(web_search=True))
+
+    (sent,) = (sent["body"] for sent in google.sent)
+    assert sent["tools"] == [{"googleSearch": {}}]
+    assert sent["generationConfig"]["responseJsonSchema"]["properties"].keys() == {"words"}
+    assert answer.data == Reply(words=["a"]) and len(usage) == 1
+
+
+def test_a_web_search_is_counted_like_the_others_and_its_pages_are_paid_as_input(google, usage, capsys) -> None:
+    """The searches are the dearest part of a turn: the alert on them reads this line (ADR-089)."""
+    body = _body()
+    body["candidates"][0]["groundingMetadata"] = {"webSearchQueries": ["cosy heist novels", "about a divorce"]}
+    body["usageMetadata"]["toolUsePromptTokenCount"] = 2000
+    google.replies = [body, _body()]
+
+    helpers.ask(_request(helper="Explorer", web_search=True))
+    helpers.ask(_request())
+
+    (line,) = (json.loads(row) for row in capsys.readouterr().out.splitlines() if "grounded_search" in row)
+    assert (line["caller"], line["search_queries"], line["grounding_record"]) == ("helper.explorer", 2, "present")
+    assert "divorce" not in json.dumps(line)
+    assert [row["input_tokens"] for row in usage] == [10000, 8000]
+
+
+# --- when the reader has gone -----------------------------------------------------------------------------------
+
+
+def test_nobody_waits_for_a_helper_once_the_turn_is_over() -> None:
+    asked, release = threading.Event(), threading.Event()
+    came: list[HelperAnswer] = []
+
+    def run(request: HelperRequest[Reply]) -> HelperAnswer[Reply]:
+        asked.set()
+        release.wait(10)
+        return HelperAnswer(data=Reply(words=["late"]))
+
+    with as_turn(uuid4(), uuid4()):
+        waiting = background.start(lambda: came.append(helpers.ask(_request(timeout_seconds=30), run=run)), "waiting")
+        assert asked.wait(10)
+        assert came == []
+    waiting.result(timeout=10)  # the turn is over: long before the thirty seconds
+    release.set()
+
+    assert [(answer.data, answer.problem) for answer in came] == [(None, "failed")]
+
+
+def test_no_second_try_is_paid_for_once_the_turn_is_over(google, usage, monkeypatch) -> None:
+    google.replies = [(503, {"error": {"code": 503}}), _body()]
+    request = _request()
+
+    with as_turn(uuid4(), uuid4()):
+        context = contextvars.copy_context()
+    answer = context.run(gemini_helper.run, request)
+
+    assert (answer.problem, len(google.sent)) == ("failed", 1)
 
 
 # --- any provider -----------------------------------------------------------------------------------------------
