@@ -108,12 +108,22 @@ def _is_a_set(link: LinkRow) -> bool:
     return link.is_compilation or link.position_end is not None
 
 
+def place_text(link: LinkRow) -> str:
+    """A link's place in full, for a report: "#8", "#1-3", "#1 (a set)" where the last volume is not known, and
+    "" or "(a set)" for a place that is not known."""
+    if link.position is None:
+        return "(a set)" if _is_a_set(link) else ""
+    if link.position_end is not None:
+        return f"#{_plain(link.position)}-{_plain(link.position_end)}"
+    return f"#{_plain(link.position)}" + (" (a set)" if link.is_compilation else "")
+
+
 def _of_series(entry: SeriesLink, link: LinkRow) -> bool:
     """Whether a title's label entry names this link's series, by any name the series has."""
     return without_kind_word(entry.key) in {without_kind_word(key) for key in (link.match_key, *link.alias_keys)}
 
 
-def _is_there(entry: SeriesLink, link: LinkRow) -> bool:
+def carries(link: LinkRow, entry: SeriesLink) -> bool:
     """Whether a title's label entry names this link's series at exactly this link's place. Stricter than
     `compare`, where a missing number is no disagreement: here a number that the line does not show would
     be lost."""
@@ -145,6 +155,39 @@ def _is_titled_as_its_series(bare: str, entry: SeriesLink) -> bool:
     return without_kind_word(series_key(bare)) == without_kind_word(entry.key)
 
 
+# Why a label stays (`why_label_stays`).
+NAMES_ANOTHER_BOOK = "without_it_another_book"
+NOT_READ_WHOLE = "label_not_read_whole"
+NOT_IN_THE_SERIES = "not_linked_to_the_series"
+AT_ANOTHER_PLACE = "linked_at_another_place"
+
+
+class LabelStays(NamedTuple):
+    """Why a title keeps its series label: one of the reasons above, and the entry of the label it is about
+    (None when it is about the whole of it)."""
+
+    reason: str
+    entry: SeriesLink | None = None
+
+
+def why_label_stays(title: str, links: Sequence[LinkRow]) -> LabelStays | None:
+    """Why `title_without_label` leaves this title as it is; None when the label may go, and for no label."""
+    bare = without_series_label(title)
+    if bare is None:
+        # A label that is there and may not go: "Saga (Saga, #2)", "Saga (Book #2)".
+        return LabelStays(NAMES_ANOTHER_BOOK) if series_label_positions(title) else None
+    entries = _understood(title)
+    if entries is None:
+        return LabelStays(NOT_READ_WHOLE)
+    for entry in entries:
+        if _is_titled_as_its_series(bare, entry):
+            return LabelStays(NAMES_ANOTHER_BOOK, entry)
+        if not any(carries(link, entry) for link in links):
+            linked = any(_of_series(entry, link) for link in links)
+            return LabelStays(AT_ANOTHER_PLACE if linked else NOT_IN_THE_SERIES, entry)
+    return None
+
+
 def title_without_label(title: str, links: Sequence[LinkRow]) -> str | None:
     """`title` without its series label, when the book's links carry all that the label says; else None.
 
@@ -159,12 +202,7 @@ def title_without_label(title: str, links: Sequence[LinkRow]) -> str | None:
         None too for a title with no label, and for a later volume titled as its series.
     """
     bare = without_series_label(title)
-    if bare is None:
-        return None
-    entries = _understood(title)
-    if entries is None or any(_is_titled_as_its_series(bare, entry) for entry in entries):
-        return None
-    if not all(any(_is_there(entry, link) for link in links) for entry in entries):
+    if bare is None or why_label_stays(title, links) is not None:
         return None
     # The label is read from a compatibility form of the title, where "™" is "TM": show the title's own
     # characters, unless its last bracket is not the label's.
