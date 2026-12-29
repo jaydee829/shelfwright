@@ -55,7 +55,7 @@ Every work gets exactly one class. The report repeats these definitions (`classe
 | `not_found_no_label` | Hardcover does not know the work and the title has no label. | Nothing. Listed. |
 | `hardcover_failed` | The request failed, Hardcover refused it (errors, a search with no list of hits, or a book answer with no list of books), or it came back without its series part. | Nothing, the label included. Asked again by the next run. |
 | `no_author_credit` | The work has no Author credit. | Nothing. Listed. |
-| `stale_answer` | The title or the Author credits changed since the work was asked about, or the work is gone. | Nothing. Asked again by the next run. If it went stale after the report was written, the apply refuses. |
+| `stale_answer` | The title (other than by losing its label) or the Author credits changed since the work was asked about, or the work is gone. | Nothing. Asked again by the next run. If it went stale after the report was written, the apply refuses. |
 | `not_asked` | No answer recorded (beyond `--limit`, or added since). | Nothing. |
 
 Outcomes of a dispute (`disputes[].outcome`):
@@ -77,6 +77,10 @@ Outcomes of a dispute (`disputes[].outcome`):
   why: `failed` or `not_asked` are asked again by the next dry run with the same checkpoint;
   `no_record` or `refused` mean Open Library does not know the book, and asking again
   changes nothing.
+
+"The title's label" of a title that has none any more (`retitle-works.md`, ADR-129) is read back from the
+work's stored links: the ones whose source is `title_label` or `operator`. So a dry run plans the same before and
+after the retitle, and answers kept in the checkpoint for the labelled title are used for the bare one.
 
 How a work is matched to its Hardcover book (the part to read twice):
 

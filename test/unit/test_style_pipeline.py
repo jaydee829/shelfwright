@@ -511,3 +511,24 @@ def test_the_scout_uses_the_research_provider_for_research_and_the_classify_prov
 
     assert (research.grounded, research.plain) == (1, 0)
     assert (classify.grounded, classify.plain) == (0, 3)
+
+
+@pytest.mark.parametrize("entity", [Entity.WORK, Entity.EDITION])
+def test_a_tag_may_not_name_the_books_series_though_the_title_no_longer_says_it(entity):
+    """ "Fourth Wing (The Empyrean, #1)" kept "Empyrean-Focused" out by its title alone (ADR-129)."""
+    labelled = Subject(entity, uuid4(), title="Fourth Wing (The Empyrean, #1)", authors=("Ann Author",))
+    bare = Subject(entity, uuid4(), title="Fourth Wing", authors=("Ann Author",), series=("The Empyrean", "empyrean"))
+
+    assert bare.known_names.tokens() == labelled.known_names.tokens() == {"fourth", "wing", "empyrean", "ann", "author"}
+
+
+def test_no_prompt_is_given_the_names_of_the_books_series():
+    """What the scout asks does not change with them: they only judge its answer."""
+    sent = []
+    scout = FakeScout()
+    research = scout.research_work_style
+    scout.research_work_style = lambda *args, **more: sent.append((args, more)) or research(*args, **more)
+
+    scout_subject(scout, dataclasses.replace(_work(), series=("The Empyrean",)))
+
+    assert "Empyrean" not in str(sent) and len(sent) == 1

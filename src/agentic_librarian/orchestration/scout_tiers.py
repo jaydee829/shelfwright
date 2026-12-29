@@ -1,0 +1,66 @@
+"""The scout managers of each pass, built when asked for (GH #300, ADR-129).
+
+Apart from `definitions.py`, which builds the Dagster definitions, and with them a full manager, when it is imported:
+that needs a Gemini key. The enrichment passes and every tool that imports them take their factories from here, so
+importing them builds no scout.
+"""
+
+from agentic_librarian.scouts.metadata_scout import (
+    DirectKnowledgeScout,
+    GoogleBooksScout,
+    HardcoverScout,
+    LLMTropeScout,
+    ScoutManager,
+)
+from agentic_librarian.scouts.open_library import OpenLibraryScout
+
+
+def create_scout_manager() -> ScoutManager:
+    """Initialize and configure the ScoutManager with active scouts."""
+    manager = ScoutManager()
+    manager.register_scout(HardcoverScout(), priority=1)
+    manager.register_scout(GoogleBooksScout(), priority=2)
+    manager.register_scout(OpenLibraryScout(), priority=3)
+    manager.register_scout(DirectKnowledgeScout(), priority=4)
+    # LLMTropeScout extracts deep tropes. Style is not scouted here (GH #72): the evidence
+    # style scout runs as its own task and the ETL does not request it.
+    manager.register_scout(LLMTropeScout(), priority=5)
+    return manager
+
+
+def create_fast_scout_manager() -> ScoutManager:
+    """Fast tier (Lift 2 Stage 3): API scouts only (Hardcover, Google Books, Open Library
+    since GH #201) — no LLM, so the add-a-book request returns in seconds and needs no
+    Google API key."""
+    manager = ScoutManager()
+    manager.register_scout(HardcoverScout(), priority=1)
+    manager.register_scout(GoogleBooksScout(), priority=2)
+    manager.register_scout(OpenLibraryScout(), priority=3)
+    return manager
+
+
+def create_deep_scout_manager() -> ScoutManager:
+    """Deep tier (Lift 2 Stage 3): the slow LLM scouts (audiobook, tropes) run later via the
+    Cloud Tasks internal endpoint. DirectKnowledgeScout self-skips on non-audiobook formats;
+    LLMTropeScout last. Style comes only from the evidence scout, which runs as its own task
+    after the pass (GH #72). Audiobook narrators also come from Hardcover's edition credits in
+    the fast pass (GH #193)."""
+    manager = ScoutManager()
+    manager.register_scout(DirectKnowledgeScout(), priority=3)
+    manager.register_scout(LLMTropeScout(), priority=4)
+    return manager
+
+
+def create_completion_scout_manager() -> ScoutManager:
+    """Format-completion pass (history-format-edit): the fast API scouts fetch the new
+    format's edition metadata (ISBN, pages/audio minutes, publication date, and an audiobook's
+    narrators from Hardcover's edition credits); DirectKnowledgeScout (which self-skips on
+    non-audiobook formats) adds narrators too. Deliberately NO
+    LLMTropeScout — tropes belong to the Work, which a format change does not touch. For an
+    audiobook, two_phase.complete_edition requests the evidence style scout afterwards."""
+    manager = ScoutManager()
+    manager.register_scout(HardcoverScout(), priority=1)
+    manager.register_scout(GoogleBooksScout(), priority=2)
+    manager.register_scout(OpenLibraryScout(), priority=3)
+    manager.register_scout(DirectKnowledgeScout(), priority=4)
+    return manager

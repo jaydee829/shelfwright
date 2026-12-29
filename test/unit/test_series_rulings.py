@@ -360,16 +360,16 @@ def test_a_later_dry_run_never_undoes_the_ruling_whatever_the_sources_now_say():
     assert [entry["work_id"] for entry in plan.report_only["no_two_agree"]] == [uid(2)]
     assert again(plan).operations() == []
 
-    # Hardcover alone now (no label to dispute it): its #3 for the second book is shown as a
-    # difference and never written over the owner's #2.
+    # The titles have lost their labels since (ADR-129). The owner's link stands in for the label, so the
+    # second book is disputed as before: Hardcover's #3 is shown, and never written over the owner's #2.
     bare = {uid(1): work("Oath of Ash"), uid(2): work("Crown of Ash")}
     after = sb.Catalog(bare, plan.after.series, plan.after.links)
     recorded = tuple(answer(w, bare[w], hardcover[w][0]) for w in bare)
     later = sb.plan_backfill(after, sb.PlanInputs(recorded, (), sb.LINKS, rulings))
     assert later.operations() == []
-    assert [(e["work_id"], e["stored"]["position"], e["sources_say"]["position"]) for e in later.report_only[
-        "stored_link_differs"
-    ]] == [(uid(2), "2", "3")]  # fmt: skip
+    (dispute,) = later.report_only["not_settled"]
+    assert (dispute["work_id"], dispute["label"]["position"], dispute["hardcover"][0]["position"]) == (uid(2), "2", "3")
+    assert later.report_only["stored_link_differs"] == []
 
 
 def test_an_id_less_link_ruling_makes_a_row_the_authors_later_labels_join():
