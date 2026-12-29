@@ -1052,7 +1052,11 @@ def test_the_change_in_cost_and_the_median_time_are_printed_as_the_owners_marks_
     slow = replace(candidate[0].cases[0], record=_record(_case("c0"), seconds=40.0))
     candidate[0] = replace(candidate[0], cases=(slow, *candidate[0].cases[1:]))
     dearer = [
-        replace(r, cases=tuple(replace(c, record=_record(c.case, seconds=4.5, tokens=1100)) for c in r.cases))
+        replace(
+            r,
+            run_id=f"dear-{r.run_id}",
+            cases=tuple(replace(c, record=_record(c.case, seconds=4.5, tokens=1100)) for c in r.cases),
+        )
         for r in base
     ]
 
@@ -1063,5 +1067,5 @@ def test_the_change_in_cost_and_the_median_time_are_printed_as_the_owners_marks_
     text = comparison_markdown(risen, None)
     assert "cost $0.0010 to $0.0011 a step (+9.8%); median time 2.0 s to 4.5 s (+2.5 s)" in text
     assert compare.COST_NOISE in text  # and why neither is a verdict
-    nothing = [replace(r, cases=()) for r in base]
-    assert "median time" not in comparison_markdown(_compare(nothing, nothing), None)
+    empty = [[replace(r, cases=()) for r in side] for side in (base, candidate)]
+    assert "median time" not in comparison_markdown(_compare(*empty), None)

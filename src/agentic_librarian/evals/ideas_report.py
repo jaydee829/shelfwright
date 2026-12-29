@@ -42,7 +42,8 @@ class SearchTotals:
         turns: Message steps with at least one search.
         searches: Searches that ran.
         refused_searches: Calls past the most a turn may have, which search nothing.
-        without_ideas: Searches in which no idea came, answered by today's search of the catalog.
+        without_ideas: Searches with no idea to go by, answered by today's search of the catalog.
+        ideas_refused: Ideas that code dropped, because they were themselves what the reader refuses.
         ideas: Ideas by their reach.
         beyond_profile: Ideas that go beyond the profile, by the search's own count.
         web_asked: Ideas the web was asked for.
@@ -52,6 +53,7 @@ class SearchTotals:
         kept: Finds that may be offered, by whether they are new to the catalog or known.
         dropped: Finds that fell, by reason.
         put_back: Refusals that the Analyst had dropped and code put back.
+        unsettled: Things that were both asked for and refused, which the Librarian was told of.
         passed_on: Refusals the Librarian passed on.
         handed: Books handed over to present, in reserve, and from the web alone.
         shown_from_web: Presented books that only the web had found.
@@ -67,6 +69,7 @@ class SearchTotals:
     searches: int = 0
     refused_searches: int = 0
     without_ideas: int = 0
+    ideas_refused: int = 0
     ideas: Counter[str] = field(default_factory=Counter)
     beyond_profile: int = 0
     web_asked: int = 0
@@ -76,6 +79,7 @@ class SearchTotals:
     kept: Counter[str] = field(default_factory=Counter)
     dropped: Counter[str] = field(default_factory=Counter)
     put_back: int = 0
+    unsettled: int = 0
     passed_on: int = 0
     handed: Counter[str] = field(default_factory=Counter)
     shown_from_web: int = 0
@@ -123,7 +127,10 @@ def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
     totals.without_ideas += not ideas
     for idea in ideas:
         _add_idea(totals, idea)
-    totals.put_back += int((did.get("request") or {}).get("refusals_put_back") or 0)
+    asked = did.get("request") or {}
+    totals.put_back += int(asked.get("refusals_put_back") or 0)
+    totals.unsettled += int(asked.get("unsettled") or 0)
+    totals.ideas_refused += int(asked.get("ideas_refused") or 0)
     books = did.get("books") or {}
     totals.handed.update({name: int(books.get(name) or 0) for name in ("presented", "in_reserve", "from_web_alone")})
     totals.late.update(_part(str(name)) for name in did.get("late") or ())
@@ -177,7 +184,8 @@ def ideas_markdown(records: Iterable[CaseRecord]) -> list[str]:
     ideas = t.ideas.total()
     rows = [
         ("Turns with a search / searches", f"{t.turns} / {t.searches}"),
-        ("Searches that no idea came for (today's search answered)", _of(t.without_ideas, t.searches)),
+        ("Searches with no idea to go by (today's search answered)", _of(t.without_ideas, t.searches)),
+        ("Ideas dropped because the reader refuses what they are", str(t.ideas_refused)),
         ("Ideas: close / stretch", f"{t.ideas['close']} / {t.ideas['stretch']}"),
         ("Ideas beyond the profile, by the search's own count", _of(t.beyond_profile, ideas)),
         ("Web: ideas it was asked for", _of(t.web_asked, ideas)),
@@ -198,6 +206,7 @@ def ideas_markdown(records: Iterable[CaseRecord]) -> list[str]:
         ),
         ("Refusals the Librarian passed on", str(t.passed_on)),
         ("Refusals the Analyst dropped and code put back", str(t.put_back)),
+        ("Things both asked for and refused", str(t.unsettled)),
         ("Parts that were late", _listed(t.late)),
         ("Parts that failed", _listed(t.failed)),
         ("Answers of helpers that could not be used", _listed(t.unusable)),

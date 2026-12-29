@@ -42,9 +42,11 @@ class IdeaSearch:
     Attributes:
         call: The call.
         avoid: What the Librarian passed on as refused; None when its arguments could not be read.
-        ideas: The Analyst's ideas, as it answered them; empty when it gave none.
+        ideas: The ideas the search went on with, in the order the answer numbers them, as the Analyst wrote them.
+            Code drops one that is itself what the reader refuses, and the rest are numbered anew. Empty when
+            none came or none was left.
         recent: Whether the Analyst read the request as one for new books; None without its answer.
-        refused: What the Analyst read as refused; None without its answer.
+        refused: What the Analyst read as refused; None when it did not answer.
         held_to: Every refusal the search went by, in the words the answer names them; None when the answer
             does not say, as when nothing was searched.
         books: The books handed over, to present and in reserve, as the Librarian saw them.
@@ -86,6 +88,19 @@ class IdeaSearch:
         return [str(row["work_id"]) for row in (*self.books, *self.nearest) if row.get("work_id")]
 
 
+def _gone_on_with(thought: list[dict], result: Any) -> tuple[dict, ...]:
+    """The Analyst's ideas that the answer still names, by their kind and in its order."""
+    if not isinstance(result, dict):
+        return tuple(thought)
+    kept: list[dict] = []
+    left = iter(thought)
+    for told in _rows(result.get("ideas")):
+        # The answer writes a kind on one line and cuts a long one.
+        kind = folded(str(told.get("kind")))
+        kept.append(next((idea for idea in left if folded(str(idea.get("kind"))).startswith(kind)), {}))
+    return tuple(kept)
+
+
 def _read(call: ToolCall) -> IdeaSearch:
     result = call.result if isinstance(call.result, dict) else {}
     thought = next((h.answer for h in call.helpers if h.helper == ANALYST and h.answer is not None), None)
@@ -93,7 +108,7 @@ def _read(call: ToolCall) -> IdeaSearch:
     return IdeaSearch(
         call=call,
         avoid=None if "_raw" in call.args else _texts(call.args.get("avoid")),
-        ideas=tuple(_rows(thought.get("ideas"))) if thought else (),
+        ideas=_gone_on_with(_rows(thought.get("ideas")), call.result) if thought else (),
         recent=bool(thought.get("recent")) if thought else None,
         refused=_texts(thought.get("avoid")) if thought else None,
         held_to=_texts([row.get("words") for row in _rows(result["to_avoid"])]) if "to_avoid" in result else None,

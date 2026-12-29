@@ -7,6 +7,7 @@ made-up world of ``find_books_harness.py``.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
 
 import pytest
@@ -16,9 +17,10 @@ from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.idea_searches import IdeaSearch, idea_searches, says
 from agentic_librarian.evals.ideas_report import ideas_markdown, search_totals
 from agentic_librarian.evals.records import CaseRecord, ModelCall, ToolCall
-from test.unit.find_books_harness import SOURCE, THREE, FindBooks, World, garden, log_lines, vault, web_book
+from test.unit.find_books_harness import SOURCE, THREE, FindBooks, World, garden, log_lines, siege, vault, web_book
 from test.unit.idea_records import IDEAS, handed, idea, noted, search
-from test.unit.ideas_harness import Library, key
+from test.unit.ideas_harness import Library, brainstorm, key
+from test.unit.ideas_harness import idea as idea_of
 from test.unit.test_evals_scorers import call, case, pick, present, record, say, state, step
 
 PROFILE = ("The Heist", "War", "Comrades")
@@ -35,28 +37,55 @@ def with_profile(*steps, tropes: tuple[str, ...] | None = PROFILE) -> CaseRecord
 # --- the shape, against a real search -----------------------------------------------------------------------------------
 
 
+Searching = Callable[..., ToolCall]
+
+
 @pytest.fixture
-def real(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> ToolCall:
-    """A search as it runs, with its helpers and the record it leaves on its span."""
+def searching(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> Searching:
+    """A search of a made-up world, as it runs, with its helpers and the record it leaves on its span."""
+    from agentic_librarian.core import turn_context
+    from agentic_librarian.ideas.cycle import find_books
+
+    lines = log_lines(capsys)
+
+    def run(world: World, avoid: list[str]) -> ToolCall:
+        with FindBooks(monkeypatch).turn(world), helper_calls.recording_helper_calls() as recorder:
+            result = find_books("Something tense.", avoid=avoid)
+            asked = recorder.take(str(turn_context.get_turn()[1]))
+        (line,) = lines()
+        did = {name: value for name, value in line.items() if name not in ("severity", "message")}
+        args = {"request": "Something tense.", "avoid": avoid}
+        made = ToolCall("Librarian", "find_books", "F", args, result, did=did)
+        return helper_calls.with_helper_calls(step(1, tool_calls=(made,)), asked).tool_calls[0]
+
+    return run
+
+
+@pytest.fixture
+def real(searching: Searching) -> ToolCall:
     world = World(
         Library([vault(genres=("Thriller",)), garden("Rose"), garden("Fern")]),
         THREE.model_copy(update={"avoid": ["gore"]}),
         web={"siege story": [web_book("Nowhere"), web_book("Walls")]},
         sources={"Walls": SOURCE},
     )
-    from agentic_librarian.core import turn_context
-    from agentic_librarian.ideas.cycle import find_books
+    return searching(world, ["romance"])
 
-    lines = log_lines(capsys)
-    with FindBooks(monkeypatch).turn(world), helper_calls.recording_helper_calls() as recorder:
-        result = find_books("Something tense.", avoid=["romance"])
-        asked = recorder.take(str(turn_context.get_turn()[1]))
-    (line,) = lines()
-    did = {name: value for name, value in line.items() if name not in ("severity", "message")}
-    made = ToolCall(
-        "Librarian", "find_books", "F", {"request": "Something tense.", "avoid": ["romance"]}, result, did=did
+
+def test_the_ideas_are_numbered_as_the_answer_numbers_them_when_code_dropped_one(searching: Searching) -> None:
+    """The Analyst can come up with what the reader refuses. That idea goes, and the second is the first then: a book
+    held against the Analyst's own numbering would be held against another idea."""
+    horror = idea_of("The Heist / Long Con", "A Haunting", "Dread", kind="horror novel")
+    second, third = THREE.ideas[1:]
+    ran = IdeaSearch.of(
+        searching(World(Library([garden("Rose"), siege("Wall")]), brainstorm(horror, second, third)), ["horror"])
     )
-    return helper_calls.with_helper_calls(step(1, tool_calls=(made,)), asked).tool_calls[0]
+
+    assert [one["kind"] for one in ran.ideas] == ["siege story", "garden memoir"]
+    assert ran.tropes_of(1) == {"the siege", "last stand", "comrades"} and ran.tropes_of(3) == frozenset()
+    assert {row["title"]: row["idea"] for row in ran.books} == {"Wall": 1, "Rose": 2}
+    totals = search_totals([record(step(1, tool_calls=(ran.call,)))])
+    assert (totals.ideas_refused, totals.ideas.total(), totals.web_asked) == (1, 2, 2)
 
 
 def test_a_search_is_read_back_as_it_ran_and_the_made_up_ones_have_its_shape(real) -> None:
