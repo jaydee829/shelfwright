@@ -334,11 +334,14 @@ def test_a_title_by_hand_that_would_take_a_line_off_a_card_is_not_planned():
     assert "a card" in plan.left_alone[0].detail
 
 
-def test_a_line_that_would_name_another_book_of_that_title_counts_as_lost():
+@pytest.mark.parametrize(
+    "their_rating", [pytest.param(1, id="the line would go"), pytest.param(4, id="the line stays")]
+)
+def test_a_line_that_would_name_another_book_of_that_title_counts_as_lost(their_rating):
     """Two books called Legacy, by two authors: the line means the bare one, and bare they would be two."""
     ours = book("Legacy", by=["Nora Roberts"])
     theirs = book("Legacy (Night Shifters, #4)", link("Night Shifters", "4"), by=["Ellen Connor"])
-    cards = [reader("Legacy", reads=[(2, theirs[0].title, 1), (1, "Legacy", 5)])]
+    cards = [reader("Legacy", reads=[(2, theirs[0].title, their_rating), (1, "Legacy", 5)])]
     plan = rt.plan_retitle(catalog(ours, theirs, readers=cards))
     assert plan.changes == [] and left(plan) == {2: rt.LOSES_A_LINE}
     assert (plan.lines.before, plan.lines.after) == (1, 1)
