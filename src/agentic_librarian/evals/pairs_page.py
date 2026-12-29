@@ -153,17 +153,23 @@ function show(n, focus = true) {
   say(''); window.scrollTo(0, 0);
 }
 function say(text, bad = false) { status.textContent = text; status.classList.toggle('bad', bad); }
+// Each save gets the next number; the server keeps the newest, and only the newest may change what the page holds.
+let sent = Math.max(0, ...Object.values(answers).map((a) => a.order || 0));
+const latest = {};
 async function save() {
   const pair = at + 1, choice = form.elements.choice.value;
   if (!choice) {
     if (note.value.trim()) say('Choose one of the three first, so that your note is kept.', true);
     return !note.value.trim();
   }
-  const answer = { pair, choice, note: note.value };
+  const answer = { pair, choice, note: note.value, order: ++sent };
+  const order = answer.order;
+  latest[pair] = order;
   try {
     const came = await fetch('answer', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(answer) });
     if (!came.ok) throw new Error(came.status);
+    if (order !== latest[pair]) return true;
     answers[pair] = answer;
     document.getElementById('count').textContent = `${answered()} of ${pairs.length} answered`;
     if (at + 1 === pair) say('Saved.');
@@ -234,7 +240,10 @@ def _json(answers: Mapping[str, Mapping[str, str]]) -> str:
     """The answers so far, safe inside a script element."""
     import json
 
-    kept = {number: {"choice": a.get("choice", ""), "note": a.get("note", "")} for number, a in answers.items()}
+    kept = {
+        number: {"choice": a.get("choice", ""), "note": a.get("note", ""), "order": a.get("order", 0)}
+        for number, a in answers.items()
+    }
     return json.dumps(kept).replace("<", "\\u003c")
 
 

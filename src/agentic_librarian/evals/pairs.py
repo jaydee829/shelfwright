@@ -265,8 +265,17 @@ class Answers:
         with self._lock:
             return {number: dict(answer) for number, answer in self._given.items()}
 
-    def give(self, number: Any, choice: Any, note: Any) -> None:
-        """Save one answer, in the place of an earlier one to the same pair.
+    def give(self, number: Any, choice: Any, note: Any, order: Any = 0) -> bool:
+        """Save one answer, in the place of an earlier one to the same pair, unless that one was given later.
+
+        Args:
+            number: The pair, from 1.
+            choice: ``A``, ``B`` or ``same``.
+            note: What he wrote, if anything.
+            order: Which save of the page it is. Saves are sent at each click and can arrive out of order.
+
+        Returns:
+            Whether it was saved; False for a save older than the one held.
 
         Raises:
             EvalInputError: If there is no such pair or no such choice. Nothing is saved then.
@@ -276,11 +285,15 @@ class Answers:
         if choice not in CHOICES:
             raise EvalInputError(f"a choice is one of {', '.join(CHOICES)}")
         text = " ".join(note.split())[:MAX_NOTE_CHARS] if isinstance(note, str) else ""
+        order = order if isinstance(order, int) and not isinstance(order, bool) else 0
         with self._lock:
+            if order < int(self._given.get(str(number), {}).get("order", 0)):
+                return False
             now = datetime.now(UTC).isoformat(timespec="seconds")
-            given = {**self._given, str(number): {"choice": choice, "note": text, "at": now}}
+            given = {**self._given, str(number): {"choice": choice, "note": text, "at": now, "order": order}}
             _write(self.path, {"question": QUESTION, "key": self._key, "answers": given})
             self._given = given
+            return True
 
 
 QUESTION = "Which set would you rather be offered?"
@@ -447,7 +460,7 @@ def serve(pairs: Sequence[Pair], answers: Answers, port: int = 0) -> tuple[Threa
             try:
                 length = min(int(self.headers.get("Content-Length") or 0), 20_000)
                 sent = json.loads(self.rfile.read(length))
-                answers.give(sent.get("pair"), sent.get("choice"), sent.get("note"))
+                answers.give(sent.get("pair"), sent.get("choice"), sent.get("note"), sent.get("order"))
             except (ValueError, AttributeError) as error:  # EvalInputError is a ValueError
                 self._send(400, f"not saved: {type(error).__name__}", "text/plain")
                 return

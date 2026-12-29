@@ -274,6 +274,19 @@ def test_answers_are_never_read_against_other_pairs(tmp_path: Path) -> None:
     assert key.read_bytes() == before
 
 
+def test_a_save_that_arrives_late_never_undoes_a_newer_choice(tmp_path: Path) -> None:
+    """The page saves at each click, and the server answers in threads: A then B can arrive as B then A (review of PR
+    #367). The page numbers its saves, and an older number is ignored."""
+    answers = Answers(tmp_path / "x.json", pairs=2, key="k1")
+    assert answers.give(1, "B", "", order=2) is True
+    assert answers.give(1, "A", "", order=1) is False
+    assert answers.given()["1"]["choice"] == "B"
+    assert answers.give(1, "same", "", order=3) is True and answers.give(2, "A", "", order=1) is True
+    assert Answers(tmp_path / "x.json", pairs=2, key="k1").give(1, "A", "", order=2) is False  # also after a restart
+    html = page(_two(), {}, "x")
+    assert "order: ++sent" in html and "if (order !== latest[pair]) return true;" in html
+
+
 def test_old_answers_never_count_under_new_pairs(tmp_path: Path) -> None:
     """The message of a refused key says to remove that file. Whoever left the answers beside it had them counted for
     pairs that nobody had shown him (review of PR #367)."""
@@ -355,14 +368,18 @@ def test_the_page_is_on_this_machine_alone_and_saves_what_it_is_sent(served) -> 
     assert "Which set would you rather be offered?" in _ask(address)[1]
 
     assert _ask(address + "answer", {"pair": 2, "choice": "B", "note": "yes"}) == (200, "saved")
+    # A save sent earlier, arriving now, changes nothing.
+    assert _ask(address + "answer", {"pair": 1, "choice": "B", "note": "", "order": 5})[0] == 200
+    assert _ask(address + "answer", {"pair": 1, "choice": "A", "note": "", "order": 4})[0] == 200
+    assert json.loads(path.read_text(encoding="utf-8"))["answers"]["1"]["choice"] == "B"
     assert json.loads(path.read_text(encoding="utf-8"))["answers"]["2"]["choice"] == "B"
-    assert '"2": {"choice": "B", "note": "yes"}' in _ask(address)[1]  # a page opened again goes on
+    assert '"2": {"choice": "B", "note": "yes", "order": 0}' in _ask(address)[1]  # a page opened again goes on
 
     for bad in ({"pair": 9, "choice": "B"}, {"pair": 1, "choice": "base"}, b"not json", ["a"]):
         assert _ask(address + "answer", bad)[0] == 400, bad
     root = address.rsplit("/", 2)[0]
     assert _ask(root + "/")[0] == 404 and _ask(root + "/guess/answer", {"pair": 1, "choice": "A"})[0] == 404
-    assert set(json.loads(path.read_text(encoding="utf-8"))["answers"]) == {"2"}
+    assert set(json.loads(path.read_text(encoding="utf-8"))["answers"]) == {"1", "2"}
 
 
 # --- the command --------------------------------------------------------------------------------------------------------------
