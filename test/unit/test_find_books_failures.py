@@ -141,7 +141,8 @@ def test_without_the_profile_the_ideas_rest_on_the_message(look, lines, broken) 
 
     assert titles(answer["books"])[0] == "Vault" and "reading history could not be read" in answer["missing"][0]
     assert "It could not be read this time" in world.requests_to("Analyst")[0].text
-    assert lines()[0]["failed"] == ["profile"]
+    (line,) = lines()
+    assert line["failed"] == ["profile"] and {one["beyond_profile"] for one in line["ideas"]} == {None}
 
 
 def test_with_the_whole_database_gone_the_tool_still_answers(look) -> None:
@@ -245,7 +246,7 @@ def test_a_second_search_has_only_what_the_turn_has_left(look) -> None:
 
 
 @pytest.mark.parametrize("at", ["analyst", "web", "sources"])
-def test_when_the_reader_leaves_nothing_new_is_started_and_nothing_is_stored(look, at) -> None:
+def test_when_the_reader_leaves_nothing_new_is_started_and_nothing_is_stored(look, lines, at) -> None:
     released = threading.Event()
     waiting: list[str] = []
 
@@ -265,3 +266,4 @@ def test_when_the_reader_leaves_nothing_new_is_started_and_nothing_is_stored(loo
     assert wait_for(lambda: not _threads())
     assert world.stored == [] and world.queued == [] and world.plain_searches == []
     assert (len(world.asked), len(world.steps), len(world.looked_up)) == (asked, steps, looked_up)
+    assert lines()[0]["reader_left"] is True

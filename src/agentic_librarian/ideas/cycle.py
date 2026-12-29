@@ -145,6 +145,7 @@ def find_books(
         record.failed.append("search")
         return {"books": [], "missing": ["The search for books did not work this time. Nothing was found."]}
     finally:
+        record.reader_left = turn_context.is_turn_over()
         record.seconds["whole"] = record.elapsed()
         state.add_time(record.seconds["whole"])
         publish(record)
@@ -247,7 +248,7 @@ class _Search:
         return answer.data.model_copy(update={"avoid": [*answer.data.avoid, *dropped]})
 
     def _note_ideas(self, brainstorm: Brainstorm, profile: dict | None) -> None:
-        in_profile = [entry["trope"] for entry in (profile or {}).get("tropes", ())]
+        in_profile = None if profile is None else [entry["trope"] for entry in profile.get("tropes", ())]
         self.record.request |= {
             "open": not brainstorm.asked_for,
             "recent": brainstorm.recent,
@@ -256,7 +257,11 @@ class _Search:
             "stretches": sum(idea.reach == "stretch" for idea in brainstorm.ideas),
         }
         self.record.ideas = [
-            {"reach": idea.reach, "beyond_profile": goes_far_enough(idea, in_profile)} for idea in brainstorm.ideas
+            {
+                "reach": idea.reach,
+                "beyond_profile": None if in_profile is None else goes_far_enough(idea, in_profile),
+            }
+            for idea in brainstorm.ideas
         ]
 
     # --- 2. the catalog and the web

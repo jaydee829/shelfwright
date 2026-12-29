@@ -186,7 +186,8 @@ def answer(
     """
     shown = [*books, *reserve]
     used = {pick.idea for pick in shown}
-    empty = [one for one in ideas if one.number not in used]
+    # An idea whose books were given for another one, or earlier in the turn, did find something.
+    empty = [one for one in ideas if one.number not in used and not _new_books(one)]
     said = clean_field(message, _MAX_MESSAGE_CHARS + 1)
     told = {
         "books": [_told(pick) for pick in books],
@@ -225,6 +226,8 @@ def _told(pick: Pick) -> dict[str, Any]:
         else "",
         "tropes": list(book.tropes),
         "shares_with_idea": list(book.shares),
+        # Of a book without our analysis nothing is known, which `analysis` says already.
+        "not_known_to_be": list(book.not_known) if book.tropes else [],
         "series": _series(book),
         "re_read": _read_before(book),
         "analysis": "" if book.tropes else "new to us, analysis still running" if pick.new else "none yet",

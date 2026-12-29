@@ -273,6 +273,27 @@ def test_one_book_for_two_ideas_is_given_once_and_the_second_idea_gets_its_next(
     assert titles(answer["books"]) == ["Both", "Siege"] and "in_reserve" not in answer
 
 
+def test_an_idea_whose_only_book_went_to_another_idea_is_not_called_empty(look) -> None:
+    both = Book("Both", (HEIST, CREW, "The Siege", "Last Stand"))
+
+    answer = look(World(Library([both]), THREE))
+
+    assert titles(answer["books"]) == ["Both"] and [one["idea"] for one in answer["nothing_found"]] == [3]
+
+
+def test_a_book_of_ours_that_the_web_named_says_what_is_not_known_of_it(look) -> None:
+    world = World(
+        Library([Book("Known", (WAR,), authors=("Wil Webb",)), vault()]),
+        brainstorm(CLOSE, OTHER, STRETCH, asked_for=["with a heist"]),
+        web={"siege story": [web_book("Known")], "garden memoir": [web_book("Brand New")]},
+        sources={"Brand New": SOURCE},
+    )
+
+    told = {book["title"]: book.get("not_known_to_be") for book in look(world)["books"]}
+
+    assert told == {"Vault": None, "Known": ["with a heist"], "Brand New": None}
+
+
 def test_a_book_that_both_name_is_given_once_with_what_the_pages_say(look) -> None:
     world = World(Library([vault()]), THREE, web={"heist novel": [web_book("Vault", "Ada Vane"), web_book("Second")]})
 
@@ -536,6 +557,7 @@ def test_the_log_and_the_trace_hold_counts_and_no_word_of_anybody(look, lines) -
         "re_reads": 0,
         "new_this_turn": 1,
     }
+    assert line["reader_left"] is False
 
 
 # --- what the model may send ------------------------------------------------------------------------------------------

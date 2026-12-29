@@ -26,12 +26,13 @@ class Record:
         call: Which search of the turn it was.
         request: What was asked, as counts: whether it was open, whether new books were wanted, how many wishes and
             refusals, how many refusals the Analyst had dropped.
-        ideas: For each idea its reach, whether it leaves the reader's profile, its good matches and those of the
-            web, how many were looked up, what was kept and why the others fell.
+        ideas: For each idea its reach, whether it leaves the reader's profile (None: that could not be read), its
+            good matches and those of the web, how many were looked up, what was kept and why the others fell.
         seconds: How long each part took. Of the parts that ran once for each idea, the longest.
         late: The parts that did not answer in time.
         failed: The parts that broke off.
         books: How many were handed over, in reserve, from the web alone, new to the catalog, read before.
+        reader_left: Whether the turn ended before the search did. What is late then was not slow.
     """
 
     call: int
@@ -41,6 +42,7 @@ class Record:
     late: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     books: dict[str, int] = field(default_factory=dict)
+    reader_left: bool = False
     _started: float = field(default_factory=time.monotonic)
 
     def elapsed(self) -> float:
@@ -57,10 +59,11 @@ class Record:
             "call": self.call,
             "request": self.request,
             "ideas": self.ideas,
-            "seconds": self.seconds,
+            "seconds": dict(self.seconds),  # a part that is late may still write its own
             "late": self.late,
             "failed": self.failed,
             "books": self.books,
+            "reader_left": self.reader_left,
         }
 
 
