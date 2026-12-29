@@ -135,7 +135,7 @@ Open `data/reports/dedup-<ts>.txt` and check:
   constraint to violate); if you see one appear, it'll just show up in a later
   `duplicate_works_report_only` list, not a sign of a problem.
 - **Expected, not-a-bug artifacts** (per PR-C's final review, folded into this design):
-  - **`orphan_authors` may legitimately be nonzero even post-PR-C.** The Dagster ETL's
+  - **`orphan_authors` may legitimately be nonzero even post-PR-C.** The CSV ETL's
     `skip_enrichment=True` branch (operator-curated re-runs only; prod's normal paths
     always set it False) can still flush an unlinked Author on an existing work. Don't
     treat a small nonzero orphan count as evidence PR-C didn't ship correctly.

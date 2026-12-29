@@ -20,7 +20,7 @@ the old `GOOGLE_SEARCH_API_KEY` is being retired with Custom Search, ADR-090).
 
 ## §1 What changes, and what does not
 
-- `standardize_trope` (deep enrichment, the Dagster ETL) creates a NEW trope as `proposed`.
+- `standardize_trope` (deep enrichment, the CSV ETL script) creates a NEW trope as `proposed`.
   An exact name or a trope within cosine distance 0.15 still links at once, as before; a
   rejected trope never attracts a near-match, and an exact hit on an aliased trope links its
   target.

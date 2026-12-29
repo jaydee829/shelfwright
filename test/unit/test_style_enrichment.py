@@ -13,7 +13,7 @@ from fastapi.testclient import TestClient
 from agentic_librarian.api import internal as internal_mod
 from agentic_librarian.api.main import app
 from agentic_librarian.enrichment import style_scout, tasks, two_phase
-from agentic_librarian.orchestration import definitions
+from agentic_librarian.orchestration import scout_tiers
 from agentic_librarian.scouts.metadata_scout import DirectKnowledgeScout, LLMTropeScout
 from agentic_librarian.style_vocab import service
 from agentic_librarian.style_vocab.pipeline import Deadline, Subject
@@ -420,10 +420,10 @@ def test_a_retired_or_unknown_mode_does_not_fail_a_committed_pass(monkeypatch, m
 @pytest.mark.parametrize(
     "factory",
     [
-        definitions.create_scout_manager,
-        definitions.create_fast_scout_manager,
-        definitions.create_deep_scout_manager,
-        definitions.create_completion_scout_manager,
+        scout_tiers.create_scout_manager,
+        scout_tiers.create_fast_scout_manager,
+        scout_tiers.create_deep_scout_manager,
+        scout_tiers.create_completion_scout_manager,
     ],
 )
 def test_no_scout_manager_carries_a_legacy_style_scout(monkeypatch, factory):
