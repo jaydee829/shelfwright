@@ -28,12 +28,21 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   stands and to ask the reader; nothing written. The hold is read with the latest pitch row locked `FOR UPDATE`
   before the decision and held to `clear_dismissal`, so a Not for me given in between waits. The `dismissed`
   refusal text now says the flag works only when the reader wrote the title. The cooldown is unchanged.
-- **Residuals**: `names_title`'s rules decide what "named" means (ADR-100's list: a nickname, a misspelling or a
-  description is not a name; an article plus one word in ordinary prose is). A reader who asks for a dismissed
-  book by description gets a question first. A book also held as a later volume is lifted by its series and
-  number (ADR-128), as before. The `reader_asked` field description is now incomplete (it names the title
-  condition for a recent read only) and was left alone, being a pinned declaration. A pick with the flag
-  reads, and locks, its latest pitch row, one statement more.
+- **Residuals** (the word check is the second lock, behind the model setting the flag on that very book, and it
+  reads no meaning): (a) a reader turning the book down by name names it ("Not X again", "Anything but X", "X, not
+  for me", "Stop suggesting X"), and so does "something like X"; (b) a title that is an ordinary word is named by
+  ordinary prose ("Is it any good?" names "It", "something to read at home" names "Home"; "The Road", "Room",
+  "Still Life"); (c) a book also held as a later volume has its Not for me lifted by its series and number
+  (ADR-128), and `CHAT_SERIES_ORDER` is on in production; (d) the field description and the instruction still say
+  "named or described", so a described ask costs one refused call (two at most, no loop), and the reader is asked
+  to write the title: a "yes" to the Librarian's question is refused again, since its own words never count.
+  Which reader messages count is today the conversation window (`_dismissal_texts`), so a title typed while
+  dismissing the book in chat still names it later; narrowing that is with the owner. A pick with the flag reads,
+  and locks, its latest pitch row, one statement more.
+- **2026-12-29, review of #393**: the first message suggested "You passed on X before; want it anyway?"; a "yes"
+  to it could never lift the hold (the title was only in the Librarian's question), a dead end worse than main for
+  that reader. The message now asks the reader to write the title and names the card's Undo where the APP NOTE
+  shows it; a dismissed recent read's `already_read` message now says it is Not for me too.
 - **Prevention**: a flag the model sets must never stand alone in front of a write that undoes the reader's own
   choice; check it against what the reader wrote, in code, at the write.
 

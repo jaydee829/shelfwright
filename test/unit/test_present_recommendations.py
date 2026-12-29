@@ -762,8 +762,11 @@ def test_a_dismissed_book_also_read_recently_gets_one_refusal(named):
     else:
         assert out == {
             "presented": [],
-            "refused": [{"work_id": str(work), "reason": "already_read", "message": server._UNNAMED_READ}],
+            "refused": [
+                {"work_id": str(work), "reason": "already_read", "message": server._unnamed_read(dismissed=True)}
+            ],
         }
+        assert "Not for me" in out["refused"][0]["message"]
         mocks.clear_dismissal.assert_not_called()
         mocks.record_pitch.assert_not_called()
 
@@ -796,15 +799,106 @@ def test_the_dismissed_message_says_only_the_title_lifts_it_and_the_cooldown_mes
     )
 
 
-def test_the_unnamed_dismissal_message_keeps_the_verdict_and_says_to_ask():
-    message = server._unnamed_dismissal("The   Glass\nOrchard")
+def test_the_unnamed_dismissal_message_keeps_the_verdict_and_asks_for_the_title():
+    message = " ".join(server._unnamed_dismissal("The   Glass\nOrchard").split())
     assert "Not for me" in message
     assert "reader_asked does not apply" in message
     assert "Nothing was recorded" in message
-    assert "You passed on 'The Glass Orchard' before; want it anyway?" in message
+    # the question it suggests makes the reader WRITE the title: a yes to a question that only the
+    # Librarian's message names would be refused again (the Librarian's words never count)
+    assert "You marked 'The Glass Orchard' Not for me before. If you want it anyway, tell me its title." in message
+    assert "A yes alone does not lift it" in message
+    assert "want it anyway?" not in message.replace("If you want it anyway, tell me", "")
+    # the card's own Undo (ChatBookRows, POST /api/pitches/{id}/undismiss), named only where the note shows it
+    assert "Undo" in message and "APP NOTE" in message
     # it never invites a retry with the flag: only the reader writing the title lifts it
     assert "reader_asked=true" not in message
     assert len(server._unnamed_dismissal("x" * 1000)) < 1000  # a catalog title is echoed bounded
+
+
+def test_a_recent_read_that_is_also_not_for_me_says_so_and_a_plain_one_is_unchanged():
+    assert server._unnamed_read(dismissed=False) == server._UNNAMED_READ
+    both = server._unnamed_read(dismissed=True)
+    assert both.startswith(server._UNNAMED_READ)
+    assert "also marked it Not for me" in both
+    assert "reader_asked=true" not in both
+
+
+def _glass(reader_texts, **more):
+    work = more.pop("work")
+    return _present(
+        [_book(work, reader_asked=True, title="The Glass Orchard")],
+        {},
+        block="dismissed",
+        reader_texts=reader_texts,
+        siblings=["The Glass Orchard Returns"],
+        title="The Glass Orchard",
+        **more,
+    )
+
+
+def test_the_ask_the_refusal_suggests_ends_with_the_book_once_the_reader_writes_its_title():
+    """The three turns the message leads to. The Librarian's question names the book, but its
+    messages are never the reader's (`_reader_texts` keeps role "user" only), so "yes please"
+    is refused again, by design, with a message asking for the title; the title lifts it."""
+    work = uuid4()
+    question = "You marked 'The Glass Orchard' Not for me before. If you want it anyway, tell me its title."
+    stored = [("user", "Something like that heist one you mentioned?")]
+
+    def texts(now: str) -> list[str]:
+        session = MagicMock()
+        session.execute.return_value.all.return_value = list(reversed(stored))  # newest first
+        with as_turn(uuid4(), uuid4(), reader_message=now):
+            return server._reader_texts(session, _ME, uuid4())
+
+    first, mocks = _glass(texts("Something like that heist one you mentioned?"), work=work)
+    assert [r["reason"] for r in first["refused"]] == ["dismissed"]
+    mocks.clear_dismissal.assert_not_called()
+
+    stored.append(("assistant", question))
+    yes = texts("yes please")
+    assert question not in yes  # the Librarian's words are not the reader's
+    second, mocks = _glass(yes, work=work)
+    assert second["refused"] == first["refused"]
+    assert "tell me its title" in second["refused"][0]["message"]
+    mocks.clear_dismissal.assert_not_called()
+    mocks.record_pitch.assert_not_called()
+
+    stored.append(("user", "yes please"))
+    third, mocks = _glass(texts("The Glass Orchard, then"), work=work)
+    assert third["refused"] == [] and [p["work_id"] for p in third["presented"]] == [str(work)]
+    mocks.clear_dismissal.assert_called_once()
+    assert _recorded(mocks.record_pitch) == [(work, 0)]
+
+
+@pytest.mark.parametrize(
+    ("title", "wrote"),
+    [
+        ("The Glass Orchard", "Not The Glass Orchard again, I said no"),
+        ("The Glass Orchard", "Anything but The Glass Orchard"),
+        ("The Glass Orchard", "Something like The Glass Orchard but funnier"),
+        ("It", "Is it any good?"),
+        ("Home", "Something to read at home"),
+    ],
+)
+def test_known_residual_words_that_count_as_naming_a_dismissed_book(title, wrote):
+    """KNOWN behaviour, a named residual (GH #392 review), not a goal: `names_title` reads no
+    negation, so a reader turning the book down BY NAME, or asking for something like it, names
+    it; and a title that is an ordinary word is named by ordinary prose. The Librarian must still
+    have set reader_asked on that very book: the word check is the second lock, not the first."""
+    work = uuid4()
+    out, mocks = _present(
+        [_book(work, reader_asked=True, title=title)], {}, block="dismissed", reader_texts=[wrote], title=title
+    )
+    assert out["refused"] == [] and [p["work_id"] for p in out["presented"]] == [str(work)]
+    mocks.clear_dismissal.assert_called_once()
+
+
+def test_the_texts_that_may_lift_a_not_for_me_are_chosen_in_one_place():
+    """As built, the conversation window the other holds use. The owner may narrow it to the
+    message the reader just sent (GH #392); that is a change to `_dismissal_texts` alone."""
+    texts = ["this turn", "an earlier message"]
+    assert server._dismissal_texts(texts) is texts
 
 
 def test_reader_asked_on_a_book_read_long_ago_needs_no_naming():

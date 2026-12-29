@@ -1972,18 +1972,32 @@ rules above without raising (outside `must_answer`).
   `block_reason` reports as "dismissed"), the flag lifts the hold only when the reader's words
   name the book, by the check ADR-100 gives a recent read (`names_title` over `_reader_texts`,
   with the sibling titles and, for a title with a colon, its series names) and, for a book also
-  held as a later volume, ADR-128's series-and-number (`names_volume`). Unnamed, the pick is
-  refused as `dismissed` with a message that keeps the verdict and tells the Librarian to ask
-  ("You passed on X before; want it anyway?"); nothing is written. The hold is read with the
-  latest pitch row locked `FOR UPDATE` and held until the transaction ends, so a Not for me
-  given between the check and `clear_dismissal` waits and lands afterwards. When several holds
-  apply, one refusal: `later_volume`, then `already_read`, then `dismissed` (the first two tell
-  the model what the reader must write, which lifts the Not for me too). A cooldown alone is
-  still lifted by the flag, and the other paths that take a dismissal back (Save, Add a book,
-  an import, Undo) are unchanged. The `reader_asked` field description still says the flag
-  "overrides the hold on ... Not for me books" and names the title condition only for a recent
-  read: incomplete, not changed here (a pinned declaration); the refusal message carries the
-  rule.
+  held as a later volume, ADR-128's series-and-number (`names_volume`). The reader's words are
+  their own messages only (the running one and theirs among the newest `seed_limit()` of the
+  conversation); the Librarian's never count. Which of them may lift a Not for me is chosen in
+  one place (`mcp.server._dismissal_texts`, today the same window); the owner may narrow it to
+  the message just sent. Unnamed, the pick is refused as `dismissed`, nothing is written, and
+  the message keeps the verdict and has the Librarian ask the reader to write the title ("You
+  marked 'X' Not for me before. If you want it anyway, tell me its title."; a yes alone is
+  refused again, by design), and, where the APP NOTE shows the book as marked Not for me, mention
+  the Undo on its card. The hold is read with the latest pitch row locked `FOR UPDATE` and held
+  until the transaction ends, so a Not for me given between the check and `clear_dismissal`
+  waits and lands afterwards. When several holds apply, one refusal: `later_volume`, then
+  `already_read` (whose message then adds that the reader also marked it Not for me), then
+  `dismissed`. A cooldown alone is still lifted by the flag, and the other paths that take a
+  dismissal back (Save, Add a book, an import, Undo) are unchanged.
+  Limits, named: the word check is the second lock, behind the model setting the flag on that
+  very book, and it reads no meaning. (a) A reader turning the book down by name names it ("Not
+  X again", "Anything but X", "X, not for me", "Stop suggesting X"), and so does "something like
+  X". (b) A title that is an ordinary word is named by ordinary prose ("Is it any good?" names
+  "It"; "something to read at home" names "Home"; also "The Road", "Room", "Still Life").
+  (c) For a book also held as a later volume, its series and number lift the Not for me too
+  (ADR-128, kept), and `CHAT_SERIES_ORDER` is on in production, so that path is live. (d) The
+  `reader_asked` field description and the Librarian's instruction still say "named or
+  described" (the field names the title condition for a recent read only), so a described ask
+  for a Not for me book costs one refused call, two at most; it does not loop. That wording is
+  left for the next instruction version (a pinned declaration). Unit tests pin (a) and (b) as
+  known behaviour.
 - **Never run against a live model in this PR.** The ADK declaration for
   `present_recommendations` uses a JSON-Schema `$ref` for the pick object (what google-adk
   2.14 emits for a Pydantic parameter; a unit test pins the shape). Gemini's documentation

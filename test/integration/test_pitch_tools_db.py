@@ -926,7 +926,9 @@ def test_present_reader_asked_with_only_the_series_named_refuses_and_writes_noth
 
     assert out == {
         "presented": [],
-        "refused": [{"work_id": work_id, "reason": "already_read", "message": mcp_server._UNNAMED_READ}],
+        "refused": [
+            {"work_id": work_id, "reason": "already_read", "message": mcp_server._unnamed_read(dismissed=True)}
+        ],
     }
     # nothing written, and reader_asked did not take back the Not for me
     assert _pitches(manager) == [dismissed]
@@ -1108,7 +1110,9 @@ def test_present_reader_asked_on_a_dismissed_recent_read_gives_one_refusal(manag
     else:
         assert out == {
             "presented": [],
-            "refused": [{"work_id": work_id, "reason": "already_read", "message": mcp_server._UNNAMED_READ}],
+            "refused": [
+                {"work_id": work_id, "reason": "already_read", "message": mcp_server._unnamed_read(dismissed=True)}
+            ],
         }
         assert _pitches(manager) == [before]
     assert _entries(manager) == []
