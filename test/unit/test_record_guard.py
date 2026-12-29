@@ -587,7 +587,9 @@ def test_candidate_rank_orders(better, worse):
     [
         pytest.param({"title": "Dune", "names": [AUTHOR]}, True, id="direct"),
         pytest.param({"title": "Dune", "subtitle": "A Novel", "names": [AUTHOR]}, True, id="direct_after_label"),
-        pytest.param({"title": "Dune", "names": []}, True, id="no_author_listed"),
+        # Selection ranks the author's own hit above it, so it is no direct match the source
+        # passed over: counted, it refused the author's subtitled record ("Cast Away").
+        pytest.param({"title": "Dune", "names": []}, False, id="no_author_listed"),
         pytest.param({"title": "Dune", "names": ["Somebody Else"]}, False, id="other_author"),
         pytest.param({"title": "Dune", "subtitle": "House Atreides", "names": [AUTHOR]}, False, id="subtitle_only"),
         pytest.param({"title": "Dune Messiah", "names": [AUTHOR]}, False, id="other_title"),

@@ -30,8 +30,10 @@ Lunar Chronicles").
   Necessity of Violence: An Arcane History of the Oxford Translators' Revolution"). A series
   name in front of a colon has the first shape ("Dune" / "Dune: House Atreides"), so this
   weaker match is accepted only when ALL of:
-    * the source's own results held no direct match (`direct_candidate` is False; selection
-      prefers a direct match, and a source that does not say gets no weaker match);
+    * the source's own results held no direct match that lists the author
+      (`direct_candidate` is False; selection prefers such a match, and a source that does
+      not say gets no weaker match). A direct match that lists nobody does not count:
+      selection ranks the author's subtitled record above it;
     * the record lists contributors and one of them is the author;
     * the two titles hold the same numbers ("Saga: Volume 2" is not "Saga");
     * when the record's title is the longer one and the record is past position 1 of a
@@ -71,6 +73,11 @@ RESIDUALS, by design of a check on titles, names and what the source says about 
   (asked "Hazelthorn" by "CG Drews": hits "Hazelthorn" listing nobody and "Don't Let the
   Forest In" by "C.G. Drews").
 - Two books with the same title and a matching author name pass as DIRECT.
+- A result titled exactly as asked that lists nobody does not stop the author's subtitled
+  record. If that result was the author's own "X" with its credits missing, and the
+  subtitled record "X: Something" another of the author's books, the weaker match passes
+  unless the numbers differ or the source's series data shows a later volume. Before, the
+  source gave no record at all in that shape, the right book included.
 - Google Books gives no series data. Asked for a short title that is also a series name,
   with only a later volume "Series: Volume Title" by the same author among its results and
   no direct match, the weaker match passes.
@@ -421,11 +428,18 @@ def candidate_rank(
 
 def is_direct_candidate(rank: tuple[bool, int, int, bool, bool]) -> bool:
     """Whether a search result (`candidate_rank`) is a direct match for the book asked for:
-    not a derivative, its listed authors (if any) include the author, and its title, an
-    alternative title or its series position matches directly. Selection reports whether any
-    result was one (`direct_candidate`), which decides if a weaker match may be used."""
+    not a derivative, it lists the author, and its title, an alternative title or its series
+    position matches directly. Selection reports whether any result was one
+    (`direct_candidate`), which decides if a weaker match may be used.
+
+    A result that lists nobody does not count: selection ranks the author's own subtitled
+    record above it, so it is no direct match the source passed over. Counted, it made the
+    guard refuse the record selection had rightly preferred, and the source gave nothing
+    (eval 2026-12-29: "Cast Away: or, the Surprising Adventures of Alexander Selkirk" by
+    Francesca De Tores, refused for a "Cast Away" that listed nobody). Where only results
+    that list nobody match, one of them is the pick and is judged as a direct match."""
     genuine, authors, tier, _by_title, _plain = rank
-    return genuine and authors >= 1 and tier == DIRECT
+    return genuine and authors == 2 and tier == DIRECT
 
 
 def _folded_series(record: dict) -> set[str] | None:

@@ -2507,7 +2507,9 @@ rules above without raising (outside `must_answer`).
     - the source had **no direct match among its results**. Selection computes this
       (`direct_candidate`) and the record carries it; a record that does not say gets no
       weaker match. A direct title by a different author, or on a derivative, does not
-      count as a candidate.
+      count as a candidate. *Amended 2026-12-29 (bugs.md):* nor does a direct title that
+      lists nobody, which selection ranks below the author's own record ("Cast Away" by
+      Francesca de Tores was refused for one).
     - the record **lists contributors and one is the author**;
     - both titles hold the **same numbers** ("Saga: Volume 2" is not "Saga");
     - **record longer** ("Mistborn" asked, "Mistborn: The Well of Ascension" returned):
