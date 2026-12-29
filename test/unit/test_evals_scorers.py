@@ -1401,7 +1401,9 @@ def test_a_book_with_unknown_tropes_cannot_check_its_trope_claims() -> None:
 
 
 def test_nothing_sent_is_not_checkable_and_gives_no_reason() -> None:
-    r = record(grounded_step({"work_id": "a", "because_tropes": [], "because_title": "  "}, picks=(pick("a"),)))
+    r = record(
+        grounded_step({"work_id": "a", "because_tropes": [], "because_title": "  "}, picks=(pick("a", tropes=("x",)),))
+    )
     assert scorers.why_grounded(r, case(say())).value is None
     given = scorers.reasons_given(r, case(say()))
     assert given.value == 0.0 and "0 of 1" in given.rationale
@@ -1409,7 +1411,7 @@ def test_nothing_sent_is_not_checkable_and_gives_no_reason() -> None:
 
 def test_reasons_given_is_the_share_of_presented_picks_that_came_with_a_reason() -> None:
     sent = ({"work_id": "a", "because_tropes": ["heist"]}, {"work_id": "b"}, {"work_id": "c", "because_title": "Dune"})
-    r = record(grounded_step(*sent, picks=(pick("a"), pick("b", 1), pick("c", 2))))
+    r = record(grounded_step(*sent, picks=tuple(pick(i, tropes=("x",)) for i in "abc")))
     assert scorers.reasons_given(r, case(say())).value == pytest.approx(2 / 3)
 
 

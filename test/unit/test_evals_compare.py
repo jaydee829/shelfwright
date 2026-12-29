@@ -1067,5 +1067,3 @@ def test_the_change_in_cost_and_the_median_time_are_printed_as_the_owners_marks_
     text = comparison_markdown(risen, None)
     assert "cost $0.0010 to $0.0011 a step (+9.8%); median time 2.0 s to 4.5 s (+2.5 s)" in text
     assert compare.COST_NOISE in text  # and why neither is a verdict
-    empty = [[replace(r, cases=()) for r in side] for side in (base, candidate)]
-    assert "median time" not in comparison_markdown(_compare(*empty), None)

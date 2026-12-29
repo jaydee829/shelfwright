@@ -12,6 +12,15 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-28 - Two eval tests ran the main checkout's code when started from a worktree
+- **Issue**: two tests of `test_evals_runner.py` start a Python process of their own. Started from a worktree, that process
+  imported `agentic_librarian` from the main checkout. A change in the worktree was not tested, and a fault put there on
+  purpose went unnoticed.
+- **Root Cause**: the virtual environment belongs to the main checkout and names its `src` as the place of the package.
+  pytest puts the worktree's `src` first for itself; a child process does not inherit that.
+- **Solution**: the tests pass `PYTHONPATH` with the `src` of the tree they stand in (`_own_source`).
+- **Prevention**: a test that starts a process says which source tree it runs.
+
 ### 2026-12-28 - A year the Librarian sent as text was refused, and a book was logged as read today
 - **Issue**: `update_reading_status(year="2025")` answered "year must be between 1900 and 2026; got
   '2025'". The review of PR #352 counted 19 calls with a year in the recorded eval runs of the made-up
