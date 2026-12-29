@@ -55,6 +55,27 @@ def test_a_zone_gives_the_readers_day(zone, now, day) -> None:
     assert reader_date.today_in(zone, now=now) == day
 
 
+def test_the_zone_database_is_installed() -> None:
+    """Without a zone database `today_in` reads every zone as unknown and puts every reader on the server's
+    date, silently. Renamed zones that browsers still send (Asia/Calcutta) are missing from current Debian
+    and Ubuntu systems; the `tzdata` package, a direct dependency since Dagster left, supplies them
+    (GH #190; key_facts "The zone database").
+
+    The system's database is switched off, so only the package can answer: on a host whose system still has
+    the legacy links the test would otherwise pass without it."""
+    import zoneinfo
+
+    system_path = zoneinfo.TZPATH
+    zoneinfo.reset_tzpath(to=[])
+    zoneinfo.ZoneInfo.clear_cache()
+    try:
+        for zone in ("Australia/Sydney", "America/New_York", "Europe/London", "Asia/Calcutta"):
+            zoneinfo.ZoneInfo(zone)
+    finally:
+        zoneinfo.reset_tzpath(to=system_path)
+        zoneinfo.ZoneInfo.clear_cache()
+
+
 @pytest.mark.parametrize(
     "zone",
     [

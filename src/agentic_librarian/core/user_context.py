@@ -1,7 +1,7 @@
 """Per-execution-context user identity (Lift 1, ADR-048).
 
 The SEC-001 trust boundary, extended: user identity is set ONLY by trusted code (the
-FastAPI auth dependency, the CLI/dev entrypoints, the Dagster ingest) and read by the
+FastAPI auth dependency, the CLI/dev entrypoints, the CSV ETL script) and read by the
 MCP tools and the usage recorder. It is never a tool parameter — the LLM cannot see,
 supply, or be prompt-injected into choosing a user."""
 
@@ -24,7 +24,7 @@ DEFAULT_USER_EMAIL = "owner@example.invalid"
 
 # FastAPI's per-request auth dependency calls .set() directly on this var.
 # Reset is unnecessary there — the asyncio Task context is discarded at response time.
-# Use as_user() everywhere else (CLI, Dagster, tests).
+# Use as_user() everywhere else (CLI, the CSV ETL script, tests).
 current_user_id: ContextVar[UUID | None] = ContextVar("current_user_id", default=None)
 
 

@@ -209,8 +209,8 @@ def _no_real_catalog_lookups(request, monkeypatch):
     leans on the network by accident passes quietly rather than failing.
 
     Scouts built during the test get a fresh Open Library gate (process-global state): un-paced
-    for unit tests, paced as in production for live ones. A scout built at import time
-    (`orchestration.definitions.defs`) keeps the module's own gate."""
+    for unit tests, paced as in production for live ones. A scout built at import time would
+    keep the module's own gate."""
     from agentic_librarian.scouts import open_library
     from agentic_librarian.scouts.metadata_scout import APIScout
 
