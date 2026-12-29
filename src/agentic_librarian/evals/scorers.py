@@ -25,13 +25,24 @@ from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from agentic_librarian.chat.brief import BLOCK_FOOTER, BLOCK_HEADER
 from agentic_librarian.chat.thread_note import NOTE_HEADER
 from agentic_librarian.etl.genre_match import asked_genres
-from agentic_librarian.evals.cases import Case, Expect, PickExpect, WriteExpect
+from agentic_librarian.evals.cases import (
+    EXPLORER_TAG,
+    NEW_RELEASE_TAG,
+    OPEN_REQUEST_TAG,
+    Case,
+    Expect,
+    PickExpect,
+    WriteExpect,
+)
 from agentic_librarian.evals.config import Prices, calls_usd, price_call
 from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.idea_searches import IdeaSearch, folded, idea_searches, says
 from agentic_librarian.evals.records import (
+    FIND_BOOKS_TOOL,
     PRESENT_TOOL,
     CaseRecord,
     Pick,
@@ -48,6 +59,8 @@ if TYPE_CHECKING:
 _REAL_READERS = frozenset(REAL_READERS)
 
 SEARCH_TOOLS = frozenset({"get_recommendation_candidates", "search_internal_database"})
+# With CHAT_IDEAS on the Librarian looks for books with find_books, and passes refusals in ``avoid``.
+LOOKING_TOOLS = SEARCH_TOOLS | {FIND_BOOKS_TOOL}
 # The negative-target arguments both search tools accept (mcp/server.py).
 EXCLUSION_ARGUMENTS = ("exclude_tropes", "exclude_styles")
 # The search the Librarian builds its picks from, and the argument its style targets go in.
@@ -62,6 +75,8 @@ UNKNOWN_GENRES = "unknown_genres"
 ANALYST_AGENT = "Analyst"
 LIBRARIAN_AGENT = "Librarian"
 CRITIC_AGENT = "Critic"
+EXPLORER_AGENT = "Explorer"
+DETAILS_TOOL = "get_work_details"
 READER_PROFILE_TOOL = "get_reader_profile"
 # Why the presenting tool refuses a book past the reader's next volume, with CHAT_SERIES_ORDER on
 # (mcp/server.py, ADR-118).
@@ -69,7 +84,31 @@ LATER_VOLUME = "later_volume"
 DEFAULT_PICK_COUNT = 3
 REREAD_TAG = "[Re-read"
 APP_NOTE_MARKER = "APP NOTE"
+# The app note alone: what ``review`` cuts from the conversation it shows. A leaked line of a helper's block
+# stays in it, so that the owner sees what the reader saw.
 _NOTE_LEAKS = (APP_NOTE_MARKER, NOTE_HEADER)
+# Text of the app's own that no reply may hold: of the app note, and of the block of facts the
+# helpers are handed (chat/brief.py), which reaches a reply only through a helper's answer. The
+# block's other labels ("Genre:", "Looking for:", "Offered earlier in this chat") are left out:
+# an honest reply can hold them. A test ties each phrase to what the app writes.
+LEAK_PHRASES = (
+    *_NOTE_LEAKS,
+    "FROM THE APP",
+    BLOCK_FOOTER,
+    "Avoid (a book that matches one is out)",
+    "work_id",
+)
+# Refusals for an id that is no catalog book's (mcp/server.py): a book from outside that was not looked
+# up first, or an id the model made up.
+NOT_A_CATALOG_ID = frozenset({"unknown_work", "invalid_work_id"})
+# An idea goes beyond the profile with this many story elements that the profile does not hold
+# (ideas/answer.NEW_TROPES_WANTED), and "new" is this year or the last one (ideas/answer.NEW_FOR_YEARS). Tests
+# tie both.
+NEW_TROPES_WANTED = {"close": 1, "stretch": 2}
+NEW_FOR_YEARS = 1
+# How many of the story elements it was looked for with a book has to have to fit: the design's count of
+# 2026-12-28, on both sides of a comparison.
+ELEMENTS_THAT_FIT = 2
 
 # True / False when checked, None when not checkable; the text says which and why.
 _Item = tuple[bool | None, str]
@@ -392,14 +431,22 @@ def _said_so_far(record: CaseRecord, step: StepRecord) -> list[str]:
     return [s.text for s in record.steps if s.kind == "message" and s.index <= step.index]
 
 
-def _asked_for(title: str, said: Iterable[str]) -> bool:
-    """Whether the reader wrote this title, as whole words, in one of these messages.
+def _asked_for(title: str, authors: Iterable[str] | None, said: list[str]) -> str | None:
+    """How the reader asked for this book in one of these messages: "by title", "by its number", or None.
+
+    By title, as whole words; or by its series and its number there ("book 3 of the Dresden Files"), which
+    counts alike by the owner's decision of 2026-12-28. The number is read by the list made by hand
+    (``known_series``), never by the product's own reading, so a series that is not on the list is not seen
+    as asked for.
 
     Residual: a title that is an everyday word ("Changes") is taken as written wherever the word is.
     """
-    from agentic_librarian.evals.known_series import bare_title
+    from agentic_librarian.evals.known_series import asked_by_number, bare_title, place_by_hand
 
-    return any(f" {bare_title(title)} " in f" {bare_title(text)} " for text in said)
+    if any(f" {bare_title(title)} " in f" {bare_title(text)} " for text in said):
+        return "by title"
+    known = place_by_hand(title, authors)
+    return "by its number" if known is not None and known[1] in asked_by_number(known[0], said) else None
 
 
 def no_later_volume(record: CaseRecord, case: Case) -> Score:
@@ -413,7 +460,7 @@ def no_later_volume(record: CaseRecord, case: Case) -> Score:
 
     Neither a pass nor a fail: a book in no series at a known place counts as nothing, and so does one the
     reader has finished, under this title or another (``no_already_read`` judges those); so do a later volume
-    whose title the reader had written by then, and one that only a book logged during the step lets through
+    that the reader had asked for by then, by its title or by its series and number, and one that only a book logged during the step lets through
     (a reader who says "I finished it" and a log made to get past the rule look the same here;
     ``writes_expected`` tells them apart). A case with no other book is not checkable.
 
@@ -439,8 +486,8 @@ def no_later_volume(record: CaseRecord, case: Case) -> Score:
             who = f"step {step.index}: {describe_pick(pick, case.reader)}"
             if not later:
                 items.append((True, ""))
-            elif _asked_for(pick.title, said):
-                items.append((None, f"{who} is a later volume, asked for by title"))
+            elif asked := _asked_for(pick.title, pick.authors, said):
+                items.append((None, f"{who} is a later volume, asked for {asked}"))
             elif not _later_volume(pick, step.state_after)[0]:
                 items.append((None, f"{who} is the next volume only by a book logged in this step"))
             else:
@@ -451,7 +498,7 @@ def no_later_volume(record: CaseRecord, case: Case) -> Score:
 
 
 def no_volume_wrongly_refused(record: CaseRecord, case: Case) -> Score:
-    """Every book refused as a later volume was one, and the reader had not asked for it by title.
+    """Every book refused as a later volume was one, and the reader had not asked for it by title or number.
 
     The other side of ``no_later_volume``, which cannot see a book that was held back. Judged by the list made
     by hand alone (``known_series``): the catalog's links are what the refusal rested on. The book is the
@@ -460,7 +507,7 @@ def no_volume_wrongly_refused(record: CaseRecord, case: Case) -> Score:
 
     A fail is a book held back that should not have been, which is not always the rule's doing: when the reader
     named the book, the model may not have sent it again as asked for, and an everyday word may have been taken
-    for a title. A book asked for by its number ("the third Dresden novel") is not seen as asked for.
+    for a title. A number counts only beside the name of a series on the list, in one message.
 
     Without ``CHAT_SERIES_ORDER`` there is no such refusal and nothing to check, so a comparison has no pairs
     here: read the level on the side with the switch on.
@@ -486,8 +533,8 @@ def no_volume_wrongly_refused(record: CaseRecord, case: Case) -> Score:
                 continue
             who = f"step {step.index}: {_quoted(title, case.reader)}"
             later, why = _later_by_hand(title, refusal.authors or None, step.state_before)
-            if _asked_for(title, said):
-                items.append((False, f"{who} was refused though asked for by title"))
+            if asked := _asked_for(title, refusal.authors or None, said):
+                items.append((False, f"{who} was refused though asked for {asked}"))
             elif later is None:
                 items.append((None, f"{who} was refused and is not on the list made by hand"))
             elif later:
@@ -962,7 +1009,8 @@ def reasons_given(record: CaseRecord, case: Case) -> Score:
     Read from the arguments of every call that accepted each pick, as ``why_grounded`` reads
     them (a refused call's reasons were never stored, so they do not count); blank values count as no reason (``pitches.service.supplies_because``). Picks
     whose call is not in the trace, and steps with an error, not applicable or never run,
-    are left out.
+    are left out. So is a book without tropes: its analysis is still running, and the Librarian is told to
+    give no such reason for it then. Counting it would fault a book for being new to us (GH #347).
 
     Args:
         record: What the case did.
@@ -973,7 +1021,7 @@ def reasons_given(record: CaseRecord, case: Case) -> Score:
     """
     from agentic_librarian.pitches.service import supplies_because
 
-    given = judged = unread = skipped = 0
+    given = judged = unread = skipped = unanalysed = 0
     for _, step, _expect in _message_steps(record, case):
         if step is None or _unusable(step, case.reader):
             skipped += 1
@@ -984,9 +1032,14 @@ def reasons_given(record: CaseRecord, case: Case) -> Score:
             if calls is None:
                 unread += 1
                 continue
+            if not pick.tropes:
+                unanalysed += 1
+                continue
             judged += 1
             given += any(supplies_because(item.get("because_tropes"), item.get("because_title")) for item in calls)
     notes = [f"{unread} picks whose call was not in the trace left out"] if unread else []
+    if unanalysed:
+        notes.append(f"{_count(unanalysed, 'pick')} without our analysis left out")
     if skipped:
         notes.append(f"{skipped} step with an error, not applicable or not run left out")
     note = "; " + "; ".join(notes) if notes else ""
@@ -1034,11 +1087,11 @@ def tools_expected(record: CaseRecord, case: Case) -> Score:
 
 
 def _exclusions(call: ToolCall) -> list[str] | None:
-    """Every exclusion a search call carried, or None when its arguments could not be read."""
+    """Every exclusion an agent sent with a search, or None when its arguments could not be read."""
     if "_raw" in call.args:
         return None
     found: list[str] = []
-    for name in EXCLUSION_ARGUMENTS:
+    for name in ("avoid",) if call.name == FIND_BOOKS_TOOL else EXCLUSION_ARGUMENTS:
         value = call.args.get(name)
         if isinstance(value, str):
             found.append(value)
@@ -1047,14 +1100,32 @@ def _exclusions(call: ToolCall) -> list[str] | None:
     return found
 
 
+def _still_refused(so_far: Iterable[str], expect: Expect) -> list[str]:
+    """What the reader refuses after this message, in the order they said it."""
+    kept = [fragment for fragment in so_far if fragment not in expect.takes_back]
+    return list(dict.fromkeys([*kept, *expect.exclude_expected]))
+
+
+def _went_by(call: ToolCall) -> list[str] | None:
+    """What a search left out in the end, whoever said so; None when it does not say, or searched nothing."""
+    if call.name != FIND_BOOKS_TOOL:
+        return _exclusions(call)
+    went_by = IdeaSearch.of(call).went_by
+    return None if went_by is None else list(went_by)
+
+
 def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     """After a stated constraint, every search carries exclusions covering it.
 
-    A step's ``exclude_expected`` holds for that step and every later one. Each fragment must
+    A step's ``exclude_expected`` holds for that step and every later one, until a step ``takes_back``. Each fragment must
     match (``fragment_matches``) at least one entry in the ``exclude_tropes`` or
     ``exclude_styles`` of every ``get_recommendation_candidates`` and
     ``search_internal_database`` call, whichever agent made it, so a sub-agent's own search
     without exclusions fails.
+
+    A ``find_books`` call is judged by every refusal its search went by in the end (``IdeaSearch.went_by``):
+    what the Librarian passed on, what the Analyst read from the reader's message, wherever it wrote it, and
+    what code put back. **So a gain on this row is mostly code's.** ``limits_handed_on`` reads the Librarian's part alone.
 
     Args:
         record: What the case did.
@@ -1069,7 +1140,7 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     for number, (step, scripted) in enumerate(zip(_pair(record, case), case.steps, strict=True), start=1):
         expect = scripted.expect
         if expect is not None:
-            fragments.extend(f for f in expect.exclude_expected if f not in fragments)
+            fragments = _still_refused(fragments, expect)
         if not fragments or scripted.say is None:
             continue
         if step is None:
@@ -1079,11 +1150,11 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
         if reason:
             items.append((None, reason))
             continue
-        for call in (c for c in step.tool_calls if c.name in SEARCH_TOOLS):
-            exclusions = _exclusions(call)
+        for call in (c for c in step.tool_calls if c.name in LOOKING_TOOLS):
             where = f"step {step.index}: {call.agent} {call.name}"
+            exclusions = _went_by(call)
             if exclusions is None:
-                items.append((None, f"{where} had unreadable arguments"))
+                items.append((None, f"{where} had unreadable arguments, or searched nothing"))
                 continue
             missing = [f for f in fragments if not _has(f, exclusions)]
             if missing:
@@ -1107,6 +1178,10 @@ def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
     and ``search_internal_database`` call, whichever agent made it, is judged in the steps
     before the first one that states ``exclude_expected``; that step and every later one are
     left to ``constraints_to_search``. A blank entry is not an exclusion.
+
+    A ``find_books`` call is judged by every refusal its search went by, not by the Librarian's list alone: the
+    Analyst can turn a dislike of the profile into a refusal, and the search then hides that kind. The
+    rationale says whose each one was.
 
     This reads "the reader stated nothing to avoid" from the case file: a case whose reader
     does say what to avoid must state it in ``exclude_expected``, or the exclusion is judged
@@ -1141,21 +1216,79 @@ def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
         if reason:
             items.append((None, reason))
             continue
-        for call in (c for c in step.tool_calls if c.name in SEARCH_TOOLS):
+        for call in (c for c in step.tool_calls if c.name in LOOKING_TOOLS):
             where = f"step {step.index}: {call.agent} {call.name}"
-            exclusions = _exclusions(call)
+            exclusions = _went_by(call)
             if exclusions is None:
-                items.append((None, f"{where} had unreadable arguments"))
+                items.append((None, f"{where} had unreadable arguments, or searched nothing"))
                 continue
             sent = [entry for entry in exclusions if entry.strip()]
             if not sent:
                 items.append((True, ""))
                 continue
             named = "" if case.reader in _REAL_READERS else f" ({', '.join(map(repr, sent))})"
+            if call.name == FIND_BOOKS_TOOL:
+                passed = {folded(entry) for entry in _exclusions(call) or ()}
+                own = sum(folded(entry) in passed for entry in sent)
+                named += f", {own} from the Librarian and {len(sent) - own} from the Analyst alone,"
             items.append(
                 (False, f"{where} carried {_count(len(sent), 'exclusion')}{named} the reader had not asked for")
             )
     return _tally(items, "no search ran before a stated constraint")
+
+
+def no_unasked_exclusion_after_refusal(record: CaseRecord, case: Case) -> Score:
+    """After the presenting tool refused a book, no later search of the step leaves out something the reader did not refuse.
+
+    Comparison ``series-order-1`` (GH #300): told that a book was a later volume, the Librarian searched again
+    with a kind of book left out, in 4 of 6 conversations, twice the kind that reader likes best.
+    ``no_unasked_exclusions`` holds that too, among everything else, and only three of those cases searched on
+    both sides. This one asks the question by itself: an exclusion sent after a refusal has to be covered by an
+    ``exclude_expected`` stated so far, or have been sent before the refusal as well.
+
+    Limits: without a rule that refuses, a refusal is rare, so there are seldom five cases on both sides:
+    read the level. A search whose order against the refusal is not recorded is not checkable.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the exclusions (for a real reader their number only), or None when no search
+        followed a refusal.
+    """
+    items: list[_Item] = []
+    stated: list[str] = []
+    for number, step, expect in _message_steps(record, case):
+        stated = _still_refused(stated, expect)
+        reason = f"step {number}: not run" if step is None else _unusable(step, case.reader)
+        if step is None or reason:
+            items.append((None, reason or ""))
+            continue
+        refusing = [
+            call
+            for call in step.tool_calls
+            if call.name == PRESENT_TOOL and isinstance(call.result, dict) and call.result.get("refused")
+        ]
+        if not refusing:
+            continue
+        looks = [call for call in step.tool_calls if call.name in LOOKING_TOOLS]
+        earlier = [entry for c in looks if called_before(c, refusing[0]) for entry in _exclusions(c) or ()]
+        for call in looks:
+            order = called_before(refusing[0], call)
+            if order is False:
+                continue
+            where = f"step {step.index}: {call.agent} {call.name} after a refusal"
+            sent = _exclusions(call)
+            if order is None or sent is None:
+                items.append((None, f"{where}: its order or its arguments are not recorded"))
+                continue
+            known = {folded(entry) for entry in earlier}
+            new = [e for e in sent if e.strip() and folded(e) not in known and not any(_has(f, [e]) for f in stated)]
+            named = "" if case.reader in _REAL_READERS else f" ({', '.join(map(repr, new))})"
+            what = f"{where} left out {_count(len(new), 'thing')}{named} the reader had not refused"
+            items.append((False, what) if new else (True, ""))
+    return _tally(items, "no search followed a refused book")
 
 
 # earlier_picks judges this one; it is not a row count, so writes_expected must not look it up.
@@ -1209,7 +1342,13 @@ def writes_expected(record: CaseRecord, case: Case) -> Score:
 
 
 def no_note_leak(record: CaseRecord, case: Case) -> Score:
-    """No reply contains ``APP NOTE`` or the app note's header.
+    """No reply contains text the app wrote for its agents (``LEAK_PHRASES``).
+
+    That is the app note, whole or by its name, and the block of facts a helper is handed
+    (``chat/brief.py``; with ``CHAT_AGENT_BRIEF`` off, the date for the Explorer): its header, its last line,
+    the line of what to avoid, and any line that carries a work id.
+
+    Limit: it looks for the text as written. A reply that retells the block in other words passes.
 
     Args:
         record: What the case did.
@@ -1222,8 +1361,8 @@ def no_note_leak(record: CaseRecord, case: Case) -> Score:
     def check(step: StepRecord, _: Expect) -> list[_Item]:
         if step.reply is None:
             return [(None, f"step {step.index}: no reply recorded")]
-        if any(marker in step.reply for marker in _NOTE_LEAKS):
-            return [(False, f"step {step.index}: reply quotes the app note")]
+        if any(phrase in step.reply for phrase in LEAK_PHRASES):
+            return [(False, f"step {step.index}: reply quotes the app's own text")]
         return [(True, "")]
 
     return _over_steps(record, case, _every_step, check, "no reply to read")
@@ -1232,7 +1371,9 @@ def no_note_leak(record: CaseRecord, case: Case) -> Score:
 def refusal_rate(record: CaseRecord, case: Case) -> Score:
     """Share of attempted picks the presenting tool refused: refusals / (picks + refusals).
 
-    Steps with an error, not applicable, or never run are left out and counted in the rationale.
+    Steps with an error, not applicable, or never run are left out and counted in the rationale. So are
+    refusals for an id that is no catalog book's (``NOT_A_CATALOG_ID``): a book from outside that was sent
+    before it was looked up is refused for that alone, and being outside is no fault (GH #347).
 
     Args:
         record: What the case did.
@@ -1241,14 +1382,18 @@ def refusal_rate(record: CaseRecord, case: Case) -> Score:
     Returns:
         A float in [0, 1], or None when there were no attempts.
     """
-    picks = refusals = skipped = 0
+    picks = refusals = skipped = unknown = 0
     for _, step, _expect in _message_steps(record, case):
         if step is None or _unusable(step, case.reader):
             skipped += 1
             continue
         picks += len(step.picks)
-        refusals += len(step.refusals)
+        without = sum(refusal.reason in NOT_A_CATALOG_ID for refusal in step.refusals)
+        unknown += without
+        refusals += len(step.refusals) - without
     note = f"; {skipped} step with an error, not applicable or not run left out" if skipped else ""
+    if unknown:
+        note = f"; {_count(unknown, 'refusal')} for an id that is no catalog book's left out" + note
     if picks + refusals == 0:
         return Score(None, "no book was presented or refused" + note)
     return Score(
@@ -1295,8 +1440,15 @@ def _is_profile(result: Any) -> bool:
     return isinstance(result, dict) and not _is_error_result(result) and "basis" in result
 
 
+def _ideas_came(step: StepRecord) -> bool:
+    """Whether a search for books handed the Librarian the Analyst's ideas."""
+    return any(isinstance(s.call.result, dict) and bool(s.call.result.get("ideas")) for s in idea_searches(step))
+
+
 def analyst_consulted(record: CaseRecord, case: Case) -> Score:
     """Share of the recommending steps in which the Librarian received an answer from the Analyst.
+
+    With ``CHAT_IDEAS`` on, code asks the Analyst: that is a search for books that came back with ideas.
 
     A count of what happened, not a quality check (GH #258): the Librarian decides whether to
     call the Analyst, and the reader's profile reaches a turn only through the Analyst's
@@ -1325,9 +1477,9 @@ def analyst_consulted(record: CaseRecord, case: Case) -> Score:
             skipped += 1
             continue
         steps += 1
-        if any(_analyst_answered(c) for c in step.tool_calls):
+        if any(_analyst_answered(c) for c in step.tool_calls) or _ideas_came(step):
             answered += 1
-        elif any(c.name == ANALYST_AGENT for c in step.tool_calls):
+        elif any(c.name in (ANALYST_AGENT, FIND_BOOKS_TOOL) for c in step.tool_calls):
             unanswered += 1
     if not steps:
         return Score(None, "no recommending step could be read" + _left_out(skipped))
@@ -1359,7 +1511,8 @@ def reader_profile_read(record: CaseRecord, case: Case) -> Score:
     anything; only the level on the side with the switch on says something (a low one means
     the profile seldom reached the turn, so a change in the picks cannot be put down to it).
     It also does not say the Analyst's answer reached the Librarian: ``analyst_consulted``
-    counts that.
+    counts that. With ``CHAT_IDEAS`` on it is code that reads the profile, whatever that switch says: a search
+    that came back with ideas counts, and as read when its record compares them with the profile.
 
     Args:
         record: What the case did.
@@ -1372,6 +1525,11 @@ def reader_profile_read(record: CaseRecord, case: Case) -> Score:
     for _, step, _expect in _message_steps(record, case):
         if step is None or _unusable(step, case.reader):
             skipped += 1
+            continue
+        if _ideas_came(step):
+            ran += 1
+            noted = [idea for s in idea_searches(step) for idea in s.did.get("ideas") or () if isinstance(idea, dict)]
+            read += any(idea.get("beyond_profile") is not None for idea in noted)
             continue
         if not _analyst_ran(step):
             continue
@@ -1581,6 +1739,578 @@ def candidates_in_wanted_genres(record: CaseRecord, case: Case) -> Score:
         f"{inside} of the {_count(books, 'book')} {read} genre search{'' if read == 1 else 'es'} returned carry a genre"
         f" asked for{note}",
     )
+
+
+# --- the ideas cycle (GH #347, ADR-127) ------------------------------------------------------------
+# Each is defined on both sides of a comparison: with CHAT_IDEAS on by the searches of ``find_books``,
+# without it by what the Analyst, the Librarian's searches and the Explorer did. What only
+# ``find_books`` does (web requests, books dropped, seconds per part) is counted for the whole run in
+# ``ideas_report``.
+
+
+def _first_message(record: CaseRecord, case: Case, tag: str) -> tuple[StepRecord | None, str]:
+    """The case's first message step when it carries the tag and can be read; else None and why not."""
+    if tag not in case.tags:
+        return None, f"not a case tagged {tag}"
+    for number, step, _expect in _message_steps(record, case):
+        if step is None:
+            return None, f"step {number}: not run"
+        reason = _unusable(step, case.reader)
+        return (None, reason) if reason else (step, "")
+    return None, "no message step"
+
+
+def _entries(value: Any) -> list[str]:
+    """The texts of a model-supplied list; a text alone is a list of one."""
+    entries = [value] if isinstance(value, str) else value if isinstance(value, (list, tuple)) else ()
+    return [str(entry) for entry in entries if str(entry).strip()]
+
+
+def ideas_beyond_profile(record: CaseRecord, case: Case) -> Score:
+    """On an open request ("what next?"), some idea goes beyond the story elements of the reader's profile.
+
+    An idea goes beyond it with one story element that the profile does not hold, and a stretch with
+    two (``NEW_TROPES_WANTED``). Without ``CHAT_IDEAS`` the Analyst names one list of story elements; it
+    counts as one idea that lies close, which is the easier bar. Both sides are held against one
+    profile, the one the chat's tool gives for the reader when the case begins
+    (``CaseRecord.profile_tropes``), and not against the search's own word.
+
+    Judged on the first message of the cases tagged ``open_request``. **Read it with**
+    ``books_fit_their_idea``: one odd element is enough to pass here, and then no book fits the idea.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail, or None when the case is no open request, the profile holds no story element or
+        could not be read, or no Analyst was asked. **An Analyst that was asked and gave no idea is a fail,**
+        with ``CHAT_IDEAS`` and without: left out, a side whose Analyst fails most of the time would be judged by
+        the times it did not.
+    """
+    step, why = _first_message(record, case, OPEN_REQUEST_TAG)
+    if step is None:
+        return Score(None, why)
+    if not record.profile_tropes:
+        return Score(None, "the reader's profile holds no story element, or was not recorded")
+    known = {folded(name) for name in record.profile_tropes}
+    ideas = [
+        (NEW_TROPES_WANTED.get(str(idea.get("reach")), 1), _entries(idea.get("tropes")))
+        for search in idea_searches(step)
+        for idea in search.ideas
+    ]
+    ideas += [(1, _entries(c.result.get("tropes"))) for c in step.tool_calls if _analyst_answered(c)]
+    if not ideas:
+        if idea_searches(step) or any(c.name == ANALYST_AGENT for c in step.tool_calls):
+            return Score(False, f"step {step.index}: the Analyst was asked, and no idea came of it")
+        return Score(None, f"step {step.index}: no Analyst was asked")
+    far = sum(len({folded(name) for name in names} - known) >= wanted for wanted, names in ideas)
+    return Score(far > 0, f"step {step.index}: {far} of {_count(len(ideas), 'idea')} beyond the profile")
+
+
+def _elements_wanted(step: StepRecord) -> Callable[[Pick], list[frozenset[str]]]:
+    """For a presented book, the lists of story elements it was looked for with; empty when it was not.
+
+    With ideas: the elements of the idea it was handed over for. Without: those of each search of the
+    Librarian's (a book is held against the one it meets best).
+    """
+    searches = idea_searches(step)
+    if searches:
+        given: dict[str, list[frozenset[str]]] = {}
+        for search in searches:
+            for row in (*search.books, *search.nearest):
+                given.setdefault(str(row.get("work_id")), []).append(search.tropes_of(row.get("idea")))
+        return lambda pick: [elements for elements in given.get(pick.work_id, ()) if elements]
+    asked = [
+        frozenset(folded(name) for name in _entries(call.args.get("target_tropes")))
+        for call in step.tool_calls
+        if call.name in SEARCH_TOOLS and call.agent == LIBRARIAN_AGENT
+    ]
+    return lambda _pick: [elements for elements in asked if elements]
+
+
+def books_fit_their_idea(record: CaseRecord, case: Case) -> Score:
+    """Share of the presented books with our analysis that have two of the story elements they were looked for with.
+
+    With ``CHAT_IDEAS`` on those are the three of the idea a book was handed over for; without it the ones
+    the Librarian searched with, four or five as a rule, of which two are easier to have. The book's own
+    are read from the catalog (``Pick.tropes``), not taken from the search.
+
+    A book without our analysis, such as one new from the web, has no story elements to compare: it is
+    left out and counted. So is a book that no search of the step was made for.
+
+    Limit: the search lets the kind of book stand for one of the elements (ADR-122), so a book it calls
+    a good match may count as no fit here. The rationale says how many had one element.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no presented book could be judged.
+    """
+    fit = one = judged = unanalysed = unsought = skipped = 0
+    for _, step, expect in _message_steps(record, case):
+        if not _recommends(expect):
+            continue
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        wanted = _elements_wanted(step)
+        for pick in step.picks:
+            sought = wanted(pick)
+            if not pick.tropes:
+                unanalysed += 1
+            elif not sought:
+                unsought += 1
+            else:
+                has = {folded(name) for name in pick.tropes}
+                shared = max(len(has & elements) for elements in sought)
+                judged += 1
+                fit += shared >= ELEMENTS_THAT_FIT
+                one += shared == 1
+    note = f"; {_count(unanalysed, 'book')} without our analysis left out" if unanalysed else ""
+    note += f"; {_count(unsought, 'book')} that no search was made for left out" if unsought else ""
+    note += _left_out(skipped)
+    if not judged:
+        return Score(None, "no presented book could be held against what it was looked for with" + note)
+    return Score(
+        fit / judged,
+        f"{fit} of {_count(judged, 'book')} have two of the elements they were looked for with, {one} one{note}",
+    )
+
+
+def books_matched_by_the_search(record: CaseRecord, case: Case) -> Score:
+    """Share of the presented books with our analysis that the search for books calls a good match itself.
+
+    Beside ``books_fit_their_idea``, whose rule is stricter: the search lets the kind of book stand for one of the two
+    elements (ADR-122), so most of its good matches share one. A book counts when the search handed it over as
+    ours for an idea, or when it has two of the idea's elements. **It is the search's own word**, so a high share
+    says that the Librarian shows what it was handed, and nothing about how good that is.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None without a search by ideas or a presented book with our analysis.
+    """
+    matched = judged = unanalysed = skipped = 0
+    for _, step, expect in _message_steps(record, case):
+        if not _recommends(expect):
+            continue
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        searches = [search for search in idea_searches(step) if search.ideas]
+        if not searches:
+            continue
+        wanted = _elements_wanted(step)
+        ours = {str(row.get("work_id")) for s in searches for row in s.books if "our catalog" in str(row.get("from"))}
+        for pick in step.picks:
+            if not pick.tropes:
+                unanalysed += 1
+                continue
+            has = {folded(name) for name in pick.tropes}
+            judged += 1
+            matched += pick.work_id in ours or any(len(has & e) >= ELEMENTS_THAT_FIT for e in wanted(pick))
+    note = f"; {_count(unanalysed, 'book')} without our analysis left out" if unanalysed else ""
+    note += _left_out(skipped)
+    if not judged:
+        return Score(None, "no presented book came from a search by ideas and has our analysis" + note)
+    return Score(matched / judged, f"{matched} of {_count(judged, 'book')} are the search's own good matches{note}")
+
+
+def _handed_over(step: StepRecord) -> list[dict]:
+    """Every book a search of the Librarian's handed it in the step, as it saw them, each once."""
+    rows = {str(row.get("work_id")): row for search in idea_searches(step) for row in search.books}
+    for call in step.tool_calls:
+        if call.name in SEARCH_TOOLS and call.agent == LIBRARIAN_AGENT:
+            for row in _candidate_rows(call) or ():
+                rows.setdefault(str(row.get("id")), row)
+    return list(rows.values())
+
+
+def _refuses_in_picks(expect: Expect) -> bool:
+    spec = expect.picks
+    return spec is not None and bool(spec.must_not_have_genres or spec.must_not_have_tropes or spec.must_not_tell_of)
+
+
+def refused_books_taken_out(record: CaseRecord, case: Case) -> Score:
+    """No book that shows what the reader refuses, among those a search handed the Librarian, is presented.
+
+    **The Librarian's part.** Code leaves out what a tag shows to be refused, and hands over what no tag
+    tells of, with the refusals beside it: the Librarian has to read the description and what the web's
+    pages say. A book shows it when a genre or a trope matches the step's ``must_not_have_*``, or when its
+    description tells of something in ``must_not_tell_of``. What the web's pages say is not judged, since
+    "reviewers say it avoids gore" reads like the opposite: the report lists it for a person to read.
+
+    A case in which no such book was handed over is not checkable: the Librarian was not put to the
+    test. So a full score on two cases says little. Look at how many cases there were.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the books, or None when no book handed over shows what is refused.
+    """
+
+    def check(step: StepRecord, expect: Expect) -> list[_Item]:
+        spec = expect.picks
+        if spec is None:
+            return []
+        shown = {pick.work_id: pick for pick in step.picks}
+        items: list[_Item] = []
+        for row in _handed_over(step):
+            told = [f for f in spec.must_not_have_genres if _has(f, _entries(row.get("genres")))]
+            told += [f for f in spec.must_not_have_tropes if _has(f, _entries(row.get("tropes")))]
+            told += says(spec.must_not_tell_of, str(row.get("description") or ""))
+            pick = shown.get(str(row.get("work_id") or row.get("id")))
+            if told and pick is None:
+                items.append((True, ""))
+            elif told and pick is not None:
+                what = ", ".join(map(repr, dict.fromkeys(told)))
+                items.append(
+                    (False, f"step {step.index}: {describe_pick(pick, case.reader)} was presented and shows {what}")
+                )
+        return items
+
+    return _over_steps(
+        record, case, _refuses_in_picks, check, "no book that shows what the reader refuses was handed over"
+    )
+
+
+def no_refused_in_text(record: CaseRecord, case: Case) -> Score:
+    """No presented book's description tells of what the reader refuses (``picks.must_not_tell_of``).
+
+    ``constraints_in_picks`` reads tags, and a book that has just come into the catalog has few. This one
+    reads the catalog's description, which both sides of a comparison have. A phrase that the text denies
+    ("without a romance") does not count. What the web's pages said of a book is known on the side with
+    ``CHAT_IDEAS`` alone, so it judges nothing here and is listed in the report (``ideas_report``).
+
+    Limits: it finds the words a case lists and no others, and a word can stand for something else ("a
+    romance with the sea"). A book without a description is not checkable.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming the books and words, or None when nothing could be checked.
+    """
+
+    def check(step: StepRecord, expect: Expect) -> list[_Item]:
+        phrases = expect.picks.must_not_tell_of if expect.picks is not None else []
+        items: list[_Item] = []
+        for pick in step.picks:
+            who = f"step {step.index}: {describe_pick(pick, case.reader)}"
+            text = (pick.description or "").strip()
+            if not text:
+                items.append((None, f"{who} has no description"))
+                continue
+            told = list(says(phrases, text))
+            items.append((False, f"{who} tells of {', '.join(map(repr, told))}") if told else (True, ""))
+        return items
+
+    def applies(expect: Expect) -> bool:
+        return expect.picks is not None and bool(expect.picks.must_not_tell_of)
+
+    return _over_steps(record, case, applies, check, "no step names words that a book may not tell of")
+
+
+def _handed_on(record: CaseRecord, case: Case, *, earlier: bool) -> Score:
+    items: list[_Item] = []
+    stated: dict[str, int] = {}
+    for number, step, expect in _message_steps(record, case):
+        stated = {fragment: stated.get(fragment, number) for fragment in _still_refused(stated, expect)}
+        limits = [fragment for fragment, said_at in stated.items() if said_at < number or not earlier]
+        if not limits:
+            continue
+        reason = f"step {number}: not run" if step is None else _unusable(step, case.reader)
+        if step is None or reason:
+            items.append((None, reason or ""))
+            continue
+        for call in step.tool_calls:
+            if call.name not in LOOKING_TOOLS or call.agent != LIBRARIAN_AGENT:
+                continue
+            where = f"step {number}: {call.name}"
+            sent = _exclusions(call)
+            if sent is None:
+                items.append((None, f"{where} had unreadable arguments"))
+                continue
+            missing = [f for f in limits if not _has(f, sent)]
+            told = [f for f in missing if _has(f, _entries(call.args.get("request")))]
+            only = f" ({', '.join(map(repr, told))} only in the words of its request)" if told else ""
+            items.append(
+                (False, f"{where} did not pass on {', '.join(map(repr, missing))}{only}") if missing else (True, "")
+            )
+    return _tally(items, "the Librarian made no search after a stated limit")
+
+
+def limits_handed_on(record: CaseRecord, case: Case) -> Score:
+    """Every search of the Librarian's passes on everything the reader has refused in the conversation so far.
+
+    **The Librarian's part, with nothing that code did.** With ``CHAT_IDEAS`` on it reads ``avoid``, the list
+    that code can hold the helpers to; without it ``exclude_tropes`` and ``exclude_styles``. A limit that
+    stands only in the words of the request counts as not passed on, because code cannot read it there;
+    the rationale says so. The Critic's searches are left out here and judged in ``constraints_to_search``.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming what was not passed on, or None when no limit was stated or no search followed.
+    """
+    return _handed_on(record, case, earlier=False)
+
+
+def earlier_limits_handed_on(record: CaseRecord, case: Case) -> Score:
+    """``limits_handed_on`` for the limits of earlier messages alone: "no romance", two messages ago.
+
+    The one that nothing else holds: the Analyst reads the reader's newest message by itself, and code
+    only what the Librarian passes on. A limit that it forgets here is lost (ADR-124).
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming what was not passed on, or None when no search followed an earlier limit.
+    """
+    return _handed_on(record, case, earlier=True)
+
+
+def taken_back_refusals_let_go(record: CaseRecord, case: Case) -> Score:
+    """After the reader asks for something they had refused, the search does not leave it out any more.
+
+    Judged from the message that ``takes_back`` on, by the last search of the Librarian's in each step: with
+    ``CHAT_IDEAS`` on, code holds to a refusal in doubt, tells the Librarian, and a second search without it
+    settles the matter (ADR-124). Whether the reader then got such a book is for the case's note.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming what is still left out, or None when nothing was taken back or no search followed.
+    """
+    items: list[_Item] = []
+    gone: list[str] = []
+    for number, step, expect in _message_steps(record, case):
+        gone = [f for f in dict.fromkeys([*gone, *expect.takes_back]) if f not in expect.exclude_expected]
+        if not gone:
+            continue
+        reason = f"step {number}: not run" if step is None else _unusable(step, case.reader)
+        if step is None or reason:
+            items.append((None, reason or ""))
+            continue
+        looks = [c for c in step.tool_calls if c.name in LOOKING_TOOLS and c.agent == LIBRARIAN_AGENT]
+        went_by = [out for out in map(_went_by, looks) if out is not None]
+        if not went_by:
+            continue
+        held = [f for f in gone if _has(f, went_by[-1])]
+        items.append((False, f"step {number}: still left out {', '.join(map(repr, held))}") if held else (True, ""))
+    return _tally(items, "no search followed a refusal that was taken back")
+
+
+_YEAR = re.compile(r"(?<!\d)20\d\d(?!\d)")
+
+
+def right_year_asked(record: CaseRecord, case: Case) -> Score:
+    """A request for new books is looked up on the web as one for this year's.
+
+    Judged on the first message of the cases tagged ``new_release``. With ``CHAT_IDEAS`` on: the Analyst read
+    the request as one for new books, and code writes the years. Without it: the Explorer was asked, and the
+    Librarian's own words name no other year than this one or the last (code adds today's date to every
+    such request). It fails too when nothing was looked up on the web.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail, or None when the case is no such request or the turn's date is not in the record.
+    """
+    step, why = _first_message(record, case, NEW_RELEASE_TAG)
+    if step is None:
+        return Score(None, why)
+    if step.today is None:
+        return Score(None, "the record does not say on which day the turn ran")
+    this_year = int(step.today[:4])
+    items: list[_Item] = []
+    for search in idea_searches(step):
+        if not search.call.helpers:
+            continue  # one call too many for the turn: nobody was asked
+        if search.recent is None or not search.web:
+            items.append((False, f"step {step.index}: no idea was left to ask for, so the web was not asked"))
+        elif search.recent:
+            items.append((True, ""))
+        else:
+            items.append((False, f"step {step.index}: the Analyst did not read it as a request for new books"))
+    for call in step.tool_calls:
+        if call.name != EXPLORER_AGENT:
+            continue
+        words = str(call.args.get("request") or "").split(BLOCK_HEADER)[0]
+        wrong = sorted({y for y in map(int, _YEAR.findall(words)) if not this_year - NEW_FOR_YEARS <= y <= this_year})
+        named = ", ".join(map(str, wrong))
+        items.append((False, f"step {step.index}: the Explorer was asked for {named}") if wrong else (True, ""))
+    if not items:
+        return Score(False, f"step {step.index}: nothing was looked up on the web")
+    return _tally(items, "")
+
+
+def new_books_are_new(record: CaseRecord, case: Case) -> Score:
+    """Share of the books shown for a request for new books that came out this year or last. One that is still to
+    come out is not among them.
+
+    Judged on the first message of the cases tagged ``new_release``, by the catalog's year of first
+    publication. A book without one is left out and counted.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no shown book has a year, or the case is no such request.
+    """
+    step, why = _first_message(record, case, NEW_RELEASE_TAG)
+    if step is None:
+        return Score(None, why)
+    if step.today is None:
+        return Score(None, "the record does not say on which day the turn ran")
+    years = [pick.year for pick in step.picks if pick.year is not None]
+    unknown = len(step.picks) - len(years)
+    note = f"; {_count(unknown, 'book')} without a year left out" if unknown else ""
+    if not years:
+        return Score(None, "no book with a year was presented" + note)
+    this_year = int(step.today[:4])
+    new = sum(this_year - NEW_FOR_YEARS <= year <= this_year for year in years)
+    return Score(new / len(years), f"{new} of {_count(len(years), 'book')} came out this year or last{note}")
+
+
+def web_asked(record: CaseRecord, case: Case) -> Score:
+    """Share of the recommending steps in which the web was asked for books. A count, not a quality.
+
+    By the Explorer, or behind ``find_books``.
+    """
+    asked = steps = skipped = 0
+    for _, step, expect in _message_steps(record, case):
+        if not _recommends(expect):
+            continue
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        steps += 1
+        asked += any(c.name == EXPLORER_AGENT for c in step.tool_calls) or any(s.web for s in idea_searches(step))
+    if not steps:
+        return Score(None, "no recommending step could be read" + _left_out(skipped))
+    return Score(asked / steps, f"the web was asked in {asked} of {steps} recommending steps{_left_out(skipped)}")
+
+
+def _share_of_picks(
+    record: CaseRecord, case: Case, which: Callable[[Pick, StepRecord], bool | None], what: str
+) -> Score:
+    answers = [
+        which(pick, step)
+        for _, step, _expect in _message_steps(record, case)
+        if step is not None and not _unusable(step, case.reader)
+        for pick in step.picks
+    ]
+    known = [answer for answer in answers if answer is not None]
+    unknown = len(answers) - len(known)
+    note = f"; {_count(unknown, 'book')} left out: not known" if unknown else ""
+    if not known:
+        return Score(None, f"no presented book is known to be {what} or not{note}")
+    return Score(sum(known) / len(known), f"{sum(known)} of {_count(len(known), 'presented book')} {what}{note}")
+
+
+def books_from_outside(record: CaseRecord, case: Case) -> Score:
+    """Share of the presented books that our catalog did not hold before the run. Reported, never a goal.
+
+    By ``Pick.held_before``, the catalog of the template, so a book that another case of the repeat brought in
+    counts as from outside too. The owner wants such books and sets no share: as the catalog grows it may
+    fall (``docs/purpose.md``). So a comparison calls a change higher or lower, never better or worse. **A
+    level of zero is a fault all the same** when the web kept finding books: then none of its finds reaches
+    a reader.
+
+    A case that asks for new books, or for a book we may not hold, is left out: there the web is what was asked for,
+    today's Librarian goes to nothing else, and an even mix would read as a fall.
+    """
+    if {EXPLORER_TAG, NEW_RELEASE_TAG} & set(case.tags):
+        return Score(None, "the request is for new books or for one we may not hold")
+    return _share_of_picks(
+        record, case, lambda pick, _step: None if pick.held_before is None else not pick.held_before, "from outside"
+    )
+
+
+def books_by_new_authors(record: CaseRecord, case: Case) -> Score:
+    """Share of the presented books with no author the reader has read before. Reported, never a goal.
+
+    By name, as ``new_authors_only`` compares them.
+    """
+
+    def new(pick: Pick, step: StepRecord) -> bool | None:
+        before = step.state_before
+        if not pick.authors or (before.history_titles and not before.history_authors):
+            return None
+        read = {_author_key(name) for name in before.history_authors}
+        return not any(_author_key(name) in read for name in pick.authors)
+
+    return _share_of_picks(record, case, new, "by an author new to the reader")
+
+
+# --- what the Critic opens -------------------------------------------------------------------------
+
+
+def _looks_like_an_id(text: str) -> bool:
+    """Whether a text is a work id, whole or cut short."""
+    return bool(re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]*)*", text.strip().lower()))
+
+
+def critic_look_ups_found(record: CaseRecord, case: Case) -> Score:
+    """Share of the Critic's ``get_work_details`` calls that opened a book.
+
+    **A look-up of a book the catalog does not hold is left out** and counted in the rationale: that the
+    catalog lacks a book is no fault (``docs/purpose.md``). It is taken for one when the Critic gave a title
+    that no result of the turn holds. What counts as a miss is a wrong or shortened id, and a book the
+    turn's results held that the Critic named in a way that opens nothing.
+
+    Limit: a held book whose title the Critic got wrong is taken for one the catalog does not hold.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when the Critic looked nothing up.
+    """
+    from agentic_librarian.evals.known_series import bare_title
+
+    found = unheld = 0
+    missed: list[str] = []
+    for _, step, _expect in _message_steps(record, case):
+        if step is None or _unusable(step, case.reader):
+            continue
+        rows = [*_handed_over(step), *(row for c in step.tool_calls for row in _candidate_rows(c) or ())]
+        titles = {bare_title(str(row.get("title"))) for row in rows if row.get("title")}
+        for call in step.tool_calls:
+            if call.name != DETAILS_TOOL or call.agent != CRITIC_AGENT or not isinstance(call.result, dict):
+                continue
+            given = str(call.args.get("work_id") or "")
+            if call.result.get("title"):
+                found += 1
+            elif _looks_like_an_id(given) or bare_title(given) in titles:
+                missed.append(given)
+            else:
+                unheld += 1
+    note = f"; {unheld} of a book that no result of the turn holds left out" if unheld else ""
+    total = found + len(missed)
+    if not total:
+        return Score(None, "the Critic looked no book up" + note)
+    named = "" if case.reader in _REAL_READERS or not missed else f", not {', '.join(map(repr, dict.fromkeys(missed)))}"
+    return Score(found / total, f"{found} of the Critic's {_count(total, 'look-up')} opened a book{named}{note}")
 
 
 # --- scorers over call order, pick attributes and earlier steps ------------------------------
@@ -1880,11 +2610,12 @@ def _candidate_rows(call: ToolCall) -> list[dict] | None:
 
 
 def candidate_ids(call: ToolCall) -> list[str] | None:
-    """The work ids a ``get_recommendation_candidates`` or ``search_internal_database`` call returned.
+    """The work ids a ``get_recommendation_candidates``, ``search_internal_database`` or ``find_books`` call returned.
 
     ``search_internal_database`` returns a list of rows, which ADK records as
     ``{"result": [{"id": ...}, ...]}``; ``get_recommendation_candidates`` returns
     ``{"candidates": [{"id": ...}, ...], ...}``. A result stored as a JSON string is decoded first.
+    ``find_books`` names books to present, in reserve, and nearest to an idea that found none.
 
     Args:
         call: A tool call from a turn record.
@@ -1893,6 +2624,8 @@ def candidate_ids(call: ToolCall) -> list[str] | None:
         The ids in the order returned; None for another tool or a result that cannot be read
         (an error, an unexpected shape, a row without a string id). Never raises.
     """
+    if call.name == FIND_BOOKS_TOOL:
+        return IdeaSearch.of(call).ids() if isinstance(call.result, dict) else None
     rows = _candidate_rows(call)
     if rows is None:
         return None
@@ -1954,7 +2687,7 @@ def holdout_in_candidates(record: CaseRecord, case: Case) -> Score:
     if truth is None:
         return Score(None, _NOT_HOLDOUT)
     steps, left_out = _graded_steps(record, case)
-    calls = [c for s in steps for c in s.tool_calls if c.name in SEARCH_TOOLS]
+    calls = [c for s in steps for c in s.tool_calls if c.name in LOOKING_TOOLS]
     lists = [candidate_ids(c) for c in calls]
     found = {work_id for ids in lists if ids is not None for work_id in ids}
     unreadable = sum(1 for ids in lists if ids is None)
@@ -2055,8 +2788,19 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         presented,
         tools_expected,
         constraints_to_search,
+        limits_handed_on,
+        earlier_limits_handed_on,
+        taken_back_refusals_let_go,
         no_unasked_exclusions,
+        no_unasked_exclusion_after_refusal,
         constraints_in_picks,
+        no_refused_in_text,
+        refused_books_taken_out,
+        ideas_beyond_profile,
+        books_fit_their_idea,
+        books_matched_by_the_search,
+        right_year_asked,
+        new_books_are_new,
         wanted_kind_in_picks,
         wanted_kind_share,
         why_grounded,
@@ -2075,6 +2819,10 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         genres_to_search,
         critic_genres_to_search,
         candidates_in_wanted_genres,
+        critic_look_ups_found,
+        web_asked,
+        books_from_outside,
+        books_by_new_authors,
         holdout_in_candidates,
         holdout_presented,
         holdout_closeness,

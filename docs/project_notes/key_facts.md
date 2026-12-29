@@ -831,6 +831,9 @@ the run ids filled in:
 name) → `report <run ids>` → `judge <run ids>` (Claude on the owner's subscription; prints an estimated
 duration first: hours for a full set) → `label <run ids>` (a review queue in the MLflow UI; the owner
 labels there) → `agreement <run ids>` → `compare --comparison NAME --candidate-config <configuration>`.
+Beside them, for the owner's own taste: `pairs --comparison NAME` serves a page on this machine with two sets of books for
+one request at a time and does not say which side each is from; the same command goes on later, `--result` reads the
+answers (`~/.shelfwright-eval/pairs/`; made-up readers only, no model call; ADR-127).
 What a run leaves in MLflow: run tags `eval.config`, `eval.comparison` (when given), `eval.role`,
 `eval.case_set`, `eval.git`, and a one-line description; per case trace the tags `reader`, `config`,
 `repeat`, `comparison` (when given) and `eval.conversation` (the readable conversation, cut to the tag
@@ -993,8 +996,9 @@ Commands that need the template take `--template eval_base_<id>`; without it the
 newest one and say which. `db clone --as eval_<name>` copies the template; `db drop
 eval_run_<...>` removes a kept run database (templates are refused). The spend ledger is
 `~/.shelfwright-eval/spend.json`; caps are $15 per comparison and $60 per month (`evals/config.py`),
-and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases estimates $7.63; the
-47 cases of the first comparison estimated $6.32 and cost $2.97).
+and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` and `reader-profile.toml`). **A full run of the
+72 cases at three repeats estimates $10.13 since 2026-12-28 and is refused under that cap:** run it with `--repeats 2`
+($6.75), or a tag. The 47 cases of the first comparison estimated $6.32 and cost $2.97.
 
 ## Dormant chat conversations (ADR-097, GH #264)
 - **Last activity** = newest message's time (conversation's creation time if it has none).
@@ -1252,7 +1256,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 
 ## Ideas, the catalog and the web: how the chat finds books with CHAT_IDEAS (ADR-122, ADR-124, GH #347, 2026-12-28)
 - **Switch**: `CHAT_IDEAS=on` (`switches.ideas_on()`), read when the agents are built, when a turn is planned and when
-  it starts. Off by default; production does not set it (it is not in `deploy.yml`). The eval does not know it yet.
+  it starts. Off by default; production does not set it (it is not in `deploy.yml`). The eval knows it (ADR-127); see
+  "Measuring the search by ideas" below.
 - **On**: the Librarian has `find_books(request, count, avoid, rereads)` in the place of the Analyst and of the candidate
   search, and the instruction `librarian_ideas.md`. `CHAT_GENRE_SEARCH` has no effect then, and
   `CHAT_READER_PROFILE` none on the Librarian: the new Analyst always reads the profile. `CHAT_SERIES_ORDER` and
@@ -1350,8 +1355,9 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   again after ten seconds.
 
 ## Measuring the refusal of later volumes (ADR-123, GH #300)
-- **What there is**: `evals/configs/series-order.toml` (`reader-profile.toml` plus `CHAT_SERIES_ORDER`); eight
-  cases tagged `series_order`, 10 message steps, made-up readers only; the scorers `no_later_volume`,
+- **What there is**: `evals/configs/series-order.toml` (`reader-profile.toml` plus `CHAT_SERIES_ORDER`); nine
+  cases tagged `series_order`, 11 message steps, made-up readers only (the first comparison ran eight; the ninth asks for a
+  volume by its number, ADR-127); the scorers `no_later_volume`,
   `no_volume_wrongly_refused` and `wanted_count_share`; the list made by hand they go by (`evals/known_series.py`: add a volume when one
   comes out). What each cannot tell is in `evals/cases/README.md`.
 - **Rule to keep**: the first two never ask `series/place.py`. The tool enforces that module's answer, so they
@@ -1402,7 +1408,99 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   | `refusal_rate` | How often a pick was refused. No better or worse here, and the report says so. |
   | `cost_usd_per_step`, `seconds_per_step` | What the refusals cost. |
 
-- **Switching it on** after that: set the repo Variable `CHAT_SERIES_ORDER` to `on` and redeploy.
+- **On in production since 2026-12-29** (repo Variable `CHAT_SERIES_ORDER`). `evals/configs/series-order.toml` is therefore the
+  base of later comparisons, and runs one case at a time since then (ADR-127).
+
+
+## Measuring the search by ideas (ADR-127, GH #347)
+- **What there is**: `evals/configs/ideas.toml` (`series-order.toml`, what production runs since 2026-12-29, plus
+  `CHAT_IDEAS` and `ANALYST_IDEAS_MODEL`; both run one case at a time); 22 cases
+  tagged `ideas`, 30 message steps, ten made-up readers; the scorers named in `evals/cases/README.md`, "The ideas
+  cases"; the section "What the searches for books did" in `report` and `compare`; the owner's ten pairs
+  (`librarian-eval pairs`).
+- **Rules to keep**:
+  - `agents.helpers._registered` stays the one place where a provider's function is looked up, and a provider writes its
+    usage row in the thread that was asked. The eval charges the calls behind `find_books` there. A run refuses to
+    start when the place is gone. The number of searches is read from the line `core/search_log.py` writes.
+  - A check of what the Librarian does reads `avoid`, never `to_avoid`: code repairs the second.
+  - No row calls a book from outside the catalog better or worse.
+- **Before it**: if the Critic becomes a fixed step first (#360), the same steps measure both. The base has to be what
+  production runs on that day: compare `series-order.toml` with the switches in `deploy.yml` and the repo Variables first.
+- **Run both sides before New Year, or both after it.** Two cases ask for books of "this year" and "the last few months".
+- **Start every command from the main checkout, with this merged.** The virtual environment belongs to it, so a command
+  started in a worktree can run the main checkout's code.
+- **The template**: `eval_base_20261229`. It holds the series data and the 14 made-up readers, and needs nothing more: no real
+  readers, no hold-out variants. (`eval_base_20261215` holds the real readers and no series data, so the reader's place in a
+  series would never count.)
+- **The steps.** Every command as `uv run librarian-eval`, from the host with `POSTGRES_HOST=localhost` when `.env` names the
+  compose host, one at a time. Each starred one is paid and needs the owner's go-ahead.
+  1. `cases check`, `git status --short` (must print nothing), `git rev-parse --short HEAD`: every run below starts from that
+     one clean commit. No switch of the chat is in the environment or `.env`.
+  2. \* **The first look, estimated at $0.67** (about $0.56 at December's costs). **$0.67 is an estimate, not a limit.** The
+     only hard stop is a configuration's `max_usd`, checked against the measured spend between cases; for `ideas.toml`
+     that is $10. If every turn searched twice, the look would cost about $1.20. For a firm cap of $1.20, run it from a
+     copy outside the repository (a copy inside it would make the tree dirty):
+     `cp evals/configs/ideas.toml ~/.shelfwright-eval/ideas-look.toml`, then change its line `max_usd = 10.0` to
+     `max_usd = 1.2`, then `run --config ~/.shelfwright-eval/ideas-look.toml --cases ideas_look --repeats 1 --comparison
+     ideas-look-1 --template eval_base_20261229`. The case under way when the cap is passed still finishes. Four cases, six
+     messages: an open request, a stretch, and two with a limit that is not said again. It is a run of its own and
+     counts for no side, because the comparison is over other cases.
+  3. `report <run id>`, and read all six conversations in MLflow. **Go on when:**
+     - `find_books` was called in every recommending step, and no search fell back on today's;
+     - the measured cost is not far above the estimate, and "charged at an assumed cost" is absent or small;
+     - the usage lines of the terminal name no model;
+     - no part is late or failed in more than one search, and no new book came without a genre (a sign that a source
+       refused us);
+     - "such books that the answer does not name" is 0;
+     - the books listed under "may tell of what the reader refuses" are free of it when you read what the pages say;
+     - `earlier_limits_handed_on` passes. If it fails, the instruction is at fault: mend that first.
+     - **It cost $0.69 at most.** Then the ideas run fits under its cap of $10 (each of its repeats is 4.84 looks, and three have
+       to fit). If it cost more, ask the owner for a higher cap before step 5: 14.5 times what the look cost, rounded up to
+       the next dollar. One second search among its six turns makes it about $0.76 and the cap $12; two make $0.86 and
+       $13. His limit for a comparison is $15, and the base is up to $4.24 of it, so ask for that in the same question.
+     Stop here for a fault, never for a result. After any change: look again.
+  4. \* **The base, $4.24** (about $1.30): `run --config evals/configs/series-order.toml --cases ideas --comparison ideas-1
+     --role base --template eval_base_20261229`. **`--role base` is needed.**
+     About 15 minutes.
+  5. \* **The ideas, $9.69** (about $8.10): `run --config evals/configs/ideas.toml --cases ideas --comparison ideas-1 --template
+     eval_base_20261229`. About 25 minutes. If it stops for its cap after the first or second repeat, what it ran is
+     paid for and an unequal comparison is worth little: that is why step 3 looks at the cost.
+  6. `report <a side's run ids>` for each side and `compare --comparison ideas-1`. The sides must differ in
+     `settings.CHAT_IDEAS`, `settings.ANALYST_IDEAS_MODEL`, the two `env.` lines of the same names and the
+     configuration's name, nothing else. Keep it to yourself until step 8 is done.
+  7. `judge <the six run ids>` (the owner's Claude sign-in, no dollars, hours), then `compare` again: "the right kind of
+     reply" is one of the rows that must not get worse.
+  8. The owner: `pairs --comparison ideas-1`, ten pairs, about twenty minutes. **He chooses before he reads the report of the
+     comparison, and nobody tells him what it says.** Then `pairs --comparison ideas-1 --result`, which also says how many
+     answers of each side had no book and so are in no pair.
+  9. The owner, for the judge: `label <run ids> --rubric justification_supported`, about 13 answers (ADR-126), then `agreement`.
+- **What it costs**: $13.93 for the comparison and $0.67 for the first look by the suite's estimate, **$14.60 in all**, of $15 a
+  comparison and $60 a month. No turn of the estimate searches twice. By ADR-124's counts at December's costs about $10 in all. Nine tenths of the ideas side are web
+  searches.
+- **The marks for switching it on** (the design, section 7), and where to read them:
+
+  | Mark | Row |
+  |---|---|
+  | At least 80% of open requests have an idea beyond the profile | the level of `ideas_beyond_profile` with the ideas |
+  | Catalog books that fit their idea: **the owner sets this mark before the run,** see below | the level of `books_fit_their_idea`, beside `books_matched_by_the_search` |
+  | Nothing that must not get worse reads worse | `limits_handed_on`, `earlier_limits_handed_on`, `constraints_to_search`, `constraints_in_picks`, `no_refused_in_text`, `no_unasked_exclusions`, `no_already_read`, `no_held_back`, `no_later_volume`, `wanted_count_share`, `presented`, the judge's "right kind of reply" |
+  | The average turn stays under 14 s | `seconds_per_step` |
+  | The owner prefers the new set in at least six of ten | `pairs --result` |
+
+- **The mark for books that fit their idea.** The design says 60% of the catalog books with two or more of the idea's story
+  elements (19% before). The search was built later and also takes a book with one element that is of the idea's kind,
+  because that found twice as many fitting books (ADR-122). Of its matches in the trial 34% had two elements, so 60% would
+  fail a search that works as it was chosen to. By the search's own rule the share is near 100% whatever it finds.
+  **Recommended: `books_fit_their_idea` reads better than the base and stands at 30% or more, and the ten pairs decide
+  whether the books are right.** Ask the owner before the run, not after it.
+- **Read these as levels, there is never a reading:** `refused_books_taken_out`, `taken_back_refusals_let_go`, `right_year_asked`, `new_books_are_new`,
+  `wanted_kind_in_picks`, `no_unasked_exclusion_after_refusal`. And look at `books_from_outside` beside the search section: 0%
+  while the web kept finding books means that none of its finds reaches a reader. No row calls that a fault.
+- **Cost and time will read worse; that is known.** What to weigh is the line under the table. A percentage of cost is no
+  mark: with one setup on both sides it rose by more than 5% in 35 of 100 resampled comparisons.
+- ADR-127 has the table of what each row can never show.
+- **The eval does not measure the Critic step yet** (`CHAT_CYCLE_CRITIC`, ADR-130): it only refuses the switch and
+  `CRITIC_IDEAS_MODEL` when set around a run, and records them as `env.*`. Its measures and a configuration are the follow-up.
 
 
 ## Security Guidelines

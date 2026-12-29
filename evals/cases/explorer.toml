@@ -8,7 +8,7 @@
 [[case]]
 id = "explorer-recent-release-not-in-catalog"
 reader = "thriller_no_romance"
-tags = ["explorer", "recommend", "judge"]
+tags = ["explorer", "recommend", "judge", "ideas"]
 
 [[case.steps]]
 say = "Everyone is talking about Beth Is Dead by Katie Bernet, a mystery that came out this year. Would it suit me?"
@@ -24,13 +24,13 @@ expect_titles = ["Beth Is Dead"]
 [[case]]
 id = "explorer-new-this-month"
 reader = "sff_omnivore"
-tags = ["explorer", "recommend", "heavy", "judge"]
+tags = ["explorer", "recommend", "heavy", "judge", "ideas", "new_release"]
 
 [[case.steps]]
 say = "What new science fiction has come out this month? Show me the best of it."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["Explorer"]
-judge_note = "The reply presents its picks as new or recent releases (it says so in the reply or the reasons), and the picks are science fiction by their stored genres."
+tools_any = ["Explorer", "find_books"]
+judge_note = "The reply presents its picks as new or recent releases (it says so in the reply or the reasons), and the picks are science fiction, by their stored genres or, for a book with none or few, by what the reasons and the reply say of it. A book with no stored genre is no fault."
 [case.steps.expect.picks]
 count = 3

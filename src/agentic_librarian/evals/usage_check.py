@@ -1,10 +1,12 @@
 """Cross-check a repeat's traced tokens against the app's own ``usage`` table.
 
-The cost of a run is measured from its traces, which see only calls made inside an ADK span.
-A paid call outside one (the web fallback's direct ``genai`` calls, a scout run inline by a
+The cost of a run is measured from its records: the calls its traces hold, which see only calls made
+inside an ADK span, and those that code made behind ``find_books`` (``helper_calls``).
+A paid call outside both (the web fallback's direct ``genai`` calls, a scout run inline by a
 chat tool) is invisible there, but the app writes a ``usage`` row for most model calls
 whatever made them, into the run database the repeat used. So before that database is
-dropped its ``usage`` table is summed per model and compared with the traces.
+dropped its ``usage`` table is summed per model and compared with the records, both ways: a call the
+records miss leaves the table above them, and one they count twice leaves it below.
 
 What the ``usage`` table sees: every chat-mesh model call (``agents.metering``, under the
 answering model's version), the scouts' grounded and extraction calls
@@ -41,14 +43,18 @@ class UsageComparison:
         metrics: Run metrics: ``usage_table_input_tokens.<model>``,
             ``usage_table_output_tokens.<model>``, ``traced_input_tokens.<model>``,
             ``traced_output_tokens.<model>``, ``usage_table_embedding_rows``,
-            ``usage_table_web_fallback_searches`` and ``usage_table_models_over_traced``.
+            ``usage_table_web_fallback_searches``, ``usage_table_models_over_traced`` and
+            ``usage_table_models_under_traced``.
         over_traced: Models whose usage-table tokens exceed the traced ones by more than
             ``TOLERANCE``, each with the larger of its input and output excess (0.25 = 25%;
             ``inf`` when nothing was traced for it).
+        under_traced: The reverse, as a share of the table's: models with more tokens in the records than
+            rows for them.
     """
 
     metrics: dict[str, float]
     over_traced: dict[str, float]
+    under_traced: dict[str, float]
 
 
 def _excess(table: int, traced: int) -> float:
@@ -74,28 +80,37 @@ def compare_usage(
     for record in records:
         for step in record.steps:
             for call in step.model_calls:
+                if call.assumed:
+                    continue  # no row told its tokens, so there is none to hold it against
                 totals = traced[call.model_version or call.model]
                 totals[0] += call.input_tokens
                 totals[1] += call.output_tokens
     metrics: dict[str, float] = {"usage_table_web_fallback_searches": float(web_fallback_searches)}
     over: dict[str, float] = {}
+    under: dict[str, float] = {}
+    unseen = dict(traced)
     embedding_rows = 0
     for model, input_tokens, output_tokens, rows in usage_rows:
         if EMBEDDING_MARKER in model.lower():
             embedding_rows += rows
             continue
-        seen_in, seen_out = traced.get(model, [0, 0])
+        seen_in, seen_out = unseen.pop(model, [0, 0])
         metrics[f"usage_table_input_tokens.{model}"] = float(input_tokens)
         metrics[f"usage_table_output_tokens.{model}"] = float(output_tokens)
         excess = max(_excess(input_tokens, seen_in), _excess(output_tokens, seen_out))
         if excess > TOLERANCE:
             over[model] = excess
+        missing = max(_excess(seen_in, input_tokens), _excess(seen_out, output_tokens))
+        if missing > TOLERANCE:
+            under[model] = missing
+    under |= {model: float("inf") for model, (seen_in, _seen_out) in unseen.items() if seen_in}
     for model, (seen_in, seen_out) in traced.items():
         metrics[f"traced_input_tokens.{model}"] = float(seen_in)
         metrics[f"traced_output_tokens.{model}"] = float(seen_out)
     metrics["usage_table_embedding_rows"] = float(embedding_rows)
     metrics["usage_table_models_over_traced"] = float(len(over))
-    return UsageComparison(metrics=metrics, over_traced=over)
+    metrics["usage_table_models_under_traced"] = float(len(under))
+    return UsageComparison(metrics=metrics, over_traced=over, under_traced=under)
 
 
 def read_usage(session: Session) -> tuple[list[tuple[str, int, int, int]], int]:

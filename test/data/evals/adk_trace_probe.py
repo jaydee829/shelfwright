@@ -15,6 +15,11 @@ call; a turn-span count that does not match the message steps against real ADK s
 shape of real tool arguments and results on an open trace; parallel cases; and
 ``mlflow.genai.evaluate`` around ``predict_fn``.
 
+With ``CHAT_IDEAS=on`` in its environment the Librarian looks for books instead: the real ``find_books``
+over the made-up world of ``test/unit/find_books_harness.py``, whose helpers go down to Google's library
+with a fake connection. Then it covers what no other test does: that the calls behind the tool, and the
+record the search leaves, are found under the tool's own span of a trace that is still open.
+
 Phase timings (seconds) are printed in the JSON under ``timings``.
 
 Usage: ``python adk_trace_probe.py <scratch dir>``. Prints one JSON object on its last line.
@@ -37,6 +42,7 @@ from typing import Any  # noqa: E402
 from uuid import UUID, uuid4  # noqa: E402
 
 SCRATCH = Path(sys.argv[1])
+IDEAS = os.environ.get("CHAT_IDEAS") == "on"
 MODELS = {
     "LIBRARIAN_MODEL": "fake-librarian",
     "ANALYST_MODEL": "fake-analyst",
@@ -56,7 +62,7 @@ def lap(name: str, since: float) -> float:
 
 
 # Tracing first, before anything can import ADK (the runner's own rule).
-from agentic_librarian.evals import runner, suite  # noqa: E402
+from agentic_librarian.evals import helper_calls, runner, suite  # noqa: E402
 from agentic_librarian.evals.tracing import configure_tracing  # noqa: E402
 
 mark = lap("import_evals", STARTED)
@@ -83,7 +89,7 @@ calls: list[str] = []
 
 
 class FakeLlm(BaseLlm):
-    """The Librarian asks the Critic once, then answers; every other agent answers in text."""
+    """The Librarian asks the Critic once, or looks for books, then answers; every other agent answers in text."""
 
     @property
     def capabilities(self) -> Any:
@@ -97,7 +103,10 @@ class FakeLlm(BaseLlm):
         calls.append(self.model)
         answered = any(p.function_response for c in llm_request.contents or [] for p in c.parts or [])
         if self.model == "fake-librarian" and not answered:
-            part = types.Part(function_call=types.FunctionCall(name="Critic", args={"request": "rank these"}))
+            name, args = ("Critic", {"request": "rank these"})
+            if IDEAS:
+                name, args = ("find_books", {"request": "Something tense.", "avoid": ["romance"]})
+            part = types.Part(function_call=types.FunctionCall(name=name, args=args))
         else:
             part = types.Part(text=f"{self.model} answers")
         input_tokens, output_tokens = TOKENS.get(self.model, (1, 1))
@@ -155,10 +164,16 @@ def fake_session() -> Iterator[str]:
 
 class FakeUsageSession:
     def add(self, row: Any) -> None:
+        self.row = row
         metered.append((row.model, row.input_tokens, row.output_tokens))
 
     def flush(self) -> None:
-        pass
+        # What a flush tells the database layer's listeners (evals/helper_calls.py).
+        from sqlalchemy import inspect
+
+        from agentic_librarian.db.models import Usage
+
+        inspect(Usage).dispatch.after_insert(inspect(Usage), None, inspect(self.row))
 
 
 class FakeUsageManager:
@@ -173,9 +188,47 @@ runner.reader_state = lambda session, user_id, *, today: ReaderState(EMPTY, EMPT
 runner.picks_for_turn = lambda session, user_id, turn_id: ()
 transcript.get_or_create_active_conversation = lambda: transcript.TurnContext(conversation_id=CONVERSATION, history=[])
 transcript.thread_note = lambda conversation_id, today: ""
+transcript.thread_items = lambda conversation_id: []  # read in its place with CHAT_IDEAS or CHAT_AGENT_BRIEF on
 transcript.append_message = lambda *args, **kwargs: None
 transcript.turn_recommendations = lambda turn_id: []
 usage.db_manager = FakeUsageManager()
+runner._profile_tropes = lambda user_id: ("War",)
+
+if IDEAS:
+    import httpx  # noqa: E402
+    import pytest  # noqa: E402
+    from google import genai  # noqa: E402
+
+    from agentic_librarian.agents import gemini_helper, helpers  # noqa: E402
+    from agentic_librarian.ideas import names as catalog_names  # noqa: E402
+    from test.unit.find_books_harness import SOURCE, THREE, FindBooks, World, vault, web_book  # noqa: E402
+    from test.unit.ideas_harness import READER, Library  # noqa: E402
+
+    def google(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        web = "tools" in body
+        siege = web and "siege story" in body["contents"][0]["parts"][0]["text"]
+        found = json.dumps({"books": [web_book("Walls").model_dump()] if siege else []})
+        given, written = (2000, 300) if web else (8500, 600)
+        text = found if web else THREE.model_dump_json()
+        answer = {"content": {"parts": [{"text": text}], "role": "model"}, "finishReason": "STOP"}
+        tokens = {"promptTokenCount": given, "candidatesTokenCount": written}
+        model = "gemini-3.5-flash-lite"
+        return httpx.Response(200, json={"candidates": [answer], "usageMetadata": tokens, "modelVersion": model})
+
+    connection = httpx.Client(transport=httpx.MockTransport(google))
+    client = genai.Client(api_key="not-a-key", http_options=types.HttpOptions(httpx_client=connection))
+    world = World(
+        Library([vault(genres=("Thriller",))]),
+        THREE,
+        web={"siege story": [web_book("Walls")]},
+        sources={"Walls": SOURCE},
+    )
+    FindBooks(pytest.MonkeyPatch()).install(world)
+    helpers._registered = lambda provider: gemini_helper.run
+    gemini_helper._client = lambda: client
+    catalog_names.load_from_database = world.library.names
+    runner.clone_reader = lambda session, template_user_id, *, shift_days, label: READER
 
 # --- one case, as run_suite runs it -------------------------------------------------------------
 
@@ -197,7 +250,8 @@ predict_fn, records = suite._predict_fn(
     probe_prices,
 )
 mark = time.perf_counter()
-record = CaseRecord.from_dict(predict_fn("probe"))
+with helper_calls.recording_helper_calls():
+    record = CaseRecord.from_dict(predict_fn("probe"))
 mark = lap("case_including_mesh_build", mark)
 timings["total_in_process"] = round(time.perf_counter() - STARTED, 2)
 print(json.dumps({"record": record.to_dict(), "built": built, "calls": calls, "metered": metered, "timings": timings}))

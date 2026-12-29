@@ -48,6 +48,21 @@ def test_untraced_paid_calls_show_as_a_model_over_its_traced_tokens() -> None:
     assert "usage_table_input_tokens.gemini-embedding-001" not in result.metrics
 
 
+def test_a_call_charged_twice_shows_as_a_model_below_its_records() -> None:
+    """GH #347: calls behind a tool are charged from the usage rows. Counted twice, they show here. One that is charged at
+    an assumed size, because no row told it, has no row to be held against, and the report counts it."""
+    call = ModelCall("Explorer", "m", "m", 1000, 100, None, behind="find_books")
+    honest, twice = _record(call), _record(call, call)
+
+    assert compare_usage([("m", 1000, 100, 1)], [honest], 0).under_traced == {}
+    doubled = compare_usage([("m", 1000, 100, 1)], [twice], 0)
+    assert doubled.under_traced == {"m": 1.0} and doubled.over_traced == {}
+    assert doubled.metrics["usage_table_models_under_traced"] == 1
+    assert compare_usage([], [honest], 0).under_traced == {"m": float("inf")}
+    assert compare_usage([], [_record(replace(call, assumed=True))], 0).under_traced == {}
+    assert compare_usage([("m", 960, 100, 1)], [honest], 0).under_traced == {}  # inside the margin
+
+
 def test_a_gap_within_five_percent_is_tolerated_and_above_it_is_not() -> None:
     record = _record(ModelCall("Librarian", "m", None, 1000, 100, None))
     assert compare_usage([("m", 1050, 100, 1)], [record], 0).over_traced == {}

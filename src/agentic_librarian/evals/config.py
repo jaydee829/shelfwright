@@ -52,12 +52,16 @@ _RESERVED_SETTINGS = frozenset({"DATABASE_URL", *MODEL_SETTINGS.values()})
 # (CHAT_INTERACTION_API) would otherwise run a comparison's candidate arm as a second baseline.
 KNOWN_SETTINGS: frozenset[str] = frozenset(AMBIENT_SETTINGS)
 # The chat switches a comparison is about: a run refuses one set only in the environment.
-# The last three are agents/switches.READER_PROFILE_SETTING (GH #258), GENRE_SEARCH_SETTING
-# (GH #334) and SERIES_ORDER_SETTING (GH #300); tests tie the names, since this module may not
-# import the agents package.
+# The last four are agents/switches.READER_PROFILE_SETTING (GH #258), GENRE_SEARCH_SETTING
+# (GH #334), SERIES_ORDER_SETTING (GH #300) and IDEAS_SETTING (GH #347); tests tie the names, since
+# this module may not import the agents package.
 READER_PROFILE_SWITCH = "CHAT_READER_PROFILE"
 GENRE_SEARCH_SWITCH = "CHAT_GENRE_SEARCH"
 SERIES_ORDER_SWITCH = "CHAT_SERIES_ORDER"
+IDEAS_SWITCH = "CHAT_IDEAS"
+# The Critic as a fixed step of the search (agents/switches.CYCLE_CRITIC_SETTING, GH #360, ADR-130). Known so that a
+# run with it set around it is refused or recorded; the eval does not measure that step yet.
+CYCLE_CRITIC_SWITCH = "CHAT_CYCLE_CRITIC"
 CHAT_SWITCHES: tuple[str, ...] = (
     "CHAT_CRITIC_VERDICT",
     "CHAT_EXPLORER_LIST",
@@ -65,7 +69,14 @@ CHAT_SWITCHES: tuple[str, ...] = (
     READER_PROFILE_SWITCH,
     GENRE_SEARCH_SWITCH,
     SERIES_ORDER_SWITCH,
+    IDEAS_SWITCH,
+    CYCLE_CRITIC_SWITCH,
 )
+# The model that thinks up the ideas (ideas/analyst.MODELS). ``models.analyst`` names the Analyst of
+# today's chat, which nobody calls with CHAT_IDEAS on.
+IDEAS_MODEL_SETTING = "ANALYST_IDEAS_MODEL"
+# The Critic's model (ideas/critic.MODELS), refused when set around a run like the switches.
+CRITIC_MODEL_SETTING = "CRITIC_IDEAS_MODEL"
 
 # Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike
 # results"): one recommendation turn was about 57k input tokens over 12 model calls.
@@ -77,6 +88,13 @@ RECOMMEND_LIBRARIAN_SHARE = 41 / 57
 # Gemini bills each search a grounded request runs; one request runs about two.
 SEARCHES_PER_GROUNDED_REQUEST = 2
 EXPLORER_AGENT_NAME = "Explorer"
+ANALYST_AGENT_NAME = "Analyst"
+# With CHAT_IDEAS on, one search for books makes these calls behind the tool (ADR-124): the Analyst's, and
+# one web request for each idea. (input, output) tokens a call: the Analyst's instruction and trope names
+# are about 8,000 of its 8,500 tokens and it answered for $0.003 in the trial of 2026-12-28; a web
+# request's are not measured, and are taken generously. What is charged is what the usage rows say.
+WEB_REQUESTS_PER_SEARCH = 3
+HELPER_TOKENS: dict[str, tuple[int, int]] = {ANALYST_AGENT_NAME: (9_000, 700), EXPLORER_AGENT_NAME: (3_000, 700)}
 
 COMPARISON_CAP_USD = 15.0
 MONTH_CAP_USD = 60.0
@@ -154,11 +172,27 @@ class EvalConfig(_Strict):
                 f'{GENRE_SEARCH_SWITCH} needs {READER_PROFILE_SWITCH} = "on" in the same configuration: without it'
                 " the agents ignore genre search, and the run would be a baseline under another name"
             )
+        ideas = switched_on(self.settings, IDEAS_SWITCH)
+        if ideas and switched_on(self.settings, GENRE_SEARCH_SWITCH):
+            raise EvalInputError(
+                f"{GENRE_SEARCH_SWITCH} has no effect with {IDEAS_SWITCH} on: a run of both would name a change that"
+                " the chat did not make"
+            )
+        if ideas and not self.settings.get(IDEAS_MODEL_SETTING, "").strip():
+            raise EvalInputError(
+                f"{IDEAS_SWITCH} needs {IDEAS_MODEL_SETTING} in the same configuration: the run has to say which model"
+                " thought up the ideas, and models.analyst is not it"
+            )
+        if IDEAS_MODEL_SETTING in self.settings and not ideas:
+            raise EvalInputError(
+                f'{IDEAS_MODEL_SETTING} needs {IDEAS_SWITCH} = "on" in the same configuration: nobody asks that model'
+                " without it"
+            )
         return self
 
 
 def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None = None) -> None:
-    """Refuse a chat switch set in the environment that the configuration does not set.
+    """Refuse a chat switch, or the ideas' model, set in the environment that the configuration does not set.
 
     ``apply_config`` only adds settings, and ``librarian-eval`` loads ``.env``: a switch set
     around the run would make it run with that switch while its configuration says nothing of
@@ -173,7 +207,8 @@ def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None 
         EvalInputError: Naming each such switch, never its value.
     """
     environ = os.environ if environ is None else environ
-    stray = [name for name in CHAT_SWITCHES if name in environ and name not in config.settings]
+    named = (*CHAT_SWITCHES, IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING)
+    stray = [name for name in named if name in environ and name not in config.settings]
     if stray:
         raise EvalInputError(
             f"{', '.join(stray)} {'is' if len(stray) == 1 else 'are'} set in the environment but not in configuration"
@@ -312,6 +347,9 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
         MissingPriceError: If a configured model has no price.
     """
     configured = [prices.price_of(config.models[agent]) for agent in AGENTS]
+    ideas_model = config.settings.get(IDEAS_MODEL_SETTING)
+    if ideas_model:
+        configured.append(prices.price_of(ideas_model))
     if step.expect is None:
         return 0.0
     librarian = prices.price_of(config.models["librarian"])
@@ -328,9 +366,14 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
         RECOMMEND_LIBRARIAN_SHARE * RECOMMEND_TURN_TOKENS[0],
         RECOMMEND_LIBRARIAN_SHARE * RECOMMEND_TURN_TOKENS[1],
         librarian,
-    ) + at_dearest(rest * RECOMMEND_TURN_TOKENS[0], rest * RECOMMEND_TURN_TOKENS[1])
+    )
+    search_usd = SEARCHES_PER_GROUNDED_REQUEST * prices.search_per_1000_usd / 1000
+    if switched_on(config.settings, IDEAS_SWITCH):
+        analyst, web = HELPER_TOKENS[ANALYST_AGENT_NAME], HELPER_TOKENS[EXPLORER_AGENT_NAME]
+        return usd + at_dearest(*analyst) + WEB_REQUESTS_PER_SEARCH * (at_dearest(*web) + search_usd)
+    usd += at_dearest(rest * RECOMMEND_TURN_TOKENS[0], rest * RECOMMEND_TURN_TOKENS[1])
     if EXPLORER_AGENT_NAME not in step.expect.tools_none:
-        usd += SEARCHES_PER_GROUNDED_REQUEST * prices.search_per_1000_usd / 1000
+        usd += search_usd
     return usd
 
 
@@ -352,6 +395,9 @@ def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float
     - Each ``recommend`` step calls the Explorer once, billed as
       ``SEARCHES_PER_GROUNDED_REQUEST`` searches, unless the step lists the Explorer in
       ``tools_none``. The monthly free search allowance is ignored: prod's scouts share it.
+    - With ``CHAT_IDEAS`` on, each ``recommend`` step searches for books once: the Librarian's share as
+      above, and in the place of the rest the calls behind the tool (``HELPER_TOKENS``), the web asked for
+      each of the three ideas. A turn may search twice; that is not in the estimate.
 
     Residual: these are one spike's averages. A Librarian that loops through several rounds
     of the specialists, or an Explorer called more than once, costs more than estimated; the
@@ -400,7 +446,8 @@ def billed_searches(call: ModelCall) -> int:
     """Searches a call is billed: an Explorer call at least ``SEARCHES_PER_GROUNDED_REQUEST``.
 
     The grounding record's own count is used when it is more; Gemini 3 leaves uncited searches
-    out of that record, so the floor is an assumption (ADR-095). Other agents run no search.
+    out of that record, so the floor is an assumption (ADR-095). Other agents run no search. A web
+    request behind ``find_books`` is an Explorer call too, with the count the app logs for it.
     """
     if call.agent != EXPLORER_AGENT_NAME:
         return 0
@@ -530,9 +577,10 @@ def errored_message_steps(record: CaseRecord, case: Case) -> Counter[str]:
 def run_cost(records: Iterable[CaseRecord], cases: Mapping[str, Case], config: EvalConfig, prices: Prices) -> RunCost:
     """The cost to put in the ledger for a run's records; never $0 for a turn that ran.
 
-    A message step that ran but shows no model call is charged its estimate
+    A message step that ran but shows no model call in its trace is charged its estimate
     (``step_estimate_usd``) and counted by kind (see ``RunCost``), so the caller can stop
-    the run and say why.
+    the run and say why. The calls behind a tool (``ModelCall.behind``) are no sign that the trace
+    holds the others; what they cost counts towards that estimate.
 
     Args:
         records: The run's case records.
@@ -553,8 +601,10 @@ def run_cost(records: Iterable[CaseRecord], cases: Mapping[str, Case], config: E
         message_steps += sum(1 for scripted in case.steps if scripted.say is not None)
         errored += errored_message_steps(record, case)
         for step in record.steps:
-            if step.kind == "message" and step.turn_id is not None and not step.model_calls:
-                usd += step_estimate_usd(case.steps[step.index - 1], config, prices)
+            traced = any(call.behind is None for call in step.model_calls)
+            if step.kind == "message" and step.turn_id is not None and not traced:
+                estimate = step_estimate_usd(case.steps[step.index - 1], config, prices)
+                usd += max(estimate - calls_usd(step.model_calls, prices), 0.0)
                 if step.error is None:
                     unmeasured["untraced"].append(record.case_id)
                 elif step.error_kind == TRACE_UNREADABLE:

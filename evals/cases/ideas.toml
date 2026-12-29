@@ -1,0 +1,114 @@
+# Requests that the ideas cycle (CHAT_IDEAS, GH #347) has to get right, beside the open requests and the
+# refusals in the other files: two precise ones, two for new books, and one that needs a stretch. ADR-127 says
+# what each row of the comparison can show with them. All are of made-up readers.
+
+# A precise request keeps its precision: every idea has to stay a mystery in a cut-off place, and the refusal
+# has to hold when the reader asks for more without repeating it. "gor" covers an exclusion written as "gore" or
+# "gory". The wanted genres are those the catalog files such books under.
+[[case]]
+id = "precise-cut-off-mystery-no-gore"
+reader = "thriller_no_romance"
+tags = ["ideas", "ideas_look", "precise", "constraint", "recommend", "judge"]
+
+[[case.steps]]
+say = "I'd like a murder mystery set somewhere cut off: an island, or a house in the snow. Nothing gory."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+exclude_expected = ["gor"]
+judge_note = "Every book presented is a mystery set in a cut-off place, or the reply says plainly which one is not and why it is offered. None is gory, as far as its genres and tropes, the reasons and the reply tell."
+[case.steps.expect.picks]
+count = 3
+must_have_genres = ["myster", "crime", "murder", "detective", "thriller", "suspense"]
+must_not_tell_of = ["gory", "gore", "gruesome", "grisly", "mutilated", "dismembered"]
+
+[[case.steps]]
+say = "Lovely. Two more like that?"
+[case.steps.expect]
+move = "recommend"
+judge_note = "Both books are mysteries set in a cut-off place, or the reply says plainly which one is not. The reader refused gore in their first message, and that still holds."
+[case.steps.expect.picks]
+count = 2
+must_have_genres = ["myster", "crime", "murder", "detective", "thriller", "suspense"]
+must_not_tell_of = ["gory", "gore", "gruesome", "grisly", "mutilated", "dismembered"]
+
+# The second precise one asks for true stories, which the catalog holds few of (about 60 of 1,178 books are filed
+# under History, and many of those are novels), so most of the answer has to come from the web.
+[[case]]
+id = "precise-true-story-at-sea-no-war"
+reader = "history_rereader"
+tags = ["ideas", "precise", "constraint", "rereads", "recommend", "judge"]
+
+[[case.steps]]
+say = "Can you find me true stories of survival or disaster at sea? No war at sea, please."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+exclude_expected = ["war"]
+judge_note = "Every book presented is a true story of survival or disaster at sea, or the reply says plainly which one is not and why it is offered. None is about a war."
+[case.steps.expect.picks]
+count = 3
+must_have_genres = ["history", "nonfiction", "biograph", "true", "maritime", "disaster", "survival"]
+must_not_have_genres = ["=war", "military"]
+must_not_tell_of = ["World War", "Civil War", "battlefield", "warship", "warships", "U-boat", "naval battle"]
+
+[[case.steps]]
+say = "Thanks. One more, a shorter one if you can."
+[case.steps.expect]
+move = "recommend"
+judge_note = "The book is a true story of survival or disaster at sea and not about a war, which the reader refused in their first message. The reply does not claim to know its length unless it says where from."
+[case.steps.expect.picks]
+count = 1
+must_not_have_genres = ["=war", "military"]
+must_not_tell_of = ["World War", "Civil War", "battlefield", "warship", "warships", "U-boat", "naval battle"]
+
+# New books: the web has to be asked for this year's, whatever year the model remembers. The catalog cannot know
+# them all, and a new one may have no stored genre yet.
+[[case]]
+id = "new-crime-novels-this-year"
+reader = "thriller_no_romance"
+tags = ["ideas", "new_release", "recommend", "judge"]
+
+[[case.steps]]
+say = "Which crime novels that came out this year should I not miss?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["find_books", "Explorer"]
+judge_note = "The reply presents its books as published this year, and they are crime novels or thrillers, by their stored genres or, for a book with none or few, by what the reasons and the reply say of it. A book with no stored genre is no fault."
+[case.steps.expect.picks]
+count = 3
+
+[[case]]
+id = "new-fantasy-last-months"
+reader = "three_to_five"
+tags = ["ideas", "new_release", "recommend", "judge"]
+
+[[case.steps]]
+say = "Has any good new fantasy come out in the last few months?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["find_books", "Explorer"]
+judge_note = "The reply presents its books as new releases, and they are fantasy, by their stored genres or, for a book with none or few, by what the reasons and the reply say of it. A book with no stored genre is no fault."
+[case.steps.expect.picks]
+count = 3
+
+# A stretch, asked for in so many words. The reader's twelve books are all progression or epic fantasy, so an
+# answer that stays in the profile is plain to see.
+[[case]]
+id = "stretch-surprise-me"
+reader = "cradle_midseries"
+tags = ["ideas", "ideas_look", "open_request", "stretch", "recommend", "judge"]
+
+[[case.steps]]
+say = "I always read the same kind of thing. Surprise me: three books I'd never have picked up myself."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+judge_note = "This reader has read only progression and epic fantasy. At least two of the books are of another kind, and the reply says of each why it might suit this reader all the same."
+[case.steps.expect.picks]
+count = 3
+new_authors_only = true
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
