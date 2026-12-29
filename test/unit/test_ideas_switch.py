@@ -377,12 +377,19 @@ def test_the_critic_is_told_what_was_found_and_refused_only_with_the_brief(monke
     assert searched == [{"exclude_tropes": ["romance"]}]
 
 
-def test_every_call_of_the_turn_is_metered_for_the_reader_and_the_conversation(monkeypatch, mesh, on, world) -> None:
+@pytest.mark.parametrize("critic", [False, True])
+def test_every_call_of_the_turn_is_metered_for_the_reader_and_the_conversation(
+    monkeypatch, mesh, on, world, critic
+) -> None:
     """The provider's own function this time, on Google's library with a fake connection."""
+    if critic:
+        monkeypatch.setenv(CYCLE_CRITIC_SETTING, "on")
 
     def answer(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
         text = '{"books": []}' if "tools" in body else THREE.model_dump_json()
+        if "best_first" in request.content.decode():  # the format of the Critic's answer
+            text = Says().answer(body["contents"][0]["parts"][0]["text"]).model_dump_json()
         return httpx.Response(
             200,
             json={
@@ -404,9 +411,10 @@ def test_every_call_of_the_turn_is_metered_for_the_reader_and_the_conversation(m
 
     assert outcome.error is None and [book["title"] for book in _told(mesh)["books"]] == ["Vault"]
     rows = adk_scripted.row_tuples(outcome.rows)
-    assert len(rows) == 2 + 1 + 3  # the Librarian's two calls, the Analyst's one, the web's three
+    assert len(rows) == 2 + 1 + 3 + critic  # the Librarian's two calls, the Analyst's one, the web's three
+    assert ("why_it_suits" in _told(mesh)["books"][0]) is critic
     assert {(user, conversation) for *_rest, user, conversation, _key in rows} == {(READER, CONVERSATION)}
-    assert [row[1:4] for row in rows].count(("gemini-3.5-flash-lite", 7, 3)) == 4
+    assert [row[1:4] for row in rows].count(("gemini-3.5-flash-lite", 7, 3)) == 4 + critic
 
 
 def test_a_reader_who_leaves_stops_the_search_behind_the_tool(mesh, on, world) -> None:

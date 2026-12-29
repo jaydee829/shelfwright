@@ -763,10 +763,12 @@ This file tracks important project configuration, constants, and environment det
 - **`analyst_ideas.md`, `explorer_ideas.md`, `librarian_ideas.md`** (ADR-122, ADR-124, GH #347) are used when
   `CHAT_IDEAS` is on. The first is rendered by `ideas/analyst.py` with the catalog's trope names, the second by
   `ideas/web.py`. The third is `librarian.md` without the steps that code took over: `test_chat_prompt_files.py` holds
-  the only changes allowed outside its section on finding books. `chat_prompt_versions()` does not list them yet.
+  the only changes allowed outside its section on finding books.
 - **`librarian_ideas_critic.md`, `critic_ideas.md`** (ADR-130, GH #360) are used when `CHAT_CYCLE_CRITIC` is on as well.
   The first is `librarian_ideas.md` without the checking of books, so a change to that one goes into it too (the same
-  test file holds them together). The second is rendered by `ideas/critic.py`. Neither is in `chat_prompt_versions()`.
+  test file holds them together). The second is rendered by `ideas/critic.py`.
+- **`chat_prompt_versions(trope_names=...)`** lists these five as well; without the catalog's trope names it lists the nine of
+  before, since the text of `analyst_ideas` holds the names.
 - **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
   (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
   `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
@@ -1288,7 +1290,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 - **To see what a search did**: the log line `find_books` (`jsonPayload.message`), or `shelfwright.find_books` on the
   trace of the tool's span. Counts and seconds, no text.
 - **Count, do not reject:** `ideas.answer.goes_far_enough` says whether an idea leaves the reader's profile.
-- **The names of the catalog** (`ideas/names.py`) are kept for five minutes; `prime()` loads them at start-up when the
+- **The names of the catalog** (`ideas/names.py`) are kept for five minutes; `install()` puts a run's own in place (the
+  eval), and `prime()` loads them at start-up when the
   switch is on. Without them nothing can be thought up, and the search falls back on today's. A failed load is tried
   again after ten seconds.
 

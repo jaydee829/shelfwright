@@ -9267,7 +9267,7 @@ characters shorter than the one of `CHAT_IDEAS` alone: the checking is gone but 
 - When the reader has gone it is not asked. The reader's record is read at the start, beside the Analyst: the
   profile's statements once more, one for "Not for me", and two that limit the session.
 
-**The record** (`critic` in the `find_books` line and on the trace): books, kept, unchecked, left out by reason, and of
+**The record,** one for each search (`critic` in the `find_books` line and on the trace of the tool's span): books, kept, unchecked, left out by reason, and of
 those the web's and the stretch's; reasons that did not hold (`overruled`); kept books that stand elsewhere within their
 idea (`moved`); its seconds. Without the switch the line is what it was.
 
@@ -9324,8 +9324,12 @@ About 3 cents a run, 9 for three. It asks nobody without `--run`.
   real next volume.
 - **Of 15 production readers 14 have too few ratings** for a like or a dislike. For them the Critic goes by the request and
   the ideas.
-- **For the eval:** `CHAT_CYCLE_CRITIC` and `CRITIC_IDEAS_MODEL` are not among its settings, `chat_prompt_versions()` does not
-  list `critic_ideas` and `librarian_ideas_critic`, and the call is no span of the agent framework (as in ADR-124).
+- **For the eval** (its side of the ideas is PR #367): `CHAT_CYCLE_CRITIC` and `CRITIC_IDEAS_MODEL` are not among its settings. The
+  call goes through `helpers.ask`, where that PR counts what helpers cost, and `chat_prompt_versions(trope_names=...)` lists the
+  five texts of the cycle. A web find that the Critic left out would count there as "kept and never told": it is in
+  `web_left_out`.
+- **It does not count on `CHAT_SERIES_ORDER`,** by which the presenting tool refuses a later volume afterwards. The search leaves
+  out the ones it knows, and the Critic looks at the others.
 - **Executed locally:** whole searches and a whole turn with scripted models, the trial's counts with made-up Critics, and 63
   deliberate faults. 60 were caught at once; one has a test since, one had been tried against the wrong test file, and
   one changes nothing. **CI only:** the statements (`test_find_books_db.py`). No model, embedding or web request was made.

@@ -15,6 +15,7 @@ import subprocess
 import sys
 from importlib import resources
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -540,6 +541,28 @@ def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
         assert record.version == store.load(key).version
         assert record.text == expected_text[key]
         assert record.sha256 == _sha(record.text)
+
+
+def test_the_texts_of_the_search_by_ideas_are_listed_for_a_run_that_names_the_catalogs_tropes():
+    """The Analyst's holds the names, so without them there is no text that it was given (GH #360)."""
+    from agentic_librarian.ideas import analyst, critic, web
+    from agentic_librarian.ideas.names import CatalogNames
+
+    names = CatalogNames({"The Heist": UUID(int=1), "The Siege": UUID(int=2)}, {}, {}, {}, 9)
+    today = prompts.chat_prompt_versions()
+    versions = prompts.chat_prompt_versions(trope_names=names.listed)
+
+    assert {name: versions[name] for name in today} == today
+    store = PromptStore(CHAT_PACKAGE)
+    assert {name: version.text for name, version in versions.items() if name not in today} == {
+        "librarian_ideas": prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION,
+        "librarian_ideas_critic": prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION,
+        analyst.PROMPT: analyst.instructions(names),
+        web.PROMPT: store.load(web.PROMPT).render(),
+        critic.PROMPT: store.load(critic.PROMPT).render(),
+    }
+    assert versions["analyst_ideas"].text.endswith("The Heist\nThe Siege\n") and set(versions) == set(store.names())
+    assert all(record.sha256 == _sha(record.text) and record.name == name for name, record in versions.items())
 
 
 def test_chat_prompt_versions_records_the_genre_list_it_is_given():
