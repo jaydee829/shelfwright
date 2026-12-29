@@ -28,12 +28,14 @@ from agentic_librarian.db.models import (
     Edition,
     Message,
     ReadingHistory,
+    Series,
     Suggestions,
     ToRead,
     Trope,
     UserLibrary,
     Work,
     WorkContributor,
+    WorkSeries,
     WorkTrope,
 )
 from agentic_librarian.db.session import DatabaseManager
@@ -43,6 +45,7 @@ from agentic_librarian.etl.genre_match import AskedGenre, asked_genres
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, is_title_of, match_strength, names_title
+from agentic_librarian.pitches.volume_match import SeriesVolume, names_volume
 from agentic_librarian.reader_profile import ranking as reader_profile_ranking
 from agentic_librarian.reader_profile import reads as reader_profile_reads
 from agentic_librarian.scouts.trope_manager import TropeManager
@@ -1741,6 +1744,44 @@ def _sibling_titles(session, work_id: UUID) -> list[str]:
     return list(session.execute(_sibling_titles_select(work_id)).scalars())
 
 
+def _series_volumes_select(work_id: UUID) -> Select:
+    """The series of every book by the authors of `work_id`: their folded names, the book's place, and whether
+    the book is `work_id` itself."""
+    by_pick, theirs = aliased(WorkContributor), aliased(WorkContributor)
+    by_its_authors = (
+        select(theirs.work_id)
+        .join(by_pick, by_pick.author_id == theirs.author_id)
+        .where(by_pick.work_id == work_id, by_pick.role == "Author", theirs.role == "Author")
+    )
+    return (
+        select(
+            Series.match_key,
+            Series.alias_keys,
+            WorkSeries.position,
+            WorkSeries.position_end,
+            (WorkSeries.work_id == work_id).label("own"),
+        )
+        .join(WorkSeries, WorkSeries.series_id == Series.id)
+        .where(
+            or_(WorkSeries.work_id == work_id, WorkSeries.work_id.in_(by_its_authors)),
+            Series.not_a_series_at.is_(None),
+        )
+    )
+
+
+def _series_volumes(session, work_id: UUID) -> tuple[list[SeriesVolume], set[str]]:
+    """`_series_volumes_select`, run: the volumes `work_id` is, by the series it is in, and the names of all its
+    authors' series, which `names_volume` needs to tell "Mistborn" from "Mistborn Era 2". A book that holds several
+    volumes, or stands between two, is no volume a reader can ask for by a number."""
+    volumes, known = [], set()
+    for match_key, alias_keys, position, position_end, own in session.execute(_series_volumes_select(work_id)):
+        names = (match_key, *alias_keys)
+        known.update(names)
+        if own and position is not None and position_end is None and position == int(position):
+            volumes.append(SeriesVolume(names, int(position)))
+    return volumes, known
+
+
 def _coerce_pick(raw) -> tuple[str, str, str, bool, object, object]:
     """(work_id, title, justification, reader_asked, because_tropes, because_title) from a model
     instance (ADK converts the tool arguments) or a plain dict (the Claude backend passes
@@ -1818,8 +1859,9 @@ _LATER_VOLUME_DOC = """
 "later_volume" is one more reason: in a series that is read in order, the book is further on
 than the reader's next volume. The message names the series and that next volume, with its
 work_id when it is known, and says what to do instead. reader_asked lifts this refusal only
-when the reader wrote the book's title in this conversation. The rule is on the books you
-present: your reply and a justification may mention a later volume."""
+when the reader asked for the book in this conversation by its title, or by the series and its
+number together: "book 3 of" a series names a book. The rule is on the books you present:
+your reply and a justification may mention a later volume."""
 
 
 @_offered_as(present_recommendations, inspect.getdoc(present_recommendations) + _LATER_VOLUME_DOC)
@@ -1841,16 +1883,21 @@ def _later_volume_message(
 ) -> str:
     """Why a pick is refused as "later_volume", and what to do instead.
 
-    Always with a way on that does not need the next volume, which another rule may hold back or a look-up
-    may not find: otherwise the model could go on presenting volumes. It says no more than is known. The
-    reader's place is what their LINKED reads show, and a place with no book is not a book we lack.
+    A small model reads it, once for each refused book, so each thing is said once and briefly:
+    - what is wrong, and that it is not the kind of book: the model has left that out of its next search;
+    - that the other books stand: it has sent a whole new set beside them;
+    - a way on that does not need the next volume, which another rule may hold back or a look-up may not find.
+      Otherwise the model could go on presenting volumes;
+    - what lifts it, which is what `_present` checks.
+    It says no more than is known. The reader's place is what their LINKED reads show, and a place with no book is
+    not a book we lack.
 
     Args:
         place: The series that refuses the pick, and the pick's place in it.
-        asked: Whether the pick came with reader_asked, without the title written by the reader.
+        asked: Whether the pick came with reader_asked, without the reader having asked for that book.
         finished: Books the reader has finished that may be the next volume. The model is then not sent to
-            that volume. The volume after it is the right one to talk about, and its title, written by the
-            reader, is what brings it up: a guess of ours never lifts the refusal.
+            that volume. The volume after it is the right one to talk about, and the reader asking for it is
+            what brings it up: a guess of ours never lifts the refusal.
         listed: Whether the next volume is on the reader's To Read list, saved or being read. It is then theirs
             already, and presenting it as a find would be wrong, unless they asked what comes next in the series.
     """
@@ -1860,46 +1907,43 @@ def _later_volume_message(
     further = " If the reader says they have read further, offer to log those books first."
     if finished:
         titles = ", ".join(f"'{_echo(title)}'" for title in finished[:_MAX_FINISHED_NAMED])
-        known = (
-            f"volume {following.number}. They have also finished {titles}, not placed in this series here, and that"
-            f" may be volume {following.number}"
-        )
+        known = f"volume {following.number}. That may be a book they have finished: {titles}"
         instead = (
-            f"If they have read volume {following.number}, do not present it: tell the reader which volume comes"
-            " after it, and that they can write its title to see it. If not, recommend a different book."
+            f"a different book. If they have read volume {following.number}, do not present it: say which volume comes"
+            " after it, and that they can see that one by writing its title."
         )
         further = ""
     elif following.work_id is None:
-        known = (
-            f"volume {following.number}. No book is recorded at that place: it may be missing from the catalog or"
-            " here without its series"
-        )
-        instead = (
-            "Get that volume's id with enrich_and_persist_work and present that, or recommend a different book."
-            " If it cannot be found, or is refused as well, recommend a different book."
-        )
+        known = f"volume {following.number}, for which no book is linked here"
+        instead = "that volume, with its id from enrich_and_persist_work, or a different book."
     else:
         known = f"volume {following.number}, '{_echo(following.title)}' (work_id {following.work_id})"
-        instead = "Present that volume or a different book. If that one is refused as well, recommend a different book."
+        instead = "that volume or a different book."
         if following.held_back:
-            known += ", which is held back too: it is further on in another of its series"
-            instead = "Recommend a different book."
+            known += ", which is held back too, being further on in another of its series"
+            instead = "a different book."
         elif listed:
-            known += ", which is on their To Read list already, saved or being read"
+            known += ", which is on their To Read list already"
             instead = (
-                f"If the reader asked what to read next in '{_echo(place.series)}', present that volume. If not, do not"
-                " offer it as a new find: remind the reader of it in your reply, and recommend a different book."
+                "that volume if the reader asked what comes next in this series. If not, a different book, and remind"
+                " them of that volume in your reply."
             )
-    lifted = (
-        "The reader has not written this book's title in this conversation, so reader_asked does not apply."
-        if asked
-        else "Only if the reader wrote this book's title in this conversation and asked for it, call again with"
-        " reader_asked=true."
-    )
+    # A set of volumes has no number of its own, so only its title lifts this.
+    numbered = place.position_end is None
+    if asked:
+        missing = "this book's title, or its series and number," if numbered else "this book's title"
+        lifted = (
+            f"reader_asked does not apply: we did not find {missing} in the reader's messages. If they want this very"
+            " book, tell them to write its title."
+        )
+    else:
+        by = "title, or by series and number" if numbered else "title"
+        lifted = f"Only if the reader asked for this book by {by}, send it again with reader_asked=true."
     return (
-        f"This book is {at} of '{_echo(place.series)}', a series to be read in order, and by what we can place of"
-        f" their reading history the reader's next is {known}. Nothing was recorded for this pick. {instead}{further}"
-        f" {lifted}"
+        f"Not shown: {at} of '{_echo(place.series)}', which is read in order. By the reads we know of, the reader's"
+        f" next is {known}. Only the volume is wrong, not the kind of book: add no new exclusion to your searches"
+        " because of it, and keep those the reader asked for. Any books already presented stand. Present only a"
+        f" replacement: {instead}{further} {lifted}"
     )
 
 
@@ -1911,7 +1955,8 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
         series_order: Whether a book past the reader's next volume is refused (`later_volume`). It costs
             one more statement a call. When picks are refused, also the reader's To Read list (a book is linked
             to a next volume) and their finished books (none is linked to one). A book sent
-            with reader_asked costs the conversation and its sibling titles, as "already_read" does.
+            with reader_asked costs the conversation and its sibling titles, as "already_read" does, and the
+            names of its authors' series when the reader did not write its title.
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
@@ -2009,7 +2054,10 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                 if reader_asked and (recently_read or held_by is not None):
                     if reader_texts is None:
                         reader_texts = _reader_texts(session, user_id, conversation_id)
-                    if not names_title(reader_texts, title, _sibling_titles(session, work_id)):
+                    named = names_title(reader_texts, title, _sibling_titles(session, work_id))
+                    if not named and held_by is not None:
+                        named = names_volume(reader_texts, *_series_volumes(session, work_id))
+                    if not named:
                         if held_by is not None:
                             message = _later_volume_message(held_by, asked=True, finished=finished, listed=listed)
                             _refuse(raw_id, "later_volume", message)
