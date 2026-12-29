@@ -9333,7 +9333,7 @@ others still.
 - `books_fit_their_idea` is stricter than the search: there the kind of book may stand for one element (ADR-122).
 - A made-up limit in other words fails (`"gor"` does not find "no bloodshed").
 - A reason can give away which side a set is from ("new to us"). Nothing rewrites what the Librarian said.
-- `audiobook-asks-for-a-volume-by-number` fails until the product reads a number.
+- `audiobook-asks-for-a-volume-by-number` fails until the product reads a number (PR #368).
 - `refused_books_taken_out` trusts the words listed in a case (`must_not_tell_of`).
 - Executed: the unit tests of the files touched, whole searches over a made-up world with the recorder in place, two whole
   turns through the framework with scripted models, the page in a browser with invented books, and the

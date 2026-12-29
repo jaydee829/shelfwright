@@ -207,7 +207,7 @@ def ideas_markdown(records: Iterable[CaseRecord]) -> list[str]:
             "Web: ideas with a book that may be offered (new to our catalog / known)",
             f"{_of(t.kept.total(), t.web_asked)} ({t.kept['new']} / {t.kept['known']})",
         ),
-        ("Web: such books that the answer does not name (0, but for one we had found for another idea)", str(t.untold)),
+        ("Web: such books that the answer does not name (should be 0)", str(t.untold)),
         ("Web: new books that came without a genre", str(t.without_genres)),
         ("Web: why the others fell", _listed(t.dropped)),
         (

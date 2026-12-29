@@ -610,7 +610,7 @@ def test_the_report_says_what_the_searches_did_and_nothing_without_one() -> None
         "| Web: ideas it named a book for | 2 of 3 (67%) |",
         "| Web: titles named / looked up | 4 / 4 |",
         "| Web: ideas with a book that may be offered (new to our catalog / known) | 1 of 3 (33%) (0 / 1) |",
-        "| Web: such books that the answer does not name (0, but for one we had found for another idea) | 0 |",
+        "| Web: such books that the answer does not name (should be 0) | 0 |",
         "| Web: new books that came without a genre | 1 |",
         "| One look-up | 2.0 | 3.0 | 2 |",
         "| Web: why the others fell | not found 2, already read 1 |",

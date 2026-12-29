@@ -1347,8 +1347,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
     start when the place is gone.
   - A check of what the Librarian does reads `avoid`, never `to_avoid`: code repairs the second.
   - No row calls a book from outside the catalog better or worse.
-- **Before it**: PR #364 is reviewed, and its fixes are merged into the branch of the eval. If the Critic becomes a fixed
-  step first (#360), the same steps measure both. **If `CHAT_SERIES_ORDER` is switched on in production before this
+- **Before it**: if the Critic becomes a fixed step first (#360), the same steps measure both. **If `CHAT_SERIES_ORDER` is switched on in production before this
   comparison, both configurations need it too:** the base has to be what production runs.
 - **The template**: `eval_base_20261229`. It holds the series data and the 14 made-up readers, and needs nothing more: no real
   readers, no hold-out variants. (`eval_base_20261215` holds the real readers and no series data, so the reader's place in a
@@ -1367,7 +1366,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
      - the usage lines of the terminal name no model;
      - no part is late or failed in more than one search, and no new book came without a genre (a sign that a source
        refused us);
-     - "such books that the answer does not name" is 0, or the other idea explains it;
+     - "such books that the answer does not name" is 0;
      - `earlier_limits_handed_on` passes. If it fails, the instruction is at fault: mend that first.
      Stop here for a fault, never for a result. After any change: look again.
   4. \* **The base, $4.24** (about $1.30): `run --config evals/configs/reader-profile.toml --cases ideas --comparison ideas-1
