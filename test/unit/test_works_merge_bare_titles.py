@@ -132,6 +132,14 @@ def test_a_series_that_is_none_and_a_database_without_the_tables_say_nothing(mon
         pytest.param({MARROW: _place(1)}, VOLUME_TWO, {MARROW: _place(1)}, True, id="the label was outvoted"),
         pytest.param({MARROW: _place(1, 3)}, "Hollow Tide (Marrow Coast, #4-6)", {}, False, id="two sets"),
         pytest.param({OTHER: _place(1)}, VOLUME_TWO, {}, True, id="another series says nothing"),
+        # A series the two share says nothing of another one the label names (Codex on PR #371).
+        pytest.param(
+            {MARROW: _place(1), OTHER: _place()},
+            VOLUME_TWO,
+            {OTHER: _place()},
+            False,
+            id="a shared series does not hide the label's",
+        ),
         pytest.param({}, VOLUME_TWO, {}, True, id="nobody knows which volume the bare one is"),
     ],
 )

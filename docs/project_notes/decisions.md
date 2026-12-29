@@ -9269,7 +9269,8 @@ with an initial. No phrase lifts another book of the same authors, and no title 
 - A book whose title never had a label and that holds a link of the owner's is compared by it in a links backfill. While the
   two disagree, what Hardcover adds to that book is held back and listed.
 - Two volumes of one bare title are not told apart where only titles are at hand: within one web search of the ideas chat, among the
-  copies it takes for one book, and by the check of a title sent with a work id. It takes a second work under the same title, and
+  copies it takes for one book (`ideas/search._other_copies`, behind `CHAT_IDEAS`: a reader who finished the bare volume 1 has a later
+  import of "X (S, #2)" held back as read; Codex on PR #371), and by the check of a title sent with a work id. It takes a second work under the same title, and
   the local copy has none.
 - A label the parser does not read stays ("And So The Storm Screams: Mindbreaker Duet book 2 (An Age of War ...)").
 - An import that names a series Hardcover numbers otherwise, at two different main volumes, makes a second work of a book the chat

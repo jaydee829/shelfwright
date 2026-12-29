@@ -1203,10 +1203,10 @@ def _links_after_merge(
 
 
 def _label_names_another_volume(labelled: WorkStats, bare: WorkStats) -> bool:
-    """Whether the label of one work's title places it elsewhere in a series the other work is linked to, when
-    the first is in none of the other's series itself. (When it is, the two links are compared.) Series are
-    compared by name, without their other names."""
-    if two_phase._title_keys(bare.title).unlabelled is not None or labelled.series.keys() & bare.series.keys():
+    """Whether the label of one work's title places it elsewhere in a series the other work is linked to and the
+    first is not. (A series both are linked to is decided by the two links, `series_link_merge.position_conflicts`.)
+    Series are compared by name, without their other names."""
+    if two_phase._title_keys(bare.title).unlabelled is not None:
         return False
     links = [
         LinkRow(
@@ -1221,6 +1221,7 @@ def _label_names_another_volume(labelled: WorkStats, bare: WorkStats) -> bool:
             is_compilation=place.is_compilation,
         )
         for series_id, (name, place) in bare.series.items()
+        if series_id not in labelled.series
     ]
     return label_says_another_volume(labelled.title, links)
 
