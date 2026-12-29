@@ -337,6 +337,14 @@ def test_a_line_that_would_name_another_book_of_that_title_counts_as_lost():
     assert changes(rt.plan_retitle(catalog(ours, theirs, readers=[reader("Legacy", reads=[(1, "Legacy", 5)])])))
 
 
+def test_a_book_that_only_gave_the_line_its_rating_is_not_renamed_either():
+    """Two books called Legacy are judged together: one is named, the other's five stars say "loved"."""
+    unrated, loved = book("Legacy", by=["Nora Roberts"]), book("Legacy", by=["Ellen Connor"])
+    cards = [reader("Legacy", reads=[(1, "Legacy", None), (2, "Legacy", 5)])]
+    plan = rt.plan_retitle(catalog(unrated, loved, readers=cards), [by_hand(2, "The Legacy of Night")])
+    assert plan.changes == [] and left(plan) == {2: rt.LOSES_A_LINE}
+
+
 # --- the report -------------------------------------------------------------------------------------------------
 
 

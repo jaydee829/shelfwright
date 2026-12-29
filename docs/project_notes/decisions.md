@@ -9191,3 +9191,74 @@ with an initial. No phrase lifts another book of the same authors, and no title 
   their own in the eval.
 - Executed locally: the unit tests of the files touched and 51 deliberate faults, each caught by a test (two only
   after a test was added). CI only: the reads against Postgres (`test_later_volume_db.py`).
+
+### ADR-129: A title is stored without the series label that the book's links carry: new books in the transaction that stores the links, the books that were there by a reviewed tool that can undo it; whatever read the label from a title now asks the links (2026-12-29)
+
+**Context:**
+- GH #300, the last step of slice (c) of `docs/superpowers/specs/2026-12-23-series-and-position-design.md`. A Goodreads
+  export writes a book's series into its title, "Fourth Wing (The Empyrean, #1)", and the import stored it so. The series
+  is data since ADR-104 and stands on every screen since ADR-125.
+- About one stored title in four has a label. The local copy of 2026-12-29 has 1,178 works, 286 labels, and 25 titles
+  with loose spaces ("Outlander ").
+- A label did more than name a series. It told two volumes of one title apart for the lookup, gave the links backfill a
+  voice against Hardcover, and showed the chat's model which volume a book is.
+
+**Decision:**
+- **When a label may go is one rule,** the screen's (ADR-125): `series/display.title_without_label`. Every part of the
+  label was understood, and the book is linked to every series it names, at that number. `why_label_stays` gives the reason
+  when it may not.
+- **Never two books of one author under one title.** A title is not shortened when another work of one of the book's
+  contributors has the short one, by the lookup's own rule for "the same title". The lookup, the "already read" check and
+  the deep pass all go by title and author.
+- **A new book** loses its label in `etl/persist.py`, after its links are stored, in the same transaction, in a savepoint of
+  its own (`series/stored_title.py`). A fault there costs the short title, not the book. No link, no change.
+- **The books that are there** are changed by `scripts/retitle_works.py` (`etl/retitle.py`; runbook `retitle-works.md`):
+  - three operations: `drop_label`; `trim`, spaces only; `set_title`, by hand from a file with a reason a line;
+  - the dry run writes a report and, beside it, a Markdown table for the owner;
+  - the apply takes the report by its SHA-256, plans again under locks, refuses unless the two plans are equal in both
+    directions, and reads back what it wrote. The operation holds the title, the credits and the links it was decided on;
+  - the undo gives back every title that is still the one the apply wrote.
+- **"Because you loved X".** A card keeps the title it named and finds the reader's book by it. The tool plays the app's own
+  decision over all cards with the old and the new titles, and leaves a change alone that would cost a line or point it at
+  another book. It prints numbers and no reader.
+
+**What read a label from a stored title, and what it does now:**
+
+| Reader | Now |
+|---|---|
+| The lookup on import, in chat and for web finds (`two_phase.find_work_matches`) | Finds the book under either title, as before. New: when the title asked for has a label and the stored one has none, the links are asked, and a label that says another volume is another book: "Omnibus (S, #4-6)" is not the "Omnibus" linked as 1 to 3. Numbers between volumes do not count ("#0" is Hardcover's 0.5) |
+| The creation lock | No change: the bare title is one of the labelled title's keys |
+| Persist, for a deep pass and a file loaded again | The exact title first, then the lookup's rule. By the exact title alone, a pass that began before the retitle would have stored the book again |
+| `reader_asked` (`title_match.names_title`) | Is given the names of the book's series, so "Mistborn" does not name "Mistborn: The Final Empire" |
+| The links backfill | Reads a lost label back from the links whose `source` is `title_label`, or `operator`, which stands in for one. Kept answers are used for the bare title |
+| The works merge | A survivor takes a label only when its links do not say it. A bare work is not merged with a title whose label is another volume |
+| The style scout | A proposed tag may not contain the title's words, and so not the series' name. It is now given the names. No prompt changed |
+| The search in History, the "because" line, the eval's list made by hand, volumes asked for by number (ADR-128) | No change needed: they go by the links, or drop the label themselves |
+| The scouts | Every source is already searched without the label. The wrong-book guard refuses a record with a subtitle ("Fourth Wing: Dragons at War") for the labelled title and takes it for the bare one (tried), so a book looked up again can find more. The models are given the bare title: shorter, and without the series as a hint |
+| Reports of other tools | Hold titles, so one that waits refuses after the retitle. The runbook says to apply or drop them first |
+
+**Alternatives considered:**
+- *The old title in a column of its own:* a migration for what two sources already hold, the links and the report.
+- *The retitle report as an input of every later links backfill:* exact, but a file that must never be forgotten, and there is
+  none for a new book.
+- *Reading back only `title_label` links:* the owner's rulings stand where no two sources agreed. Without them a later run
+  takes such a book for undisputed and plans what the dispute held back.
+- *Any other number of the same series is another book:* true for two main volumes and for sets. "Beneath (Conform, #0)",
+  linked at 0.5, would have been stored twice by the next import.
+- *Changing `suggestions.because_title` along with a title:* it is a reader's row, and no change needs it today.
+
+**Consequences / residuals (named limits):**
+- **The chat's model loses a hint.** Its tools give it the stored title, which said "#2" for one book in four. It now has to
+  know. With `CHAT_SERIES_ORDER` on, code refuses a later volume all the same (ADR-118); with it off, nothing does. Not
+  measured. To decide before the apply; the code alone changes only books added from now on.
+- **"Mistborn" set to "The Final Empire" by hand** is no longer found as "Mistborn", and five eval personas name it so. They are
+  changed with the next snapshot.
+- A deep pass that runs while a title is set BY HAND still stores the book a second time. The apply runs with no enrichment.
+- A book whose title never had a label and that holds a link of the owner's is compared by it in a links backfill. While the
+  two disagree, what Hardcover adds to that book is held back and listed.
+- Two volumes of one bare title are not told apart where only titles are at hand: within one web search of the ideas chat, among the
+  copies it takes for one book, and by the check of a title sent with a work id. It takes a second work under the same title, and
+  the local copy has none.
+- A label the parser does not read stays ("And So The Storm Screams: Mindbreaker Duet book 2 (An Age of War ...)").
+- An import that names a series Hardcover numbers otherwise, at two different main volumes, makes a second work of a book the chat
+  had added bare. Of 279 labels that name a linked series in the local copy, none does.

@@ -478,7 +478,17 @@ This file tracks important project configuration, constants, and environment det
   `series/compare.py` (label against Hardcover; two of three with Open Library).
 - **Who gets links**: a book ADDED by the fast pass (`two_phase._plan_series`, then persist).
   Existing works have none until the links backfill is applied in prod (the tool is below;
-  its dry run and apply are the owner's to approve). Titles are not changed.
+  its dry run and apply are the owner's to approve).
+- **What a stored title looks like** (ADR-129): without its series, "Fourth Wing". A label stays only where the
+  links do not say it: another place or series, none, or a title that would then be volume 1 ("Saga (Saga, #2)"), or
+  the title of another work of the author. A new book loses its label in the transaction that stores its links
+  (`series/stored_title.py`); the books from before lose it by `scripts/retitle_works.py`
+  (runbook `retitle-works.md`; NOT applied in production as of 2026-12-29). Both forms can be asked for: the lookup finds
+  the book under either, and asks the links when a label names another volume.
+  - Never read a series or a number out of a stored title. Ask `work_series`; `stored_title.series_names` gives the
+    names, `display.read_links` the links.
+  - `import_rows.raw_title` keeps the reader's own words. `suggestions.because_title` keeps the title a card named,
+    in either form.
 - **Sources**: Hardcover's `book_series` block in the scout's book request (every link; the
   canonical series of a duplicate row); the title's Goodreads-style label; Open Library only
   to settle a disagreement (its search's `series_name`/`series_position`, its editions'
@@ -616,6 +626,7 @@ This file tracks important project configuration, constants, and environment det
   title, an author or a series with its number.
 - **Rules to keep**: a new screen that names a book asks `read_books_on_screen` and draws `SeriesLine`; the client
   chooses nothing. Agents, search and eval read the STORED title, so never put the shown one into a tool's answer.
+  When a label may go is one rule, `display.title_without_label`, for the screen and for what is stored (ADR-129).
 - **The rating card's height** (`views/RateView.css`) is measured: whoever adds a line to the card measures again
   (`docs/frontend-visual-qc.md`, "Rating past books"). Visual test page: `qc.html?series=1`.
 

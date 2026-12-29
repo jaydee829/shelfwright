@@ -414,8 +414,8 @@ def card_lines(readers: Iterable[CardReader], new_titles: Mapping[UUID, str]) ->
     """The lines of all cards before and after `new_titles`.
 
     Returns:
-        The counts, and the changed works a lost line hangs on: the book it named, and every changed book its
-        title names afterwards.
+        The counts, and the changed works a lost line hangs on: every changed book of the reader's that its title
+        names before or afterwards. (Books its title names alike are judged together, rating and all.)
     """
     cards = before = after = lost = 0
     blamed: set[UUID] = set()
@@ -428,8 +428,11 @@ def card_lines(readers: Iterable[CardReader], new_titles: Mapping[UUID, str]) ->
             if old == new or old == (None, None):
                 continue
             lost += 1
-            mine = {work_id for work_id, *_ in (*reader.reads, *reader.on_list)} & new_titles.keys()
-            blamed |= {w for w in mine if w == old[0] or two_phase.title_match(new_titles[w], named) is not None}
+            for work_id, title, *_ in (*reader.reads, *reader.on_list):
+                if work_id in new_titles and any(
+                    two_phase.title_match(either, named) is not None for either in (title, new_titles[work_id])
+                ):
+                    blamed.add(work_id)
     return CardLines(cards, before, after, lost), blamed
 
 
