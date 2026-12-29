@@ -10198,9 +10198,12 @@ show ("nothing dark or sad").
   `orchestration/scout_tiers.py`, where they already lived.
 - `uvicorn` becomes `uvicorn[standard]`: Dagster's web server used to bring that extra, and production starts uvicorn
   with no `--loop`/`--http`, so it runs on uvloop and httptools. The server's loop and HTTP parser are unchanged by design.
-- Guards: `test_etl_partition_steps.py` (every side effect of a run), `test_service_dependencies.py` (the service, the
-  queue's endpoints and the pipeline import with `dagster` blocked; no Dagster in the lock; uvloop and httptools in the
-  lock and importable), and `test_readers_own_date.py::test_the_zone_database_is_installed`.
+- Guards: `test_etl_partition_steps.py` (every side effect of a run), `test_service_dependencies.py` (every entry
+  point, the web service, the queue's endpoints, the import worker, both command lines, the MCP server and the
+  pipeline, imports with `dagster` blocked; no Dagster in the lock; `uvicorn[standard]` and `tzdata` are base
+  dependencies of the lock's root package without a platform marker, so the production image has them), and
+  `test_readers_own_date.py::test_the_zone_database_is_installed` (with the system's zone database switched off, so
+  only the package can answer).
 - `tzdata` becomes a direct dependency. Dagster had brought it on every platform; without it the first CI run failed on
   `Asia/Calcutta`, because Debian trixie and Ubuntu 24.04 keep renamed zones in `tzdata-legacy`, which neither the
   slim image nor the CI runner has. Readers whose browser sends such a name keep their own date (key_facts "The zone
@@ -10220,7 +10223,12 @@ show ("nothing dark or sad").
 - Dagster in a project of its own -> a large restructure for the same unused tool.
 
 **Consequences:**
-- The production image is 17 packages lighter (a first part of GH #383); the ADK upgrade can resolve without an override.
+- 17 packages leave the lock and 19 leave production: `docstring-parser` and `requests-toolbelt` stay in the lock only
+  for the dev extra, so `uv sync --no-dev` no longer installs them, and nothing production installs imports either
+  (a first part of GH #383). The ADK upgrade can resolve without an override.
+- Residuals, left as they were for a one-off operator script: the enrichment step holds a database session open across
+  the scout calls, as it did under Dagster, which the house rule forbids on the web service's paths; and re-runs of one
+  file share the mlflow run name `enrich_<key>`.
 - To get Dagster back: re-add the two packages (and check the watchdog constraint against ADK first), wrap the three
   functions in `@asset`s with a `DynamicPartitionsDefinition`, and restore the job and sensor from git history
   (`src/agentic_librarian/orchestration/{definitions,jobs,sensors}.py` before this ADR's PR).

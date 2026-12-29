@@ -41,7 +41,8 @@ This file tracks important project configuration, constants, and environment det
 
 ## Technology Stack
 - **Database**: PostgreSQL with `pgvector` (1536 dims for tropes)
-- **MLOps**: DVC (Data Versioning), MLFlow (Experiment Tracking). Dagster was retired on 2026-12-29 (ADR-134, GH #190).
+- **MLOps**: DVC (Data Versioning), MLFlow (Experiment Tracking). Dagster was retired on 2026-12-29 (ADR-134, GH #190):
+  17 packages left the lock and 19 left production (`docstring-parser` and `requests-toolbelt` are now dev-only).
   - **The one-off CSV pipeline** (`orchestration/assets.py`, run by `scripts/run_etl_partition.py <name>` for
     `data/raw/<name>.csv`; nothing watches the folder):
     - `raw_history`: CSV loading and cleaning via `HistoryIngestor`.

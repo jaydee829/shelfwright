@@ -5,6 +5,7 @@ Every side effect the pipeline promises is asserted: which books are asked of th
 what reaches `persist_enriched_work` and as which reader, the history rows written, the trope
 manager's session, the mlflow run and the database sessions opened."""
 
+import logging
 from unittest.mock import MagicMock, call, patch
 from uuid import UUID, uuid4
 
@@ -52,12 +53,16 @@ class _Pipeline:
         self.scout_manager = MagicMock()
         self.scout_manager.enrich.return_value = dict(METADATA)
         self.persisted: list[tuple[dict, UUID | None]] = []
+        self.stored_titles: list[str] = []
 
     def record_persist(self, session, row, trope_manager):
         self.persisted.append((row, current_user_id.get()))
         assert session is self.session
         assert trope_manager is self.trope_manager_cls.return_value
-        return persist_enriched_work(session, row, trope_manager)
+        work = persist_enriched_work(session, row, trope_manager)
+        if work is not None:
+            self.stored_titles.append(row["Title"])
+        return work
 
     def run(self, key: str = KEY) -> None:
         with (
@@ -145,16 +150,19 @@ def test_a_stored_edition_is_not_enriched_again_but_its_read_is_stored(raw_dir, 
     assert len(pipeline.history()) == 2
 
 
-def test_a_book_without_contributors_is_skipped_and_the_rest_are_stored(raw_dir, monkeypatch):
+def test_a_book_without_contributors_is_skipped_and_the_rest_are_stored(raw_dir, monkeypatch, caplog):
     monkeypatch.delenv("INGEST_USER_ID", raising=False)
     pipeline = _Pipeline(_session())
     pipeline.scout_manager.enrich.side_effect = [{**METADATA, "contributors": []}, dict(METADATA)]
 
-    pipeline.run()
+    with caplog.at_level(logging.WARNING, logger=assets.__name__):
+        pipeline.run()
 
     assert len(pipeline.persisted) == 2
-    history = pipeline.history()
-    assert len(history) == 1
+    assert pipeline.stored_titles == ["Project Hail Mary"]
+    assert len(pipeline.history()) == 1
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING and r.name == assets.__name__]
+    assert warnings == ["No contributors found for 'The Way of Kings'. Skipping work creation."]
 
 
 def test_a_missing_file_raises_before_any_scout_or_database_work(raw_dir):
