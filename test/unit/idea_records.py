@@ -69,6 +69,8 @@ def search(
     web: tuple[int, ...] = (1, 1, 0),
     started: int | None = None,
     ended: int | None = None,
+    critic: dict[str, Any] | None = None,
+    noted_more: dict[str, Any] | None = None,
 ) -> ToolCall:
     """One call of ``find_books``: what was passed, what came back, what it noted, and whom code asked.
 
@@ -87,12 +89,15 @@ def search(
         web: How many books the web named for each idea.
         started: When the call began, for the order of calls.
         ended: When it ended.
+        critic: What the Critic's step did (`Record.critic`), and a Critic among the helpers; none without the step.
+        noted_more: More of the record, laid over what goes with the rest (``scouts``, ``hardcover``, ``late``...).
     """
     passed = [avoid] if isinstance(avoid, str) else list(avoid)
     held_to = tuple(dict.fromkeys([*passed, *refused])) if held_to is None else held_to
     thought = {"asked_for": list(asked_for), "avoid": list(refused), "recent": recent, "ideas": list(ideas)}
     helpers = [HelperCall("Analyst", MODEL, thought if ideas else None, None if ideas else "failed", 1.8)]
     helpers += [HelperCall("Explorer", MODEL, {"books": [{}] * n}, None, 2.0) for n in web] if ideas else []
+    helpers += [HelperCall("Critic", MODEL, {"books": [], "best_first": []}, None, 1.4)] if critic is not None else []
     by_idea: dict[int, list[dict]] = {}
     for near in nearest:
         by_idea.setdefault(near["idea"], []).append({key: value for key, value in near.items() if key != "idea"})
@@ -118,10 +123,14 @@ def search(
         "books": {
             "presented": len(books),
             "in_reserve": len(reserve),
-            "from_web_alone": sum(row.get("from") == "the web" for row in given),
+            "from_web_alone": sum("our catalog" not in str(row.get("from")) for row in given),
         },
         "reader_left": False,
+        **({"critic": critic} if critic is not None else {}),
+        **(noted_more or {}),
     }
+    if critic is not None:
+        record["seconds"]["critic"] = 1.4
     return ToolCall(
         agent="Librarian",
         name="find_books",

@@ -1,0 +1,54 @@
+# The candidate of the scouts' comparison (GH #360, ADR-133): ideas-critic.toml, its base (run that one with --role
+# base), and Hardcover and Open Library are searched for every idea beside the web (CHAT_FINDING_SCOUTS, ADR-131). A run
+# refuses to start without HARDCOVER_API_KEY and OPEN_LIBRARY_CONTACT in the environment (config.require_scout_access).
+# The switch must stay off in production until Hardcover's credit line exists; measuring it here shows no reader anything.
+name = "ideas-critic-scouts"
+backend = "adk"
+repeats = 3
+# One case at a time, on both sides: two searches at once exceed Hardcover's limit (60 requests a minute, ADR-124).
+workers = 1
+# The scouts' comparison runs nine cases (tags new_release, precise and scouts), $3.77 a side by the estimate; the book
+# sources charge nothing. Room for a turn in three that searches twice (key_facts.md).
+max_usd = 5.0
+# A turn still running after this long is cancelled and recorded as timed out.
+turn_timeout_seconds = 300
+
+[models]
+librarian = "gemini-3.5-flash-lite"
+# Of today's chat. The mesh still builds this Analyst, and nobody calls it with CHAT_IDEAS on.
+analyst = "gemini-3.1-flash-lite"
+critic = "gemini-3.1-flash-lite"
+# The Explorer's, for a question about one named book, and the web requests' behind find_books.
+explorer = "gemini-3.5-flash-lite"
+
+[settings]
+# ADK's ceiling on model calls per run (RunConfig.max_llm_calls, read from this variable
+# whenever a run starts; ADK's own default is 500). Prod does not set it. Each nested
+# AgentTool run gets its own count against the same ceiling, so one turn can make up to
+# 60 calls in the Librarian plus 60 in each sub-agent call. The calls behind find_books are not
+# ADK's: two searches a turn are the most, of five calls each with the Critic.
+ADK_MAX_LLM_CALLS = "60"
+# The fast pass's web fallback (a grounded search plus an extraction call, made directly with
+# genai, outside any ADK span) when every catalog scout misses. Prod runs it on; the eval pins
+# it off so the measured cost stays traced. Where prod has it on, a book the catalog lacks
+# reaches prod's Librarian by the web and the eval's by nothing (ADR-095). find_books never uses it, in
+# production either (ADR-124), so this side loses nothing by it.
+WEB_FALLBACK_MODE = "off"
+# On in production, by the repo Variable (ADR-103, ADR-108). With CHAT_IDEAS on it changes nothing: the new
+# Analyst always reads the profile.
+CHAT_READER_PROFILE = "on"
+# On in production since 2026-12-29 (ADR-118). The search by ideas leaves later volumes out by itself; this keeps the
+# presenting tool the same on both sides.
+CHAT_SERIES_ORDER = "on"
+# Off in production until the owner decides (ADR-124, GH #360).
+CHAT_IDEAS = "on"
+# The model that thinks up the ideas: the owner's choice after the trial of 2026-12-28, and what the app
+# takes when nothing is set (ideas/analyst.MODELS). Said here so that the run records it.
+ANALYST_IDEAS_MODEL = "gemini-3.5-flash-lite"
+# Off in production until the owner decides (ADR-130). The Librarian then holds no Critic of its own.
+CHAT_CYCLE_CRITIC = "on"
+# The Critic's model: what the app takes when nothing is set (ideas/critic.MODELS), and what its two trials ran on
+# (GH #360, 2026-12-29). Said here so that the run records it.
+CRITIC_IDEAS_MODEL = "gemini-3.5-flash-lite"
+# Off in production, and must stay so until the app shows a credit line for Hardcover (ADR-131).
+CHAT_FINDING_SCOUTS = "on"

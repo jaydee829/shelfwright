@@ -1276,7 +1276,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 - **The web is searched for every idea**, whatever the catalog holds (the owner, 2026-12-28, PR #359). `met` only
   decides whether the nearest books are named.
 - **The Critic as a step** (ADR-130, GH #360): `CHAT_CYCLE_CRITIC=on`, which counts only with `CHAT_IDEAS` on
-  (`switches.cycle_critic_on()`). Off by default, not deployed, unknown to the eval. `ideas/critic.py` has the text, the
+  (`switches.cycle_critic_on()`). Off by default, not deployed; the eval measures it (ADR-133). `ideas/critic.py` has the text, the
   call and what counts of the answer (`judge`); model `CRITIC_IDEAS_MODEL`, or `gemini-3.5-flash-lite`; seven seconds on
   top of a search's 25 (`Limits.critic`). The Librarian then holds no Critic.
   - **Five reasons to leave a book out, and no others** (the owner). "Unfamiliar", "unlike their books" and "not in our
@@ -1317,15 +1317,9 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
     in the line with the switch off.
   - **Open Library:** the finding queries' own timeouts and slow answers do not pause it for the imports
     (`OpenLibraryScout(pause_when_slow=False)`); their refusals and 429s do.
-  - **For the eval** (after PR #367; the eval does not know the switch): the setting `CHAT_FINDING_SCOUTS` among its known
-    settings, with `CHAT_IDEAS` (and `CHAT_CYCLE_CRITIC` for the whole cycle); `HARDCOVER_API_KEY` present and
-    `OPEN_LIBRARY_CONTACT` set, as in production, or the scouts are `not_asked` / paced at one a second; a configuration of
-    the slice-1 ideas configuration with `CHAT_FINDING_SCOUTS=on`; cases for new releases ("new fantasy this month") and for
-    true stories; counts from the record above: the share of ideas whose kept find came from each source (`kept_from`), the
-    share of new-release turns whose outside books are of the right year (the design's "finds of the right year that fit"),
-    how often the Analyst gave words (`words`), each source's `late`/`failed`/`not_asked`, Hardcover's refused requests
-    by scouts and look-ups (`hardcover`), and seconds per turn. Hardcover and
-    Open Library cost nothing per request; the requests are counted in the record, not metered.
+  - **For the eval**: it knows the switch since ADR-133 (`evals/configs/ideas-critic-scouts.toml`); see "Measuring the
+    Critic's step and the finding scouts" below. Hardcover and Open Library cost nothing per request; their requests are
+    counted from the record, not metered.
 - **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
 - **What the reader refuses and asks for** (`ideas/phrases.py`): a book that a name shows to have what is refused is
   left out; a book not known to have what was asked for is no good match and may be among the nearest, with
@@ -1424,8 +1418,9 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
     start when the place is gone. The number of searches is read from the line `core/search_log.py` writes.
   - A check of what the Librarian does reads `avoid`, never `to_avoid`: code repairs the second.
   - No row calls a book from outside the catalog better or worse.
-- **Before it**: if the Critic becomes a fixed step first (#360), the same steps measure both. The base has to be what
-  production runs on that day: compare `series-order.toml` with the switches in `deploy.yml` and the repo Variables first.
+- **Before it**: the Critic became a fixed step first (#360), so the comparison the owner pays for is the whole cycle
+  against production: the steps are in the next section, "Measuring the Critic's step and the finding scouts". The steps
+  below are kept for the record of how `ideas.toml` alone would be run; its first look was run on 2026-12-29 (GH #347).
 - **Run both sides before New Year, or both after it.** Two cases ask for books of "this year" and "the last few months".
 - **Start every command from the main checkout, with this merged.** The virtual environment belongs to it, so a command
   started in a worktree can run the main checkout's code.
@@ -1499,8 +1494,115 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 - **Cost and time will read worse; that is known.** What to weigh is the line under the table. A percentage of cost is no
   mark: with one setup on both sides it rose by more than 5% in 35 of 100 resampled comparisons.
 - ADR-127 has the table of what each row can never show.
-- **The eval does not measure the Critic step yet** (`CHAT_CYCLE_CRITIC`, ADR-130): it only refuses the switch and
-  `CRITIC_IDEAS_MODEL` when set around a run, and records them as `env.*`. Its measures and a configuration are the follow-up.
+- **The Critic's step and the finding scouts** are measured since ADR-133: the next section has their plan, which takes the
+  place of the steps above for the main comparison.
+
+
+## Measuring the Critic's step and the finding scouts (ADR-133, GH #360)
+- **What there is**: `evals/configs/ideas-critic.toml` (`ideas.toml` plus `CHAT_CYCLE_CRITIC` and `CRITIC_IDEAS_MODEL`),
+  the candidate of the main comparison, whose base stays `series-order.toml` (what production runs); and
+  `evals/configs/ideas-critic-scouts.toml` (that plus `CHAT_FINDING_SCOUTS`), the candidate of the scouts' comparison,
+  whose base is `ideas-critic.toml`. One case at a time on every side. The report's sections "The Critic's step" and
+  "The finding scouts" (`evals/ideas_report.py`), shown for each side by `compare`. Eight cases in `evals/cases/critic.toml`:
+  five tagged `critic_step`, three `scouts` (`evals/cases/README.md`). The 22 cases tagged `ideas` are unchanged: a test
+  holds their case-set hash.
+- **Rules to keep**:
+  - `CHAT_FINDING_SCOUTS` is a known setting, recorded as `env.CHAT_FINDING_SCOUTS` and refused when set only around a run,
+    like the other switches. A configuration may set it only with `CHAT_IDEAS` and `CHAT_CYCLE_CRITIC` on (ADR-131's
+    condition); `CHAT_CYCLE_CRITIC` only with `CHAT_IDEAS` and with `CRITIC_IDEAS_MODEL` named.
+  - A run of the scouts refuses to start, before any estimate, without `HARDCOVER_API_KEY` or `OPEN_LIBRARY_CONTACT`
+    (`config.require_scout_access`, presence only). The run records `scout_access.<NAME>` as `set` or `(unset)`, never a
+    value. Neither may ever be a known setting: `env.<NAME>` records values.
+  - The Critic's call is charged from its usage row like the Analyst's and the web's (`helper_calls`); without a row at
+    `HELPER_TOKENS["Critic"]`, 3,400 tokens in and 670 out (ADR-130's calculation; its trials answered for 0.18 cents a
+    call, below that). The Analyst with search words is charged by its row too.
+  - `--cases a,b,c` selects every case carrying any of the tags, each once; a tag that matches no case is refused.
+- **The estimate a step** (dearest model `gemini-3.5-flash-lite`, $0.30 in and $2.50 out a million tokens): a recommending
+  step of `ideas.toml` is $0.11122; the Critic adds (3,400 × 0.30 + 670 × 2.50) / 10^6 = $0.00269, so $0.11391; the
+  scouts add the Analyst's words, (250 × 0.30 + 60 × 2.50) / 10^6 = $0.000225, so $0.11414. Base: $0.0486. A talking step
+  is $0.00345 everywhere. Hardcover and Open Library charge nothing.
+- **What it costs** (the suite's estimate; arithmetic in ADR-133):
+
+  | Run | Cases (messages, recommending) | Repeats | Estimate |
+  |---|---|---|---|
+  | First look of the candidate (`ideas_look`) | 4 (6, 6) | 1 | 6 × 0.11391 = **$0.68** |
+  | Base, `series-order.toml` on `ideas` | 22 (30, 29) | 3 | 3 × (29 × 0.0486 + 0.00345) = **$4.24** |
+  | Candidate, `ideas-critic.toml` on `ideas` | 22 (30, 29) | 3 | 3 × (29 × 0.11391 + 0.00345) = **$9.92** |
+  | **The main comparison in all** | | | **$14.84** of the owner's $15 |
+  | The Critic's own cases (`critic_step`), candidate only, a run of its own | 5 (5, 5) | 1 | 5 × 0.11391 = **$0.57** |
+  | First look of the scouts (`scouts`) | 3 (3, 3) | 1 | 3 × 0.11414 = **$0.34** |
+  | Scouts' base, `ideas-critic.toml` on `new_release,precise,scouts` | 9 (11, 11) | 3 | 3 × 11 × 0.11391 = **$3.76** |
+  | Scouts' candidate, `ideas-critic-scouts.toml` on the same | 9 (11, 11) | 3 | 3 × 11 × 0.11414 = **$3.77** |
+  | **The scouts' comparison in all** | | | **$7.87** |
+
+  At December's measured costs less: the first look of #347 cost $0.57 for $0.67 estimated; the Critic's trials 0.18
+  cents a call. No turn of the estimate searches twice; one that does costs about 10 cents more.
+- **Run both sides before New Year, or both after it.** Two cases ask for books of "this year" and "the last few months".
+- **Start every command from the main checkout, with this merged**, on the template `eval_base_20261229`. Every command as
+  `uv run librarian-eval`, one at a time. Each starred one is paid and needs the owner's go-ahead.
+
+**The main comparison: what production runs against the whole cycle**
+  1. `cases check`, `git status --short` (must print nothing), `git rev-parse --short HEAD`. No switch of the chat is in
+     the environment or `.env`. `series-order.toml` holds the switches of `deploy.yml` and the repo Variables.
+  2. \* **The first look of the candidate, $0.68** (a run of its own, no side). For a firm cap of $1.20 run it from a copy
+     outside the repository: `cp evals/configs/ideas-critic.toml ~/.shelfwright-eval/critic-look.toml`, change its line
+     `max_usd = 10.0` to `max_usd = 1.2`, then `run --config ~/.shelfwright-eval/critic-look.toml --cases ideas_look --repeats 1
+     --comparison critic-look-1 --template eval_base_20261229`.
+  3. `report <run id>`, and read all six conversations in MLflow, the Critic's answers among the helpers of each search.
+     **Go on when:**
+     - `find_books` was called in every recommending step, and no search fell back on today's;
+     - the measured cost is not far above the estimate, and **nothing is charged at an assumed size** ("Helper calls
+       charged at an assumed cost" is absent);
+     - the usage lines of the terminal name no model;
+     - no part is late or failed in more than one search, **the Critic included** ("Searches in which it was late /
+       failed"), and no new book came without a genre;
+     - **no answer of the Critic wanted every book out more than rarely**: at most one of the look's searches;
+     - "such finds that the answer does not name and the Critic did not leave out" is 0;
+     - the books the Critic left out as "it has what the reader refuses" have it, by its `check` in the record; the books
+       listed under "may tell of what the reader refuses" are free of it when you read what the pages say;
+     - `earlier_limits_handed_on` passes;
+     - **it cost $0.69 at most.** Then the candidate fits under its cap of $10 (a repeat is 4.84 looks). If it cost more, ask
+       the owner for a higher cap before step 5: 14.5 times what the look cost, rounded up; then base and candidate pass
+       his $15 a comparison, and that has to be said in the same question.
+     Stop here for a fault, never for a result. After any change: look again.
+  4. \* **The base, $4.24**: `run --config evals/configs/series-order.toml --cases ideas --comparison critic-1 --role base
+     --template eval_base_20261229`. **`--role base` is needed.**
+  5. \* **The candidate, $9.92**: `run --config evals/configs/ideas-critic.toml --cases ideas --comparison critic-1 --template
+     eval_base_20261229`. If it stops for its cap after one or two repeats, what it ran is paid for.
+  6. `report <a side's run ids>` for each side and `compare --comparison critic-1`. The sides must differ in
+     `settings.CHAT_IDEAS`, `settings.ANALYST_IDEAS_MODEL`, `settings.CHAT_CYCLE_CRITIC`, `settings.CRITIC_IDEAS_MODEL`, the
+     four `env.` lines of the same names and the configuration's name, nothing else (`scout_access.*` equal). Keep it to
+     yourself until step 8 is done.
+  7. `judge <the six run ids>` (the owner's Claude sign-in, no dollars), then `compare` again.
+  8. The owner: `pairs --comparison critic-1`, ten pairs, before he reads the report. Then `pairs --comparison critic-1
+     --result`. What the Critic wrote for a book reaches him only in the Librarian's own words.
+  9. The owner, for the judge: `label <run ids> --rubric justification_supported`, then `agreement`.
+  10. \* Optional, **$0.57**, its own approval (with it the main comparison would pass $15): `run --config
+      evals/configs/ideas-critic.toml --cases critic_step --repeats 1 --comparison critic-step-look-1 --template
+      eval_base_20261229`, and read "The Critic's step" and the five conversations.
+- **The marks for switching it on** are ADR-127's (section "Measuring the search by ideas"), read on `critic-1`, and these
+  the owner still has to set **before the run**:
+  - the mark for `books_fit_their_idea`: **recommended** as before, better than the base and 30% or more;
+  - **the time mark**: the design's "average turn under 14 s" is already missed without the Critic (the first look's reply
+    took 18 s on average; the Critic adds 1.4 s for a usual set, 3.0 s at most in its trials). **Recommended:** the median
+    turn of `seconds_per_step` at most 22 s, and no turn over 60;
+  - the ten pairs: six of ten for the new side, as the design has it (with no preference at all, six or more happen in 38
+    of 100 tries: read the pairs, not only the count).
+  None of the Critic's counts is a mark: more books left out is not better or worse.
+- **The scouts' comparison** comes after the main one, if the Critic's cycle is to be switched on; its base is that cycle.
+  The switch must stay off for readers until Hardcover's credit line exists; an eval run shows no reader anything.
+  1. `HARDCOVER_API_KEY` and `OPEN_LIBRARY_CONTACT` set (the run refuses otherwise, naming what is missing).
+  2. \* **First look, $0.34**: `run --config evals/configs/ideas-critic-scouts.toml --cases scouts --repeats 1 --comparison
+     scouts-look-1 --template eval_base_20261229`. **Go on when:** every source was asked for most ideas, and late or
+     failed in no more than one search; Hardcover's requests by the look-ups were refused (429) none or once; the Analyst
+     gave search words for most ideas (else read why); nothing is charged at an assumed size; the untold finds are 0.
+  3. \* **Base, $3.76**: `run --config evals/configs/ideas-critic.toml --cases new_release,precise,scouts --comparison scouts-1
+     --role base --template eval_base_20261229`.
+  4. \* **Candidate, $3.77**: the same with `evals/configs/ideas-critic-scouts.toml` and without `--role base`.
+  5. `compare --comparison scouts-1`: the sides differ in `settings.CHAT_FINDING_SCOUTS`, `env.CHAT_FINDING_SCOUTS` and the
+     name. Read "The finding scouts" of the candidate. Nothing that must not get worse may read worse; `books_from_outside`,
+     `right_year_asked` and `new_books_are_new` are levels (five cases ask for new books). No share of finds by source is a
+     mark (`docs/purpose.md`).
 
 
 ## Security Guidelines

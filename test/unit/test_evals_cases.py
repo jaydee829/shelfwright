@@ -432,8 +432,9 @@ def test_whoever_looks_for_books_may_use_any_tool_that_finds_them_and_none_where
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    assert len(cases) == 72
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 89
+    # 72 and 89 before the eight cases of GH #360 (`critic_step`, `scouts`), which run apart from the comparisons before.
+    assert len(cases) == 80
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 97
     generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
@@ -700,6 +701,8 @@ _RATED_LOW = {
             "holdout-three-unread-book-club-romantasy",
             "rated-low-what-next",
             "rated-low-three-for-the-weekend",
+            # GH #360: a request for magic, which this reader's low-rated kind is full of (`critic_step`).
+            "critic-low-rated-kind-invited",
         },
         _ROMANCE_GENRES,
         _ROMANCE_TROPES,
@@ -729,7 +732,7 @@ def test_the_rated_low_readers_ask_open_requests_whose_picks_must_not_be_the_kin
     rated_low = {c.id: c for c in cases if "rated_low" in c.tags}
 
     assert set(rated_low) == {case_id for ids, _, _ in _RATED_LOW.values() for case_id in ids}
-    assert len(rated_low) == 7
+    assert len(rated_low) == 8
     for reader, (ids, genres, tropes) in _RATED_LOW.items():
         # Every case of this reader carries the check, and no other reader's does.
         assert {c.id for c in cases if c.reader == reader} == ids
@@ -827,7 +830,8 @@ def test_the_genre_search_comparison_can_show_a_gain_on_the_shipped_cases() -> N
         after = {case_id: [1.0, 0.0, 0.0] if n < rising else [0.0] * 3 for n, case_id in enumerate(row)}
         return _reading(paired_difference(base, after), HIGHER)
 
-    cases = [c for c in _shipped_cases() if "precise" not in c.tags]
+    # The cases of GH #347 and GH #360 run in other comparisons.
+    cases = [c for c in _shipped_cases() if not {"precise", "critic_step", "scouts"} & set(c.tags)]
     picks = {c.id: step.expect.picks for c in cases for step in c.steps if step.expect and step.expect.picks}
     wanted = sorted(i for i, p in picks.items() if p.must_have_genres)
     checked = sorted(

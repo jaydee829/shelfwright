@@ -547,6 +547,8 @@ def test_the_record_counts_what_it_did_and_what_a_cautious_critic_loses_first() 
         "overruled": 1,
         "threw_out_all": False,
         "moved": 2,
+        "not_judged": 1,  # a3: the answer did not judge it
+        "finds_left_out": 1,
     }
     assert critic.counts(picks, None, IDEAS) == {"books": 5, "kept": 0, "unchecked": 5}
 

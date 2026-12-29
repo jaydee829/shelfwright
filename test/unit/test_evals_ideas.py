@@ -348,8 +348,9 @@ def test_what_the_web_says_of_a_shown_book_is_listed_to_be_read() -> None:
 
     text = "\n".join(ideas_markdown([done], {done.case_id: limits}))
 
-    assert "Shown books whose web pages may tell of what the reader refuses" in text
-    pages = text[text.index("web pages may tell of") :].split("description denies")[0]
+    assert "Shown books whose web pages (or, with the finding scouts, Hardcover's description" in text
+    assert "may tell of what the reader refuses" in text
+    pages = text[text.index("may tell of what the reader refuses") :].split("description denies")[0]
     assert f"- {done.case_id}, step 1, Title a: 'love story' in \"{said}\"" in pages and "Title b" not in pages
     not_shown = record(step(1, tool_calls=(ran,), picks=(pick("b"),)))
     assert "may tell of" not in "\n".join(ideas_markdown([not_shown], {done.case_id: limits}))
@@ -812,13 +813,13 @@ def test_the_report_says_what_the_searches_did_and_nothing_without_one() -> None
         "| Ideas beyond the profile, by the search's own count | 2 of 3 (67%) |",
         "| Web: ideas it was asked for | 3 of 3 (100%) |",
         "| Web: ideas it named a book for | 2 of 3 (67%) |",
-        "| Web: titles named / looked up | 4 / 4 |",
-        "| Web: ideas with a book that may be offered (new to our catalog / known) | 1 of 3 (33%) (0 / 1) |",
-        "| Web: such books that the answer does not name (should be 0) | 0 |",
-        "| Web: new books that came without a genre | 1 |",
+        "| Web: titles named / titles looked up, of every source's | 4 / 4 |",
+        "| Outside our catalog: ideas with a find that may be offered (new to our catalog / known) | 1 of 3 (33%) (0 / 1) |",
+        "| Outside our catalog: such finds that the answer does not name and the Critic did not leave out (should be 0) | 0 |",
+        "| Outside our catalog: new books that came without a genre | 1 |",
         "| One look-up | 2.0 | 3.0 | 2 |",
-        "| Web: why the others fell | not found 2, already read 1 |",
-        "| Books that only the web found: handed over / shown to a reader | 1 / 1 |",
+        "| Outside our catalog: why the other finds fell | not found 2, already read 1 |",
+        "| Books found only outside our catalog: handed over / shown to a reader | 1 / 1 |",
         "| Refusals the Analyst dropped and code put back | 1 |",
         "| Parts that were late | web 1, look up 1 |",
         "| Parts that failed | catalog 1 |",

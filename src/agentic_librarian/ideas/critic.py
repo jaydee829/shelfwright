@@ -320,6 +320,8 @@ class Judgement:
         says: Its sentence for the reader, of those that have one.
         overruled: How often it wanted to leave a book out for a reason that does not count.
         threw_out_all: Whether it wanted every book out. Then only what is refused counts.
+        not_judged: The books its answer did not judge. They are unchecked for that, and not for a reason that did
+            not count.
     """
 
     left_out: Mapping[UUID, Reason] = field(default_factory=dict)
@@ -327,6 +329,7 @@ class Judgement:
     says: Mapping[UUID, str] = field(default_factory=dict, repr=False)
     overruled: int = 0
     threw_out_all: bool = False
+    not_judged: int = 0
 
 
 def judge(answer: Verdicts, request: CriticRequest) -> Judgement:
@@ -382,6 +385,7 @@ def judge(answer: Verdicts, request: CriticRequest) -> Judgement:
         },
         overruled=sum(word != KEEP and label not in out for label, word in words.items()),
         threw_out_all=threw_out_all,
+        not_judged=len(books) - len(judged),
     )
 
 
@@ -447,7 +451,10 @@ def counts(picks: Sequence[Pick], judgement: Judgement | None, ideas: Sequence[F
 
     ``overruled`` are the reasons that did not count, ``threw_out_all`` that it wanted every book out, ``moved`` the kept
     books that stand elsewhere within their idea than in code's order. That it leaves out what the web found, or the
-    stretch, is counted by itself: those are the books that a cautious Critic would lose first.
+    stretch, is counted by itself: those are the books that a cautious Critic would lose first. For the eval (ADR-133):
+    ``not_judged`` are the unchecked books that its answer did not judge, and ``finds_left_out`` the books found
+    outside the catalog search or by it as well that it left out, so that a find it left out is not taken for one that
+    was paid for and never told.
     """
     if judgement is None:
         return {"books": len(picks), "kept": 0, "unchecked": len(picks)}
@@ -466,4 +473,6 @@ def counts(picks: Sequence[Pick], judgement: Judgement | None, ideas: Sequence[F
         "overruled": judgement.overruled,
         "threw_out_all": judgement.threw_out_all,
         "moved": sum(a.book.work_id != b.book.work_id for a, b in zip(before, after, strict=True)),
+        "not_judged": judgement.not_judged,
+        "finds_left_out": sum(pick.find is not None for pick in out),
     }

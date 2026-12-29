@@ -146,6 +146,7 @@ def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
         "CHAT_SERIES_ORDER",
         "CHAT_IDEAS",
         "CHAT_CYCLE_CRITIC",
+        "CHAT_FINDING_SCOUTS",
     }
     # A switch a run refuses when stray must also be one a configuration may set and a run records.
     assert set(CHAT_SWITCHES) <= set(suite.AMBIENT_SETTINGS)
@@ -407,6 +408,8 @@ def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) 
         "genre-search.toml",
         "series-order.toml",
         "ideas.toml",
+        "ideas-critic.toml",
+        "ideas-critic-scouts.toml",
     }
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
@@ -866,12 +869,18 @@ _COMPARED_WITH = {
     "genre-search.toml": "reader-profile.toml",
     "series-order.toml": "reader-profile.toml",
     "ideas.toml": "series-order.toml",
+    # The candidate of the main comparison is the whole cycle against production; this is what it adds to the ideas
+    # (GH #360). The scouts' own comparison has the Critic's cycle for its base.
+    "ideas-critic.toml": "ideas.toml",
+    "ideas-critic-scouts.toml": "ideas-critic.toml",
 }
 # The model that thinks up the ideas is part of the switch: nobody asks it without (GH #347).
 # And the two of that comparison run one case at a time, which the series rule's own, now done, did not.
 _ONE_CHANGE = {
     "ideas.toml": ["settings.ANALYST_IDEAS_MODEL", "settings.CHAT_IDEAS"],
     "series-order.toml": ["settings.CHAT_SERIES_ORDER", "workers"],
+    "ideas-critic.toml": ["settings.CHAT_CYCLE_CRITIC", "settings.CRITIC_IDEAS_MODEL"],
+    "ideas-critic-scouts.toml": ["settings.CHAT_FINDING_SCOUTS"],
 }
 
 
@@ -892,6 +901,8 @@ def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
         "genre-search.toml",
         "series-order.toml",
         "ideas.toml",
+        "ideas-critic.toml",
+        "ideas-critic-scouts.toml",
     }
     for path in candidates:
         candidate, base = load_config(path), load_config(CONFIGS_DIR / _COMPARED_WITH.get(path.name, "baseline.toml"))
@@ -936,9 +947,9 @@ def test_a_candidate_costs_and_caps_what_its_base_does(name: str, base: str) -> 
     assert candidate.models == baseline.models and candidate.max_usd == baseline.max_usd
     assert candidate.max_usd == 9.0
     assert estimate_usd(cases, candidate, prices) == estimate_usd(cases, baseline, prices)
-    # Since the cases of GH #347 a full run of three repeats is over the owner's cap for one run ($10.13), so
-    # `run` refuses it. Two fit. Every comparison since runs the cases of its tag.
-    assert estimate_usd(cases, candidate, prices) == pytest.approx(10.13, abs=0.005)
+    # Since the cases of GH #347 a full run of three repeats is over the owner's cap for one run ($10.13; $11.30 with the
+    # eight of GH #360), so `run` refuses it. Two fit. Every comparison since runs the cases of its tag.
+    assert estimate_usd(cases, candidate, prices) == pytest.approx(11.30, abs=0.005)
     twice = candidate.model_copy(update={"repeats": 2})
     assert estimate_usd(cases, twice, prices) < min(candidate.max_usd, COMPARISON_CAP_USD)
 
@@ -996,3 +1007,160 @@ def test_the_baseline_leaves_both_chat_switches_unset() -> None:
     assert "CHAT_INTERACTIONS_API" not in settings
     assert "CHAT_READER_PROFILE" not in settings and "CHAT_GENRE_SEARCH" not in settings
     assert "CHAT_SERIES_ORDER" not in settings
+
+
+# --- the Critic's step and the finding scouts (GH #360) ------------------------------------------------------------------
+
+_IDEAS = {"CHAT_IDEAS": "on", "ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite"}
+_CRITIC = {**_IDEAS, "CHAT_CYCLE_CRITIC": "on", "CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"}
+_SCOUTS = {**_CRITIC, "CHAT_FINDING_SCOUTS": "on"}
+
+
+def test_the_finding_scouts_switch_is_known_recorded_and_refused_when_set_around_the_run() -> None:
+    from agentic_librarian.agents import switches
+    from agentic_librarian.evals.config import CHAT_SWITCHES, KNOWN_SETTINGS, refuse_stray_switches
+    from agentic_librarian.evals.constants import AMBIENT_SETTINGS
+
+    assert switches.FINDING_SCOUTS_SETTING in CHAT_SWITCHES and switches.FINDING_SCOUTS_SETTING in AMBIENT_SETTINGS
+    assert switches.FINDING_SCOUTS_SETTING in KNOWN_SETTINGS
+    with pytest.raises(EvalInputError, match="CHAT_FINDING_SCOUTS is set in the environment") as raised:
+        refuse_stray_switches(_config(), {"CHAT_FINDING_SCOUTS": "stray-value-913"})
+    assert "stray-value-913" not in str(raised.value)
+    refuse_stray_switches(_config(settings=_SCOUTS), {"CHAT_FINDING_SCOUTS": "anything"})
+
+
+def test_what_the_scouts_need_is_never_a_recorded_setting() -> None:
+    """``env.<NAME>`` records a setting's value: a key or a contact address must never be among them."""
+    from agentic_librarian.evals.config import KNOWN_SETTINGS, SCOUT_ACCESS
+    from agentic_librarian.evals.constants import AMBIENT_SETTINGS
+
+    assert set(SCOUT_ACCESS) == {"HARDCOVER_API_KEY", "OPEN_LIBRARY_CONTACT"}
+    assert not set(SCOUT_ACCESS) & (set(AMBIENT_SETTINGS) | KNOWN_SETTINGS)
+
+
+def test_the_critics_step_and_the_scouts_load_only_where_the_chat_would_use_them() -> None:
+    model = {"CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"}
+    with pytest.raises(EvalInputError, match="CHAT_CYCLE_CRITIC has no effect without CHAT_IDEAS"):
+        _config(settings={"CHAT_CYCLE_CRITIC": "on", **model})
+    with pytest.raises(EvalInputError, match="CRITIC_IDEAS_MODEL in the same configuration"):
+        _config(settings={**_IDEAS, "CHAT_CYCLE_CRITIC": "on"})
+    with pytest.raises(EvalInputError, match="CRITIC_IDEAS_MODEL needs CHAT_CYCLE_CRITIC"):
+        _config(settings={**_IDEAS, **model})
+    with pytest.raises(EvalInputError, match="CRITIC_IDEAS_MODEL needs CHAT_CYCLE_CRITIC"):
+        _config(settings={**_IDEAS, "CHAT_CYCLE_CRITIC": "off", **model})
+    with pytest.raises(EvalInputError, match="CHAT_FINDING_SCOUTS has no effect without CHAT_IDEAS"):
+        _config(settings={"CHAT_FINDING_SCOUTS": "on"})
+    # ADR-131: the sources' requests carry no refusals, so the switch goes on only with the Critic.
+    with pytest.raises(EvalInputError, match="CHAT_FINDING_SCOUTS needs CHAT_CYCLE_CRITIC"):
+        _config(settings={**_IDEAS, "CHAT_FINDING_SCOUTS": "on"})
+    assert _config(settings=_CRITIC).settings["CHAT_CYCLE_CRITIC"] == "on"
+    assert _config(settings=_SCOUTS).settings["CHAT_FINDING_SCOUTS"] == "on"
+    # Off is no change, and may be written down.
+    assert _config(settings={**_IDEAS, "CHAT_FINDING_SCOUTS": "off"}).settings["CHAT_FINDING_SCOUTS"] == "off"
+
+
+@pytest.mark.parametrize(
+    ("environ", "missing"),
+    [
+        ({}, ["HARDCOVER_API_KEY", "OPEN_LIBRARY_CONTACT"]),
+        ({"HARDCOVER_API_KEY": "secret-key-77"}, ["OPEN_LIBRARY_CONTACT"]),
+        ({"OPEN_LIBRARY_CONTACT": "someone@example.invalid"}, ["HARDCOVER_API_KEY"]),
+        ({"HARDCOVER_API_KEY": "  ", "OPEN_LIBRARY_CONTACT": "someone@example.invalid"}, ["HARDCOVER_API_KEY"]),
+        ({"HARDCOVER_API_KEY": "secret-key-77", "OPEN_LIBRARY_CONTACT": "someone@example.invalid"}, []),
+    ],
+)
+def test_a_run_of_the_scouts_refuses_to_start_without_their_key_and_contact(environ, missing) -> None:
+    """Without them every Hardcover scout is `not_asked` and Open Library's queries take a second each of the imports'
+    pace (ADR-131): the run would measure scouts that production does not have. Presence only; no value is printed."""
+    from agentic_librarian.evals.config import require_scout_access
+
+    if not missing:
+        require_scout_access(_config(settings=_SCOUTS), environ)
+        return
+    with pytest.raises(EvalInputError) as raised:
+        require_scout_access(_config(settings=_SCOUTS), environ)
+    message = str(raised.value)
+    assert all(name in message for name in missing)
+    assert not {"HARDCOVER_API_KEY", "OPEN_LIBRARY_CONTACT"} - set(missing) & set(message.split())
+    assert "secret-key-77" not in message and "someone@example.invalid" not in message
+    # Without the switch nothing is asked of the environment.
+    require_scout_access(_config(settings=_CRITIC), {})
+    require_scout_access(_config(), {})
+
+
+def test_the_critic_is_estimated_at_its_measured_size_and_the_scouts_add_the_analysts_words() -> None:
+    """ADR-130's calculation for a usual set of ten books: 3,400 tokens in and 670 out. The Analyst's instruction with
+    search words is about 935 characters longer, and its answer a few words an idea."""
+    from agentic_librarian.evals.config import ANALYST_WORDS_TOKENS, CRITIC_AGENT_NAME
+
+    assert CRITIC_AGENT_NAME == "Critic" and HELPER_TOKENS[CRITIC_AGENT_NAME] == (3_400, 670)
+    assert ANALYST_WORDS_TOKENS == (250, 60)
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    ideas, critic, scouts = (
+        load_config(CONFIGS_DIR / f"{n}.toml") for n in ("ideas", "ideas-critic", "ideas-critic-scouts")
+    )
+    asking = Step.model_validate({"say": "What next?", "expect": {"move": "recommend"}})
+    talking = Step.model_validate({"say": "Thanks!", "expect": {"move": "answer"}})
+    lite = prices.price_of("gemini-3.5-flash-lite")
+
+    def at_lite(tokens: tuple[int, int]) -> float:
+        return (tokens[0] * lite.input_per_million_usd + tokens[1] * lite.output_per_million_usd) / 1e6
+
+    with_ideas = step_estimate_usd(asking, ideas, prices)
+    assert step_estimate_usd(asking, critic, prices) == pytest.approx(with_ideas + at_lite((3_400, 670)))
+    assert at_lite((3_400, 670)) == pytest.approx(0.0027, abs=0.00005)
+    assert step_estimate_usd(asking, scouts, prices) == pytest.approx(
+        with_ideas + at_lite((3_400, 670)) + at_lite((250, 60))
+    )
+    assert step_estimate_usd(talking, scouts, prices) == step_estimate_usd(talking, ideas, prices)
+    # A Critic's model without a price stops the run, as the Analyst's does.
+    nameless = critic.model_copy(update={"settings": {**critic.settings, "CRITIC_IDEAS_MODEL": "big"}})
+    with pytest.raises(MissingPriceError, match="big"):
+        step_estimate_usd(asking, nameless, prices)
+
+
+def test_the_two_new_configurations_change_one_thing_each_and_run_one_case_at_a_time() -> None:
+    ideas, critic, scouts = (
+        load_config(CONFIGS_DIR / f"{n}.toml") for n in ("ideas", "ideas-critic", "ideas-critic-scouts")
+    )
+    assert _differences(critic, ideas) == ["settings.CHAT_CYCLE_CRITIC", "settings.CRITIC_IDEAS_MODEL"]
+    assert _differences(scouts, critic) == ["settings.CHAT_FINDING_SCOUTS"]
+    assert critic.workers == scouts.workers == 1
+    assert critic.models == scouts.models == ideas.models
+
+
+def test_the_comparisons_of_the_critic_and_of_the_scouts_cost_what_the_notes_say_and_fit_their_caps() -> None:
+    """key_facts.md, "Measuring the Critic's step and the finding scouts": the numbers the owner is asked to approve."""
+    from agentic_librarian.evals.cases import load_cases
+    from agentic_librarian.evals.personas import load_personas
+
+    personas = load_personas(REPO_ROOT / "evals" / "personas")
+    cases = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    base, critic, scouts = (
+        load_config(CONFIGS_DIR / f"{n}.toml") for n in ("series-order", "ideas-critic", "ideas-critic-scouts")
+    )
+
+    def tagged(*tags: str) -> list[Case]:
+        return [case for case in cases if set(tags) & set(case.tags)]
+
+    once = critic.model_copy(update={"repeats": 1})
+    main = [estimate_usd(tagged("ideas"), side, prices) for side in (base, critic)]
+    look = estimate_usd(tagged("ideas_look"), once, prices)
+    critic_look = estimate_usd(tagged("critic_step"), once, prices)
+    assert main == [pytest.approx(4.24, abs=0.005), pytest.approx(9.92, abs=0.005)]
+    assert (look, critic_look) == (pytest.approx(0.68, abs=0.005), pytest.approx(0.57, abs=0.005))
+    assert sum(main) + look == pytest.approx(14.84, abs=0.01) and sum(main) + look < COMPARISON_CAP_USD
+    assert sum(main) + look + critic_look > COMPARISON_CAP_USD  # so the Critic's own cases are a run of their own
+    # Three repeats as dear as the look, by the estimate's own measure, fit under the candidate's cap.
+    looks_a_repeat = main[1] / critic.repeats / look
+    assert looks_a_repeat == pytest.approx(4.84, abs=0.005)
+    assert critic.max_usd == 10.0 and critic.max_usd / critic.repeats / looks_a_repeat == pytest.approx(0.69, abs=0.005)
+    assert main[1] < critic.max_usd
+    # The scouts' comparison: its base is the Critic's cycle, over new releases, the precise cases and its own.
+    union = tagged("new_release", "precise", "scouts")
+    sides = [estimate_usd(union, side, prices) for side in (critic, scouts)]
+    scouts_look = estimate_usd(tagged("scouts"), scouts.model_copy(update={"repeats": 1}), prices)
+    assert sides == [pytest.approx(3.76, abs=0.005), pytest.approx(3.77, abs=0.005)]
+    assert scouts_look == pytest.approx(0.34, abs=0.005)
+    assert sides[1] * 1.3 < scouts.max_usd == 5.0 and sides[0] < critic.max_usd

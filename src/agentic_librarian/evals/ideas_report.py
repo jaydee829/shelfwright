@@ -20,6 +20,7 @@ import statistics
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.constants import REAL_READERS
@@ -27,17 +28,128 @@ from agentic_librarian.evals.idea_searches import IdeaSearch, denies, idea_searc
 from agentic_librarian.evals.records import CaseRecord, StepRecord
 
 # The parts of a search in the order they run (ideas/cycle.py). "whole" is the search from call to answer.
-_PARTS = ("prepare", "analyst", "catalog", "web", "look_up", "one_look_up", "search", "whole")
+_PARTS = ("prepare", "analyst", "catalog", "web", "look_up", "one_look_up", "search", "critic", "whole")
 _PART_NAMES = {
     "prepare": "Names of the catalog and reading profile",
     "analyst": "Three ideas",
     "catalog": "Our catalog",
     "web": "The web (slowest of the three)",
-    "look_up": "Looking up what the web named (slowest of the three)",
+    "look_up": "Looking up what was found outside (slowest of the three)",
     "one_look_up": "One look-up",
     "search": "Catalog, web and look-ups together",
+    "critic": "The Critic",
     "whole": "The whole search",
 }
+# How the answer names a source of a book found outside our catalog (ideas/scouts.NAMES, `from` in the answer).
+_OUTSIDE = ("the web", "Hardcover", "Open Library")
+# The finding scouts' sources as the record names them (ideas/scouts.WEB, HARDCOVER, OPEN_LIBRARY), and in words.
+_SOURCES = ("web", "hardcover", "open_library")
+_SOURCE_NAMES = {"web": "The web", "hardcover": "Hardcover", "open_library": "Open Library"}
+# The Critic's five reasons (ideas/critic.REASONS), in words.
+_REASON_NAMES = {
+    "refused": "it has what the reader refuses",
+    "not_asked": "it is not what they asked for",
+    "not_the_idea": "not the idea's kind of book",
+    "disliked_kind": "a kind they rate low",
+    "later_volume": "a later volume",
+}
+_ROLES = ("scouts", "look_ups")
+_OUTCOMES = ("sent", "refused", "failed")
+
+
+@dataclass
+class CriticTotals:
+    """What the Critic's step did over a set of records (``Record.critic``, ADR-130). None of it better or worse.
+
+    Attributes:
+        searches: Searches with the step: it was asked, or would have been and was late.
+        judged: Of those, the ones its answer was read for.
+        books: Books it was given.
+        kept: Books it judged and kept.
+        unchecked: Books that came back unchecked.
+        unchecked_why: Those by why: no answer, it threw out every book, its answer did not judge them, or it wanted
+            them out for a reason that names no entry (or a later volume, when the reader's series could not be read).
+        not_judged: Books its answer did not judge.
+        left_out: Books left out, by reason.
+        web_left_out: Of those, books found outside the catalog alone.
+        finds_left_out: Of those, books found outside, whether or not the catalog search found them as well.
+        stretch_left_out: Of those, books of the stretch.
+        overruled: Reasons it gave that did not count.
+        threw_out_all: Answers that wanted every book out.
+        moved_searches: Answers whose order within an idea differed from code's.
+        moved_books: Books that stood elsewhere for it.
+        seconds: Its seconds, one value an answer.
+        late: Searches in which it did not answer in time.
+        failed: Searches in which it failed.
+        taste_unread: Searches in which the reader's ratings and "Not for me" could not be read.
+        series_unread: Searches in which the reader's unlinked series could not be read.
+    """
+
+    searches: int = 0
+    judged: int = 0
+    books: int = 0
+    kept: int = 0
+    unchecked: int = 0
+    unchecked_why: Counter[str] = field(default_factory=Counter)
+    not_judged: int = 0
+    left_out: Counter[str] = field(default_factory=Counter)
+    web_left_out: int = 0
+    finds_left_out: int = 0
+    stretch_left_out: int = 0
+    overruled: int = 0
+    threw_out_all: int = 0
+    moved_searches: int = 0
+    moved_books: int = 0
+    seconds: list[float] = field(default_factory=list)
+    late: int = 0
+    failed: int = 0
+    taste_unread: int = 0
+    series_unread: int = 0
+
+
+@dataclass
+class ScoutTotals:
+    """What the finding scouts did over a set of records (ADR-131). None of it better or worse.
+
+    Attributes:
+        searches: Searches with the scouts.
+        asked: Ideas each source was asked for (`asked` in the record: a request was sent).
+        ideas_named: Ideas each source named at least one book for.
+        books_named: Books each source named.
+        problems: (source, ``late`` | ``failed`` | ``not_asked``) for each idea it hit.
+        why_not: (source, ``no_words`` | ``new_releases``) for each idea it was not asked for, by design.
+        new_release_ideas: Ideas of a request for new books.
+        none_matched: Of those, ideas for which Hardcover had no new release of the kind.
+        words: Who chose the search words, idea by idea: ``analyst``, ``rules`` or ``none``.
+        merged: Books on the merged lists.
+        named_by_two: Of those, books more than one source named.
+        not_looked_up: Books of the merged lists left unlooked-up.
+        kept_from: Kept finds that each source had named.
+        kept_by_two: Kept finds that more than one source had named.
+        shown_from: Books handed over that were found outside the catalog, by the source that named them.
+        hardcover: Hardcover's requests by role (``scouts``, ``look_ups``) and outcome (sent, refused, failed).
+        open_library_requests: Open Library's requests: one each time it was asked.
+        seconds: Each source's seconds, one value an idea it answered for.
+    """
+
+    searches: int = 0
+    asked: Counter[str] = field(default_factory=Counter)
+    ideas_named: Counter[str] = field(default_factory=Counter)
+    books_named: Counter[str] = field(default_factory=Counter)
+    problems: Counter[tuple[str, str]] = field(default_factory=Counter)
+    why_not: Counter[tuple[str, str]] = field(default_factory=Counter)
+    new_release_ideas: int = 0
+    none_matched: int = 0
+    words: Counter[str] = field(default_factory=Counter)
+    merged: int = 0
+    named_by_two: int = 0
+    not_looked_up: int = 0
+    kept_from: Counter[str] = field(default_factory=Counter)
+    kept_by_two: int = 0
+    shown_from: Counter[str] = field(default_factory=Counter)
+    hardcover: dict[str, dict[str, int]] = field(default_factory=dict)
+    open_library_requests: int = 0
+    seconds: dict[str, list[float]] = field(default_factory=lambda: defaultdict(list))
 
 
 @dataclass
@@ -57,21 +169,24 @@ class SearchTotals:
         titles_named: Titles the web named.
         looked_up: Titles that were looked up.
         kept: Finds that may be offered, by whether they are new to the catalog or known.
-        untold: Of those, how many do not stand in the answer as the web's. The app promises every one of them (ADR-124).
+        untold: Of those, how many do not stand in the answer as found outside, and were not left out by the Critic. The
+            app promises every other one of them (ADR-124, ADR-130).
         look_ups: The seconds of each look-up.
         without_genres: New books that the sources gave no genre for, a sign that a source had refused us.
         dropped: Finds that fell, by reason.
         put_back: Refusals that the Analyst had dropped and code put back.
         unsettled: Things that were both asked for and refused, which the Librarian was told of.
         passed_on: Refusals the Librarian passed on.
-        handed: Books handed over to present, in reserve, and from the web alone.
-        shown_from_web: Presented books that only the web had found.
+        handed: Books handed over to present, in reserve, and found outside the catalog alone.
+        shown_from_web: Presented books that were found outside the catalog alone: by the web, or by a finding scout.
         late: Parts that did not answer in time.
         failed: Parts that broke off.
         seconds: Each part's seconds, one value a search.
         unusable: Helpers' answers that could not be used, by helper and problem.
         assumed: Helper calls whose cost is an assumption, because no usage row told it.
         unrecorded: Searches that left no record on their span.
+        critic: What the Critic's step did.
+        scouts: What the finding scouts did.
     """
 
     turns: int = 0
@@ -101,6 +216,8 @@ class SearchTotals:
     unusable: Counter[str] = field(default_factory=Counter)
     assumed: int = 0
     unrecorded: int = 0
+    critic: CriticTotals = field(default_factory=CriticTotals)
+    scouts: ScoutTotals = field(default_factory=ScoutTotals)
 
 
 def _part(name: str) -> str:
@@ -145,8 +262,15 @@ def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
     # asks nobody. A record without them (an older one) counts the ideas the web was noted for.
     noted = sum("web_named" in idea for idea in ideas)
     totals.web_asked += len(search.web) if search.call.helpers else noted
-    told = sum("the web" in str(row.get("from")) for row in search.books)
-    totals.untold += max(sum(bool(idea.get("kept")) for idea in ideas) - told, 0)
+    # A kept find stands in the answer under the sources that named it; one the Critic left out does not stand there.
+    told = sum(any(source in str(row.get("from")) for source in _OUTSIDE) for row in search.books)
+    critic = did.get("critic") if isinstance(did.get("critic"), dict) else {}
+    left_out = _number(critic.get("finds_left_out", critic.get("web_left_out")))
+    totals.untold += max(sum(bool(idea.get("kept")) for idea in ideas) - told - left_out, 0)
+    if "critic" in did:
+        _add_critic(totals.critic, critic, did)
+    if any("scouts" in idea for idea in ideas):
+        _add_scouts(totals.scouts, ideas, did)
     asked = did.get("request") or {}
     totals.put_back += int(asked.get("refusals_put_back") or 0)
     totals.unsettled += int(asked.get("unsettled") or 0)
@@ -159,9 +283,101 @@ def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
         totals.seconds[str(part)].append(float(seconds))
 
 
+def _number(value: Any) -> int:
+    """A count of the record's; anything else counts as none."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _found_outside_alone(row: Mapping[str, Any]) -> bool:
+    said = str(row.get("from"))
+    return "our catalog" not in said and any(source in said for source in _OUTSIDE)
+
+
 def _shown_from_web(step: StepRecord, searches: list[IdeaSearch]) -> int:
-    web_alone = {str(row.get("work_id")) for search in searches for row in search.books if row.get("from") == "the web"}
-    return sum(pick.work_id in web_alone for pick in step.picks)
+    """Presented books found outside the catalog alone, by whichever source: the record's `from_web_alone` counts
+    the scouts' finds as well, so the count of those shown has to."""
+    outside = {str(row.get("work_id")) for search in searches for row in search.books if _found_outside_alone(row)}
+    return sum(pick.work_id in outside for pick in step.picks)
+
+
+def _add_critic(totals: CriticTotals, critic: Mapping[str, Any], did: Mapping[str, Any]) -> None:
+    totals.searches += 1
+    late, failed = ("critic" in (did.get(name) or ()) for name in ("late", "failed"))
+    totals.late += late
+    totals.failed += failed
+    missed = [*(did.get("late") or ()), *(did.get("failed") or ())]
+    totals.taste_unread += "taste" in missed
+    totals.series_unread += "unplaced" in missed
+    seconds = (did.get("seconds") or {}).get("critic")
+    if isinstance(seconds, (int, float)) and not isinstance(seconds, bool):
+        totals.seconds.append(float(seconds))
+    books, unchecked = _number(critic.get("books")), _number(critic.get("unchecked"))
+    totals.books += books
+    totals.unchecked += unchecked
+    if "left_out" not in critic:  # no answer that could be read: every book came back unchecked
+        totals.unchecked_why["no answer"] += unchecked
+        return
+    totals.judged += 1
+    totals.kept += _number(critic.get("kept"))
+    reasons = critic.get("left_out") if isinstance(critic.get("left_out"), dict) else {}
+    totals.left_out.update({str(why): _number(n) for why, n in reasons.items()})
+    for name in ("web_left_out", "finds_left_out", "stretch_left_out", "overruled", "not_judged"):
+        setattr(totals, name, getattr(totals, name) + _number(critic.get(name)))
+    moved = _number(critic.get("moved"))
+    totals.moved_searches += moved > 0
+    totals.moved_books += moved
+    if critic.get("threw_out_all") is True:
+        totals.threw_out_all += 1
+        totals.unchecked_why["threw out every book"] += unchecked
+        return
+    not_judged = min(_number(critic.get("not_judged")), unchecked)
+    totals.unchecked_why["not judged"] += not_judged
+    totals.unchecked_why["no entry"] += unchecked - not_judged
+
+
+def _add_scouts(totals: ScoutTotals, ideas: list[dict], did: Mapping[str, Any]) -> None:
+    totals.searches += 1
+    for idea in ideas:
+        words = idea.get("words")
+        if "words" in idea:
+            totals.words[words if words in ("analyst", "rules") else "none"] += 1
+        sources = idea.get("scouts") if isinstance(idea.get("scouts"), dict) else {}
+        for source in _SOURCES:
+            entry = sources.get(source)
+            if not isinstance(entry, dict):
+                continue
+            named = _number(entry.get("named"))
+            totals.asked[source] += entry.get("asked") is True
+            totals.ideas_named[source] += named > 0
+            totals.books_named[source] += named
+            if entry.get("problem") in ("late", "failed", "not_asked"):
+                totals.problems[(source, entry["problem"])] += 1
+            if entry.get("why") in ("no_words", "new_releases"):
+                totals.why_not[(source, entry["why"])] += 1
+            if isinstance(entry.get("seconds"), (int, float)) and not isinstance(entry.get("seconds"), bool):
+                totals.seconds[source].append(float(entry["seconds"]))
+        if isinstance(sources.get("open_library"), dict) and sources["open_library"].get("why") == "new_releases":
+            totals.new_release_ideas += 1
+            hardcover = sources.get("hardcover")
+            totals.none_matched += isinstance(hardcover, dict) and hardcover.get("why") == "none_matched"
+        totals.merged += _number(idea.get("merged"))
+        totals.named_by_two += _number(idea.get("named_by_two"))
+        totals.not_looked_up += _number(idea.get("not_looked_up"))
+        kept_from = idea.get("kept_from") if isinstance(idea.get("kept_from"), list) else []
+        totals.kept_from.update(str(source) for source in kept_from)
+        totals.kept_by_two += len(kept_from) > 1
+    totals.open_library_requests = totals.asked["open_library"]
+    outside = (did.get("books") or {}).get("from_outside")
+    if isinstance(outside, dict):
+        totals.shown_from.update({str(source): _number(n) for source, n in outside.items()})
+    hardcover = did.get("hardcover") if isinstance(did.get("hardcover"), dict) else {}
+    for role in _ROLES:
+        counts = hardcover.get(role) if isinstance(hardcover.get(role), dict) else {}
+        if not counts:
+            continue
+        held = totals.hardcover.setdefault(role, dict.fromkeys(_OUTCOMES, 0))
+        for outcome in _OUTCOMES:
+            held[outcome] += _number(counts.get(outcome))
 
 
 def search_totals(records: Iterable[CaseRecord]) -> SearchTotals:
@@ -281,20 +497,23 @@ def ideas_markdown(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> 
         ("Ideas beyond the profile, by the search's own count", _of(t.beyond_profile, ideas)),
         ("Web: ideas it was asked for", _of(t.web_asked, ideas)),
         ("Web: ideas it named a book for", _of(t.web_named, t.web_asked)),
-        ("Web: titles named / looked up", f"{t.titles_named} / {t.looked_up}"),
+        ("Web: titles named / titles looked up, of every source's", f"{t.titles_named} / {t.looked_up}"),
         (
-            "Web: ideas with a book that may be offered (new to our catalog / known)",
+            "Outside our catalog: ideas with a find that may be offered (new to our catalog / known)",
             f"{_of(t.kept.total(), t.web_asked)} ({t.kept['new']} / {t.kept['known']})",
         ),
-        ("Web: such books that the answer does not name (should be 0)", str(t.untold)),
-        ("Web: new books that came without a genre", str(t.without_genres)),
-        ("Web: why the others fell", _listed(t.dropped)),
+        (
+            "Outside our catalog: such finds that the answer does not name and the Critic did not leave out (should be 0)",
+            str(t.untold),
+        ),
+        ("Outside our catalog: new books that came without a genre", str(t.without_genres)),
+        ("Outside our catalog: why the other finds fell", _listed(t.dropped)),
         (
             "Books handed to the Librarian: to present / in reserve",
             f"{t.handed['presented']} / {t.handed['in_reserve']}",
         ),
         (
-            "Books that only the web found: handed over / shown to a reader",
+            "Books found only outside our catalog: handed over / shown to a reader",
             f"{t.handed['from_web_alone']} / {t.shown_from_web}",
         ),
         ("Refusals the Librarian passed on", str(t.passed_on)),
@@ -331,14 +550,126 @@ def ideas_markdown(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> 
         lines.append(
             f"| {_PART_NAMES.get(part, part)} | {statistics.median(taken):.1f} | {max(taken):.1f} | {len(taken)} |"
         )
+    lines += _critic_section(t.critic) + _scouts_section(t.scouts)
     if to_read := _pages_to_read(records, cases):
         lines += [
             "",
-            "Shown books whose web pages may tell of what the reader refuses. Read each one, the words may deny it:",
+            "Shown books whose web pages (or, with the finding scouts, Hardcover's description or Open Library's"
+            " subjects) may tell of what the reader refuses. Read each one, the words may deny it:",
             "",
             *to_read,
         ]
     return lines + _denials_section(records, cases)
 
 
-__all__ = ["SearchTotals", "ideas_markdown", "search_totals"]
+_NOT_BETTER = "None of these is better or worse by itself."
+
+
+def _seconds(taken: list[float]) -> str:
+    return f"{statistics.median(taken):.1f} / {max(taken):.1f}" if taken else "none"
+
+
+def _critic_section(c: CriticTotals) -> list[str]:
+    """The Critic's step (ADR-130): what it judged, left out, sent back unchecked, moved, and how long it took."""
+    if not c.searches:
+        return []
+    reasons = Counter({_REASON_NAMES.get(why, why): n for why, n in c.left_out.items()})
+    rows = [
+        ("Searches it was asked about / gave a judgement for", f"{c.searches} / {c.judged}"),
+        ("Searches in which it was late / failed", f"{c.late} / {c.failed}"),
+        ("Books it was given / kept as judged / came back unchecked", f"{c.books} / {c.kept} / {c.unchecked}"),
+        ("Books left out, by reason", _listed(reasons)),
+        (
+            "Of those: found outside our catalog alone / found outside at all / of the stretch",
+            f"{c.web_left_out} / {c.finds_left_out} / {c.stretch_left_out}",
+        ),
+        ("Books that came back unchecked, by why", _listed(c.unchecked_why)),
+        ("Reasons it gave that did not count", str(c.overruled)),
+        ("Answers that wanted every book out", str(c.threw_out_all)),
+        (
+            "Answers whose order within an idea differed from code's (books moved)",
+            f"{c.moved_searches} ({c.moved_books})",
+        ),
+        ("Its seconds: median / longest", _seconds(c.seconds)),
+        (
+            "Searches in which the reader's ratings / unlinked series could not be read",
+            f"{c.taste_unread} / {c.series_unread}",
+        ),
+    ]
+    return [
+        "",
+        "### The Critic's step",
+        "",
+        f"{_NOT_BETTER} More books left out can be a sharper Critic or a cautious one; read the conversations. A"
+        " book it left out is no book the search lost: it is not counted among the finds the answer does not name.",
+        "",
+        "| | |",
+        "|---|---|",
+        *(f"| {name} | {value} |" for name, value in rows),
+    ]
+
+
+def _scouts_section(s: ScoutTotals) -> list[str]:
+    """The finding scouts (ADR-131): who was asked, named, kept, was late or failed, and Hardcover's requests."""
+    if not s.searches:
+        return []
+    lines = [
+        "",
+        "### The finding scouts",
+        "",
+        f"{_NOT_BETTER} Hardcover and Open Library charge nothing; their requests are counted here.",
+        "",
+        "| Source | Ideas it was asked for | Ideas it named a book for | Late | Failed | Not asked |",
+        "|---|---|---|---|---|---|",
+    ]
+    for source in _SOURCES:
+        not_asked = s.problems[(source, "not_asked")] + sum(n for (where, _), n in s.why_not.items() if where == source)
+        lines.append(
+            f"| {_SOURCE_NAMES[source]} | {s.asked[source]} | {s.ideas_named[source]} |"
+            f" {s.problems[(source, 'late')]} | {s.problems[(source, 'failed')]} | {not_asked} |"
+        )
+    hardcover = {role: s.hardcover.get(role, dict.fromkeys(_OUTCOMES, 0)) for role in _ROLES}
+    why = Counter(
+        {f"{_SOURCE_NAMES[where]}: {reason.replace('_', ' ')}": n for (where, reason), n in s.why_not.items()}
+    )
+    by_source = " / ".join(str(s.kept_from[source]) for source in _SOURCES)
+    rows = [
+        ("Not asked by design, and why", _listed(why)),
+        (
+            "Not asked for want of a source's share of its limit",
+            str(sum(s.problems[(x, "not_asked")] for x in _SOURCES)),
+        ),
+        ("Books named: the web / Hardcover / Open Library", " / ".join(str(s.books_named[x]) for x in _SOURCES)),
+        (
+            "Books on the merged lists / named by two sources / not looked up",
+            f"{s.merged} / {s.named_by_two} / {s.not_looked_up}",
+        ),
+        ("Kept finds that a source had named: the web / Hardcover / Open Library", by_source),
+        ("Kept finds that two sources had named", str(s.kept_by_two)),
+        (
+            "Books handed over found outside, by source: the web / Hardcover / Open Library",
+            " / ".join(str(s.shown_from[x]) for x in _SOURCES),
+        ),
+        (
+            "Search words: the Analyst's / the fixed rule's / none",
+            f"{s.words['analyst']} / {s.words['rules']} / {s.words['none']}",
+        ),
+        (
+            "Ideas of a request for new books / for which Hardcover had no new release of the kind",
+            f"{s.new_release_ideas} / {s.none_matched}",
+        ),
+        (
+            "Hardcover's requests: by the scouts (refused with a 429, failed)",
+            f"{hardcover['scouts']['sent']} ({hardcover['scouts']['refused']}, {hardcover['scouts']['failed']})",
+        ),
+        (
+            "Hardcover's requests: by the look-ups (refused with a 429, failed)",
+            f"{hardcover['look_ups']['sent']} ({hardcover['look_ups']['refused']}, {hardcover['look_ups']['failed']})",
+        ),
+        ("Open Library's requests", str(s.open_library_requests)),
+        *((f"{_SOURCE_NAMES[x]}'s seconds: median / longest", _seconds(s.seconds[x])) for x in _SOURCES),
+    ]
+    return [*lines, "", "| | |", "|---|---|", *(f"| {name} | {value} |" for name, value in rows)]
+
+
+__all__ = ["CriticTotals", "ScoutTotals", "SearchTotals", "ideas_markdown", "search_totals"]

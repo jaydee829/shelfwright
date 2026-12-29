@@ -87,7 +87,11 @@ def google(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
     """``google(answer)`` answers every request to Google's API: a text, or a status. ``queries`` is what the grounding
     record of a web request lists."""
 
-    def install(answer: Callable[[dict], Any], queries: tuple[str, ...] = ()) -> None:
+    def install(
+        answer: Callable[[dict], Any],
+        queries: tuple[str, ...] = (),
+        sized: Callable[[dict], tuple[int, int] | None] = lambda _body: None,
+    ) -> None:
         def handle(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
             came = answer(body)
@@ -95,7 +99,7 @@ def google(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
                 return httpx.Response(
                     came, json={"error": {"code": came, "message": "no", "status": "INVALID_ARGUMENT"}}
                 )
-            given, written = WEB_TOKENS if "tools" in body else ANALYST_TOKENS
+            given, written = sized(body) or (WEB_TOKENS if "tools" in body else ANALYST_TOKENS)
             part = {"content": {"parts": [{"text": came}], "role": "model"}, "finishReason": "STOP"}
             if queries and "tools" in body:
                 part["groundingMetadata"] = {"webSearchQueries": [*queries]}
@@ -455,3 +459,55 @@ def test_a_run_does_not_start_when_the_app_has_lost_the_place_the_recorder_stand
     monkeypatch.delattr(helpers, "_registered")
     with pytest.raises(AttributeError, match="_registered"), helper_calls.recording_helper_calls():
         pytest.fail("the run began")
+
+
+# --- the Critic's step (GH #360, ADR-130) ------------------------------------------------------------------------------
+
+CRITIC_TOKENS = (3_300, 500)
+
+
+def test_the_critics_call_is_charged_at_the_size_its_usage_row_says(look, google, table, monkeypatch) -> None:
+    """A fifth call behind the tool. Its row says what it cost; it is never taken at an assumed size when the row is
+    there, and it counts in the run's cost and the usage check like the others."""
+    from agentic_librarian.ideas.cycle import find_books
+
+    monkeypatch.setenv("CHAT_IDEAS", "on")
+    monkeypatch.setenv("CHAT_CYCLE_CRITIC", "on")
+
+    def is_the_critic(body: dict) -> bool:
+        return "tools" not in body and "\nREFUSED\n" in body["contents"][0]["parts"][0]["text"]
+
+    def with_a_critic(body: dict) -> str:
+        return json.dumps({"books": [], "best_first": []}) if is_the_critic(body) else answers(body)
+
+    with look.turn(world()):
+        google(with_a_critic, sized=lambda body: CRITIC_TOKENS if is_the_critic(body) else None)
+        with helper_calls.recording_helper_calls() as recorder:
+            result = find_books("Something tense.", avoid=["romance"])
+            done = searched(recorder, str(turn_context.get_turn()[1]), result)
+
+    behind = [call for call in done.model_calls if call.behind is not None]
+    assert [call.agent for call in behind].count("Critic") == 1
+    (critic,) = [call for call in behind if call.agent == "Critic"]
+    assert (critic.assumed, critic.model, critic.search_queries) == (False, MODEL, None)
+    assert (critic.input_tokens, critic.output_tokens) == CRITIC_TOKENS
+    (search,) = done.tool_calls
+    assert [helper.helper for helper in search.helpers].count("Critic") == 1
+    critic_config = CONFIG.model_copy(
+        update={"settings": {**CONFIG.settings, "CHAT_CYCLE_CRITIC": "on", "CRITIC_IDEAS_MODEL": MODEL}}
+    )
+    records = [CaseRecord("c", "cosy", (done,))]
+    assert run_cost(records, {"c": CASE}, critic_config, PRICES).usd == pytest.approx(measured_usd(records, PRICES))
+    # The table holds the helpers' rows alone here (the Librarian's two traced calls wrote none), and agrees with them.
+    helpers_alone = [CaseRecord("c", "cosy", (replace(done, model_calls=tuple(behind)),))]
+    found = compare_usage(table.totals(), helpers_alone, 0)
+    assert (found.over_traced, found.under_traced) == ({}, {}) and len(table.rows) == 5
+
+
+def test_a_critics_call_without_a_usage_row_is_charged_at_the_critics_size_not_the_analysts() -> None:
+    recorder = helper_calls.HelperCallRecorder()
+
+    (cost,) = _costs(recorder, _ask(recorder, lambda _r: HelperAnswer(problem="wrong_format"), helper="Critic"))
+
+    assert cost.assumed and cost.agent == "Critic"
+    assert (cost.input_tokens, cost.output_tokens) == (3_400, 670)
