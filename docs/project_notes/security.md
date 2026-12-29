@@ -66,7 +66,7 @@ Run this pass during each spec's review and record any findings below.
 
 - **Identity channel:** the current user is a `contextvars.ContextVar` set ONLY by
   trusted code (the FastAPI auth dependency after `verify_id_token`; the CLI/dev
-  entrypoints; the Dagster ingest knob). MCP tool signatures expose NO user parameter —
+  entrypoints; the CSV script's ingest knob). MCP tool signatures expose NO user parameter —
   a prompt injection cannot name another user (SEC-001 extension; regression-tested,
   including mutation-tested isolation).
 - **Fail closed:** scoped tools raise when no identity is in context. Never a

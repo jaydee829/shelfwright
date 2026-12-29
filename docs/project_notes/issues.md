@@ -1412,3 +1412,12 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/360
 - **Notes**: The plan, its prices ($14.84 for the main comparison, $7.87 for the scouts') and the marks the owner still
   has to set are in key_facts.md, "Measuring the Critic's step and the finding scouts".
+
+### 2026-12-29 - GH #190: Dagster retired, the CSV script runs the three steps itself
+- **Status**: In review (branch `chore/190-retire-dagster`); changes the production image, needs the owner's merge word.
+- **Description**: `dagster` and `dagster-webserver` removed (17 packages leave the lock, nothing moves); the assets are
+  plain functions run by `scripts/run_etl_partition.py`; `uvicorn[standard]` declared so the server keeps uvloop and
+  httptools (ADR-134). Clears the watchdog clash for the ADK 2.17.1 upgrade, which follows as its own PR.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: Follow-up for GH #383: whether production needs the whole `standard` extra (watchfiles is only for
+  `--reload`, which nothing of ours uses) or only uvloop and httptools.

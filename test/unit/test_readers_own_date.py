@@ -55,6 +55,15 @@ def test_a_zone_gives_the_readers_day(zone, now, day) -> None:
     assert reader_date.today_in(zone, now=now) == day
 
 
+def test_the_zone_database_is_installed() -> None:
+    """Without a zone database `today_in` reads every zone as unknown and puts every reader on the server's
+    date, silently. It comes from the OS on Linux and from the `tzdata` package on Windows, which pandas
+    brings since Dagster left (GH #190; key_facts "The zone database")."""
+    import zoneinfo
+
+    assert {"Australia/Sydney", "America/New_York", "Europe/London"} <= zoneinfo.available_timezones()
+
+
 @pytest.mark.parametrize(
     "zone",
     [
