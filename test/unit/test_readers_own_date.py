@@ -57,11 +57,13 @@ def test_a_zone_gives_the_readers_day(zone, now, day) -> None:
 
 def test_the_zone_database_is_installed() -> None:
     """Without a zone database `today_in` reads every zone as unknown and puts every reader on the server's
-    date, silently. It comes from the OS on Linux and from the `tzdata` package on Windows, which pandas
-    brings since Dagster left (GH #190; key_facts "The zone database")."""
+    date, silently. Renamed zones that browsers still send (Asia/Calcutta) are missing from current Debian
+    and Ubuntu systems; the `tzdata` package, a direct dependency since Dagster left, supplies them
+    (GH #190; key_facts "The zone database")."""
     import zoneinfo
 
-    assert {"Australia/Sydney", "America/New_York", "Europe/London"} <= zoneinfo.available_timezones()
+    for zone in ("Australia/Sydney", "America/New_York", "Europe/London", "Asia/Calcutta"):
+        zoneinfo.ZoneInfo(zone)
 
 
 @pytest.mark.parametrize(

@@ -10176,8 +10176,11 @@ show ("nothing dark or sad").
   with no `--loop`/`--http`, so it runs on uvloop and httptools. The server's loop and HTTP parser are unchanged by design.
 - Guards: `test_etl_partition_steps.py` (every side effect of a run), `test_service_dependencies.py` (the service, the
   queue's endpoints and the pipeline import with `dagster` blocked; no Dagster in the lock; uvloop and httptools in the
-  lock and importable), and `test_readers_own_date.py::test_the_zone_database_is_installed` (Dagster had brought the
-  `tzdata` package on every platform; see key_facts "The zone database").
+  lock and importable), and `test_readers_own_date.py::test_the_zone_database_is_installed`.
+- `tzdata` becomes a direct dependency. Dagster had brought it on every platform; without it the first CI run failed on
+  `Asia/Calcutta`, because Debian trixie and Ubuntu 24.04 keep renamed zones in `tzdata-legacy`, which neither the
+  slim image nor the CI runner has. Readers whose browser sends such a name keep their own date (key_facts "The zone
+  database").
 
 **What changes:**
 - A CSV dropped into `data/raw` is no longer picked up by itself, and there is no Dagster page to watch or relaunch a run.

@@ -1182,11 +1182,13 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   the name is not kept, stored or logged, because it says roughly where the reader is.
 - **Otherwise it is the server's** (UTC in production): no zone sent, an unknown one, the command line, the
   eval, the one-shot backends.
-- **The zone database** (checked 2026-12-29, when Dagster, which brought the `tzdata` package everywhere, was
-  retired): on the production image it is Debian's `tzdata`, which `python:3.11-slim` installs; in CI it is
-  the Ubuntu runner's; on Windows, which has none, it is the `tzdata` package that pandas requires there.
-  Without one, every zone would be unknown and every reader back on the server's date, with no error:
-  `test_readers_own_date.py::test_the_zone_database_is_installed` is the guard if pandas ever stops bringing it.
+- **The zone database** is the `tzdata` package, a direct dependency since 2026-12-29 (Dagster, which had
+  brought it, was retired; ADR-134). The system's database is not enough: Debian trixie and Ubuntu 24.04 moved
+  the renamed zones that browsers still send (Asia/Calcutta) to `tzdata-legacy`, which neither the
+  `python:3.11-slim` image nor the CI runner has; `zoneinfo` looks in the system first and then in the package.
+  Windows has no system database at all. Without the package those readers, or on Windows all of them, would be
+  back on the server's date with no error. CI caught it on the first run without the package;
+  `test_readers_own_date.py::test_the_zone_database_is_installed` is the guard.
 - **Still on the server's or the UTC date**: the two-year re-read rule; the times `recall_pitches` and
   `get_to_read_list` return (they carry their offset); the "re-read" mark of a chat card, which a book
   misses when it is pitched on the morning it was logged, east of UTC; and adding a book by hand, whose form

@@ -9,6 +9,10 @@ dependencies = [
     # Floor is 3.0: the pytest filterwarnings policy below names pandas.errors.Pandas4Warning,
     # which pandas 2.x does not define (pytest would fail at startup, not in a test).
     "pandas>=3.0",
+    # The IANA zone database as a package (GH #190; Dagster used to bring it). Debian trixie and Ubuntu 24.04
+    # moved the renamed zones browsers still send (Asia/Calcutta) to `tzdata-legacy`, which the slim image and the
+    # CI runner lack; zoneinfo falls back to this package, so those readers keep their own date.
+    "tzdata>=2025.2",
     # Data versioning
     "dvc>=3.66.1",
     # API and Web packages
