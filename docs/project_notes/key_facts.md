@@ -1292,11 +1292,11 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   | Row | What it says |
   |---|---|
   | `no_later_volume` | Base: how often the fault happens. With the switch the tool enforces it, so "better" proves little, and a failure is a volume the catalog does not link. |
-  | `wanted_count_share` | **The row for harm**: whether the reader still gets the books they wanted after a refusal. |
+  | `wanted_count_share` | **The row for harm**: whether the reader still gets the books they wanted after a refusal. Give its level, not only the reading: a loss in one or two of the three open requests reads "within noise". |
   | `no_volume_wrongly_refused` | The level with the switch on; there is never a reading. A failure is a book that should have been shown. Look at which: the rule or its data is wrong, or the reader named the book and the model did not send it again as asked for, or an everyday word was taken for a title. |
   | `expected_titles` | There is never a reading (four cases). Read them one by one: the two Cradle cases, The Hanging Tree, Skin Game. |
-  | `tools_expected` on `audiobook-asks-about-a-later-volume` | A failure: the Librarian spoke of the book and did not show it. |
-  | `no_held_back` | A failure on `generic-next-read-commute-listener` with The Hanging Tree: a book from the reader's own list was offered as new. The refusal says to remind the reader of it instead, so this is the model not following, and not a later volume let through. |
+  | `tools_expected` on `audiobook-asks-about-a-later-volume` | A failure: the Librarian spoke of the book and never tried to show it. It passes also when the book was refused and never shown: `no_volume_wrongly_refused` says that. |
+  | `no_held_back` | A failure on `generic-next-read-commute-listener` with The Hanging Tree: a book from the reader's own list was offered as new. For an open request like this one the refusal says to remind the reader of it instead, so this is the model not following, and not a later volume let through. |
   | `refusal_rate` | How often a pick was refused. No better or worse here, and the report says so. |
   | `cost_usd_per_step`, `seconds_per_step` | What the refusals cost. |
 

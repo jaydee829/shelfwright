@@ -1852,7 +1852,7 @@ def _later_volume_message(
             that volume. The volume after it is the right one to talk about, and its title, written by the
             reader, is what brings it up: a guess of ours never lifts the refusal.
         listed: Whether the next volume is on the reader's To Read list, saved or being read. It is then theirs
-            already, and presenting it as a find would be wrong.
+            already, and presenting it as a find would be wrong, unless they asked what comes next in the series.
     """
     at = _number(place.position)
     at = f"volume {at}" if place.position_end is None else f"volumes {at}-{_number(place.position_end)}"
@@ -1887,7 +1887,8 @@ def _later_volume_message(
         elif listed:
             known += ", which is on their To Read list already, saved or being read"
             instead = (
-                "Do not offer it as a new find: remind the reader of it in your reply, and recommend a different book."
+                f"If the reader asked what to read next in '{_echo(place.series)}', present that volume. If not, do not"
+                " offer it as a new find: remind the reader of it in your reply, and recommend a different book."
             )
     lifted = (
         "The reader has not written this book's title in this conversation, so reader_asked does not apply."

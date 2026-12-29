@@ -8719,8 +8719,9 @@ running tests the same statements took 117 to 413 ms. The Python around them tak
   tool and the title: as a recommending step it would put a full run at $9.09, past the $9 cap.
 - **The refusal knows the To Read list** (`mcp/server.py`). It told the model to present the reader's next
   volume, also when the reader had saved that book, which `no_held_back` rightly calls a fault. It now says the
-  book is on their list, to remind the reader of it, and to recommend a different one. One more statement for a
-  call that refuses such a pick; the switch is still off.
+  book is on their list, to remind the reader of it, and to recommend a different one. A reader who asked what
+  to read next in that series is the exception: that volume is the answer, so it says to present it. One more
+  statement for a call that refuses such a pick; the switch is still off.
 - **A run needs a template with series data.** `run` refuses one without, before anything is charged, when the
   switch is on or when all its cases carry the tag, so the base side is not paid for first. A full run of
   another comparison still starts on an older template.
@@ -8752,7 +8753,8 @@ the same words. The side with the switch will cost somewhat more than recorded, 
 least one more call. The recorded cost counts every web search at the paid price.
 
 **What each row can and cannot show with these eight cases.** Worked out with the comparison's own interval and
-held by a test. "Three move" means three cases the same way, by however little, with the others still.
+held by a test. "Three move" means three cases the same way, by however little, with the others still. That is
+always enough at five to seven cases; at eight, 6 of the 56 choices of three still read "within noise".
 
 | Row | Cases | It reads better or worse when | It cannot show |
 |---|---|---|---|

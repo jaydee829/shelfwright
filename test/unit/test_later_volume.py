@@ -415,7 +415,11 @@ def test_a_next_volume_on_the_readers_list_is_to_be_recalled_and_not_offered_as_
     out, mocks = _on([_pick(THIRD, reader_asked=asked)], _brass(FIRST), listed=[SECOND])
     message = out["refused"][0]["message"]
     assert f"volume 2, 'The Brass Tide' (work_id {SECOND}), which is on their To Read list already" in message
-    assert "remind the reader of it" in message and "recommend a different book" in message
+    # Asked "which book of this series next?", that volume is the answer: it must not be talked away.
+    answer, _, open_request = message.partition("If not, ")
+    assert "If the reader asked what to read next in 'Brass Cycle', present that volume" in answer
+    assert "do not offer it as a new find" in open_request
+    assert "remind the reader of it" in open_request and "recommend a different book" in open_request
     assert "Present that volume" not in message
     mocks.on_list.assert_called_once()
     _wrote_nothing(mocks)
