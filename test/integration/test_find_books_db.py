@@ -53,6 +53,7 @@ class World:
         self.queued: list[str] = []
         self.critic = Says()
         self.critic_told: list[str] = []
+        self.asked_at_once: list[tuple[str, bool]] = []
 
     def answer(self, request: HelperRequest) -> HelperAnswer:
         if request.helper == "Analyst":
@@ -63,7 +64,8 @@ class World:
         books = next((found for kind, found in self.web.items() if f"Kind of book: {kind}" in request.text), [])
         return HelperAnswer(data=WebFinds(books=books))
 
-    def enrich(self, title: str, author: str, format: str) -> dict:
+    def enrich(self, title: str, author: str, format: str, *, at_once: bool = False) -> dict:
+        self.asked_at_once.append((title, at_once))  # the search asks its sources at the same time (GH #347)
         row = self.sources.get(title)
         return {} if row is None else {"title": title, "contributors": [{"name": author, "role": "Author"}], **row}
 
@@ -110,6 +112,7 @@ def test_a_whole_search_reads_the_shelf_and_brings_in_the_new_book_with_its_anal
     arrival = answer["books"][1]
     assert arrival["analysis"] == "new to us, analysis still running" and arrival["year"] == 2025
     assert world.queued == [(arrival["work_id"], str(ME))]
+    assert world.asked_at_once and all(at_once for _title, at_once in world.asked_at_once)
     assert answer["left_out"] == {"read already": 1, "was named by the web, and no such book was found": 1}
     with world.catalog.manager.get_session() as session:
         assert session.execute(select(Work.title).where(Work.title.in_(("Arrival", "Invented")))).scalars().all() == [
