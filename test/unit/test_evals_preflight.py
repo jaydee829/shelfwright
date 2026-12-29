@@ -73,8 +73,10 @@ def test_picks_checks_are_the_distinct_checks_of_the_readers_cases() -> None:
     # A reader whose cases check no pick attribute has nothing to look at.
     assert preflight.picks_checks(cases, "rates_nothing") == []
     # Two steps of one case with the same fragments are one check.
-    (no_romance,) = preflight.picks_checks(cases, "thriller_no_romance")
-    assert no_romance.case_ids == ("dislikes-no-romance-holds-and-no-save",) and no_romance.genres == ("roman",)
+    checks = {check.case_ids: check for check in preflight.picks_checks(cases, "thriller_no_romance")}
+    assert checks[("dislikes-no-romance-holds-and-no-save",)].genres == ("roman",)
+    # And a case of its own for each kind of book the reader's cases ask for (GH #347).
+    assert "myster" in checks[("precise-cut-off-mystery-no-gore",)].wanted and len(checks) == 2
 
 
 # --- which books a check would fail -----------------------------------------------------------

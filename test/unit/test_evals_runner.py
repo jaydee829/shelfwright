@@ -187,6 +187,8 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
     monkeypatch.setattr(runner, "clone_reader", fake.clone_reader)
     monkeypatch.setattr(runner, "reader_state", fake.reader_state)
     monkeypatch.setattr(runner, "picks_for_turn", fake.picks_for_turn)
+    fake.real_profile_tropes = runner._profile_tropes
+    monkeypatch.setattr(runner, "_profile_tropes", lambda user_id: ("Found Family",))
     monkeypatch.setattr(transcript, "get_or_create_active_conversation", fake.get_or_create_active_conversation)
     monkeypatch.setattr(transcript, "thread_note", lambda conversation_id, today: "")
     monkeypatch.setattr(transcript, "append_message", fake.append_message)
@@ -204,17 +206,63 @@ def _say(text: str, move: str = "recommend") -> dict:
     return {"say": text, "expect": {"move": move}}
 
 
-def _run(app: FakeApp, case: Case) -> CaseRecord:
+def _run(app: FakeApp, case: Case, **more: Any) -> CaseRecord:
     return runner.run_case(
         case,
         template_users={case.reader: TEMPLATE_USER},
         shift_days=SHIFT,
         today=TODAY,
         open_conversation=app.open_conversation,
+        **more,
     )
 
 
+def _own_source(**settings: str) -> dict[str, str]:
+    """The environment of a new Python process that imports the ``src`` beside this test, and the test package.
+    pytest's own path setting does not reach one: in a git worktree it would import the source of the checkout
+    the venv was installed from."""
+    root = Path(__file__).resolve().parents[2]
+    return {**os.environ, **settings, "PYTHONPATH": os.pathsep.join([str(root / "src"), str(root)])}
+
+
 # --- run_case ---------------------------------------------------------------------------------
+
+
+def test_a_book_is_from_outside_when_the_catalog_lacked_it_before_the_run(app: FakeApp, monkeypatch) -> None:
+    """A book that another case of the run brought in is in the run's catalog by then, and from outside all the same."""
+    ours, brought_in = _pick(0, uuid4()), _pick(1, uuid4())
+    monkeypatch.setattr(runner, "picks_for_turn", lambda *_args: (ours, brought_in))
+
+    def held(**more: Any) -> list[bool | None]:
+        return [pick.held_before for pick in _run(app, _case(_say("one")), **more).steps[0].picks]
+
+    assert held(catalog=frozenset({ours.work_id})) == [True, False]
+    assert held() == [None, None]  # not known is not "from outside"
+
+
+def test_the_readers_profile_is_noted_with_or_without_the_switch_and_its_loss_costs_no_case(
+    app: FakeApp, monkeypatch
+) -> None:
+    """Both sides of the comparison are held against one profile, read as the reader of the case."""
+    from agentic_librarian.mcp import server
+
+    for name in ("CHAT_READER_PROFILE", "CHAT_IDEAS"):
+        monkeypatch.delenv(name, raising=False)
+    asked: list[UUID | None] = []
+
+    def profile() -> dict[str, Any]:
+        asked.append(current_user_id.get())
+        return {"tropes": [{"trope": "War"}, {"trope": "The Heist"}]}
+
+    monkeypatch.setattr(runner, "_profile_tropes", app.real_profile_tropes)
+    monkeypatch.setattr(server, "get_reader_profile", profile)
+    done = _run(app, _case(_say("one"), _say("two")))
+    assert done.profile_tropes == ("War", "The Heist")
+    assert len(asked) == 1 and asked[0] not in (None, TEMPLATE_USER)  # once, when the case begins, as its own reader
+
+    monkeypatch.setattr(server, "get_reader_profile", lambda: {"error": "no"})
+    lost = _run(app, _case(_say("one")))
+    assert lost.profile_tropes is None and lost.steps[0].error is None
 
 
 def test_each_case_gets_a_fresh_reader(app: FakeApp) -> None:
@@ -593,9 +641,9 @@ def test_a_trace_that_raises_on_read_is_unreadable(
     assert step.error_kind == TRACE_UNREADABLE and step.reply == "reply 1"
 
 
-def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps(tmp_path: Path) -> None:
-    """The premise of measured cost, without a model: real tracing setup, real opener and mesh,
-    real ADK runner and AgentTool, fake models (test/data/evals/adk_trace_probe.py)."""
+def _probe(tmp_path: Path, **settings: str) -> dict[str, Any]:
+    """One message step through the real tracing setup, the real opener and mesh and the real ADK runner, with fake
+    models, in a process of its own (test/data/evals/adk_trace_probe.py)."""
     import json
 
     probe = Path(__file__).resolve().parents[1] / "data" / "evals" / "adk_trace_probe.py"
@@ -606,10 +654,46 @@ def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps
         # Measured 56-105 s on the dev host (most of it importing the app and MLflow's store
         # set-up, and it varies with load); three times the slowest, rounded up.
         timeout=360,
-        env={**os.environ, "MLFLOW_DISABLE_AGENT_HINT": "1"},
+        env=_own_source(MLFLOW_DISABLE_AGENT_HINT="1", **settings),
     )
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
-    result = json.loads(done.stdout.strip().splitlines()[-1])
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_a_search_for_books_reaches_the_case_with_its_record_its_helpers_and_what_they_cost(tmp_path: Path) -> None:
+    """``find_books`` asks its helpers outside the framework. The calls, their answers and the search's own record have to
+    be found under the tool's span of a trace that is still open: only real spans can show that."""
+    result = _probe(tmp_path, CHAT_IDEAS="on")
+
+    (step,) = CaseRecord.from_dict(result["record"]).steps
+    assert step.error is None and step.reply == "fake-librarian answers"
+    (search,) = step.tool_calls
+    assert (search.agent, search.name, search.args["avoid"]) == ("Librarian", "find_books", ["romance"])
+    assert [book["title"] for book in search.result["books"]] == ["Vault", "Walls"]
+    # The record in counts and seconds, from the span.
+    assert [idea["web_named"] for idea in search.did["ideas"]] == [0, 1, 0]
+    assert search.did["books"]["from_web_alone"] == 1 and search.did["seconds"]["whole"] > 0
+    # The four questions behind it, each under this search.
+    assert [helper.helper for helper in search.helpers] == ["Analyst", "Explorer", "Explorer", "Explorer"]
+    assert len(search.helpers[0].answer["ideas"]) == 3
+    # The Librarian's calls come from the trace and the others from the usage rows, each once.
+    lite = "gemini-3.5-flash-lite"
+    librarian = ("Librarian", None, "fake-librarian-001", 1000, 10)
+    assert [(c.agent, c.behind, c.model_version, c.input_tokens, c.output_tokens) for c in step.model_calls] == [
+        librarian,
+        librarian,
+        ("Analyst", "find_books", lite, 8500, 600),
+        *[("Explorer", "find_books", lite, 2000, 300)] * 3,
+    ]
+    assert sorted(result["metered"]) == sorted(
+        [c.model_version, c.input_tokens, c.output_tokens] for c in step.model_calls
+    )
+    assert step.today is not None
+
+
+def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps(tmp_path: Path) -> None:
+    """The premise of measured cost, without a model."""
+    result = _probe(tmp_path, CHAT_IDEAS="off")
 
     # Every agent was built on the fake, so nothing could reach a real model.
     assert sorted(result["built"]) == ["fake-analyst", "fake-critic", "fake-explorer", "fake-librarian"]
@@ -689,7 +773,7 @@ def test_importing_runner_suite_and_config_loads_no_adk() -> None:
         "print(loaded)\n"
         "sys.exit(1 if loaded else 0)\n"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=_own_source())
     assert done.returncode == 0, done.stdout + done.stderr
 
 
@@ -945,6 +1029,91 @@ def test_without_genre_search_the_eval_opener_never_reads_the_genre_list(
 
     assert genres_on["loads"] == 0
     assert text == prompts.analyst_instruction(reader_profile=profile == "on")
+
+
+# --- the opener's catalog names (GH #347) --------------------------------------------------------
+
+
+@pytest.fixture
+def ideas_on(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Ideas on, over a made-up catalog a test can change, as ``genres_on`` is."""
+    import logging
+    from uuid import UUID
+
+    from agentic_librarian.agents import style_tags
+    from agentic_librarian.agents.loaded_cache import LoadedCache
+    from agentic_librarian.ideas import names
+    from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
+
+    monkeypatch.setattr(style_tags, "load_from_database", lambda: SEED_VOCABULARY)
+    for name, value in (("CHAT_READER_PROFILE", "on"), ("CHAT_IDEAS", "on"), ("ANALYST_IDEAS_MODEL", "m")):
+        monkeypatch.setenv(name, value)
+
+    def catalog_of(*tropes: str) -> names.CatalogNames:
+        return names.CatalogNames(
+            {name: UUID(int=n) for n, name in enumerate(tropes, start=1)}, dict.fromkeys(tropes, 3), {}, {}, 9
+        )
+
+    catalog: dict[str, Any] = {"database": object(), "names": catalog_of("Heist"), "loads": 0, "of": catalog_of}
+
+    def load() -> names.CatalogNames:
+        catalog["loads"] += 1
+        if isinstance(catalog["names"], Exception):
+            raise catalog["names"]
+        return catalog["names"]
+
+    cache = LoadedCache(
+        load,
+        seed=names.NO_NAMES,
+        check=names.require_tropes,
+        what="names",
+        size=lambda found: len(found.listed),
+        log=logging.getLogger(__name__),
+        source=lambda: catalog["database"],
+    )
+    monkeypatch.setattr(names, "_CACHE", cache)
+    monkeypatch.setattr(names, "database_manager", lambda: catalog["database"])
+    monkeypatch.setattr(names, "load_from_database", load)
+    monkeypatch.setattr(runner, "_names_loaded", None)
+    return catalog
+
+
+def test_with_ideas_on_a_run_keeps_the_names_its_database_began_with(ideas_on: dict[str, Any]) -> None:
+    """The list is part of the Analyst's text, and the run recorded one. A case can add a book in the middle."""
+    from agentic_librarian.ideas import names
+
+    _open(runner)
+    first = names.for_turn()
+    ideas_on["names"] = ideas_on["of"]("Heist", "Siege")
+    _open(runner)
+
+    assert set(first.tropes) == set(names.for_turn().tropes) == {"Heist"} and ideas_on["loads"] == 1
+    ideas_on["database"] = object()  # the next repeat's copy
+    _open(runner)
+    assert set(names.for_turn().tropes) == {"Heist", "Siege"} and ideas_on["loads"] == 2
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["unreachable", "no trope"])
+def test_names_that_do_not_load_stop_the_eval_opener_instead_of_a_search_without_ideas(
+    ideas_on: dict[str, Any], monkeypatch: pytest.MonkeyPatch, empty: bool
+) -> None:
+    from agentic_librarian.agents import runtime
+
+    ideas_on["names"] = ideas_on["of"]() if empty else ConnectionError("database unreachable")
+    built: list[object] = []
+    monkeypatch.setattr(runtime, "build_runner", lambda *a, **k: built.append(1))
+
+    with pytest.raises(ValueError if empty else ConnectionError):
+        _open(runner)
+    assert built == []
+
+
+def test_without_ideas_the_eval_opener_never_reads_the_names(
+    ideas_on: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CHAT_IDEAS")
+    _open(runner)
+    assert ideas_on["loads"] == 0
 
 
 def test_the_eval_opener_opens_through_the_gemini_backend_with_model_facts(monkeypatch: pytest.MonkeyPatch) -> None:

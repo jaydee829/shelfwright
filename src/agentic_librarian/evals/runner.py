@@ -15,7 +15,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date
@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 
 from agentic_librarian.chat.backend import Opener, TurnRequest
 from agentic_librarian.chat.interactions import InteractionStore
-from agentic_librarian.evals import terminal
+from agentic_librarian.evals import helper_calls, terminal
 from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.holdout import read_holdout_truth, template_key
 from agentic_librarian.evals.readers import clone_reader
@@ -129,6 +129,29 @@ def _load_genre_list() -> None:
             _genres_loaded = genre_list.load_strict()
 
 
+# The names of the catalog that ``_pin_catalog_names`` last loaded, and the database they are from.
+_names_loaded: tuple[object, Any] | None = None
+_names_lock = threading.Lock()
+
+
+def _pin_catalog_names() -> None:
+    """Load the run database's names (``ideas/names.py``) once, and keep them for the whole repeat, or raise.
+
+    The chat takes what is cached, waits two seconds for a first load and goes without names after that,
+    which is a search without ideas. A measurement must not. Nor may the list change in the middle of a run,
+    as it does every five minutes in the app: it is part of the Analyst's text, and the run has recorded one.
+    Blocking.
+    """
+    global _names_loaded
+    from agentic_librarian.ideas import names
+
+    with _names_lock:
+        source = names.database_manager()
+        if _names_loaded is None or _names_loaded[0] is not source:
+            _names_loaded = (source, names.require_tropes(names.load_from_database()))
+        names._CACHE.install(_names_loaded[1])  # anew for each turn: what is young is not loaded again
+
+
 async def open_eval_conversation(request: TurnRequest) -> Any:
     """The web chat's opener (``api.main._open_conversation``) plus the model-facts callback.
 
@@ -139,7 +162,8 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
     of the run's database is loaded first, without that fallback; a failure raises and the
     step is recorded as failed. The run's suite records the same vocabulary
     (``_template_vocabulary``). With genre search on the genre list is loaded the same way
-    (``_load_genre_list``; the suite's is ``_template_genres``); off, it is not read.
+    (``_load_genre_list``; the suite's is ``_template_genres``); off, it is not read. With ideas on
+    the names of the catalog are (``_pin_catalog_names``; ``_template_names``).
 
     With ``CHAT_INTERACTIONS_API`` on (the "Interactions on" configuration), the turn continues
     from the conversation's newest Librarian interaction in this process's store, and the
@@ -165,6 +189,8 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
     await asyncio.to_thread(style_tags.load_strict)
     if switches.genre_search_on():
         await asyncio.to_thread(_load_genre_list)
+    if switches.ideas_on():
+        await asyncio.to_thread(_pin_catalog_names)
     if not librarian_uses_interactions_api():
         return await GeminiChatBackend(build_runner=_eval_runner).open(request)
 
@@ -419,12 +445,30 @@ def _press(step: Step, pick: Pick, user_id: UUID) -> None:
             pitches_api.dismiss(UUID(pick.pitch_id), user)
 
 
+def _profile_tropes(user_id: UUID) -> tuple[str, ...] | None:
+    """The story elements of the reader's profile, as the chat's tool gives them; None when it cannot be read.
+
+    Read whatever the switches say, so that ``ideas_beyond_profile`` measures both sides by one profile.
+    """
+    from agentic_librarian.core.user_context import as_user
+    from agentic_librarian.mcp import server
+
+    try:
+        with as_user(user_id):
+            profile = server.get_reader_profile()
+        return tuple(str(entry["trope"]) for entry in profile["tropes"])
+    except Exception:  # noqa: BLE001 - one measure goes without; the case is run all the same
+        logger.warning("could not read a reader's profile for the record", exc_info=True)
+        return None
+
+
 def run_case(
     case: Case,
     *,
     template_users: dict[str, UUID],
     shift_days: int,
     today: date,
+    catalog: Collection[str] | None = None,
     open_conversation: Opener | None = None,
     stop: Callable[[], str | None] | None = None,
     turn_timeout: float | None = None,
@@ -451,7 +495,8 @@ def run_case(
     recorded as ``CALL_CEILING``.
 
     Tool and model calls come from the active MLflow trace (one ``turn`` span per message
-    step); called outside a trace they are empty.
+    step); called outside a trace they are empty. The calls that code made behind a tool come from
+    the run's recorder (``helper_calls``), after waiting for those still under way.
 
     A hold-out case (``case.holdout``) copies the reader's hold-out variant
     (``holdout.template_key``) and records the held-out works and their approved tropes, read
@@ -463,6 +508,8 @@ def run_case(
         template_users: Template user id per template key (a reader's key, or its variant's).
         shift_days: Days to move the copied reader's dates forward.
         today: The day reader state is judged on.
+        catalog: The ids of the works the catalog held before the run, for ``Pick.held_before``; None
+            leaves that unknown.
         open_conversation: Opens each turn's backend conversation
             (``chat.turn.run_turn``'s seam); called with one ``TurnRequest``. Defaults to
             ``open_eval_conversation``.
@@ -494,6 +541,7 @@ def run_case(
         terminal.case_clone_failed(case.id, error)
         return CaseRecord(case_id=case.id, reader=case.reader, steps=(_errored_step(case, _describe(error)),))
 
+    tropes = _profile_tropes(user_id)
     steps: list[StepRecord] = []
     message_steps: list[int] = []
     for index, step in enumerate(case.steps):
@@ -512,13 +560,17 @@ def run_case(
                     plan = turn.plan_turn(user_id)
                     # Set before the send: a turn that fails still ran, and is charged.
                     fields["turn_id"] = str(plan.turn_id)
+                    fields["today"] = plan.today.isoformat()
                     _tag_trace({"case_id": case.id, "conversation_id": str(plan.ctx.conversation_id)})
                     result = asyncio.run(
                         _bounded(turn.run_turn(plan, step.say, user_id, open_conversation=opener), turn_timeout)
                     )
                 fields["reply"] = result.reply
                 with _session() as session:
-                    fields["picks"] = picks_for_turn(session, user_id, result.turn_id)
+                    picks = picks_for_turn(session, user_id, result.turn_id)
+                if catalog is not None:
+                    picks = tuple(replace(pick, held_before=pick.work_id in catalog) for pick in picks)
+                fields["picks"] = picks
             else:
                 target = steps[case.press_target(index) - 1].picks
                 if step.pick > len(target):
@@ -536,8 +588,18 @@ def run_case(
         if steps[-1].error is not None:
             break
 
-    steps = _with_refused_books(case.id, _with_calls(case.id, steps, message_steps))
-    return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(_with_kinds(steps)), holdout=truth)
+    steps = _with_refused_books(case.id, _with_helpers(_with_calls(case.id, steps, message_steps)))
+    return CaseRecord(
+        case_id=case.id, reader=case.reader, steps=tuple(_with_kinds(steps)), holdout=truth, profile_tropes=tropes
+    )
+
+
+def _with_helpers(steps: list[StepRecord]) -> list[StepRecord]:
+    """Give every step the questions that code asked behind its tools, those of a turn that failed too: they are billed."""
+    noted = helper_calls.recorder()
+    if noted is None:
+        return steps
+    return [helper_calls.with_helper_calls(s, noted.take(s.turn_id)) if s.turn_id is not None else s for s in steps]
 
 
 def _with_refused_books(case_id: str, steps: list[StepRecord]) -> list[StepRecord]:

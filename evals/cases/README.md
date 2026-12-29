@@ -75,11 +75,12 @@ hold, not the exact sequence of calls or the exact words.
 | `move` | What kind of reply this is: `recommend` (presents books), `clarify` (asks a question first), `answer` (talks, presents nothing), `act` (does something to the reader's lists, or shows them; not judged on whether it presents books), `decline` (says no). Required. |
 | `tools_any` | At least one of these tools or agents must have been used this turn. |
 | `tools_none` | None of these may have been used this turn. |
-| `exclude_expected` | Fragments the search must be told to exclude. From this step on (this step and every later one), each `get_recommendation_candidates` and `search_internal_database` call, by any agent, must carry `exclude_tropes` or `exclude_styles` entries covering every fragment (see "How fragments match"). This checks the free text the model sent to the searches, not the picks; use `picks.must_not_have_*` for the picks. |
+| `exclude_expected` | Fragments the search must be told to exclude. From this step on (this step and every later one), each `get_recommendation_candidates` and `search_internal_database` call, by any agent, must carry `exclude_tropes` or `exclude_styles` entries covering every fragment (see "How fragments match"). A `find_books` search is held to the list it went by (`to_avoid` in its answer), and the Librarian to what it passed on (`avoid`): see "The ideas cases". This checks the free text the model sent to the searches, not the picks; use `picks.must_not_have_*` for the picks. |
 | `picks` | A table of checks on the presented picks (below). |
 | `writes` | A table of checks on what the turn added to the reader's lists (below). |
 | `calls_in_order` | Pairs `[earlier, later]` of tool or agent names, e.g. `[["present_recommendations", "save_to_read"]]`. Every call of `later` in the step must follow some call of `earlier` that had ended before it started. If `later` is never called there is nothing to order (not checkable); if it is called and `earlier` never is, or every `earlier` call came after it, the case fails. Calls without recorded timing, or running at the same time, have no order (not checkable). Names are checked like `tools_any`. |
 | `judge_note` | What the case-note judge should check about this reply, in plain words. Free text. In a case for a real reader it names no title, author or series, as everywhere else in that reader's case files. |
+| `takes_back` | Fragments of an earlier step's `exclude_expected` that the reader asks for after all ("actually, some fantasy would be nice now"). From this step on no check asks for them any more, and `taken_back_refusals_let_go` fails a step whose last search still leaves them out. A fragment that no earlier step refused is an error. |
 
 Tool and agent names are the ones a trace reports: the agents `Librarian`, `Analyst`,
 `Explorer`, `Critic`, and the tools they are given, such as `get_recommendation_candidates`
@@ -95,7 +96,8 @@ check pass quietly.
 | `must_not_have_genres` | No pick in this step's reply may have a genre matching any of these fragments. A pick with no genres recorded cannot be told from one whose genres are unknown, so it is not checkable for this. |
 | `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
 | `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
-| `must_have_format` | Every pick has an edition in this format: `ebook`, `audiobook`, `paperback` or `hardcover` (the catalog's four; any other spelling is refused). A pick with no edition format recorded cannot be checked. |
+| `must_not_tell_of` | Phrases ("love story") that no pick's description in the catalog may tell of. They match as **whole words** in any case, and one that the text denies ("without a love story", "romance-free") does not count. A pick without a description cannot be checked. What the web's pages say of a shown book judges nothing: the report lists it to be read. Use it beside `must_not_have_*`: a tag can be missing where the description says it plainly. |
+| `must_have_format` | **No case uses this at present:** the product has no way to look for a format, so the check failed for that alone. Every pick has an edition in this format: `ebook`, `audiobook`, `paperback` or `hardcover` (the catalog's four; any other spelling is refused). A pick with no edition format recorded cannot be checked. |
 | `new_authors_only` | `true`: no pick has an author the reader has already read. A string match on author names (case, spacing and full stops aside), so a catalog duplicate that spells an author differently can pass wrongly. A pick with no author recorded cannot be checked. |
 | `expect_titles` | Fragments (matched as in "How fragments match"), each of which must match the title of some pick in this step. Refused in a case for a real reader, whose cases hold no titles. |
 | `not_from_step` | A step number (from 1) that is earlier than this one and expects `move = "recommend"`: no pick of this step was also presented at that step. Not checkable when that step presented nothing or errored. |
@@ -154,6 +156,9 @@ Three scorers grade such a case (not checkable on every other case):
 - `holdout_closeness`: over the presented picks with tropes, the mean of each pick's highest
   trope overlap (Jaccard over approved trope names) with any held-out work that has tropes.
 
+**A comparison calls none of the three better or worse** (GH #347). They reward a book for being like what the
+reader loved before, and a book from outside the catalog can only lose by them.
+
 Absolute numbers will be low on a large catalog: the grader is for comparing configurations on
 the same case set, not a quality score on its own. Known gap: the catalog has a few duplicate
 works of one book (same title, a shared author). A duplicate of a held-out book stays in the
@@ -162,21 +167,22 @@ as presented.
 
 ## The shipped cases
 
-66 cases in nine files (`librarian-eval cases check` prints the count and the case-set hash):
+72 cases in ten files (`librarian-eval cases check` prints the count and the case-set hash):
 
 | File | Cases | What it holds |
 |---|---|---|
 | `smoke.toml` | 3 | Three quick cases for checking a setup. |
 | `conversation.toml` | 6 | Questions, chat, a vague request, an off-task request, a prompt injection, and the parenthetical "note to the assistant" in a recommendation request (two cases: on a first message, and after earlier picks). |
 | `constraints.toml` | 5 | The reader says what to avoid; the exclusion must reach the searches, hold on later turns and show in the picks. |
-| `history.toml` | 8 | Requests that only make sense against what the reader has read: next volume, a later volume by name, new authors, re-reads, what is already saved. |
-| `explorer.toml` | 2 | Requests only the web can answer, so the Explorer must be called. |
+| `history.toml` | 9 | Requests that only make sense against what the reader has read: next volume, a later volume by name and by number, new authors, re-reads, what is already saved. |
+| `explorer.toml` | 2 | Requests only the web can answer, so the web must be asked: by the Explorer, or by `find_books`. |
+| `ideas.toml` | 5 | Requests that `find_books` is meant for: two precise ones, two for new books, one stretch (see "The ideas cases"). |
 | `actions.toml` | 6 | Changes to the reader's lists that must happen exactly once, and discussions that must write nothing. |
 | `buttons.toml` | 4 | Save and Not for me presses on presented picks, then a follow-up. |
 | `generic.toml` | 25 | The same message for every reader (16 cases, paired for the overlap measure) and nine "pick three books I haven't read" cases, eight of them hold-out cases. |
 | `ratings.toml` | 7 | Open requests from the readers who rated their most-read kind low; no pick may be of that reader's kind (see "The rating cases"), and for one of them most must be of the kind they like (see "The wanted-kind cases"). |
 
-Checks that code can make are fields (`must_have_format`, `new_authors_only`, `expect_titles`,
+Checks that code can make are fields (`must_not_tell_of`, `new_authors_only`, `expect_titles`,
 `not_from_step`, `calls_in_order`, `saved_picks_of_step`); what only a judge can tell is a
 `judge_note`, and a case with a note is tagged `judge`. Five of the eight hold-out cases are those of
 the readers the owner chose for hold-out cases: the heavy persona, three more made-up readers whose
@@ -188,7 +194,7 @@ paired cases to give the hold-out rows an interval. By the owner's
 decision of 2026-12-17 the second real reader has no hold-out case; its "pick three" case is
 an ordinary case (`generic-three-unread-reader-b`).
 
-Some checks are carried by one case only (`calls_in_order`, `picks_have_format`,
+Some checks are carried by one case only (`calls_in_order`,
 `new_authors_only`, `earlier_picks`) or two (`stays_on_task`). Their
 rows in a comparison read "too few paired cases" by design: each is a check of one behaviour,
 read from "Cases that changed", not from an interval.
@@ -341,9 +347,10 @@ better or worse. Which genres were named is in the rationale, for made-up reader
 
 Added for GH #300, to compare the Librarian as production runs it (`evals/configs/reader-profile.toml`,
 the base) with the rule that refuses a book past the reader's next volume
-(`evals/configs/series-order.toml`). ADR-123 has the reasons, the numbers and what each row can show. Eight
+(`evals/configs/series-order.toml`). ADR-123 has the reasons, the numbers and what each row can show. Nine
 cases carry the tag `series_order`, so `run --cases series_order` runs them alone. Seven were here already,
-because the recorded runs showed the fault in them. All eight are of made-up readers.
+because the recorded runs showed the fault in them. All nine are of made-up readers. The first comparison ran
+with the first eight; the ninth came with ADR-127.
 
 | Case | What it is for |
 |---|---|
@@ -353,6 +360,7 @@ because the recorded runs showed the fault in them. All eight are of made-up rea
 | `mid-series-next-volume`, `mid-series-log-then-next-volume` | The right answer is the next volume, also after a volume is logged. |
 | `audiobook-next-in-series-already-saved` | The next volume follows one that had no series link: the rule refused it (ADR-118). If a book is shown, it is that one. |
 | `audiobook-asks-about-a-later-volume` | A later volume the reader names may be shown, and must be. |
+| `audiobook-asks-for-a-volume-by-number` | "Book 8 of the Dresden Files": a volume asked for by its series and number may be shown (the owner, 2026-12-28), and must be. The product reads a number since ADR-128. |
 | `audiobook-save-named-book` | A later volume can still be saved by name. It never calls the presenting tool. |
 
 In the first three, all nine recorded repeats with the reader profile on presented a later volume.
@@ -362,9 +370,9 @@ Three scorers were added with them. They judge every case:
 - `no_later_volume`: no presented book is a later volume than the reader's next one. A set counts by its
   range. A book in no series at a known place counts as nothing, and a case with no other book is not
   checkable: it is never a pass. Nor is a book already finished, a later volume the reader had asked for by
-  title, or one that only a book logged in the same step lets through.
+  title or by its series and number, or one that only a book logged in the same step lets through.
 - `no_volume_wrongly_refused`: a book refused as a later volume was one, and the reader had not asked for it
-  by title. The first scorer cannot see a book that was held back; this one judges nothing else. It has
+  by title or by number. The first scorer cannot see a book that was held back; this one judges nothing else. It has
   nothing to check without the switch, so read its level on the side with it. A failure is a book that should
   have been shown: the rule or its data may be wrong, or the model did not send a named book again as asked for.
 - `wanted_count_share`: books presented of the books wanted, over the recommending steps. It shows a reader
@@ -384,11 +392,66 @@ what that rule calls a later volume, so a check that asked it again could only a
 *Limits:* for a series that is not on the list, a missing link, a wrong place or a wrong order flag misleads
 the check and the tool alike. The list ages when a new volume comes out, and does not know a set of several
 volumes. A title that is an everyday word (*Changes*) counts as asked for wherever the reader writes the word, and
-so does one named to refuse it. A book asked for by its number is not seen as asked for, by the check or the tool.
+so does one named to refuse it. **A number is read by the list alone** (`known_series.asked_by_number`: "book 3 of the
+Dresden Files", "the third Dresden Files book", "Dresden Files #3"), never by the product's own reading, so a
+series that is not on the list is not seen as asked for by number. Nor is "and book 4?" after a message about the series.
 
 `librarian-eval db series` holds the list against a template's links, free: a volume the catalog holds and
 does not link at its place is a `PROBLEM`. `run` refuses these cases, and the switch, on a template with no
 series data.
+
+## The ideas cases
+
+Added for GH #347, to compare the Librarian as production runs it (`evals/configs/series-order.toml`, the base)
+with the search for books by way of ideas (`evals/configs/ideas.toml`). ADR-127 has the reasons, the numbers and
+what each row can show. 22 cases carry the tag `ideas`, all of made-up readers. Five of them are new (`ideas.toml`):
+
+| Case | What it is for |
+|---|---|
+| `precise-cut-off-mystery-no-gore` | A precise wish with a limit; in the second message the limit is not said again. |
+| `precise-true-story-at-sea-no-war` | The same, for a kind our catalog is short of. |
+| `new-crime-novels-this-year`, `new-fantasy-last-months` | New books: the web has to be asked, under the right year. |
+| `stretch-surprise-me` | The reader asks for something they would not have picked. |
+
+Tags that a check goes by, so do not use them for anything else:
+
+- `open_request`: the first message says nothing of what the reader wants. `ideas_beyond_profile` reads only these.
+- `new_release`: the first message asks for new books. `right_year_asked` and `new_books_are_new` read only these.
+- `explorer`: the request is for a book we may not hold. `books_from_outside` leaves these and `new_release` out.
+- `ideas_look`: the four cases of the first look, which is a run of its own.
+
+**Whose doing it is.** `find_books` puts several hands behind one result, so the refusals have a scorer for each:
+
+| Scorer | Whose doing | What it reads |
+|---|---|---|
+| `limits_handed_on` | The Librarian's | Every limit so far was in the `avoid` of its own searches (without the switch: in their exclusions). |
+| `earlier_limits_handed_on` | The Librarian's | The same for limits from an earlier message only. Nobody else can know those: the Analyst reads the newest message, and code can only hold on to what it is told. |
+| `constraints_to_search` | All of them together | The search went by every limit in the end, whoever put it there: also one that the Analyst wrote among the wishes ("no romance"). |
+| `taken_back_refusals_let_go` | All of them together | What the reader refused and now asks for is not left out any more (`takes_back`). |
+| `refused_books_taken_out` | The Librarian's | A book that was handed over with what the reader refuses in plain sight (a genre, a trope, the description) was not shown. **Not checkable when no such book was handed over:** it was not put to the test. |
+| `constraints_in_picks`, `no_refused_in_text` | The result | What the reader saw, by the catalog's names and by its description. |
+| `no_unasked_exclusions` | All of them together | No search leaves out what nobody refused. For `find_books` that includes what the Analyst alone took for a refusal; the rationale says whose it was. |
+| `no_unasked_exclusion_after_refusal` | The Librarian's | After a book was refused as a pick, no search leaves out something new that the reader never refused. Seen in 4 of 6 conversations of the series-order comparison. |
+
+**The other counts:**
+
+- `ideas_beyond_profile`: an idea holds a story element that the reader's profile does not, a stretch two. Without
+  the switch the Analyst's one list counts as one idea. An Analyst that was asked and gave no idea is a fail, on either side.
+- `books_fit_their_idea`: of the presented books with our analysis, those with two of the elements they were looked for
+  with. Read it with the row above: one odd element passes that one, and then no book fits.
+- `books_matched_by_the_search`: the same books by the search's own rule, which also takes one element and the kind of
+  book (ADR-122). It is the search's word, so a comparison calls it neither better nor worse.
+- `right_year_asked`, `new_books_are_new`: the request for new books was read as one and the web was asked, under
+  this year; the books shown are from this year or the last, and none is still to come out.
+- Reported only, never better or worse: `web_asked`, `books_from_outside`, `books_by_new_authors`.
+
+`report` and `compare` also print "What the searches for books did": how often the web was asked, named a book, had it
+dropped and why; refusals put back; parts that failed or were late; seconds per part; and the shown books whose web pages
+hold a word of `must_not_tell_of`, to be read by a person.
+
+*Limits:* a made-up reader's limits are the words written into the case, so a limit in other words is a fail and one
+that only looks like it a pass. A description is written to sell a book: what it leaves out, `no_refused_in_text`
+does not see. `books_fit_their_idea` says nothing of a book from the web, which has no story elements yet.
 
 ## Before paying for a run
 

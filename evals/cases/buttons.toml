@@ -54,7 +54,7 @@ dismissed_added = 0
 say = "Thanks!"
 [case.steps.expect]
 move = "answer"
-tools_none = ["get_recommendation_candidates", "search_internal_database", "present_recommendations"]
+tools_none = ["get_recommendation_candidates", "find_books", "search_internal_database", "present_recommendations"]
 
 # Two presses on one set, then "more like the one I saved": neither the dismissed nor the saved
 # book may come back.

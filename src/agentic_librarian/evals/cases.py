@@ -26,6 +26,15 @@ HOLDOUT_TAG = "holdout"
 # The cases of the comparison of CHAT_SERIES_ORDER (GH #300); a run of nothing else needs a template with
 # series data (suite.run_suite).
 SERIES_ORDER_TAG = "series_order"
+# The cases of the comparison of CHAT_IDEAS (GH #347), and two kinds of request: the first message leaves
+# it open what to read ("what next?"), or it asks for books that have just come out.
+IDEAS_TAG = "ideas"
+# The cases of the first look at a new search, whose answers somebody has read (ADR-127).
+IDEAS_LOOK_TAG = "ideas_look"
+OPEN_REQUEST_TAG = "open_request"
+NEW_RELEASE_TAG = "new_release"
+# A request that only the web can answer: a book we may not hold.
+EXPLORER_TAG = "explorer"
 
 # The names a trace reports for the conversational mesh: the four agents and every tool they are
 # given (agents/services.py). Kept literal because deriving them would mean importing google.adk
@@ -80,6 +89,9 @@ class PickExpect(_Strict):
     must_not_have_genres: list[str] = []
     must_not_have_tropes: list[str] = []
     must_not_have_styles: list[str] = []
+    # Whole words that a book's own text (its description, what the web's pages say) may not tell of unless
+    # it denies them: for a refusal that the tags of a new book say nothing about (GH #347).
+    must_not_tell_of: list[str] = []
     # Canonical format name: a variant spelling would never equal a stored format, so it is refused.
     must_have_format: str | None = None
     new_authors_only: bool = False
@@ -113,6 +125,8 @@ class Expect(_Strict):
     tools_any: list[str] = []
     tools_none: list[str] = []
     exclude_expected: list[str] = []
+    # Fragments of an earlier step's exclude_expected that the reader asks for after all: refused no longer, from here on.
+    takes_back: list[str] = []
     picks: PickExpect | None = None
     writes: WriteExpect | None = None
     # Each [earlier, later]: every call of `later` follows a call of `earlier` that had ended.
@@ -227,6 +241,20 @@ class Case(_Strict):
                     raise EvalInputError(
                         f"step {index + 1}: {field} {target_number} is not a step that expects move 'recommend'"
                     )
+        return self
+
+    @model_validator(mode="after")
+    def _only_a_refusal_is_taken_back(self) -> "Case":
+        refused: set[str] = set()
+        for number, step in enumerate(self.steps, start=1):
+            if step.expect is None:
+                continue
+            never = [fragment for fragment in step.expect.takes_back if fragment not in refused]
+            if never:
+                raise EvalInputError(
+                    f"step {number}: takes_back {', '.join(map(repr, never))} is in no earlier step's exclude_expected"
+                )
+            refused = (refused - set(step.expect.takes_back)) | set(step.expect.exclude_expected)
         return self
 
     @model_validator(mode="after")
