@@ -33,6 +33,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.mcp import server as mcp_server
+from agentic_librarian.series.names import series_key
 from agentic_librarian.series.place import NextVolume, SeriesPlace, read_places, unplaced_reads
 
 pytestmark = pytest.mark.db_integration
@@ -67,7 +68,7 @@ class Shelf:
     def series(self, name: str, **columns) -> UUID:
         """A series row. With no `order_*` value given it is as a lookup creates it: undecided."""
         with self.manager.get_session() as s:
-            row = Series(name=name, match_key=name.lower(), **columns)
+            row = Series(name=name, match_key=series_key(name), **columns)
             s.add(row)
             s.flush()
             return row.id
@@ -231,7 +232,7 @@ def test_the_place_of_a_book_does_not_depend_on_the_books_asked_about_with_it(ma
     for beside in ((first,), (opener,), (first, opener)):
         assert _places(manager, third, *beside)[third] == alone
     message = _present(_pick(third, "Brass at Dusk"))["refused"][0]["message"]
-    assert "held back too" in message and "Present that volume" not in message
+    assert "held back too" in message and "Present only a replacement: a different book." in message
 
 
 def test_unplaced_reads_are_this_readers_finished_books_of_the_author_with_no_series(manager, shelf) -> None:
@@ -384,7 +385,7 @@ def test_a_volume_read_in_an_unlinked_copy_is_a_reread_not_a_later_volume(manage
     assert (out["presented"][0]["re_read"], out["presented"][0]["finished_on"]) == (True, _LONG_AGO.isoformat())
 
 
-def test_only_the_title_written_by_the_reader_lifts_it(manager, shelf) -> None:
+def test_the_title_written_by_the_reader_lifts_it_and_the_series_alone_does_not(manager, shelf) -> None:
     brass = shelf.series("Brass Cycle")
     shelf.book("Brass Rising", (brass, "1"))
     third = shelf.book("Brass at Dusk", (brass, "3"))
@@ -412,6 +413,81 @@ def test_only_the_title_written_by_the_reader_lifts_it(manager, shelf) -> None:
         assert s.execute(select(Suggestions.status, Suggestions.justification)).all() == [("Suggested", _WHY)]
 
 
+@pytest.fixture
+def two_eras(shelf) -> dict[str, UUID]:
+    """Shaped like Mistborn: the whole saga numbers the books through, each era has its own numbers, and the
+    owner's name of the first era left its old one as an alias."""
+    whole = shelf.series("The Brass Saga", main_books_count=4)
+    one = shelf.series("Brass Era 1", main_books_count=2, alias_keys=[series_key("The Brass Saga: The First Two")])
+    two = shelf.series("Brass Era 2", main_books_count=2)
+    return {
+        "Brass Rising": shelf.book("Brass Rising", (whole, "1"), (one, "1")),
+        "The Brass Tide": shelf.book("The Brass Tide", (whole, "2"), (one, "2")),
+        "Brass at Dusk": shelf.book("Brass at Dusk", (whole, "3"), (two, "1")),
+        "Brass at Dawn": shelf.book("Brass at Dawn", (whole, "4"), (two, "2")),
+    }
+
+
+@pytest.mark.parametrize(
+    ("message", "asked_for"),
+    [
+        ("Book 2 of the Brass Saga, please", "The Brass Tide"),
+        ("Brass 2", "The Brass Tide"),  # the everyday name is the whole saga's
+        ("the fourth Brass book", "Brass at Dawn"),
+        ("Brass Era 1, book two", "The Brass Tide"),
+        ("Brass Era 2 #2", "Brass at Dawn"),
+        ("book 2 of Brass Era 2", "Brass at Dawn"),
+        ("The Brass Saga: The First Two, volume II", "The Brass Tide"),
+        ("I have read 2 Brass books", None),
+        ("What is next in Brass Era 2?", None),
+    ],
+)
+def test_the_series_and_the_number_the_reader_wrote_lift_exactly_that_volume(
+    manager, two_eras, message, asked_for
+) -> None:
+    """Every later volume is sent as asked for, and code decides which of them was (ADR-128)."""
+    later = [title for title in two_eras if title != "Brass Rising"]
+    before = _rows(manager)
+    out = _present(*(_pick(two_eras[title], title, reader_asked=True) for title in later), message=message)
+
+    lifted = [str(two_eras[title]) for title in later if title == asked_for]
+    held = [(str(two_eras[title]), "later_volume") for title in later if title != asked_for]
+    assert _outcome(out) == (lifted, held)
+    after = _rows(manager)
+    assert {name for name in after if after[name] != before[name]} == ({"suggestions"} if lifted else set())
+    with manager.get_session() as s:
+        pitched = s.execute(select(Suggestions.work_id, Suggestions.turn_position, Suggestions.status)).all()
+    assert [tuple(row) for row in pitched] == [(UUID(work), 0, "Suggested") for work in lifted]
+
+
+def test_the_series_of_the_authors_other_books_are_read_and_no_one_elses(manager, shelf, two_eras) -> None:
+    """The names tell "Brass" from "Brass Era 2". Read as stored: whole places only, dismissed rows left out."""
+    other = shelf.someone_else("Ben Okoro")
+    shelf.book("Tide Out", (shelf.series("Marrow Coast"), "1"), credits=((other, "Author"),))
+    shelf.book("Harbour of Glass", (shelf.series("Quiet Cases", not_a_series_at=datetime.now(UTC)), "2"))
+    with manager.get_session() as s, _statements(manager) as seen:
+        volumes, names = mcp_server._series_volumes(s, two_eras["The Brass Tide"])
+    assert sorted(volumes) == [(("brass era 1", "brass saga the first two"), 2), (("brass",), 2)]
+    assert names == {"brass", "brass era 1", "brass saga the first two", "brass era 2"}
+    assert len(seen) == 1
+
+
+def test_a_volume_sent_as_asked_for_costs_one_statement_more_unless_its_title_was_written(manager, two_eras) -> None:
+    pick = _pick(two_eras["The Brass Tide"], "The Brass Tide", reader_asked=True)
+
+    def names_read(message: str, *picks: dict) -> int:
+        with _statements(manager) as seen:
+            _present(*picks, message=message)
+        return len([statement for statement in seen if "match_key" in statement])
+
+    assert names_read("The Brass Tide, please", pick) == 0
+    assert (
+        names_read("Brass 2, please", _pick(two_eras["Brass at Dusk"], "Brass at Dusk")) == 0
+    )  # not sent as asked for
+    assert names_read("Something new", pick) == 1
+    assert names_read("Brass 2, please", pick) == 1
+
+
 def test_a_finished_volume_nobody_linked_is_named_and_the_right_one_is_reached_by_its_title(manager, shelf) -> None:
     """The gap found in review: volumes 1 and 2 finished, 2 without a link, and 3 asked for by its series."""
     brass = shelf.series("Brass Cycle")
@@ -424,7 +500,7 @@ def test_a_finished_volume_nobody_linked_is_named_and_the_right_one_is_reached_b
     refused = _present(pick, message="Which Brass Cycle book is next?")
     assert _outcome(refused) == ([], [(str(third), "later_volume")])
     message = refused["refused"][0]["message"]
-    assert "They have also finished 'The Brass Tide'" in message and "enrich_and_persist_work" not in message
+    assert "a book they have finished: 'The Brass Tide'" in message and "enrich_and_persist_work" not in message
     assert _rows(manager) == before
 
     assert _outcome(_present(pick, message="Brass at Dusk, please")) == ([str(third)], [])
@@ -436,8 +512,8 @@ def test_a_next_volume_finished_in_an_unlinked_copy_is_not_sent_for(manager, she
     shelf.book("Brass Rising", read_by=(ME,))
     third = shelf.book("Brass at Dusk", (brass, "3"))
     message = _present(_pick(third, "Brass at Dusk"))["refused"][0]["message"]
-    assert "They have also finished 'Brass Rising'" in message
-    assert str(first) not in message and "Present that volume" not in message
+    assert "a book they have finished: 'Brass Rising'" in message
+    assert str(first) not in message and "Present only a replacement: a different book." in message
 
 
 @pytest.mark.parametrize("state", ["saved", "reading", "removed"])
