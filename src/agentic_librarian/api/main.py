@@ -130,7 +130,7 @@ async def lifespan(app: FastAPI):
             catalog_names.prime()
     except Exception:  # noqa: BLE001 - never block or fail start-up on this
         logger.warning(
-            "could not start loading what the chat agents are told of the catalog at start-up", exc_info=True
+            "could not start loading the approved style tags or another list of the catalog at start-up", exc_info=True
         )
     yield
 

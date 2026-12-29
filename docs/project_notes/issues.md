@@ -1325,3 +1325,11 @@ This file tracks work history and ticket references.
   has run with the instruction as it stands; it differs in five places from the one tried. An independent review
   found twelve faults before anything was merged, most in how refusals and wishes were read; ADR-122 has the
   principles they were settled by.
+
+### 2026-12-28 - GH #347: the chat finds books by way of ideas, behind CHAT_IDEAS (slice 1 of the agents' design, second PR)
+- **Status**: In review (branch `feat/347-cycle`, PR #364). The switch is off and not deployed.
+- **Description**: One tool for the Librarian, `find_books`, whose steps code runs: three ideas, the catalog and the web
+  for each, the look-up of what the web named, one answer (ADR-124).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/347
+- **Notes**: No model has run with it. Next: the eval's pull request (ADR-124 lists what it has to learn), the
+  comparison, and the owner's ten pairs. The Critic as a fixed step and the rounds are #360.

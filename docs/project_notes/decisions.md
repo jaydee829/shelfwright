@@ -8678,3 +8678,160 @@ running tests the same statements took 117 to 413 ms. The Python around them tak
   compiled, about 120 deliberate faults (all caught but one, which changes nothing, because a second check does the same), and
   the search's own SQL read-only on the local catalog, with the series rule fed from a snapshot. CI only: the whole
   of it on Postgres (`test_ideas_search_db.py`). No model and no embedding was called.
+
+### ADR-124: The chat finds books with one tool whose steps code runs: ideas, the catalog, the web for every idea, the look-up; behind CHAT_IDEAS, which is off (2026-12-28)
+
+**Context:**
+- GH #347, slice 1 of `docs/superpowers/specs/2026-12-28-agent-jobs-design.md`, the second of two PRs. The first
+  (ADR-122) built the parts. This one runs them in the web chat. (ADR-123 belongs to PR #362.)
+- The owner, 2026-12-28: code runs the steps; the web is searched for every idea of every turn that suggests books.
+
+**Decision: one tool, `find_books`** (`ideas/cycle.py`)
+- With `CHAT_IDEAS=on` the Librarian holds `find_books` in the place of the Analyst and of
+  `get_recommendation_candidates`. It decides when to look and says what the reader means. Code does the rest:
+  1. **Ideas:** `think_up_ideas`, with the reader's own message, the Librarian's reading, the profile, and the books
+     offered earlier in the chat with the reaction.
+  2. **Side by side:** `search_for_ideas`, and one web request for each of the three ideas, always.
+  3. **The web's finds are looked up** idea by idea with today's fast look-up, until one may be offered.
+  4. **One answer:** the books in order, up to three in reserve, the ideas, those that found nothing with their nearest
+     books, the two lists, what was left out in counts, and what did not work.
+- **Its arguments are `request`, `count`, `avoid` and `rereads`.** The design had the first two. Code can only hold the
+  Analyst to a limit that it gets as a list, and nothing else tells it that the reader wants books to read again.
+- **The Librarian's text** for the switch is `librarian_ideas.md`: today's without the steps that code took over, 830
+  characters shorter. `test_chat_prompt_files.py` holds that it differs nowhere else.
+- **Off, nothing changes:** the declarations, prompt hashes and golden turns of every agent are the pinned ones.
+- **With the other switches:** `CHAT_SERIES_ORDER` and `CHAT_AGENT_BRIEF` work as before; for the brief `find_books`
+  notes itself what it looked for, left out and found. `CHAT_READER_PROFILE` changes only today's Analyst, whom
+  nobody calls then: the new one always reads the profile. `CHAT_GENRE_SEARCH` has no effect. The Critic stays a
+  tool the Librarian may use, with today's search, and the Explorer stays for a question about one named book.
+
+**Decision: a refusal made earlier in the chat holds**
+- The Librarian passes every limit in `avoid`. Code compares them with what the Analyst wrote and puts back what is
+  missing (`phrases.refusals_missing`). A limit counts as there only when an entry says the same and no more:
+  "explicit romance" is not "romance". One that comes back in other words is a second refusal, which costs nothing.
+- The limits of the first search of a turn hold in the second, and in the fallback without ideas.
+- A new book's own names are read as well as the catalog's (`own_names_show_what_is_refused`): it can bring
+  "Paranormal Romance" into a catalog that did not know the name.
+
+**Decision: the web request** (`ideas/web.py`, `explorer_ideas.md`)
+- It goes through `agents/helpers.py`, without Google's agent framework: a `HelperRequest` may now ask for the
+  provider's own web search. On Gemini that is generateContent with Google Search and the answer's format enforced,
+  which Gemini 3 and later take together (documented as a preview; the scouts use the pair).
+- It carries today's date, the kind, the story elements, the idea's sentence marked as "an idea, not a book that
+  exists", what the reader asked for and refuses, and the books offered before. **Not the reader's message:** a model
+  that searches puts what it is told into search queries.
+- It is a new instruction. Today's Explorer keeps its own.
+
+**Decision: the look-up** (`ideas/finds.py`)
+- The first find of an idea that resolves and may be offered is kept. The next is tried only when one falls: not
+  found, read (however long ago), held back, refused by a tag, not what was asked for, not new, a later volume.
+- **At most three new books enter the catalog in a TURN,** not in a search, counted right before each is stored. A
+  book that is stored and then falls (a later volume) keeps its place.
+- **`two_phase.enrich_fast` takes `may_store`,** asked twice: when the sources have answered, and right before the write. So a
+  new book that the reader refuses, or that comes too late, is not stored, and no analysis is paid for.
+- **A title that every source misses is dropped without a web search of its own** (`WEB_FALLBACK_MODE`, on in
+  production). It came from the web, and an invented title would cost one or two more searches each time.
+
+**Decision: which books, in what order** (`ideas/reply.py`)
+- The best book of each idea in turn, then the second of each. The first close idea leads and the stretch comes
+  second, so a reader who wants two books gets one of each.
+- For one idea our own good matches come before the web's find: the names of the catalog have been held against the
+  request, and nobody has checked the web's.
+- **A re-read:** one at most in the whole answer, for a close idea, and only after every idea has had the chance of a new
+  book. When the reader asks for re-reads they come first, without a limit, from two years on.
+- **Up to three books in reserve,** because until the Critic is a fixed step the Librarian has to take a book out
+  that has what the reader refuses, or that the presenting tool turns down.
+- The two lists stand in the answer word for word, each entry with how much of it our tags could tell, beside the
+  reader's message. An entry's `refused` is not told: it stands on "nothing but romance" as well.
+
+**Decision: time.** One limit for a search, a share for each part, and what is late is left out and said.
+
+| Part | Limit (s) | Why |
+|---|---|---|
+| The names of the catalog and the profile | 3 | A cold start waits 2 s for the names |
+| The ideas | 7 | 1.8 s in the trial, 2.3 at most; room for a second try |
+| The catalog, beside the web | 8 | Under half a second as a rule |
+| The web, for each idea side by side | 8 | 1.9 s for today's Explorer; the design's ten would leave the look-up too little |
+| The look-ups, for each idea side by side | 7 | 3.4 s for one; one in ten over 5.6 |
+| **One search** | **25** | the sum of those that follow each other |
+| **All searches of a turn** | **37** | a second search after a slow first is a short one |
+
+- By the parts' usual times a search takes 7 to 8 seconds **[estimated, not measured]**: 1.8 for the ideas, 2 for the
+  web, 3.4 for the slowest look-up. The design had put a whole answer with the web at 11.8 s on average.
+- **A stronger model for the Analyst does not fit in 7 seconds:** it took 6.4 on average and up to 9.3. Change
+  `Limits.analyst` with it.
+
+**Decision: when a part fails**
+
+| What fails or is late | What the Librarian gets |
+|---|---|
+| The ideas | Today's search with the Librarian's words, with the refusals and the re-read rule held; no web |
+| The profile | Ideas from the message alone |
+| The web, for one idea or all | Our own books; an idea without one is named, with its nearest books |
+| A look-up | The answer without that book |
+| The catalog's search | The web's books |
+| Everything | No book, and a sentence that says so |
+| A third search in one turn | A sentence that says so, at no cost |
+
+- **When the reader leaves,** `turn_context.turn_over` is done, and every thread looks at it between its steps: no
+  request, no look-up and no write begins any more. Python cannot stop a thread, so a request that has been sent
+  ends by its own limit (10 seconds a read) and is metered.
+- **Google may refuse a request that gives it less than ten seconds.** Its documentation does not say so and nobody has
+  tried it here, so ten is sent at least (`gemini_helper._SHORTEST_LIMIT_SENT`) and the shorter limit is kept by us.
+
+**Decision: the search of ADR-122 now sees every copy of a book.** A copy that was read or held back leaves the book out
+also when it shares nothing with the idea: one more statement (`readers_books_select`, 2 ms on the local catalog for
+60 books and a reader without books), so eleven a search and twelve with a story element asked for or refused.
+
+**What a search costs**
+
+| | One search | A turn at most (two searches) |
+|---|---|---|
+| Model calls behind the tool | 4: the Analyst and three web requests; each may be tried twice | 8 |
+| Web requests | 3 | 6 |
+| Titles looked up | 3 to 9 | 18 |
+| New books stored, each with an analysis | 0 to 3 | 3 |
+| Statements: the catalog's search | 11 or 12 | 24 |
+| Statements: for a find that we hold | 2 to know it and 9 to check it | |
+| Statements: the profile | 1 without a history, 7 or so with one | |
+
+Each session of the search begins with two more that limit how long a statement may take.
+
+**Measuring.** One log line a search, `find_books` (`core/search_log.py`), and the same JSON on the trace of the tool's
+span as `shelfwright.find_books`: per idea the reach, whether it leaves the profile, good matches, what the web named,
+what was looked up, kept and dropped and why; seconds per part; what was late or failed. No title and no word of
+anybody's.
+
+**Alternatives considered:**
+- *Google's agent tool for the web request:* ties the step to one framework (GH #189) and raises on a wrong format.
+- *The catalog first, then the web:* a fifth of a second slower or more, and it would keep the house rule on sessions to
+  the letter. The rule is kept for each thread: none that asks a model, the web or a source holds a session.
+- *Only `request` and `count`, and limits found in the text:* reading refusals out of prose is what ADR-122 warns of.
+- *The web's find first:* more discovery, but it is the one nobody has checked. It leads wherever we hold no good match,
+  which was so for 33 of the 54 trial ideas.
+
+**Consequences / residuals (named limits):**
+- **Nothing changes for readers** until the owner switches it on. The recommendation on #360 stands: not before the
+  Critic is a fixed step.
+- **No model has run with any of it.** Not known: whether the Librarian model passes the limits, reads the two lists and
+  presents in order; what the web finds for an idea; how long a real search takes.
+- **A limit that the Librarian forgets in a later message is lost.** Code holds the Analyst to what the Librarian passes, and
+  nothing holds the Librarian. #268 (standing preferences) would.
+- **The words of a page about a book are not checked against a refusal,** only the names the book sources give it. The
+  answer says so.
+- **A later volume is known only once the book is stored,** so such a find costs an analysis and a place of the three.
+  The instruction asks the web for first volumes.
+- **A write that has begun when the time runs out is finished.** That book is in the catalog and is not offered.
+- **Up to five sessions at once for one search** (the catalog, three look-ups, a usage row), of the seven connections an
+  instance has. Two or three searches at one moment wait for each other, and a part can be late for it.
+- **Four more usage rows a search on `gemini-3.5-flash-lite`** count towards the reader's 300 grounded calls a day.
+- The command line has no turn, so there the limits of a turn count for one search only.
+- In the fallback a later volume can be offered, as today.
+- **For the eval's pull request:** `CHAT_IDEAS` and `ANALYST_IDEAS_MODEL` are not among its known settings; the
+  calls behind the tool are no spans of the agent framework, so their tokens are in the usage rows and not in the
+  trace, and a run's measured cost would miss them; `chat_prompt_versions()` does not list the three new texts;
+  `tools_expected` looks for a catalog search.
+- **Executed locally:** whole searches over a made-up world, whole turns on ADK with scripted models, the call through
+  Google's library with a fake connection, 59 deliberate faults (eight went unnoticed at first; each has a test now). The new statement ran read-only on the local
+  catalog. **CI only:** the search on Postgres (`test_find_books_db.py`, `test_ideas_search_db.py`). No model, no
+  embedding and no web request was made.

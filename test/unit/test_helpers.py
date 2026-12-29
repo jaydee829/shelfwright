@@ -413,6 +413,18 @@ def test_nobody_waits_for_a_helper_once_the_turn_is_over() -> None:
     assert [(answer.data, answer.problem) for answer in came] == [(None, "failed")]
 
 
+def test_without_time_or_without_a_reader_nothing_is_sent_at_all() -> None:
+    def run(_request: HelperRequest[Reply]) -> HelperAnswer[Reply]:
+        raise AssertionError("asked")
+
+    with as_turn(uuid4(), uuid4()):
+        after_the_turn = contextvars.copy_context()
+        no_time = helpers.ask(_request(timeout_seconds=0), run=run)
+    nobody_there = after_the_turn.run(lambda: helpers.ask(_request(), run=run))
+
+    assert [(answer.problem, answer.detail) for answer in (no_time, nobody_there)] == [("failed", "TimeoutError")] * 2
+
+
 def test_no_second_try_is_paid_for_once_the_turn_is_over(google, usage, monkeypatch) -> None:
     google.replies = [(503, {"error": {"code": 503}}), _body()]
     request = _request()

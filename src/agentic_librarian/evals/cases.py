@@ -31,7 +31,8 @@ HOLDOUT_TAG = "holdout"
 # output-schema mechanism) is deliberately absent: it is not something a case may name. The
 # Analyst holds one of two taste tools, ``get_reader_profile`` with CHAT_READER_PROFILE on and
 # ``get_user_trope_preferences`` otherwise (GH #258); both are known, since a case is run under
-# either setting.
+# either setting. ``find_books`` is the Librarian's with CHAT_IDEAS on, in the place of the Analyst and
+# of ``get_recommendation_candidates`` (GH #347).
 KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
     {
         "Librarian",
@@ -41,6 +42,7 @@ KNOWN_TOOL_NAMES: frozenset[str] = frozenset(
         "add_book_to_history",
         "check_reading_history",
         "enrich_and_persist_work",
+        "find_books",
         "get_reader_profile",
         "get_recommendation_candidates",
         "get_to_read_list",

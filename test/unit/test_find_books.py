@@ -329,6 +329,9 @@ def test_a_re_read_never_takes_the_stretchs_place(look) -> None:
     without = Library([vault("Old Vault"), garden("Old Garden")], read=read)
     assert titles(look(World(without, THREE), count=3)["books"]) == ["Old Vault"]
 
+    for_the_stretch_alone = Library([garden("Old Garden")], read=read[1:])
+    assert look(World(for_the_stretch_alone, THREE))["books"] == []
+
 
 def test_a_re_read_comes_behind_every_new_book_when_each_idea_has_one(look) -> None:
     ours = [vault(best=True), vault("Second"), siege(), garden(), siege("Old Siege")]
@@ -414,7 +417,23 @@ def test_a_book_that_is_not_stored_after_all_gives_its_place_back(look, monkeypa
         assert (len(world.looked_up), state.new_books) == (3, 0)
 
 
-def test_two_ideas_do_not_look_up_one_title_twice(look) -> None:
+def test_a_book_somebody_else_brings_in_meanwhile_takes_no_place(look) -> None:
+    """Another reader's import stores it while the sources are asked."""
+    world = World(Library([UNRELATED]), THREE, web={"heist novel": [web_book("Arrival")]}, sources={"Arrival": SOURCE})
+    world.before = lambda *what: (
+        world.library.books.append(Book("Arrival", (), authors=("Wil Webb",)))
+        if what == ("sources", "Arrival")
+        else None
+    )
+
+    with look.turn(world) as state:
+        answer = find_books("One.")
+
+    assert titles(answer["books"]) == ["Arrival"] and answer["books"][0]["analysis"] == "none yet"
+    assert (state.new_books, world.stored, world.queued) == (0, [], [])
+
+
+def test_two_ideas_do_not_look_up_one_title_twice(look, lines) -> None:
     world = World(
         Library([UNRELATED]),
         THREE,
@@ -424,7 +443,9 @@ def test_two_ideas_do_not_look_up_one_title_twice(look) -> None:
 
     answer = look(world)
 
+    # Which of the two came first is chance. The other goes on to its next, if it has one.
     assert len([title for title in world.looked_up if title.startswith("Same")]) == 1
+    assert sum(one["dropped"].get("same_book", 0) for one in lines()[0]["ideas"]) == 1
     assert len(answer["books"]) == len(world.stored)
 
 

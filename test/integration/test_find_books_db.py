@@ -111,7 +111,7 @@ def test_a_whole_search_reads_the_shelf_and_brings_in_the_new_book_with_its_anal
 
 
 def test_the_statements_of_a_search_do_not_grow_with_what_it_finds(world) -> None:
-    for n in range(8):
+    for n in range(3):  # on a fifth of the catalog the two would say too little to find anything
         world.catalog.book(f"Vault {n}", [HEIST, CREW], author=f"Author {n}")
     world.catalog.book("Known", author="Wil Webb")
     names.for_turn()

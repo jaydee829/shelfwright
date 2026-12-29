@@ -19,6 +19,7 @@ from agentic_librarian.evals.cases import (
     load_cases,
 )
 from agentic_librarian.evals.personas import load_personas
+from agentic_librarian.ideas import cycle
 from agentic_librarian.mcp import server
 
 _READERS = {"cosy_detective", "reader_a"}
@@ -377,7 +378,8 @@ def test_known_tool_names_match_the_mesh_building_code() -> None:
     source = (_REPO / "src" / "agentic_librarian" / "agents" / "services.py").read_text(encoding="utf-8")
     functions, agents = _function_tool_and_agent_names(source)
     # A tool of genre search has a function of its own and the name of the tool it replaces (GH #334).
-    tools = {getattr(server, function).__name__ for function in functions}
+    # `find_books` is the one tool that is not the tool server's (GH #347).
+    tools = {getattr(cycle if function == "find_books" else server, function).__name__ for function in functions}
 
     assert agents == {"Librarian", "Analyst", "Explorer", "Critic"}
     assert tools, "no FunctionTool names found: the extraction no longer matches services.py"

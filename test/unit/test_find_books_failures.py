@@ -12,7 +12,7 @@ import pytest
 
 from agentic_librarian.agents.helpers import HelperAnswer
 from agentic_librarian.core import background
-from agentic_librarian.ideas import cycle
+from agentic_librarian.ideas import cycle, finds
 from agentic_librarian.ideas.cycle import LIMITS, find_books
 from agentic_librarian.ideas.turn_state import MAX_CALLS
 from test.unit.find_books_harness import (
@@ -133,6 +133,20 @@ def test_a_look_up_that_breaks_off_leaves_the_book_out_and_says_so(look) -> None
     ]
 
 
+def test_a_book_from_the_web_that_could_not_be_checked_is_not_offered(look, monkeypatch) -> None:
+    """It may be one that they have read or refused."""
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(finds, "check_find", broken)
+
+    answer = look(_world())
+
+    assert titles(answer["books"]) == ["Vault", "Siege"] and "New" not in str(answer["books"])
+    assert len(answer["missing"]) == 3 and all("could not be looked up" in told for told in answer["missing"])
+
+
 @pytest.mark.parametrize("broken", [{"error": "could not be read"}, RuntimeError("pool")])
 def test_without_the_profile_the_ideas_rest_on_the_message(look, lines, broken) -> None:
     world = _world(profile=broken)
@@ -201,6 +215,14 @@ def test_what_is_late_is_left_out_and_the_answer_comes_in_time(look, lines, slow
     assert (titles(answer["books"]), lines()[0]["late"]) == (books, late) and answer["missing"]
 
 
+def test_our_own_books_are_waited_for_when_the_web_is_quicker(look) -> None:
+    world = _world(web={}, before=lambda *what: time.sleep(0.3) if what == ("session", "find-books-catalog") else None)
+
+    answer = look(world)
+
+    assert titles(answer["books"]) == ["Vault", "Siege"] and "missing" not in answer
+
+
 def test_a_book_that_comes_too_late_is_not_stored(look) -> None:
     """The reader has the answer already: a book nobody hears of must not cost an analysis."""
     released = threading.Event()
@@ -233,8 +255,12 @@ def test_no_part_runs_past_the_whole_however_long_its_own_share(look) -> None:
 
 
 def test_a_second_search_has_only_what_the_turn_has_left(look) -> None:
-    world = _world()
+    world = _world(before=lambda what, _detail: time.sleep(0.1) if what == "analyst" else None)
+    with look.turn(world) as state:
+        find_books("One.")
+        assert state.spent >= 0.1
 
+    world = _world()
     with look.turn(world) as state:
         state.spent = LIMITS.turn
         answer = find_books("Another.")
@@ -256,6 +282,7 @@ def test_when_the_reader_leaves_nothing_new_is_started_and_nothing_is_stored(loo
             released.wait(20)
 
     world = _world(before=wait_there)
+    world.web = {kind: [web_book(title), web_book(f"{title} Two")] for kind, title in NEW.items()}
     with look.turn(world):
         search = background.start(lambda: find_books("One."), "the-tool")
         assert wait_for(lambda: len(waiting) == (1 if at == "analyst" else 3))
