@@ -1431,6 +1431,27 @@ This file tracks work history and ticket references.
 - **Notes**: Follow-up for GH #383: whether production needs the whole `standard` extra (watchfiles is only for
   `--reload`, which nothing of ours uses) or only uvloop and httptools.
 
+### 2026-12-29 - GH #190: ADK 2.17.1 and the anthropic package (slice 1)
+- **Status**: In review (branch `chore/190-adk-anthropic`); changes the production image, needs the owner's merge word.
+- **Description**: `google-adk` 2.14.1 -> 2.17.1, `watchdog` 6 -> 7 (ADK is its only user), `anthropic` 2.25.0 added as a
+  base dependency; production also gains `jiter` and `docstring-parser`. Nothing else moves; `google-genai` stays 2.34.0.
+  No Claude code path; the pinned mesh snapshots and the golden turn pass unchanged.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: For slice 2 (a reader's key), from offline probes on anthropic 2.25.0 (2026-12-29):
+  - A keyless `AsyncAnthropic()` does not raise: it reads 15 `ANTHROPIC_*` variables and tries profile files on disk
+    (`~/.config/anthropic/...`, `%APPDATA%\Anthropic\...`). `AnthropicLlm(model=...)` reads nothing at construction
+    and runs that chain at first use.
+  - With an explicit key, `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS` from the environment still take effect
+    (the explicit key does win over `ANTHROPIC_API_KEY`).
+  - The key sits in `client.api_key` and is sent as `authorization: Bearer`; `repr()` of the client and of
+    `AnthropicLlm`, and error strings, do not show it, but `vars(client)` and `exc.request.headers` hold it.
+  - The client has OpenTelemetry tracing on by default, with trace-context propagation to Anthropic on and content
+    off (`anthropic/_tracing.py` ~224-240); our eval tracing uses OpenTelemetry.
+  - So slice 2 must: always pass an explicit credential; pass `base_url` and `default_headers` explicitly so no
+    process-wide variable can redirect or add to a reader's request; keep clients out of logs and `vars()` dumps and
+    scrub `exc.request.headers`; decide `open_telemetry=` explicitly; import `anthropic_llm` lazily (it is not imported
+    at start-up today and must stay so).
+
 ### 2026-12-29 - GH #377: a tool takes tropes out of use as one reviewed list
 - **Status**: In review (branch `feat/377-trope-cleanup-tool`). Nothing is applied anywhere; the owner approves a list first.
 - **Description**: `plan` (the genre-and-mood rule or the owner's list), `apply` exactly the reviewed rows through the
