@@ -8,11 +8,13 @@ the parts do by themselves is tested where they are.
 from __future__ import annotations
 
 import json
+import re
 import threading
 from datetime import date
 
 import pytest
 
+from agentic_librarian.agents import prompts
 from agentic_librarian.core import background, turn_context
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.ideas.cycle import find_books
@@ -212,6 +214,38 @@ def test_each_book_comes_with_what_the_librarian_needs_to_present_it(look) -> No
         "why": "They like it.",
     }
     assert answer["nothing_found"] == [{"idea": 2, "nearest": []}]
+
+
+def test_the_librarian_is_told_of_what_the_answer_really_holds(look) -> None:
+    """Its instruction and the tool's description name the parts of the answer by their keys."""
+    world = World(
+        Library([vault(), vault("Second"), vault("Old"), Book("Nearly", ("The Garden", WAR))]),
+        brainstorm(CLOSE, OTHER, STRETCH, avoid=["gore"]),
+        web={"siege story": [web_book("Walls")], "garden memoir": RuntimeError("down")},
+        sources={"Walls": SOURCE},
+    )
+    world.library.read = _read("Old")
+    text = json.dumps(look(world))
+
+    instruction = prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
+    finding = instruction[instruction.index("FINDING BOOKS") : instruction.index("SERIES:")]
+    keys = set(re.findall(r"'([a-z_]+)'", finding)) - {"find_books", "avoid", "enrich_and_persist_work"}
+    assert keys == {
+        "asked_for",
+        "to_avoid",
+        "our_tags_can_tell",
+        "pages_say",
+        "in_reserve",
+        "books",
+        "why",
+        "nearest",
+        "nothing_found",
+    }
+    described = {"left_out", "missing", "ideas", *re.findall(r"([a-z_]+): ", find_books.__doc__.split("Returns:")[1])}
+    for name in keys | described:
+        assert f'"{name}": ' in text or name == "left_out", name
+    for words in ("analysis still running", "stretch", "last read"):
+        assert words in text.lower() and words in finding.lower(), words
 
 
 def test_an_idea_without_a_book_names_the_nearest_apart_and_what_is_not_known_of_them(look) -> None:

@@ -87,6 +87,9 @@ def test_the_public_names_are_the_current_renderings():
     assert prompts.render_chat_prompt("critic_verdict") == prompts.CRITIC_VERDICT_INSTRUCTION
     assert prompts.render_librarian("claude") == prompts.LIBRARIAN_INSTRUCTION
     assert prompts.render_librarian("adk") == services.ADK_LIBRARIAN_INSTRUCTION
+    assert prompts.render_librarian("adk", ideas=True) == prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
+    # Genre search has no effect then, so it cannot choose the text either.
+    assert prompts.render_librarian("adk", ideas=True, genre_search=True) == prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
 
 
 def test_librarian_version_2_differs_from_version_1_only_in_the_because_title_rule():
@@ -343,6 +346,64 @@ def test_genres_are_written_only_for_an_analyst_with_the_reader_profile():
         prompts.analyst_instruction(genre_tags=SEED_GENRES)
 
 
+# --- the Librarian that finds books with one tool (GH #347) ----------------------------------------------
+
+# What the copy says in the place of its original, outside the section on finding books.
+LIBRARIAN_IDEAS_CHANGES = [
+    (
+        "become exclude_tropes/exclude_styles on the next retrieval, and a deflected book is never pitched again"
+        " (the candidate tools already hold back books",
+        "go into 'avoid' of every later 'find_books' call, and a deflected book is never pitched again (the app"
+        " holds back books",
+    ),
+    (
+        "- You may run MULTIPLE ROUNDS with the {analyst}, {critic}, and {explorer} until you are satisfied the set"
+        " makes sense in the broader context of the conversation. If the first candidate set fights the user's"
+        " constraints, refine the targets and exclusions and go again rather than presenting weak matches. ",
+        "",
+    ),
+    (
+        "carry it as a session constraint for the REST of the conversation: give it to the {analyst} and pass it as"
+        " exclude_tropes/exclude_styles on every later retrieval.",
+        "it holds for the REST of the conversation: keep it in 'avoid' of every later 'find_books' call.",
+    ),
+]
+_FINDING = ("DELEGATION STRATEGY (internal-first", "FINDING BOOKS: ")
+_AFTER_FINDING = "A different volume is a different work with its own id"
+
+
+def test_the_librarian_that_finds_books_with_one_tool_says_the_same_about_everything_else():
+    """Change `librarian.md` and this fails until `librarian_ideas.md` follows."""
+    store = PromptStore(CHAT_PACKAGE)
+    before, after = (_words(store.load(name).body) for name in ("librarian", "librarian_ideas"))
+    for old, new in LIBRARIAN_IDEAS_CHANGES:
+        assert before.count(old) == 1, old
+        before = before.replace(old, new)
+
+    (head, _, rest), (new_head, _, new_rest) = before.partition(_FINDING[0]), after.partition(_FINDING[1])
+    assert new_head == head and head
+    assert new_rest.partition(_AFTER_FINDING)[2] == rest.partition(_AFTER_FINDING)[2] != ""
+
+
+def test_the_librarian_that_finds_books_with_one_tool_is_told_no_step_that_code_does():
+    ideas, today = prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION, prompts.ADK_LIBRARIAN_INSTRUCTION
+
+    assert len(ideas) < len(today) - 500
+    for step in (
+        "Analyst",
+        "get_recommendation_candidates",
+        "exclude_",
+        "has_unread",
+        "read_status",
+        "MULTIPLE ROUNDS",
+        "trope/style targets",
+        "at least one whose",
+    ):
+        assert step in today or step == "exclude_" and "exclude_tropes" in today, step
+        assert step not in ideas, step
+    assert _UNFILLED.search(ideas) is None and "{" not in ideas
+
+
 # --- one Librarian file, two renderings ---------------------------------------------------------------
 
 
@@ -408,6 +469,7 @@ def test_adk_session_state_templating_sees_what_it_saw_before():
         prompts.ANALYST_PROFILE_GENRES_INSTRUCTION,
         prompts.CRITIC_GENRES_INSTRUCTION + prompts.CRITIC_VERDICT_INSTRUCTION,
         prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION,
+        prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION,
     ]
     for text in texts:
         assert adk_state_var.search(text) is None
