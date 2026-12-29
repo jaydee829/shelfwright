@@ -214,6 +214,15 @@ def test_a_title_another_work_gets_in_the_same_plan_is_taken_too():
     assert left(plan) == {1: rt.TITLE_TAKEN, 2: rt.TITLE_TAKEN}
 
 
+def test_a_title_is_taken_until_its_holder_has_really_lost_it():
+    """The bare work is to get another title by hand, and a card holds that change back: both would be "Rosewater"."""
+    labelled = book("Rosewater (Wormwood, #1)", link("Wormwood", "1"), by=["Tade Thompson"])
+    holder = book("Rosewater", by=["Tade Thompson"])
+    cards = [reader("Rosewater", reads=[(2, "Rosewater", 5)])]
+    plan = rt.plan_retitle(catalog(labelled, holder, readers=cards), [by_hand(2, "The Rosewater Insurrection")])
+    assert plan.changes == [] and left(plan) == {1: rt.TITLE_TAKEN, 2: rt.LOSES_A_LINE}
+
+
 def test_the_same_title_by_another_author_is_another_book():
     plan = rt.plan_retitle(catalog(WING, book("Fourth Wing", by=["Somebody Else"])))
     assert changes(plan) == {1: (rt.DROP_LABEL, "Fourth Wing")}
