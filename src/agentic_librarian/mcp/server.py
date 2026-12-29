@@ -51,6 +51,7 @@ from agentic_librarian.reader_profile import reads as reader_profile_reads
 from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.series import place as series_place
+from agentic_librarian.series.stored_title import series_names
 from agentic_librarian.style_vocab import reads as style_reads
 from agentic_librarian.style_vocab import tag_embeddings
 from agentic_librarian.toread import service as toread
@@ -2054,7 +2055,9 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                 if reader_asked and (recently_read or held_by is not None):
                     if reader_texts is None:
                         reader_texts = _reader_texts(session, user_id, conversation_id)
-                    named = names_title(reader_texts, title, _sibling_titles(session, work_id))
+                    # Only the part of a title in front of a colon can be the name of a series.
+                    in_series = series_names(session, work_id) if ":" in title or "\uff1a" in title else ()
+                    named = names_title(reader_texts, title, _sibling_titles(session, work_id), in_series)
                     if not named and held_by is not None:
                         named = names_volume(reader_texts, *_series_volumes(session, work_id))
                     if not named:

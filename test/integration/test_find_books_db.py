@@ -10,7 +10,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterator
 from datetime import date
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import func, select
@@ -171,11 +171,15 @@ def test_a_later_volume_is_known_before_it_is_stored(world) -> None:
     answer = _find(world)
 
     (book,) = answer["books"]
-    assert book["title"] == "Next (Tides, #2)" and book["series"] == "volume 2 of 'Tides', the reader's next volume"
+    # Stored without the label that its link carries (ADR-129), and found again under either title.
+    assert book["title"] == "Next" and book["series"] == "volume 2 of 'Tides', the reader's next volume"
     assert answer["left_out"] == {"is a later volume than their next": 2} and len(world.queued) == 1
     with world.catalog.manager.get_session() as session:
-        stored = session.execute(select(Work.title).where(Work.title.in_(titles_named))).scalars().all()
-    assert stored == ["Next (Tides, #2)"]
+        held = session.execute(select(Work.title).where(Work.title.in_((*titles_named, "Next")))).scalars().all()
+    assert held == ["Next"]
+    for title in ("Next (Tides, #2)", "Next"):
+        assert server.look_up_book(title, "Wil Webb", "ebook") == (UUID(book["work_id"]), False)
+    assert len(world.queued) == 1
 
 
 def test_the_search_without_ideas_holds_its_books_against_the_same_rules(world, monkeypatch) -> None:

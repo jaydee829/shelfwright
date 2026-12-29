@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import logging
 import os
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal, NamedTuple, TypedDict
 from uuid import UUID
@@ -505,17 +505,36 @@ def history_titles(session: Session, *, user_id: UUID, titles: Iterable[Any]) ->
     volume carrying it ("Hollow Tide" beside "Hollow Tide (Marrow Coast, #1)" and "(..., #2)":
     the two are judged together).
     """
-    wanted = {_normalize(t): _title_keys(t) for t in titles if _is_lookup_text(t)}
-    wanted.pop("", None)
+    wanted = [title for title in titles if _is_lookup_text(title) and title.strip()]
     if not wanted:
         return {}
+    return titles_among(
+        wanted,
+        session.execute(reader_reads_select(user_id)),
+        lambda: session.execute(reader_list_select(user_id)),
+    )
+
+
+def titles_among(
+    titles: Iterable[Any], reads: Iterable[Any], on_list: Callable[[], Iterable[Any]]
+) -> dict[str, HistoryTitle]:
+    """`history_titles` over rows already read: the one decision about which book a title names for a reader. The
+    retitle tool asks it with the titles as they will be (etl/retitle.py).
+
+    Args:
+        titles: The titles to look for.
+        reads: One reader's reads, as `reader_reads_select` returns them.
+        on_list: Gives their To Read rows, as `reader_list_select` returns them; called only for a title that is in no read.
+    """
+    wanted = {_normalize(t): _title_keys(t) for t in titles if _is_lookup_text(t)}
+    wanted.pop("", None)
     found: dict[str, HistoryTitle] = {}
-    for key, reads in _rows_titled(wanted, session.execute(reader_reads_select(user_id))).items():
-        work_id, title, _rating = reads[0]
-        found[key] = HistoryTitle(work_id, title, next((r for _id, _title, r in reads if r is not None), None))
+    for key, rows in _rows_titled(wanted, reads).items():
+        work_id, title, _rating = rows[0]
+        found[key] = HistoryTitle(work_id, title, next((r for _id, _title, r in rows if r is not None), None))
     unread = {key: keys for key, keys in wanted.items() if key not in found}
     if unread:
-        for key, listed in _rows_titled(unread, session.execute(reader_list_select(user_id))).items():
+        for key, listed in _rows_titled(unread, on_list()).items():
             work_id, title = listed[0]
             found[key] = HistoryTitle(work_id, title, None, saved=True)
     return found

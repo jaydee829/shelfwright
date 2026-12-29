@@ -1341,6 +1341,15 @@ This file tracks work history and ticket references.
 - **Notes**: In the same PR: `RatingsProvider` left a timer running after it was unmounted, which failed Frontend CI
   now and then with "window is not defined". Still to do in slice (c): bare titles for new works, the retitle.
 
+### 2026-12-29 - GH #300: stored titles without their series (slice (c), the last step)
+- **Status**: In review (branch `feat/300-bare-titles`). No migration, no switch. Production's titles are not changed
+  yet: that is the tool's apply, after the owner has read the list.
+- **Description**: New books are stored without the series label their links carry; `scripts/retitle_works.py` does it
+  for the books that are there, with a report, an apply and an undo; every reader of a label works without it (ADR-129).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: Local copy, 2026-12-29: 278 labels go, 22 titles lose a space, 8 labels stay for the owner, no two works
+  compete. `CHAT_SERIES_ORDER` is on in production since 2026-12-29. "Mistborn" stays (see issue 373).
+
 ### 2026-12-28 - GH #347: three ideas from the Analyst and a catalog search for each (slice 1 of the agents' design, first PR)
 - **Status**: In review (branch `feat/347-ideas`, PR #359). Nothing in the chat uses it.
 - **Description**: The Analyst's new answer, its instruction and its call through a provider-neutral function; one

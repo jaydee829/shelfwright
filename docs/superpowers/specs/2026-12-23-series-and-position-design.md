@@ -48,6 +48,14 @@ Items marked **(call)** are the author's choices; correct any of them.
 >   of any series the book is in. The "because" line needs nothing until titles change: it is matched by the lookup's
 >   title rule since #285. The `reader_asked` check, bare titles for new works and the retitle are still to do.
 
+> **As built: bare stored titles (2026-12-29, ADR-129).** The rest of "Titles" and of "Slice (c)". Differences:
+> - The retitle is a tool of its own (`scripts/retitle_works.py`), not a `--retitle` of the links backfill. It also
+>   removes loose spaces and sets a title by hand, and it can be undone from its report.
+> - The label goes by the screen's rule (ADR-125): every part understood, every series linked, at that number.
+> - Two more readers of the label were found than the three under "Titles": the links backfill itself, which lost the
+>   label's vote, and the style scout, which kept the series' name out of a tag by the title alone.
+> - The lookup asks the links when the label asked for names another volume than the bare work is.
+
 Evidence markers:
 - **[V `path:line`]** read in the code at that place on `origin/main` (e9af14b), or on a named
   branch: `fix/285-catalog-match` (1ee07b9, PR #295; merged into `main` on 2026-12-23, after
