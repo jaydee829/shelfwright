@@ -992,6 +992,91 @@ def test_without_genre_search_the_eval_opener_never_reads_the_genre_list(
     assert text == prompts.analyst_instruction(reader_profile=profile == "on")
 
 
+# --- the opener's catalog names (GH #347) --------------------------------------------------------
+
+
+@pytest.fixture
+def ideas_on(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Ideas on, over a made-up catalog a test can change, as ``genres_on`` is."""
+    import logging
+    from uuid import UUID
+
+    from agentic_librarian.agents import style_tags
+    from agentic_librarian.agents.loaded_cache import LoadedCache
+    from agentic_librarian.ideas import names
+    from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
+
+    monkeypatch.setattr(style_tags, "load_from_database", lambda: SEED_VOCABULARY)
+    for name, value in (("CHAT_READER_PROFILE", "on"), ("CHAT_IDEAS", "on"), ("ANALYST_IDEAS_MODEL", "m")):
+        monkeypatch.setenv(name, value)
+
+    def catalog_of(*tropes: str) -> names.CatalogNames:
+        return names.CatalogNames(
+            {name: UUID(int=n) for n, name in enumerate(tropes, start=1)}, dict.fromkeys(tropes, 3), {}, {}, 9
+        )
+
+    catalog: dict[str, Any] = {"database": object(), "names": catalog_of("Heist"), "loads": 0, "of": catalog_of}
+
+    def load() -> names.CatalogNames:
+        catalog["loads"] += 1
+        if isinstance(catalog["names"], Exception):
+            raise catalog["names"]
+        return catalog["names"]
+
+    cache = LoadedCache(
+        load,
+        seed=names.NO_NAMES,
+        check=names.require_tropes,
+        what="names",
+        size=lambda found: len(found.listed),
+        log=logging.getLogger(__name__),
+        source=lambda: catalog["database"],
+    )
+    monkeypatch.setattr(names, "_CACHE", cache)
+    monkeypatch.setattr(names, "database_manager", lambda: catalog["database"])
+    monkeypatch.setattr(names, "load_from_database", load)
+    monkeypatch.setattr(runner, "_names_loaded", None)
+    return catalog
+
+
+def test_with_ideas_on_a_run_keeps_the_names_its_database_began_with(ideas_on: dict[str, Any]) -> None:
+    """The list is part of the Analyst's text, and the run recorded one. A case can add a book in the middle."""
+    from agentic_librarian.ideas import names
+
+    _open(runner)
+    first = names.for_turn()
+    ideas_on["names"] = ideas_on["of"]("Heist", "Siege")
+    _open(runner)
+
+    assert set(first.tropes) == set(names.for_turn().tropes) == {"Heist"} and ideas_on["loads"] == 1
+    ideas_on["database"] = object()  # the next repeat's copy
+    _open(runner)
+    assert set(names.for_turn().tropes) == {"Heist", "Siege"} and ideas_on["loads"] == 2
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["unreachable", "no trope"])
+def test_names_that_do_not_load_stop_the_eval_opener_instead_of_a_search_without_ideas(
+    ideas_on: dict[str, Any], monkeypatch: pytest.MonkeyPatch, empty: bool
+) -> None:
+    from agentic_librarian.agents import runtime
+
+    ideas_on["names"] = ideas_on["of"]() if empty else ConnectionError("database unreachable")
+    built: list[object] = []
+    monkeypatch.setattr(runtime, "build_runner", lambda *a, **k: built.append(1))
+
+    with pytest.raises(ValueError if empty else ConnectionError):
+        _open(runner)
+    assert built == []
+
+
+def test_without_ideas_the_eval_opener_never_reads_the_names(
+    ideas_on: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("CHAT_IDEAS")
+    _open(runner)
+    assert ideas_on["loads"] == 0
+
+
 def test_the_eval_opener_opens_through_the_gemini_backend_with_model_facts(monkeypatch: pytest.MonkeyPatch) -> None:
     """The eval opens its turn through the Gemini backend with its own runner: the strict
     vocabulary load first, then the runner with model facts attached, and never the web

@@ -13,6 +13,7 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -24,6 +25,7 @@ from agentic_librarian.evals.records import CaseRecord, ModelCall, Pick, ReaderS
 from agentic_librarian.evals.report import CaseResult, RepeatResult, summarise_repeats, to_markdown
 from agentic_librarian.evals.rubrics import PROMPT_FORMAT_VERSION, Rubric
 from agentic_librarian.evals.verdicts import JudgeContext
+from agentic_librarian.ideas.names import CatalogNames
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
 
 EMPTY = ReaderState(*(frozenset() for _ in range(6)))
@@ -401,6 +403,9 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
     monkeypatch.setattr(suite, "_template_vocabulary", lambda url: SEED_VOCABULARY)
     monkeypatch.setattr(suite, "_template_genres", lambda url: SEED_GENRES)
+    names = CatalogNames({"Heist": UUID(int=1)}, {"Heist": 3}, {"Fantasy": 4}, {"Dark": 2}, 9)
+    monkeypatch.setattr(suite, "_template_names", lambda url: names)
+    monkeypatch.setattr(suite, "template_work_ids", lambda url: frozenset())
     monkeypatch.setattr(suite, "_check_usage", lambda manager, records: None)
     monkeypatch.setattr(suite, "configure_tracing", configure)
     monkeypatch.setattr(
@@ -463,7 +468,7 @@ def test_summarise_reads_back_what_the_real_suite_writes(
     assert "whose model calls were not traced: 1" in markdown
     assert "failed before their first model call: 1" in markdown
     assert all(f"| {run_id} | 3 |" in markdown for run_id in run_ids)
-    versions = suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES)
+    versions = suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES, names)
     assert set(versions) == {
         "analyst",
         "analyst_profile",
@@ -474,6 +479,9 @@ def test_summarise_reads_back_what_the_real_suite_writes(
         "analyst_profile_genres",
         "critic_genres",
         "librarian_genres",
+        "librarian_ideas",
+        "analyst_ideas",
+        "explorer_ideas",
     }
     for name, prompt in versions.items():
         assert f"| {name} | {prompt.version} | {prompt.sha256[:12]} |" in markdown

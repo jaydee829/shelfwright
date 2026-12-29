@@ -328,6 +328,7 @@ def _catalog_with_formats(session: Session) -> tuple[UUID, UUID, dict[str, str]]
     session.add_all([user, first, second, narrator])
     session.flush()
     works = {t: Work(id=uuid4(), title=t) for t in ("Shared Read", "Dual Format Pick", "No Edition Pick")}
+    works["Dual Format Pick"].original_publication_year = 2026
     session.add_all(works.values())
     session.flush()
     session.add_all(
@@ -388,6 +389,8 @@ def test_picks_carry_authors_and_formats(database: Engine) -> None:
     assert dual.formats == ("audiobook", "ebook")
     assert bare.authors == ("Jo Marsh",)
     assert bare.formats is None
+    # The year it came out (new_books_are_new, GH #347); none is not known, and not an old book.
+    assert (dual.year, bare.year) == (2026, None)
 
 
 def test_reader_state_carries_history_authors(database: Engine) -> None:

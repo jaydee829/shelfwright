@@ -31,6 +31,8 @@ SERIES_ORDER_TAG = "series_order"
 IDEAS_TAG = "ideas"
 OPEN_REQUEST_TAG = "open_request"
 NEW_RELEASE_TAG = "new_release"
+# A request that only the web can answer: a book we may not hold.
+EXPLORER_TAG = "explorer"
 
 # The names a trace reports for the conversational mesh: the four agents and every tool they are
 # given (agents/services.py). Kept literal because deriving them would mean importing google.adk

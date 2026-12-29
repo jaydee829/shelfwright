@@ -147,9 +147,7 @@ _MISSING = "(missing)"
 ENV_PARAM_PREFIX = "env."
 UNSET_PARAM = "(unset)"
 # Resampled from the recorded runs of December (ADR-127, taken over from PR #351).
-COST_NOISE = (
-    "with the same configuration on both sides it rose by more than 5% in 35 of 100 resampled comparisons"
-)
+COST_NOISE = "with the same configuration on both sides it rose by more than 5% in 35 of 100 resampled comparisons"
 INTERVAL_LEAVES_OUT = (
     "What the interval leaves out: it does not include a case's own run-to-run variation beyond averaging its"
     " repeats. So a few single-repeat failures on a check that otherwise always passes can read as worse: read"

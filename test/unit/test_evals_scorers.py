@@ -111,6 +111,12 @@ _RATES = (
     "genres_to_search",
     "critic_genres_to_search",
     "candidates_in_wanted_genres",
+    "books_fit_their_idea",
+    "new_books_are_new",
+    "critic_look_ups_found",
+    "web_asked",
+    "books_from_outside",
+    "books_by_new_authors",
 )
 # Judges only the steps before a stated constraint, so the shared case below (which states one in
 # its first step) gives it nothing to judge; its errored-step tests are with its own.
@@ -118,21 +124,24 @@ _BEFORE_A_CONSTRAINT = ("no_unasked_exclusions",)
 # The hold-out grader judges only records carrying hold-out truth; its errored-step and
 # real-reader tests are in test_evals_holdout.py.
 _HOLDOUT = ("holdout_in_candidates", "holdout_presented", "holdout_closeness")
+# Judges only what an earlier message stated; its tests are in test_evals_ideas.py.
+_OF_EARLIER_MESSAGES = ("earlier_limits_handed_on",)
 # earlier_picks reads two steps, so it has its own errored-step tests (further down).
 _STEP_SCORERS = [
     fn
     for name, fn in scorers.SCORER_FUNCTIONS.items()
-    if name not in (*_RATES, *_HOLDOUT, *_BEFORE_A_CONSTRAINT, "earlier_picks")
+    if name not in (*_RATES, *_HOLDOUT, *_BEFORE_A_CONSTRAINT, *_OF_EARLIER_MESSAGES, "earlier_picks")
 ]
 
 
 def _everything_expected() -> Case:
-    return case(
+    asked = case(
         say(
             picks={
                 "count": 3,
                 "must_have_genres": ["history"],
                 "must_not_have_genres": ["horror"],
+                "must_not_tell_of": ["gory"],
                 "must_have_format": "audiobook",
                 "new_authors_only": True,
                 "expect_titles": ["Dune"],
@@ -143,6 +152,7 @@ def _everything_expected() -> Case:
             calls_in_order=[("present_recommendations", "save_to_read")],
         )
     )
+    return asked.model_copy(update={"tags": ["open_request", "new_release"]})
 
 
 @pytest.mark.parametrize("fn", _STEP_SCORERS, ids=lambda f: f.__name__)
@@ -166,10 +176,10 @@ def test_error_text_is_kept_out_of_rationales_for_real_readers_only(fn) -> None:
     r = record(step(1, error=error), reader="reader_a")
     synthetic = record(step(1, error=error))
     for rec, reader in ((r, "reader_a"), (synthetic, "cosy_detective")):
-        c = Case(id="c", reader=reader, steps=_everything_expected().steps)
+        c = _everything_expected().model_copy(update={"reader": reader})
         rationale = fn(rec, c).rationale
         assert ("SecretTitle" in rationale) is (reader == "cosy_detective"), fn.__name__
-    assert "ValueError" in fn(r, Case(id="c", reader="reader_a", steps=_everything_expected().steps)).rationale
+    assert "ValueError" in fn(r, _everything_expected().model_copy(update={"reader": "reader_a"})).rationale
 
 
 def test_real_reader_error_without_an_exception_name_is_just_errored() -> None:

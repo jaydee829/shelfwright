@@ -223,8 +223,7 @@ _ONES = "one two three four five six seven eight nine ten eleven twelve thirteen
 _FIRSTS = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth"
 _NUMBERS = {word: n for n, word in enumerate([*_ONES.split(), "eighteen", "nineteen", "twenty"], start=1)}
 _ORDINALS = {
-    word: n
-    for n, word in enumerate([*_FIRSTS.split(), "fifteenth", "sixteenth", "seventeenth", "eighteenth"], start=1)
+    word: n for n, word in enumerate([*_FIRSTS.split(), "fifteenth", "sixteenth", "seventeenth", "eighteenth"], start=1)
 }
 _NUMBER = rf"(\d{{1,2}}|{'|'.join(_NUMBERS)})(?!\w)"
 _ORDINAL = rf"(\d{{1,2}}(?:st|nd|rd|th)|{'|'.join(_ORDINALS)})(?!\w)"
@@ -240,7 +239,8 @@ def asked_by_number(series: KnownSeries, said: Iterable[str]) -> set[int]:
 
     Read: "book 3 of the Dresden Files", "the third Dresden Files book", "volume three in the Dresden Files
     series", "Dresden Files #3", "Dresden Files 3". One message has to hold both: "and book 4?" after a message
-    about the series is not read. Nor is a range, or a count ("I've read three Dresden Files books").
+    about the series is not read. Nor is a count ("I've read three Dresden Files books"), and of a range at most
+    the first number.
 
     Residual, as for a title: a volume named to refuse it, or to say that it is finished, counts as asked for.
 

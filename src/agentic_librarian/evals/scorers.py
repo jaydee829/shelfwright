@@ -28,7 +28,15 @@ from typing import TYPE_CHECKING, Any
 from agentic_librarian.chat.brief import BLOCK_FOOTER, BLOCK_HEADER
 from agentic_librarian.chat.thread_note import NOTE_HEADER
 from agentic_librarian.etl.genre_match import asked_genres
-from agentic_librarian.evals.cases import NEW_RELEASE_TAG, OPEN_REQUEST_TAG, Case, Expect, PickExpect, WriteExpect
+from agentic_librarian.evals.cases import (
+    EXPLORER_TAG,
+    NEW_RELEASE_TAG,
+    OPEN_REQUEST_TAG,
+    Case,
+    Expect,
+    PickExpect,
+    WriteExpect,
+)
 from agentic_librarian.evals.config import Prices, calls_usd, price_call
 from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
@@ -1234,9 +1242,11 @@ def no_unasked_exclusion_after_refusal(record: CaseRecord, case: Case) -> Score:
     """
     items: list[_Item] = []
     stated: list[str] = []
-    for _, step, expect in _message_steps(record, case):
+    for number, step, expect in _message_steps(record, case):
         stated.extend(expect.exclude_expected)
-        if step is None or _unusable(step, case.reader):
+        reason = f"step {number}: not run" if step is None else _unusable(step, case.reader)
+        if step is None or reason:
+            items.append((None, reason or ""))
             continue
         refusing = [
             call
@@ -2125,7 +2135,12 @@ def books_from_outside(record: CaseRecord, case: Case) -> Score:
     fall (``docs/purpose.md``). So a comparison calls a change higher or lower, never better or worse. **A
     level of zero is a fault all the same** when the web kept finding books: then none of its finds reaches
     a reader.
+
+    A case that asks for new books, or for a book we may not hold, is left out: there the web is what was asked for,
+    today's Librarian goes to nothing else, and an even mix would read as a fall.
     """
+    if {EXPLORER_TAG, NEW_RELEASE_TAG} & set(case.tags):
+        return Score(None, "the request is for new books or for one we may not hold")
     return _share_of_picks(
         record, case, lambda pick, _step: None if pick.held_before is None else not pick.held_before, "from outside"
     )

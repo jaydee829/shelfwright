@@ -229,9 +229,8 @@ def _ask(recorder: helper_calls.HelperCallRecorder, run: Callable[[Any], Any], t
 
     turn_id = turn_id or uuid4()
     request = HelperRequest(helper=helper, model=MODEL, instructions="i", text="t", answer=Brainstorm)
-    with turn_context.as_turn(uuid4(), turn_id):
-        with suppress(RuntimeError):
-            recorder.noting(run)(request)
+    with turn_context.as_turn(uuid4(), turn_id), suppress(RuntimeError):
+        recorder.noting(run)(request)
     return str(turn_id)
 
 

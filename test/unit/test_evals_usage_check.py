@@ -48,6 +48,21 @@ def test_untraced_paid_calls_show_as_a_model_over_its_traced_tokens() -> None:
     assert "usage_table_input_tokens.gemini-embedding-001" not in result.metrics
 
 
+def test_a_call_charged_twice_or_at_a_guess_shows_as_a_model_below_its_records() -> None:
+    """GH #347: calls behind a tool are charged from the usage rows. Counted twice, they show here; so does one that no
+    usage row told of (the assumed cost)."""
+    call = ModelCall("Explorer", "m", "m", 1000, 100, None, behind="find_books")
+    honest, twice = _record(call), _record(call, call)
+
+    assert compare_usage([("m", 1000, 100, 1)], [honest], 0).under_traced == {}
+    doubled = compare_usage([("m", 1000, 100, 1)], [twice], 0)
+    assert doubled.under_traced == {"m": 1.0} and doubled.over_traced == {}
+    assert doubled.metrics["usage_table_models_under_traced"] == 1
+    assert compare_usage([], [honest], 0).under_traced == {"m": float("inf")}
+    # The planner's tokens, which a trace shows and the metering of older rows did not, stay inside the margin.
+    assert compare_usage([("m", 960, 100, 1)], [honest], 0).under_traced == {}
+
+
 def test_a_gap_within_five_percent_is_tolerated_and_above_it_is_not() -> None:
     record = _record(ModelCall("Librarian", "m", None, 1000, 100, None))
     assert compare_usage([("m", 1050, 100, 1)], [record], 0).over_traced == {}

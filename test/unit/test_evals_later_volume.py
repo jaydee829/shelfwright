@@ -305,6 +305,58 @@ def test_a_later_volume_the_reader_asked_for_by_title_is_neither(text: str) -> N
     assert judge(book, text="What's next in Cradle after Winter?", before=state()).value is False
 
 
+DRESDEN = next(series for series in KNOWN_SERIES if series.name == "The Dresden Files")
+
+
+@pytest.mark.parametrize(
+    ("text", "asked"),
+    [
+        ("book 3 of the Dresden Files, please", {3}),
+        ("Please give me the eighth book in the Dresden Files.", {8}),
+        ("volume three in the Dresden Files series", {3}),
+        ("The 3rd Dresden Files book?", {3}),
+        ("Is Dresden Files #12 any good", {12}),
+        ("DRESDEN FILES 4", {4}),
+        ("Dresden Files, book 5", {5}),
+        ("What comes next in the Dresden Files?", set()),
+        ("I've read three Dresden Files books", set()),  # a count
+        ("I finished books 1-4 of the Dresden Files", set()),
+        ("Dresden Files, 5 stars from me", set()),
+        ("book 3 of the Expanse", set()),
+        ("book 40 of the Dresden Files", set()),  # there is no such volume
+        ("Give me 3 books like the Dresden Files", set()),
+    ],
+)
+def test_the_hand_made_list_reads_a_volume_asked_for_by_its_number(text: str, asked: set[int]) -> None:
+    assert known_series.asked_by_number(DRESDEN, [text]) == asked
+
+
+def test_the_reading_is_the_evals_own_and_no_part_of_the_products() -> None:
+    """The product reads "book 3 of ..." too (GH #300). Asking it here could only ever agree with it."""
+    source = inspect.getsource(known_series) + inspect.getsource(scorers)
+    assert "volume_match" not in source and "agentic_librarian.series" not in source
+
+
+def test_a_later_volume_the_reader_asked_for_by_its_number_is_neither() -> None:
+    """The owner's decision of 2026-12-28: "book 3 of the Dresden Files, please" may be shown."""
+    book = pick("w", title="Proven Guilty", authors=("Jim Butcher",), series=(link(8.0),))
+    by_number = "Book 8 of the Dresden Files next, please."
+    score = judge(book, text=by_number, before=state())
+    assert score.value is None and "asked for by its number" in score.rationale
+    # Another number, and another series' number, ask for another book.
+    assert judge(book, text="Book 7 of the Dresden Files next, please.", before=state()).value is False
+    assert judge(book, text="Book 8 of the Expanse next, please.", before=state()).value is False
+
+
+def test_a_volume_asked_for_by_its_number_must_be_shown_in_the_end() -> None:
+    text = "Book 8 of the Dresden Files next, please."
+    never = refused("Proven Guilty", text=text)
+    assert never.value is False and "asked for by its number" in never.rationale
+    book = pick("w", title="Proven Guilty", authors=("Jim Butcher",))
+    assert refused("Proven Guilty", text=text, picks=(book,)).value is None
+    assert refused("White Night", text=text).value is True  # number 9 was not asked for: rightly refused
+
+
 def test_a_title_the_reader_wrote_earlier_in_the_conversation_counts_and_a_later_one_does_not() -> None:
     book = pick("w", title="Wintersteel", authors=("Will Wight",), series=())
     named, plain = "I keep hearing about Wintersteel.", "What else?"
