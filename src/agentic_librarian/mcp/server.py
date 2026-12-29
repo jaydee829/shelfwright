@@ -1941,8 +1941,9 @@ def _later_volume_message(
         lifted = f"Only if the reader asked for this book by {by}, send it again with reader_asked=true."
     return (
         f"Not shown: {at} of '{_echo(place.series)}', which is read in order. By the reads we know of, the reader's"
-        f" next is {known}. Only the volume is wrong, not the kind of book: exclude nothing from your searches because"
-        f" of it. The books already presented stand. Present only a replacement: {instead}{further} {lifted}"
+        f" next is {known}. Only the volume is wrong, not the kind of book: add no new exclusion to your searches"
+        " because of it, and keep those the reader asked for. Any books already presented stand. Present only a"
+        f" replacement: {instead}{further} {lifted}"
     )
 
 

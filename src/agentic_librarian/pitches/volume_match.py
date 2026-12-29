@@ -9,7 +9,7 @@ together, in one of the phrases of `_phrases`. The name is the one the app store
 as `series/names.py` folds it: case, accents, punctuation, "The" and a last "Series" or "Saga" do not
 matter. The number is written in digits, words or Roman numerals, or as an ordinal.
 
-A number beside a series is often something else, so when in doubt it names nothing. `_NOT_A_VOLUME` is what
+A number beside a series is often something else, so where the words allow both it names nothing. `_NOT_A_VOLUME` is what
 may not follow it ("Cradle 3 times", "Cradle 5/5", "Cradle 1-7"). A bare number, with no "book", "volume" or
 "#", does not count in a message that rates or ranks, or lists by number. A name that is part of a longer name
 of another series is that series ("book 3 of Mistborn Era 2" is not book 3 of Mistborn).
@@ -20,9 +20,13 @@ RESIDUALS. Not read as a volume, though a reader may mean it:
 - a name between the two ("book 7 of Will Wight's Cradle"), or the two in separate sentences;
 - "part 7", "a seventh Cradle book", "is the seventh Cradle any good?" (an ordinal needs "book" or an end), and
   "I" for 1, which is nearly always the reader.
-Read as a volume, though it may not be: a number that stands where a volume's would and is the reader's own
-rating or rank without a word that says so ("Cradle 5, Discworld 4"), a volume named to turn it down ("not
-Cradle 7"), a series of another author with the same name, and a longer name that no series we hold has.
+Read as a volume, though it may not be meant so. As with a title, what is said ABOUT the book is not read:
+- a volume the reader has finished, liked, turned down or compares with ("I finished Cradle 5", "something like
+  Cradle 7", "not Cradle 7"). It lifts the refusal of that one volume, and only if the model sends it;
+- the reader's own rating or rank, or a count, without a word that says so ("Cradle 5, Discworld 4", "Cradle 2
+  summers ago");
+- a series of another author with the same name, and a longer name that no series of the book's own authors has
+  ("book 1 of Death Note" for Discworld's Death).
 """
 
 from __future__ import annotations
@@ -61,9 +65,10 @@ _LAST_ROMAN = 39  # "xl" and up are never written for a volume
 
 # What the phrases are made of. A message is read as `_as_written` leaves it: in lower case, one space at most.
 _QUOTES = "\"'“”‘’"
-_NEAR = rf"[{_QUOTES}]* [{_QUOTES}]*"
+_QUOTED = rf"[{_QUOTES}]{{0,3}}"  # never without a limit: two such runs side by side take time by the square
+_NEAR = rf"{_QUOTED} {_QUOTED}"
 _ARTICLE = r"(?:(?:the|a|an) )?"  # which a stored name has lost, as it has its last "series"
-_THE = rf"[{_QUOTES}]*{_ARTICLE}[{_QUOTES}]*"
+_THE = rf"{_QUOTED}{_ARTICLE}{_QUOTED}"
 _SET_OFF = rf"[ {_QUOTES},:()\[\]–—-]*"
 _KIND = r"(?: (?:series|saga|trilogy|duology|quartet|cycle)(?!\w))?+"
 _BOOK = r"(?:book|volume|(?:bk|vol)\.?)(?: number| no\.?| ?#)?"

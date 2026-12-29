@@ -8932,10 +8932,12 @@ Amends ADR-118 (what lifts the refusal, and its wording) and settles the open qu
 
 - **A bare number** ("Cradle 7", with no "book", "volume" or "#") does not count in a message that also rates,
   ranks or lists by number.
-- **The refusal** is rewritten: "Only the volume is wrong, not the kind of book: exclude nothing from your searches
-  because of it. The books already presented stand. Present only a replacement: ...". Other sentences were cut for
-  it: the usual one has 97 words, where it had 94. When the model says the reader asked and the code finds neither
-  title nor number, it is told to have the reader write the title; that one has 109, where it had 91.
+- **The refusal** is rewritten: "Only the volume is wrong, not the kind of book: add no new exclusion to your
+  searches because of it, and keep those the reader asked for. Any books already presented stand. Present only a
+  replacement: ...". Not "exclude nothing": the reader's own "no war books" has to stay in every later search. Other
+  sentences were cut for it: the usual one has 107 words, where it had 94. When the model says the reader asked and
+  the code finds neither title nor number, it is told to have the reader write the title; that one has 119, where it
+  had 91.
 - **The tool's description** with the switch on says what lifts the refusal. With it off nothing changes. The
   `reader_asked` field and the Librarian's instruction are shared by both and speak of a book read lately, where
   the title is still the only key, so they stay as they are.
@@ -8957,8 +8959,13 @@ with an initial. No phrase lifts another book of the same authors, and no title 
   Cradle books"); a name in between ("book 7 of Will Wight's Cradle"); series and number in two sentences;
   "part 7"; "a seventh Cradle book"; "is the seventh Cradle any good?", with no "book"; "Cradle 7" in a message with
   a rating; "I" for 1; a set of several volumes.
-- **Lifted, though not meant:** a rating or rank with no word that says so ("Cradle 5, Discworld 4"); a volume named
-  to turn it down ("not Cradle 7"), as with a title; a series of another author under the same name.
+- **Lifted, though not meant.** What is said about the book is not read, as with a title: "I finished Cradle 5",
+  "something like Cradle 7" and "not Cradle 7" lift the refusal of that volume. It matters only when the model sends
+  that very volume and says the reader asked for it. Also a rating, a rank or a count with no word that says so
+  ("Cradle 5, Discworld 4"); a series of another author under the same name; a longer name of a series by another
+  author ("book 1 of Death Note" for Discworld's Death).
+- **When the series tables cannot be read,** the tool presents nothing in that turn. The way back
+  is the repo Variable and a redeploy.
 - A wrong place in the catalog lifts the wrong volume, as it refuses it.
 - Whether the model now follows the new wording is not known. The check and a conversation for it are a change of
   their own in the eval.

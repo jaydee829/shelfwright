@@ -362,9 +362,14 @@ def test_without_a_name_or_a_number_there_is_nothing_to_find() -> None:
         "cradle book " * 4000,
         "book 7 of cradle cradle " * 2000,
         " " * 40000,
+        "the seventh " + '"' * 20000 + " cradle",
+        "the seventh cradle " + '"' * 20000 + " book",
+        "cradle " + '"' * 20000 + " 7",
+        "cradle " + " (" * 10000 + "7",
     ],
 )
 def test_a_pathological_message_is_cheap_to_read(text) -> None:
+    """Python holds every other reader of the process while it matches."""
     started = time.perf_counter()
     names_volume([text], [SeriesVolume(("cradle", "the cradle of cradle"), 7)], ["cradle cradle"])
     assert time.perf_counter() - started < 2

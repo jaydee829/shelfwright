@@ -492,10 +492,15 @@ def test_every_message_says_what_is_wrong_and_that_the_other_books_stand(shape, 
     assert _presented(out) == [str(ALONE)]
     (message,) = [item["message"] for item in out["refused"]]
     assert ("held back" in message) is (shape == "held_back")
-    kind = "Only the volume is wrong, not the kind of book: exclude nothing from your searches because of it."
+    # Never "exclude nothing": the reader's own "no war books" has to stay in every later search (PR #368).
+    kind = (
+        "Only the volume is wrong, not the kind of book: add no new exclusion to your searches because of it, and"
+        " keep those the reader asked for."
+    )
     assert message.count(kind) == 1
-    assert message.count("The books already presented stand. Present only a replacement: ") == 1
-    assert len(message.split()) <= 136  # a small model reads it, once for each refused book
+    # "Any": when all the books of the call are refused, there are none.
+    assert message.count("Any books already presented stand. Present only a replacement: ") == 1
+    assert len(message.split()) <= 145  # a small model reads it, once for each refused book
 
 
 def test_a_set_of_volumes_is_only_said_to_be_reached_by_its_title() -> None:
