@@ -12,6 +12,18 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-29 - Replies showed raw web links, some of them made up
+- **Issue**: 41 of 565 recorded replies with books (made-up readers) hold a link such as
+  "[Shorefall](https://app.thestorygraph.com/books/<our own book id>)". Six had our id in another site's address
+  and lead nowhere. The chat has no links in replies, so a reader saw the raw text, brackets, address and all.
+- **Root Cause**: the model writes links out of habit. No instruction asks for them and nothing checked them.
+- **Solution**: `chat/reply_text.without_links` turns a markdown link into its words, before the reply is stored
+  and shown, and for replies stored earlier when a chat is opened again. Links to shops and libraries are on the
+  book's card.
+- **Not changed**: an address on its own, without words, stays. The model still reads its earlier links in a chat
+  that is going on.
+- **Prevention**: read whole replies after a run, not only the checks: none of them looks at a reply's text.
+
 ### 2026-12-28 - A year the Librarian sent as text was refused, and a book was logged as read today
 - **Issue**: `update_reading_status(year="2025")` answered "year must be between 1900 and 2026; got
   '2025'". The review of PR #352 counted 19 calls with a year in the recorded eval runs of the made-up
