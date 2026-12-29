@@ -560,7 +560,8 @@ class _Search:
                     came = rank_new(came, scouting.words, others=others)
                 books = came
                 found[source] = books
-                one.scouts[source] = {"asked": True, "named": len(books), "seconds": seconds}
+                none = {"why": "none_matched"} if source == HARDCOVER and brainstorm.recent and not books else {}
+                one.scouts[source] = {"asked": True, "named": len(books), "seconds": seconds, **none}
                 continue
             if isinstance(error, ScoutError):
                 problem = error.kind
@@ -646,15 +647,19 @@ class _Search:
         missed: dict[tuple[str, str], list[int]] = {}
         for number, scouts in enumerate(ideas, start=1):
             for source, did in scouts.items():
-                if did.get("problem"):
-                    missed.setdefault((source, did["problem"]), []).append(number)
-        for (source, problem), numbers in missed.items():
+                if trouble := did.get("problem") or (did.get("why") == "none_matched" and "none_matched"):
+                    missed.setdefault((source, trouble), []).append(number)
+        for (source, trouble), numbers in missed.items():
             ideas = f"idea {numbers[0]}" if len(numbers) == 1 else f"ideas {', '.join(map(str, numbers))}"
+            if trouble == "none_matched":
+                theirs = "its" if len(numbers) == 1 else "their"
+                self.missing.append(f"For {ideas} {NAMES[source]} had no new release of {theirs} kind.")
+                continue
             what = {
                 "late": "did not answer in time",
                 "failed": "did not answer this time",
                 "not_asked": "was not asked this time",
-            }[problem]
+            }[trouble]
             self.missing.append(f"For {ideas} {NAMES[source]} {what}: what it holds is not among these books.")
 
     def _web_problem(self, number: int, one: _OnTheWeb, came: LookedUp, thread: Future[None]) -> str | None:

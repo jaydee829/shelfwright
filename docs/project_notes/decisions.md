@@ -9386,9 +9386,13 @@ Numbering: ADR-130 is the highest on main when written; 126, 127 and 129 are hel
     never as "nothing found".
 - **For new releases** (`recent`): one request for the whole search to Hardcover's documented `books` table: released in the
   last 62 days up to today, by exact date, at least 3 readers, not a compilation, not a later volume, most-saved first, 25
-  books. Each idea ranks that list by its own words in the title, blurb and labels; a book that shows another idea's words
-  and not its own goes behind those that show no idea's, so that an idea without a match does not take another's book. A
-  book that shows nothing stays in the list, behind: **no book is dropped for having no genre.** Open Library is not asked
+  books. **Each idea takes from that list only the books whose title, blurb or labels show its kind** (the first group of
+  its words; for the fixed rule without a kind, any of its words); more of its words first, then those that show no other
+  idea's words, then by readers. A new release that shows nothing of the idea is not its find at all (changed after the
+  independent review: a most-saved romance was looked up, before the web's book, for a science fiction idea). A missing
+  genre alone drops nothing, since the blurb and title count; a book with neither blurb nor genre cannot match. When no new
+  release shows an idea's kind, the Librarian is told ("For idea 1 Hardcover had no new release of its kind.") and the
+  record says `why: none_matched`. Open Library is not asked
   for new releases (the trial: it could not name this month's books). The search's own date field was tried and filters and
   sorts nothing (2026-12-28 and 2026-12-29), so the documented table it is.
 - **The clients are the app's own**: `HardcoverScout._graphql(light=True)` (one try, 3 s to connect, 5 s to read, its

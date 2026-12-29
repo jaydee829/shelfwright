@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from agentic_librarian.ideas.phrases import fold
 
@@ -64,6 +64,17 @@ class ScoutedIdea(Idea):
         description="Two or three things a description of such a book would name, the kind first. Alternatives with a"
         " slash.",
     )
+
+    @field_validator("search_words", mode="before")
+    @classmethod
+    def _only_texts(cls, value: object) -> list[str]:
+        """A text alone is a list of one, null is no words, and an entry that is not a text is left out: words of the
+        wrong type cost the words, never the turn's ideas."""
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, (list, tuple)):
+            return [entry for entry in value if isinstance(entry, str)]
+        return []
 
 
 class ScoutedBrainstorm(Brainstorm):

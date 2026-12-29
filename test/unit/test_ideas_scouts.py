@@ -74,6 +74,20 @@ def test_no_word_can_change_the_request_it_is_put_into(said: str) -> None:
     assert asked.count('"') % 2 == 0 and "subject:*" not in asked and "users_count" not in asked
 
 
+@pytest.mark.parametrize("refusal", ["no romance", "not gory", "without gore / blood", "nothing sad"])
+def test_a_refusal_written_as_a_search_word_is_dropped(refusal: str) -> None:
+    """It would be a required phrase that no blurb has, and the request would find nothing."""
+    words = scouts.words_for(_idea(["fantasy", refusal]))
+
+    assert words.required == (("fantasy",),)
+
+
+def test_when_only_refusals_were_written_the_fixed_rule_takes_over() -> None:
+    words = scouts.words_for(_idea(["no romance", "not gory"]))
+
+    assert words.origin == "rules" and words.required == (("dark fantasy", "fantasy"),)
+
+
 def test_without_words_of_the_analysts_fixed_rules_take_the_kind_and_any_one_of_the_story_elements() -> None:
     words = scouts.words_for(
         _idea(kind="Cosy fantasy novel", tropes=("The Road Trip / Open Road", "Found Family", "X"))
@@ -181,26 +195,52 @@ def test_new_releases_are_ranked_for_each_idea_by_its_words_in_their_blurb_and_l
     assert len(fantasy) == scouts.FINDS_PER_SOURCE
 
 
-def test_an_idea_that_matches_nothing_takes_first_what_no_other_idea_matches() -> None:
+def test_a_book_that_shows_another_ideas_words_as_well_comes_behind_one_that_is_this_ideas_alone() -> None:
     books = _recorded("hardcover_new_releases")["books"]
-    horror, nothing = Words((("horror",),)), Words((("nothing like this anywhere",),))
+    fantasy, war = Words((("fantasy",),)), Words((("war", "wars"),))
 
-    alone = scouts.rank_new(books, nothing)
-    beside_horror = scouts.rank_new(books, nothing, others=[horror])
+    alone = scouts.rank_new(books, fantasy, most=len(books))
+    beside_war = scouts.rank_new(books, fantasy, others=[war], most=len(books))
 
-    assert [book.title for book in alone] == [book["title"] for book in books[:3]]
-    horror_titles = {book.title for book in scouts.rank_new(books, horror, most=len(books))[:2]}
-    assert not horror_titles & {book.title for book in beside_horror}
+    assert {book.title for book in alone} == {book.title for book in beside_war}
+    assert alone[0].title == "The Wolves of War" and beside_war[-1].title == "The Wolves of War"
 
 
-def test_a_new_book_without_any_label_is_never_dropped_for_it() -> None:
-    """77 of a month's 100 most-saved books had no genre (the trial of 2026-12-28): their kind is for the blurb to tell."""
-    books = _recorded("hardcover_new_releases")["books"]
-    unlabelled = [book["title"] for book in books if not book["genres"]]
+def test_a_new_release_that_shows_nothing_of_the_ideas_kind_is_not_its_find() -> None:
+    """The reviewer's scene: 25 new romances for a science fiction idea. None of them is that idea's find."""
+    romances = [
+        {
+            "title": f"Love {n}",
+            "description": "A romance.",
+            "release_date": "2026-12-01",
+            "contributions": [{"contribution": None, "author": {"name": f"A{n}"}}],
+            "genres": [{"tag": "Romance"}],
+        }
+        for n in range(25)
+    ]
+    words = scouts.words_for(_idea(["science fiction / sci-fi", "alien"]))
 
-    ranked = scouts.rank_new(books, Words((("nothing like this anywhere",),)), most=len(books))
+    assert scouts.rank_new(romances, words) == []
+    merged = scouts.merge({WEB: [_web("Real SF")], HARDCOVER: scouts.rank_new(romances, words)}, recent=True)
+    assert [book.title for book in merged] == ["Real SF"]
 
-    assert unlabelled and set(unlabelled) <= {book.title for book in ranked}
+
+def test_a_new_book_without_labels_counts_by_its_blurb_or_title_and_without_either_it_cannot_match() -> None:
+    """77 of a month's 100 most-saved books had no genre (the trial of 2026-12-28): their blurb and title are read."""
+    books = [
+        {"title": "Quiet", "description": None, "genres": [], "contributions": [{"author": {"name": "N"}}]},
+        {
+            "title": "Stars",
+            "description": "A science fiction debut.",
+            "genres": [],
+            "contributions": [{"author": {"name": "N"}}],
+        },
+        {"title": "Sci-Fi Nights", "description": None, "genres": [], "contributions": [{"author": {"name": "N"}}]},
+    ]
+
+    ranked = scouts.rank_new(books, scouts.words_for(_idea(["science fiction / sci-fi"])))
+
+    assert [book.title for book in ranked] == ["Stars", "Sci-Fi Nights"]
 
 
 # --- Open Library -------------------------------------------------------------------------------------------------------

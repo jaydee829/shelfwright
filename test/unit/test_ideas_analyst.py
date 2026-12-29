@@ -341,3 +341,21 @@ def test_the_instruction_with_words_is_the_other_with_only_the_words_added() -> 
     answers = [ScoutedBrainstorm.model_validate_json(example.split("\n", 1)[1]) for example in examples]
     assert len(answers) == 2 and all(1 <= len(idea.search_words) <= 3 for one in answers for idea in one.ideas)
     assert CHAT_PROMPTS.load(analyst.PROMPT_WITH_WORDS).placeholders() == {"trope_names"}
+
+
+@pytest.mark.parametrize(
+    ("given", "read"),
+    [
+        ("fantasy / heist", ["fantasy / heist"]),
+        ([1, 2], []),
+        (None, []),
+        (["heist", 3, None, "caper"], ["heist", "caper"]),
+    ],
+)
+def test_words_of_the_wrong_type_cost_only_the_words_never_the_ideas(given, read) -> None:
+    data = json.loads(json.dumps(ANSWER))
+    for idea in data["ideas"]:
+        idea["search_words"] = given
+    answer = ScoutedBrainstorm.model_validate(data)
+
+    assert len(answer.ideas) == 3 and [idea.search_words for idea in answer.ideas] == [read] * 3

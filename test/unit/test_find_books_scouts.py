@@ -230,6 +230,44 @@ def test_for_new_releases_hardcover_is_asked_once_for_the_search_and_open_librar
     assert all(idea["scouts"]["open_library"] == {"asked": False, "why": "new_releases"} for idea in line["ideas"])
 
 
+def test_a_new_release_of_another_kind_is_never_looked_up_for_an_idea_and_the_librarian_hears_so(look, lines) -> None:
+    """The reviewer's scene: the most-saved new books are all romances; the idea is science fiction."""
+    scifi = ScoutedBrainstorm.model_validate(
+        {
+            **THREE.model_dump(),
+            "recent": True,
+            "ideas": [
+                {
+                    **CLOSE.model_dump(),
+                    "kind": "science fiction novel",
+                    "search_words": ["science fiction / sci-fi", "alien"],
+                },
+                OTHER.model_dump(),
+                STRETCH.model_dump(),
+            ],
+        }
+    )
+    world = _world(
+        brainstorm=scifi,
+        web={"science fiction novel": [web_book("Real SF")]},
+        new_releases=[hc_new(f"Love {n}", says="A romance.", genres=("Romance",)) for n in range(25)],
+        sources={"Real SF": SOURCE},
+    )
+
+    answer = look(world)
+
+    first = lines()[0]["ideas"][0]
+    assert [each["from"] for each in first["look_ups"]] == [["web"]] and first["kept_from"] == ["web"]
+    assert first["scouts"]["hardcover"] == {
+        "asked": True,
+        "named": 0,
+        "seconds": pytest.approx(0, abs=1),
+        "why": "none_matched",
+    }
+    assert not [title for title in world.looked_up if title.startswith("Love")]
+    assert "For ideas 1, 2, 3 Hardcover had no new release of their kind." in answer["missing"]
+
+
 # --- what goes wrong costs only its own finds --------------------------------------------------------------------------------
 
 

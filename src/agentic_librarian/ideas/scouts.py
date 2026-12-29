@@ -13,13 +13,14 @@ of `words_for` is only for an idea it left without. **Whether the Analyst's word
   The filter is not in Hardcover's documentation, which says the search filters by nothing but the query; it works, and a
   change at Hardcover shows as a failed scout, never as an empty answer (`from_hardcover_search`).
 - Hardcover, for new releases: one request for the whole search, by exact date, from its documented ``books`` table
-  (`ask_hardcover_new_releases`); each idea then ranks that list by its own words (`rank_new`). The search's own date
+  (`ask_hardcover_new_releases`); each idea takes from it only the books that show its kind (`rank_new`). The search's own date
   field filters and sorts nothing (tried 2026-12-28 and 2026-12-29), so it cannot be used.
 - Open Library, for an idea: its search by subjects (`open_library_query`). Not for new releases: the trial found it
   could not name this month's books.
 
 **The trial's limits.** No later volumes, neither unknown books only nor bestsellers only, and no compilations. A new
-book's kind is left to its blurb: 77 of a month's 100 most-saved books had no genre, so none is dropped for having none.
+book's kind is read from its blurb and title as well as its labels: 77 of a month's 100 most-saved books had no genre, so
+a missing genre alone drops nothing. A book with neither blurb nor genre cannot show its kind, and is no idea's find.
 
 **What is kept from Hardcover.** Its own book data and its aggregate counts (readers, ratings), which its terms allow a
 public site if they are said to be Hardcover's; nothing a reader owns (lists, reviews, prompts, "vibes"). Its terms ask for
@@ -41,6 +42,7 @@ from datetime import date, timedelta
 from typing import Any, Literal
 
 from agentic_librarian.ideas.answer import Idea
+from agentic_librarian.ideas.phrases import _STARTS_WITH_NO
 from agentic_librarian.ideas.turn_state import BookName
 from agentic_librarian.ideas.web import WebBook
 from agentic_librarian.scouts.errors import SourceSkippedError, SourceUnavailableError
@@ -190,7 +192,9 @@ def words_for(idea: Idea) -> Words | None:
     trial's (whose table of other words for each theme is not kept here), which found a fitting new book for only 7 and
     8 of 20 ideas.
     """
-    given = [_group(entry.split("/")) for entry in getattr(idea, "search_words", ()) if isinstance(entry, str)]
+    # A refusal ("no romance") would be a phrase that every book must show: the look-up and the Critic hold refusals.
+    entries = [entry for entry in getattr(idea, "search_words", ()) if isinstance(entry, str)]
+    given = [_group(entry.split("/")) for entry in entries if not _STARTS_WITH_NO.match(entry.lower())]
     analysts = tuple(group for group in given if group)[:WORDS_PER_IDEA]
     if analysts:
         return Words(analysts)
@@ -344,18 +348,24 @@ def rank_new(
     others: Sequence[Words | None] = (),
     most: int = FINDS_PER_SOURCE,
 ) -> list[ScoutBook]:
-    """The new releases for one idea: those whose title, blurb or labels show more of its words first; then those that
-    show nothing of any idea's, so that an idea which matches nothing does not take the book another idea matches; then
-    by readers.
+    """The new releases that are this idea's finds: those whose title, blurb or labels show its kind (the first group of its
+    words; for the fixed rule's words without a kind, any of them). A book that shows nothing of it is no find of this
+    idea at all: it would be looked up before the web's, and offered, for an idea it has nothing to do with.
 
-    A book that shows none of them stays in the list, behind: new books have few labels, and many no blurb.
+    New books have few labels, so the title and the blurb count as much as the genres. A book with neither a blurb nor a
+    genre cannot be said to match. Among the finds, those that show more of the idea's words come first; then those that
+    show no other idea's words, so that a book that fits two ideas goes to the one it fits alone if it can; then by
+    readers.
 
     Args:
         books: Hardcover's list (`ask_hardcover_new_releases`), most-saved first.
-        words: This idea's words.
+        words: This idea's words. None: it has none, and no new release is its find.
         others: The other ideas' words.
         most: How many to give.
     """
+    if words is None:
+        return []
+    kind = words.required[:1] or words.any_of
     scored = []
     for position, raw in enumerate(books):
         if raw.get("compilation") or _later_volume((raw.get("featured_book_series") or {}).get("position")):
@@ -363,6 +373,8 @@ def rank_new(
         tags = [*(raw.get("genres") or ()), *(raw.get("moods") or ())]
         labels = [tag.get("tag") for tag in tags if isinstance(tag, dict)]
         text = " ".join(str(part) for part in (raw.get("title"), raw.get("description"), *labels) if part).lower()
+        if not any(_shows(text, word) for group in kind for word in group):
+            continue
         elsewhere = any(_shown(text, other) for other in others)
         author = next((c["author"]["name"] for c in raw.get("contributions") or () if _is_author(c)), None)
         book = _hardcover_book(raw.get("title"), author, _year(raw.get("release_date")), raw.get("description"))
