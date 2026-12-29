@@ -18,6 +18,7 @@ from agentic_librarian.agents import switches
 from agentic_librarian.chat import transcript
 from agentic_librarian.chat.backend import GEMINI_APP_ROUTE, Opener, Route, TurnRequest
 from agentic_librarian.chat.brief import Brief
+from agentic_librarian.chat.reply_text import without_links
 from agentic_librarian.chat.thread_note import build_note, compose_agent_message
 from agentic_librarian.core.turn_context import as_turn, get_today
 from agentic_librarian.core.user_context import as_user
@@ -177,7 +178,7 @@ async def run_turn(
                 route=plan.route,
             )
             conv = await open_conversation(request)
-            reply = await conv.asend(compose_agent_message(plan.note, message))
+            reply = without_links(await conv.asend(compose_agent_message(plan.note, message)))
             # INF-030: persist off the event loop (sync INSERT). to_thread copies the
             # context, so append_message's get_required_user_id still resolves this user.
             await asyncio.to_thread(transcript.append_message, plan.ctx.conversation_id, "user", message)
