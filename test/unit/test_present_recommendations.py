@@ -321,12 +321,13 @@ def _days_ago(days: int) -> date:
 _ASKED = ["Can I have Book again? I loved it."]  # the reader wrote the catalog title, "Book"
 
 
-def _present(picks, completions, *, block=None, reader_texts=(), siblings=(), title="Book", series=()):
+def _present(picks, completions, *, block=None, reader_texts=(), siblings=(), title="Book", series=(), holds=None):
     """Run present_recommendations against a mocked session; returns (result, mocks).
 
     `completions` is what the batch history query finds: {work_id: date_completed}.
     `reader_texts` is what the reader wrote in the conversation (`_reader_texts`).
-    `title` is the catalog's title of every pick, `series` the names of the series it is in."""
+    `title` is the catalog's title of every pick, `series` the names of the series it is in.
+    `holds` answers `pitches.dismissal_holds` per pick; by default it follows `block`."""
 
     def _record(_session, **kw):
         row = SimpleNamespace(
@@ -346,6 +347,9 @@ def _present(picks, completions, *, block=None, reader_texts=(), siblings=(), ti
         patch.object(server, "_next_turn_position", return_value=0),
         patch.object(server, "_latest_completions", return_value=completions) as latest,
         patch.object(server.pitches, "block_reason", return_value=block) as block_reason,
+        patch.object(
+            server.pitches, "dismissal_holds", return_value=block == "dismissed", side_effect=holds
+        ) as dismissal_holds,
         patch.object(server.pitches, "clear_dismissal") as clear_dismissal,
         patch.object(server.pitches, "validate_because", return_value=([], None)),
         patch.object(server.pitches, "record_pitch", side_effect=_record) as record_pitch,
@@ -354,13 +358,19 @@ def _present(picks, completions, *, block=None, reader_texts=(), siblings=(), ti
         patch.object(server, "_sibling_titles", return_value=list(siblings)) as sibling_titles,
         patch.object(server, "series_names", return_value=list(series)) as series_names,
     ):
+        # One log of the pitch-service calls, so a test can see their order.
+        calls = MagicMock()
+        calls.attach_mock(dismissal_holds, "dismissal_holds")
+        calls.attach_mock(clear_dismissal, "clear_dismissal")
         session = db.get_session.return_value.__enter__.return_value
         session.execute.return_value.scalar_one_or_none.return_value = title
         out = server.present_recommendations(picks)
     mocks = SimpleNamespace(
         latest=latest,
         block_reason=block_reason,
+        dismissal_holds=dismissal_holds,
         clear_dismissal=clear_dismissal,
+        calls=calls,
         record_pitch=record_pitch,
         rec_item=rec_item,
         texts=texts,
@@ -641,14 +651,160 @@ def test_reader_asked_with_the_title_in_an_earlier_message_lifts_the_refusal():
     mocks.clear_dismissal.assert_called_once()
 
 
-def test_reader_asked_still_lifts_a_dismissal_without_reading_the_conversation():
-    """A book not read recently: reader_asked works exactly as before, so no check runs."""
+def test_reader_asked_lifts_a_cooldown_without_reading_the_conversation():
+    """GH #392 narrowed reader_asked for Not for me only: a book that is only on cooldown is
+    still lifted by the flag alone, and no check of the reader's words runs for it."""
     work = uuid4()
-    out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed")
+    out, mocks = _present([_book(work, reader_asked=True)], {}, block="cooldown")
     assert out == {"presented": [_presented_item(work)], "refused": []}
+    assert _recorded(mocks.record_pitch) == [(work, 0)]
     mocks.block_reason.assert_not_called()
+    mocks.dismissal_holds.assert_called_once()
     mocks.clear_dismissal.assert_called_once()
     mocks.texts.assert_not_called()
+    mocks.siblings.assert_not_called()
+
+
+# --- reader_asked lifts a Not for me only when the reader named the book (GH #392) --------------
+
+_ELSEWHERE = ["Something like the last one, but funnier?"]  # avoids the mocked title "Book"
+
+
+def test_reader_asked_on_a_dismissed_book_the_reader_did_not_name_is_refused_and_keeps_the_dismissal():
+    work = uuid4()
+    out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed", reader_texts=_ELSEWHERE)
+
+    assert out == {
+        "presented": [],
+        "refused": [{"work_id": str(work), "reason": "dismissed", "message": server._unnamed_dismissal("Book")}],
+    }
+    mocks.record_pitch.assert_not_called()
+    mocks.clear_dismissal.assert_not_called()
+    mocks.block_reason.assert_not_called()
+    # the hold is read with the latest pitch row locked, so no dismissal can slip in after it
+    assert mocks.dismissal_holds.call_args.kwargs == {"user_id": _ME, "work_id": work, "lock": True}
+    mocks.texts.assert_called_once()
+
+
+def test_reader_asked_on_a_dismissed_book_the_reader_named_takes_the_dismissal_back():
+    work = uuid4()
+    out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed", reader_texts=_ASKED)
+
+    assert out == {"presented": [_presented_item(work)], "refused": []}
+    assert _recorded(mocks.record_pitch) == [(work, 0)]
+    mocks.block_reason.assert_not_called()
+    # judged under the lock, then cleared: never the other way round
+    assert [name for name, _args, _kwargs in mocks.calls.mock_calls] == ["dismissal_holds", "clear_dismissal"]
+    assert mocks.clear_dismissal.call_args.kwargs["work_id"] == work
+
+
+def test_a_sibling_title_does_not_name_a_dismissed_book():
+    """The reader named "Book Two", a sequel by the same author; the pick is "Book"."""
+    work = uuid4()
+    out, mocks = _present(
+        [_book(work, reader_asked=True)],
+        {},
+        block="dismissed",
+        reader_texts=["Can I read Book Two next?"],
+        siblings=["Book Two"],
+    )
+    assert [(r["reason"], r["message"]) for r in out["refused"]] == [("dismissed", server._unnamed_dismissal("Book"))]
+    assert mocks.siblings.call_args.args[1] == work
+    mocks.record_pitch.assert_not_called()
+    mocks.clear_dismissal.assert_not_called()
+
+
+@pytest.mark.parametrize("wrote", ["More Mistborn, please", "Can I have Mistborn: The Final Empire after all?"])
+def test_a_dismissed_book_with_a_colon_is_named_as_a_recent_read_is(wrote):
+    work, title = uuid4(), "Mistborn: The Final Empire"
+    out, mocks = _present(
+        [_book(work, reader_asked=True, title=title)],
+        {},
+        block="dismissed",
+        reader_texts=[wrote],
+        title=title,
+        series=["The Mistborn Saga"],
+    )
+    named = "Final Empire" in wrote
+    mocks.series.assert_called_once()
+    assert [r["reason"] for r in out["refused"]] == ([] if named else ["dismissed"])
+    assert len(_recorded(mocks.record_pitch)) == (1 if named else 0)
+    assert mocks.clear_dismissal.call_count == (1 if named else 0)
+
+
+def test_a_dismissed_book_without_reader_asked_is_refused_as_before():
+    work = uuid4()
+    out, mocks = _present([_book(work)], {}, block="dismissed")
+    assert out == {
+        "presented": [],
+        "refused": [{"work_id": str(work), "reason": "dismissed", "message": server._REFUSALS["dismissed"]}],
+    }
+    mocks.dismissal_holds.assert_not_called()
+    mocks.clear_dismissal.assert_not_called()
+    mocks.record_pitch.assert_not_called()
+    mocks.texts.assert_not_called()
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_a_dismissed_book_also_read_recently_gets_one_refusal(named):
+    """Both holds need the title, so the already_read message (write the title) covers both;
+    the dismissal is taken back only when the title was written."""
+    work = uuid4()
+    out, mocks = _present(
+        [_book(work, reader_asked=True)],
+        {work: _days_ago(_RECENT)},
+        block="dismissed",
+        reader_texts=_ASKED if named else _ELSEWHERE,
+    )
+    if named:
+        assert out["refused"] == [] and [p["work_id"] for p in out["presented"]] == [str(work)]
+        mocks.clear_dismissal.assert_called_once()
+    else:
+        assert out == {
+            "presented": [],
+            "refused": [{"work_id": str(work), "reason": "already_read", "message": server._UNNAMED_READ}],
+        }
+        mocks.clear_dismissal.assert_not_called()
+        mocks.record_pitch.assert_not_called()
+
+
+def test_one_dismissed_book_refused_does_not_hold_back_the_other():
+    dismissed, fine = uuid4(), uuid4()
+
+    def holds(_session, *, user_id, work_id, lock):
+        return work_id == dismissed
+
+    out, mocks = _present(
+        [_book(dismissed, reader_asked=True), _book(fine, reader_asked=True)], {}, reader_texts=_ELSEWHERE, holds=holds
+    )
+    assert out["presented"] == [_presented_item(fine)]
+    assert out["refused"] == [
+        {"work_id": str(dismissed), "reason": "dismissed", "message": server._unnamed_dismissal("Book")}
+    ]
+    assert _recorded(mocks.record_pitch) == [(fine, 0)]  # the refused pick takes no position
+    assert [c.kwargs["work_id"] for c in mocks.clear_dismissal.call_args_list] == [fine]
+
+
+def test_the_dismissed_message_says_only_the_title_lifts_it_and_the_cooldown_message_is_unchanged():
+    dismissed = " ".join(server._REFUSALS["dismissed"].split())
+    assert "Not for me" in dismissed
+    assert "wrote this book's title in this conversation" in dismissed
+    assert "described" not in dismissed
+    # the cooldown is still lifted by the flag alone, so its words stay as they were
+    assert "named or described this book in this conversation, call again with reader_asked=true" in " ".join(
+        server._REFUSALS["cooldown"].split()
+    )
+
+
+def test_the_unnamed_dismissal_message_keeps_the_verdict_and_says_to_ask():
+    message = server._unnamed_dismissal("The   Glass\nOrchard")
+    assert "Not for me" in message
+    assert "reader_asked does not apply" in message
+    assert "Nothing was recorded" in message
+    assert "You passed on 'The Glass Orchard' before; want it anyway?" in message
+    # it never invites a retry with the flag: only the reader writing the title lifts it
+    assert "reader_asked=true" not in message
+    assert len(server._unnamed_dismissal("x" * 1000)) < 1000  # a catalog title is echoed bounded
 
 
 def test_reader_asked_on_a_book_read_long_ago_needs_no_naming():
@@ -734,7 +890,7 @@ def test_a_sequel_by_the_same_author_named_in_place_of_the_book_is_refused():
 
 def test_sibling_titles_are_not_looked_up_unless_a_pick_needs_the_check():
     work = uuid4()
-    _out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed")
+    _out, mocks = _present([_book(work, reader_asked=True)], {}, block="cooldown")
     mocks.siblings.assert_not_called()
     mocks.series.assert_not_called()
 
@@ -816,6 +972,7 @@ def _present_again(
         patch.object(server, "_next_turn_position", return_value=next_position if in_turn else None) as next_pos,
         patch.object(server, "_latest_completions", return_value={}),
         patch.object(server.pitches, "block_reason", return_value=None) as block_reason,
+        patch.object(server.pitches, "dismissal_holds", return_value=False),
         patch.object(server.pitches, "clear_dismissal"),
         patch.object(server.pitches, "validate_because", return_value=([], None)),
         patch.object(server.pitches, "record_pitch", side_effect=_record) as record_pitch,
@@ -916,6 +1073,7 @@ def test_a_failed_calls_notes_are_gone_before_its_lock_is_so_a_parallel_call_mak
         patch.object(server, "_next_turn_position", return_value=0),
         patch.object(server, "_latest_completions", return_value={}),
         patch.object(server.pitches, "block_reason", return_value=None),
+        patch.object(server.pitches, "dismissal_holds", return_value=False),
         patch.object(server.pitches, "clear_dismissal"),
         patch.object(server.pitches, "validate_because", return_value=([], None)),
         patch.object(server.pitches, "record_pitch", side_effect=_record),

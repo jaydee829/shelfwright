@@ -231,7 +231,8 @@ def test_present_reader_asked_clears_dismissal_and_repitches(manager, status, da
     before = _seed_pitch(manager, work_id, status=status, days_ago=days_ago, turn_id=old_turn, turn_position=4)
     conversation, turn = uuid4(), uuid4()
 
-    with as_turn(conversation, turn):
+    # GH #392: a Not for me is lifted only when the reader wrote the title, as here
+    with as_turn(conversation, turn, reader_message="Could I see Pitched Book after all?"):
         out = mcp_server.present_recommendations([_pick(work_id, "You asked for it.", reader_asked=True)])
         owed = dict(turn_context.pending_moves())
 
@@ -997,6 +998,169 @@ def test_present_reader_asked_without_a_turn_cannot_lift_already_read(manager):
 
     assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(work_id, "already_read")]
     assert _pitches(manager) == []
+
+
+# --- present_recommendations: reader_asked lifts a Not for me only when the reader named it (GH #392) --
+
+
+def _present_asked(manager, *work_ids, wrote: str, earlier: tuple[str, ...] = ()):
+    """Present `work_ids` with reader_asked in a later turn of a conversation in which the reader
+    wrote `earlier` and now `wrote`; returns (result, moves the turn owes)."""
+    conversation = _conversation_with(manager, *earlier) if earlier else uuid4()
+    with as_turn(conversation, uuid4(), reader_message=wrote):
+        out = mcp_server.present_recommendations([_pick(w, reader_asked=True) for w in work_ids])
+        return out, dict(turn_context.pending_moves())
+
+
+def test_present_reader_asked_on_an_unnamed_dismissed_book_refuses_and_keeps_the_not_for_me(manager):
+    work_id = _work(manager)
+    before = _seed_pitch(manager, work_id, status="Dismissed", days_ago=3, turn_id=uuid4(), turn_position=0)
+
+    out, owed = _present_asked(
+        manager, work_id, wrote="Something like that one, but funnier?", earlier=("I want a heist book.",)
+    )
+
+    assert out == {
+        "presented": [],
+        "refused": [
+            {"work_id": work_id, "reason": "dismissed", "message": mcp_server._unnamed_dismissal("Pitched Book")}
+        ],
+    }
+    # the very row, every column: still Dismissed, its verdict time and suggested_at untouched, no new row
+    assert _pitches(manager) == [before]
+    assert owed == {}
+    _no_side_effects(manager)
+
+
+@pytest.mark.parametrize(
+    ("title", "wrote", "siblings", "named"),
+    [
+        ("The Glass Orchard", "I'd love The Glass Orchard Returns next", ["The Glass Orchard Returns"], False),
+        ("The Glass Orchard", "Fine, show me The Glass Orchard after all", ["The Glass Orchard Returns"], True),
+        ("Brass Saga: The Long Tide", "More Brass Saga, please", ["Brass Saga: Low Water"], False),
+        (
+            "Brass Saga: The Long Tide",
+            "Can I have Brass Saga: The Long Tide after all?",
+            ["Brass Saga: Low Water"],
+            True,
+        ),
+    ],
+    ids=["a_sequel_named", "its_title_named", "only_its_series_named", "its_full_title_named"],
+)
+def test_present_reader_asked_names_a_dismissed_book_as_it_names_a_recent_read(manager, title, wrote, siblings, named):
+    """The same matcher, with the same sibling titles, as the recent-read check (names_title)."""
+    work_id = _work(manager, title, "Ida Quill")
+    for sibling in siblings:
+        _work(manager, sibling, "Ida Quill")  # same author row: a sibling
+    before = _seed_pitch(manager, work_id, status="Dismissed", days_ago=100, turn_id=uuid4(), turn_position=1)
+
+    out, owed = _present_asked(manager, work_id, wrote=wrote)
+
+    if named:
+        assert out["refused"] == [] and [p["work_id"] for p in out["presented"]] == [work_id]
+        (row,) = _pitches(manager)
+        assert row["id"] == before["id"]
+        assert row["status"] == "Suggested"
+        assert row["verdict_at"] is not None
+        assert row["suggested_at"] > before["suggested_at"]
+        assert owed == {before["id"]: 0}
+    else:
+        assert out == {
+            "presented": [],
+            "refused": [{"work_id": work_id, "reason": "dismissed", "message": mcp_server._unnamed_dismissal(title)}],
+        }
+        assert _pitches(manager) == [before]
+        assert owed == {}
+    _no_side_effects(manager)
+
+
+def test_present_reader_asked_lifts_a_cooldown_without_the_title(manager):
+    """Pinned so GH #392 cannot spread: a book that is only on cooldown is lifted by the flag."""
+    work_id = _work(manager)
+    old_turn = uuid4()
+    before = _seed_pitch(manager, work_id, days_ago=3, turn_id=old_turn, turn_position=2)
+
+    out, owed = _present_asked(manager, work_id, wrote="Something like that one, but funnier?")
+
+    assert out["refused"] == [] and [p["work_id"] for p in out["presented"]] == [work_id]
+    (row,) = _pitches(manager)
+    assert row["id"] == before["id"]
+    assert (row["status"], row["verdict_at"]) == ("Suggested", None)
+    assert (row["turn_id"], row["turn_position"]) == (old_turn, 2)
+    assert row["suggested_at"] > before["suggested_at"]
+    assert owed == {before["id"]: 0}
+    _no_side_effects(manager)
+
+
+@pytest.mark.parametrize("named", [False, True])
+def test_present_reader_asked_on_a_dismissed_recent_read_gives_one_refusal(manager, named):
+    """Both holds need the title, so one already_read refusal says what lifts both."""
+    work_id = _work(manager)
+    _read(manager, work_id, 30)
+    before = _seed_pitch(manager, work_id, status="Dismissed", days_ago=100)
+
+    out, _owed = _present_asked(manager, work_id, wrote="Show me Pitched Book again" if named else "Anything else?")
+
+    if named:
+        assert out["refused"] == [] and [(p["work_id"], p["re_read"]) for p in out["presented"]] == [(work_id, True)]
+        (row,) = _pitches(manager)
+        assert (row["id"], row["status"]) == (before["id"], "Suggested") and row["verdict_at"] is not None
+    else:
+        assert out == {
+            "presented": [],
+            "refused": [{"work_id": work_id, "reason": "already_read", "message": mcp_server._UNNAMED_READ}],
+        }
+        assert _pitches(manager) == [before]
+    assert _entries(manager) == []
+    assert _history_rows(manager) == 1
+
+
+def test_present_reader_asked_refuses_only_the_unnamed_dismissed_book_of_two(manager):
+    dismissed, fine = _work(manager, "Turned Down"), _work(manager, "Fresh Find")
+    before = _seed_pitch(manager, dismissed, status="Dismissed", days_ago=10)
+
+    out, _owed = _present_asked(manager, dismissed, fine, wrote="Something new, please")
+
+    assert [p["work_id"] for p in out["presented"]] == [fine]
+    assert out["refused"] == [
+        {"work_id": dismissed, "reason": "dismissed", "message": mcp_server._unnamed_dismissal("Turned Down")}
+    ]
+    rows = {str(r["work_id"]): r for r in _pitches(manager)}
+    assert set(rows) == {dismissed, fine}
+    assert rows[dismissed] == before
+    assert (rows[fine]["status"], rows[fine]["turn_position"], rows[fine]["verdict_at"]) == ("Suggested", 0, None)
+    _no_side_effects(manager)
+
+
+@pytest.mark.parametrize(
+    ("older", "newer", "held"),
+    [("Dismissed", "Suggested", False), ("Cleared", "Dismissed", True)],
+    ids=["dismissed_then_a_newer_pitch", "taken_back_then_dismissed_again"],
+)
+def test_present_reader_asked_goes_by_the_latest_row_of_the_book(manager, monkeypatch, older, newer, held):
+    """The latest row by suggested_at decides, as block_reason's rule does. Both states are ones
+    production holds: a book logged again by `log_suggestion` after a Not for me (a new
+    'Suggested' row), and a Not for me taken back to 'Cleared' beside another row that was later
+    dismissed. The newer row is past the cooldown, so only a Not for me can hold the book."""
+    monkeypatch.delenv("PITCH_COOLDOWN_DAYS", raising=False)
+    work_id = _work(manager)
+    old = _seed_pitch(manager, work_id, status=older, days_ago=300)
+    new = _seed_pitch(manager, work_id, status=newer, days_ago=100)
+
+    out, _owed = _present_asked(manager, work_id, wrote="Something like that one, but funnier?")
+
+    rows = {r["id"]: r for r in _pitches(manager)}
+    assert rows[old["id"]] == old  # the older row is never touched
+    if held:
+        assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(work_id, "dismissed")]
+        assert out["presented"] == []
+        assert rows == {old["id"]: old, new["id"]: new}
+    else:
+        assert out["refused"] == [] and [p["work_id"] for p in out["presented"]] == [work_id]
+        assert set(rows) == {old["id"], new["id"]}  # the newer row is pitched again, no third row
+        assert rows[new["id"]]["status"] == "Suggested" and rows[new["id"]]["verdict_at"] is None
+        assert rows[new["id"]]["suggested_at"] > new["suggested_at"]
+    _no_side_effects(manager)
 
 
 # --- present_recommendations: "why this rec" (GH #68) ---------------------------------------------

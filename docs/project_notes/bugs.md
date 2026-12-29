@@ -12,6 +12,31 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-29 - A wrongly set "the reader asked for this" could take back a reader's Not for me (#392)
+- **Issue**: `present_recommendations` with `reader_asked: true` on a book the reader had marked Not for me
+  skipped the hold and called `pitches.clear_dismissal`, taking the verdict back in the database, whether or not
+  the reader had named the book. Found by the independent review of PR #388; nothing had gone wrong in production
+  (a read-only count on 29 Dec: no Not for me ever taken back, one in all).
+- **Root Cause**: the flag is set by the model. ADR-100 and ADR-128 made the tool check the reader's words for a
+  recent read and a later volume, but the Not for me and cooldown holds still trusted the flag alone, guarded only
+  by the field description and one line of the instruction. In the 29 Dec look the model set the flag on both
+  books of both replies of a conversation in which the reader named neither. The refusal message for a dismissed
+  book also told the model it could retry with the flag when the reader had only described the book.
+- **Solution**: with the flag on a book whose latest pitch row is `Dismissed` (`pitches.dismissal_holds`, the
+  rule `block_reason` uses), `_present` runs the check the recent read has (`names_title` over `_reader_texts`;
+  for a later volume also `names_volume`). Unnamed: refused as `dismissed` with a message saying the Not for me
+  stands and to ask the reader; nothing written. The hold is read with the latest pitch row locked `FOR UPDATE`
+  before the decision and held to `clear_dismissal`, so a Not for me given in between waits. The `dismissed`
+  refusal text now says the flag works only when the reader wrote the title. The cooldown is unchanged.
+- **Residuals**: `names_title`'s rules decide what "named" means (ADR-100's list: a nickname, a misspelling or a
+  description is not a name; an article plus one word in ordinary prose is). A reader who asks for a dismissed
+  book by description gets a question first. A book also held as a later volume is lifted by its series and
+  number (ADR-128), as before. The `reader_asked` field description is now incomplete (it names the title
+  condition for a recent read only) and was left alone, being a pinned declaration. A pick with the flag
+  reads, and locks, its latest pitch row, one statement more.
+- **Prevention**: a flag the model sets must never stand alone in front of a write that undoes the reader's own
+  choice; check it against what the reader wrote, in code, at the write.
+
 ### 2026-12-29 - A stale chat Save offered an Undo that removed an earlier save (#309)
 - **Issue**: a reply loaded in one tab, the same book saved in another, then Save tapped on the stale row:
   the row showed "Saved / Undo", and Undo removed the entry the other tab had made.
