@@ -212,8 +212,7 @@ def test_a_search_that_somebody_else_logs_is_not_the_helpers(table) -> None:
         log(4)
         return HelperAnswer(problem="cut_off")
 
-    recorder = helper_calls.HelperCallRecorder()
-    with helper_calls.recording_helper_calls():
+    with helper_calls.recording_helper_calls() as recorder:
         log(9)
         turn_id = _ask(recorder, run, helper="Explorer")
         log(9)
