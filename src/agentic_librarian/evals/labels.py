@@ -82,8 +82,8 @@ TRUST_MIN_AGREEMENT = 0.8
 class OwnMinimum:
     """A question the owner calls checked on fewer answers than ``TRUST_MIN_LABELS``.
 
-    The agreement bar stays the same. It holds for one version of the rubric: another wording is
-    another question, and starts at ``TRUST_MIN_LABELS`` until the owner says otherwise.
+    The agreement bar stays the same. It holds for one version of the rubric (``Agreement.version``): another
+    wording is another question, and starts at ``TRUST_MIN_LABELS`` until the owner says otherwise.
 
     Attributes:
         version: The rubric version the owner decided about.
@@ -972,6 +972,7 @@ class Agreement:
         real_reader_labels: Of ``labelled``, those on a real reader's case: a count only.
         stale: Labels made before the earliest counting verdict they would be compared with
             (they answered an older question); never compared.
+        version: The rubric version the verdicts answered; None when it is not known, or not one.
     """
 
     rubric: str
@@ -983,11 +984,13 @@ class Agreement:
     unreadable: int = 0
     real_reader_labels: int = 0
     stale: int = 0
+    version: int | None = None
 
     @property
     def own_minimum(self) -> OwnMinimum | None:
-        """The owner's own rule for this question, when he made one (``OWN_MINIMUM``)."""
-        return OWN_MINIMUM.get(self.rubric.removeprefix(FEEDBACK_PREFIX))
+        """The owner's own rule for this version of the question, when he made one (``OWN_MINIMUM``)."""
+        own = OWN_MINIMUM.get(self.rubric.removeprefix(FEEDBACK_PREFIX))
+        return own if own is not None and own.version == self.version else None
 
     @property
     def enough(self) -> bool:
@@ -1036,7 +1039,7 @@ class Agreement:
         return f"unchecked: {count} {noun}{extra}"
 
 
-def _tally(name: str, results: Iterable[CaseResult], rubric: str) -> Agreement:
+def _tally(name: str, results: Iterable[CaseResult], rubric: str, version: int | None) -> Agreement:
     feedback_name = FEEDBACK_PREFIX + name
     labelled = agreed = cannot_tell = no_verdict = unreadable = real = stale = 0
     confusion: Counter[tuple[bool, bool]] = Counter()
@@ -1071,6 +1074,7 @@ def _tally(name: str, results: Iterable[CaseResult], rubric: str) -> Agreement:
         unreadable=unreadable,
         real_reader_labels=real,
         stale=stale,
+        version=version,
     )
 
 
@@ -1092,7 +1096,7 @@ def agreement_from_results(
     held = list(results)
     known = {FEEDBACK_PREFIX + name for name in rubrics}
     unmatched = sorted({name for result in held for name in result.labels} - known)
-    return {name: _tally(name, held, name) for name in rubrics}, unmatched
+    return {name: _tally(name, held, name, rubric.version) for name, rubric in rubrics.items()}, unmatched
 
 
 def agreement_by_name(results: Iterable[CaseResult]) -> dict[str, Agreement]:
@@ -1111,7 +1115,12 @@ def agreement_by_name(results: Iterable[CaseResult]) -> dict[str, Agreement]:
         for name in (*result.scores, *result.labels)
         if name.startswith(FEEDBACK_PREFIX)
     }
-    return {FEEDBACK_PREFIX + name: _tally(name, held, FEEDBACK_PREFIX + name) for name in sorted(names)}
+    found = {}
+    for feedback_name in sorted(FEEDBACK_PREFIX + name for name in names):
+        versions = {r.judge_versions[feedback_name] for r in held if feedback_name in r.judge_versions}
+        version = versions.pop() if len(versions) == 1 else None
+        found[feedback_name] = _tally(feedback_name.removeprefix(FEEDBACK_PREFIX), held, feedback_name, version)
+    return found
 
 
 def measure_agreement(
@@ -1201,8 +1210,8 @@ def format_table(found: Mapping[str, Agreement], unmatched: Sequence[str]) -> st
     lines += ["", f"Checked means at least {TRUST_MIN_LABELS} compared labels at {TRUST_MIN_AGREEMENT:.0%} or more."]
     lines += [
         f"For {FEEDBACK_PREFIX}{name} {own.answers} answers are enough, {own.ruled} of them a ruling: {own.reason}."
-        for name, own in OWN_MINIMUM.items()
-        if name in found
+        for name, row in found.items()
+        if (own := row.own_minimum) is not None
     ]
     retired = [name for name in unmatched if name in RETIRED]
     if retired:

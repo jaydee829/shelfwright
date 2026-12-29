@@ -40,10 +40,10 @@ Sort each claim a reason makes about its book by kind, and apply that kind's rul
   stored trope or genre contradicts it. A theme simply absent from all of them is set aside.
 - Style (pace, prose, mood, tone and the like): checked field by field. If that style field is
   stored for the book, the claim is supported when the stored tags show or plainly cover it,
-  and fails when they contradict it; when they do neither (stored "tone: warm", claim
-  "funny"), set it aside. If that field is not stored, the claim is supported when the
-  description says the same in plain words, and is otherwise set aside; another style field
-  being stored does not make it checkable.
+  and fails when they contradict it, whatever the description says. When they do neither
+  (stored "tone: warm", claim "funny"), or when that field is not stored, the claim is
+  supported when the description says the same in plain words, and is otherwise set aside.
+  Another style field being stored does not make it checkable.
 - Plot, setting and character facts ("follows a lighthouse keeper on a storm-wrecked island"):
   never answer no because of one, and never use your own knowledge of the book. When the
   description, a stored genre or a stored trope names the same element, the fact counts as
@@ -83,6 +83,9 @@ Worked examples (made-up books):
 - Style field not stored (set aside): style "tone: warm" only. Reason: "fast-paced and warm".
   "Warm" is confirmed by the tone; "fast-paced" is a pace claim, no pace is stored and the
   description says nothing of it, so it is set aside. The answer is yes.
+- Style tags that say nothing of the claim (yes): style "tone: warm", description "A very funny
+  novel about a village choir." Reason: "a funny one". "Warm" neither shows nor contradicts
+  "funny", and the description says it.
 - Genre contradicted (no): genres "Horror; Thriller", a description of a haunted clinic. Reason:
   "a sweeping romance". The stored genres describe another kind of book altogether, and no trope
   and nothing in the description is about love.

@@ -157,6 +157,23 @@ def test_rubric_files_load_and_carry_their_digest() -> None:
         assert phrase in justification, phrase
 
 
+def test_the_judge_and_the_owner_let_the_description_confirm_a_style_that_the_tags_are_silent_on() -> None:
+    """Two answers to one case would count as disagreement, and the judge would seem worse than it is (review of PR
+    #366). The tags still decide when they contradict the claim."""
+    from agentic_librarian.evals.labels import OWNER_QUESTIONS
+
+    text = " ".join(_real()["justification_supported"].instructions.split())
+    rule = text[text.index("- Style (pace") : text.index("- Plot, setting")]
+
+    assert "fails when they contradict it, whatever the description says" in rule
+    silent = rule[rule.index("When they do neither") :]
+    assert "or when that field is not stored" in silent and "supported when the description says the same" in silent
+    assert "tags or the description show it, and fails only when its style tags contradict it" in " ".join(
+        OWNER_QUESTIONS["justification_supported"].split()
+    )
+    assert "Style tags that say nothing of the claim (yes)" in text
+
+
 def test_justification_supported_sees_the_description_and_never_fails_a_book_for_thin_data() -> None:
     """GH #193: 69 of the first version's 75 "no" answers on made-up readers were a genre the catalog did not hold."""
     rubric = _real()["justification_supported"]
