@@ -9404,7 +9404,11 @@ Numbering: ADR-130 is the highest on main when written; 126, 127 and 129 are hel
   of such a book would name, the kind first, alternatives with a slash. No extra model call. The field is optional and has
   no length limit in the format, so that a wrong list cannot cost the turn its ideas; code takes the first three usable
   entries, four alternatives each, adds a plain plural ("assassin", "assassins"), and keeps only letters, digits, spaces,
-  hyphens and apostrophes, so that no word can change the request it is put into.
+  hyphens and apostrophes, so that no word can change the request it is put into. A list of the wrong type costs the words
+  and never the ideas: a text alone is read as a list of one, null as no words, an entry that is not a text is left out
+  (a validator of `ScoutedIdea`). An entry that begins with a refusal ("no romance", "not gory": `phrases._STARTS_WITH_NO`)
+  is dropped, since every book would have to show it; with nothing left the fixed rule takes over (both after the
+  independent review).
 - **Fallback, a fixed rule:** for an idea without usable words, the kind (without "novel", "book", "story"; "cosy fantasy
   novel" is looked for as "cosy fantasy" or "fantasy") and any one of the story elements by its name. It is weaker than the
   trial's rules, which had a hand-made table of other words per theme.
@@ -9443,11 +9447,26 @@ Numbering: ADR-130 is the highest on main when written; 126, 127 and 129 are hel
   looked-up books will be new to the catalog than with the web alone, so the usual Hardcover load per turn rises. Not
   measured.
 - **Hardcover's limits** (60 a minute, a burst of 10, 5,000 a day, on a key the look-ups and imports share): the finding
-  scouts take at most 20 requests in any 60 seconds per process (`scouts._Minute`); beyond that a scout is `not_asked`. A
-  search sends its three at once, inside the burst. At 6 a turn, 5,000 a day would be about 800 turns of the scouts alone.
-- **Open Library's limits** (3 a second identified, 1 unidentified): its process-wide pace and pause (`scouts.open_library._Gate`,
-  2 s at most to wait for a turn) hold for these requests too; the third of a search waits up to 0.7 s identified, 2 s
-  unidentified.
+  scouts take at most 20 requests in any 60 seconds per process (`scouts._Minute`); beyond that a scout is `not_asked`. At
+  6 a turn, 5,000 a day would be about 800 turns of the scouts alone. **The cap counts only the scouts.** A search sends
+  three (or one for new releases) at once, and its look-ups two or three each; two readers searching at once can pass the
+  burst of 10, and then look-ups get 429s. A book stored without Hardcover's genres and moods then passes the check of
+  refusals by tags (the residual of ADR-124, made more likely). **Measured, not fixed:** the record counts, per search,
+  Hardcover's requests by the scouts and by the look-ups, and how many were refused (429) or failed
+  (`core.request_tally`, `hardcover` in the line). If the refusals show, the planned fix is one limiter for the key with
+  priority for look-ups. One count is one call of the client: the retries inside its session are not seen.
+- **Condition before the switch: it goes on only with `CHAT_CYCLE_CRITIC` on.** The sources' requests do not carry the
+  reader's refusals; the look-up holds them by tags, which new books often lack, and the Critic by reading.
+- **Open Library's limits** (3 a second identified, 1 unidentified). The finding scouts go through its process-wide gate,
+  which the imports share. What the code does: a request that would wait more than 2 s for its turn is not sent
+  (`not_asked`); identified, the third query of a search waits about 0.7 s, unidentified (no `OPEN_LIBRARY_CONTACT`) 2 s, and
+  takes the next three of the process's slots. Each query has one try with 3.05 s to connect and 5 s for each read. For
+  the imports and the look-ups, a timeout, a refused connection, a 5xx, a 401 or 403, or an answer slower than 6 s pauses
+  Open Library for 30 s for every caller in the process, and a 429 for its Retry-After. **The finding scouts' own timeouts
+  and slow answers pause nobody** (`OpenLibraryScout(pause_when_slow=False)`, after the independent review): a reader's
+  search gives up after 4 s, and that must not stop the imports for 30. A refused connection, a 5xx, 401, 403 or 429 from
+  them still pauses it. **Condition before the switch:** `OPEN_LIBRARY_CONTACT` is set in production, or the finding queries
+  take a second each of the imports' pace.
 - **No session is open while a source is asked**: the scouts touch no database (tested with the counting fixture of
   `find_books_harness.py`).
 
@@ -9457,15 +9476,23 @@ Numbering: ADR-130 is the highest on main when written; 126, 127 and 129 are hel
   (ex: number of Hardcover Readers, average Hardcover rating)." The scouts use Hardcover's book data and aggregate counts
   (readers, ratings) to filter and sort, and nothing a reader owns. **The app shows no credit to Hardcover today. The switch
   must not go on before a credit line exists where its data is shown**; that is a visual change and not part of this
-  decision. (The fast look-up already stores Hardcover's descriptions and genres today, without a credit; the same line
-  would cover it.)
+  decision.
+- **What is used, by kind** (after the independent review): filtering and sorting by readers, ratings count and average
+  rating is aggregate data, allowed with the credit. Descriptions are Hardcover's book data. Genres and moods come from
+  `cached_tags`, aggregated from what readers tag; the terms list "vibes" among data owned by users, so **whether
+  aggregated moods may be used must be cleared with Hardcover, or be covered by the credit**. This is not new with this
+  slice: the fast look-up has stored Hardcover's moods and genres for a long time.
+- **What a credit line has to cover:** descriptions shown or paraphrased (the Librarian reads them and may retell them),
+  genres and moods stored from Hardcover and shown with a book, and readers or ratings if they are ever shown.
 
 **Decision: the record** (`record.py`, the `find_books` line and the trace)
 - Per idea, with the switch on only: `words`; `scouts` with `web`, `hardcover` and `open_library`, each `asked`, `named`,
   `seconds`, or `problem` / `why` (`no_words`, `new_releases`); `merged`; `named_by_two`; `not_looked_up`; `kept_from` (the
   sources that had named the kept find); and `from` on each look-up. Per search: `scouts`, for each source how many ideas
   asked it, how many books it named, how many kept finds it had named, its longest answer, and its counts of `late`,
-  `failed`, `not_asked`; and `books.from_outside` by source. No title and no word is in it. Off, the line is as before.
+  `failed`, `not_asked`; `books.from_outside` by source; and `hardcover`, Hardcover's requests by the scouts and by the
+  look-ups with how many were refused (429) or failed. `why: none_matched` marks an idea for which no new release showed
+  its kind. No title and no word is in it. Off, the line is as before.
 
 **Alternatives considered:**
 - *Keeping one outside find per source and idea:* more choice for the Critic, but three times the look-ups and new books
@@ -9487,12 +9514,17 @@ Numbering: ADR-130 is the highest on main when written; 126, 127 and 129 are hel
   instruction says words about the book only, never about the reader; nothing enforces it. A GraphQL error message that
   Hardcover sends back is logged by the existing client and could quote the filter.
 - **One request for new releases is shared by the ideas,** so its failure is recorded once per idea.
+- **New releases are chosen among the most-saved,** so those finds lean towards popular books, while the idea searches leave
+  out bestsellers.
+- **`chat_prompt_versions(trope_names=...)` lists `analyst_ideas_words` also with the switch off.** Bookkeeping only: what a
+  run records, not what the Analyst is sent.
 - **The per-process share of Hardcover's minute** does not see other instances or the look-ups' own requests.
 - **A late source's request is not taken back**: it ends at its own limit (about 8 s), after the search has gone on.
 - **Executed locally:** `test_ideas_scouts.py` (the words, the requests, reading recorded responses of 2026-12-29 in
   `test/data/finding_scouts/`, the merge, Hardcover's minute), `test_find_books_scouts.py` (whole searches over the made-up
   world: the answer, the record, failing and late sources, the bounds, no session while a source is asked, off is off),
-  `test_ideas_analyst.py`, `test_chat_prompt_files.py` and the other `find_books` suites. 17 free read-only requests to the
+  `test_ideas_analyst.py`, `test_request_tally.py`, `test_open_library_scout.py`, `test_chat_prompt_files.py` and the
+  other `find_books` suites. 17 free read-only requests to the
   two sources while building (Hardcover 9, Open Library 8), through the app's own clients. **CI only:** the full suite. No
   model, embedding or web search was asked.
 - **For the eval** (after PR #367): see `key_facts.md`, "The finding scouts".

@@ -10,8 +10,10 @@ import json
 import re
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+import requests
 
 from agentic_librarian.ideas import scouts
 from agentic_librarian.ideas.answer import Idea, ScoutedIdea
@@ -360,3 +362,57 @@ def test_a_web_book_alone_keeps_the_webs_words_and_at_most_three_of_each_source_
     assert merged[0].said_by == "The web's pages say" and merged[0].pages_say == "The pages on W0."
     assert scouts.told_from(merged[0]) == ["the web"] and scouts.told_from(_web("X")) == ["the web"]
     assert scouts.said_by(_web("X")) == "The web's pages say"
+
+
+# --- Open Library's process-wide pause ----------------------------------------------------------------------------------
+
+
+def _open_library_answers(monkeypatch, error: Exception | None = None, seconds: float = 0.0):
+    from agentic_librarian.scouts import open_library
+    from agentic_librarian.scouts.metadata_scout import APIScout
+
+    clock = [100.0]
+    gate = open_library._Gate(min_interval=0.0, clock=lambda: clock[0], sleep=lambda _s: None)
+    monkeypatch.setattr(open_library, "_GATE", gate)
+
+    def send(self, method, url, **kwargs):
+        clock[0] += seconds
+        if error is not None:
+            raise error
+        return SimpleNamespace(status_code=200, json=lambda: _recorded("open_library_ideas"))
+
+    monkeypatch.setattr(APIScout, "_send", send)
+    return gate
+
+
+@pytest.mark.parametrize(("error", "seconds"), [(requests.ReadTimeout("slow"), 5.0), (None, 6.5)])
+def test_a_slow_finding_request_does_not_pause_open_library_for_the_imports(monkeypatch, error, seconds) -> None:
+    """A search's three subject queries share the process-wide pace with the imports; their slowness pauses nobody."""
+    gate = _open_library_answers(monkeypatch, error, seconds)
+    words = scouts.words_for(_idea(["fantasy"]))
+
+    if error is None:
+        assert scouts.ask_open_library(_idea(["fantasy"]), words)
+    else:
+        with pytest.raises(ScoutError):
+            scouts.ask_open_library(_idea(["fantasy"]), words)
+
+    assert gate._paused_until == 0.0
+
+
+def test_a_refusal_of_open_library_still_pauses_it_for_everyone(monkeypatch) -> None:
+    gate = _open_library_answers(monkeypatch, requests.ConnectionError("refused"))
+
+    with pytest.raises(ScoutError):
+        scouts.ask_open_library(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"])))
+
+    assert gate._paused_until > 0
+
+
+def test_the_imports_own_slow_requests_still_pause_it(monkeypatch) -> None:
+    from agentic_librarian.scouts.open_library import OpenLibraryScout
+
+    gate = _open_library_answers(monkeypatch, requests.ReadTimeout("slow"), 5.0)
+
+    assert OpenLibraryScout().search("Endurance", "Alfred Lansing") == {}
+    assert gate._paused_until > 0

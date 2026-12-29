@@ -56,7 +56,7 @@ from agentic_librarian.agents import switches
 from agentic_librarian.agents.candidates import curate_candidates
 from agentic_librarian.agents.loaded_cache import bound_load
 from agentic_librarian.chat import brief
-from agentic_librarian.core import background, turn_context
+from agentic_librarian.core import background, request_tally, turn_context
 from agentic_librarian.core.background import TimeLeft
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.ideas import critic, reply
@@ -188,6 +188,7 @@ def find_books(
     number, limits = begun
     record = Record(number)
     seconds = min(LIMITS.whole, LIMITS.turn - state.spent)
+    hardcover = request_tally.Tally()
     if seconds < LIMITS.worth_asking:
         record.late.append("search")
         publish(record)
@@ -205,7 +206,10 @@ def find_books(
             with_critic=switches.cycle_critic_on(),
             with_scouts=switches.finding_scouts_on(),
         )
-        return step.run()
+        if not step.with_scouts:
+            return step.run()
+        with request_tally.counting(hardcover):
+            return step.run()
     except Exception as error:  # noqa: BLE001 - the Librarian can still talk with the reader
         # The kind and the place, never the message: it can hold the reader's words.
         logger.warning("the search for books failed (%s at %s)", type(error).__name__, server._raised_at(error))
@@ -213,6 +217,9 @@ def find_books(
         return {"books": [], "missing": ["The search for books did not work this time. Nothing was found."]}
     finally:
         record.reader_left = turn_context.is_turn_over()
+        if switches.finding_scouts_on():
+            # Late threads may still add theirs: this is what the search had sent when it answered.
+            record.hardcover = hardcover.counts()
         record.seconds["whole"] = record.elapsed()
         # Not the Critic's: its share is there for every search, and a second one is not to be shorter for it.
         state.add_time(record.seconds["whole"] - record.seconds.get("critic", 0.0))
@@ -321,7 +328,7 @@ class _Search:
         started = time.monotonic()
         if self.with_scouts and brainstorm.recent:  # one list for the whole search, which each idea ranks for itself
             self._new_releases = self._start(
-                lambda: _timed(lambda: ask_hardcover_new_releases(self.today)), "hardcover"
+                lambda: _timed(lambda: ask_hardcover_new_releases(self.today), role="scouts"), "hardcover"
             )
         catalog = self._start(lambda: self._search_catalog(brainstorm, names), "catalog")
         reader = Reader(self.user_id, self.today, brainstorm, names, self.state, self.record.call)
@@ -533,9 +540,12 @@ class _Search:
             one.scouts |= {source: {"asked": False, "why": "no_words"} for source in (HARDCOVER, OPEN_LIBRARY)}
         else:
             asked[HARDCOVER] = self._start(
-                lambda: _timed(lambda: ask_hardcover(idea, words, asked_for=brainstorm.asked_for)), "hardcover"
+                lambda: _timed(lambda: ask_hardcover(idea, words, asked_for=brainstorm.asked_for), role="scouts"),
+                "hardcover",
             )
-            asked[OPEN_LIBRARY] = self._start(lambda: _timed(lambda: ask_open_library(idea, words)), "open-library")
+            asked[OPEN_LIBRARY] = self._start(
+                lambda: _timed(lambda: ask_open_library(idea, words), role="scouts"), "open-library"
+            )
         one.sent = tuple(asked)
         time_left = TimeLeft(LIMITS.scouts, within=self.whole)
         scouting = _Scouting(words, asked, time_left, deadline=time.monotonic() + time_left.seconds())
@@ -1035,10 +1045,11 @@ def _scouts_in_all(ideas: Sequence[Mapping[str, Mapping[str, Any]]], looked_up: 
     return summary
 
 
-def _timed(work: Callable[[], T]) -> tuple[T, float]:
-    """What a source answered, and in how many seconds."""
+def _timed(work: Callable[[], T], *, role: str) -> tuple[T, float]:
+    """What a source answered, and in how many seconds; its requests counted for ``role`` (`core.request_tally`)."""
     started = time.monotonic()
-    came = work()
+    with request_tally.as_role(role):
+        came = work()
     return came, round(time.monotonic() - started, 2)
 
 

@@ -49,6 +49,8 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date
 
+import requests
+
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.scouts.errors import SourceSkippedError, SourceUnavailableError
 from agentic_librarian.scouts.metadata_scout import _LIGHT_RETRY, APIScout
@@ -251,9 +253,18 @@ class OpenLibraryScout(APIScout):
     _light_retry = _LIGHT_RETRY.new(total=1, connect=1, read=0, status=0)
     isbn_lookup_skips_audio = False  # it lists "Audio CD" and "Audio book" editions
 
-    def __init__(self, gate: _Gate | None = None):
+    def __init__(self, gate: _Gate | None = None, *, pause_when_slow: bool = True):
+        """
+        Args:
+            gate: The pace and pause; the process-wide one when None.
+            pause_when_slow: Whether this scout's timeouts and slow answers pause Open Library for every caller. The chat's
+                finding scouts (GH #360, ADR-131) say no: a reader's search gives up after a few seconds, and its
+                slowness must not stop the imports for 30. A refusal (5xx, 401, 403, a refused connection) and a 429
+                still pause it.
+        """
         super().__init__(api_key=None)
         self._gate = gate or _GATE
+        self._pause_when_slow = pause_when_slow
 
     def _request_headers(self) -> dict:
         return {"User-Agent": self._gate.identity.user_agent, "Accept": "application/json"}
@@ -273,13 +284,16 @@ class OpenLibraryScout(APIScout):
             # an odd title) does not, and pausing on it would silence Open Library for everyone
             # each time that import row is retried.
             status = getattr(response, "status_code", None)
+            timed_out = isinstance(error.__cause__, requests.Timeout)
             if status == 429:
                 self._gate.pause(_retry_after(response))
+            elif status is None and timed_out and not self._pause_when_slow:
+                pass
             elif status is None or status >= 500 or status in (401, 403):
                 self._gate.pause(FAILURE_PAUSE_SECONDS)
             raise
         elapsed = self._gate.now() - started
-        if elapsed > SLOW_CALL_SECONDS:
+        if elapsed > SLOW_CALL_SECONDS and self._pause_when_slow:
             logger.warning("Open Library answered in %.1fs; pausing it for %.0fs", elapsed, FAILURE_PAUSE_SECONDS)
             self._gate.pause(FAILURE_PAUSE_SECONDS)
         return body

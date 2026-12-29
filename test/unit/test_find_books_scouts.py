@@ -107,7 +107,7 @@ def test_off_the_search_is_what_it_was(look, lines, monkeypatch, critic) -> None
     if not critic:
         assert answer["not_checked"].startswith("Nobody has checked the books from the web")
     (line,) = lines()
-    assert "scouts" not in line and "from_outside" not in line["books"] and "scouts" not in line["seconds"]
+    assert not {"scouts", "hardcover"} & set(line) and "from_outside" not in line["books"]
     for idea in line["ideas"]:
         assert not {"scouts", "words", "merged", "kept_from", "not_looked_up"} & set(idea)
         assert all("from" not in each for each in idea["look_ups"])
@@ -387,6 +387,27 @@ def test_requests_are_bounded_one_per_source_and_idea_and_three_look_ups_an_idea
     assert first["looked_up"] == MAX_LOOK_UPS and first["not_looked_up"] == 9 - MAX_LOOK_UPS
     # The sources take turns: one of each is tried before a second of any.
     assert sorted(each["from"][0] for each in first["look_ups"]) == ["hardcover", "open_library", "web"]
+
+
+def test_the_record_counts_hardcovers_requests_by_scouts_and_by_look_ups_with_the_refused(look, lines) -> None:
+    """The measure of the shared limit: what the search sent, and how much of it came back as a 429."""
+    from agentic_librarian.core import request_tally
+
+    world = _world()
+    looked_up = world.scout
+
+    def scout_with_hardcover(*args, **kwargs):
+        request_tally.sent("refused")  # the look-up's Hardcover request, refused
+        return looked_up(*args, **kwargs)
+
+    world.scout = scout_with_hardcover
+
+    look(world)
+
+    assert lines()[0]["hardcover"] == {
+        "scouts": {"sent": 3, "refused": 0, "failed": 0},
+        "look_ups": {"sent": 3, "refused": 3, "failed": 0},
+    }
 
 
 def test_nobody_holds_a_session_while_a_source_is_asked(look) -> None:

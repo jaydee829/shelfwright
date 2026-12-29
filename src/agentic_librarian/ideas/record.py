@@ -37,6 +37,8 @@ class Record:
             how many ideas it was asked, how many books it named, how many of the kept finds it had named, its longest
             answer in seconds, and how often it was late, failed or was not asked. Each idea's own counts are under its
             ``scouts``. Empty, and then not in the line, with the switch off.
+        hardcover: With the switch on, Hardcover's requests of the search by who sent them (``scouts``, ``look_ups``):
+            how many were sent, refused with a 429, or failed otherwise (`core.request_tally`). Empty without the switch.
         reader_left: Whether the turn ended before the search did. What is late then was not slow.
     """
 
@@ -49,6 +51,7 @@ class Record:
     books: dict[str, int] = field(default_factory=dict)
     critic: dict[str, Any] = field(default_factory=dict)
     scouts: dict[str, Any] = field(default_factory=dict)
+    hardcover: dict[str, Any] = field(default_factory=dict)
     reader_left: bool = False
     _started: float = field(default_factory=time.monotonic)
 
@@ -73,6 +76,7 @@ class Record:
             "reader_left": self.reader_left,
             **({"critic": self.critic} if self.critic else {}),
             **({"scouts": self.scouts} if self.scouts else {}),
+            **({"hardcover": self.hardcover} if self.hardcover else {}),
         }
 
 

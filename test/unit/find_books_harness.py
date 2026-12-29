@@ -24,6 +24,7 @@ import pytest
 
 from agentic_librarian.agents import helpers
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
+from agentic_librarian.core import request_tally
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import as_user, get_required_user_id
 from agentic_librarian.enrichment import two_phase
@@ -259,7 +260,8 @@ class World:
         return came
 
     def hardcover_send(self, query: str, variables: dict) -> dict:
-        """Hardcover's GraphQL endpoint: its search, or its list of new releases."""
+        """Hardcover's GraphQL endpoint: its search, or its list of new releases. Counted as the real client counts."""
+        request_tally.sent()
         if "books(where" in query:
             self.open_while_asking.append(self._open[threading.get_ident()])
             with self._lock:

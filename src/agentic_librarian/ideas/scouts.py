@@ -454,7 +454,7 @@ def ask_open_library(idea: Idea, words: Words, *, send: Send | None = None) -> l
     if send is None:
         from agentic_librarian.scouts.open_library import BASE_URL, OpenLibraryScout
 
-        scout = OpenLibraryScout()
+        scout = OpenLibraryScout(pause_when_slow=False)  # a reader's slow search must not pause the imports
 
         def send(values: dict[str, Any]) -> dict[str, Any]:
             return scout._fetch_json("GET", f"{BASE_URL}/search.json", params=values) or {}

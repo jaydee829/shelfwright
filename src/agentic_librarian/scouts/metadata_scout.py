@@ -15,7 +15,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
 from urllib3.util.retry import Retry
 
-from agentic_librarian.core import background
+from agentic_librarian.core import background, request_tally
 from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
@@ -331,8 +331,12 @@ class APIScout(BaseScout):
                 timeout = self.timeout if left is None else min(self.timeout, left)
                 response = self._session.request(method, url, timeout=timeout, **kwargs)
             response.raise_for_status()
-            return response.json()
+            body = response.json()
+            self._count()
+            return body
         except requests.RequestException as e:
+            with suppress(Exception):
+                self._count(RATE_LIMITED if _request_failure(e, response)[0] == RATE_LIMITED else OTHER)
             print(f"Warning: {self.source_name} request failed: {_failure_text(e)}")
             # The countable line beside the text one (GH #322): kind and status only, never
             # the error's text, which for Google Books holds the URL and so its key. Naming
@@ -341,6 +345,11 @@ class APIScout(BaseScout):
                 kind, status = _request_failure(e, response)
                 log_scout_request_failed(source=self.source_name, kind=kind, status=status)
             return {}
+
+    def _count(self, kind: str | None = None) -> None:
+        """Count a Hardcover request for the search that sent it (`core.request_tally`, GH #360); others are not."""
+        if isinstance(self, HardcoverScout):
+            request_tally.sent(None if kind is None else "refused" if kind == RATE_LIMITED else "failed")
 
     def _single_try_session(self) -> requests.Session:
         session = getattr(self, "_one_try_session", None)
