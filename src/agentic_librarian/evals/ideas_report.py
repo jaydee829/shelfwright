@@ -114,7 +114,6 @@ def _add_idea(totals: SearchTotals, idea: dict) -> None:
     if "web_named" not in idea:
         return  # the search broke off before the web was asked
     named = int(idea.get("web_named") or 0)
-    totals.web_asked += 1
     totals.web_named += named > 0
     totals.titles_named += named
     totals.looked_up += int(idea.get("looked_up") or 0)
@@ -142,6 +141,10 @@ def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
     totals.without_ideas += not ideas
     for idea in ideas:
         _add_idea(totals, idea)
+    # What was sent, by the questions that reached a helper: with too little time left the search notes an idea and
+    # asks nobody. A record without them (an older one) counts the ideas the web was noted for.
+    noted = sum("web_named" in idea for idea in ideas)
+    totals.web_asked += len(search.web) if search.call.helpers else noted
     told = sum("the web" in str(row.get("from")) for row in search.books)
     totals.untold += max(sum(bool(idea.get("kept")) for idea in ideas) - told, 0)
     asked = did.get("request") or {}

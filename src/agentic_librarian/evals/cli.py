@@ -445,6 +445,15 @@ def cmd_pairs(args: argparse.Namespace) -> int:
         raise _mlflow_refused(error) from None
     base, candidate = ([compare._read(run_id, None) for run_id in side] for side in run_ids)
     compare.check_like_for_like(base, candidate)
+    from agentic_librarian.evals.suite import _files_sha256
+
+    recorded = base[0].params.get("personas_sha256") if base else None
+    if recorded != _files_sha256(list(Path(args.personas_dir).glob("*.toml"))) and not args.allow_changed_personas:
+        # The portraits come from today's files; the books were chosen for the files of the run.
+        raise EvalInputError(
+            "the persona files changed since these runs, so a portrait would not be the reader the books were chosen"
+            " for. Check out the commit the runs name, or pass --allow-changed-personas if the change does not matter"
+        )
     chosen = pairs.choose_pairs(base, candidate, load_personas(args.personas_dir), n=args.n, seed=args.seed)
     without = {"base": pairs.answers_without_books(base), "candidate": pairs.answers_without_books(candidate)}
     about = {
@@ -964,6 +973,11 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("--name", help="names the files the answers go to (default: the comparison's name)")
     sub.add_argument("--port", type=int, default=0, help="the page's port on this machine (default: a free one)")
     sub.add_argument("--result", action="store_true", help="print what was chosen, and make no page")
+    sub.add_argument(
+        "--allow-changed-personas",
+        action="store_true",
+        help="make the page although the persona files changed since the runs (as for judge and label)",
+    )
     sub.add_argument("--pairs-dir", type=Path, default=PAIRS_DIR)
     sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
 

@@ -122,6 +122,14 @@ def test_the_report_adds_up_a_real_search(real) -> None:
     assert totals.unrecorded == totals.refused_searches == totals.without_ideas == 0
 
 
+def test_a_web_request_that_was_never_sent_is_not_counted_as_asked() -> None:
+    """With too little time left the search does not ask the web, and still notes the idea (review of PR #367)."""
+    ran = search(web=(1, 0, 0))
+    sent_two = replace(ran, helpers=ran.helpers[:3])  # the Analyst and two requests
+    totals = search_totals([record(step(1, tool_calls=(sent_two,)))])
+    assert (totals.web_asked, totals.web_named) == (2, 1)
+
+
 def test_a_search_that_was_not_made_and_one_without_ideas_are_told_apart() -> None:
     nothing = replace(search(), result={"books": [], "missing": ["Nothing was searched."]}, did=None, helpers=())
     fallback = search(ideas=(), books=(handed("a", None),), avoid=("romance",))

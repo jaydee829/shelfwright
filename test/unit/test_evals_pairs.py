@@ -394,7 +394,14 @@ def test_the_command_makes_the_page_from_a_comparison_and_reads_the_result(
     from agentic_librarian.evals import compare
 
     cases = _cases(12)
-    runs = {f"{side}-{n}": one for side in ("base", "candidate") for n, one in enumerate(_side(side, cases))}
+    from agentic_librarian.evals.suite import _files_sha256
+
+    today = {"personas_sha256": _files_sha256(list((REPO / "evals" / "personas").glob("*.toml")))}
+    runs = {
+        f"{side}-{n}": replace(one, params=today)
+        for side in ("base", "candidate")
+        for n, one in enumerate(_side(side, cases))
+    }
     monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
     monkeypatch.setattr(compare, "_read", lambda run_id, _judging: runs[run_id])
     monkeypatch.setattr(compare, "check_like_for_like", lambda *_sides: None)
@@ -430,3 +437,34 @@ def test_the_command_makes_the_page_from_a_comparison_and_reads_the_result(
     assert "the new set in 1, today's in 0; no difference in 0; 9 not answered" in capsys.readouterr().out
     assert asked == [("ideas-1", "ideas")] * 2 and len(seen) == 2
     assert cli.main([*command, "--seed", "7"]) != 0  # other pairs under the same name
+
+
+def test_the_pairs_are_refused_when_the_persona_files_changed_since_the_runs(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The portrait is drawn from today's files. Changed since the run, it would show a reader the books were not
+    chosen for (review of PR #367). The same switch as `judge` and `label` lets it through."""
+    from agentic_librarian.evals import compare
+    from agentic_librarian.evals.suite import _files_sha256
+
+    cases = _cases(4)
+    today = _files_sha256(list((REPO / "evals" / "personas").glob("*.toml")))
+    for digest, allowed, code in (("0" * 64, False, 1), ("0" * 64, True, 0), (today, False, 0)):
+        runs = {
+            f"{side}-{n}": replace(one, params={"personas_sha256": digest})
+            for side in ("base", "candidate")
+            for n, one in enumerate(_side(side, cases))
+        }
+        monkeypatch.setenv("MLFLOW_TRACKING_URI", "http://127.0.0.1:9")
+        monkeypatch.setattr(compare, "_read", lambda run_id, _judging, runs=runs: runs[run_id])
+        monkeypatch.setattr(compare, "check_like_for_like", lambda *_sides: None)
+        monkeypatch.setattr(
+            compare, "find_comparison_runs", lambda name, candidate_config=None: (["base-0"], ["candidate-0"])
+        )
+        monkeypatch.setattr(
+            pairs.ThreadingHTTPServer, "serve_forever", lambda self: (_ for _ in ()).throw(KeyboardInterrupt)
+        )
+        name = f"p{digest[:2]}-{str(allowed).lower()}"
+        command = ["pairs", "--comparison", "x", "--name", name, "--pairs-dir", str(tmp_path)]
+        assert cli.main([*command, *(["--allow-changed-personas"] if allowed else [])]) == code, (digest[:4], allowed)
+    assert "persona files changed" in capsys.readouterr().err
