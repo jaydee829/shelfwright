@@ -467,7 +467,7 @@ def test_the_series_of_the_authors_other_books_are_read_and_no_one_elses(manager
     shelf.book("Harbour of Glass", (shelf.series("Quiet Cases", not_a_series_at=datetime.now(UTC)), "2"))
     with manager.get_session() as s, _statements(manager) as seen:
         volumes, names = mcp_server._series_volumes(s, two_eras["The Brass Tide"])
-    assert sorted(volumes) == [(("brass era 1", "brass saga the first two"), 2), (("brass",), 2)]
+    assert sorted(volumes) == [(("brass",), 2), (("brass era 1", "brass saga the first two"), 2)]
     assert names == {"brass", "brass era 1", "brass saga the first two", "brass era 2"}
     assert len(seen) == 1
 
