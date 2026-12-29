@@ -14,6 +14,9 @@ grows for it (`shown`). It was paid for, and the Librarian cannot weigh what it 
 had the chance of a new book: so never in the place of the stretch. When the reader asked for re-reads they come
 first and are not limited.
 
+**With the Critic as a step** (`ideas/critic.py`) it ranks the books of each idea, those of ours and the web's alike, and
+the spread stays as it is (`spread`). Each book then has the Critic's sentence, or the mark that nobody has checked it.
+
 **The answer** is what the model reads, so it is short: empty entries are left out, and long texts are cut. What the
 reader asked for and refuses is in it word for word, with how much of it our tags could say.
 """
@@ -85,6 +88,8 @@ class Pick:
         find: What the web said of it; None when only the catalog has it.
         in_catalog_search: Whether the catalog's own search found it.
         new: Whether it came into the catalog in this turn.
+        why_it_suits: The Critic's sentence for the reader; empty without a Critic, or when it gave none.
+        unchecked: Whether a Critic should have judged it and did not.
     """
 
     book: FoundBook
@@ -92,6 +97,8 @@ class Pick:
     find: WebBook | None = field(default=None, repr=False)
     in_catalog_search: bool = True
     new: bool = False
+    why_it_suits: str = field(default="", repr=False)
+    unchecked: bool = False
 
     @property
     def given(self) -> Given:
@@ -107,6 +114,33 @@ def choose(ideas: Sequence[ForIdea], *, rereads: bool, given: Sequence[Given]) -
         rereads: Whether the reader asked for books they have read.
         given: The books the Librarian has been given before in this turn.
     """
+    finds = [
+        Pick(one.web.book, one.number, one.web.find, in_catalog_search=False, new=one.web.new)
+        for one in ideas
+        if one.web
+    ]
+    new = {one.number: _in_order(one, finds) for one in ideas}
+    again = {one.number: _re_reads(one) for one in ideas}
+    return spread(ideas, new, again, rereads=rereads, given=given)
+
+
+def spread(
+    ideas: Sequence[ForIdea],
+    new: Mapping[int | None, Sequence[Pick]],
+    again: Mapping[int | None, Sequence[Pick]],
+    *,
+    rereads: bool,
+    given: Sequence[Given],
+) -> Iterator[Pick]:
+    """The best book of each idea in turn, then the second of each, and at most one book to read again.
+
+    Args:
+        ideas: The ideas. None at all: the books of a plain search, under the number None.
+        new: For each idea its new books, best first.
+        again: For each idea the books to read again, best first.
+        rereads: Whether the reader asked for those: they then come first and are not limited.
+        given: The books the Librarian has been given before in this turn.
+    """
     taken = list(given)
 
     def first_left(picks: Iterable[Pick]) -> Pick | None:
@@ -116,47 +150,41 @@ def choose(ideas: Sequence[ForIdea], *, rereads: bool, given: Sequence[Given]) -
                 return pick
         return None
 
-    in_turn = _close_then_stretch(ideas)
-    finds = [
-        Pick(one.web.book, one.number, one.web.find, in_catalog_search=False, new=one.web.new)
-        for one in ideas
-        if one.web
-    ]
-    new = {one.number: _in_order(one, finds) for one in in_turn}
-    again = {one.number: _re_reads(one) for one in in_turn}
+    stretches = {one.number for one in ideas if one.idea.reach == "stretch"}
+    in_turn = _close_then_stretch(ideas) or [None]
     if rereads:
         new = {number: [*again[number], *books] for number, books in new.items()}
-    without: list[ForIdea] = []
-    for one in in_turn:
-        pick = first_left(new[one.number])
+    without: list[int | None] = []
+    for number in in_turn:
+        pick = first_left(new[number])
         if pick is None:
-            without.append(one)
+            without.append(number)
         else:
             yield pick
 
-    close = [one for one in [*without, *in_turn] if one.idea.reach == "close"]
-    re_read = None if rereads else first_left(pick for one in close for pick in again[one.number])
-    stands_for_an_idea = re_read is not None and any(re_read.idea == one.number for one in without)
+    close = [number for number in [*without, *in_turn] if number not in stretches]
+    re_read = None if rereads else first_left(pick for number in close for pick in again[number])
+    stands_for_an_idea = re_read is not None and re_read.idea in without
     if re_read is not None and stands_for_an_idea:
         yield re_read
     more = True
     while more:
-        found = [pick for one in in_turn if (pick := first_left(new[one.number])) is not None]
+        found = [pick for number in in_turn if (pick := first_left(new[number])) is not None]
         yield from found
         more = bool(found)
     if re_read is not None and not stands_for_an_idea:
         yield re_read
 
 
-def _close_then_stretch(ideas: Sequence[ForIdea]) -> list[ForIdea]:
-    close = [one for one in ideas if one.idea.reach == "close"]
-    stretch = [one for one in ideas if one.idea.reach == "stretch"]
+def _close_then_stretch(ideas: Sequence[ForIdea]) -> list[int | None]:
+    close = [one.number for one in ideas if one.idea.reach == "close"]
+    stretch = [one.number for one in ideas if one.idea.reach == "stretch"]
     return [*close[:1], *stretch, *close[1:]]
 
 
 def _in_order(one: ForIdea, finds: Sequence[Pick]) -> list[Pick]:
-    """The new books for one idea, in the order they are given. The owner's decision of 2026-12-28 (PR #364), for as
-    long as no Critic ranks both (GH #360). It stands here alone.
+    """The new books for one idea, in code's order. The owner's decision of 2026-12-28 (PR #364): it holds where no
+    Critic ranks them (`ideas/critic.py`). It stands here alone.
 
     A book of ours that the web named as well, for this idea or another (``finds``), has what its pages say.
     """
@@ -212,6 +240,7 @@ def answer(
     left_out: Mapping[Dropped, int],
     missing: Sequence[str],
     unsettled: Sequence[str] = (),
+    critic_left_out: Mapping[str, int] | None = None,
 ) -> dict[str, Any]:
     """What the Librarian is told.
 
@@ -225,6 +254,8 @@ def answer(
         left_out: How many books were left out, by reason.
         missing: What did not work this time, in sentences.
         unsettled: What stands both among the wishes and among the refusals, and what was done about it.
+        critic_left_out: How many the Critic left out, by its reason in words. None: there is no Critic in this
+            search, and the answer says who has not checked the web's books.
     """
     all_told = [*books, *reserve]
     used = {pick.idea for pick in all_told}
@@ -235,7 +266,7 @@ def answer(
         "books": [_told(pick) for pick in books],
         "in_reserve": [_told(pick) for pick in reserve],
         "ideas": [_idea(one) for one in ideas],
-        "nothing_found": [_nothing_found(one) for one in empty],
+        "nothing_found": [_nothing_found(one, mark=critic_left_out is not None) for one in empty],
         "the_reader_wrote": said if len(said) <= _MAX_MESSAGE_CHARS else f"{said[:_MAX_MESSAGE_CHARS]} (cut short)",
         "asked_for": [_entry(entry) for entry in asked_for],
         "to_avoid": [_entry(entry) for entry in to_avoid],
@@ -243,10 +274,11 @@ def answer(
         "not_checked": (
             "Nobody has checked the books from the web against asked_for or to_avoid, beyond the genres shown: read"
             " what their pages say."
-            if any(pick.find is not None and not pick.in_catalog_search for pick in all_told)
+            if critic_left_out is None and any(pick.find and not pick.in_catalog_search for pick in all_told)
             else ""
         ),
-        "left_out": {_WHY_LEFT_OUT[why]: number for why, number in left_out.items() if why in _WHY_LEFT_OUT},
+        "left_out": {_WHY_LEFT_OUT[why]: number for why, number in left_out.items() if why in _WHY_LEFT_OUT}
+        | dict(critic_left_out or {}),
         "missing": list(missing),
     }
     # The two lists are always there: an empty one says that nothing was asked for, or refused.
@@ -262,6 +294,8 @@ def _told(pick: Pick) -> dict[str, Any]:
         "authors": list(book.authors),
         "year": book.year,
         "idea": pick.idea,
+        "why_it_suits": pick.why_it_suits,
+        "unchecked": pick.unchecked or None,
         "from": " and ".join(sources),
         "genres": list(book.genres[:_MAX_GENRES]),
         "description": _cut(book.description, _MAX_DESCRIPTION_CHARS),
@@ -289,7 +323,8 @@ def _idea(one: ForIdea) -> dict[str, Any]:
     }
 
 
-def _nothing_found(one: ForIdea) -> dict[str, Any]:
+def _nothing_found(one: ForIdea, *, mark: bool) -> dict[str, Any]:
+    # The Critic is not asked about the nearest: they are no matches. So where it checks the others, they say so.
     nearest = [
         {
             "work_id": str(book.work_id),
@@ -298,6 +333,7 @@ def _nothing_found(one: ForIdea) -> dict[str, Any]:
             "shares_with_idea": list(book.shares),
             "not_known_to_be": list(book.not_known),
             "stands_in_for": book.stands_in_for or "",
+            "unchecked": mark,
         }
         for book in (one.catalog.nearest if one.catalog else ())
     ]

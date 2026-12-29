@@ -353,10 +353,14 @@ class LibrarianAgent(LlmAgent):
     brief, and what the specialists are asked carries the brief's facts for them. With
     ``CHAT_SERIES_ORDER`` on (GH #300) its presenting tool refuses volumes past the reader's next.
     With ``CHAT_IDEAS`` on (GH #347) it finds books with ``find_books``, and holds neither the Analyst
-    nor the candidate search. Whatever the switches, what the Explorer is asked carries today's date."""
+    nor the candidate search; with ``CHAT_CYCLE_CRITIC`` on as well (GH #360) nor the Critic, which is then a
+    step of that tool. Whatever the switches, what the Explorer is asked carries today's date."""
 
     def __init__(self, analyst, explorer, critic):
-        if switches.ideas_on():
+        if switches.cycle_critic_on():
+            instruction = prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION
+            candidates_tool = None
+        elif switches.ideas_on():
             instruction = prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
             candidates_tool = None
         elif switches.genre_search_on():
@@ -377,7 +381,8 @@ class LibrarianAgent(LlmAgent):
             look_up_tool = _wrapped(look_up_tool, brief.librarians_look_up)
             around_tools["after_tool_callback"] = _note_the_answer
         if candidates_tool is None:
-            finding_tools = [FunctionTool(make_async_tool(find_books)), AgentTool(explorer), AgentTool(critic)]
+            helpers = [explorer] if switches.cycle_critic_on() else [explorer, critic]
+            finding_tools = [FunctionTool(make_async_tool(find_books)), *map(AgentTool, helpers)]
         else:
             finding_tools = [AgentTool(analyst), AgentTool(explorer), AgentTool(critic), candidates_tool]
         super().__init__(
