@@ -15,7 +15,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
 from urllib3.util.retry import Retry
 
-from agentic_librarian.core import background
+from agentic_librarian.core import background, request_tally
 from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
@@ -324,6 +324,8 @@ class APIScout(BaseScout):
         if left is not None and left <= 0:
             return {}
         response = None
+        with suppress(Exception):  # a count must never cost the request
+            self._count()  # before the answer: a slow request has used the key's capacity already
         try:
             if light:
                 response = self._single_try_session().request(method, url, timeout=LIGHT_TIMEOUT, **kwargs)
@@ -333,6 +335,8 @@ class APIScout(BaseScout):
             response.raise_for_status()
             return response.json()
         except requests.RequestException as e:
+            with suppress(Exception):
+                self._count_trouble(_request_failure(e, response)[0])
             print(f"Warning: {self.source_name} request failed: {_failure_text(e)}")
             # The countable line beside the text one (GH #322): kind and status only, never
             # the error's text, which for Google Books holds the URL and so its key. Naming
@@ -341,6 +345,16 @@ class APIScout(BaseScout):
                 kind, status = _request_failure(e, response)
                 log_scout_request_failed(source=self.source_name, kind=kind, status=status)
             return {}
+
+    def _count(self) -> None:
+        """Count a Hardcover request for the search that sends it (`core.request_tally`, GH #360); others are not."""
+        if isinstance(self, HardcoverScout):
+            request_tally.sent()
+
+    def _count_trouble(self, kind: str) -> None:
+        """Count how a Hardcover request that was counted as sent went wrong: refused with a 429, or failed."""
+        if isinstance(self, HardcoverScout):
+            request_tally.went_wrong("refused" if kind == RATE_LIMITED else "failed")
 
     def _single_try_session(self) -> requests.Session:
         session = getattr(self, "_one_try_session", None)

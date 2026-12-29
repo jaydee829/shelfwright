@@ -14,6 +14,7 @@ import pytest
 from agentic_librarian.agents.switches import (
     AGENT_BRIEF_SETTING,
     CYCLE_CRITIC_SETTING,
+    FINDING_SCOUTS_SETTING,
     GENRE_SEARCH_SETTING,
     IDEAS_SETTING,
     READER_PROFILE_SETTING,
@@ -58,3 +59,8 @@ def test_the_agent_brief_is_not_deployed() -> None:
 def test_the_search_by_way_of_ideas_is_not_deployed() -> None:
     # The owner decides on it after the comparison, and together with the Critic as a fixed step (GH #360).
     assert IDEAS_SETTING not in _env() and CYCLE_CRITIC_SETTING not in _env()
+
+
+def test_the_finding_scouts_are_not_deployed() -> None:
+    # Hardcover's terms ask for a credit line where its data is shown, and the app has none yet (GH #360, ADR-131).
+    assert FINDING_SCOUTS_SETTING not in _env()

@@ -53,6 +53,7 @@ from agentic_librarian.ideas import reply
 from agentic_librarian.ideas.analyst import MAX_MESSAGE_CHARS, MAX_READING_CHARS, _quoted
 from agentic_librarian.ideas.phrases import holds_a_refusal, plain_wish, refused_thing, wishes_naming
 from agentic_librarian.ideas.reply import ForIdea, Pick
+from agentic_librarian.ideas.scouts import said_by
 from agentic_librarian.ideas.search import FoundBook
 from agentic_librarian.ideas.turn_state import Given
 from agentic_librarian.pitches import service as pitches
@@ -240,7 +241,7 @@ def _book(label: str, pick: Pick, against: Sequence[RankedItem]) -> list[str]:
         f"Story elements, by our own analysis: {_listed(book.tropes) or 'not analysed yet'}",
     ]
     if pick.find:
-        lines.append(f"The web's pages say: {clean_field(pick.find.pages_say, reply._MAX_PAGES_CHARS)}")
+        lines.append(f"{said_by(pick.find)}: {clean_field(pick.find.pages_say, reply._MAX_PAGES_CHARS)}")
     if book.re_read:
         lines.append(f"The reader has read it before: {reply._read_before(book)}")
     if book.not_known:

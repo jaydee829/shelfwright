@@ -32,9 +32,9 @@ from agentic_librarian.chat.thread_note import clean_field
 from agentic_librarian.ideas.answer import Idea
 from agentic_librarian.ideas.finds import Dropped, Kept
 from agentic_librarian.ideas.phrases import ToCheck
+from agentic_librarian.ideas.scouts import Find, ScoutBook, told_from
 from agentic_librarian.ideas.search import FoundBook, IdeaResult
 from agentic_librarian.ideas.turn_state import Given
-from agentic_librarian.ideas.web import WebBook
 
 # Beside the books that were asked for, for one that cannot be presented or has what the reader refuses.
 IN_RESERVE = 3
@@ -85,7 +85,7 @@ class Pick:
     Attributes:
         book: The book.
         idea: The number of the idea it was found for; None when there were no ideas.
-        find: What the web said of it; None when only the catalog has it.
+        find: What the web, or a book source, said of it; None when only the catalog has it.
         in_catalog_search: Whether the catalog's own search found it.
         new: Whether it came into the catalog in this turn.
         why_it_suits: The Critic's sentence for the reader; empty without a Critic, or when it gave none.
@@ -94,7 +94,7 @@ class Pick:
 
     book: FoundBook
     idea: int | None = None
-    find: WebBook | None = field(default=None, repr=False)
+    find: Find | None = field(default=None, repr=False)
     in_catalog_search: bool = True
     new: bool = False
     why_it_suits: str = field(default="", repr=False)
@@ -271,12 +271,7 @@ def answer(
         "asked_for": [_entry(entry) for entry in asked_for],
         "to_avoid": [_entry(entry) for entry in to_avoid],
         "unsettled": list(unsettled),
-        "not_checked": (
-            "Nobody has checked the books from the web against asked_for or to_avoid, beyond the genres shown: read"
-            " what their pages say."
-            if critic_left_out is None and any(pick.find and not pick.in_catalog_search for pick in all_told)
-            else ""
-        ),
+        "not_checked": _not_checked(all_told) if critic_left_out is None else "",
         "left_out": {_WHY_LEFT_OUT[why]: number for why, number in left_out.items() if why in _WHY_LEFT_OUT}
         | dict(critic_left_out or {}),
         "missing": list(missing),
@@ -287,7 +282,7 @@ def answer(
 
 def _told(pick: Pick) -> dict[str, Any]:
     book = pick.book
-    sources = [name for name, is_one in (("our catalog", pick.in_catalog_search), ("the web", pick.find)) if is_one]
+    sources = [*(["our catalog"] if pick.in_catalog_search else []), *(told_from(pick.find) if pick.find else [])]
     entry = {
         "work_id": str(book.work_id),
         "title": book.title,
@@ -310,6 +305,22 @@ def _told(pick: Pick) -> dict[str, Any]:
         "analysis": "" if book.tropes else "new to us, analysis still running" if pick.new else "none yet",
     }
     return {key: value for key, value in entry.items() if value not in ("", None, [])}
+
+
+def _not_checked(picks: Sequence[Pick]) -> str:
+    """What the Librarian must read for itself when no Critic has checked the books found outside the catalog."""
+    outside = [pick for pick in picks if pick.find and not pick.in_catalog_search]
+    if not outside:
+        return ""
+    if any(isinstance(pick.find, ScoutBook) for pick in outside):
+        return (
+            "Nobody has checked the books found outside our catalog against asked_for or to_avoid, beyond the genres"
+            " shown: read what is said of them."
+        )
+    return (
+        "Nobody has checked the books from the web against asked_for or to_avoid, beyond the genres shown: read what"
+        " their pages say."
+    )
 
 
 def _idea(one: ForIdea) -> dict[str, Any]:

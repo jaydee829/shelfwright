@@ -1,0 +1,511 @@
+{
+ "books": [
+  {
+   "id": 2509265,
+   "title": "Monsters of Ohio",
+   "release_date": "2026-11-03",
+   "users_count": 317,
+   "description": "Welcome to Richland, Ohio. Things aren't great.\n\nThe town’s biggest employer is closing shop, and Richland's on the brink. It's where Mike Boyd, with his own set of problems, finds himself returning to after decades away.\n\nHe's not planning to stay.\n\nBut Richland has other plans for Mike, his old fr",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "John Scalzi"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Science Fiction",
+     "count": 4
+    },
+    {
+     "tag": "Humor",
+     "count": 2
+    },
+    {
+     "tag": "Abenteuer",
+     "count": 1
+    },
+    {
+     "tag": "冒険",
+     "count": 1
+    },
+    {
+     "tag": "Gentechnik",
+     "count": 1
+    },
+    {
+     "tag": "Génie génétique",
+     "count": 1
+    },
+    {
+     "tag": "Adventure",
+     "count": 1
+    },
+    {
+     "tag": "Humorous",
+     "count": 1
+    },
+    {
+     "tag": "Genetic engineering",
+     "count": 1
+    },
+    {
+     "tag": "Aventure",
+     "count": 1
+    }
+   ],
+   "moods": [
+    {
+     "tag": "funny",
+     "count": 2
+    },
+    {
+     "tag": "mysterious",
+     "count": 1
+    }
+   ],
+   "featured_book_series": null
+  },
+  {
+   "id": 2382102,
+   "title": "The Wolves of War",
+   "release_date": "2026-11-03",
+   "users_count": 267,
+   "description": "From epic fantasy master and New York Times bestselling author John Gwynne comes the start of an action-packed duology. Enter a world of dark forests and frozen rivers, of ancient myth and forgotten magic, where one young woman's power will decide the fate of a kingdom . . .",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "John Gwynne"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Fantasy",
+     "count": 3
+    },
+    {
+     "tag": "Military",
+     "count": 1
+    },
+    {
+     "tag": "Slavic mythology",
+     "count": 1
+    },
+    {
+     "tag": "Adventure",
+     "count": 1
+    }
+   ],
+   "moods": [],
+   "featured_book_series": {
+    "position": 1
+   }
+  },
+  {
+   "id": 2868884,
+   "title": "Exoplanet",
+   "release_date": "2026-11-05",
+   "users_count": 257,
+   "description": "When the starship Wild Blue Yonder is torn apart by a quantum anomaly, each surviving crew member crash-lands in a different era on the same deadly exoplanet—hunted, alone, and running out of time. Chief Engineer Jeff Shaw (Anthony Mackie), aided by his virtual assistant (Ray Porter), must battle an",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Benjamin Percy"
+     }
+    },
+    {
+     "contribution": "Narrator",
+     "author": {
+      "name": "Anthony Mackie"
+     }
+    },
+    {
+     "contribution": "Narrator",
+     "author": {
+      "name": "Ariana DeBose"
+     }
+    },
+    {
+     "contribution": "Narrator",
+     "author": {
+      "name": "John Leguizamo"
+     }
+    },
+    {
+     "contribution": "Narrator",
+     "author": {
+      "name": "Sufe Bradshaw"
+     }
+    },
+    {
+     "contribution": "Narrator",
+     "author": {
+      "name": "Cherry Jones"
+     }
+    },
+    {
+     "contribution": "Narrator",
+     "author": {
+      "name": "Aida Osman"
+     }
+    },
+    {
+     "contribution": "Narrator",
+     "author": {
+      "name": "Charlie Plummer"
+     }
+    },
+    {
+     "contribution": "Narrator",
+     "author": {
+      "name": "Ray Porter"
+     }
+    },
+    {
+     "contribution": "Narrator",
+     "author": {
+      "name": "Full Cast"
+     }
+    },
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Andy Weir"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Time Travel",
+     "count": 2
+    },
+    {
+     "tag": "Science Fiction",
+     "count": 2
+    },
+    {
+     "tag": "Voyage dans le temps",
+     "count": 1
+    },
+    {
+     "tag": "タイムトラベル",
+     "count": 1
+    },
+    {
+     "tag": "Alien invasion",
+     "count": 1
+    },
+    {
+     "tag": "Zeitreisen",
+     "count": 1
+    },
+    {
+     "tag": "Viajes en el tiempo",
+     "count": 1
+    }
+   ],
+   "moods": [
+    {
+     "tag": "suspenseful",
+     "count": 1
+    },
+    {
+     "tag": "challenging",
+     "count": 1
+    },
+    {
+     "tag": "mysterious",
+     "count": 1
+    },
+    {
+     "tag": "Adventurous",
+     "count": 1
+    }
+   ],
+   "featured_book_series": null
+  },
+  {
+   "id": 428912,
+   "title": "The Last King of Faerie",
+   "release_date": "2026-11-03",
+   "users_count": 195,
+   "description": "It’s Drusilla Blackthorn's third year at Shadowhunter Academy when a chance encounter at a nightclub turns into a kidnapping. Dru finds herself held prisoner by Prince Ash Morgenstern in the land of Faerie, a place that proves just as dangerous as it is beautiful. Despite herself, Dru is drawn to As",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Cassandra Clare"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Fantasy",
+     "count": 1
+    },
+    {
+     "tag": "Young Adult",
+     "count": 1
+    },
+    {
+     "tag": "LGBTQ",
+     "count": 1
+    }
+   ],
+   "moods": [],
+   "featured_book_series": {
+    "position": 1
+   }
+  },
+  {
+   "id": 2606339,
+   "title": "Peculiar Stars",
+   "release_date": "2026-11-17",
+   "users_count": 158,
+   "description": "Callista Moran has spent a lifetime putting her own plans aside to care for other people. Once she and Darren Knight announce their engagement, she thinks her future is finally set. But when a routine sailing trip goes tragically wrong, a cyclone blows those carefully made plans away.\n\nStranded on a",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Rebecca Yarros"
+     }
+    }
+   ],
+   "genres": [],
+   "moods": [],
+   "featured_book_series": null
+  },
+  {
+   "id": 2117936,
+   "title": "Defy the Dusk",
+   "release_date": "2026-11-03",
+   "users_count": 141,
+   "description": "In the Sundered world, there are two options: ride the dawn, or face what rises in the night.\n\nTwenty years ago, Lirien’s magic fractured the world and unleashed nocturnal creatures that brought civilization to its knees. Amidst the carnage came salvation: the most powerful survivors were invited to",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Danielle L. Jensen"
+     }
+    }
+   ],
+   "genres": [],
+   "moods": [],
+   "featured_book_series": {
+    "position": 1
+   }
+  },
+  {
+   "id": 2499950,
+   "title": "Milkteeth",
+   "release_date": "2026-11-10",
+   "users_count": 107,
+   "description": "Beatrice is a broodmother: a vampire responsible for nursing newly made fledglings through the first years of their unlife. She nests in an abandoned, isolated warren of office space beneath her patron's skyscraper, raising two fractious fledglings: Gorgeous—once a heartthrob, now to all appearances",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Caitlin Starling"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Horror",
+     "count": 1
+    },
+    {
+     "tag": "Fantasy",
+     "count": 1
+    }
+   ],
+   "moods": [],
+   "featured_book_series": null
+  },
+  {
+   "id": 2142116,
+   "title": "Rising Thunder",
+   "release_date": "2026-12-01",
+   "users_count": 98,
+   "description": "First book in the Arc of the Scythe prequel trilogy called, \"First Blades\"",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Neal Shusterman"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Action & Adventure",
+     "count": 1
+    },
+    {
+     "tag": "Dystopian",
+     "count": 1
+    }
+   ],
+   "moods": [],
+   "featured_book_series": {
+    "position": 1
+   }
+  },
+  {
+   "id": 2235723,
+   "title": "Call Me Traitor",
+   "release_date": "2026-12-01",
+   "users_count": 79,
+   "description": "En is a weapon.\nBattle spells are carved into her skin, she’s trained to work through pain, and she’s magically compelled with loyalty to the archmage. When she's sent on a mission to retrieve a group of infamous traitors from exile in a land of unpredictable and deadly magic, she's forced to team u",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Everina Maxwell"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Fantasy",
+     "count": 1
+    },
+    {
+     "tag": "Action & Adventure",
+     "count": 1
+    },
+    {
+     "tag": "Romance",
+     "count": 1
+    }
+   ],
+   "moods": [],
+   "featured_book_series": null
+  },
+  {
+   "id": 2410128,
+   "title": "This Wretched Alchemy",
+   "release_date": "2026-11-10",
+   "users_count": 63,
+   "description": "BETRAYAL.\n\nIn a fractured realm ruled by warring noble Houses and the tyrannical Prime, the most coveted power lies in god-shards - divine fragments that grant extraordinary abilities to those who possess them.\n\nRevel’s brother was murdered in pursuit of one.\n\nA DEADLY GAME.\n\nFor avenging him, Revel",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Tina Mars"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Fantasy",
+     "count": 1
+    }
+   ],
+   "moods": [],
+   "featured_book_series": {
+    "position": 1
+   }
+  },
+  {
+   "id": 2614098,
+   "title": "When the Night Comes Knocking",
+   "release_date": "2026-11-19",
+   "users_count": 62,
+   "description": "A quiet roadside convenience store, in the heart of Appalachia. The customers mind their own business, focused on the long journeys ahead of them. Until, that is, two men stumble in, one of them mutilated beyond recognition and claiming to have been attacked by a monster.\n\nAt first, no one believes ",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Katherine Daniel"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Family life",
+     "count": 1
+    },
+    {
+     "tag": "Horror",
+     "count": 1
+    },
+    {
+     "tag": "Supernatural",
+     "count": 1
+    }
+   ],
+   "moods": [],
+   "featured_book_series": null
+  },
+  {
+   "id": 2558566,
+   "title": "Bedside Manner",
+   "release_date": "2026-12-08",
+   "users_count": 56,
+   "description": "I can get along with anyone—except him. One of the most prominent pediatric plastic surgeons in the country, he terrifies the other residents, the nurses despise him, and his bedside manner sucks.\n\nI want nothing to do with him.\n\nWhen he puts me on retainer to sleep with him and only him, though, th",
+   "compilation": false,
+   "contributions": [
+    {
+     "contribution": "Author",
+     "author": {
+      "name": "Stephanie Archer"
+     }
+    }
+   ],
+   "genres": [
+    {
+     "tag": "Romance",
+     "count": 1
+    },
+    {
+     "tag": "Contemporary Romance",
+     "count": 1
+    },
+    {
+     "tag": "Romantic Comedy",
+     "count": 1
+    },
+    {
+     "tag": "Contemporary",
+     "count": 1
+    }
+   ],
+   "moods": [
+    {
+     "tag": "emotional",
+     "count": 1
+    },
+    {
+     "tag": "Adventurous",
+     "count": 1
+    },
+    {
+     "tag": "hopeful",
+     "count": 1
+    },
+    {
+     "tag": "lighthearted",
+     "count": 1
+    }
+   ],
+   "featured_book_series": null
+  }
+ ]
+}

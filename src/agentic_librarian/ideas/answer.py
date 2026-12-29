@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from agentic_librarian.ideas.phrases import fold
 
@@ -50,6 +50,37 @@ class Brainstorm(BaseModel):
     avoid: list[str] = Field(description="What the request says they do not want. Empty when it says nothing.")
     recent: bool = Field(description="True only when the request asks for new or recent books.")
     ideas: list[Idea] = Field(min_length=IDEAS, max_length=IDEAS, description="Three clearly different ideas.")
+
+
+class ScoutedIdea(Idea):
+    """An idea with a few words to search the book sources by (``CHAT_FINDING_SCOUTS``, GH #360, ADR-131).
+
+    No limit is set on the list: an answer whose list is too long would be refused whole, and the turn would lose its
+    ideas for it. Code reads what it can use (`ideas.scouts.words_for`).
+    """
+
+    search_words: list[str] = Field(
+        default_factory=list,
+        description="Two or three things a description of such a book would name, the kind first. Alternatives with a"
+        " slash.",
+    )
+
+    @field_validator("search_words", mode="before")
+    @classmethod
+    def _only_texts(cls, value: object) -> list[str]:
+        """A text alone is a list of one, null is no words, and an entry that is not a text is left out: words of the
+        wrong type cost the words, never the turn's ideas."""
+        if isinstance(value, str):
+            return [value]
+        if isinstance(value, (list, tuple)):
+            return [entry for entry in value if isinstance(entry, str)]
+        return []
+
+
+class ScoutedBrainstorm(Brainstorm):
+    """The reading of the request, and three ideas with their search words."""
+
+    ideas: list[ScoutedIdea] = Field(min_length=IDEAS, max_length=IDEAS, description="Three clearly different ideas.")
 
 
 def without_ideas(asked_for: Iterable[str] = (), avoid: Iterable[str] = (), recent: bool = False) -> Brainstorm:

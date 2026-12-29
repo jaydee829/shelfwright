@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from uuid import UUID
 
@@ -13,7 +14,7 @@ from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, read_a
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.ideas import analyst
 from agentic_librarian.ideas.analyst import IdeasRequest
-from agentic_librarian.ideas.answer import Brainstorm, goes_far_enough, new_tropes
+from agentic_librarian.ideas.answer import Brainstorm, Idea, ScoutedBrainstorm, goes_far_enough, new_tropes
 from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
 from agentic_librarian.reader_profile.ranking import Catalog, ProfileInputs, build_profile
 
@@ -272,3 +273,89 @@ def test_how_far_an_idea_goes_is_counted_against_the_profile() -> None:
     assert new_tropes(answer.ideas[0], profile) == ("Found Family", "Idea 0")
     assert [goes_far_enough(idea, profile) for idea in answer.ideas] == [True, True, True]
     assert [goes_far_enough(idea, [*profile, "Found family"]) for idea in answer.ideas] == [True, True, False]
+
+
+# --- with search words for the book sources (CHAT_FINDING_SCOUTS, GH #360 slice 3, ADR-131) ------------------------------
+
+
+def _with_words(*words: list[str] | None) -> dict:
+    answer = json.loads(json.dumps(ANSWER))
+    for idea, given in zip(answer["ideas"], words, strict=False):
+        if given is not None:
+            idea["search_words"] = given
+    return answer
+
+
+def test_without_the_scouts_the_analyst_is_asked_exactly_as_before() -> None:
+    asked: list[HelperRequest] = []
+
+    def run(request: HelperRequest) -> HelperAnswer:
+        asked.append(request)
+        return read_answer(json.dumps(_with_words(["fantasy"])), request)
+
+    plain = analyst.think_up_ideas(IdeasRequest(message="Next?"), NAMES, run=run)
+    worded = analyst.think_up_ideas(IdeasRequest(message="Next?"), NAMES, run=run, with_words=True)
+
+    assert asked[0].answer is Brainstorm and asked[0].instructions == analyst.instructions(NAMES)
+    assert "search_words" not in json.dumps(Brainstorm.model_json_schema())
+    assert not hasattr(plain.data.ideas[0], "search_words")  # what the model wrote beyond the format is not kept
+    assert asked[1].answer is ScoutedBrainstorm and asked[1].instructions == analyst.instructions(
+        NAMES, with_words=True
+    )
+    assert asked[1].text == asked[0].text and asked[1].model == asked[0].model
+    assert worded.data.ideas[0].search_words == ["fantasy"] and worded.data.ideas[1].search_words == []
+
+
+def test_an_idea_without_words_or_with_too_many_is_still_a_valid_answer() -> None:
+    """A word list the model got wrong must not cost the turn its ideas: code reads only what it can use."""
+    answer = ScoutedBrainstorm.model_validate(_with_words(None, ["a", "b", "c", "d", "e"], []))
+
+    assert [idea.search_words for idea in answer.ideas] == [[], ["a", "b", "c", "d", "e"], []]
+    assert isinstance(answer.ideas[0], Idea)
+
+
+def test_the_words_are_written_last_after_everything_the_idea_is() -> None:
+    schema = ScoutedBrainstorm.model_json_schema()
+
+    assert list(schema["properties"]) == ["asked_for", "avoid", "recent", "ideas"]
+    assert list(schema["$defs"]["ScoutedIdea"]["properties"]) == [
+        "reach",
+        "kind",
+        "book_like",
+        "why",
+        "tropes",
+        "search_words",
+    ]
+    assert "search_words" not in schema["$defs"]["ScoutedIdea"].get("required", [])
+
+
+def test_the_instruction_with_words_is_the_other_with_only_the_words_added() -> None:
+    """Change `analyst_ideas.md` and this fails until `analyst_ideas_words.md` follows."""
+    plain, worded = (CHAT_PROMPTS.load(name).body for name in (analyst.PROMPT, analyst.PROMPT_WITH_WORDS))
+    bullet = worded[worded.index("- search_words:") : worded.index("\n", worded.index("- search_words:")) + 1]
+    without = re.sub(r', "search_words": \[[^\]]*\]', "", worded.replace(bullet, ""))
+
+    assert without == plain
+    assert "never about the reader" in bullet and "slash" in bullet
+    examples = [part.split("\n\n")[0] for part in worded.split("Message: ")[1:]]
+    answers = [ScoutedBrainstorm.model_validate_json(example.split("\n", 1)[1]) for example in examples]
+    assert len(answers) == 2 and all(1 <= len(idea.search_words) <= 3 for one in answers for idea in one.ideas)
+    assert CHAT_PROMPTS.load(analyst.PROMPT_WITH_WORDS).placeholders() == {"trope_names"}
+
+
+@pytest.mark.parametrize(
+    ("given", "read"),
+    [
+        ("fantasy / heist", ["fantasy / heist"]),
+        ([1, 2], []),
+        (None, []),
+        (["heist", 3, None, "caper"], ["heist", "caper"]),
+    ],
+)
+def test_words_of_the_wrong_type_cost_only_the_words_never_the_ideas(given, read) -> None:
+    data = json.loads(json.dumps(ANSWER))
+    for idea in data["ideas"]:
+        idea["search_words"] = given
+    answer = ScoutedBrainstorm.model_validate(data)
+
+    assert len(answer.ideas) == 3 and [idea.search_words for idea in answer.ideas] == [read] * 3

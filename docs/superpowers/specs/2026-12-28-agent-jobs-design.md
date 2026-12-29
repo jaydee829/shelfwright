@@ -201,6 +201,8 @@ or series.
 | Hardcover | Not tried. Each book has genres, moods, tags and a release date. The search can sort and choose fields, not filter ([docs source](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/guides/Searching.mdx)) [D] | Beta; 60 requests a minute, 5,000 a day on the free plan. A public website may not use readers' lists, prompts or "vibes" (its ready-made recommendations) ([docs source](https://github.com/hardcoverapp/hardcover-docs/blob/main/src/content/docs/api/Getting-Started.mdx)) [D] | **Third source if a free trial with our key works** (slice 3) |
 | Google Books | `subject:` and newest first; no date range ([docs](https://developers.google.com/books/docs/v1/using)) [D] | No fee to users without an agreement ([terms](https://developers.google.com/books/terms)); no databases or permanent copies of content ([Google API terms](https://developers.google.com/terms)) [D] | Not for finding |
 
+*Changed when it was built (ADR-131, after the free trial on #347): Hardcover is the source for new releases, by exact date from its `books` table; Hardcover and Open Library both search for every idea by a few words that the Analyst writes; Open Library is not asked for new releases. Behind `CHAT_FINDING_SCOUTS`, off until Hardcover's credit line exists.*
+
 ADK brings no book source, and mixes its web search with our own tools only through a workaround ([limits](https://github.com/google/adk-docs/blob/main/docs/tools/limitations.md))
 [D]. So the Explorer keeps search alone, and code asks the book sources. The app already calls all three, so
 there is no new dependency.

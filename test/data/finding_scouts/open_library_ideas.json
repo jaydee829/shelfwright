@@ -1,0 +1,138 @@
+{
+ "numFound": 39,
+ "docs": [
+  {
+   "author_name": [
+    "Nathaniel Philbrick"
+   ],
+   "first_publish_year": 2000,
+   "key": "/works/OL800722W",
+   "language": [
+    "chi",
+    "eng"
+   ],
+   "title": "In the Heart of the Sea",
+   "subject": [
+    "Sperm whale",
+    "award:national_book_award=2000",
+    "National Book Award Winner",
+    "Whaleboats",
+    "Essex (Whaleship)",
+    "Nonfiction",
+    "Open Library Staff Picks",
+    "award:national_book_award=nonfiction",
+    "Essex (Ship)",
+    "Shipwrecks",
+    "History",
+    "Reading Level-Grade 11"
+   ],
+   "readinglog_count": 145
+  },
+  {
+   "author_name": [
+    "Robert Kurson"
+   ],
+   "first_publish_year": 2004,
+   "key": "/works/OL1909529W",
+   "language": [
+    "eng"
+   ],
+   "title": "Shadow Divers",
+   "subject": [
+    "World War II Military History",
+    "Excavations (Archaeology)",
+    "Underwater archaeology",
+    "Deep diving",
+    "History",
+    "Shipwrecks",
+    "Submarine",
+    "Nonfiction",
+    "World War, 1939-1945",
+    "Naval operations, German",
+    "Naval operations",
+    "U-869 (Submarine)"
+   ],
+   "readinglog_count": 74
+  },
+  {
+   "author_name": [
+    "Michael Finkel"
+   ],
+   "first_publish_year": 2017,
+   "key": "/works/OL20048389W",
+   "language": [
+    "eng"
+   ],
+   "title": "The stranger in the woods",
+   "subject": [
+    "Thieves",
+    "Case studies",
+    "Recluses",
+    "Solitude",
+    "Survival",
+    "Biography",
+    "Hermits",
+    "nyt:combined-print-and-e-book-nonfiction=2017-03-26",
+    "New York Times bestseller",
+    "New York Times reviewed",
+    "Maine, biography",
+    "BIOGRAPHY & AUTOBIOGRAPHY"
+   ],
+   "readinglog_count": 12
+  },
+  {
+   "author_name": [
+    "Hampton Sides",
+    "Arthur Morey",
+    "Miguel Marqus",
+    "Miguel Marqus",
+    "Miguel Marqus",
+    "Miguel Marqus"
+   ],
+   "first_publish_year": 2014,
+   "key": "/works/OL17112780W",
+   "language": [
+    "eng"
+   ],
+   "title": "In the kingdom of ice",
+   "subject": [
+    "nyt:expeditions-disasters-and-adventures=2015-06-07",
+    "New York Times bestseller",
+    "Bennett, james gordon, 1795-1872",
+    "De long, george w. (george washington), 1844-1881",
+    "Shipwrecks",
+    "Siberia (russia), history",
+    "Arctic ocean",
+    "Ships, history",
+    "Survival after airplane accidents, shipwrecks, etc.",
+    "Jeannette (Ship)",
+    "Shipwreck survival",
+    "History"
+   ],
+   "readinglog_count": 8
+  },
+  {
+   "author_name": [
+    "Michael Palin"
+   ],
+   "first_publish_year": 2018,
+   "key": "/works/OL19761362W",
+   "language": [
+    "ger",
+    "eng"
+   ],
+   "title": "Erebus",
+   "subject": [
+    "Erebus (Ship)",
+    "John Franklin Arctic Expedition (1845-1851)",
+    "Shipwrecks",
+    "British",
+    "Discovery and exploration",
+    "Ships",
+    "Ships, history",
+    "John Franklin Arctic Expedition (1845-1851) (uri) http://id.loc.gov/authorities/names/no2007116786 (uri) http://viaf.org/viaf/sourceID/LC|no2007116786"
+   ],
+   "readinglog_count": 15
+  }
+ ]
+}

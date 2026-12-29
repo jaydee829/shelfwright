@@ -22,11 +22,13 @@ from typing import Any
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run, ask
 from agentic_librarian.agents.prompts import analyst_ideas_instruction
 from agentic_librarian.chat.thread_note import MAX_NOTE_ITEMS, clean_field
-from agentic_librarian.ideas.answer import Brainstorm
+from agentic_librarian.ideas.answer import Brainstorm, ScoutedBrainstorm
 from agentic_librarian.ideas.names import CatalogNames
 
 HELPER = "Analyst"
 PROMPT = "analyst_ideas"
+# The same instruction with a few search words per idea for the book sources (``CHAT_FINDING_SCOUTS``, ADR-131).
+PROMPT_WITH_WORDS = "analyst_ideas_words"
 # For each provider the setting that names this Analyst's model, and the model without it: a model belongs to the
 # provider that runs it. Gemini's is the owner's choice after the trial of 2026-12-28, at the model's own default
 # thinking level. ANALYST_MODEL and GEMINI_MODEL do not apply: they name the model of the Analyst in today's chat.
@@ -69,14 +71,15 @@ def model_name(provider: str) -> str | None:
     return os.environ.get(setting) or default
 
 
-def instructions(names: CatalogNames, version: int | None = None) -> str:
+def instructions(names: CatalogNames, version: int | None = None, *, with_words: bool = False) -> str:
     """The fixed text: the instruction with the catalog's trope names, one a line.
 
     Args:
         names: The catalog's names.
         version: A specific version of the prompt file; None is the current one.
+        with_words: The instruction that also asks for search words (`PROMPT_WITH_WORDS`).
     """
-    return analyst_ideas_instruction(names.listed, version)
+    return analyst_ideas_instruction(names.listed, version, with_words=with_words)
 
 
 def request_text(request: IdeasRequest) -> str:
@@ -99,6 +102,7 @@ def think_up_ideas(
     seconds: float = HelperRequest.timeout_seconds,
     provider: str = "gemini",
     run: Run | None = None,
+    with_words: bool = False,
 ) -> HelperAnswer[Brainstorm]:
     """Ask the Analyst for its reading of the request and three ideas. One model call.
 
@@ -108,6 +112,8 @@ def think_up_ideas(
         seconds: How long it may take.
         provider: Who answers: the provider of the conversation.
         run: A provider's function in place of the registered one.
+        with_words: Ask for a few search words per idea as well, in the same call (`ScoutedBrainstorm`). Without it the
+            call is the one of ``CHAT_IDEAS`` alone, to the byte.
 
     Returns:
         The answer, or a problem to carry on without (`helpers.HelperAnswer`). With no trope name to copy
@@ -122,9 +128,9 @@ def think_up_ideas(
     question = HelperRequest(
         helper=HELPER,
         model=model,
-        instructions=instructions(names),
+        instructions=instructions(names, with_words=with_words),
         text=request_text(request),
-        answer=Brainstorm,
+        answer=ScoutedBrainstorm if with_words else Brainstorm,
         timeout_seconds=seconds,
     )
     return ask(question, provider=provider, run=run)
