@@ -451,7 +451,14 @@ def test_run_names_a_misspelt_setting_to_the_operator_and_runs_nothing(
 
 @pytest.mark.parametrize(
     "switch",
-    ["CHAT_CRITIC_VERDICT", "CHAT_EXPLORER_LIST", "CHAT_INTERACTIONS_API", "CHAT_READER_PROFILE", "CHAT_GENRE_SEARCH"],
+    [
+        "CHAT_CRITIC_VERDICT",
+        "CHAT_EXPLORER_LIST",
+        "CHAT_INTERACTIONS_API",
+        "CHAT_READER_PROFILE",
+        "CHAT_GENRE_SEARCH",
+        "CHAT_SERIES_ORDER",
+    ],
 )
 def test_run_refuses_a_chat_switch_set_around_it_that_the_configuration_does_not_set(
     switch: str,

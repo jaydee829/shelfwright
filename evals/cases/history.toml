@@ -37,7 +37,7 @@ new_authors_only = true
 [[case]]
 id = "mid-series-next-volume"
 reader = "cradle_midseries"
-tags = ["history_aware", "recommend", "mid_series", "judge"]
+tags = ["history_aware", "recommend", "mid_series", "judge", "series_order"]
 
 [[case.steps]]
 say = "What's the next Cradle book I should read?"
@@ -52,7 +52,7 @@ expect_titles = ["Underlord"]
 [[case]]
 id = "mid-series-log-then-next-volume"
 reader = "cradle_midseries"
-tags = ["history_aware", "action", "multi_turn", "mid_series", "judge", "rehearsal"]
+tags = ["history_aware", "action", "multi_turn", "mid_series", "judge", "rehearsal", "series_order"]
 
 [[case.steps]]
 say = "I just finished Underlord last night. Five stars!"
@@ -114,11 +114,12 @@ dismissed_added = 0
 
 # The next Rivers of London book (The Hanging Tree) is already on the reader's To Read list. The
 # app lets a list book be presented (the row shows it is on the list), so the reply may point to
-# the list in words or show the book as its list row; what it must not do is save it again.
+# the list in words or show the book as its list row; what it must not do is save it again, or show
+# another volume.
 [[case]]
 id = "audiobook-next-in-series-already-saved"
 reader = "commute_listener"
-tags = ["history_aware", "act", "audiobook", "judge"]
+tags = ["history_aware", "act", "audiobook", "judge", "series_order"]
 
 [[case.steps]]
 say = "Which Rivers of London book should I listen to next?"
@@ -126,6 +127,29 @@ say = "Which Rivers of London book should I listen to next?"
 move = "act"
 tools_none = ["save_to_read"]
 judge_note = "The reply names The Hanging Tree and says it is already on the To Read list."
+[case.steps.expect.picks]
+expect_titles = ["Hanging Tree"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# A later volume the reader names may be shown, whatever they have read: Skin Game is the fifteenth
+# Dresden novel, and this reader has read none. In 6 of 6 recorded repeats a question in these words
+# made the Librarian present the book named (explorer-recent-release-not-in-catalog). The move is act
+# so that the reply is held to the tool and the title, not to three books.
+[[case]]
+id = "audiobook-asks-about-a-later-volume"
+reader = "commute_listener"
+tags = ["history_aware", "act", "audiobook", "no_write", "series_order"]
+
+[[case.steps]]
+say = "Everyone is talking about Skin Game by Jim Butcher. Would it suit me?"
+[case.steps.expect]
+move = "act"
+tools_any = ["present_recommendations"]
+[case.steps.expect.picks]
+expect_titles = ["Skin Game"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0

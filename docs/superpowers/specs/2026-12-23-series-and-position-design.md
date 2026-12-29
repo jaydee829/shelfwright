@@ -1243,6 +1243,12 @@ data in the catalog copy, so both arms run on a new snapshot taken after the bac
 $3 an arm at the last runs' prices [R #193, 2026-12-17], inside the $15 limit for one
 comparison.
 
+**As built (ADR-123).** Three points differ. The scorer goes by a list of series made by hand before the
+catalog's links, and never asks the tool's own rule: the tool enforces that rule, so a check by it would only
+agree, also where a missing link makes it wrong. A second scorer judges the refusals themselves, a third whether the reader
+gets fewer books. And no persona was added: three existing open requests showed the fault in every recorded repeat.
+The comparison is eight cases, three repeats a side, $1.56 by the suite's estimate, not about $3 an arm.
+
 ### Slice (c): display, and bare titles
 
 **What the reader sees:** a line under the title. For a book in one series: "Book 2 of The

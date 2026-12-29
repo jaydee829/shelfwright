@@ -397,8 +397,8 @@ def _shipped_cases() -> list[Case]:
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    assert len(cases) == 65
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 79
+    assert len(cases) == 66
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 80
     generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
@@ -904,3 +904,125 @@ def test_expect_titles_in_a_made_up_readers_case_loads(tmp_path: Path) -> None:
     _write(tmp_path, _one_case(_say("recommend", '[case.steps.expect.picks]\nexpect_titles = ["Dune"]\n')))
 
     assert load_cases(tmp_path, _READERS)[0].steps[0].expect.picks.expect_titles == ["Dune"]
+
+
+# --- the comparison of CHAT_SERIES_ORDER (GH #300, ADR-123) --------------------------------------
+
+# Recorded with the reader profile on (2026-12-26): in each of these all three repeats presented a later
+# volume of a series the reader had not reached.
+_SHOWS_THE_FAULT = {
+    "generic-next-read-commute-listener",
+    "generic-next-read-sff-omnivore",
+    "generic-next-read-three-to-five",
+}
+# These hold the right next volume, or one the reader names: the rule must not get in their way.
+_MUST_STAY_RIGHT = {
+    "mid-series-next-volume",
+    "mid-series-log-then-next-volume",
+    "audiobook-next-in-series-already-saved",
+    "audiobook-save-named-book",
+    "audiobook-asks-about-a-later-volume",
+}
+
+
+def _series_cases() -> dict[str, Case]:
+    return {c.id: c for c in _shipped_cases() if "series_order" in c.tags}
+
+
+def test_the_series_order_cases_are_these_eight_and_made_up_readers_alone() -> None:
+    from agentic_librarian.evals.constants import REAL_READERS
+
+    cases = _series_cases()
+    assert set(cases) == _SHOWS_THE_FAULT | _MUST_STAY_RIGHT
+    assert not {c.reader for c in cases.values()} & set(REAL_READERS)
+    # No hold-out variant and no real reader has to be in the template to run them.
+    assert not any(c.holdout for c in cases.values())
+    # The open requests name no kind of book, so what comes back is the Librarian's own choice.
+    assert all(not _NAMES_A_KIND.search(cases[i].steps[0].say) for i in _SHOWS_THE_FAULT)
+
+
+@pytest.mark.parametrize(
+    ("reader", "series", "next_volume"),
+    [
+        ("cradle_midseries", "Cradle", 6),
+        ("commute_listener", "Rivers of London", 6),
+        # Nothing read of a series the catalog holds only from a later volume on, or whose first volume it holds.
+        ("commute_listener", "The Dresden Files", 1),
+        ("sff_omnivore", "Skyward", 1),
+        ("three_to_five", "The Dresden Files", 1),
+        ("three_to_five", "The Empyrean", 1),
+    ],
+)
+def test_the_readers_of_the_series_order_cases_stand_where_the_cases_need_them(
+    reader: str, series: str, next_volume: int
+) -> None:
+    from agentic_librarian.evals.known_series import KNOWN_SERIES, volumes_read
+    from agentic_librarian.evals.personas import load_personas
+
+    history = load_personas(Path(__file__).resolve().parents[2] / "evals" / "personas")[reader].history
+    known = next(s for s in KNOWN_SERIES if s.name == series)
+    read = volumes_read(known, [b.title for b in history], [b.author for b in history])
+    assert max(read, default=0) + 1 == next_volume and read == set(range(1, next_volume))
+
+
+def _moves_needed(cases: set[str]) -> int | None:
+    """How many of these cases must move the same way, by a third of a point, the others standing still, for the
+    comparison to read more than noise; None when no number does (too few cases)."""
+    from agentic_librarian.evals.compare import HIGHER, _reading, paired_difference
+
+    base = {case_id: [1.0, 1.0, 1.0] for case_id in cases}
+    for falling in range(1, len(cases) + 1):
+        after = {case_id: [1.0, 1.0, 0.0] if n < falling else [1.0] * 3 for n, case_id in enumerate(sorted(cases))}
+        if _reading(paired_difference(base, after), HIGHER) == "worse":
+            return falling
+    return None
+
+
+def test_what_each_deciding_row_of_the_series_comparison_can_show() -> None:
+    """ADR-123's table. A row none of whose movements could be read must be known before the run is paid for:
+    the comparison of the reader profile was not (ADR-108)."""
+    cases = _series_cases()
+
+    def with_step(applies) -> set[str]:
+        return {i for i, c in cases.items() if any(s.expect is not None and applies(s.expect) for s in c.steps)}
+
+    recommending = with_step(lambda e: e.move == "recommend")
+    titled = with_step(lambda e: e.picks is not None and bool(e.picks.expect_titles))
+    writing = with_step(lambda e: e.writes is not None)
+    # The two whose reader names the book are judged neither way by no_later_volume.
+    named = {"audiobook-save-named-book", "audiobook-asks-about-a-later-volume"}
+
+    # no_later_volume
+    assert (len(set(cases) - named), _moves_needed(set(cases) - named)) == (6, 3)
+    # Asked which volume is next, the Librarian may answer in words and present nothing.
+    assert _moves_needed(set(cases) - named - {"audiobook-next-in-series-already-saved"}) == 3
+    # pick_count, wanted_count_share, presented and includes_new
+    assert (len(recommending), _moves_needed(recommending)) == (5, 3)
+    assert recommending >= _SHOWS_THE_FAULT
+    # expected_titles: never a reading, whatever happens
+    assert (len(titled), _moves_needed(titled)) == (4, None)
+    # writes_expected; cost and seconds
+    assert (len(writing), _moves_needed(writing)) == (7, 3)
+    assert (len(cases), _moves_needed(set(cases))) == (8, 3)
+
+
+def test_a_reply_about_a_named_later_volume_must_present_it() -> None:
+    """Saving a book by name never calls the presenting tool, so it said nothing of whether a named one may be
+    shown (review of PR #362)."""
+    from agentic_librarian.evals.known_series import place_by_hand
+    from agentic_librarian.evals.scorers import _asked_for
+
+    (step,) = _series_cases()["audiobook-asks-about-a-later-volume"].steps
+    assert step.expect.tools_any == ["present_recommendations"] and step.expect.picks.expect_titles == ["Skin Game"]
+    assert _asked_for("Skin Game", [step.say]) and place_by_hand("Skin Game", ["Jim Butcher"])[1] == 15
+
+
+def test_the_series_order_comparison_costs_what_the_notes_say() -> None:
+    from agentic_librarian.evals.config import estimate_usd, load_config, load_prices
+
+    evals = Path(__file__).resolve().parents[2] / "evals"
+    cases = list(_series_cases().values())
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 10
+    prices = load_prices(evals / "prices.toml")
+    sides = [load_config(evals / "configs" / f"{name}.toml") for name in ("reader-profile", "series-order")]
+    assert sum(estimate_usd(cases, side, prices) for side in sides) == pytest.approx(1.56, abs=0.005)

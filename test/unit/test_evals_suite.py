@@ -60,6 +60,38 @@ def test_enrichment_queue_is_replaced_by_a_recorder_that_reports_success() -> No
     assert (mcp_server.enqueue_enrichment, to_read_api.enqueue_enrichment) == originals
 
 
+def test_a_new_series_order_question_of_a_run_never_reaches_the_real_queue(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A refused later volume sends the model to look volume 1 up, and a new book of a new series queues that
+    series' order question (ADR-119). With the queue's settings in the environment that queue is prod's."""
+    from agentic_librarian.enrichment import new_series_order, tasks
+
+    for name in ("CLOUD_TASKS_QUEUE", "ENRICH_TARGET_BASE_URL", "ENRICH_INVOKER_SA"):
+        monkeypatch.setenv(name, "https://prod.invalid")
+    monkeypatch.setattr(tasks, "_client", _forbid("the Cloud Tasks client"))
+    monkeypatch.setattr(new_series_order, "_series_of", lambda session, work_id: ["series-1"])
+    undecided = type("Row", (), {"not_a_series": False, "decided_by": None})()
+    monkeypatch.setattr(new_series_order.tool, "load_catalog", lambda session, named: _Catalog({"series-1": undecided}))
+    monkeypatch.setattr(new_series_order, "_nothing_to_ask", lambda state: None)
+    original = new_series_order.enqueue_series_order
+
+    with suite.recording_enrichment() as recorder:
+        queued = new_series_order.request_for_work(TEMPLATE_USER, db_manager=_Sessions(), user_id=TEMPLATE_USER)
+
+    assert queued == 1 and recorder.series == [("series-1", str(TEMPLATE_USER))]
+    assert new_series_order.enqueue_series_order is original
+
+
+class _Catalog:
+    def __init__(self, series: dict[str, Any]) -> None:
+        self.series = series
+
+
+class _Sessions:
+    @contextmanager
+    def get_session(self) -> Iterator[None]:
+        yield None
+
+
 def test_run_database_swaps_every_manager_and_restores_them_even_on_error(monkeypatch: pytest.MonkeyPatch) -> None:
     import importlib
 
@@ -132,6 +164,7 @@ def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
         "CHAT_INTERACTIONS_API",
         "CHAT_READER_PROFILE",
         "CHAT_GENRE_SEARCH",
+        "CHAT_SERIES_ORDER",
     ):
         assert name in suite.AMBIENT_SETTINGS
         assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET
@@ -416,6 +449,8 @@ class Suite:
         monkeypatch.setattr(suite, "_template_vocabulary", lambda url: self.vocabulary)
         self.genres: tuple[str, ...] = SEED_GENRES
         monkeypatch.setattr(suite, "_template_genres", lambda url: self.genres)
+        self.series_data = (0, 0)
+        monkeypatch.setattr(suite, "template_series_data", lambda url: self.series_data)
         monkeypatch.setattr(
             suite,
             "create_run_database",
@@ -486,6 +521,98 @@ def test_run_database_is_migrated_before_cases(faked: Suite) -> None:
     # Every repeat migrates its own database, and that database only.
     assert faked.migrated == [f"postgresql://u:p@localhost:5432/eval_run_{r}" for r in faked.created]
     assert [mlflow.get_run(r).data.params["alembic_head"] for r in run_ids] == [faked.head, faked.head]
+
+
+# --- a template with no series data (GH #300) ---------------------------------------------------
+
+ABOUT_SERIES = [case.model_copy(update={"tags": ["series_order"]}) for case in TWO_CASES]
+
+
+@pytest.mark.parametrize("held", [(0, 0), (900, 0), (0, 12)], ids=["no table or no row", "nobody decided", "no link"])
+@pytest.mark.parametrize(
+    ("switch", "cases", "refused"),
+    [
+        ("on", TWO_CASES, True),
+        (" ON ", TWO_CASES, True),
+        (None, ABOUT_SERIES, True),  # the base side: it would be paid for before the other is refused
+        # Another comparison's full set holds the tagged cases too, and an older template does for it.
+        (None, [*TWO_CASES, *ABOUT_SERIES[:1]], False),
+        ("off", TWO_CASES, False),
+    ],
+)
+def test_a_run_about_the_order_of_series_needs_a_template_with_series_data(
+    faked: Suite, held: tuple[int, int], switch: str | None, cases: list[Case], refused: bool
+) -> None:
+    """On a template from before the series tables the rule never fires and no book can be judged: both sides
+    would be paid for and read the same."""
+    from agentic_librarian.evals.errors import EvalInputError
+
+    faked.series_data = held
+    settings = {} if switch is None else {"CHAT_SERIES_ORDER": switch}
+    config = _config().model_copy(update={"settings": settings, "repeats": 1})
+    cases = [case.model_copy(update={"id": f"c{n}"}) for n, case in enumerate(cases)]
+    if not refused:
+        assert len(faked.run(cases, config=config)) == 1
+        return
+
+    with pytest.raises(EvalInputError, match="eval_base_20261215") as raised:
+        faked.run(cases, config=config)
+
+    assert "db snapshot" in str(raised.value) and "db restore" in str(raised.value)
+    assert faked.order == [] and faked.created == [] and faked.seen == []
+    assert faked.ledger.pending(date.today()) == [] and faked.ledger.month_total(date.today()) == 0.0
+
+
+def test_a_run_about_the_order_of_series_starts_on_a_template_that_has_the_data(faked: Suite) -> None:
+    faked.series_data = (900, 12)
+    config = _config().model_copy(update={"settings": {"CHAT_SERIES_ORDER": "on"}, "repeats": 1})
+    assert len(faked.run(ABOUT_SERIES, config=config)) == 1
+
+
+def test_the_two_sides_of_the_series_comparison_differ_in_the_switch_alone(
+    faked: Suite, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Run from the shipped configurations: the candidate's cases run with the rule and the base's without, both
+    record it, and `compare` finds one change."""
+    import mlflow
+
+    from agentic_librarian.agents import switches
+    from agentic_librarian.evals.compare import check_like_for_like
+    from agentic_librarian.evals.config import load_config
+    from agentic_librarian.evals.report import RepeatResult
+
+    faked.series_data = (900, 12)
+    seen: list[tuple[bool, bool]] = []
+    faked_run_case = suite.run_case
+
+    def spying(case: Case, **kwargs: Any) -> CaseRecord:
+        seen.append((switches.reader_profile_on(), switches.series_order_on()))
+        return faked_run_case(case, **kwargs)
+
+    monkeypatch.setattr(suite, "run_case", spying)
+    configs = Path(__file__).resolve().parents[2] / "evals" / "configs"
+    sides = {}
+    for name in ("reader-profile", "series-order"):
+        config = _config().model_copy(update={"name": name, "settings": load_config(configs / f"{name}.toml").settings})
+        run_ids = faked.run(ABOUT_SERIES, config=config, comparison="series-order-1")
+        sides[name] = [
+            RepeatResult(f"{name}{n}", mlflow.get_run(r).data.params, metrics={}, cases=())
+            for n, r in enumerate(run_ids)
+        ]
+    each = len(ABOUT_SERIES) * _config().repeats
+    assert seen == [(True, False)] * each + [(True, True)] * each
+    assert "CHAT_SERIES_ORDER" not in os.environ
+
+    base, candidate = sides["reader-profile"][0].params, sides["series-order"][0].params
+    assert {
+        key: (base.get(key), candidate.get(key)) for key in {*base, *candidate} if base.get(key) != candidate.get(key)
+    } == {
+        "config.name": ("reader-profile", "series-order"),
+        "settings.CHAT_SERIES_ORDER": (None, "on"),
+        "env.CHAT_SERIES_ORDER": (suite.UNSET, "on"),
+    }
+    warnings = check_like_for_like(sides["reader-profile"], sides["series-order"])
+    assert len(warnings) == 3 and not any("not a one-change comparison" in warning for warning in warnings)
 
 
 def test_a_template_ahead_of_the_tree_stops_the_run_before_any_case_and_before_any_spend(faked: Suite) -> None:

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import MISSING, dataclass, fields
+from dataclasses import MISSING, dataclass, fields, replace
 from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -28,10 +28,12 @@ from agentic_librarian.db.models import (
     Author,
     Edition,
     ReadingHistory,
+    Series,
     Suggestions,
     Trope,
     Work,
     WorkContributor,
+    WorkSeries,
     WorkTrope,
 )
 
@@ -116,6 +118,27 @@ class ModelCall:
 
 
 @dataclass(frozen=True)
+class SeriesLink:
+    """One series a presented book is in, as the run database stores it (GH #300): facts only, no verdict.
+
+    Attributes:
+        series: The series' name.
+        order_matters: Whether it is stored as read in order.
+        position: The book's place in it; None when only the series is known.
+        position_end: The last place of a book that holds several.
+        finished: The books of the series the reader had finished once the turn was over, each as
+            (work id, place, last place). ``ReaderState.read_work_ids`` says which of them already
+            were before the step.
+    """
+
+    series: str
+    order_matters: bool
+    position: float | None
+    position_end: float | None
+    finished: tuple[tuple[str, float | None, float | None], ...]
+
+
+@dataclass(frozen=True)
 class Pick:
     """A book presented in a turn, as its pitch row and the catalog hold it now.
 
@@ -124,7 +147,8 @@ class Pick:
     contributors with role Author; ``formats`` its distinct edition formats, None when no
     edition has one. ``reread_marked`` is whether the row marked the book as a re-read
     (GH #282); None in records stored before the field existed, which are judged by the
-    reply's tags instead.
+    reply's tags instead. ``series`` holds the series the book is in, empty when it is in none;
+    None in records stored before the field existed.
     """
 
     pitch_id: str
@@ -142,14 +166,23 @@ class Pick:
     authors: tuple[str, ...] = ()
     formats: tuple[str, ...] | None = None
     reread_marked: bool | None = None
+    series: tuple[SeriesLink, ...] | None = None
 
 
 @dataclass(frozen=True)
 class Refusal:
-    """A book ``present_recommendations`` refused, and why."""
+    """A book ``present_recommendations`` refused, and why.
+
+    ``title`` is what the model called it, which the tool accepts with a label of the model's own;
+    ``catalog_title`` and ``authors`` are the catalog's (``with_refused_books``). The last three are
+    defaulted because records stored before they existed do not carry them.
+    """
 
     title: str
     reason: str
+    work_id: str | None = None
+    catalog_title: str | None = None
+    authors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -304,6 +337,7 @@ def _state(data: Mapping[str, Any]) -> ReaderState:
 
 def _pick(data: Mapping[str, Any]) -> Pick:
     tropes, styles, formats = data["tropes"], data["styles"], data.get("formats")
+    series = data.get("series")
     return Pick(
         **{
             **data,
@@ -313,6 +347,9 @@ def _pick(data: Mapping[str, Any]) -> Pick:
             "tropes": None if tropes is None else tuple(tropes),
             "styles": None if styles is None else {k: tuple(v) for k, v in styles.items()},
             "genres": tuple(data["genres"]),
+            "series": None
+            if series is None
+            else tuple(SeriesLink(**{**s, "finished": tuple(tuple(f) for f in s["finished"])}) for s in series),
         }
     )
 
@@ -334,7 +371,7 @@ def _step(data: Mapping[str, Any]) -> StepRecord:
             "tool_calls": tuple(ToolCall(**c) for c in data["tool_calls"]),
             "model_calls": tuple(ModelCall(**c) for c in data["model_calls"]),
             "picks": tuple(_pick(p) for p in data["picks"]),
-            "refusals": tuple(Refusal(**r) for r in data["refusals"]),
+            "refusals": tuple(Refusal(**{**r, "authors": tuple(r.get("authors", ()))}) for r in data["refusals"]),
             "state_before": _state(data["state_before"]),
             "state_after": _state(data["state_after"]),
         }
@@ -526,7 +563,11 @@ def refusals_from_calls(tool_calls: Iterable[ToolCall]) -> tuple[Refusal, ...]:
                 continue
             work_id = str(refused.get("work_id"))
             reason = refused.get("reason")
-            refusals.append(Refusal(title=titles.get(work_id) or work_id, reason="" if reason is None else str(reason)))
+            refusals.append(
+                Refusal(
+                    title=titles.get(work_id) or work_id, reason="" if reason is None else str(reason), work_id=work_id
+                )
+            )
     return tuple(refusals)
 
 
@@ -622,6 +663,89 @@ def approved_tropes(session: Session, work_ids: Iterable[UUID]) -> dict[UUID, li
     return tropes
 
 
+def series_links(session: Session, user_id: UUID, work_ids: Iterable[UUID]) -> dict[UUID, tuple[SeriesLink, ...]]:
+    """The series of each of these works, with what this reader has finished of each; a work in none is absent.
+
+    Not ``series/place.py``'s statement, on purpose: the scorers that read this judge a tool that enforces
+    that module's answer. A row the owner ruled "not a series" is left out, as there.
+
+    Args:
+        session: An open session on the eval database, at the tree's Alembic head.
+        user_id: The reader.
+        work_ids: The works.
+    """
+
+    def place(value: Any) -> float | None:
+        return None if value is None else float(value)
+
+    links = session.execute(
+        select(
+            WorkSeries.work_id,
+            WorkSeries.series_id,
+            Series.name,
+            Series.order_matters,
+            WorkSeries.position,
+            WorkSeries.position_end,
+        )
+        .join(Series, Series.id == WorkSeries.series_id)
+        .where(WorkSeries.work_id.in_(list(work_ids)), Series.not_a_series_at.is_(None))
+        .order_by(WorkSeries.work_id, Series.name, WorkSeries.series_id)
+    ).all()
+    finished: dict[UUID, list[tuple[str, float | None, float | None]]] = {}
+    for series_id, work_id, first, last in session.execute(
+        select(WorkSeries.series_id, WorkSeries.work_id, WorkSeries.position, WorkSeries.position_end)
+        .join(Edition, Edition.work_id == WorkSeries.work_id)
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id, WorkSeries.series_id.in_({row.series_id for row in links}))
+        .distinct()
+        .order_by(WorkSeries.series_id, WorkSeries.position, WorkSeries.work_id)
+    ):
+        finished.setdefault(series_id, []).append((str(work_id), place(first), place(last)))
+    found: dict[UUID, tuple[SeriesLink, ...]] = {}
+    for row in links:
+        one = SeriesLink(
+            series=row.name,
+            order_matters=row.order_matters,
+            position=place(row.position),
+            position_end=place(row.position_end),
+            finished=tuple(finished.get(row.series_id, ())),
+        )
+        found[row.work_id] = (*found.get(row.work_id, ()), one)
+    return found
+
+
+def with_refused_books(session: Session, refusals: Sequence[Refusal]) -> tuple[Refusal, ...]:
+    """The refusals with the catalog's title and authors of each book; one the catalog lacks is left as it was.
+
+    Args:
+        session: An open session on the eval database.
+        refusals: The refusals of a step (``refusals_from_calls``).
+    """
+    ids: dict[str, UUID] = {}
+    for refusal in refusals:
+        try:
+            ids[refusal.work_id or ""] = UUID(refusal.work_id or "")
+        except ValueError:
+            continue  # refused for its id
+    if not ids:
+        return tuple(refusals)
+    titles = dict(session.execute(select(Work.id, Work.title).where(Work.id.in_(ids.values()))).all())
+    authors: dict[UUID, list[str]] = {}
+    for work_id, name in session.execute(
+        select(WorkContributor.work_id, Author.name)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id.in_(ids.values()), WorkContributor.role == AUTHOR_ROLE)
+        .order_by(WorkContributor.work_id, Author.name)
+    ):
+        authors.setdefault(work_id, []).append(name)
+    return tuple(
+        replace(r, catalog_title=titles[key], authors=tuple(authors.get(key, ())))
+        if (key := ids.get(r.work_id or "")) in titles
+        else r
+        for r in refusals
+    )
+
+
 def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick, ...]:
     """The books presented in one turn, in the order the reader sees them, with live state.
 
@@ -651,6 +775,7 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
     genres = dict(session.execute(select(Work.id, Work.genres).where(Work.id.in_(work_ids))).all())
     tropes = approved_tropes(session, work_ids)
     styles = style_reads.work_style_tags(session, work_ids)
+    series = series_links(session, user_id, work_ids)
     authors: dict[UUID, list[str]] = {}
     for work_id, name in session.execute(
         select(WorkContributor.work_id, Author.name)
@@ -687,6 +812,7 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
                 authors=tuple(dict.fromkeys(authors.get(work_id, ()))),
                 formats=tuple(sorted(formats[work_id])) if work_id in formats else None,
                 reread_marked=row["finished_on"] is not None,
+                series=series.get(work_id, ()),
             )
         )
     return tuple(picks)

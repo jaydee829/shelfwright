@@ -1,6 +1,6 @@
 """``librarian-eval``'s database and reader commands, and the settings and engines they use.
 
-``db snapshot`` / ``restore`` / ``clone`` / ``drop`` and ``readers seed`` / ``copy`` /
+``db snapshot`` / ``restore`` / ``series`` / ``clone`` / ``drop`` and ``readers seed`` / ``copy`` /
 ``holdout`` / ``preflight``. The parser, ``main`` and the other commands live in ``cli.py``, which imports
 these back. The same rules hold here: settings come only from the environment, every engine
 hides bound parameters, only counts and synthetic data are printed, and a failure is shown
@@ -260,6 +260,28 @@ def cmd_db_restore(args: argparse.Namespace) -> int:
         print(f"  {table:<32} {manifest.catalog_row_counts[table]:>10} rows")
     print("Next: librarian-eval readers copy --yes, then librarian-eval readers seed")
     return 0
+
+
+def cmd_db_series(args: argparse.Namespace) -> int:
+    """Show whether a template can serve a run about the order of series, and whether its links are right.
+
+    Reads the local template's catalog only; calls no model. Exits 1 when a run would be refused, or when a
+    volume of the list made by hand is not linked at its place (``series_data.check_lines``).
+    """
+    from agentic_librarian.evals import series_data
+
+    admin = admin_url()
+    template = resolve_template(admin, args.template)
+    with eval_session(_template_url(admin, template)) as session:
+        links, decided = series_data.template_counts(session)
+        print(f"{template}: {links} books linked to a series, {decided} series whose order was decided")
+        if not links or not decided:
+            print("PROBLEM: no run about the order of series can start on this template; it needs a newer snapshot")
+            return 1
+        lines, ok = series_data.check_lines(series_data.read_held_books(session))
+    for line in lines:
+        print(line)
+    return 0 if ok else 1
 
 
 def cmd_db_clone(args: argparse.Namespace) -> int:

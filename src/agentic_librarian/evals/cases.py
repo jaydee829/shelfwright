@@ -23,6 +23,9 @@ from agentic_librarian.evals.errors import EvalInputError
 
 _CASE_ID = re.compile(r"[a-z0-9][a-z0-9_-]*")
 HOLDOUT_TAG = "holdout"
+# The cases of the comparison of CHAT_SERIES_ORDER (GH #300); a run of nothing else needs a template with
+# series data (suite.run_suite).
+SERIES_ORDER_TAG = "series_order"
 
 # The names a trace reports for the conversational mesh: the four agents and every tool they are
 # given (agents/services.py). Kept literal because deriving them would mean importing google.adk
