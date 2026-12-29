@@ -1353,10 +1353,10 @@ def test_a_book_the_owner_ruled_on_gets_no_link_of_hardcovers_because_its_label_
     assert _says(plans[0]) == _says(plans[1])
 
 
-def test_a_series_the_owner_named_is_known_by_hardcovers_id_when_the_label_is_read_back():
-    """The row's key is the owner's name; Hardcover's own differs. That is no dispute."""
+def test_a_series_the_owner_named_is_known_by_its_old_name_when_the_label_is_read_back():
+    """The row's key is the owner's name; Hardcover's is an alias since. That is no dispute."""
     era = uid(60)
-    series = [row(era, "Mistborn Era 2", "mistborn era 2", 5001, ["mistborn saga wax and wayne"])]
+    series = [row(era, "Mistborn Era 2", "mistborn era 2", 5001, ["wax and wayne"])]
     hardcover = found(raw(5001, "Wax & Wayne", 1), raw(5002, "The Cosmere", 8))
     works = {uid(1): sb.WorkRow("The Alloy of Law", (WIGHT,))}
     links = {uid(1): (stored(era, 1, source=OPERATOR),)}

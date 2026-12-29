@@ -998,8 +998,8 @@ def label_of(catalog: Catalog, work_id: str, hardcover: Sequence[SeriesLink] | N
     Args:
         catalog: The database as the plan read it.
         work_id: The work.
-        hardcover: Hardcover's links for it. An entry about one of Hardcover's series is given Hardcover's key,
-            since the stored row can have the owner's name or have taken in others.
+        hardcover: Hardcover's links for it. An entry whose row answers to the name of one of them gets that
+            name's key: the label was compared by its own words, and the row can have the owner's name since.
     """
     if label := names.label_links(catalog.works[work_id].title):
         return label
@@ -1008,12 +1008,10 @@ def label_of(catalog: Catalog, work_id: str, hardcover: Sequence[SeriesLink] | N
         row = catalog.rows.get(link.series_id)
         if row is None or row.not_a_series or link.position is None or link.source not in (TITLE_LABEL, OPERATOR):
             continue
-        by_id = [h.key for h in hardcover or () if h.hardcover_series_id and row.holds(h.hardcover_series_id)]
-        by_name = [h.key for h in hardcover or () if row.answers_to(h.key)]
         kept.append(
             SeriesLink(
                 name=row.name,
-                key=next(iter([*by_id, *by_name]), row.match_key),
+                key=next((theirs.key for theirs in hardcover or () if row.answers_to(theirs.key)), row.match_key),
                 position=link.position,
                 position_end=link.position_end,
                 position_text=link.position_text,
