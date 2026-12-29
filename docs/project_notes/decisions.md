@@ -9229,11 +9229,11 @@ book has what an entry names is the model's word alone. It checks whether a reas
 | What the answer says | What counts |
 |---|---|
 | `refused` | Only with an entry that refuses something: of the list of refusals, or a wish with a "no" in it |
-| `not_asked` | Only with a wish, and not one that our own tags show in full. An open request has none that a book could miss |
+| `not_asked` | Only with a wish, and not one that our own tags show in full, also when it is worded as "nothing but thrillers". An open request has none that a book could miss |
 | Which entry | Every number in the text is read ("R1, R2", "R1: romance"), and one that is there will do; or a bare number, or the entry's own words |
 | `refused` or `not_asked`, and none of that | The book stays, `unchecked`: it was not held against the entry that the model had in mind |
 | `disliked_kind` | Only where the reader's own ratings speak against the book, which code worked out |
-| `later_volume` | Only where we do not know which volume it is (where we do, code has checked it), and not where the reader has finished a book by that author that we have linked to no series: it may be their next. One statement (`series.place.unplaced_reads`) |
+| `later_volume` | Only where we do not know which volume it is (where we do, code has checked it), and not where the reader has finished a book by that author that we have linked to no series: it may be their next. One statement (`series.place.unplaced_reads`), within the search's time. When it fails or comes too late, `later_volume` does not count: the book stays, `unchecked`, and the Librarian is told that this could not be read |
 | `not_the_idea` | Only for a book found for an idea |
 | Any other word | Keep |
 | A book that is not there | Passed over |

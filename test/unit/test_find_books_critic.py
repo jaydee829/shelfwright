@@ -135,6 +135,18 @@ def test_a_wish_that_our_tags_show_is_not_missing(look) -> None:
     assert told["Best"] is True and "Garden" not in told
 
 
+def test_nothing_but_thrillers_shown_by_our_tags_is_not_missing(look) -> None:
+    world = _world(Says(out={"Best": ("not_asked", "A1"), "Garden": ("not_asked", "A1")}))
+    world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["nothing but thrillers"])
+    for book in world.library.books:
+        book.genres = ("Thriller",) if book.title != "Garden" else ("Memoir",)
+
+    answer = look(world)
+
+    told = {book["title"]: book.get("unchecked", False) for book in (*answer["books"], *answer["in_reserve"])}
+    assert told["Best"] is True and "Garden" not in told
+
+
 def test_a_later_volume_that_may_be_their_next_stays(look, lines) -> None:
     """They have finished a book by that author that we have linked to no series: how far they are is not known."""
     world = _world(Says(out={"Second": ("later_volume", ""), "New Heist": ("later_volume", "")}))
@@ -146,9 +158,29 @@ def test_a_later_volume_that_may_be_their_next_stays(look, lines) -> None:
     assert "Second" in titles(told) and "New Heist" not in titles(told)
     assert answer["left_out"] == {"the Critic: is a later volume, and we do not know how far they are": 1}
 
-    world = _world(Says(out={"Second": ("later_volume", "")}), unplaced=RuntimeError("pool"))
-    assert "Second" not in titles([*(answer := look(world))["books"], *answer["in_reserve"]])
-    assert lines()[-1]["failed"] == ["unplaced"]
+
+UNPLACED_MISSING = (
+    "What the reader has read of series that we have not linked could not be read: no book was left out as a later"
+    " volume, and those it wanted out are unchecked."
+)
+
+
+@pytest.mark.parametrize("how", ["failed", "late"])
+def test_without_their_unlinked_reads_a_later_volume_does_not_count(look, lines, how) -> None:
+    """It may be their real next volume; the read failed, or the search's time was gone before it began."""
+    world = _world(Says(out={"Second": ("later_volume", "")}))
+    world.unplaced = RuntimeError("pool") if how == "failed" else {}
+    if how == "late":
+        world.before = lambda what, _detail: time.sleep(0.6) if what == "web" else None
+        look.limits(whole=0.5, worth_asking=0.1, prepare=0.2)
+
+    answer = look(world)
+
+    told = {book["title"]: book.get("unchecked") for book in (*answer["books"], *answer.get("in_reserve", []))}
+    assert told.get("Second") is True and "left_out" not in answer
+    assert UNPLACED_MISSING in answer["missing"]
+    line = lines()[-1]
+    assert "unplaced" in line[how] and line["critic"]["left_out"] == {}
 
 
 def test_the_critic_checks_every_set_also_one_that_was_found_without_ideas(look) -> None:

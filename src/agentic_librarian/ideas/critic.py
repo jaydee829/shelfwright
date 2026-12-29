@@ -86,6 +86,8 @@ _MAX_ENTRY_CHARS = 200
 _MAX_SENTENCE_CHARS = 300
 # How `FoundBook.not_known` says that a book's genres do not tell a novel from a true story.
 _TRUTH_NOT_KNOWN = ("a novel", "a true story")
+# Reasons whose overruling says that nobody held the book against what the Critic had in mind.
+_UNCHECKED_WHEN_OVERRULED = ("refused", "not_asked")
 _WEB_ADDRESS = re.compile(r"https?:|www\.|\w\.[a-z]{2,}\b", re.IGNORECASE)
 
 
@@ -142,7 +144,8 @@ class CriticRequest:
         taste: Their record; None when it could not be read.
         new_years: The years a new book is from, when new ones were asked for.
         tags_tell: The wishes that our tags can tell in full (`ToCheck.names_say`).
-        may_be_next: The books by whose author the reader has finished one that we have linked to no series.
+        may_be_next: The books by whose author the reader has finished one that we have linked to no series. None: that
+            could not be read, so no book may be left out as a later volume.
     """
 
     message: str = field(repr=False)
@@ -154,7 +157,7 @@ class CriticRequest:
     taste: Taste | None = field(default=None, repr=False)
     new_years: str = ""
     tags_tell: Collection[str] = field(default=(), repr=False)
-    may_be_next: Collection[UUID] = field(default=(), repr=False)
+    may_be_next: Collection[UUID] | None = field(default=(), repr=False)
 
     def numbered(self) -> dict[str, Pick]:
         """The books by their numbers, in the order they are told: idea by idea."""
@@ -346,6 +349,8 @@ def judge(answer: Verdicts, request: CriticRequest) -> Judgement:
         if reason == "disliked_kind":
             return bool(request.against(pick))
         if reason == "later_volume":
+            if request.may_be_next is None:
+                return False
             may_be_next = pick.book.re_read or pick.book.work_id in request.may_be_next
             return not may_be_next and not _place_known(pick.book)
         return pick.idea is not None
@@ -360,9 +365,9 @@ def judge(answer: Verdicts, request: CriticRequest) -> Judgement:
     threw_out_all = len(wants_out) == len(books)
     if threw_out_all:
         out = {label: reason for label, reason in out.items() if reason == "refused"}
-    no_check = {
-        label for label, reason in wants_out.items() if threw_out_all or reason in ("refused", "not_asked")
-    } - out.keys()
+    unchecked_if_overruled = {*_UNCHECKED_WHEN_OVERRULED, *(["later_volume"] if request.may_be_next is None else [])}
+    no_check = {label for label, reason in wants_out.items() if threw_out_all or reason in unchecked_if_overruled}
+    no_check -= out.keys()
     kept = [label for label in judged if label not in out and label not in no_check]
     ranked = [label for label in dict.fromkeys(map(_label, answer.best_first)) if label in kept]
     ranked += [label for label in kept if label not in ranked]

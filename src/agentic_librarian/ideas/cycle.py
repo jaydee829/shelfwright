@@ -45,7 +45,7 @@ import time
 from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import Future
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Any, TypeVar
 from uuid import UUID
@@ -65,6 +65,7 @@ from agentic_librarian.ideas.critic import CriticRequest
 from agentic_librarian.ideas.finds import LookedUp, Reader, look_up_the_first
 from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
 from agentic_librarian.ideas.phrases import (
+    Tags,
     ToCheck,
     idea_is_refused,
     plain_refusal,
@@ -571,7 +572,7 @@ class _Search:
         """The books that ``among`` would hand over, checked and ranked. No lock is held while the Critic is asked: a
         second search at the same moment may hand over one of them meanwhile, and it is then passed over."""
         first, others = reply.shown(among(self.state.given()), max(self.count, critic.BOOKS_CHECKED - IN_RESERVE))
-        picks = [*first, *others]
+        picks = _with_wishes_not_shown([*first, *others], reading, names)
         if not picks:
             return among
         judgement = self._ask_the_critic(self._for_the_critic(picks, reading, names, ideas))
@@ -610,6 +611,14 @@ class _Search:
             self.missing.append(
                 "What the reader rated low and marked Not for me could not be read: no book was held against it."
             )
+        unplaced = self._came(may_be_next, "unplaced")
+        if unplaced is None:
+            self.missing.append(
+                "What the reader has read of series that we have not linked could not be read: no book was left out as"
+                " a later volume, and those it wanted out are unchecked."
+            )
+        # "Nothing but thrillers" names what it wishes for in other words than the tags'.
+        shown = [entry.said for entry in [*kept, *(e for e in refusals if e.said in meant)] if _tags_tell(entry, names)]
         return CriticRequest(
             message=turn_context.get_reader_message() or self.request,
             reading=self.request,
@@ -619,8 +628,8 @@ class _Search:
             books=picks,
             taste=taste,
             new_years=_years(self.today) if reading.recent else "",
-            tags_tell={entry.said for entry in kept if entry.names_say == "all"},
-            may_be_next=self._came(may_be_next, "unplaced") or (),
+            tags_tell=set(shown),
+            may_be_next=unplaced,
         )
 
     def _read_unplaced(self, picks: Sequence[Pick]) -> Collection[UUID]:
@@ -784,6 +793,31 @@ def _two_lists(brainstorm: Brainstorm, names: CatalogNames) -> tuple[list[ToChec
     to_avoid = read_request([], brainstorm.avoid, names.dictionary).to_check
     new = [ToCheck("a new book", False, "all")] if brainstorm.recent else []
     return [*asked_for, *new], list(to_avoid)
+
+
+def _with_wishes_not_shown(picks: Sequence[Pick], reading: Brainstorm, names: CatalogNames) -> list[Pick]:
+    """The books, each with the wishes in other words ("nothing but thrillers") that its genres do not show among what is
+    not known of it. The search does not read such a wish, so it notes none of them."""
+    worded = {entry: plain_wish(entry) for entry in (*reading.asked_for, *reading.avoid) if plain_wish(entry) != entry}
+    if not worded:
+        return list(picks)
+    readings = {entry: read_request([wish], [], names.dictionary) for entry, wish in worded.items()}
+
+    def missing(book: FoundBook) -> tuple[str, ...]:
+        tags = Tags(frozenset(book.genres))
+        return tuple(entry for entry, wished in readings.items() if wished.not_known_of(tags))
+
+    return [
+        replace(pick, book=replace(pick.book, not_known=(*pick.book.not_known, *missing(pick.book)))) for pick in picks
+    ]
+
+
+def _tags_tell(entry: ToCheck, names: CatalogNames) -> bool:
+    """Whether the catalog's names can tell all of a wish, read as the wish it is."""
+    wish = plain_wish(entry.said)
+    if wish == entry.said and not entry.refused:
+        return entry.names_say == "all"
+    return all(one.names_say == "all" for one in read_request([wish], [], names.dictionary).to_check)
 
 
 def _texts(value: Any) -> list[str]:
