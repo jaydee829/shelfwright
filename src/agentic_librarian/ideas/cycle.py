@@ -59,6 +59,7 @@ from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
 from agentic_librarian.ideas.phrases import (
     ToCheck,
     idea_is_refused,
+    in_the_readers_words,
     plain_refusals,
     plainly_asks_for,
     read_request,
@@ -213,11 +214,12 @@ class _Search:
         brainstorm = self._think_up_ideas(names, profile)
         if brainstorm is None:
             message = turn_context.get_reader_message() or ""
-            for limit in self.limits:
+            limits = in_the_readers_words(self.limits, message)
+            for limit in limits:
                 if plainly_asks_for(message, limit):  # with nobody to read the message, code alone gives up nothing
                     self._hold_in_doubt(limit)
             return self._without_ideas(
-                without_ideas(avoid=self.limits),
+                without_ideas(avoid=limits),
                 names,
                 "No ideas could be thought up: these books come from a plain search of our catalog, and the web was"
                 " not asked.",
@@ -300,7 +302,7 @@ class _Search:
         one that the Analyst alone reads, out of this very message. Either way the Librarian is told.
         """
         put_back = refusals_missing(self.limits, answer.asked_for, answer.avoid)
-        avoid = [*answer.avoid, *put_back]
+        avoid = list(dict.fromkeys(in_the_readers_words([*answer.avoid, *put_back], message)))
         passed_on = set(map(refused_thing, self.limits))
         for limit in wanted_and_refused(answer.asked_for, avoid):
             if refused_thing(limit) in passed_on and plainly_asks_for(message, limit):

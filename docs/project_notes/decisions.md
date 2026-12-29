@@ -8845,8 +8845,10 @@ the refusal for a title alone, so such a book is refused, and the check counts t
   Either way the answer says so (`unsettled`), and a refusal held in doubt goes when the Librarian, who knows the chat,
   leaves it out of the next search. *Why so:* a wrong "taken back" breaks a promise, and a wrong "held" costs a second
   search. So the Analyst's word alone, or a message like "I don't mind romance", gives up nothing.
-- **What is not understood is handed on, not enforced.** "Anything but thrillers" among the refusals asks for thrillers;
-  "sequels" says nothing against a first volume. Both used to leave out the wrong books.
+- **What is not understood is handed on, not enforced.** "Sequels" says nothing against a first volume. "Anything but
+  horror" is a refusal of horror when the reader says it, and may be the opposite when a model writes it into the list
+  of what they do not want. So it is enforced only when those words stand in the reader's own message. (ADR-122 read it
+  as a refusal always.) From an earlier message it is only handed on.
 - A new book's own names are read as well as the catalog's (`own_names_show_what_is_refused`): it can bring
   "Paranormal Romance" into a catalog that did not know the name.
 
@@ -9000,6 +9002,7 @@ sources gave a new book; seconds per part; what was late or failed. No title and
   trace, and a run's measured cost would miss them; `chat_prompt_versions()` does not list the three new texts;
   `tools_expected` looks for a catalog search.
 - **Executed locally:** whole searches over a made-up world, whole turns on ADK with scripted models, the call through
-  Google's library with a fake connection, FAULTS deliberate faults. The statement for the copies ran read-only on the
+  Google's library with a fake connection, 92 deliberate faults in two rounds (twelve went unnoticed at first: eleven have a test now, and
+  one changes nothing, because a second check does the same). The statement for the copies ran read-only on the
   local catalog. **CI only:** the search on Postgres (`test_find_books_db.py`, `test_ideas_search_db.py`). No model, no
   embedding and no web request was made.

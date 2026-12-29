@@ -449,7 +449,7 @@ def test_a_new_volume_is_never_ahead_where_the_order_does_not_matter(new_book) -
 
     (seventh,) = new_book([_link(BRASS, "7")], [_stored(BRASS)], rows)
 
-    assert not seventh.ahead and refusing((seventh,)) is None
+    assert not seventh.ahead and seventh.order_matters is False and refusing((seventh,)) is None
 
 
 def test_a_series_the_owner_ruled_out_places_nothing(new_book) -> None:

@@ -91,7 +91,6 @@ ROMANCES = {"Romance", "Dark Romance"}
         ["no romance, and no horror please"],
         ["neither romance nor horror"],
         ["don't want any romance or horror"],
-        ["romance", "anything but horror"],
     ],
 )
 def test_every_thing_refused_leaves_its_books_out(request_books, avoid) -> None:

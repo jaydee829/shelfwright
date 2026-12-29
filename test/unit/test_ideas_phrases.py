@@ -14,6 +14,7 @@ from agentic_librarian.ideas.phrases import (
     Tags,
     fold,
     idea_is_refused,
+    in_the_readers_words,
     own_names_show_what_is_refused,
     plain_refusals,
     plainly_asks_for,
@@ -391,3 +392,19 @@ def test_plain_refusals_among_the_wishes() -> None:
 )
 def test_an_idea_can_be_what_the_reader_refuses(refusals, kind, tropes, refused) -> None:
     assert idea_is_refused(refusals, kind, tropes, NAMES) is refused
+
+
+@pytest.mark.parametrize(
+    ("entry", "message", "read"),
+    [
+        ("anything but horror", "I'd take anything but horror.", "horror"),
+        ("Any genre except war books", "any genre, except war books please", "war books"),
+        ("anything but horror", "Only horror!", "anything but horror"),
+        ("nothing but horror", "Nothing but horror!", "nothing but horror"),  # they want it
+        ("no books without romance", "no books without romance", "no books without romance"),
+        ("horror", "anything but horror", "horror"),
+        ("anything but", "anything but", "anything but"),
+    ],
+)
+def test_all_but_one_thing_is_a_refusal_when_the_reader_says_it(entry, message, read) -> None:
+    assert in_the_readers_words([entry], message) == [read]

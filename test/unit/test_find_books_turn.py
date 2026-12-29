@@ -247,6 +247,35 @@ def test_plain_books_that_could_not_be_checked_are_not_offered(look, monkeypatch
     assert answer["books"] == [] and answer["missing"][0].startswith("Neither ideas nor a search")
 
 
+@pytest.mark.parametrize(
+    ("message", "left"),
+    [("Anything but horror, please!", ["Tense"]), ("Only horror for me", ["Tense", "Dread"])],
+)
+def test_anything_but_refuses_the_thing_only_in_the_readers_own_words(look, message, left) -> None:
+    """In a model's list of what they do not want it may as well mean that they want nothing else."""
+    books = [vault("Tense", best=True, genres=("Thriller",)), vault("Dread", genres=("Horror",))]
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, avoid=["anything but horror"]))
+
+    answer = look(world, message=message)
+
+    assert _all(answer) == left
+    (told,) = answer["to_avoid"]
+    assert told["words"] == ("horror" if len(left) == 1 else "anything but horror")
+
+
+@pytest.mark.parametrize("analyst", [THREE, RuntimeError("down")], ids=["with ideas", "without"])
+def test_anything_but_passed_on_by_the_librarian_is_read_the_same_way(look, analyst) -> None:
+    dread = vault("Dread", genres=("Horror",))
+    world = World(Library([dread, vault("Tense")]), analyst, plain={"candidates": [{"id": str(key("Dread"))}]})
+
+    with look.turn(world, "Anything but horror, please!"):
+        first = find_books("One.", avoid=["anything but horror"])
+        second = find_books("Another.", avoid=["anything but horror"])
+
+    assert "Dread" not in _all(first) + _all(second)
+    assert [entry["words"] for entry in second["to_avoid"]] == ["horror"]
+
+
 # --- an idea that is itself refused ---------------------------------------------------------------------------------------
 
 DREAD = idea("The Unknowable", "Old Letters", "Comrades", kind="cosmic horror novel")
@@ -307,6 +336,18 @@ def test_the_readers_newest_word_takes_a_refusal_back(look, message) -> None:
 
     assert _all(answer) == ["Stolen Hearts"] and answer["to_avoid"] == [] == again["to_avoid"]
     assert "the reader asks for it in this message" in answer["unsettled"][0]
+
+
+def test_what_was_taken_back_stays_so_when_the_analyst_reads_no_wish_the_next_time(look) -> None:
+    world = _romance_world()
+
+    with look.turn(world, "Actually, a romance would be nice now"):
+        find_books("One.", avoid=["romance"])
+        world.brainstorm = THREE
+        world.library.books.append(vault("More Hearts", **ROMANCE))
+        second = find_books("Another.", avoid=["romance"])
+
+    assert _all(second) == ["More Hearts"] and second["to_avoid"] == []
 
 
 @pytest.mark.parametrize(
@@ -399,6 +440,7 @@ def test_a_search_that_has_no_time_for_an_answer_asks_nobody(look, left, asked) 
 
     assert len(world.asked) == asked and world.plain_searches == []
     assert bool(answer["books"]) is bool(asked)
+    assert ("no time left for another search" in answer.get("missing", [""])[0]) is not bool(asked)
 
 
 def test_the_web_is_not_paid_for_an_answer_that_would_come_too_late(look, lines) -> None:

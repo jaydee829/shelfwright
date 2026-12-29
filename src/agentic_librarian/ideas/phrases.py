@@ -217,11 +217,12 @@ _NOVEL = re.compile(r"(?<!non-)(?<!non )\b(novels?|fiction(al)?)\b")
 # What asks for a true story. "History" does not: it is as often a novel's subject ("a town with a dark history").
 _TRUE_KINDS = _word_set("autobiography biography essay journalism memoir nonfiction reportage")
 _SERIES = frozenset(words("series trilogy"))
-# "Anything but thrillers", standing among what the reader does NOT want, says that they want thrillers.
-_ALL_BUT = re.compile(
-    r"^\W*(?:any|every|all|no|none)\w*(?:\s+(?:other|books?|novels?|kinds?|genres?|stor(?:y|ies)|of))*"
-    r"\s+(?:but|except(?:ing)?|other than|apart from|besides|unless|without)\b"
-)
+_THINGS = r"(?:\s+(?:other|books?|novels?|kinds?|genres?|stor(?:y|ies)|of))*\s+"
+_BUT = r"(?:but|except(?:ing)?|other than|apart from|besides)\b"
+# "Anything but thrillers". A reader who says so refuses thrillers. A model that writes it into a list of what they do
+# NOT want may mean that they want nothing else.
+_ANY_BUT = re.compile(rf"^\W*(?:any|every|all)\w*{_THINGS}{_BUT}")
+_ALL_BUT = re.compile(rf"^\W*(?:any|every|all|no|none)\w*{_THINGS}(?:{_BUT}|(?:unless|without)\b)")
 
 
 class ToCheck(NamedTuple):
@@ -413,6 +414,18 @@ def refused_thing(entry: str) -> frozenset[str]:
         return frozenset({fold(text)})
     thing = _STARTS_WITH_NO.sub(" ", text)
     return frozenset(words(thing)) or frozenset({fold(thing)})
+
+
+def in_the_readers_words(avoid: Iterable[str], message: str) -> list[str]:
+    """The refusals, where "anything but horror" is "horror" if the reader's own message says it so. From a model alone
+    it may mean the opposite, and stays as it is: handed on, and not enforced."""
+
+    def read(entry: str) -> str:
+        found = _ANY_BUT.search(entry.lower())
+        said_so = found and fold(entry) in fold(message)
+        return entry[found.end() :].strip(" .!") or entry if said_so else entry
+
+    return [read(entry) for entry in avoid]
 
 
 def plain_refusals(asked_for: Iterable[str]) -> list[str]:
