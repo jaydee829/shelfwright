@@ -23,10 +23,12 @@ from google.genai import types
 from agentic_librarian.agents import gemini_helper, helpers, prompts, services
 from agentic_librarian.agents.switches import (
     AGENT_BRIEF_SETTING,
+    CYCLE_CRITIC_SETTING,
     GENRE_SEARCH_SETTING,
     IDEAS_SETTING,
     READER_PROFILE_SETTING,
     SERIES_ORDER_SETTING,
+    cycle_critic_on,
     genre_search_on,
     ideas_on,
 )
@@ -53,12 +55,18 @@ from test.unit.chat_conformance import (
     drive_turn,
 )
 from test.unit.conformance_gemini import GeminiHarness
-from test.unit.find_books_harness import SOURCE, THREE, FindBooks, World, vault, wait_for, web_book
+from test.unit.find_books_harness import SOURCE, THREE, FindBooks, Says, World, vault, wait_for, web_book
 from test.unit.ideas_harness import READER, Library, key
 from test.unit.test_adk_mesh_declarations import SNAPSHOT, capture_mesh_declarations
 
 SNAPSHOT_IDEAS = SNAPSHOT.with_name("adk_mesh_declarations_ideas.json")
-OTHERS = (READER_PROFILE_SETTING, GENRE_SEARCH_SETTING, AGENT_BRIEF_SETTING, SERIES_ORDER_SETTING)
+OTHERS = (
+    READER_PROFILE_SETTING,
+    GENRE_SEARCH_SETTING,
+    AGENT_BRIEF_SETTING,
+    SERIES_ORDER_SETTING,
+    CYCLE_CRITIC_SETTING,
+)
 EVERY_POSITION = [
     tuple(itertools.compress(OTHERS, position)) for position in itertools.product((0, 1), repeat=len(OTHERS))
 ]
@@ -106,6 +114,24 @@ def test_only_the_word_on_switches_it_on(monkeypatch, setting, expected) -> None
     if setting is not None:
         monkeypatch.setenv(IDEAS_SETTING, setting)
     assert IDEAS_SETTING == "CHAT_IDEAS" and ideas_on() is expected
+
+
+@pytest.mark.parametrize("critic", [None, "", "true", " ON "])
+@pytest.mark.parametrize("ideas", [None, "on"])
+def test_the_critic_is_a_step_only_with_the_ideas(monkeypatch, ideas, critic) -> None:
+    for setting, value in ((IDEAS_SETTING, ideas), (CYCLE_CRITIC_SETTING, critic)):
+        if value is not None:
+            monkeypatch.setenv(setting, value)
+
+    assert CYCLE_CRITIC_SETTING == "CHAT_CYCLE_CRITIC" and cycle_critic_on() is (ideas == "on" and critic == " ON ")
+    if ideas is None:
+        assert agent_tools() is AGENT_TOOLS and agent_tools(ideas=False, cycle_critic=True) is AGENT_TOOLS
+
+
+def test_the_critics_switch_alone_changes_nothing_the_agents_are_built_with(monkeypatch, mesh) -> None:
+    monkeypatch.setenv(CYCLE_CRITIC_SETTING, "on")
+
+    assert capture_mesh_declarations() == json.loads(SNAPSHOT.read_text(encoding="utf-8"))
 
 
 def test_off_a_turn_keeps_nothing_of_it_and_reads_nothing_more(monkeypatch, mesh) -> None:
@@ -157,11 +183,13 @@ def test_the_registry_is_the_mesh_whatever_the_other_switches_say(monkeypatch, o
             assert (ours.name, ours.description) == (theirs.name, theirs.description)
             assert [p.name for p in ours.parameters] == [p.name for p in theirs.parameters]
     librarian = [spec.name for spec in registry["Librarian"]]
-    assert librarian[:3] == ["find_books", "Explorer", "Critic"]
+    a_step = CYCLE_CRITIC_SETTING in others
+    assert librarian[:2] == ["find_books", "Explorer"] and librarian.count("Critic") == (0 if a_step else 1)
     assert not {"Analyst", "get_recommendation_candidates"} & set(librarian)
     assert registry["Librarian"][0] == FunctionToolSpec(find_books)
     assert agents["Librarian"].tools[0].func.__wrapped__ is find_books
-    assert agents["Librarian"].instruction == prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
+    text = prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION if a_step else prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
+    assert agents["Librarian"].instruction == text
     assert agents["Critic"].instruction == prompts.CRITIC_INSTRUCTION
     presenting = next(tool for tool in agents["Librarian"].tools if tool.name == "present_recommendations")
     assert ("later_volume" in presenting.description) is (SERIES_ORDER_SETTING in others)
@@ -180,6 +208,22 @@ def test_on_only_the_librarian_differs_and_its_declaration_is_the_pinned_one(on)
     assert entry["tools"][1:] == kept
     given = entry["tools"][0]["declaration"]["parameters_json_schema"]
     assert set(given["properties"]) == {"request", "count", "avoid", "rereads"} and given["required"] == ["request"]
+
+
+def test_with_the_critic_as_a_step_the_librarian_loses_that_tool_and_nothing_else(monkeypatch, on) -> None:
+    before = capture_mesh_declarations()
+    monkeypatch.setenv(CYCLE_CRITIC_SETTING, "on")
+
+    after = capture_mesh_declarations()
+
+    assert {name for name in after if after[name] != before[name]} == {"Librarian"}
+    text = prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION
+    assert after["Librarian"] == {
+        **before["Librarian"],
+        "tools": [tool for tool in before["Librarian"]["tools"] if tool["name"] != "Critic"],
+        "instruction_sha256": hashlib.sha256(text.encode()).hexdigest(),
+    }
+    assert len(after["Librarian"]["tools"]) == len(before["Librarian"]["tools"]) - 1
 
 
 def test_genre_search_has_no_effect_then(monkeypatch, on) -> None:
@@ -257,6 +301,21 @@ def test_the_screen_hears_the_steps_on_the_event_loop_and_in_order(mesh, on, wor
         ("tool", "Explorer", True),
         ("tool", "enrich_and_persist_work", True),
     ]
+
+
+def test_with_the_critic_as_a_step_a_turn_has_its_books_checked(monkeypatch, mesh, on, world) -> None:
+    monkeypatch.setenv(CYCLE_CRITIC_SETTING, "on")
+    world.critic = Says(out={"Vault": ("refused", "R1")})
+    mesh.script("Librarian", [LOOK, DONE])
+
+    outcome = asyncio.run(_drive(mesh))
+
+    assert (outcome.error, outcome.reply) == (None, REPLY)
+    told = _told(mesh)
+    assert [(book["title"], book["why_it_suits"]) for book in told["books"]] == [("Walls", "Walls is one for you.")]
+    assert told["left_out"] == {"the Critic: has something they want to avoid": 1}
+    (request,) = world.requests_to("Critic")
+    assert f'READER\'S MESSAGE\n"{MESSAGE}"' in request.text and "R1. romance" in request.text
 
 
 def test_the_search_hears_of_the_books_offered_before(monkeypatch, mesh, on, world) -> None:

@@ -9,6 +9,7 @@ thread: a thread that asks a model, the web or a source may hold none.
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from collections import Counter
@@ -29,10 +30,13 @@ from agentic_librarian.enrichment import two_phase
 from agentic_librarian.ideas import cycle, finds
 from agentic_librarian.ideas import names as catalog_names
 from agentic_librarian.ideas.answer import Brainstorm
+from agentic_librarian.ideas.critic import Judged, Taste, Verdicts
 from agentic_librarian.ideas.cycle import Limits
 from agentic_librarian.ideas.turn_state import TurnState
 from agentic_librarian.ideas.web import WebBook, WebFinds
 from agentic_librarian.mcp import server
+from agentic_librarian.reader_profile.ranking import Catalog, ProfileInputs
+from agentic_librarian.reader_profile.record import ReaderRecord
 from test.unit.ideas_harness import READER, TODAY, Book, Library, _install, _Session, brainstorm, idea, key
 
 HEIST, CREW, MASK, WAR = "The Heist / Long Con", "Assembling the Crew", "The Masquerade", "War"
@@ -76,6 +80,47 @@ def web_book(
     return WebBook(title=title, author=author, year=year, pages_say=says)
 
 
+NO_TASTE = Taste(ReaderRecord(ProfileInputs([], [], Catalog({}, 0), {}, {}, (), ())))
+
+
+def told_books(text: str) -> dict[str, str]:
+    """{title: number} of the books that the Critic was told of."""
+    return {title: label for label, title in re.findall(r'^(B\d+)\. "(.+?)" by ', text, re.MULTILINE)}
+
+
+@dataclass
+class Says:
+    """What the made-up Critic answers, by title. It keeps what is not named, and ranks in the order it was told.
+
+    Attributes:
+        out: {title: (reason, entry)} of the books it wants out.
+        best_first: The titles it ranks first.
+        silent_on: The titles it does not mention.
+    """
+
+    out: dict[str, tuple[str, str]] = field(default_factory=dict)
+    best_first: tuple[str, ...] = ()
+    silent_on: tuple[str, ...] = ()
+
+    def answer(self, text: str) -> Verdicts:
+        """Its answer to one request."""
+        told = {title: label for title, label in told_books(text).items() if title not in self.silent_on}
+        ranked = [title for title in (*self.best_first, *told) if title in told and title not in self.out]
+        return Verdicts(
+            books=[
+                Judged(
+                    book=label,
+                    check="Its facts.",
+                    leave_out=self.out.get(title, ("no", ""))[0],
+                    entry=self.out.get(title, ("no", ""))[1],
+                    why_it_suits="" if title in self.out else f"{title} is one for you.",
+                )
+                for title, label in told.items()
+            ],
+            best_first=[told[title] for title in dict.fromkeys(ranked)],
+        )
+
+
 @dataclass
 class World:
     """What there is, and what was done with it.
@@ -87,7 +132,9 @@ class World:
         sources: What the book sources know of titles the catalog lacks: a row, or an exception.
         profile: What the profile's tool returns.
         plain: What today's search of the catalog returns.
-        before: Called with ("analyst" | "web" | "sources" | "session" | "stored", detail) before that is answered;
+        critic: What the Critic answers; an exception or a `HelperAnswer` for one that fails.
+        taste: What the reader's own record says to the Critic, or an exception.
+        before: Called with ("analyst" | "critic" | "web" | "sources" | "session" | "stored", detail) before that is answered;
             it may wait. "stored" is while a book is being written: too late to stop it.
         asked: Every request to a helper, in order.
         looked_up: The titles the sources were asked for.
@@ -104,6 +151,8 @@ class World:
     sources: dict[str, Any] = field(default_factory=dict)
     profile: Any = field(default_factory=lambda: dict(PROFILE))
     plain: Any = field(default_factory=lambda: {"candidates": []})
+    critic: Says | BaseException | HelperAnswer = field(default_factory=Says)
+    taste: Taste | BaseException = NO_TASTE
     before: Callable[[str, str], None] = lambda what, detail: None
     asked: list[HelperRequest] = field(default_factory=list)
     looked_up: list[str] = field(default_factory=list)
@@ -126,6 +175,9 @@ class World:
         if request.helper == "Analyst":
             self.before("analyst", "")
             return self._answer(self.brainstorm)
+        if request.helper == "Critic":
+            self.before("critic", "")
+            return self._answer(self.critic.answer(request.text) if isinstance(self.critic, Says) else self.critic)
         kind = next(line for line in request.text.splitlines() if line.startswith("Kind of book: ")).split(": ", 1)[1]
         self.before("web", kind)
         came = self.web.get(kind, [])
@@ -230,13 +282,14 @@ class FindBooks:
         patch = self._monkeypatch.setattr
         _install(self._monkeypatch, world.library)
         patch(helpers, "_registered", lambda _provider: world.run)
-        for module in ("analyst", "web"):
+        for module in ("analyst", "web", "critic"):
             patch(f"agentic_librarian.ideas.{module}.ask", world.noted_ask)
         patch(catalog_names, "for_turn", world.library.names)
         patch(server, "db_manager", world)
         patch(server, "get_reader_profile", lambda: self._raised(world.profile))
         patch(server, "enqueue_enrichment", lambda work_id, user_id: world.queued.append(work_id))
         patch(cycle, "curate_candidates", world.plain_search)
+        patch(cycle.critic, "read_taste", lambda _session, _user_id: self._raised(world.taste))
         patch(two_phase, "db_manager", world)
         patch(two_phase, "create_fast_scout_manager", lambda: None)
         patch(two_phase, "find_existing_work", world.find_existing)

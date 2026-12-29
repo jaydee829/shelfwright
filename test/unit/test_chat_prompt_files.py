@@ -90,6 +90,9 @@ def test_the_public_names_are_the_current_renderings():
     assert prompts.render_librarian("adk", ideas=True) == prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
     # Genre search has no effect then, so it cannot choose the text either.
     assert prompts.render_librarian("adk", ideas=True, genre_search=True) == prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
+    with_critic = prompts.render_librarian("adk", ideas=True, cycle_critic=True)
+    assert with_critic == prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION
+    assert prompts.render_librarian("adk", cycle_critic=True) == prompts.ADK_LIBRARIAN_INSTRUCTION
 
 
 def test_librarian_version_2_differs_from_version_1_only_in_the_because_title_rule():
@@ -405,6 +408,33 @@ def test_the_librarian_that_finds_books_with_one_tool_is_told_no_step_that_code_
     assert _UNFILLED.search(ideas) is None and "{" not in ideas
 
 
+# --- the Librarian of the search that checks its books itself (GH #360) ----------------------------------------
+
+
+def test_the_librarian_whose_books_are_checked_has_a_shorter_text_that_differs_only_where_the_critic_was():
+    """Change `librarian_ideas.md` and this fails until `librarian_ideas_critic.md` follows."""
+    store = PromptStore(CHAT_PACKAGE)
+    before, after = (_words(store.load(name).body) for name in ("librarian_ideas", "librarian_ideas_critic"))
+    pasted = " or the {critic}'s full answer into it"
+    assert before.count(pasted) == 1
+    before = before.replace(pasted, " into it")
+
+    parts = ("- CHECK 'asked_for' AND", "- 'shares_with_idea' is why", "- Present all the", 'Never drop a "stretch"')
+    head, rest = before.split(parts[0])
+    new_head, new_rest = after.split("- The app has held each book")
+    assert new_head == head
+    assert (
+        new_rest[new_rest.index(parts[1]) : new_rest.index(parts[2])]
+        == rest[rest.index(parts[1]) : rest.index(parts[2])]
+    )
+    critics = rest[rest.index("- {delegate} '{critic}'") : rest.index("SERIES: when you")]
+    assert new_rest[new_rest.index(parts[3]) :] == rest[rest.index(parts[3]) :].replace(critics, "")
+
+    with_critic, without = prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION, prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
+    assert len(with_critic) < len(without) and "Critic" not in with_critic and "Critic" in without
+    assert _UNFILLED.search(with_critic) is None and "{" not in with_critic
+
+
 # --- one Librarian file, two renderings ---------------------------------------------------------------
 
 
@@ -611,12 +641,14 @@ def test_every_chat_prompt_file_loads_through_importlib_resources():
         "analyst_profile_genres",
         "critic",
         "critic_genres",
+        "critic_ideas",
         "critic_verdict",
         "explorer",
         "explorer_ideas",
         "librarian",
         "librarian_genres",
         "librarian_ideas",
+        "librarian_ideas_critic",
     ]
     store = PromptStore(CHAT_PACKAGE)
     assert list(store.names()) == on_disk
