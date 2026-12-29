@@ -436,7 +436,7 @@ Tags that a check goes by, so do not use them for anything else:
 **The other counts:**
 
 - `ideas_beyond_profile`: an idea holds a story element that the reader's profile does not, a stretch two. Without
-  the switch the Analyst's one list counts as one idea. A search that no idea came to is a fail.
+  the switch the Analyst's one list counts as one idea. An Analyst that was asked and gave no idea is a fail, on either side.
 - `books_fit_their_idea`: of the presented books with our analysis, those with two of the elements they were looked for
   with. Read it with the row above: one odd element passes that one, and then no book fits.
 - `books_matched_by_the_search`: the same books by the search's own rule, which also takes one element and the kind of

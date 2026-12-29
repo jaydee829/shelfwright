@@ -112,6 +112,7 @@ _RATES = (
     "critic_genres_to_search",
     "candidates_in_wanted_genres",
     "books_fit_their_idea",
+    "books_matched_by_the_search",
     "new_books_are_new",
     "critic_look_ups_found",
     "web_asked",

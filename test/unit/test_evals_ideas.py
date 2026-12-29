@@ -507,6 +507,9 @@ def test_no_profile_no_open_request_or_no_analyst_is_no_verdict() -> None:
     # three would stand at 100% (review of PR #367).
     empty = scorers.ideas_beyond_profile(with_profile(step(1, tool_calls=(search(ideas=()),))), OPEN)
     assert empty.value is False and "no idea" in empty.rationale
+    # On the other side as well: an Analyst whose answer was thrown away gave no idea.
+    failed = replace(call("Analyst"), result={"error": "the answer did not fit its form"})
+    assert scorers.ideas_beyond_profile(with_profile(step(1, tool_calls=(failed,))), OPEN).value is False
     second = with_profile(step(1, tool_calls=(search(ideas=()), search())))
     assert scorers.ideas_beyond_profile(second, OPEN).value is True
 

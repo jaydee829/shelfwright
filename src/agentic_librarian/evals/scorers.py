@@ -1784,8 +1784,9 @@ def ideas_beyond_profile(record: CaseRecord, case: Case) -> Score:
 
     Returns:
         Pass, fail, or None when the case is no open request, the profile holds no story element or
-        could not be read, or no Analyst was asked. **A search that no idea came to is a fail:** left out, a
-        side whose Analyst fails most of the time would be judged by the times it did not.
+        could not be read, or no Analyst was asked. **An Analyst that was asked and gave no idea is a fail,**
+        with ``CHAT_IDEAS`` and without: left out, a side whose Analyst fails most of the time would be judged by
+        the times it did not.
     """
     step, why = _first_message(record, case, OPEN_REQUEST_TAG)
     if step is None:
@@ -1799,10 +1800,10 @@ def ideas_beyond_profile(record: CaseRecord, case: Case) -> Score:
         for idea in search.ideas
     ]
     ideas += [(1, _entries(c.result.get("tropes"))) for c in step.tool_calls if _analyst_answered(c)]
-    if not ideas and idea_searches(step):
-        return Score(False, f"step {step.index}: no idea came to the search for books")
     if not ideas:
-        return Score(None, f"step {step.index}: no Analyst answered")
+        if idea_searches(step) or any(c.name == ANALYST_AGENT for c in step.tool_calls):
+            return Score(False, f"step {step.index}: the Analyst was asked, and no idea came of it")
+        return Score(None, f"step {step.index}: no Analyst was asked")
     far = sum(len({folded(name) for name in names} - known) >= wanted for wanted, names in ideas)
     return Score(far > 0, f"step {step.index}: {far} of {_count(len(ideas), 'idea')} beyond the profile")
 
@@ -1894,9 +1895,12 @@ def books_matched_by_the_search(record: CaseRecord, case: Case) -> Score:
     Returns:
         A float in [0, 1], or None without a search by ideas or a presented book with our analysis.
     """
-    matched = judged = unanalysed = 0
+    matched = judged = unanalysed = skipped = 0
     for _, step, expect in _message_steps(record, case):
-        if not _recommends(expect) or step is None or _unusable(step, case.reader):
+        if not _recommends(expect):
+            continue
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
             continue
         searches = [search for search in idea_searches(step) if search.ideas]
         if not searches:
@@ -1911,6 +1915,7 @@ def books_matched_by_the_search(record: CaseRecord, case: Case) -> Score:
             judged += 1
             matched += pick.work_id in ours or any(len(has & e) >= ELEMENTS_THAT_FIT for e in wanted(pick))
     note = f"; {_count(unanalysed, 'book')} without our analysis left out" if unanalysed else ""
+    note += _left_out(skipped)
     if not judged:
         return Score(None, "no presented book came from a search by ideas and has our analysis" + note)
     return Score(matched / judged, f"{matched} of {_count(judged, 'book')} are the search's own good matches{note}")

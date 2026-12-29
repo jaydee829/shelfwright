@@ -206,6 +206,9 @@ def test_a_search_that_somebody_else_logs_is_not_the_helpers(table) -> None:
     def run(_request: Any) -> HelperAnswer:
         table.add(Usage(model=MODEL, input_tokens=10, output_tokens=1))
         table.flush()
+        beside = threading.Thread(target=log, args=(9,))  # a scout of another case, meanwhile
+        beside.start()
+        beside.join()
         log(4)
         return HelperAnswer(problem="cut_off")
 

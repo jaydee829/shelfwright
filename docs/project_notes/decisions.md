@@ -9229,8 +9229,8 @@ Numbering: ADR-123 is the highest on main; 124 belongs to an open PR.
   did (the web asked, named, dropped and why; each look-up; finds that were paid for and not told, which should be none;
   refusals put back; ideas dropped; parts late or failed; seconds per part) has no
   counterpart without the switch, so it is a section of the report and of each side of a comparison, not a row.
-- **A search that no idea came to fails `ideas_beyond_profile`.** Left out, a side whose Analyst answers one time in three
-  would be judged by that one.
+- **An Analyst that was asked and gave no idea fails `ideas_beyond_profile`, on either side.** Left out, a side whose
+  Analyst answers one time in three would be judged by that one.
 - **Two rules for a book that fits its idea, side by side.** `books_fit_their_idea` wants two of the idea's story elements, as
   the design does. The search itself also takes one element and the kind of book (ADR-122), and
   `books_matched_by_the_search` counts by that. Of the 58 books it took in the trial 20 had two elements (34%). So
