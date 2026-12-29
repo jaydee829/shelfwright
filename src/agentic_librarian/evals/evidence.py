@@ -7,8 +7,8 @@ adds a span to a finished trace, so the evidence is written while the case runs:
 (``rubrics.JudgeInput`` as plain JSON, from ``rubrics.prepare_judge_call``: the judge pass's
 own rule and builder), and three Markdown texts that one experiment custom view
 (``custom_view``) shows: the questions asked about the case, the reader's profile, and the
-conversation with every presented book's stored genres, tropes and style tags and the case
-notes. The view binds only to that span: no assessment, so no verdict, is ever on it.
+conversation with every presented book's stored genres, tropes, style tags and description and the
+case notes. The view binds only to that span: no assessment, so no verdict, is ever on it.
 
 Run time and judge time read the same things except where named here. The case and the record
 are the ones the judge reads back from the trace (the ``case`` expectation and the root span's
@@ -53,11 +53,12 @@ logger = logging.getLogger(__name__)
 
 EVIDENCE_SPAN = "review_evidence"
 # Raised with any change to what the span holds or how its Markdown reads. 2: the Markdown
-# names the questions in plain words (1 named them judge.<rubric>).
-EVIDENCE_FORMAT = 2
-# The formats whose ``rubrics.<name>.input`` is ``input_to_dict``'s JSON: only the Markdown
-# differs between them, so ``matches_judge`` reads them all.
-_INPUT_FORMATS = frozenset({1, 2})
+# names the questions in plain words (1 named them judge.<rubric>). 3: a book can carry its
+# description.
+EVIDENCE_FORMAT = 3
+# The formats whose ``rubrics.<name>.input`` ``input_from_dict`` reads. In 1 and 2 no book has a
+# description, which is also what a rubric that does not ask for one is given now.
+_INPUT_FORMATS = frozenset({1, 2, 3})
 UNAVAILABLE = "unavailable"
 
 CUSTOM_VIEW_ID = "shelfwright-judge-evidence"
@@ -81,7 +82,12 @@ _NOT_ASKED = {
     "not_checkable": "not asked: every step it is about errored or never ran",
     UNAVAILABLE: "the evidence for this question could not be saved when the case ran, so it is not on this page",
 }
-_NEEDS = {"reader_profile": "the reader's profile", "picks": "the books presented", "note": "the case notes"}
+_NEEDS = {
+    "reader_profile": "the reader's profile",
+    "picks": "the books presented",
+    "description": "the books' descriptions",
+    "note": "the case notes",
+}
 
 
 # --- the judge's input as plain JSON ----------------------------------------------------------
@@ -114,6 +120,7 @@ def _pick_from(raw: Mapping[str, Any]) -> JudgePick:
         reasons=raw["reasons"],
         because_tropes=_strings(raw["because_tropes"]),
         because_title=raw["because_title"],
+        description=raw.get("description"),
     )
 
 
@@ -281,12 +288,13 @@ def _step_markdown(number: int, asked: Mapping[str, tuple[Rubric, JudgeInput]]) 
     ]
     every = list(asked)
     with_picks = [name for name, (rubric, _) in asked.items() if "picks" in rubric.needs]
+    described = [name for name in with_picks if "description" in asked[name][0].needs]
     if with_picks:
-        picks: tuple[JudgePick, ...] = steps[with_picks[0]].picks
+        picks: tuple[JudgePick, ...] = steps[(described or with_picks)[0]].picks
         if picks:
             lines += ["", f"**Books presented, in the order shown**{_only(with_picks, every)}:", ""]
             for position, pick in enumerate(picks, start=1):
-                lines += _view_pick(position, pick)
+                lines += _view_pick(position, pick, described=f"{_only(described, with_picks)}:" if described else None)
         else:
             lines += ["", f"**Books presented:** none{_only(with_picks, every)}"]
     with_note = [name for name, s in steps.items() if s.judge_note]
@@ -428,7 +436,8 @@ def custom_view() -> dict[str, Any]:
         "label": "What the judge is given, without its answers",
         "instruction": (
             "Shows what the judge is given: the questions asked, the reader's profile and the conversation with each"
-            " book's stored genres, tropes and style tags and the case notes. Never shows the judge's answers."
+            " book's stored genres, tropes, style tags and description and the case notes. Never shows the judge's"
+            " answers."
         ),
         "template": [{"version": A2UI_VERSION, "updateComponents": {"surfaceId": "main", "components": components}}],
         "createdAtMs": CUSTOM_VIEW_CREATED_AT_MS,

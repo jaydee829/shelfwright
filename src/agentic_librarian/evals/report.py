@@ -43,6 +43,7 @@ from agentic_librarian.evals.rubrics import applies_to_case
 from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 from agentic_librarian.evals.verdicts import (
     FEEDBACK_PREFIX,
+    RETIRED,
     JudgeContext,
     label_is_stale,
     label_value,
@@ -556,7 +557,13 @@ def _judge_warnings(repeats: Sequence[RepeatResult]) -> list[str]:
             f"run(s) {', '.join(unread)} carry judge verdicts, but the rubric files could not be loaded, so their"
             " version cannot be checked; the judge columns are left out"
         )
-    counted = sum(len(result.uncounted_judges) for r in repeats if not r.judges_unavailable for result in r.cases)
+    uncounted = [name for r in repeats if not r.judges_unavailable for c in r.cases for name in c.uncounted_judges]
+    retired = Counter(name for name in uncounted if name in RETIRED)
+    warnings += [
+        f"{count} verdicts of {name} are on these traces and are not shown: {RETIRED[name]}"
+        for name, count in sorted(retired.items())
+    ]
+    counted = len(uncounted) - retired.total()
     if counted:
         warnings.append(
             f"{counted} judge feedbacks were not counted: written under another rubric version, rubric file or"

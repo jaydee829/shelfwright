@@ -12,6 +12,13 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-28 - GH #193: judge and label clean-up
+- **Status**: In review (branch `feat/193-judge-clean-up`). Nothing for readers changes, and no judge call was made.
+- **Description**: The preference queue and the judge question `customized` are gone; `stays_on_task` counts as checked
+  on seven answers; `justification_supported` has a second version that also sees the book's description (ADR-126).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+- **Notes**: The owner labels about 13 conversations for the new version, after the comparison of slice 1 (#347).
+
 ### 2026-12-28 - GH #300: the refusal of later volumes can be measured (the eval's side of ADR-118)
 - **Status**: In review (branch `feat/300-measure-series-order`). The switch stays off in production. No run has
   been made or paid for; it needs a new catalog snapshot first, and the owner's go-ahead for both.

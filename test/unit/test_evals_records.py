@@ -607,6 +607,16 @@ def test_a_pick_stored_before_the_reread_mark_existed_loads_as_unknown() -> None
     assert loaded.steps[0].picks[0].title == "Brass Meridian"
 
 
+def test_a_picks_description_round_trips_and_is_unknown_in_an_older_record() -> None:
+    """ "" says that the catalog has none; None that nobody looked (GH #193)."""
+    for description in ("A village, a body.", ""):
+        record = CaseRecord(case_id="c", reader="cosy", steps=(_picked_step(_a_pick(description=description)),))
+        stored = json.loads(json.dumps(record.to_dict()))
+        assert CaseRecord.from_dict(stored).steps[0].picks[0].description == description
+        del stored["steps"][0]["picks"][0]["description"]
+        assert CaseRecord.from_dict(stored).steps[0].picks[0].description is None
+
+
 def test_a_record_stored_by_main_with_the_reread_mark_but_none_of_this_branchs_fields_loads() -> None:
     # Main's records carry reread_marked but no authors, formats, call timing, interaction ids,
     # history authors or hold-out truth; neither shape may be read as damaged.

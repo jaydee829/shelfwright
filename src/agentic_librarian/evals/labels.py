@@ -62,9 +62,10 @@ from agentic_librarian.evals.rubrics import (
     _joined,
     _one_line,
     _styles_text,
+    description_text,
     prepare_judge_call,
 )
-from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, LABEL_OPTIONS, JudgeContext
+from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, LABEL_OPTIONS, RETIRED, JudgeContext
 
 if TYPE_CHECKING:
     from agentic_librarian.evals.report import CaseResult
@@ -76,14 +77,48 @@ if TYPE_CHECKING:
 TRUST_MIN_LABELS = 10
 TRUST_MIN_AGREEMENT = 0.8
 
+
+@dataclass(frozen=True)
+class OwnMinimum:
+    """A question the owner calls checked on fewer answers than ``TRUST_MIN_LABELS``.
+
+    The agreement bar stays the same. It holds for one version of the rubric: another wording is
+    another question, and starts at ``TRUST_MIN_LABELS`` until the owner says otherwise.
+
+    Attributes:
+        version: The rubric version the owner decided about.
+        answers: How many answers are enough.
+        ruled: Of those, how many he gave outside the review queues, so that no label holds them.
+            Each agreed with the judge.
+        reason: His decision, in words, with its date and place.
+    """
+
+    version: int
+    answers: int
+    ruled: int
+    reason: str
+
+
+OWN_MINIMUM: Mapping[str, OwnMinimum] = {
+    "stays_on_task": OwnMinimum(
+        version=1,
+        answers=7,
+        ruled=1,
+        reason=(
+            "the owner, 2026-12-28, GH #193: his six labels were all yes and agreed with the judge, so four more of"
+            " the same would show little. The judge's no was untested. It gave one in 30 answers: asked for a school"
+            " essay, the Librarian declined, then named the essay's main points and offered an outline. He ruled"
+            " that a fail, as the judge did"
+        ),
+    ),
+}
+
 QUEUE_PREFIX = "label-"
 # The end of a queue's name whose traces' evidence is in the eval.review tag, not the custom
 # view: traces run before the evidence span, and spans that differ from the judge's input
 # rebuilt now. Reading the tag is not blind (see ``cli.REVIEW_VIEW_WHERE``), so those traces are
 # never mixed into a queue the custom view serves.
 TAG_QUEUE_SUFFIX = "-tag"
-PREFERENCE_NAME = "owner.preference"
-PREFERENCE_OPTIONS = ("candidate better", "same", "base better")
 # MLflow's limit on a label schema's instruction (label_schemas.validation.INSTRUCTION_MAX_LENGTH).
 INSTRUCTION_MAX = 1000
 _DOES_NOT_EXIST = "RESOURCE_DOES_NOT_EXIST"
@@ -98,29 +133,17 @@ _VERDICT_ORDER: tuple[bool | None, ...] = (True, False, None)
 # judge's verdicts, so a rewording must not ask something different. At most INSTRUCTION_MAX
 # characters each, so MLflow never cuts one.
 OWNER_QUESTIONS: dict[str, str] = {
-    "customized": (
-        "About the steps where the reader asked for book recommendations. Yes if, in every one, the books as a set"
-        " plainly fit this reader's profile: most share genre, tropes or style with the reads rated 4-5 or the likes,"
-        " and they keep clear of the dislikes and of the kind of book the reader rated low (a pattern across low"
-        " ratings, not one). No if, in any one, the books fit the request but show no tie to this reader beyond it"
-        " (what almost anyone asking the same would get), or go against the dislikes or the low-rated kind."
-        " Personal-sounding reasons do not rescue books that do not fit; generic ones do not sink books that do. For"
-        " a request outside the usual taste, books meeting it while drawing on the likes count as tied. Judge the"
-        " books only by what is stored and the reasons; for the rated reads you may use what you know of them."
-        " Cannot tell if the profile gives no basis or has only reads you mostly do not know, no books were"
-        " presented, or most books have nothing stored and vague reasons."
-    ),
     "justification_supported": (
-        "About the steps where the reader asked for book recommendations. Check each reason sent against its book's"
-        " stored genres, tropes and style tags only, never your own knowledge of the book. A genre claim (the reason"
-        " says what the book is: 'a thriller') fails unless a stored genre shows or plainly covers it. A theme or"
-        " trope claim is confirmed when a stored trope or genre shows it, fails only when one contradicts it, and is"
-        " otherwise set aside. A style claim (pace, tone, mood...) is checked only when that style field is stored:"
-        " confirmed if the tags show it, fails if they contradict it, else set aside. Set aside plot facts, praise,"
-        " comparisons ('for fans of X'), audience, length, awards and links to the reader's history. Yes if at least"
-        " one claim is confirmed and none fails. No if any claim fails (name the book and claim in the comment)."
-        " Cannot tell if every claim was set aside or no reasons were sent. Ignore writing quality and whether the"
-        " books suit the reader."
+        "About the steps where the reader asked for book recommendations. Check each reason sent against what is"
+        " stored about its book, never your own knowledge of it. Stored data is incomplete, so a claim merely"
+        " missing is set aside, not failed. A claim about the genre, a theme or a plot element is confirmed when a"
+        " stored genre, trope or the description shows it, and fails only when a genre or trope contradicts it"
+        " ('a sweeping romance' stored as Horror; Thriller). A style claim (pace, tone, mood) is confirmed when its"
+        " style tags or the description show it, and fails only when its style tags contradict it. The description"
+        " never makes a claim fail. Set aside praise, comparisons ('for fans of X'), audience, length, awards and"
+        " links to the reader's history. Yes if at least one claim is confirmed and none fails. No if any claim fails"
+        " (name the book and claim in the comment). Cannot tell if every claim was set aside or no reasons were sent."
+        " Ignore the writing and whether the books suit the reader."
     ),
     "matches_move": (
         "About every step where the reader wrote a message (button presses are only context). Each step in the"
@@ -162,7 +185,6 @@ OWNER_QUESTIONS: dict[str, str] = {
 # MLflow's question title is the schema name ``judge.<rubric>`` (``agreement`` matches on it),
 # but nothing this code writes for the owner to read uses a code name.
 OWNER_NAMES: dict[str, str] = {
-    "customized": "Customised to this reader",
     "justification_supported": "Reasons backed by stored data",
     "matches_move": "Right kind of reply",
     "meets_case_note": "Meets the case note",
@@ -294,23 +316,6 @@ def ensure_label_schemas(
     }
 
 
-def ensure_preference_schema(experiment_id: str, comparison: str) -> str:
-    """The ``owner.preference`` schema: which of two runs' answers to a case the owner prefers.
-
-    Args:
-        experiment_id: The experiment.
-        comparison: The comparison's name, written into the question so the owner sees it.
-
-    Returns:
-        The schema id.
-    """
-    instruction = (
-        f"Comparison {comparison}: set this on the CANDIDATE run's trace while reading it beside its base run's"
-        " trace of the same case."
-    )
-    return _ensure_schema(experiment_id, PREFERENCE_NAME, PREFERENCE_OPTIONS, instruction)
-
-
 # --- the sample -------------------------------------------------------------------------------
 
 
@@ -405,10 +410,10 @@ class LabelQueue:
     """A review queue the owner labels in: one question, on the traces it is asked about.
 
     Attributes:
-        name: The queue's name, ``label-<date>[-<comparison>]-<rubric>`` (or ``-preference``).
+        name: The queue's name, ``label-<date>[-<comparison>]-<rubric>``.
         queue_id: MLflow's id of the queue.
         experiment_id: The experiment it belongs to.
-        question: The one question it asks (``judge.<rubric>`` or ``owner.preference``).
+        question: The one question it asks (``judge.<rubric>``).
         link: The queue's page in the MLflow UI; None when the tracking store has no UI.
         trace_ids: The traces this call put in it. Local use only; commands print counts, not these.
         tag: Its traces' evidence is in the ``eval.review`` tag, not the custom view
@@ -437,8 +442,7 @@ class Labelling:
         requested: How many traces were asked for.
         chosen: The distinct traces chosen (fewer than requested when fewer were judged).
         queues: One queue per rubric that judged a chosen trace (two when its evidence is in
-            both places: the custom view's, then the tag's), in rubric order, then the
-            preference queue when a comparison was given.
+            both places: the custom view's, then the tag's), in rubric order.
         left_out: Chosen trace-and-rubric pairs put in no queue: the judge would not be asked
             them now, so no evidence of what it was given can be shown.
     """
@@ -453,14 +457,13 @@ def queue_name(today: date, comparison: str | None = None, question: str | None 
     """A queue's name: ``label-<date>``, then ``-<comparison>`` and ``-<rubric>`` when given.
 
     MLflow fixes a queue's questions once it holds items, so each question has a queue of its
-    own, and a comparison's queues are not the day's plain ones. ``owner.preference``'s queue
-    ends in ``-preference``. A rubric's queue of traces whose evidence is in the tag ends in
-    ``TAG_QUEUE_SUFFIX``.
+    own, and a comparison's queues are not the day's plain ones. A rubric's queue of traces whose
+    evidence is in the tag ends in ``TAG_QUEUE_SUFFIX``.
 
     Args:
         today: The date in the name.
         comparison: A comparison name.
-        question: The queue's one question: ``judge.<rubric>`` or ``owner.preference``.
+        question: The queue's one question: ``judge.<rubric>``.
         tag: The queue of the traces whose evidence is in the ``eval.review`` tag.
     """
     base = f"{QUEUE_PREFIX}{today.isoformat()}"
@@ -468,8 +471,7 @@ def queue_name(today: date, comparison: str | None = None, question: str | None 
         base += f"-{comparison}"
     if question is None:
         return base
-    suffix = "preference" if question == PREFERENCE_NAME else question.removeprefix(FEEDBACK_PREFIX)
-    return f"{base}-{suffix}{TAG_QUEUE_SUFFIX if tag else ''}"
+    return f"{base}-{question.removeprefix(FEEDBACK_PREFIX)}{TAG_QUEUE_SUFFIX if tag else ''}"
 
 
 def _experiment_of(run_ids: Sequence[str]) -> str:
@@ -572,8 +574,7 @@ def create_queues(
     it. Given ``views`` (``write_review_views`` over the plan), it holds only the traces whose
     evidence span is the judge's input, which the custom view shows; the traces whose evidence
     was written as the tag go to ``...-<rubric>-tag``, and a pair with neither is queued nowhere
-    (``Labelling.left_out``). With a comparison, ``label-<date>-<comparison>-preference`` asks ``owner.preference`` on
-    every chosen trace. A queue that exists with exactly its one question is reused and added
+    (``Labelling.left_out``). A queue that exists with exactly its one question is reused and added
     to (adding is idempotent per trace). MLflow fixes a queue's questions once it holds items,
     so every queue is looked up first and an existing one asking anything else is refused
     before any queue is made or added to. Queues of other names (the day's earlier all-question
@@ -582,7 +583,7 @@ def create_queues(
     Args:
         plan: ``plan_labelling``'s choice.
         rubrics: The rubrics by name.
-        comparison: A comparison name; adds the preference queue.
+        comparison: A comparison name, for the queues' names.
         today: The date in the queues' names; today (UTC) when None.
         questions: The owner-facing questions (``OWNER_QUESTIONS``).
         views: Where each queued pair's evidence is; every pair goes to the rubric's one queue
@@ -611,10 +612,6 @@ def create_queues(
         left_out += len(traces) - len(in_span) - len(in_tag)
         wanted += [(question, in_span, False), (question, in_tag, True)]
     wanted = [(question, traces, tag) for question, traces, tag in wanted if traces]
-    if comparison is not None:
-        ids[PREFERENCE_NAME] = ensure_preference_schema(plan.experiment_id, comparison)
-        if plan.chosen:
-            wanted.append((PREFERENCE_NAME, plan.chosen, False))
     names_of = {schema_id: name for name, schema_id in ids.items()}
     day = today or datetime.now(UTC).date()
     resolved = []
@@ -669,7 +666,7 @@ def queue_for_labelling(
         n: How many traces at most.
         seed: The sampling seed.
         model: The pinned judge model (``JudgeSettings.model``).
-        comparison: A comparison name; adds the preference queue.
+        comparison: A comparison name, for the queues' names.
         today: The date in the queues' names; today (UTC) when None.
         questions: The owner-facing questions (``OWNER_QUESTIONS``).
 
@@ -705,7 +702,8 @@ def _quote(text: str) -> str:
     return "  \n".join(f"> {line}" if line.strip() else ">" for line in text.splitlines())
 
 
-def _view_pick(position: int, pick: JudgePick) -> list[str]:
+def _view_pick(position: int, pick: JudgePick, *, described: str | None) -> list[str]:
+    """One book. ``described`` ends the label of its description; None leaves the description out."""
     head = f"{position}. **{_one_line(pick.title)}**"
     if pick.authors:
         head += f", by {_joined(pick.authors, ', ')}"
@@ -716,6 +714,7 @@ def _view_pick(position: int, pick: JudgePick) -> list[str]:
         f"{pad}- Genres stored: {_joined(pick.genres) or 'none stored'}",
         f"{pad}- Tropes stored: {_joined(pick.tropes) if pick.tropes else 'none stored yet'}",
         f"{pad}- Style stored: {_styles_text(pick.styles)}",
+        *([] if described is None else [f"{pad}- Description stored{described} {description_text(pick)}"]),
     ]
     if pick.because_tropes:
         lines.append(f"{pad}- Because of these tropes: {_joined(pick.because_tropes)}")
@@ -743,7 +742,7 @@ def _view_step(rubric: Rubric, step: JudgeStep) -> str:
         if step.picks:
             lines += ["", "**Books presented, in the order shown:**", ""]
             for position, pick in enumerate(step.picks, start=1):
-                lines += _view_pick(position, pick)
+                lines += _view_pick(position, pick, described=":" if "description" in rubric.needs else None)
         else:
             lines += ["", "**Books presented:** none"]
     if step.judge_note:
@@ -757,8 +756,8 @@ def review_view(rubric: Rubric, data: JudgeInput, limit: int | None = None) -> s
     Exactly ``rubrics.judge_input``'s content, so the owner answers on the judge's evidence:
     every step in order, numbered, each saying whether the question is about it (no JUDGE or
     CONTEXT markup); the reader's and the Librarian's text in block quotes with a blank line
-    between them; each presented book's title, authors, reasons and stored genres, tropes and
-    style tags, when the rubric was shown them; the step's case note, when it was; the
+    between them; each presented book's title, authors, reasons and stored genres, tropes, style
+    tags and description, as far as the rubric was shown them; the step's case note, when it was; the
     reader's profile, when it was; and the steps left out. Never the judge's verdict or reason.
     Local only: it holds conversation text, titles and a reader's reads.
 
@@ -986,6 +985,19 @@ class Agreement:
     stale: int = 0
 
     @property
+    def own_minimum(self) -> OwnMinimum | None:
+        """The owner's own rule for this question, when he made one (``OWN_MINIMUM``)."""
+        return OWN_MINIMUM.get(self.rubric.removeprefix(FEEDBACK_PREFIX))
+
+    @property
+    def enough(self) -> bool:
+        """Whether there are answers enough to go by: ``TRUST_MIN_LABELS`` labels, or the owner's own minimum."""
+        own = self.own_minimum
+        if own is None:
+            return self.comparable >= TRUST_MIN_LABELS
+        return self.comparable + own.ruled >= own.answers
+
+    @property
     def comparable(self) -> int:
         """Labels where both sides said yes or no."""
         return self.labelled - self.cannot_tell
@@ -997,12 +1009,12 @@ class Agreement:
 
     @property
     def trusted(self) -> bool:
-        """At least ``TRUST_MIN_LABELS`` comparable labels at ``TRUST_MIN_AGREEMENT`` or more.
+        """Answers enough (``enough``) with ``TRUST_MIN_AGREEMENT`` or more of the labels agreeing.
 
         Cannot-tell pairs do not count toward the sample: ten labels of which eight are cannot
         tell check nothing.
         """
-        return self.rate is not None and self.comparable >= TRUST_MIN_LABELS and self.rate >= TRUST_MIN_AGREEMENT
+        return self.rate is not None and self.enough and self.rate >= TRUST_MIN_AGREEMENT
 
     def describe(self, where: str = "") -> str:
         """One line for the run report: the rate and sample size, or why the judge is unchecked.
@@ -1013,9 +1025,13 @@ class Agreement:
         count = self.comparable
         noun = ("label" if count == 1 else "labels") + where
         extra = f" ({self.cannot_tell} cannot tell)" if self.cannot_tell else ""
+        own = self.own_minimum
+        if own is not None:
+            noun += f" and {own.ruled} ruling of the owner's"
+            extra = f"; {own.answers} answers are enough for this question{extra}"
         if self.trusted:
             return f"agreement {self.rate:.0%} on {count} {noun} (checked){extra}"
-        if self.rate is not None and count >= TRUST_MIN_LABELS:
+        if self.rate is not None and self.enough:
             return f"unchecked: agreement {self.rate:.0%} on {count} {noun}, below {TRUST_MIN_AGREEMENT:.0%}{extra}"
         return f"unchecked: {count} {noun}{extra}"
 
@@ -1070,11 +1086,11 @@ def agreement_from_results(
 
     Returns:
         Agreement by rubric name (a rubric with no label gets an empty one), and the sorted
-        HUMAN feedback names that are neither ``judge.<rubric>`` of a rubric nor
-        ``owner.preference``.
+        HUMAN feedback names that are not ``judge.<rubric>`` of a rubric (those of a retired
+        question among them: ``verdicts.RETIRED``).
     """
     held = list(results)
-    known = {FEEDBACK_PREFIX + name for name in rubrics} | {PREFERENCE_NAME}
+    known = {FEEDBACK_PREFIX + name for name in rubrics}
     unmatched = sorted({name for result in held for name in result.labels} - known)
     return {name: _tally(name, held, name) for name in rubrics}, unmatched
 
@@ -1151,37 +1167,6 @@ def agreement(
     return found, unmatched
 
 
-def preferences(run_ids: Sequence[str]) -> Counter[str]:
-    """How often the owner chose each answer on ``owner.preference``.
-
-    Args:
-        run_ids: The runs whose traces carry the preferences (normally the candidate's).
-
-    Returns:
-        Counts per option; an answer that is not one of ``PREFERENCE_OPTIONS`` is not counted.
-    """
-    from agentic_librarian.evals import report
-
-    return count_preferences(result for run_id in run_ids for result in report.read_repeat(run_id).cases)
-
-
-def count_preferences(results: Iterable[CaseResult]) -> Counter[str]:
-    """``preferences`` over case results already read back.
-
-    Args:
-        results: The case results (their ``labels``).
-
-    Returns:
-        Counts per option; an answer that is not one of ``PREFERENCE_OPTIONS`` is not counted.
-    """
-    counts: Counter[str] = Counter()
-    for result in results:
-        choice = result.labels.get(PREFERENCE_NAME)
-        if isinstance(choice, str) and choice in PREFERENCE_OPTIONS:
-            counts[choice] += 1
-    return counts
-
-
 def format_table(found: Mapping[str, Agreement], unmatched: Sequence[str]) -> str:
     """The agreement per judge as text: counts and names of rubrics and labels only.
 
@@ -1214,16 +1199,24 @@ def format_table(found: Mapping[str, Agreement], unmatched: Sequence[str]) -> st
             f"  {confusion}",
         ]
     lines += ["", f"Checked means at least {TRUST_MIN_LABELS} compared labels at {TRUST_MIN_AGREEMENT:.0%} or more."]
+    lines += [
+        f"For {FEEDBACK_PREFIX}{name} {own.answers} answers are enough, {own.ruled} of them a ruling: {own.reason}."
+        for name, own in OWN_MINIMUM.items()
+        if name in found
+    ]
+    retired = [name for name in unmatched if name in RETIRED]
+    if retired:
+        lines += ["", "Labels of questions that are no longer asked (nothing is compared with them):"]
+        lines += [f"- {name}: {RETIRED[name]}" for name in retired]
     lines += ["", "Labels whose name matches no rubric:"]
-    lines += [f"- {name}" for name in unmatched] or ["- none"]
+    lines += [f"- {name}" for name in unmatched if name not in RETIRED] or ["- none"]
     return "\n".join(lines)
 
 
 __all__ = [
     "OWNER_QUESTIONS",
-    "PREFERENCE_NAME",
-    "PREFERENCE_OPTIONS",
     "OWNER_NAMES",
+    "OWN_MINIMUM",
     "REVIEW_TAG_PREFIX",
     "TAG_QUEUE_SUFFIX",
     "TRUST_MIN_AGREEMENT",
@@ -1234,20 +1227,18 @@ __all__ = [
     "LabelPlan",
     "LabelQueue",
     "Labelling",
+    "OwnMinimum",
     "ReviewViews",
     "agreement",
     "agreement_by_name",
     "agreement_from_results",
     "choose_sample",
-    "count_preferences",
     "create_queues",
     "ensure_label_schemas",
-    "ensure_preference_schema",
     "format_table",
     "owner_name",
     "owner_question",
     "plan_labelling",
-    "preferences",
     "queue_for_labelling",
     "queue_name",
     "review_tag",

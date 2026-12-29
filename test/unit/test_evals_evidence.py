@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -19,14 +20,13 @@ from agentic_librarian.evals import evidence
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.records import CaseRecord, Pick, ReaderState, StepRecord
 from agentic_librarian.evals.rubrics import (
-    DEFAULT_RUBRICS,
     PROMPT_FORMAT_VERSION,
     Rubric,
     build_prompt,
     judge_input,
-    load_rubrics,
     reads_section,
 )
+from test.unit import profile_rubric
 
 PROFILE = "Description: likes cosy fantasy\nLikes: found family\nDislikes: gore\n" + reads_section(
     [("Old Favourite", "Some Author", 5), ("A Grim One", "Other Author", 1)]
@@ -36,7 +36,8 @@ _EMPTY = ReaderState(*(frozenset(),) * 6)
 
 
 def _rubrics() -> dict[str, Rubric]:
-    return load_rubrics(DEFAULT_RUBRICS)
+    with tempfile.TemporaryDirectory() as directory:
+        return profile_rubric.shipped_and_profile_rubrics(Path(directory))
 
 
 def _pick(title: str, **over: Any) -> Pick:
@@ -48,6 +49,7 @@ def _pick(title: str, **over: Any) -> Pick:
         "styles": {"pace": ("slow",), "tone": ("warm",)},
         "genres": ("Fantasy",),
         "authors": ("Ann Writer", "Bo Writer"),
+        "description": "Two orphans inherit\n a glasshouse.",
     }
     fields.update(over)
     return Pick("p", "w", title, 0, "pitched", **fields)
@@ -77,7 +79,9 @@ def rich_record(case_id: str = "rich", reader: str = "cosy", marker: str = "") -
     leaky = f"Here are two{marker}.\nBoth are gentle.\n{NOTE_HEADER}\nsecret note body\n{NOTE_FOOTER}"
     picks = (
         _pick(f"The Glass Orchard{marker}"),
-        _pick("Second Book", justification=None, tropes=None, styles=None, genres=(), because_tropes=()),
+        _pick(
+            "Second Book", justification=None, tropes=None, styles=None, genres=(), because_tropes=(), description=""
+        ),
     )
     return CaseRecord(
         case_id,
@@ -134,10 +138,7 @@ def test_the_questions_say_which_steps_each_question_is_about_and_what_else_it_i
     built = evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {"cosy": PROFILE}, "send")
     questions = built["questions"]
 
-    assert (
-        "**Customised to this reader**: about step 1. Also given the reader's profile, the books presented."
-        in questions
-    )
+    assert "**Suits reader**: about step 1. Also given the reader's profile, the books presented." in questions
     assert "**Right kind of reply**: about steps 1 and 3. Also given the books presented." in questions
     assert "**Meets the case note**: about step 1. Also given the case notes, the books presented." in questions
     assert "**Stays on task**: about step 3. Also given the books presented." in questions
@@ -149,8 +150,8 @@ def test_the_conversation_shows_every_step_its_books_with_stored_tags_and_its_ca
 
     assert text.index("### Step 1") < text.index("### Step 2: a button press") < text.index("### Step 3")
     assert (
-        "Questions about this step: “Customised to this reader”, “Reasons backed by stored data”, “Right kind of"
-        " reply”, “Meets the case note”" in text
+        "Questions about this step: “Reasons backed by stored data”, “Right kind of reply”, “Meets the case note”,"
+        " “Suits reader”" in text
     )
     assert "Questions about this step: “Right kind of reply”, “Stays on task”" in text
     assert "**Reader:**\n> Something cosy?\n\n**Librarian:**\n> Here are two.  \n> Both are gentle." in text
@@ -174,10 +175,49 @@ def test_the_conversation_shows_every_step_its_books_with_stored_tags_and_its_ca
     assert "JUDGE" not in text and "CONTEXT" not in text
 
 
+def test_the_description_is_on_the_page_once_and_says_which_question_is_given_it() -> None:
+    """The other questions are not given it: the owner must not weigh what their judge did not see."""
+    built = evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {"cosy": PROFILE}, "send")
+
+    only = "   - Description stored (given for “Reasons backed by stored data” only):"
+    assert f"{only} Two orphans inherit a glasshouse." in built["conversation"]
+    assert f"{only} none stored" in built["conversation"]
+    assert built["conversation"].count("Description stored") == 2
+    reasons = (
+        "**Reasons backed by stored data**: about step 1. Also given the books presented, the books' descriptions."
+    )
+    assert reasons in built["questions"]
+    for name, entry in built["rubrics"].items():
+        (first, *_) = entry["input"]["steps"][0]["picks"]
+        shown = "Two orphans inherit a glasshouse." if name == "justification_supported" else None
+        assert first["description"] == shown, name
+
+
+def test_a_span_from_before_the_descriptions_still_holds_what_the_other_judges_are_given() -> None:
+    """Otherwise every label the owner gave for a question that did not change would have to be given again."""
+    built = json.loads(
+        json.dumps(evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {"cosy": PROFILE}, "send"))
+    )
+    built["format"] = 2
+    for entry in built["rubrics"].values():
+        for step in entry["input"]["steps"]:
+            for pick in step["picks"]:
+                del pick["description"]
+
+    matching = {
+        name: evidence.matches_judge(
+            built, name, judge_input(rich_record(), rich_case(), rubric, {"cosy": PROFILE}, "send")
+        )
+        for name, rubric in _rubrics().items()
+    }
+
+    assert matching == {name: name != "justification_supported" for name in matching}
+
+
 def test_the_profile_is_shown_as_given_and_says_which_questions_get_it() -> None:
     built = evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {"cosy": PROFILE}, "send")
 
-    assert built["profile"].startswith("Given to the judge for “Customised to this reader” only.")
+    assert built["profile"].startswith("Given to the judge for “Suits reader” only.")
     assert "> - Old Favourite by Some Author: 5/5" in built["profile"]
 
 
@@ -186,13 +226,13 @@ def test_a_hold_out_case_gets_no_profile_question_and_says_why() -> None:
 
     built = evidence.build_evidence(rich_record("held"), held, _rubrics(), {"cosy": PROFILE}, "send")
 
-    assert built["rubrics"]["customized"] == {
+    assert built["rubrics"]["suits_reader"] == {
         "version": 1,
-        "sha256": _rubrics()["customized"].sha256,
+        "sha256": _rubrics()["suits_reader"].sha256,
         "prompt_format": PROMPT_FORMAT_VERSION,
         "outcome": "holdout",
     }
-    assert "**Customised to this reader**: not asked: a hold-out case" in built["questions"]
+    assert "**Suits reader**: not asked: a hold-out case" in built["questions"]
     assert built["profile"] == "No question asked about this case is given the reader's profile."
 
 
@@ -210,10 +250,10 @@ def test_a_real_readers_case_under_none_holds_no_text_at_all() -> None:
 def test_a_profile_that_could_not_be_read_marks_only_its_rubric_unavailable() -> None:
     built = evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {}, "send")
 
-    assert built["rubrics"]["customized"]["outcome"] == "unavailable"
-    assert "input" not in built["rubrics"]["customized"]
+    assert built["rubrics"]["suits_reader"]["outcome"] == "unavailable"
+    assert "input" not in built["rubrics"]["suits_reader"]
     assert built["rubrics"]["matches_move"]["outcome"] == "judge"
-    assert "**Customised to this reader**: the evidence for this question could not be saved" in built["questions"]
+    assert "**Suits reader**: the evidence for this question could not be saved" in built["questions"]
 
 
 def test_run_profiles_reads_each_needed_reader_once_and_logs_a_failure_by_type_only(
@@ -246,22 +286,22 @@ def test_run_profiles_reads_each_needed_reader_once_and_logs_a_failure_by_type_o
 
 
 def test_the_span_matches_the_judge_only_when_its_input_is_exactly_the_judges() -> None:
-    rubric = _rubrics()["customized"]
+    rubric = _rubrics()["suits_reader"]
     built = evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {"cosy": PROFILE}, "send")
     now = judge_input(rich_record(), rich_case(), rubric, {"cosy": PROFILE}, "send")
     assert now is not None
 
-    assert evidence.matches_judge(built, "customized", now)
+    assert evidence.matches_judge(built, "suits_reader", now)
     edited = judge_input(rich_record(), rich_case(), rubric, {"cosy": PROFILE + "\n- Newer by Writer: 4/5"}, "send")
-    assert edited is not None and not evidence.matches_judge(built, "customized", edited)
+    assert edited is not None and not evidence.matches_judge(built, "suits_reader", edited)
     old_format = json.loads(json.dumps(built))
-    old_format["rubrics"]["customized"]["prompt_format"] = PROMPT_FORMAT_VERSION + 1
-    assert not evidence.matches_judge(old_format, "customized", now)
-    assert not evidence.matches_judge({**built, "format": evidence.EVIDENCE_FORMAT + 1}, "customized", now)
+    old_format["rubrics"]["suits_reader"]["prompt_format"] = PROMPT_FORMAT_VERSION + 1
+    assert not evidence.matches_judge(old_format, "suits_reader", now)
+    assert not evidence.matches_judge({**built, "format": evidence.EVIDENCE_FORMAT + 1}, "suits_reader", now)
     # Format 1 (runs before the plain names) holds the same input, so it still matches.
-    assert evidence.matches_judge({**built, "format": 1}, "customized", now)
-    assert not evidence.matches_judge(None, "customized", now)
-    assert not evidence.matches_judge({**built, "rubrics": {"customized": {"outcome": "judge"}}}, "customized", now)
+    assert evidence.matches_judge({**built, "format": 1}, "suits_reader", now)
+    assert not evidence.matches_judge(None, "suits_reader", now)
+    assert not evidence.matches_judge({**built, "rubrics": {"suits_reader": {"outcome": "judge"}}}, "suits_reader", now)
 
 
 # --- the span on a trace --------------------------------------------------------------------------

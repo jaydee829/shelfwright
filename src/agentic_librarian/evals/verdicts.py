@@ -17,6 +17,8 @@ they agree on one rule:
   rubric AND no verdict counts for that rubric on the trace.
 * Anything else from the judge (another version, file or model; a rubric no file defines)
   is "uncounted": it stays on the trace and is never shown as a score.
+* Feedback of a RETIRED name (``RETIRED``) stays on its trace. Nothing asks for more of it, no
+  score or agreement reads it, and whoever finds some says that it is retired.
 * The owner's feedback is ``HUMAN`` feedback; the latest per name is the label. It is never
   a score. A label is STALE, and never compared with a verdict, when it was created before the
   ``judged_at`` of the EARLIEST counting verdict of that rubric on that trace: the owner then
@@ -42,6 +44,15 @@ YES = "yes"
 NO = "no"
 CANNOT_TELL = "cannot tell"
 LABEL_OPTIONS = (YES, NO, CANNOT_TELL)
+
+# Feedback names the suite asked for once, and since when and why it does not. Older traces carry them.
+RETIRED: Mapping[str, str] = {
+    "judge.customized": (
+        "retired on 2026-12-28 (GH #193): it said yes when the books were like the reader's earlier ones, which"
+        " pulls against docs/purpose.md"
+    ),
+    "owner.preference": "retired on 2026-12-28 (GH #193): it never showed the two answers side by side",
+}
 
 
 @dataclass(frozen=True)
