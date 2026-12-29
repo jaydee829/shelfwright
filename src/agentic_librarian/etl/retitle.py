@@ -10,7 +10,8 @@ THREE KINDS OF CHANGE, each an operation of its own:
 * `drop_label`: the title loses its series label. When it may is the screen's rule and no second one
   (`series/display.title_without_label`): every part of the label was understood, and the book is linked to
   every series it names, at that number. Spaces too many go with it.
-* `trim`: only spaces go: at either end, or one of two in a row ("Outlander ").
+* `trim`: only spaces go: at either end, or one of two in a row ("Outlander "); and with them, as in every kind, a
+  zero-width space or a byte-order mark (`core.titles`).
 * `set_title`: a title by hand, from the corrections file. For a book stored under its series ("Mistborn", which
   is The Final Empire) and for a label that does not match its link ("Archer's Voice (Pelion Lake, #1)", linked
   as Where Love Meets Destiny #1). One line a book, with a reason; a book in the file is changed by its line alone:
@@ -71,6 +72,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
+from agentic_librarian.core.titles import INVISIBLE
 from agentic_librarian.db.models import Author, Suggestions, Work, WorkContributor
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
@@ -113,7 +115,7 @@ FORMAT_VERSION = 1
 DROP_LABEL, TRIM, SET_TITLE = "drop_label", "trim", "set_title"
 KINDS = {
     DROP_LABEL: "The title loses its series label: the book is linked to every series the label names, at that number.",
-    TRIM: "Only spaces go: at either end, or one of two in a row.",
+    TRIM: "Only spaces go: at either end, or one of two in a row; and a zero-width space or a byte-order mark.",
     SET_TITLE: "A title by hand, from the corrections file.",
 }
 
@@ -367,7 +369,9 @@ def _wanted(
             changes.append(Change(DROP_LABEL, work_id, title, bare, said_by, why))
             continue
         if tidy(title) != title:
-            changes.append(Change(TRIM, work_id, title, tidy(title), (), "a space too many"))
+            changes.append(
+                Change(TRIM, work_id, title, tidy(title), (), "a space too many, or a character that cannot be seen")
+            )
         if (stays := why_label_stays(title, links)) is not None:
             detail = _label_detail(stays.reason, stays.entry, links)
             left.append(LeftAlone(work_id, title, stays.reason, detail, without_series_label(title)))
@@ -597,8 +601,9 @@ def serialize_report(plan: Plan, *, generated_at: str, database: str) -> str:
 
 
 def _with_spaces_seen(title: str) -> str:
-    """A title for a person to read: the spaces that are to go are shown."""
-    return re.sub(r"^\s+|\s+$|(?<=\s)\s", lambda spaces: "␣" * len(spaces[0]), title)
+    """A title for a person to read: the spaces that are to go are shown, and so is what cannot be seen."""
+    shown = re.sub(r"^\s+|\s+$|(?<=\s)\s", lambda spaces: "␣" * len(spaces[0]), title)
+    return re.sub(f"[{INVISIBLE}]", "¤", shown)
 
 
 def _cell(value: str) -> str:
@@ -620,7 +625,8 @@ def reading_list(plan: Plan, *, generated_at: str, database: str) -> str:
         f"Dry run of {generated_at} against `{database}`. Nothing was changed.",
         "",
         f"{len(plan.changes)} of {len(works)} titles change ({by_kind}); {len(plan.left_alone)} are left alone. "
-        "A space at the end of a title, or one of two in a row, is shown as \u2423.",
+        "A space at the end of a title, or one of two in a row, is shown as \u2423; a zero-width space or a "
+        "byte-order mark as \u00a4.",
         "",
         "## Changes",
         "",
@@ -859,16 +865,28 @@ def apply_report(session: Session, report: Report) -> Plan:
 
 @dataclass(frozen=True)
 class Undone:
-    """What an undo did: the works that have their old title back, the works that had it already, and (work id, title)
-    of those changed again since (None: the work is gone), which are left."""
+    """What an undo did.
+
+    Attributes:
+        given_back: The works that have their old title back.
+        had_it: The works that had it already.
+        left: (work id, title) of those changed again since (None: the work is gone). Left as they are.
+        taken: (work id, old title, the other works) where another work of its contributors has the old title by now,
+            or gets it in this undo. Left as they are: given back, the two would be one book to the lookup.
+    """
 
     given_back: tuple[UUID, ...]
     had_it: tuple[UUID, ...]
     left: tuple[tuple[UUID, str | None], ...]
+    taken: tuple[tuple[UUID, str, tuple[UUID, ...]], ...] = ()
 
 
 def undo_report(session: Session, report: Report) -> Undone:
-    """Give the titles of an applied report back where they are still the ones it wrote. The caller commits.
+    """Give the titles of an applied report back where they are still the ones it wrote, and no other work of the
+    book's contributors has the old title (`Undone.taken`). The caller commits.
+
+    A book renamed by hand is no longer found under its old name, so a request for that name can have stored it a
+    second time since: given back, the two would be one book to every reader of a title.
 
     Raises:
         RepairRefusedError: Another apply is running, or a lock was not had in time. Nothing was changed.
@@ -878,9 +896,17 @@ def undo_report(session: Session, report: Report) -> Undone:
     now = dict(session.execute(titles_select(planned)).all()) if planned else {}
     back = [work_id for work_id, (_old, new) in planned.items() if now.get(work_id) == new]
     had_it = [work_id for work_id, (old, _new) in planned.items() if now.get(work_id) == old]
-    _write(session, [(work_id, planned[work_id][1], planned[work_id][0]) for work_id in back])
     left = [(work_id, now.get(work_id)) for work_id in planned if work_id not in {*back, *had_it}]
-    return Undone(tuple(back), tuple(had_it), tuple(left))
+    taken = []
+    if back:
+        catalog = load_catalog(session)
+        same = _SameTitle(catalog.works, {work_id: planned[work_id][0] for work_id in back})
+        for work_id in back:
+            if others := same.others(work_id, planned[work_id][0]):
+                taken.append((work_id, planned[work_id][0], others))
+        back = [work_id for work_id in back if work_id not in {item[0] for item in taken}]
+    _write(session, [(work_id, planned[work_id][1], planned[work_id][0]) for work_id in back])
+    return Undone(tuple(back), tuple(had_it), tuple(left), tuple(taken))
 
 
 # --- CLI ---------------------------------------------------------------------------------------------------
@@ -1000,6 +1026,10 @@ def _undo(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     print(f"UNDONE: {len(undone.given_back)} titles are the old ones again; {len(undone.had_it)} were already.")
     for work_id, title in undone.left:
         print(f"  left as it is, changed since: {work_id} {title!r}" if title is not None else f"  gone: {work_id}")
+    if undone.taken:
+        print(f"NOT GIVEN BACK: {len(undone.taken)} old titles that another work of the same author has by now:")
+    for work_id, title, others in undone.taken:
+        print(f"  {work_id} keeps its title; {title!r} is also the title of {', '.join(map(str, others))}")
 
 
 def build_parser() -> argparse.ArgumentParser:

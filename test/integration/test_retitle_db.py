@@ -370,6 +370,26 @@ def test_undo_leaves_a_title_that_was_changed_again(manager, tmp_path, capsys):
     assert f"left as it is, changed since: {ids['guards']}" in capsys.readouterr().out
 
 
+def test_undo_leaves_a_title_another_work_has_taken_since(manager, tmp_path, monkeypatch, capsys):
+    """Renamed by hand, "Mistborn" is no longer found as "Mistborn": a request for it stores a new work. The undo then
+    keeps "The Final Empire", or the author would have two works of one title."""
+    ids = _add(manager)
+    _dry_run(tmp_path, "report", "--corrections", _corrections(tmp_path, ids))
+    assert _consume(tmp_path, "--apply") == 0
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: _Sources())
+    new_id, created = two_phase.enrich_fast("Mistborn", SANDERSON, "ebook")
+    assert created is True and new_id != ids["empire"]
+    capsys.readouterr()
+
+    assert _consume(tmp_path, "--undo") == 0
+
+    titles = _titles(manager, {**ids, "new": new_id})
+    assert (titles["empire"], titles["new"], titles["wing"]) == ("The Final Empire", "Mistborn", WING)
+    out = capsys.readouterr().out
+    assert "UNDONE: 5 titles are the old ones again" in out
+    assert f"{ids['empire']} keeps its title; 'Mistborn' is also the title of {new_id}" in out
+
+
 # --- what reads a title afterwards --------------------------------------------------------------------------
 
 

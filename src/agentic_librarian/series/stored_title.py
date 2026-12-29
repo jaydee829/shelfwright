@@ -20,6 +20,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import Session
 
+from agentic_librarian.core.titles import without_invisible
 from agentic_librarian.db.models import Work
 from agentic_librarian.pitches.title_match import without_series_label
 from agentic_librarian.series import service
@@ -29,8 +30,9 @@ logger = logging.getLogger(__name__)
 
 
 def tidy(title: str) -> str:
-    """`title` with no space at either end and no two in a row."""
-    return " ".join(title.split())
+    """`title` with no space at either end, no two in a row, and no character that cannot be seen
+    (`core.titles.without_invisible`)."""
+    return " ".join(without_invisible(title).split())
 
 
 def bare_title(title: str, links: Sequence[LinkRow]) -> str | None:

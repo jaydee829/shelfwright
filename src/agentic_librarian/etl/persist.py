@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
 from agentic_librarian.core.publication_dates import plausible_edition_date, plausible_publication_year
+from agentic_librarian.core.titles import without_invisible
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create, insert_or_requery
 from agentic_librarian.db.models import (
@@ -445,6 +446,11 @@ def _store_series_links(session: Session, work: Work, row: dict) -> None:
         logger.exception("series links not stored for work %s; the rest of the book is kept", work.id)
 
 
+def stored_form(title: str) -> str:
+    """The title a new work is stored under: as written, less what cannot be seen (`core.titles`, ADR-129)."""
+    return without_invisible(title)
+
+
 def _store_bare_title(session: Session, work: Work, row: dict) -> None:
     """Drop the series label from a new work's title when the links just stored carry it (GH #300, ADR-129;
     `series.stored_title.shorten_new_title`). In a SAVEPOINT of its own, like the links, and nothing it raises
@@ -592,7 +598,7 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
     created = not work
     if created:
         work = Work(
-            title=row["Title"],
+            title=stored_form(row["Title"]),
             contributors=[WorkContributor(author=a, role=r) for a, r in desired],
             original_publication_year=original_publication_year,
             description=description,

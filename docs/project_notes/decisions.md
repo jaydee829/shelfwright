@@ -9195,6 +9195,9 @@ with an initial. No phrase lifts another book of the same authors, and no title 
 ### ADR-129: A title is stored without the series label that the book's links carry: new books in the transaction that stores the links, the books that were there by a reviewed tool that can undo it; whatever read the label from a title now asks the links (2026-12-29)
 
 **Context:**
+- The tool imports the enrichment passes, which took their scout managers from the Dagster definitions, which build a full manager,
+  and with it a Gemini key check, when imported. The managers of each pass are now in `orchestration/scout_tiers.py`, which
+  builds none on import: the retitle needs a database and nothing else (found in review).
 - GH #300, the last step of slice (c) of `docs/superpowers/specs/2026-12-23-series-and-position-design.md`. A Goodreads
   export writes a book's series into its title, "Fourth Wing (The Empyrean, #1)", and the import stored it so. The series
   is data since ADR-104 and stands on every screen since ADR-125.
@@ -9249,10 +9252,15 @@ with an initial. No phrase lifts another book of the same authors, and no title 
 
 **Consequences / residuals (named limits):**
 - **The chat's model loses a hint.** Its tools give it the stored title, which said "#2" for one book in four. It now has to
-  know. With `CHAT_SERIES_ORDER` on, code refuses a later volume all the same (ADR-118); with it off, nothing does. Not
-  measured. To decide before the apply; the code alone changes only books added from now on.
-- **"Mistborn" set to "The Final Empire" by hand** is no longer found as "Mistborn", and five eval personas name it so. They are
-  changed with the next snapshot.
+  know. `CHAT_SERIES_ORDER` is on in production since 2026-12-29, so code refuses a later volume all the same (ADR-118).
+  The effect on what the model offers is not measured. The runbook says not to apply while the switch is off.
+- **A book renamed by hand is no longer found under its old name.** The lookup's title rule sees through a series label, a
+  kind of book, an article and punctuation, and through nothing else. So the next import or chat request for the old name,
+  by the same author, stores the book a second time. A book known under two names is therefore left as it is: "Mistborn",
+  which is *The Final Empire*, stays (the way out is issue 373, a book found under either of two titles). Of the ten titles
+  the runbook lists for hand-setting, played on the local copy: eight are still found under their old title (it differs from
+  the new by its label); the two of Lacey Lehotzky are not ("... : Mindbreaker Duet, Book 1 (An Age of War and Prophecy 3)").
+  The undo does not give back a title another work of the contributors has taken since, and says so.
 - A deep pass that runs while a title is set BY HAND still stores the book a second time. The apply runs with no enrichment.
 - A book whose title never had a label and that holds a link of the owner's is compared by it in a links backfill. While the
   two disagree, what Hardcover adds to that book is held back and listed.
@@ -9261,9 +9269,25 @@ with an initial. No phrase lifts another book of the same authors, and no title 
   the local copy has none.
 - A label the parser does not read stays ("And So The Storm Screams: Mindbreaker Duet book 2 (An Age of War ...)").
 - An import that names a series Hardcover numbers otherwise, at two different main volumes, makes a second work of a book the chat
-  had added bare. Of 279 labels that name a linked series in the local copy, none does.
+  had added bare. In production's recorded answers 1 of 276 labels does: "The Inheritance Games (The Inheritance Games, #1)",
+  which Hardcover places at #4. The owner's link at #1 protects it today.
+- A set that Hardcover records at the place of its first volume fits a label that says the set from that place ("The Complete
+  Harbor" at Harbor Days #1 is "The Complete Harbor (Harbor Days, #1-3)"); found in review, it had made a second work.
+- The price of "#0 is Hardcover's 0.5": a novella labelled at a number between volumes, under the bare title of a volume, is
+  taken for that volume ("Gate (Harbor, #1.5)" finds the stored "Gate" at #1). Before, it was a work of its own.
+- A History search with a pasted old title whose label names another series than the stored links finds nothing after the
+  retitle: 1 of 856 searches played in review.
+- Two books by different authors may share a bare title. The lookup, the "already read" check and the cards go by title AND
+  author, so that is by design.
+- **Cost, measured in review** (statements): a labelled title that meets a bare stored work 8 where it was 2; a new book stored
+  bare 47 where it was 34; a new book that keeps its label because another work has the bare title 64 where it was 33
+  (`other_works_titled` folds the whole `authors` table again, as the lookup does). Whether the links can be read is now asked
+  once a session (`service.links_can_be_read`): the second lookup in a session, measured on the local copy, costs 3 where it
+  cost 8. The new-book numbers were not measured again.
+- `clean_catalog.py --merge-works` after the retitle: no new applyable or lookup pair; the report-only fuzzy list grows (91 to 97
+  clusters on a copy), as bare titles share more words.
 - Executed locally, 2026-12-29: the unit tests of the files touched; 57 deliberate faults, each caught by a test (three only after
   a test was added); the dry run on the local copy, read-only (278 `drop_label`, 22 `trim`, 8 left alone, no two works that
-  compete); on the same copy, in memory, every lookup by the old and by the new title, and the links backfill's plan
+  compete; with the ten hand-set lines: 10 `set_title`, none left alone); on the same copy, in memory, every lookup by the old and by the new title, and the links backfill's plan
   from production's recorded answers, equal before and after. CI only: every write, and the statements on Postgres
   (`test_retitle_db.py`). The apply and the undo have not been run by hand.

@@ -19,6 +19,7 @@ from agentic_librarian.etl import persist
 from agentic_librarian.series import stored_title
 from agentic_librarian.series.display import LinkRow, label_says_another_volume
 from agentic_librarian.series.names import series_key
+from agentic_librarian.series.service import links_can_be_read as _readable  # the autouse fixture replaces it
 
 WING, OTHER = UUID(int=1), UUID(int=2)
 YARROS, SECOND_NAME = UUID(int=11), UUID(int=12)
@@ -116,6 +117,17 @@ def test_the_new_title_has_no_space_too_many():
     assert _shortened(" Terms and  Conditions  (Dreamland Billionaires, #2)", [_link("Dreamland Billionaires", "2")])[
         0
     ] == ("Terms and Conditions")
+
+
+def test_a_new_title_loses_a_zero_width_space_and_a_byte_order_mark():
+    assert _shortened("﻿Fourth ​Wing (The Empyrean, #1)", [_link("The Empyrean", "1")])[0] == "Fourth Wing"
+    assert stored_title.tidy("Out‍lander") == "Out‍lander"  # other format characters stay
+
+
+def test_persist_stores_a_new_book_without_them(monkeypatch):
+    """Also a book whose title keeps its label, or that has no series at all."""
+    assert persist.stored_form("The ​Crown (Blood and Ash, #3)﻿") == "The Crown (Blood and Ash, #3)"
+    assert persist.stored_form("  Outlander ") == "  Outlander "  # spaces are the retitle's to take
 
 
 @pytest.mark.parametrize(
@@ -228,6 +240,9 @@ def test_an_import_finds_the_bare_book_and_the_bare_title_finds_the_labelled_one
         # A set whose last volume is not known: nothing says that it is another one.
         ("Omnibus (Sword of Truth, #1-3)", [_link("Sword of Truth", "1", is_compilation=True)], True),
         ("Omnibus (Sword of Truth, #1)", [_link("Sword of Truth", "1", "3")], False),
+        # A set that Hardcover records at the place of its first volume: the same book, as it was before ADR-129.
+        ("The Complete Harbor (Harbor Days, #1-3)", [_link("Harbor Days", "1")], True),
+        ("The Complete Harbor (Harbor Days, #2-4)", [_link("Harbor Days", "1")], False),
         ("Mistborn (Mistborn Trilogy, #2)", [_link("The Mistborn Saga", "1")], False),
         # Two sources number a prequel differently; that is one book.
         ("Beneath (Conform, #0)", [_link("Conform", "0.5")], True),
@@ -307,3 +322,14 @@ def test_a_row_with_no_author_finds_nothing(monkeypatch):
     monkeypatch.setattr(session, "query", lambda _model: _Exact(session, "Fourth Wing"), raising=False)
     monkeypatch.setattr(session, "no_autoflush", session.begin_nested(), raising=False)
     assert persist._find_work(session, {"Title": LABELLED, "Author_1": float("nan")}) is None
+
+
+def test_whether_the_links_can_be_read_is_asked_once_a_session(monkeypatch):
+    from agentic_librarian.series import service
+
+    asked = []
+    monkeypatch.setattr(service, "tables_exist", lambda _session: asked.append("tables") or True)
+    monkeypatch.setattr(service, "ruling_columns_exist", lambda _session: asked.append("columns") or True)
+    one, other = SimpleNamespace(info={}), SimpleNamespace(info={})
+    assert [_readable(s) for s in (one, one, other)] == [True, True, True]
+    assert asked == ["tables", "columns", "tables", "columns"]

@@ -47,7 +47,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import edition_fill, web_fallback
 from agentic_librarian.etl.persist import collect_embedding_texts, merge_edition_and_narrators, persist_enriched_work
-from agentic_librarian.orchestration.definitions import (
+from agentic_librarian.orchestration.scout_tiers import (
     create_completion_scout_manager,
     create_deep_scout_manager,
     create_fast_scout_manager,

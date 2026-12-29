@@ -1341,7 +1341,7 @@ This file tracks work history and ticket references.
   for the books that are there, with a report, an apply and an undo; every reader of a label works without it (ADR-129).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/300
 - **Notes**: Local copy, 2026-12-29: 278 labels go, 22 titles lose a space, 8 labels stay for the owner, no two works
-  compete. Decide before the apply: the chat's tools show the model the stored title, which will no longer say the volume.
+  compete. `CHAT_SERIES_ORDER` is on in production since 2026-12-29. "Mistborn" stays (see issue 373).
 
 ### 2026-12-28 - GH #347: three ideas from the Analyst and a catalog search for each (slice 1 of the agents' design, first PR)
 - **Status**: In review (branch `feat/347-ideas`, PR #359). Nothing in the chat uses it.

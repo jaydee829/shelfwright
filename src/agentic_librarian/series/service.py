@@ -793,8 +793,20 @@ def ruling_columns_exist(session: Session) -> bool:
 
 def links_can_be_read(session: Session) -> bool:
     """Whether the series tables are there with the owner's rulings on them, as every reader of a book's links needs
-    them (`display.links_select`). An eval template and an operator tool can meet a database from before either."""
-    return tables_exist(session) and ruling_columns_exist(session)
+    them (`display.links_select`). An eval template and an operator tool can meet a database from before either.
+
+    Asked of the database once a session (six statements): a lookup asks it twice and a new book's title once more,
+    and a migration does not run beside a session."""
+    info = getattr(session, "info", None)
+    if isinstance(info, dict) and _LINKS_READABLE in info:
+        return info[_LINKS_READABLE]
+    readable = tables_exist(session) and ruling_columns_exist(session)
+    if isinstance(info, dict):
+        info[_LINKS_READABLE] = readable
+    return readable
+
+
+_LINKS_READABLE = "series_links_can_be_read"
 
 
 def _author_keys(names: Iterable[str]) -> frozenset[str]:

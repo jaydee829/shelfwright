@@ -218,8 +218,11 @@ def _another_place(entry: SeriesLink, link: LinkRow) -> bool:
     """Whether a label entry and a link to its series cannot be one volume: a single volume beside a set, two
     sets that begin or end apart, or two different main volumes. Sources number what stands between two
     volumes in their own ways (the label's "#0" is Hardcover's 0.5), so that is no other place; nor is a
-    place that is not known."""
+    place that is not known. Nor is a set in the label beside a single place where it begins: Hardcover records
+    some sets at the place of their first volume ("The Complete Harbor", Harbor Days #1)."""
     if entry.position is None or link.position is None:
+        return False
+    if entry.is_compilation and not _is_a_set(link) and entry.position == link.position:
         return False
     if entry.is_compilation != _is_a_set(link):
         return True

@@ -102,6 +102,34 @@ def test_a_label_goes_a_space_goes_and_a_title_by_hand_comes():
     assert [change.why for change in plan.changes if change.kind == rt.SET_TITLE] == ["stored under its series"]
 
 
+@pytest.mark.parametrize(
+    ("title", "links", "kind", "new"),
+    [
+        ("A ​Court of Silver Flames (A Court of Thorns and Roses, #5)", [link("A Court of Thorns and Roses", "5")],
+         rt.DROP_LABEL, "A Court of Silver Flames"),
+        ("﻿Outlander", [], rt.TRIM, "Outlander"),
+        ("Out​lander ", [], rt.TRIM, "Outlander"),
+        # Other format characters are left: some scripts need them.
+        ("Out‍lander", [], None, None),
+    ],
+)  # fmt: skip
+def test_a_zero_width_space_and_a_byte_order_mark_go_with_every_kind(title, links, kind, new):
+    plan = rt.plan_retitle(catalog(book(title, *links)))
+    assert changes(plan) == ({} if kind is None else {1: (kind, new)})
+
+
+def test_a_title_by_hand_loses_them_too():
+    (line,) = rt.parse_corrections(f"title {uid(1)} The ​Final Empire﻿  # why")
+    assert line.title == "The Final Empire"
+
+
+def test_the_table_shows_an_invisible_character_as_a_space_is_shown():
+    plan = rt.plan_retitle(catalog(book("The ​Crown of Gilded Bones (Blood and Ash, #3)", link("Blood and Ash", "3"))))
+    listed = rt.reading_list(plan, **SAID)
+    assert "| The ¤Crown of Gilded Bones (Blood and Ash, #3) | The Crown of Gilded Bones |" in listed
+    assert "¤" in listed.split("## Changes")[0]
+
+
 def test_every_series_the_label_names_is_shown_with_the_link_that_says_it():
     guards = book(
         "Guards! Guards! (Discworld, #8; City Watch, #1)",
@@ -609,6 +637,24 @@ def test_undo_gives_back_only_the_titles_that_are_still_the_ones_it_wrote(gate):
 
     again = rt.undo_report(session, rt.parse_report(rt.serialize_report(plan, **SAID)))
     assert (again.given_back, set(again.had_it)) == ((), {uid(1), uid(2)})
+
+
+def test_undo_does_not_give_back_a_title_another_work_of_the_author_has_taken_since(gate, monkeypatch):
+    """A book renamed by hand is no longer found under its old name: the next request for "Mistborn" stores a new work
+    "Mistborn". Given back, the old title would make two "Mistborn"s of one author."""
+    plan = _plan()
+    _done, session = gate(plan.catalog, plan)
+    session.titles[uid(9)] = "mistborn"
+    works = {w: replace(work, title=session.titles[w]) for w, work in plan.catalog.works.items()}
+    works[uid(9)] = rt.WorkRow("mistborn", (SANDERSON,), (SANDERSON,))
+    monkeypatch.setattr(rt, "load_catalog", lambda _s: replace(plan.catalog, works=works))
+
+    undone = rt.undo_report(session, rt.parse_report(rt.serialize_report(plan, **SAID)))
+
+    assert session.titles[uid(3)] == "The Final Empire"
+    assert (session.titles[uid(1)], session.titles[uid(2)]) == ("Fourth Wing (The Empyrean, #1)", "Outlander ")
+    assert set(undone.given_back) == {uid(1), uid(2)} and undone.left == ()
+    assert undone.taken == ((uid(3), "Mistborn", (uid(9),)),)
 
 
 # --- the statements (executed in CI) ----------------------------------------------------------------------------------

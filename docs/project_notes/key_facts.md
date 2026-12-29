@@ -596,7 +596,7 @@ This file tracks important project configuration, constants, and environment det
 
 ### The reader's place, and later volumes refused as picks (ADR-118, 2026-12-28)
 - **Switch**: `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. Off by
-  default. Production takes it from the repo Variable `CHAT_SERIES_ORDER` (`deploy.yml`, `off` when unset);
+  default. Production takes it from the repo Variable `CHAT_SERIES_ORDER` (`deploy.yml`, `off` when unset; `on` since 2026-12-29);
   setting it back to `off` and redeploying is the rollback. It needs no other switch. The command-line Claude
   backend ignores it.
 - **On**: `present_recommendations` refuses a book past the reader's next volume of a series whose order
