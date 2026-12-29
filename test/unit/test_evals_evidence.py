@@ -183,6 +183,10 @@ def test_the_description_is_on_the_page_once_and_says_which_question_is_given_it
     assert f"{only} Two orphans inherit a glasshouse." in built["conversation"]
     assert f"{only} none stored" in built["conversation"]
     assert built["conversation"].count("Description stored") == 2
+    # Wherever that question stands among the others.
+    turned = dict(reversed(_rubrics().items()))
+    again = evidence.build_evidence(rich_record(), rich_case(), turned, {"cosy": PROFILE}, "send")
+    assert f"{only} Two orphans inherit a glasshouse." in again["conversation"]
     reasons = (
         "**Reasons backed by stored data**: about step 1. Also given the books presented, the books' descriptions."
     )

@@ -917,6 +917,12 @@ def test_the_description_is_cut_for_judge_and_owner_alike_and_an_older_run_says_
         assert f"Description stored: {text}" in prompt and f"Description stored: {text}" in view, text[:30]
 
 
+def test_the_descriptions_did_not_raise_the_prompt_format() -> None:
+    """Raising it throws away every verdict made so far, and with them the owner's 57 labels of three questions
+    whose prompt is the same as before (ADR-126). Raise it, and this number, only when their text changes."""
+    assert rubrics.PROMPT_FORMAT_VERSION == 1
+
+
 def test_the_golden_input_shows_every_fallback() -> None:
     rubric, data = _golden_input("profile_and_picks")
     prompt = build_prompt(rubric, data)
