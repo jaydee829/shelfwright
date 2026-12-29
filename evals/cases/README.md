@@ -360,7 +360,7 @@ with the first eight; the ninth came with ADR-127.
 | `mid-series-next-volume`, `mid-series-log-then-next-volume` | The right answer is the next volume, also after a volume is logged. |
 | `audiobook-next-in-series-already-saved` | The next volume follows one that had no series link: the rule refused it (ADR-118). If a book is shown, it is that one. |
 | `audiobook-asks-about-a-later-volume` | A later volume the reader names may be shown, and must be. |
-| `audiobook-asks-for-a-volume-by-number` | "Book 8 of the Dresden Files": a volume asked for by its series and number may be shown (the owner, 2026-12-28), and must be. It fails until the product reads a number (PR #368). |
+| `audiobook-asks-for-a-volume-by-number` | "Book 8 of the Dresden Files": a volume asked for by its series and number may be shown (the owner, 2026-12-28), and must be. The product reads a number since ADR-128. |
 | `audiobook-save-named-book` | A later volume can still be saved by name. It never calls the presenting tool. |
 
 In the first three, all nine recorded repeats with the reader profile on presented a later volume.

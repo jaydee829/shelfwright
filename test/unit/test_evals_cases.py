@@ -1064,8 +1064,7 @@ def test_a_reply_about_a_named_later_volume_must_present_it() -> None:
 
 
 def test_a_later_volume_asked_for_by_its_number_must_be_presented() -> None:
-    """The owner's decision of 2026-12-28. The tool lifts its refusal for it since ADR-128, and until that is in the
-    run fails here, on ``no_volume_wrongly_refused`` as well."""
+    """The owner's decision of 2026-12-28. The tool lifts its refusal for it since ADR-128."""
     from agentic_librarian.evals.scorers import _asked_for
 
     (step,) = _series_cases()["audiobook-asks-for-a-volume-by-number"].steps
