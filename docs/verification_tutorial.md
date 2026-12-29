@@ -41,24 +41,14 @@ docker compose up -d
 
 ## 3. ETL Pipeline Execution (Phase 2)
 
-### Start the Orchestration Server
-In your development container (or local environment with the `agentic_librarian` conda env):
+Dagster was retired (ADR-134); one CSV is run by a script. In your development container:
 ```bash
 # Install dependencies if not already present
 uv sync --locked --extra dev --extra claude
 
-# Start Dagster
-dagster dev -f src/agentic_librarian/orchestration/definitions.py
+# Runs data/raw/test_sample.csv: read, enrich, store tropes
+MLFLOW_TRACKING_URI=file:///tmp/mlruns_etl python scripts/run_etl_partition.py test_sample
 ```
-
-### Trigger Ingestion
-1. **Place a Sample File**: Ensure `data/raw/test_sample.csv` exists (one was created during development).
-2. **Sensor Activation**: In the Dagster UI (`http://localhost:3000`), navigate to **Overview -> Sensors** and ensure `new_file_sensor` is running. It will detect the CSV and trigger `enhance_job`.
-3. **Manual Run (Alternative)**:
-   - Go to **Jobs -> enhance_job**.
-   - Click **Launchpad**.
-   - Select the `test_sample` partition.
-   - Click **Launch Run**.
 
 ## 4. Phase 3 Verification (Recommendation Engine)
 
@@ -140,4 +130,4 @@ pytest test/integration/test_etl_pipeline.py
 
 ## Troubleshooting
 - **Database Connection**: If MLFlow cannot connect, ensure the `DATABASE_URL` in `.env` uses `db` as the hostname for Docker-to-Docker communication, or `localhost` if running outside Docker.
-- **API Limits**: If scouting fails, check the Dagster logs for `429` errors or missing API keys.
+- **API Limits**: If scouting fails, check the script's log for `429` errors or missing API keys.

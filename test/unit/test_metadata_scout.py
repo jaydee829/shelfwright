@@ -134,7 +134,7 @@ def test_scout_manager_merges_tropes_and_narrators_and_drops_legacy_style_keys()
 def test_create_scout_manager_registers_the_trope_scout_and_no_style_scout():
     """ENV-015: LLMTropeScout must be wired into the live ScoutManager. The legacy
     StyleScout is retired (GH #72)."""
-    from agentic_librarian.orchestration.definitions import create_scout_manager
+    from agentic_librarian.orchestration.scout_tiers import create_scout_manager
 
     manager = create_scout_manager()
     registered = {type(scout).__name__ for scout, _ in manager.scouts}
@@ -176,7 +176,7 @@ def test_extract_text_falls_back_to_candidate_parts():
 @pytest.mark.api_dependent
 def test_enrich_with_real_scouts_produces_tropes():
     """Live: the wired scouts actually produce tropes via Gemini (grounding on)."""
-    from agentic_librarian.orchestration.definitions import create_scout_manager
+    from agentic_librarian.orchestration.scout_tiers import create_scout_manager
 
     manager = create_scout_manager()
     result = manager.enrich("The Way of Kings", "Brandon Sanderson", format="hardcover")

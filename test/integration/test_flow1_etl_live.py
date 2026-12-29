@@ -3,12 +3,11 @@ import shutil
 from pathlib import Path
 
 import pytest
-from dagster import DagsterInstance, materialize
 
 from agentic_librarian.db.models import Author, Edition, ReadingHistory, Trope, Work, WorkTrope
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.orchestration import assets
-from agentic_librarian.orchestration.definitions import create_scout_manager
+from agentic_librarian.orchestration.scout_tiers import create_scout_manager
 
 PARTITION_KEY = "20200107"
 SMOKE_CSV = Path(__file__).parent.parent / "data" / "etl_smoke" / f"{PARTITION_KEY}.csv"
@@ -47,17 +46,9 @@ def local_mlflow_tracking(tmp_path):
 @pytest.mark.api_dependent
 @pytest.mark.db_integration
 def test_flow1_etl_populates_db(db_url, staged_csv):
-    instance = DagsterInstance.ephemeral()
-    instance.add_dynamic_partitions(assets.csv_partitions.name, [PARTITION_KEY])
     test_db_manager = DatabaseManager(db_url)
 
-    result = materialize(
-        [assets.raw_history, assets.enriched_metadata, assets.vectorized_tropes],
-        partition_key=PARTITION_KEY,
-        instance=instance,
-        resources={"db_manager": test_db_manager, "scout_manager": create_scout_manager()},
-    )
-    assert result.success
+    assets.run_partition(PARTITION_KEY, db_manager=test_db_manager, scout_manager=create_scout_manager())
 
     with test_db_manager.get_session() as session:
         work = session.query(Work).filter(Work.title == "The Way of Kings").first()

@@ -76,7 +76,7 @@ TITLES: list[tuple[str, str]] = [
 
 
 def fast_scouts() -> list[tuple[BaseScout, int]]:
-    """The fast tier, as orchestration.definitions.create_fast_scout_manager registers it.
+    """The fast tier, as orchestration.scout_tiers.create_fast_scout_manager registers it.
     Built here because importing that module also builds the LLM scouts, which need more keys."""
     return [(HardcoverScout(), 1), (GoogleBooksScout(), 2), (OpenLibraryScout(), 3)]
 

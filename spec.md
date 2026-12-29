@@ -38,7 +38,7 @@ A system to provide personalized book recommendations by leveraging a user's rea
 3. **Enrich**:
     - Synthesis of LLM knowledge and internet search for deep metadata.
     - Tropes managed by a "Trope Manager" component that balances specificity vs. generalizability.
-4. **versioning**: DVC for dataset versioning, orchestrated by Dagster.
+4. **versioning**: DVC for dataset versioning (Dagster orchestrated it until ADR-134 retired it).
 
 ### Flow 2: Book Recommendation Agent
 1. **Request**: UI-based conversational input.
@@ -55,7 +55,7 @@ A system to provide personalized book recommendations by leveraging a user's rea
     - Log the result to `Suggestions`.
 
 ### MLOps & Infrastructure
-- **Orchestration**: Dagster for data pipelines and monitoring updates.
+- **Orchestration**: none since ADR-134; the one-off CSV script `scripts/run_etl_partition.py`.
 - **Experiment Tracking**: MLFlow for prompt iteration, model selection, and trope clustering results.
 - **Monitoring**: Drift detection for trope distributions or recommendation performance over time.
 - **UI**: Extensible Web UI (Vite/Next.js) for recommendations and history analysis.
