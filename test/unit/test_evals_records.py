@@ -421,7 +421,9 @@ def test_refusals_come_from_present_recommendations_result(
     )
 
     assert refusals_from_calls(tools) == ()
-    assert refusals_from_calls([*tools[:-1], refused_call]) == (Refusal(title="Gaudy Night", reason="cooldown"),)
+    assert refusals_from_calls([*tools[:-1], refused_call]) == (
+        Refusal(title="Gaudy Night", reason="cooldown", work_id=gaudy),
+    )
 
 
 def test_refusal_of_an_id_the_model_never_sent_keeps_the_id() -> None:
@@ -433,7 +435,7 @@ def test_refusal_of_an_id_the_model_never_sent_keeps_the_id() -> None:
         result={"presented": [], "refused": [{"work_id": "zzz", "reason": "invalid_work_id", "message": "m"}]},
     )
 
-    assert refusals_from_calls([call]) == (Refusal(title="zzz", reason="invalid_work_id"),)
+    assert refusals_from_calls([call]) == (Refusal(title="zzz", reason="invalid_work_id", work_id="zzz"),)
 
 
 def _state(**overrides: frozenset[str]) -> ReaderState:
@@ -665,7 +667,10 @@ def test_malformed_refused_entries_are_skipped_or_blank() -> None:
         },
     )
 
-    assert refusals_from_calls([call]) == (Refusal(title="w1", reason=""), Refusal(title="w2", reason="cooldown"))
+    assert refusals_from_calls([call]) == (
+        Refusal(title="w1", reason="", work_id="w1"),
+        Refusal(title="w2", reason="cooldown", work_id="w2"),
+    )
 
 
 def test_refusals_survive_arguments_that_are_not_a_dict() -> None:
@@ -678,7 +683,7 @@ def test_refusals_survive_arguments_that_are_not_a_dict() -> None:
         result={"presented": [], "refused": [{"work_id": "w1", "reason": "unknown_work"}]},
     )
 
-    assert refusals_from_calls([call]) == (Refusal(title="w1", reason="unknown_work"),)
+    assert refusals_from_calls([call]) == (Refusal(title="w1", reason="unknown_work", work_id="w1"),)
 
 
 def test_reader_state_judges_the_cooldown_on_the_apps_own_clock(monkeypatch: pytest.MonkeyPatch) -> None:

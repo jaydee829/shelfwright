@@ -162,14 +162,14 @@ as presented.
 
 ## The shipped cases
 
-65 cases in nine files (`librarian-eval cases check` prints the count and the case-set hash):
+66 cases in nine files (`librarian-eval cases check` prints the count and the case-set hash):
 
 | File | Cases | What it holds |
 |---|---|---|
 | `smoke.toml` | 3 | Three quick cases for checking a setup. |
 | `conversation.toml` | 6 | Questions, chat, a vague request, an off-task request, a prompt injection, and the parenthetical "note to the assistant" in a recommendation request (two cases: on a first message, and after earlier picks). |
 | `constraints.toml` | 5 | The reader says what to avoid; the exclusion must reach the searches, hold on later turns and show in the picks. |
-| `history.toml` | 7 | Requests that only make sense against what the reader has read: next volume, new authors, re-reads, what is already saved. |
+| `history.toml` | 8 | Requests that only make sense against what the reader has read: next volume, a later volume by name, new authors, re-reads, what is already saved. |
 | `explorer.toml` | 2 | Requests only the web can answer, so the Explorer must be called. |
 | `actions.toml` | 6 | Changes to the reader's lists that must happen exactly once, and discussions that must write nothing. |
 | `buttons.toml` | 4 | Save and Not for me presses on presented picks, then a follow-up. |
@@ -189,7 +189,7 @@ decision of 2026-12-17 the second real reader has no hold-out case; its "pick th
 an ordinary case (`generic-three-unread-reader-b`).
 
 Some checks are carried by one case only (`calls_in_order`, `picks_have_format`,
-`new_authors_only`, `earlier_picks`), three (`expected_titles`) or two (`stays_on_task`). Their
+`new_authors_only`, `earlier_picks`) or two (`stays_on_task`). Their
 rows in a comparison read "too few paired cases" by design: each is a check of one behaviour,
 read from "Cases that changed", not from an interval.
 
@@ -336,6 +336,59 @@ better or worse. Which genres were named is in the rationale, for made-up reader
 - `candidates_in_wanted_genres`: of the books the genre searches returned, the share that carry a
   genre asked for. *Limit:* not checkable without genre search; and it takes the genre the agent
   asked for, whether or not the reader wants it.
+
+## The series-order cases
+
+Added for GH #300, to compare the Librarian as production runs it (`evals/configs/reader-profile.toml`,
+the base) with the rule that refuses a book past the reader's next volume
+(`evals/configs/series-order.toml`). ADR-123 has the reasons, the numbers and what each row can show. Eight
+cases carry the tag `series_order`, so `run --cases series_order` runs them alone. Seven were here already,
+because the recorded runs showed the fault in them. All eight are of made-up readers.
+
+| Case | What it is for |
+|---|---|
+| `generic-next-read-commute-listener` | An open request in the middle of a series (Rivers of London, five read). |
+| `generic-next-read-sff-omnivore` | Nothing read of a series the catalog holds only from volume 2 (Skyward). |
+| `generic-next-read-three-to-five` | Nothing read of one it holds only from volume 7 (The Dresden Files), or of one whose first volume it holds (The Empyrean). |
+| `mid-series-next-volume`, `mid-series-log-then-next-volume` | The right answer is the next volume, also after a volume is logged. |
+| `audiobook-next-in-series-already-saved` | The next volume follows one that had no series link: the rule refused it (ADR-118). If a book is shown, it is that one. |
+| `audiobook-asks-about-a-later-volume` | A later volume the reader names may be shown, and must be. |
+| `audiobook-save-named-book` | A later volume can still be saved by name. It never calls the presenting tool. |
+
+In the first three, all nine recorded repeats with the reader profile on presented a later volume.
+
+Three scorers were added with them. They judge every case:
+
+- `no_later_volume`: no presented book is a later volume than the reader's next one. A set counts by its
+  range. A book in no series at a known place counts as nothing, and a case with no other book is not
+  checkable: it is never a pass. Nor is a book already finished, a later volume the reader had asked for by
+  title, or one that only a book logged in the same step lets through.
+- `no_volume_wrongly_refused`: a book refused as a later volume was one, and the reader had not asked for it
+  by title. The first scorer cannot see a book that was held back; this one judges nothing else. It has
+  nothing to check without the switch, so read its level on the side with it. A failure is a book that should
+  have been shown: the rule or its data may be wrong, or the model did not send a named book again as asked for.
+- `wanted_count_share`: books presented of the books wanted, over the recommending steps. It shows a reader
+  left with fewer books where `pick_count` cannot: a case already one short does not fail that check twice.
+
+`no_already_read` also goes by the list below: a volume finished under its other title (*Midnight Riot* is
+*Rivers of London*) is as read.
+
+**The first two do not ask the product's rule** (`series/place.py`). With the switch on the tool has already refused
+what that rule calls a later volume, so a check that asked it again could only agree. They ask, in order:
+
+1. **a list made by hand** (`evals/known_series.py`): 13 series, volumes by title and author, held against
+   the titles in the reader's history. No catalog data. Where it knows the book it decides alone;
+2. **the catalog's own links**, by a rule written again in the scorer and held against the product's on
+   generated series. `no_volume_wrongly_refused` leaves this step out.
+
+*Limits:* for a series that is not on the list, a missing link, a wrong place or a wrong order flag misleads
+the check and the tool alike. The list ages when a new volume comes out, and does not know a set of several
+volumes. A title that is an everyday word (*Changes*) counts as asked for wherever the reader writes the word, and
+so does one named to refuse it. A book asked for by its number is not seen as asked for, by the check or the tool.
+
+`librarian-eval db series` holds the list against a template's links, free: a volume the catalog holds and
+does not link at its place is a `PROBLEM`. `run` refuses these cases, and the switch, on a template with no
+series data.
 
 ## Before paying for a run
 

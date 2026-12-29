@@ -7,6 +7,8 @@ without it.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import pytest
 
 from agentic_librarian.agents.switches import (
@@ -15,6 +17,7 @@ from agentic_librarian.agents.switches import (
     READER_PROFILE_SETTING,
     SERIES_ORDER_SETTING,
     reader_profile_on,
+    series_order_on,
 )
 from test.unit.test_access_deploy_wiring import _flag
 
@@ -23,15 +26,21 @@ def _env() -> dict[str, str]:
     return dict(pair.split("=", 1) for pair in _flag("set-env-vars").split(","))
 
 
-def test_the_reader_profile_switch_comes_from_a_repo_variable_and_defaults_to_off() -> None:
-    assert _env()[READER_PROFILE_SETTING] == "${{ vars.CHAT_READER_PROFILE || 'off' }}"
+@pytest.mark.parametrize("setting", [READER_PROFILE_SETTING, SERIES_ORDER_SETTING])
+def test_a_deployed_switch_comes_from_a_repo_variable_and_defaults_to_off(setting: str) -> None:
+    assert _env()[setting] == f"${{{{ vars.{setting} || 'off' }}}}"
 
 
+@pytest.mark.parametrize(
+    ("setting", "switch"), [(READER_PROFILE_SETTING, reader_profile_on), (SERIES_ORDER_SETTING, series_order_on)]
+)
 @pytest.mark.parametrize(("deployed", "expected"), [("off", False), ("on", True)])
-def test_what_each_value_deploys(monkeypatch: pytest.MonkeyPatch, deployed: str, expected: bool) -> None:
-    monkeypatch.setenv(READER_PROFILE_SETTING, deployed)
+def test_what_each_value_deploys(
+    monkeypatch: pytest.MonkeyPatch, setting: str, switch: Callable[[], bool], deployed: str, expected: bool
+) -> None:
+    monkeypatch.setenv(setting, deployed)
 
-    assert reader_profile_on() is expected
+    assert switch() is expected
 
 
 def test_genre_search_is_not_deployed() -> None:
@@ -42,8 +51,3 @@ def test_genre_search_is_not_deployed() -> None:
 def test_the_agent_brief_is_not_deployed() -> None:
     # The owner decides on it after its own comparison (GH #182).
     assert AGENT_BRIEF_SETTING not in _env()
-
-
-def test_the_series_order_switch_is_not_deployed() -> None:
-    # The owner decides on it after its own comparison (GH #300).
-    assert SERIES_ORDER_SETTING not in _env()
