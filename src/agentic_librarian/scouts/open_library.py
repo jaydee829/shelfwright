@@ -53,7 +53,7 @@ import requests
 
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.scouts.errors import SourceSkippedError, SourceUnavailableError
-from agentic_librarian.scouts.metadata_scout import _LIGHT_RETRY, APIScout
+from agentic_librarian.scouts.metadata_scout import _LIGHT_RETRY, APIScout, _retries_spent_on_timeouts
 from agentic_librarian.scouts.record_guard import (
     DIRECT,
     candidate_rank,
@@ -284,7 +284,11 @@ class OpenLibraryScout(APIScout):
             # an odd title) does not, and pausing on it would silence Open Library for everyone
             # each time that import row is retried.
             status = getattr(response, "status_code", None)
-            timed_out = isinstance(error.__cause__, requests.Timeout)
+            cause = error.__cause__
+            # Without a read retry, requests raises a read timeout as a ConnectionError around urllib3's MaxRetryError.
+            timed_out = isinstance(cause, requests.Timeout) or (
+                isinstance(cause, requests.ConnectionError) and _retries_spent_on_timeouts(cause)
+            )
             if status == 429:
                 self._gate.pause(_retry_after(response))
             elif status is None and timed_out and not self._pause_when_slow:

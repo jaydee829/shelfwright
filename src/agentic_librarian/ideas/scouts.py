@@ -87,6 +87,11 @@ _TRUE_STORY = re.compile(
     r"|journalism|reportage|nature writing|travel writing|science writing",
     re.IGNORECASE,
 )
+# A novel about history is no true story: "alternate history novel", "history-steeped fantasy".
+_FICTIONAL = re.compile(
+    r"\bnovels?\b|(?<!non-)(?<!non )\bfiction|alternate history|fantasy|science fiction|\bsf\b|\bromance",
+    re.IGNORECASE,
+)
 _WANTS_COMICS = re.compile(r"comic|graphic|manga", re.IGNORECASE)
 _WANTS_CHILDRENS = re.compile(r"child|kid|picture book|juvenile|middle grade", re.IGNORECASE)
 _WANTS_POETRY = re.compile(r"poe(m|try)", re.IGNORECASE)
@@ -246,13 +251,17 @@ def hardcover_filter(words: Words, *, kind: str, asked_for: Sequence[str]) -> st
     categories = [1, 2, *([4] if _WANTS_COMICS.search(asked) else []), *([7] if _WANTS_POETRY.search(asked) else [])]
     parts += [_LIMITS, f"book_category_id:=[{','.join(map(str, categories))}]", _KNOWN_ENOUGH]
     left_out = [
-        *(_NOVELS if _TRUE_STORY.search(kind) else ()),
+        *(_NOVELS if _is_true_story(kind) else ()),
         *(() if _WANTS_COMICS.search(asked) else _NOT_FOR_GROWN_UPS),
         *(() if _WANTS_CHILDRENS.search(asked) else _CHILDRENS),
     ]
     if left_out:
         parts.append(f"genres:!=[{_listed(dict.fromkeys(left_out))}]")
     return " && ".join(parts)
+
+
+def _is_true_story(kind: str) -> bool:
+    return bool(_TRUE_STORY.search(kind)) and not _FICTIONAL.search(kind)
 
 
 def _hardcover_group(group: Group) -> str:
@@ -428,7 +437,7 @@ def open_library_query(words: Words, *, kind: str) -> str:
     parts = [_subjects(group) for group in words.required]
     if words.any_of:
         parts.append("(" + " OR ".join(_subjects(group) for group in words.any_of) + ")")
-    if _TRUE_STORY.search(kind):
+    if _is_true_story(kind):
         parts += ["NOT subject:fiction", 'NOT subject:"juvenile literature"']
     else:
         parts += ['NOT subject:"juvenile fiction"', 'NOT subject:"comic books, strips, etc"']

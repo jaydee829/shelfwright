@@ -131,6 +131,24 @@ def test_a_true_story_leaves_out_novels_and_a_wish_for_comics_lets_them_in() -> 
     assert "Manga" not in comics and "book_category_id:=[1,2,4]" in comics
 
 
+@pytest.mark.parametrize(
+    ("kind", "true_story"),
+    [
+        ("narrative history", True),
+        ("biography", True),
+        ("alternate history novel", False),
+        ("historical fiction", False),
+        ("history-steeped fantasy", False),
+        ("non-fiction history", True),
+    ],
+)
+def test_a_novel_about_history_is_not_taken_for_a_true_story(kind: str, true_story: bool) -> None:
+    hc = scouts.hardcover_filter(Words((("x",),)), kind=kind, asked_for=())
+    ol = scouts.open_library_query(Words((("x",),)), kind=kind)
+
+    assert ("`Historical Fiction`" in hc) is true_story and ("NOT subject:fiction" in ol) is true_story
+
+
 def test_any_one_of_the_rules_groups_is_enough() -> None:
     text = scouts.hardcover_filter(
         Words((("fantasy",),), (("road trip",), ("found family",)), "rules"), kind="", asked_for=()
@@ -396,6 +414,21 @@ def test_a_slow_finding_request_does_not_pause_open_library_for_the_imports(monk
     else:
         with pytest.raises(ScoutError):
             scouts.ask_open_library(_idea(["fantasy"]), words)
+
+    assert gate._paused_until == 0.0
+
+
+def test_a_read_timeout_wrapped_by_the_retries_does_not_pause_it_either(monkeypatch) -> None:
+    """With no read retry, requests raises a read timeout as a ConnectionError around urllib3's MaxRetryError."""
+    from urllib3.exceptions import MaxRetryError, ReadTimeoutError
+
+    wrapped = requests.ConnectionError(
+        MaxRetryError(None, "/search.json", ReadTimeoutError(None, "/search.json", "slow"))
+    )
+    gate = _open_library_answers(monkeypatch, wrapped, 5.0)
+
+    with pytest.raises(ScoutError):
+        scouts.ask_open_library(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"])))
 
     assert gate._paused_until == 0.0
 

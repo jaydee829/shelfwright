@@ -304,6 +304,21 @@ def test_a_source_that_answers_after_its_time_is_late_even_when_the_web_is_slowe
     assert "hardcover_2" in line["late"] and "Hard Siege" not in titles(_all(answer))
 
 
+def test_an_answer_in_time_is_never_taken_for_late_whatever_the_order_of_the_threads(look, lines, monkeypatch) -> None:
+    """The moment an answer came is part of the answer itself, not of a callback that may run after the waiter woke."""
+    from concurrent.futures import Future
+
+    def late_callbacks(self, callback):  # a callback that would run long after the result is there
+        pass
+
+    monkeypatch.setattr(Future, "add_done_callback", late_callbacks)
+    world = _world()
+
+    look(world)
+
+    assert lines()[0]["ideas"][1]["scouts"]["hardcover"]["named"] == 1
+
+
 def test_a_source_asked_by_a_thread_that_is_still_running_counts_as_late() -> None:
     """The record is read while a late thread may still be writing: what it has not written yet is late."""
     from agentic_librarian.ideas.cycle import _OnTheWeb

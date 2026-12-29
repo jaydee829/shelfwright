@@ -54,6 +54,23 @@ def test_each_hardcover_request_is_counted_for_whoever_sent_it_with_its_refusals
     }
 
 
+def test_a_request_counts_as_sent_before_its_answer_comes(monkeypatch) -> None:
+    """A slow request has used the key's capacity already; a search that answers before it must still count it."""
+    tally = Tally()
+    seen: list[dict] = []
+    scout = HardcoverScout(api_key="k")
+
+    def request(*_args, **_kwargs):
+        seen.append(tally.counts()["scouts"])
+        return _answer(200)
+
+    monkeypatch.setattr(scout, "_single_try_session", lambda: SimpleNamespace(request=request))
+    with request_tally.counting(tally), request_tally.as_role("scouts"):
+        scout._make_request("POST", "x", light=True)
+
+    assert seen == [{"sent": 1, "refused": 0, "failed": 0}] and tally.counts()["scouts"]["sent"] == 1
+
+
 def test_outside_a_search_or_from_another_source_nothing_is_counted(monkeypatch) -> None:
     scout = _scout_answering(monkeypatch, HardcoverScout(api_key="k"), 429)
     books = _scout_answering(monkeypatch, GoogleBooksScout(api_key="k"), 200)

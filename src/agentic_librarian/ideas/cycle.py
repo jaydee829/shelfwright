@@ -261,17 +261,16 @@ class _OnTheWeb:
 
 @dataclass
 class _Scouting:
-    """The book sources asked for one idea: their answers to come, until when they are waited for, and when each came.
+    """The book sources asked for one idea: their answers to come, and until when they are waited for.
 
     An answer that came after ``deadline`` is late, even when it is there by the time the web has answered: its source's
-    four seconds do not grow with the web's.
+    four seconds do not grow with the web's. When it came is part of the answer itself (`_timed`).
     """
 
     words: Words | None
-    asked: dict[str, Future[tuple[Any, float]]]
+    asked: dict[str, Future[tuple[Any, float, float]]]
     time_left: TimeLeft
     deadline: float
-    came_at: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -292,7 +291,7 @@ class _Search:
     unsettled: list[str] = field(default_factory=list)
     critic_left_out: Counter[str] = field(default_factory=Counter)
     _taste: Future[critic.Taste] = field(default_factory=Future)
-    _new_releases: Future[tuple[Any, float]] | None = None
+    _new_releases: Future[tuple[Any, float, float]] | None = None
     today: date = field(default_factory=turn_context.get_today)
 
     def run(self) -> dict[str, Any]:
@@ -531,7 +530,7 @@ class _Search:
         releases Hardcover's list of them, which the search asked for once (`run`)."""
         words = words_for(idea)
         one.words = words.origin if words else None
-        asked: dict[str, Future[tuple[Any, float]]] = {}
+        asked: dict[str, Future[tuple[Any, float, float]]] = {}
         if brainstorm.recent:
             one.scouts[OPEN_LIBRARY] = {"asked": False, "why": "new_releases"}  # it could not name this month's
             if self._new_releases is not None:
@@ -548,11 +547,7 @@ class _Search:
             )
         one.sent = tuple(asked)
         time_left = TimeLeft(LIMITS.scouts, within=self.whole)
-        scouting = _Scouting(words, asked, time_left, deadline=time.monotonic() + time_left.seconds())
-        for source, future in asked.items():
-            # Called at once for an answer that is already there: the list of new releases, asked for before the ideas.
-            future.add_done_callback(lambda _done, source=source: scouting.came_at.setdefault(source, time.monotonic()))
-        return scouting
+        return _Scouting(words, asked, time_left, deadline=time.monotonic() + time_left.seconds())
 
     def _with_the_scouts(
         self, idea: Idea, web: WebFinds | None, scouting: _Scouting, brainstorm: Brainstorm, one: _OnTheWeb
@@ -561,10 +556,11 @@ class _Search:
         scouting.time_left.wait(*scouting.asked.values())
         found: dict[str, Sequence[Find]] = {WEB: web.books if web else []}
         for source, future in scouting.asked.items():
-            in_time = future.done() and scouting.came_at.get(source, float("inf")) <= scouting.deadline
-            error = future.exception() if in_time else TimeoutError()
+            error = future.exception() if future.done() else TimeoutError()
+            if error is None and future.result()[2] > scouting.deadline:
+                error = TimeoutError()
             if error is None:
-                came, seconds = future.result()
+                came, seconds, _ = future.result()
                 if source == HARDCOVER and brainstorm.recent:
                     others = [words_for(other) for other in brainstorm.ideas if other is not idea]
                     came = rank_new(came, scouting.words, others=others)
@@ -1045,12 +1041,14 @@ def _scouts_in_all(ideas: Sequence[Mapping[str, Mapping[str, Any]]], looked_up: 
     return summary
 
 
-def _timed(work: Callable[[], T], *, role: str) -> tuple[T, float]:
-    """What a source answered, and in how many seconds; its requests counted for ``role`` (`core.request_tally`)."""
+def _timed(work: Callable[[], T], *, role: str) -> tuple[T, float, float]:
+    """What a source answered, in how many seconds, and when (`time.monotonic`); its requests counted for ``role``
+    (`core.request_tally`)."""
     started = time.monotonic()
     with request_tally.as_role(role):
         came = work()
-    return came, round(time.monotonic() - started, 2)
+    ended = time.monotonic()
+    return came, round(ended - started, 2), ended
 
 
 def _problem(problem: str) -> dict[str, str]:

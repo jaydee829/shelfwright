@@ -66,11 +66,18 @@ def as_role(role: str) -> Iterator[None]:
 
 
 def sent(trouble: Outcome | None = None) -> None:
-    """Count one Hardcover request of the running search, and its trouble, if any. Nothing outside a search."""
+    """Count one Hardcover request of the running search as it is sent, and its trouble if that is known already.
+    Nothing outside a search."""
     tally = _tally.get()
     if tally is None:
         return
-    role = _role.get()
-    tally.note(role, "sent")
+    tally.note(_role.get(), "sent")
     if trouble is not None:
-        tally.note(role, trouble)
+        went_wrong(trouble)
+
+
+def went_wrong(trouble: Outcome) -> None:
+    """Count how a request that was counted as sent went wrong. Nothing outside a search."""
+    tally = _tally.get()
+    if tally is not None:
+        tally.note(_role.get(), trouble)
