@@ -36,6 +36,18 @@ Items marked **(call)** are the author's choices; correct any of them.
 > the smallest whose next volume may itself be offered, not simply the smallest; and a book the reader has
 > finished is never refused, also when the copy they read has no link to the series.
 
+> **As built: the series line (2026-12-28, ADR-125).** From "Slice (c)", what the reader sees; bare stored titles are
+> not part of it. Differences, all from the owner's approval of a mock-up on 2026-12-28:
+> - The line is short and under the author: "City Watch #1 · Discworld #8", "The Kingkiller Chronicle #2.5", "The Camel
+>   Club #1-3", the bare name when there is no number. Not "Book 1 of ...", and not under the title.
+> - At most two series are shown, the smallest and the largest. "Keep them all" holds for what is stored.
+> - Also on "Rate past books", which did not exist when this was written.
+> - The screens leave a title's label out where the links bear it out, without a change to the stored title. So what a
+>   reader sees no longer waits for the retitle.
+> - Of the three readers of the label under "Titles", the library search is moved: it also matches the name and number
+>   of any series the book is in. The "because" line needs nothing until titles change: it is matched by the lookup's
+>   title rule since #285. The `reader_asked` check, bare titles for new works and the retitle are still to do.
+
 Evidence markers:
 - **[V `path:line`]** read in the code at that place on `origin/main` (e9af14b), or on a named
   branch: `fix/285-catalog-match` (1ee07b9, PR #295; merged into `main` on 2026-12-23, after

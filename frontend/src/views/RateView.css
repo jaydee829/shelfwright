@@ -73,9 +73,10 @@
   .quick-panel .star { height: 56px; }
   .quick-buttons { margin-top: var(--space-2); }
 }
-/* A phone that is not high: the stars stay in reach, the book scrolls behind them. Above 800px a card
-   with a title on four lines and a series on two has room without this (336px, measured at 360 wide). */
-@media (max-width: 767px) and (max-height: 800px) {
+/* A phone that is not high: the stars stay in reach, the book scrolls behind them. Above 840px there is
+   room without this for a long title over a series on two lines (336px, measured at 360 wide), also
+   under the longest introduction. */
+@media (max-width: 767px) and (max-height: 840px) {
   .quick--one .quick-panel {
     position: sticky; bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom, 0px));
     margin: 0 -16px -14px; padding: var(--space-2) 16px var(--space-3);

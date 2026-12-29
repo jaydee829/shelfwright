@@ -120,9 +120,8 @@ const history = [
 // above the books and the rating screen (`#/history/rate`). `&rated=6&skipped=2` answers the first
 // books beforehand (a reader who comes back). `&ratefail=1` fails the first save, `&rateslow=4000`
 // answers every save that late, `&rategone=1` answers the first as if the entry had been deleted.
-const shelf = params.get('ratings') === 'many'
-  ? new RatingShelf(undefined, Number(params.get('rated') ?? 0), Number(params.get('skipped') ?? 0))
-  : new RatingShelf(inSeries ? SERIES_READS : history)
+const reads = params.get('ratings') === 'many' ? RatingShelf.many() : inSeries ? SERIES_READS : history
+const shelf = new RatingShelf(reads, Number(params.get('rated') ?? 0), Number(params.get('skipped') ?? 0))
 if (params.has('rated')) localStorage.setItem('rating-screen-used', '1')
 let failSaves = Number(params.get('ratefail') ?? 0)
 let goneSaves = Number(params.get('rategone') ?? 0)
