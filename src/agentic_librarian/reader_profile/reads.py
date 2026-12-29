@@ -93,6 +93,29 @@ def style_fields(vocabulary: Vocabulary = SEED_VOCABULARY) -> tuple[tuple[str, .
     return scales, style_reads.cloud_fields(vocabulary)
 
 
+def load_trope_inputs(session: Session, user_id: UUID) -> tuple[list[tuple], list[tuple], Catalog]:
+    """Read what the reader's tropes are ranked from: the chat's profile and the Analysis page
+    (GH #257) both load them here.
+
+    Args:
+        session: An open session. Read-only use; the caller closes it.
+        user_id: The reader.
+
+    Returns:
+        ``(history, trope_links, catalog)`` as ``ProfileInputs`` names them. A reader with no
+        history costs one statement; one with no trope on any book skips the two catalog counts.
+    """
+    history = [tuple(row) for row in session.execute(history_select(user_id))]
+    if not history:
+        return [], [], Catalog({}, 0)
+    links = [tuple(row) for row in session.execute(trope_links_select(user_id))]
+    catalog = Catalog({}, 0)
+    if links:
+        counts = dict(session.execute(catalog_trope_counts_select({name for _, name in links})).all())
+        catalog = Catalog(counts, session.execute(catalog_troped_books_select()).scalar() or 0)
+    return history, links, catalog
+
+
 def load_inputs(session: Session, user_id: UUID) -> ProfileInputs:
     """Read everything the profile is built from, for one reader.
 
@@ -105,14 +128,9 @@ def load_inputs(session: Session, user_id: UUID) -> ProfileInputs:
         statement; one with no trope on any book skips the two catalog counts.
     """
     scale_fields, tag_fields = style_fields()
-    history = [tuple(row) for row in session.execute(history_select(user_id))]
+    history, links, catalog = load_trope_inputs(session, user_id)
     if not history:
         return ProfileInputs([], [], Catalog({}, 0), {}, {}, scale_fields, tag_fields)
-    links = [tuple(row) for row in session.execute(trope_links_select(user_id))]
-    catalog = Catalog({}, 0)
-    if links:
-        counts = dict(session.execute(catalog_trope_counts_select({name for _, name in links})).all())
-        catalog = Catalog(counts, session.execute(catalog_troped_books_select()).scalar() or 0)
     genres = dict(session.execute(genres_select(user_id)).all())
     tagged = style_reads.work_style_tags(session, {work_id for work_id, _, _ in history})
     style = {
