@@ -333,3 +333,44 @@ def test_whether_the_links_can_be_read_is_asked_once_a_session(monkeypatch):
     one, other = SimpleNamespace(info={}), SimpleNamespace(info={})
     assert [_readable(s) for s in (one, one, other)] == [True, True, True]
     assert asked == ["tables", "columns", "tables", "columns"]
+
+
+# --- a character that cannot be seen, in the title asked for and in the one stored ----------------------------------
+
+
+def test_a_zero_width_space_or_a_byte_order_mark_folds_to_nothing():
+    from agentic_librarian.pitches.title_match import fold_title
+
+    assert fold_title("Glass​house Nights") == fold_title("Glasshouse Nights") == "glasshouse nights"
+    assert fold_title("﻿Glasshouse Nights") == "glasshouse nights"
+    assert fold_title("Glass‍house") == "glass house"  # another format character is no part of the fold's word
+
+
+def test_a_title_with_one_inside_a_word_finds_the_work_it_was_stored_as():
+    """New books are stored without it (`persist.stored_form`): asked for again with it, it is the same book."""
+    stored = persist.stored_form("Glass​house Nights")
+    rows = [(WING, stored, "Mara Ellison")]
+    assert two_phase.matching_work_ids(rows, "Glass​house Nights", "Mara Ellison") == [WING]
+    assert two_phase._creation_lock_keys("Glass​house Nights", "Mara Ellison") == two_phase._creation_lock_keys(
+        stored, "Mara Ellison"
+    )
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "A ​Court of Silver Flames (A Court of Thorns and Roses, #5)",  # as production holds it
+        "A Court of Silver Flames",  # after the retitle
+    ],
+)
+@pytest.mark.parametrize(
+    "asked",
+    [
+        "A ​Court of Silver Flames (A Court of Thorns and Roses, #5)",
+        "A Court of Silver Flames (A Court of Thorns and Roses, #5)",
+        "A ​Court of Silver Flames",
+        "A Court of Silver Flames",
+    ],
+)
+def test_a_stored_title_that_has_one_is_found_by_either_spelling_before_and_after_the_retitle(stored, asked):
+    assert two_phase.matching_work_ids([(WING, stored, "Sarah J. Maas")], asked, "Sarah J. Maas") == [WING]

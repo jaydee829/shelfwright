@@ -9260,7 +9260,11 @@ with an initial. No phrase lifts another book of the same authors, and no title 
   which is *The Final Empire*, stays (the way out is issue 373, a book found under either of two titles). Of the ten titles
   the runbook lists for hand-setting, played on the local copy: eight are still found under their old title (it differs from
   the new by its label); the two of Lacey Lehotzky are not ("... : Mindbreaker Duet, Book 1 (An Age of War and Prophecy 3)").
-  The undo does not give back a title another work of the contributors has taken since, and says so.
+  The owner decided on 2026-12-29 to rename those two all the same, knowing the cost: after the apply, "And So The Breaking
+  Begins: Mindbreaker Duet, Book 1 (An Age of War and Prophecy 3)" and "And So The Storm Screams: Mindbreaker Duet book 2 (An
+  Age of War and Prophecy 4)" are no longer found, and a re-import under either stores a new work (played in review: it
+  does). Until issue 373 exists, the works merge is the way to mend such a pair. An undo then leaves that row as it is and lists
+  it (`NOT GIVEN BACK`), since the other work holds the old title.
 - A deep pass that runs while a title is set BY HAND still stores the book a second time. The apply runs with no enrichment.
 - A book whose title never had a label and that holds a link of the owner's is compared by it in a links backfill. While the
   two disagree, what Hardcover adds to that book is held back and listed.
@@ -9272,7 +9276,13 @@ with an initial. No phrase lifts another book of the same authors, and no title 
   had added bare. In production's recorded answers 1 of 276 labels does: "The Inheritance Games (The Inheritance Games, #1)",
   which Hardcover places at #4. The owner's link at #1 protects it today.
 - A set that Hardcover records at the place of its first volume fits a label that says the set from that place ("The Complete
-  Harbor" at Harbor Days #1 is "The Complete Harbor (Harbor Days, #1-3)"); found in review, it had made a second work.
+  Harbor" at Harbor Days #1 is "The Complete Harbor (Harbor Days, #1-3)"); found in review, it had made a second work. The other
+  side of it: a box set titled like its first volume ("Shadow Road (Road Cycle, #1-3)") is now taken for the stored volume 1
+  ("Shadow Road", linked at #1), where it was refused. Rare, and nothing in the data tells the two cases apart.
+- A zero-width space or a byte-order mark folds to nothing in the title rule (`title_match._fold_char`), as it is dropped from
+  a stored title: "Glass<U+200B>house Nights" asked twice is one work. Before, the fold made a space of it, and the second
+  request stored the book again (found in review). No series name, author or edition in the local copy holds one, and no
+  stored series key changes.
 - The price of "#0 is Hardcover's 0.5": a novella labelled at a number between volumes, under the bare title of a volume, is
   taken for that volume ("Gate (Harbor, #1.5)" finds the stored "Gate" at #1). Before, it was a work of its own.
 - A History search with a pasted old title whose label names another series than the stored links finds nothing after the

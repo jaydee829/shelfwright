@@ -40,6 +40,7 @@ from collections.abc import Iterable
 from itertools import chain, islice, permutations, product
 from typing import NamedTuple
 
+from agentic_librarian.core.titles import INVISIBLE
 from agentic_librarian.enrichment.two_phase import _normalize
 
 NO_MATCH, BY_COLON, DIRECT = 0, 1, 2
@@ -63,7 +64,11 @@ def _compat(text: object) -> str:
 def _fold_char(ch: str) -> str:
     """One character of a folded title. An accented Latin letter becomes its base letter.
     Letters, digits and marks of other scripts are kept as they are: there a mark is part
-    of the word (Japanese voicing, Devanagari vowels), not decoration."""
+    of the word (Japanese voicing, Devanagari vowels), not decoration. A zero-width space and a
+    byte-order mark are nothing (`core.titles`): a new book is stored without them, so the title
+    asked for must fold to the title stored, also where one stands inside a word."""
+    if ch in INVISIBLE:
+        return ""
     base = unicodedata.normalize("NFKD", ch)[0]
     if base.isascii() and base.isalpha():
         return base

@@ -77,8 +77,9 @@ old form is no name of the book; a book known under two names stays as it is (se
 either of two titles). "Mistborn", which is *The Final Empire*, stays for that reason.
 
 Known on 2026-12-29, ten. Played on the local copy (2026-12-29, the old titles looked up after the change): the first
-eight are still found under their old title; the two of Lacey Lehotzky are not, and a request for the old title
-would store a new work.
+eight are still found under their old title; the two of Lacey Lehotzky are not, and a re-import under the old title
+stores a new work. The owner decided to rename those two all the same. If that happens, the works merge joins the pair
+(until issue 373); an undo leaves such a row and lists it (`NOT GIVEN BACK`).
 
 | Stored | Linked as | By hand |
 |---|---|---|
