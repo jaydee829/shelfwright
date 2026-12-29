@@ -14,9 +14,14 @@ is being asked belongs to that question, and no other row does. So a call of the
 its own plugin writes, is never noted here, and nothing is counted twice. At the end of a repeat the whole
 usage table is held against the record once more (``usage_check``).
 
-**What a row does not say:** how many searches a web request ran (it is billed the floor,
-``config.billed_searches``) and how much of the input came from the cache (all of it is priced in full: about
-0.2 cents a search for books too much, when the Analyst's instruction was cached).
+**How many searches a web request ran** comes from the line the app logs for each grounded answer
+(``core/search_log.py``). Google's record leaves uncited searches out, so it is a lower bound, and a request is billed
+two at least (``config.billed_searches``).
+
+**What nothing says:** how much of the input came from the cache (all of it is priced in full: about 0.2 cents a
+search for books too much, when the Analyst's instruction was cached); and what a request cost that broke off or
+ran out of time after it was sent. Nothing is charged for it here, and Google may bill it. The report counts such
+answers ("Answers of helpers that could not be used").
 
 **Late answers.** Nobody waits for a helper past its time, and its answer is billed all the same. ``take`` waits
 for those that are under way when a case ends, and charges one that still has not come at
@@ -33,6 +38,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from itertools import zip_longest
 from typing import Any
 
 from agentic_librarian.evals.config import HELPER_TOKENS
@@ -59,6 +65,8 @@ class _Asked:
     problem: str | None = None
     # (model that answered, input tokens, output tokens) of each usage row written meanwhile.
     rows: list[tuple[str, int, int]] = field(default_factory=list)
+    # The searches of each web answer, as the app logs them after its row.
+    searches: list[int] = field(default_factory=list)
     done: threading.Event = field(default_factory=threading.Event)
 
 
@@ -123,6 +131,19 @@ def _note_usage(_mapper: Any, _connection: Any, row: Any) -> None:
         asked.rows.append((str(row.model), int(row.input_tokens or 0), int(row.output_tokens or 0)))
 
 
+def _noting_searches(emit: Callable[..., None]) -> Callable[..., None]:
+    """The function that writes the app's log lines, which also tells the question being asked of its searches."""
+    from agentic_librarian.core import search_log
+
+    def noted(severity: str, message: str, fields: dict[str, object]) -> None:
+        asked, count = _asking.get(), fields.get("search_queries")
+        if asked is not None and message == search_log.GROUNDED_SEARCH and isinstance(count, int):
+            asked.searches.append(count)
+        emit(severity, message, fields)
+
+    return noted
+
+
 def _current_span_id() -> str | None:
     """The id of the tool's span, as MLflow writes it (``records.ToolCall.span_id``)."""
     from opentelemetry import trace
@@ -144,25 +165,27 @@ def recording_helper_calls(held: Callable[[], bool] = lambda: False) -> Iterator
     """Note every question asked of a helper, for the duration of a run.
 
     Installed once a run, as the enrichment stand-in is (``suite.recording_enrichment``). It fails before
-    anything is spent when the app no longer has the two places it looks at. Restored on exit unless ``held()``
+    anything is spent when the app no longer has the places it looks at. Restored on exit unless ``held()``
     says that a case is still under way.
     """
     from sqlalchemy import event
 
+    from agentic_librarian.core import search_log
     from agentic_librarian.db.models import Usage
 
     global _recorder
     helpers = importlib.import_module("agentic_librarian.agents.helpers")
-    original = helpers._registered
+    original, emit = helpers._registered, search_log._emit
     noted = HelperCallRecorder()
     helpers._registered = lambda provider: noted.noting(original(provider))
+    search_log._emit = _noting_searches(emit)
     event.listen(Usage, "after_insert", _note_usage)
     _recorder = noted
     try:
         yield noted
     finally:
         if not held():
-            helpers._registered = original
+            helpers._registered, search_log._emit = original, emit
             event.remove(Usage, "after_insert", _note_usage)
             _recorder = None
 
@@ -210,23 +233,26 @@ _ANSWERED_BADLY = frozenset({"refused", "cut_off", "wrong_format"})
 def _model_calls(asked: _Asked) -> list[ModelCall]:
     """What a question cost: one call for each usage row; an assumed one when it was answered and no row says so."""
 
-    def call(answered: str | None, tokens: tuple[int, int], *, assumed: bool) -> ModelCall:
+    def call(answered: str | None, tokens: tuple[int, int], *, assumed: bool, searches: int | None) -> ModelCall:
         return ModelCall(
             agent=asked.helper,
             model=asked.model,
             model_version=answered,
             input_tokens=tokens[0],
             output_tokens=tokens[1],
-            search_queries=None,
+            search_queries=searches,
             behind=FIND_BOOKS_TOOL,
             assumed=assumed,
         )
 
     if asked.rows:
-        return [call(model, (given, written), assumed=False) for model, given, written in asked.rows]
+        return [
+            call(model, (given, written), assumed=False, searches=searches)
+            for (model, given, written), searches in zip_longest(asked.rows, asked.searches[: len(asked.rows)])
+        ]
     if asked.done.is_set() and asked.answer is None and asked.problem not in _ANSWERED_BADLY:
         return []  # no answer came, so there is nothing to bill
-    return [call(None, HELPER_TOKENS.get(asked.helper, max(HELPER_TOKENS.values())), assumed=True)]
+    return [call(None, HELPER_TOKENS.get(asked.helper, max(HELPER_TOKENS.values())), assumed=True, searches=None)]
 
 
 __all__ = ["HelperCallRecorder", "recorder", "recording_helper_calls", "with_helper_calls"]

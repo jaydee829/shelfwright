@@ -106,6 +106,7 @@ DIRECTIONS: dict[str, str | None] = {
     "critic_look_ups_found": HIGHER,
     "web_asked": None,
     "books_from_outside": None,
+    "books_matched_by_the_search": None,
     "books_by_new_authors": None,
     "holdout_in_candidates": None,
     "holdout_presented": None,

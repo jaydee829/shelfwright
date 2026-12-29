@@ -674,7 +674,7 @@ def summarise_repeats(
         else agreement_by_name([r for repeat in cases for r in repeat]),
         agreement_scope="runs" if experiment_agreement is None else "experiment",
         judge_coverage=judge_coverage(r for repeat in cases for r in repeat),
-        searches=tuple(ideas_markdown(records)),
+        searches=tuple(ideas_markdown(records, {r.case.id: r.case for repeat in cases for r in repeat})),
         behind_tools=_behind_tools(records, prices),
     )
 

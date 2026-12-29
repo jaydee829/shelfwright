@@ -441,8 +441,7 @@ def billed_searches(call: ModelCall) -> int:
 
     The grounding record's own count is used when it is more; Gemini 3 leaves uncited searches
     out of that record, so the floor is an assumption (ADR-095). Other agents run no search. A web
-    request behind ``find_books`` is an Explorer call too. Its usage row holds no count, so it is
-    billed the floor.
+    request behind ``find_books`` is an Explorer call too, with the count the app logs for it.
     """
     if call.agent != EXPLORER_AGENT_NAME:
         return 0

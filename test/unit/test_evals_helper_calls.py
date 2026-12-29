@@ -83,10 +83,11 @@ def table(monkeypatch: pytest.MonkeyPatch) -> Rows:
 
 
 @pytest.fixture
-def google(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[dict], Any]], None]:
-    """``google(answer)`` answers every request to Google's API: a text, or a status."""
+def google(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """``google(answer)`` answers every request to Google's API: a text, or a status. ``queries`` is what the grounding
+    record of a web request lists."""
 
-    def install(answer: Callable[[dict], Any]) -> None:
+    def install(answer: Callable[[dict], Any], queries: tuple[str, ...] = ()) -> None:
         def handle(request: httpx.Request) -> httpx.Response:
             body = json.loads(request.content)
             came = answer(body)
@@ -96,6 +97,8 @@ def google(monkeypatch: pytest.MonkeyPatch) -> Callable[[Callable[[dict], Any]],
                 )
             given, written = WEB_TOKENS if "tools" in body else ANALYST_TOKENS
             part = {"content": {"parts": [{"text": came}], "role": "model"}, "finishReason": "STOP"}
+            if queries and "tools" in body:
+                part["groundingMetadata"] = {"webSearchQueries": [*queries]}
             tokens = {"promptTokenCount": given, "candidatesTokenCount": written}
             return httpx.Response(200, json={"candidates": [part], "usageMetadata": tokens, "modelVersion": MODEL})
 
@@ -139,12 +142,14 @@ def searched(recorder: helper_calls.HelperCallRecorder, turn_id: str, result: di
     return helper_calls.with_helper_calls(traced, recorder.take(turn_id))
 
 
-def one_turn(look: FindBooks, google, meanwhile: Callable[[], None] = lambda: None) -> tuple[StepRecord, dict]:
+def one_turn(
+    look: FindBooks, google, meanwhile: Callable[[], None] = lambda: None, queries: tuple[str, ...] = ()
+) -> tuple[StepRecord, dict]:
     """One search with the recorder in place, as in a run; ``meanwhile`` happens in the turn, beside it."""
     from agentic_librarian.ideas.cycle import find_books
 
     with look.turn(world()):
-        google(answers)  # in place first: the recorder stands before whatever answers
+        google(answers, queries)  # in place first: the recorder stands before whatever answers
         with helper_calls.recording_helper_calls() as recorder:
             result = find_books("Something tense.", avoid=["romance"])
             meanwhile()
@@ -173,6 +178,43 @@ def test_a_search_for_books_costs_four_calls_that_no_trace_holds(look, google, t
     assert whole - part == pytest.approx(tokens + searches)
     assert whole > 20 * part  # what a run would have missed
     assert run_cost([CaseRecord("c", "cosy", (done,))], {"c": CASE}, CONFIG, PRICES).usd == pytest.approx(whole)
+
+
+def test_a_web_request_that_ran_more_than_two_searches_is_charged_for_them(look, google, table) -> None:
+    """The app logs how many the grounding record lists (core/search_log). Google leaves uncited ones out of that
+    record, so fewer than two are still billed as two."""
+
+    def billed(*queries: str) -> tuple[list[int | None], float]:
+        done, _result = one_turn(look, google, queries=queries)
+        web = [call for call in done.model_calls if call.agent == "Explorer"]
+        return [call.search_queries for call in web], measured_usd([CaseRecord("c", "cosy", (done,))], PRICES)
+
+    one, usual = billed("a")
+    five, dearer = billed(*"abcde")
+    assert one == [1] * 3 and five == [5] * 3
+    assert dearer - usual == pytest.approx(3 * (5 - 2) * 14.0 / 1000)
+
+
+def test_a_search_that_somebody_else_logs_is_not_the_helpers(table) -> None:
+    from agentic_librarian.core import search_log
+
+    def log(queries: int) -> None:
+        search_log.log_grounded_search(
+            requested_model=MODEL, model_version=None, search_queries=queries, grounding_record="present", caller="x"
+        )
+
+    def run(_request: Any) -> HelperAnswer:
+        table.add(Usage(model=MODEL, input_tokens=10, output_tokens=1))
+        table.flush()
+        log(4)
+        return HelperAnswer(problem="cut_off")
+
+    recorder = helper_calls.HelperCallRecorder()
+    with helper_calls.recording_helper_calls():
+        log(9)
+        turn_id = _ask(recorder, run, helper="Explorer")
+        log(9)
+    assert [call.search_queries for call in _costs(recorder, turn_id)] == [4]
 
 
 def test_nothing_is_counted_twice_and_the_usage_table_agrees_both_ways(look, google, table) -> None:
@@ -385,12 +427,14 @@ def test_a_turn_with_nothing_but_calls_behind_a_tool_is_a_turn_whose_trace_was_l
 def test_the_recorder_is_there_for_a_run_and_gone_after_it(monkeypatch) -> None:
     from sqlalchemy import event
 
-    before = helpers._registered
+    from agentic_librarian.core import search_log
+
+    before, emit = helpers._registered, search_log._emit
     assert helper_calls.recorder() is None
     with helper_calls.recording_helper_calls() as recorder:
         assert helper_calls.recorder() is recorder and helpers._registered is not before
         assert event.contains(Usage, "after_insert", helper_calls._note_usage)
-    assert helper_calls.recorder() is None and helpers._registered is before
+    assert helper_calls.recorder() is None and helpers._registered is before and search_log._emit is emit
     assert not event.contains(Usage, "after_insert", helper_calls._note_usage)
 
     # While a case is under way its calls must still be noted.
@@ -399,7 +443,7 @@ def test_the_recorder_is_there_for_a_run_and_gone_after_it(monkeypatch) -> None:
             pass
         assert helper_calls.recorder() is recorder
     finally:
-        helpers._registered = before
+        helpers._registered, search_log._emit = before, emit
         event.remove(Usage, "after_insert", helper_calls._note_usage)
         monkeypatch.setattr(helper_calls, "_recorder", None)
 

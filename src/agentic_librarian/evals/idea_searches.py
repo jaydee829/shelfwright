@@ -4,8 +4,8 @@ One ``find_books`` call holds more than any other tool call: what the Librarian 
 of it, what the web named, what code let through, and which books the Librarian was handed. The scorers and the
 report read all of it through here, so that they mean the same thing by it.
 
-**Whose doing it is.** ``avoid`` is the Librarian's. ``refused`` is the Analyst's. ``held_to`` is what the search
-went by in the end, with what code put back. A measure of the Librarian must not read the third.
+**Whose doing it is.** ``avoid`` is the Librarian's. ``refused`` is the Analyst's. ``went_by`` is what the search
+left out in the end, with what code put back. A measure of the Librarian must not read the third.
 """
 
 from __future__ import annotations
@@ -47,8 +47,9 @@ class IdeaSearch:
             none came or none was left.
         recent: Whether the Analyst read the request as one for new books; None without its answer.
         refused: What the Analyst read as refused; None when it did not answer.
-        held_to: Every refusal the search went by, in the words the answer names them; None when the answer
-            does not say, as when nothing was searched.
+        held_to: What the answer lists as refused, in its words; None when it does not say, as when nothing was
+            searched.
+        wishes: What it lists as asked for.
         books: The books handed over, to present and in reserve, as the Librarian saw them.
         nearest: The nearest books of the ideas that found none, which are no matches.
     """
@@ -59,6 +60,7 @@ class IdeaSearch:
     recent: bool | None
     refused: tuple[str, ...] | None
     held_to: tuple[str, ...] | None
+    wishes: tuple[str, ...]
     books: tuple[dict, ...]
     nearest: tuple[dict, ...]
 
@@ -66,6 +68,14 @@ class IdeaSearch:
     def did(self) -> Mapping[str, Any]:
         """The record the search left, in counts and seconds; empty when it left none."""
         return self.call.did or {}
+
+    @property
+    def went_by(self) -> tuple[str, ...] | None:
+        """Every refusal the search kept to: those it lists, and those the Analyst wrote among the wishes ("no
+        romance"), which the search leaves out all the same. None when nothing was searched."""
+        if self.held_to is None:
+            return None
+        return (*self.held_to, *(wish for wish in self.wishes if _REFUSES_ONE_THING.match(wish)))
 
     @property
     def web(self) -> list[HelperCall]:
@@ -88,16 +98,35 @@ class IdeaSearch:
         return [str(row["work_id"]) for row in (*self.books, *self.nearest) if row.get("work_id")]
 
 
+# A wish that refuses one thing and does nothing else, as the search reads it (ideas/phrases.plain_refusals; a test
+# holds the two together). "Nothing but romance" and "no book without a romance" ask for romance.
+_REFUSES_ONE_THING = re.compile(
+    r"\W*(?:no|not|without|nothing|never|avoid)\b(?!.*\b(?:but|except|other than|without|unless|and)\b)[^,;]+$",
+    re.IGNORECASE,
+)
+
+
 def _gone_on_with(thought: list[dict], result: Any) -> tuple[dict, ...]:
-    """The Analyst's ideas that the answer still names, by their kind and in its order."""
+    """The Analyst's ideas that the answer still names, in its order: by their kind and their sentence, since two
+    can be of one kind."""
     if not isinstance(result, dict):
         return tuple(thought)
     kept: list[dict] = []
     left = iter(thought)
     for told in _rows(result.get("ideas")):
-        # The answer writes a kind on one line and cuts a long one.
-        kind = folded(str(told.get("kind")))
-        kept.append(next((idea for idea in left if folded(str(idea.get("kind"))).startswith(kind)), {}))
+        # The answer writes both on one line and cuts what is long.
+        kind, what = (folded(str(told.get(name) or "")) for name in ("kind", "what"))
+        kept.append(
+            next(
+                (
+                    idea
+                    for idea in left
+                    if folded(str(idea.get("kind"))).startswith(kind)
+                    and folded(str(idea.get("book_like"))).startswith(what)
+                ),
+                {},
+            )
+        )
     return tuple(kept)
 
 
@@ -112,6 +141,7 @@ def _read(call: ToolCall) -> IdeaSearch:
         recent=bool(thought.get("recent")) if thought else None,
         refused=_texts(thought.get("avoid")) if thought else None,
         held_to=_texts([row.get("words") for row in _rows(result["to_avoid"])]) if "to_avoid" in result else None,
+        wishes=_texts([row.get("words") for row in _rows(result.get("asked_for"))]),
         books=(*_rows(result.get("books")), *_rows(result.get("in_reserve"))),
         nearest=tuple({**near, "idea": row.get("idea")} for row in nothing for near in _rows(row.get("nearest"))),
     )
@@ -124,12 +154,33 @@ def idea_searches(step: StepRecord) -> list[IdeaSearch]:
 
 # --- what a text says ---------------------------------------------------------------------------------------------
 
-# A phrase that comes right after one of these is denied, not told: "a thriller without a romance".
-_DENIED = re.compile(r"\b(?:no|not|never|without|free of|devoid of|isn't|less)\s+(?:\w+\s+){0,2}$", re.IGNORECASE)
+# Where a denial ends: "a slow start, but gory", "it is not long, a gory little book".
+_NEW_CLAUSE = re.compile(
+    r"[.;:!?\u2014]|\s-\s|,\s(?=(?:an?|the|it|this|that|his|her|their|with)\b)"
+    r"|\b(?:but|yet|however|although|though)\b",
+    re.IGNORECASE,
+)
+# A phrase within five words of one of these, in one clause, is denied and not told: "a thriller without a romance",
+# "does not feature any graphic gore". Not "not only", "no one", "a little gory", nor what somebody did not expect.
+_DENIED = re.compile(
+    r"""(?:
+        \b(?:no(?!\s+(?:one|doubt|wonder|ordinary|mere|longer)\b)|(?<!not\s)without|nothing|neither|nor|none
+          |lack(?:s|ing)?|avoid(?:s|ed|ing)?|eschew(?:s|ed|ing)?|devoid\s+of|(?:free|clear)\s+(?:of|from)
+          |(?:light|short|low)\s+on|(?<!\ba\s)little|minimal|hardly|barely|scarcely|rather\s+than|instead\s+of|less
+          |(?:decades|years|centuries|generations|long)\s+after)\b
+        |(?:\b(?:not(?!\s+(?:only|just|merely|simply|your|without)\b)|never)|(?<!ca)(?<!could)n['\u2019]t)\b
+          (?!\s+(?:\w+\s+)?(?:expect|plan|want|mean|intend|look|think|imagin|count|believ|dream))
+    )(?:\W+\w+){0,4}\W*$""",
+    re.IGNORECASE | re.VERBOSE,
+)
+_FREE_OF_IT = re.compile(r"\s?-?\s?free\b", re.IGNORECASE)
 
 
 def says(phrases: Iterable[str], text: str) -> Iterator[str]:
     """The phrases that a text tells of, as whole words in any case, leaving out those it denies.
+
+    A pattern reads words and not sense, so a denial it does not know counts as told, and the other way round. Both sides
+    of a comparison are read alike.
 
     Args:
         phrases: What to look for ("love story").
@@ -138,7 +189,8 @@ def says(phrases: Iterable[str], text: str) -> Iterator[str]:
     line = " ".join(text.split())
     for phrase in phrases:
         for found in re.finditer(rf"(?<!\w){re.escape(phrase)}(?!\w)", line, re.IGNORECASE):
-            if not _DENIED.search(line[: found.start()]):
+            before = _NEW_CLAUSE.split(line[: found.start()])[-1]
+            if not _DENIED.search(before) and not _FREE_OF_IT.match(line, found.end()):
                 yield phrase
                 break
 

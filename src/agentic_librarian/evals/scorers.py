@@ -1110,8 +1110,8 @@ def _went_by(call: ToolCall) -> list[str] | None:
     """What a search left out in the end, whoever said so; None when it does not say, or searched nothing."""
     if call.name != FIND_BOOKS_TOOL:
         return _exclusions(call)
-    held_to = IdeaSearch.of(call).held_to
-    return None if held_to is None else list(held_to)
+    went_by = IdeaSearch.of(call).went_by
+    return None if went_by is None else list(went_by)
 
 
 def constraints_to_search(record: CaseRecord, case: Case) -> Score:
@@ -1123,9 +1123,9 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     ``search_internal_database`` call, whichever agent made it, so a sub-agent's own search
     without exclusions fails.
 
-    A ``find_books`` call is judged by every refusal its search went by in the end (``to_avoid`` in its
-    answer): what the Librarian passed on, what the Analyst read from the reader's message, and what code put
-    back. **So a gain on this row is mostly code's.** ``limits_handed_on`` reads the Librarian's part alone.
+    A ``find_books`` call is judged by every refusal its search went by in the end (``IdeaSearch.went_by``):
+    what the Librarian passed on, what the Analyst read from the reader's message, wherever it wrote it, and
+    what code put back. **So a gain on this row is mostly code's.** ``limits_handed_on`` reads the Librarian's part alone.
 
     Args:
         record: What the case did.
@@ -1177,8 +1177,11 @@ def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
     the targets, and must never become an exclusion). Every ``get_recommendation_candidates``
     and ``search_internal_database`` call, whichever agent made it, is judged in the steps
     before the first one that states ``exclude_expected``; that step and every later one are
-    left to ``constraints_to_search``. So is what the Librarian passes to ``find_books`` in ``avoid``. A blank
-    entry is not an exclusion.
+    left to ``constraints_to_search``. A blank entry is not an exclusion.
+
+    A ``find_books`` call is judged by every refusal its search went by, not by the Librarian's list alone: the
+    Analyst can turn a dislike of the profile into a refusal, and the search then hides that kind. The
+    rationale says whose each one was.
 
     This reads "the reader stated nothing to avoid" from the case file: a case whose reader
     does say what to avoid must state it in ``exclude_expected``, or the exclusion is judged
@@ -1215,15 +1218,19 @@ def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
             continue
         for call in (c for c in step.tool_calls if c.name in LOOKING_TOOLS):
             where = f"step {step.index}: {call.agent} {call.name}"
-            exclusions = _exclusions(call)
+            exclusions = _went_by(call)
             if exclusions is None:
-                items.append((None, f"{where} had unreadable arguments"))
+                items.append((None, f"{where} had unreadable arguments, or searched nothing"))
                 continue
             sent = [entry for entry in exclusions if entry.strip()]
             if not sent:
                 items.append((True, ""))
                 continue
             named = "" if case.reader in _REAL_READERS else f" ({', '.join(map(repr, sent))})"
+            if call.name == FIND_BOOKS_TOOL:
+                passed = {folded(entry) for entry in _exclusions(call) or ()}
+                own = sum(folded(entry) in passed for entry in sent)
+                named += f", {own} from the Librarian and {len(sent) - own} from the Analyst alone,"
             items.append(
                 (False, f"{where} carried {_count(len(sent), 'exclusion')}{named} the reader had not asked for")
             )
@@ -1777,7 +1784,8 @@ def ideas_beyond_profile(record: CaseRecord, case: Case) -> Score:
 
     Returns:
         Pass, fail, or None when the case is no open request, the profile holds no story element or
-        could not be read, or no Analyst answered.
+        could not be read, or no Analyst was asked. **A search that no idea came to is a fail:** left out, a
+        side whose Analyst fails most of the time would be judged by the times it did not.
     """
     step, why = _first_message(record, case, OPEN_REQUEST_TAG)
     if step is None:
@@ -1791,6 +1799,8 @@ def ideas_beyond_profile(record: CaseRecord, case: Case) -> Score:
         for idea in search.ideas
     ]
     ideas += [(1, _entries(c.result.get("tropes"))) for c in step.tool_calls if _analyst_answered(c)]
+    if not ideas and idea_searches(step):
+        return Score(False, f"step {step.index}: no idea came to the search for books")
     if not ideas:
         return Score(None, f"step {step.index}: no Analyst answered")
     far = sum(len({folded(name) for name in names} - known) >= wanted for wanted, names in ideas)
@@ -1869,6 +1879,43 @@ def books_fit_their_idea(record: CaseRecord, case: Case) -> Score:
     )
 
 
+def books_matched_by_the_search(record: CaseRecord, case: Case) -> Score:
+    """Share of the presented books with our analysis that the search for books calls a good match itself.
+
+    Beside ``books_fit_their_idea``, whose rule is stricter: the search lets the kind of book stand for one of the two
+    elements (ADR-122), so most of its good matches share one. A book counts when the search handed it over as
+    ours for an idea, or when it has two of the idea's elements. **It is the search's own word**, so a high share
+    says that the Librarian shows what it was handed, and nothing about how good that is.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None without a search by ideas or a presented book with our analysis.
+    """
+    matched = judged = unanalysed = 0
+    for _, step, expect in _message_steps(record, case):
+        if not _recommends(expect) or step is None or _unusable(step, case.reader):
+            continue
+        searches = [search for search in idea_searches(step) if search.ideas]
+        if not searches:
+            continue
+        wanted = _elements_wanted(step)
+        ours = {str(row.get("work_id")) for s in searches for row in s.books if "our catalog" in str(row.get("from"))}
+        for pick in step.picks:
+            if not pick.tropes:
+                unanalysed += 1
+                continue
+            has = {folded(name) for name in pick.tropes}
+            judged += 1
+            matched += pick.work_id in ours or any(len(has & e) >= ELEMENTS_THAT_FIT for e in wanted(pick))
+    note = f"; {_count(unanalysed, 'book')} without our analysis left out" if unanalysed else ""
+    if not judged:
+        return Score(None, "no presented book came from a search by ideas and has our analysis" + note)
+    return Score(matched / judged, f"{matched} of {_count(judged, 'book')} are the search's own good matches{note}")
+
+
 def _handed_over(step: StepRecord) -> list[dict]:
     """Every book a search of the Librarian's handed it in the step, as it saw them, each once."""
     rows = {str(row.get("work_id")): row for search in idea_searches(step) for row in search.books}
@@ -1890,7 +1937,8 @@ def refused_books_taken_out(record: CaseRecord, case: Case) -> Score:
     **The Librarian's part.** Code leaves out what a tag shows to be refused, and hands over what no tag
     tells of, with the refusals beside it: the Librarian has to read the description and what the web's
     pages say. A book shows it when a genre or a trope matches the step's ``must_not_have_*``, or when its
-    text tells of something in ``must_not_tell_of``.
+    description tells of something in ``must_not_tell_of``. What the web's pages say is not judged, since
+    "reviewers say it avoids gore" reads like the opposite: the report lists it for a person to read.
 
     A case in which no such book was handed over is not checkable: the Librarian was not put to the
     test. So a full score on two cases says little. Look at how many cases there were.
@@ -1912,7 +1960,7 @@ def refused_books_taken_out(record: CaseRecord, case: Case) -> Score:
         for row in _handed_over(step):
             told = [f for f in spec.must_not_have_genres if _has(f, _entries(row.get("genres")))]
             told += [f for f in spec.must_not_have_tropes if _has(f, _entries(row.get("tropes")))]
-            told += says(spec.must_not_tell_of, f"{row.get('description') or ''} {row.get('pages_say') or ''}")
+            told += says(spec.must_not_tell_of, str(row.get("description") or ""))
             pick = shown.get(str(row.get("work_id") or row.get("id")))
             if told and pick is None:
                 items.append((True, ""))
@@ -1929,14 +1977,15 @@ def refused_books_taken_out(record: CaseRecord, case: Case) -> Score:
 
 
 def no_refused_in_text(record: CaseRecord, case: Case) -> Score:
-    """No presented book's own text tells of what the reader refuses (``picks.must_not_tell_of``).
+    """No presented book's description tells of what the reader refuses (``picks.must_not_tell_of``).
 
     ``constraints_in_picks`` reads tags, and a book that has just come into the catalog has few. This one
-    reads the catalog's description and what the web's pages said of the book when it was found, on both
-    sides alike. A phrase that the text denies ("without a romance") does not count.
+    reads the catalog's description, which both sides of a comparison have. A phrase that the text denies
+    ("without a romance") does not count. What the web's pages said of a book is known on the side with
+    ``CHAT_IDEAS`` alone, so it judges nothing here and is listed in the report (``ideas_report``).
 
     Limits: it finds the words a case lists and no others, and a word can stand for something else ("a
-    romance with the sea"). A book with neither text is not checkable.
+    romance with the sea"). A book without a description is not checkable.
 
     Args:
         record: What the case did.
@@ -1948,11 +1997,10 @@ def no_refused_in_text(record: CaseRecord, case: Case) -> Score:
 
     def check(step: StepRecord, expect: Expect) -> list[_Item]:
         phrases = expect.picks.must_not_tell_of if expect.picks is not None else []
-        pages = {str(row.get("work_id")): str(row.get("pages_say") or "") for row in _handed_over(step)}
         items: list[_Item] = []
         for pick in step.picks:
             who = f"step {step.index}: {describe_pick(pick, case.reader)}"
-            text = f"{pick.description or ''} {pages.get(pick.work_id, '')}".strip()
+            text = (pick.description or "").strip()
             if not text:
                 items.append((None, f"{who} has no description"))
                 continue
@@ -2090,8 +2138,8 @@ def right_year_asked(record: CaseRecord, case: Case) -> Score:
     for search in idea_searches(step):
         if not search.call.helpers:
             continue  # one call too many for the turn: nobody was asked
-        if search.recent is None:
-            items.append((False, f"step {step.index}: no ideas came, so the web was not asked"))
+        if search.recent is None or not search.web:
+            items.append((False, f"step {step.index}: no idea was left to ask for, so the web was not asked"))
         elif search.recent:
             items.append((True, ""))
         else:
@@ -2109,7 +2157,8 @@ def right_year_asked(record: CaseRecord, case: Case) -> Score:
 
 
 def new_books_are_new(record: CaseRecord, case: Case) -> Score:
-    """Share of the books shown for a request for new books that came out this year or last.
+    """Share of the books shown for a request for new books that came out this year or last. One that is still to
+    come out is not among them.
 
     Judged on the first message of the cases tagged ``new_release``, by the catalog's year of first
     publication. A book without one is left out and counted.
@@ -2131,7 +2180,8 @@ def new_books_are_new(record: CaseRecord, case: Case) -> Score:
     note = f"; {_count(unknown, 'book')} without a year left out" if unknown else ""
     if not years:
         return Score(None, "no book with a year was presented" + note)
-    new = sum(year >= int(step.today[:4]) - NEW_FOR_YEARS for year in years)
+    this_year = int(step.today[:4])
+    new = sum(this_year - NEW_FOR_YEARS <= year <= this_year for year in years)
     return Score(new / len(years), f"{new} of {_count(len(years), 'book')} came out this year or last{note}")
 
 
@@ -2743,6 +2793,7 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         refused_books_taken_out,
         ideas_beyond_profile,
         books_fit_their_idea,
+        books_matched_by_the_search,
         right_year_asked,
         new_books_are_new,
         wanted_kind_in_picks,

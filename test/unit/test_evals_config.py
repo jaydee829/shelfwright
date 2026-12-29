@@ -269,14 +269,17 @@ def test_the_ideas_switch_and_its_model_are_the_settings_the_app_reads(monkeypat
     assert switches.IDEAS_SETTING == IDEAS_SWITCH == "CHAT_IDEAS"
     assert analyst.MODELS["gemini"][0] == IDEAS_MODEL_SETTING
     assert {IDEAS_SWITCH, IDEAS_MODEL_SETTING} <= KNOWN_SETTINGS and IDEAS_SWITCH in CHAT_SWITCHES
-    for setting in (*MODEL_SETTINGS.values(), "CHAT_READER_PROFILE", IDEAS_SWITCH, "ADK_MAX_LLM_CALLS"):
+    set_by_them = ("CHAT_READER_PROFILE", "CHAT_SERIES_ORDER", IDEAS_SWITCH, "ADK_MAX_LLM_CALLS")
+    for setting in (*MODEL_SETTINGS.values(), *set_by_them):
         monkeypatch.setenv(setting, "")  # monkeypatch restores what was there
     monkeypatch.setenv(IDEAS_MODEL_SETTING, "")
     monkeypatch.setenv("WEB_FALLBACK_MODE", "")
 
-    for name, on in (("reader-profile", False), ("ideas", True)):
+    for name, on in (("series-order", False), ("ideas", True)):
         apply_config(load_config(REPO_ROOT / "evals" / "configs" / f"{name}.toml"))
-        assert switches.reader_profile_on() is True and switches.ideas_on() is on
+        # On both sides what production runs since 2026-12-29: the profile, and the refusal of later volumes.
+        assert switches.reader_profile_on() is True and switches.series_order_on() is True
+        assert switches.ideas_on() is on
         assert (find_books in [getattr(spec, "fn", None) for spec in agent_tools()["Librarian"]]) is on
     # The trial's model, which is also what the app takes when nothing is set: the run only says so.
     assert analyst.model_name("gemini") == analyst.MODELS["gemini"][1]
@@ -306,7 +309,7 @@ def test_a_model_of_the_ideas_set_around_the_run_is_refused_like_a_switch() -> N
 def test_a_search_by_ideas_is_estimated_with_the_calls_behind_it_and_two_searches_for_each_web_request() -> None:
     """By ADR-124's count: the Analyst and three web requests a search. The web is most of it."""
     prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
-    base, ideas = (load_config(CONFIGS_DIR / f"{name}.toml") for name in ("reader-profile", "ideas"))
+    base, ideas = (load_config(CONFIGS_DIR / f"{name}.toml") for name in ("series-order", "ideas"))
     asking = Step.model_validate({"say": "What next?", "expect": {"move": "recommend"}})
     talking = Step.model_validate({"say": "Thanks!", "expect": {"move": "answer"}})
 
@@ -840,15 +843,26 @@ def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
 
 
 # What each candidate is compared with, where that is not the baseline: genre search needs the
-# reader profile, so its base is the profile alone (GH #334, question 6). The series rule stands alone,
-# and its base is what production runs, the reader profile (GH #300).
+# reader profile, so its base is the profile alone (GH #334, question 6). The series rule's base was what
+# production ran then, the reader profile (GH #300). It is on in production since 2026-12-29, so that it is now the
+# base of what comes after it (GH #347).
 _COMPARED_WITH = {
     "genre-search.toml": "reader-profile.toml",
     "series-order.toml": "reader-profile.toml",
-    "ideas.toml": "reader-profile.toml",
+    "ideas.toml": "series-order.toml",
 }
 # The model that thinks up the ideas is part of the switch: nobody asks it without (GH #347).
-_ONE_CHANGE = {"ideas.toml": ["settings.ANALYST_IDEAS_MODEL", "settings.CHAT_IDEAS"]}
+# And the two of that comparison run one case at a time, which the series rule's own, now done, did not.
+_ONE_CHANGE = {
+    "ideas.toml": ["settings.ANALYST_IDEAS_MODEL", "settings.CHAT_IDEAS"],
+    "series-order.toml": ["settings.CHAT_SERIES_ORDER", "workers"],
+}
+
+
+def test_the_comparison_of_the_ideas_runs_one_case_at_a_time() -> None:
+    """One search looks up to nine titles up. Two at once pass Hardcover's sixty requests a minute, and the ideas side
+    alone would pay for it: late look-ups, and new books without a genre (ADR-124; review of PR #367)."""
+    assert [load_config(CONFIGS_DIR / f"{name}.toml").workers for name in ("series-order", "ideas")] == [1, 1]
 
 
 def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
@@ -884,7 +898,7 @@ def test_the_candidates_change_what_their_names_say() -> None:
     assert _differences(genres, profile) == ["settings.CHAT_GENRE_SEARCH"]
     assert genres.settings["CHAT_GENRE_SEARCH"] == "on" and genres.max_usd == profile.max_usd == 9.0
     series = load_config(CONFIGS_DIR / "series-order.toml")
-    assert _differences(series, profile) == ["settings.CHAT_SERIES_ORDER"]
+    assert _differences(series, profile) == ["settings.CHAT_SERIES_ORDER", "workers"]
     assert series.settings["CHAT_SERIES_ORDER"] == "on" and series.max_usd == 9.0
 
 
@@ -920,7 +934,7 @@ def test_the_comparison_of_the_ideas_fits_under_the_caps_and_costs_what_the_note
     personas = load_personas(REPO_ROOT / "evals" / "personas")
     cases = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
     prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
-    base, ideas = (load_config(CONFIGS_DIR / f"{name}.toml") for name in ("reader-profile", "ideas"))
+    base, ideas = (load_config(CONFIGS_DIR / f"{name}.toml") for name in ("series-order", "ideas"))
     tagged = {tag: [c for c in cases if tag in c.tags] for tag in ("ideas", "ideas_look")}
 
     sides = [estimate_usd(tagged["ideas"], side, prices) for side in (base, ideas)]

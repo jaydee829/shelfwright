@@ -1,12 +1,15 @@
-# One change from reader-profile.toml, which is its base in a comparison (run that one with
-# --role base) and what production runs: the Librarian's presenting tool refuses a book further on in
-# a series than the reader's next volume, where the series' order matters (CHAT_SERIES_ORDER, GH #300).
+# What production runs since 2026-12-29: reader-profile.toml, and the Librarian's presenting tool refuses a book
+# further on in a series than the reader's next volume, where the series' order matters (CHAT_SERIES_ORDER, GH #300).
+# So this is the base of the comparison with ideas.toml (run it with --role base). Its own comparison, against
+# reader-profile.toml with two workers, is done (series-order-1).
 # Today's production models: the Librarian and Explorer on gemini-3.5-flash-lite, the Analyst and
 # Critic on gemini-3.1-flash-lite. A run applies these through apply_config (evals/config.py).
 name = "series-order"
 backend = "adk"
 repeats = 3
-workers = 2
+# One case at a time, as in ideas.toml: two searches by ideas at once exceed Hardcover's limit (60 requests a minute),
+# and only that side would pay for it (GH #347).
+workers = 1
 max_usd = 9.0
 # A turn still running after this long is cancelled and recorded as timed out.
 turn_timeout_seconds = 300
@@ -30,6 +33,6 @@ ADK_MAX_LLM_CALLS = "60"
 WEB_FALLBACK_MODE = "off"
 # On in production, by the repo Variable (ADR-103, ADR-108).
 CHAT_READER_PROFILE = "on"
-# Off in production until the owner decides (ADR-118, ADR-123). A run needs a template that holds
-# series data (suite.require_series_data).
+# On in production since 2026-12-29 (ADR-118, ADR-123). A run needs a template that holds series data
+# (suite.require_series_data).
 CHAT_SERIES_ORDER = "on"

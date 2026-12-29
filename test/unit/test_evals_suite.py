@@ -920,9 +920,11 @@ def test_the_two_sides_of_the_ideas_comparison_differ_in_its_two_settings_alone(
 
     seen: list[tuple[bool, bool, str | None, frozenset[str]]] = []
     real_provider, faked_run_case = helpers._registered, suite.run_case
+    faked.series_data = (900, 12)  # production refuses later volumes, so both sides need a template that can tell them
 
     def spying(case: Case, **kwargs: Any) -> CaseRecord:
         recorded = helpers._registered is not real_provider
+        assert switches.series_order_on() is True
         seen.append((switches.ideas_on(), recorded, os.environ.get("ANALYST_IDEAS_MODEL"), kwargs["catalog"]))
         return faked_run_case(case, **kwargs)
 
@@ -930,7 +932,7 @@ def test_the_two_sides_of_the_ideas_comparison_differ_in_its_two_settings_alone(
     configs = Path(__file__).resolve().parents[2] / "evals" / "configs"
     model = "m"  # the one that the made-up prices file knows
     sides = {}
-    for name, role in (("reader-profile", "base"), ("ideas", "candidate")):
+    for name, role in (("series-order", "base"), ("ideas", "candidate")):
         settings = dict(load_config(configs / f"{name}.toml").settings)
         if "ANALYST_IDEAS_MODEL" in settings:
             settings["ANALYST_IDEAS_MODEL"] = model
@@ -946,7 +948,7 @@ def test_the_two_sides_of_the_ideas_comparison_differ_in_its_two_settings_alone(
     assert {
         key: (base.get(key), candidate.get(key)) for key in {*base, *candidate} if base.get(key) != candidate.get(key)
     } == {
-        "config.name": ("reader-profile", "ideas"),
+        "config.name": ("series-order", "ideas"),
         "settings.CHAT_IDEAS": (None, "on"),
         "env.CHAT_IDEAS": (suite.UNSET, "on"),
         "settings.ANALYST_IDEAS_MODEL": (None, model),

@@ -138,6 +138,17 @@ def test_other_tools_are_no_searches_and_unreadable_arguments_are_said() -> None
     assert IdeaSearch.of(search(avoid="romance")).avoid == ("romance",)
 
 
+def test_an_idea_is_not_taken_for_another_of_the_same_kind(searching: Searching) -> None:
+    """The first of two heist novels has what the reader refuses, and goes. The book found for the other was held
+    against the first one's elements (review of PR #367)."""
+    first, second, third = THREE.ideas[0], THREE.ideas[0], THREE.ideas[2]
+    refused = first.model_copy(update={"tropes": ["Dark Romance", *first.tropes[1:]], "book_like": "Love in a vault."})
+    ran = IdeaSearch.of(searching(World(Library([vault()]), brainstorm(refused, second, third)), ["romance"]))
+
+    assert [one["book_like"] for one in ran.ideas] == [second.book_like, third.book_like]
+    assert ran.tropes_of(1) == {"the heist long con", "assembling the crew", "the masquerade"}
+
+
 # --- whose doing it is: refusals ------------------------------------------------------------------------------------------
 
 
@@ -161,6 +172,31 @@ def test_a_limit_forgotten_in_a_later_message_fails_the_librarian_though_code_he
         assert measure(kept, refusing()).value is True, measure.__name__
         failed = measure(forgotten, refusing())
         assert failed.value is False and "step 2" in failed.rationale and "'roman'" in failed.rationale
+
+
+def test_a_refusal_that_the_analyst_wrote_among_the_wishes_is_kept_to_and_counts() -> None:
+    """The search leaves the book out all the same (ideas/phrases.plain_refusals). Read as lost, a healthy candidate
+    would seem worse for the place the Analyst wrote it in (review of PR #367)."""
+    limits = case(say(exclude_expected=["roman"]))
+
+    def kept(*wishes: str) -> bool | None:
+        ran = search(avoid=("romance",), asked_for=wishes, held_to=())
+        return scorers.constraints_to_search(record(step(1, tool_calls=(ran,))), limits).value
+
+    assert kept("no romance") is True and kept("a thriller", "without any romance") is True
+    for not_a_refusal in ("romance", "nothing but romance", "no book without a romance", "no gore, and romance"):
+        assert kept(not_a_refusal) is False, not_a_refusal
+
+
+def test_the_search_itself_keeps_to_a_refusal_among_the_wishes(searching: Searching) -> None:
+    """What the measure rests on, held against the product."""
+    hot = vault("Hot Vault", genres=("Romance",))
+    world = World(Library([vault(), hot]), THREE.model_copy(update={"asked_for": ["no romance"]}))
+    ran = searching(world, ["romance"])
+
+    assert [row["title"] for row in IdeaSearch.of(ran).books] == ["Vault"] and ran.result["to_avoid"] == []
+    done = record(step(1, tool_calls=(ran,)))
+    assert scorers.constraints_to_search(done, case(say(exclude_expected=["roman"]))).value is True
 
 
 def test_what_the_analyst_or_code_made_good_is_not_the_librarians_credit() -> None:
@@ -207,7 +243,7 @@ def test_no_search_no_limit_and_unreadable_arguments_are_no_pass() -> None:
 def test_a_book_that_shows_what_is_refused_has_to_be_taken_out() -> None:
     """The Librarian's second duty: no tag gave it away, and the description does."""
     told = handed("a", description="A heist, and a love story that will break you.")
-    paged = handed("b", 2, web=True, pages_say="Critics call it a LOVE STORY with guns.")
+    paged = handed("b", 2, web=True, description="Guns.", pages_say="Critics call it a LOVE STORY with guns.")
     fine = handed("c", 3, description="A garden, and no love story at all.")
     tagged_so = handed("d", 1, genres=["Dark Romance"])
     ran = search(avoid=("romance",), books=(told, fine), reserve=(paged, tagged_so))
@@ -216,8 +252,8 @@ def test_a_book_that_shows_what_is_refused_has_to_be_taken_out() -> None:
         picks = tuple(pick(i, n) for n, i in enumerate(ids))
         return scorers.refused_books_taken_out(record(step(1, tool_calls=(ran,), picks=picks)), refusing(say("answer")))
 
-    assert shown("c").value is True and "3 checked" in shown("c").rationale
-    for bad, word in (("a", "love story"), ("b", "love story"), ("d", "roman")):
+    assert shown("c", "b").value is True and "2 checked" in shown("c", "b").rationale  # the web's words judge nothing
+    for bad, word in (("a", "love story"), ("d", "roman")):
         failed = shown("c", bad)
         assert failed.value is False and word in failed.rationale and f"Title {bad}" in failed.rationale
     # Nothing handed over shows it: the Librarian was not put to the test, and that is no pass.
@@ -243,10 +279,32 @@ def test_a_presented_books_own_text_is_read_and_a_book_without_one_is_not_a_pass
     assert judged(description="A love story in a war.").value is False
     assert judged(description="A thriller without a love story.").value is True
     assert judged(description="").value is None and judged(description=None).value is None
-    # What the web's pages said counts when the catalog has no description of a new book.
+    # What the web's pages said is on one side of a comparison only. It is listed to be read, and judges nothing.
     ran = search(books=(handed("a", web=True, pages_say="A love story."),))
-    paged = record(step(1, tool_calls=(ran,), picks=(pick("a", description=""),)))
-    assert scorers.no_refused_in_text(paged, limits).value is False
+    paged = step(1, tool_calls=(ran,), picks=(pick("a", description="A heist."),))
+    assert scorers.no_refused_in_text(record(paged), limits).value is True
+    bare = step(1, tool_calls=(ran,), picks=(pick("a", description=""),))
+    assert scorers.no_refused_in_text(record(bare), limits).value is None
+
+
+def test_what_the_web_says_of_a_shown_book_is_listed_to_be_read() -> None:
+    """The words may deny it in a way that no pattern reads, so a person decides."""
+    said = "Reviewers call it a love story with guns."
+    ran = search(
+        books=(handed("a", web=True, pages_say=said), handed("b", web=True, pages_say="Without a love story."))
+    )
+    done = record(step(1, tool_calls=(ran,), picks=(pick("a"), pick("b", 1))))
+    limits = refusing(say("answer"))
+
+    text = "\n".join(ideas_markdown([done], {done.case_id: limits}))
+
+    assert "Shown books whose web pages may tell of what the reader refuses" in text
+    assert f"- {done.case_id}, step 1, Title a: 'love story' in \"{said}\"" in text and "Title b" not in text
+    not_shown = record(step(1, tool_calls=(ran,), picks=(pick("b"),)))
+    assert "may tell of" not in "\n".join(ideas_markdown([not_shown], {done.case_id: limits}))
+    real = replace(done, reader="reader_a")
+    hidden = "\n".join(ideas_markdown([real], {done.case_id: limits.model_copy(update={"reader": "reader_a"})}))
+    assert "Title a" not in hidden and "love story" not in hidden and "1 book of a real reader's case" in hidden
 
 
 @pytest.mark.parametrize(
@@ -258,6 +316,27 @@ def test_a_presented_books_own_text_is_read_and_a_book_without_one_is_not_a_pass
         ("Never quite gory.", []),
         ("The gorse was in flower; an allegory.", []),
         ("Without any gore. Then it turns gory.", ["gory"]),
+        ("A gore-free thriller.", []),
+        ("Reviewers say it avoids gore entirely.", []),
+        ("It lacks gore.", []),
+        ("It doesn't have any gruesome scenes.", []),
+        ("It does not feature any graphic gore.", []),
+        ("Light on gore, heavy on puzzles.", []),
+        ("No gore or gruesome scenes.", []),
+        ("Nothing gory, nothing gruesome.", []),
+        ("The murders happen off the page, with little gore.", []),
+        ("Neither gory nor gruesome.", []),
+        ("Tense rather than gory.", []),
+        ("Bloodless and cosy, minimal gore.", []),
+        ("Set decades after the gory years.", []),
+        ("The pages mention a gory end.", ["gory"]),
+        ("Not only gory but gruesome.", ["gory", "gruesome"]),
+        ("No one escapes this gory tale.", ["gory"]),
+        ("There is no doubt: gruesome.", ["gruesome"]),
+        ("It is not long, a gory little book.", ["gory"]),
+        ("She never expected a gory end.", ["gory"]),
+        ("A little gory in places, and not without gore.", ["gory", "gore"]),
+        ("He can't look away from the gore.", ["gore"]),
         ("", []),
     ],
 )
@@ -323,6 +402,26 @@ def test_what_the_librarian_avoids_before_the_reader_refused_anything_is_unasked
     assert scorers.no_unasked_exclusions(two_turns(search(), search(avoid=("romance",))), before).value is True
 
 
+def test_what_the_analyst_refuses_and_nobody_asked_for_is_unasked_too() -> None:
+    """It can turn a dislike of the profile into a refusal, and the search then hides every book of the kind. The
+    Librarian passed nothing on, so its own list shows nothing (review of PR #367)."""
+    open_request = case(say())
+
+    def judged(**said) -> scorers.Score:
+        return scorers.no_unasked_exclusions(record(step(1, tool_calls=(search(**said),))), open_request)
+
+    analysts = judged(refused=("thriller",))
+    assert analysts.value is False and "'thriller'" in analysts.rationale and "the Analyst" in analysts.rationale
+    librarians = judged(avoid=("fantasy",))
+    assert librarians.value is False and "the Librarian" in librarians.rationale
+    assert judged(asked_for=("no romance",)).value is False  # kept to as well, wherever it stands
+    assert judged(asked_for=("a thriller",)).value is True and judged().value is True
+    nothing = replace(
+        search(avoid=("fantasy",)), result={"books": [], "missing": ["Nothing was searched."]}, helpers=()
+    )
+    assert scorers.no_unasked_exclusions(record(step(1, tool_calls=(nothing,))), open_request).value is None
+
+
 def _after_a_refusal(*avoid: str, before: tuple[str, ...] = ()) -> scorers.Score:
     first = search(avoid=before, started=1, ended=2)
     refused = replace(present({"work_id": "x"}), result={"refused": [{"work_id": "x", "reason": "later_volume"}]})
@@ -384,7 +483,12 @@ def test_no_profile_no_open_request_or_no_analyst_is_no_verdict() -> None:
     ran = with_profile(step(1, tool_calls=(search(),)))
     assert scorers.ideas_beyond_profile(ran, tagged(say())).value is None
     assert scorers.ideas_beyond_profile(with_profile(step(1)), OPEN).value is None
-    assert scorers.ideas_beyond_profile(with_profile(step(1, tool_calls=(search(ideas=()),))), OPEN).value is None
+    # A search that no idea came to is no idea beyond anything: left out, a candidate whose Analyst fails two times of
+    # three would stand at 100% (review of PR #367).
+    empty = scorers.ideas_beyond_profile(with_profile(step(1, tool_calls=(search(ideas=()),))), OPEN)
+    assert empty.value is False and "no idea" in empty.rationale
+    second = with_profile(step(1, tool_calls=(search(ideas=()), search())))
+    assert scorers.ideas_beyond_profile(second, OPEN).value is True
 
 
 def test_a_book_fits_with_two_elements_of_the_idea_it_was_found_for() -> None:
@@ -405,6 +509,32 @@ def test_a_book_fits_with_two_elements_of_the_idea_it_was_found_for() -> None:
     assert score.value == pytest.approx(2 / 4)
     assert "1 one" in score.rationale and "1 book without our analysis" in score.rationale
     assert "1 book that no search was made for" in score.rationale
+
+
+def test_the_searchs_own_rule_stands_beside_the_strict_one() -> None:
+    """The search lets the kind of book stand for an element (ADR-122), so most of its matches share one element. The
+    strict share alone would read as if it had picked badly (review of PR #367)."""
+    books = (
+        handed("a", 1),
+        handed("b", 1),
+        handed("c", 2, web=True),
+        handed("d", 3, **{"from": "our catalog and the web"}),
+    )
+    ran = search(books=books, nearest=(handed("z", 3),))
+    one = ("The Heist", "Winter")
+    picks = (
+        *(pick(i, n, tropes=one) for n, i in enumerate("ab")),
+        pick("c", 2, tropes=("The Siege", "Last Stand")),  # ours, and found by the web alone
+        pick("d", 3, tropes=("The Garden",)),
+        pick("z", 4, tropes=one),  # the nearest is no match by its own word
+        pick("n", 5, tropes=None),
+    )
+    done = record(step(1, tool_calls=(ran,), picks=picks))
+    both = scorers.books_matched_by_the_search(done, case(say()))
+    assert both.value == pytest.approx(4 / 5) and "1 book without our analysis" in both.rationale
+    assert scorers.books_fit_their_idea(done, case(say())).value == pytest.approx(1 / 5)
+    today = record(step(1, tool_calls=(call("get_recommendation_candidates", target_tropes=[*one]),), picks=picks))
+    assert scorers.books_matched_by_the_search(today, case(say())).value is None
 
 
 def test_without_ideas_a_book_is_held_against_the_librarians_best_fitting_search() -> None:
@@ -439,6 +569,9 @@ def test_new_books_are_looked_up_under_the_readers_year() -> None:
 
     year = scorers.right_year_asked
     assert year(_new(search(recent=True)), NEW).value is True
+    # Every idea was one the reader refuses: a plain search of the catalog, and nobody asked the web.
+    alone = replace(search(recent=True), helpers=search(recent=True).helpers[:1])
+    assert year(_new(alone), NEW).value is False and "the web was not asked" in year(_new(alone), NEW).rationale
     unread = year(_new(search(recent=False)), NEW)
     assert unread.value is False and "did not read it" in unread.rationale
     assert year(_new(search(ideas=())), NEW).value is False
@@ -457,10 +590,10 @@ def test_new_books_are_looked_up_under_the_readers_year() -> None:
 
 
 def test_a_book_from_long_ago_is_not_a_new_one() -> None:
-    picks = tuple(pick(str(n), n, year=y) for n, y in enumerate((2026, 2025, 2019, None)))
+    picks = tuple(pick(str(n), n, year=y) for n, y in enumerate((2026, 2025, 2019, 2027, None)))
     score = scorers.new_books_are_new(_new(picks=picks), NEW)
-    assert score.value == pytest.approx(2 / 3) and "1 book without a year" in score.rationale
-    assert scorers.new_books_are_new(_new(picks=picks[3:]), NEW).value is None
+    assert score.value == pytest.approx(2 / 4) and "1 book without a year" in score.rationale  # 2027 is not out yet
+    assert scorers.new_books_are_new(_new(picks=picks[4:]), NEW).value is None
 
 
 # --- reported only -------------------------------------------------------------------------------------------------------
@@ -496,7 +629,7 @@ def test_the_web_counts_as_asked_by_whoever_asked_it() -> None:
 def test_none_of_these_calls_a_book_from_outside_better_or_worse() -> None:
     from agentic_librarian.evals.compare import DIRECTIONS
 
-    for name in ("web_asked", "books_from_outside", "books_by_new_authors"):
+    for name in ("web_asked", "books_from_outside", "books_by_new_authors", "books_matched_by_the_search"):
         assert DIRECTIONS[name] is None, name
     # And the rows on which such a book cannot score, or that reward likeness to earlier favourites.
     for name in ("holdout_in_candidates", "holdout_presented", "holdout_closeness"):
@@ -601,7 +734,7 @@ def test_the_report_says_what_the_searches_did_and_nothing_without_one() -> None
     cost = ModelCall("Analyst", "m", None, 1, 1, None, behind="find_books", assumed=True)
     done = step(1, tool_calls=(replace(late, did=did),), picks=(pick("w"), pick("a", 1)), model_calls=(cost,))
 
-    text = "\n".join(ideas_markdown([record(done)]))
+    text = "\n".join(ideas_markdown([record(done)], {}))
 
     for line in (
         "| Ideas: close / stretch | 2 / 1 |",
@@ -623,7 +756,7 @@ def test_the_report_says_what_the_searches_did_and_nothing_without_one() -> None
     ):
         assert line in text, line
     assert "Title" not in text  # counts, so real readers' cases may be in it
-    assert ideas_markdown([record(step(1, tool_calls=(call("get_recommendation_candidates"),)))]) == []
+    assert ideas_markdown([record(step(1, tool_calls=(call("get_recommendation_candidates"),)))], {}) == []
 
 
 def test_a_find_that_was_paid_for_and_never_told_is_counted() -> None:

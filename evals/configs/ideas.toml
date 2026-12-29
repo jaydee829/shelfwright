@@ -1,11 +1,12 @@
-# One change from reader-profile.toml, which is its base in a comparison (run that one with
+# One change from series-order.toml, which is its base in a comparison (run that one with
 # --role base) and what production runs: the app looks for books by way of three ideas and asks the web for
 # each of them (CHAT_IDEAS, GH #347, ADR-124). The Librarian then has find_books in the place of the Analyst
 # and of the catalog search. A run applies these through apply_config (evals/config.py).
 name = "ideas"
 backend = "adk"
 repeats = 3
-workers = 2
+# One case at a time, on both sides: two searches at once exceed Hardcover's limit (60 requests a minute, ADR-124).
+workers = 1
 # Higher than the other configurations' 9: three web requests a search are charged two searches each.
 max_usd = 10.0
 # A turn still running after this long is cancelled and recorded as timed out.
@@ -35,6 +36,9 @@ WEB_FALLBACK_MODE = "off"
 # On in production, by the repo Variable (ADR-103, ADR-108). With CHAT_IDEAS on it changes nothing: the new
 # Analyst always reads the profile.
 CHAT_READER_PROFILE = "on"
+# On in production since 2026-12-29 (ADR-118). The search by ideas leaves later volumes out by itself; this keeps the
+# presenting tool the same on both sides.
+CHAT_SERIES_ORDER = "on"
 # Off in production until the owner decides (ADR-124, GH #360).
 CHAT_IDEAS = "on"
 # The model that thinks up the ideas: the owner's choice after the trial of 2026-12-28, and what the app

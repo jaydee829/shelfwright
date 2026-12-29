@@ -8,17 +8,22 @@ So it is added up here and shown as levels, with nothing called better or worse.
 **Code's part and the Librarian's stand apart.** What code put back, dropped or left out is code's. What was passed on
 and what was shown to the reader is the Librarian's.
 
-It writes counts and seconds and no title, so the real readers' cases may be in them.
+It writes counts and seconds and no title, so the real readers' cases may be in them. The one exception names books of
+made-up readers' cases: what the web's pages said of a shown book that may be what the reader refuses. A pattern
+cannot tell "a romance" from "hardly a romance", and only one side of a comparison has such words, so they judge nothing
+and are there to be read.
 """
 
 from __future__ import annotations
 
 import statistics
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 
-from agentic_librarian.evals.idea_searches import IdeaSearch, idea_searches
+from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.constants import REAL_READERS
+from agentic_librarian.evals.idea_searches import IdeaSearch, idea_searches, says
 from agentic_librarian.evals.records import CaseRecord, StepRecord
 
 # The parts of a search in the order they run (ideas/cycle.py). "whole" is the search from call to answer.
@@ -184,12 +189,41 @@ def _listed(counts: Counter[str]) -> str:
     return ", ".join(f"{name.replace('_', ' ')} {n}" for name, n in counts.most_common() if n) or "none"
 
 
-def ideas_markdown(records: Iterable[CaseRecord]) -> list[str]:
+def _pages_to_read(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> list[str]:
+    """One line for each shown book whose web pages hold a word that the case does not want told of."""
+    lines: list[str] = []
+    hidden = 0
+    for record in records:
+        case = cases.get(record.case_id)
+        for step, scripted in zip(record.steps, case.steps if case else (), strict=False):
+            spec = scripted.expect.picks if scripted.expect else None
+            if spec is None or not spec.must_not_tell_of:
+                continue
+            shown = {pick.work_id for pick in step.picks}
+            rows = {str(r.get("work_id")): r for search in idea_searches(step) for r in search.books}
+            for work_id, row in rows.items():
+                pages = " ".join(str(row.get("pages_say") or "").split())
+                told = list(says(spec.must_not_tell_of, pages)) if work_id in shown else []
+                if not told:
+                    continue
+                if record.reader in REAL_READERS:
+                    hidden += 1
+                    continue
+                words = ", ".join(map(repr, told))
+                lines.append(f'- {record.case_id}, step {step.index}, {row.get("title")}: {words} in "{pages}"')
+    if hidden:
+        lines.append(f"- {hidden} book{'' if hidden == 1 else 's'} of a real reader's case, not named here")
+    return lines
+
+
+def ideas_markdown(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> list[str]:
     """The section of the run report about the searches for books; empty when there was none.
 
     Args:
         records: The records of a run, or of several repeats of one configuration.
+        cases: The cases by id, for what each reader refuses.
     """
+    records = list(records)
     t = search_totals(records)
     if not t.turns:
         return []
@@ -252,6 +286,13 @@ def ideas_markdown(records: Iterable[CaseRecord]) -> list[str]:
         lines.append(
             f"| {_PART_NAMES.get(part, part)} | {statistics.median(taken):.1f} | {max(taken):.1f} | {len(taken)} |"
         )
+    if to_read := _pages_to_read(records, cases):
+        lines += [
+            "",
+            "Shown books whose web pages may tell of what the reader refuses. Read each one, the words may deny it:",
+            "",
+            *to_read,
+        ]
     return lines
 
 

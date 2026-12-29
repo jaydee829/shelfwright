@@ -12,9 +12,10 @@ from agentic_librarian.evals.records import HelperCall, ToolCall
 MODEL = "gemini-3.5-flash-lite"
 
 
-def idea(*tropes: str, reach: str = "close") -> dict[str, Any]:
+def idea(*tropes: str, reach: str = "close", kind: str = "heist novel") -> dict[str, Any]:
     """One idea of the Analyst's answer."""
-    return {"reach": reach, "kind": "heist novel", "book_like": "A kind.", "why": "They like it.", "tropes": [*tropes]}
+    what = f"A book of {', '.join(tropes)}."
+    return {"reach": reach, "kind": kind, "book_like": what, "why": "They like it.", "tropes": [*tropes]}
 
 
 IDEAS = (
@@ -63,6 +64,7 @@ def search(
     reserve: tuple[dict, ...] = (),
     nearest: tuple[dict, ...] = (),
     recent: bool = False,
+    asked_for: tuple[str, ...] = (),
     did: dict[str, Any] | None = None,
     web: tuple[int, ...] = (1, 1, 0),
     started: int | None = None,
@@ -80,6 +82,7 @@ def search(
         reserve: The books in reserve.
         nearest: The nearest books of the ideas that found none, each with its ``idea``.
         recent: Whether the Analyst read a request for new books.
+        asked_for: What the Analyst wrote down as wished for.
         did: The record on the span; one that goes with the rest by default.
         web: How many books the web named for each idea.
         started: When the call began, for the order of calls.
@@ -87,7 +90,7 @@ def search(
     """
     passed = [avoid] if isinstance(avoid, str) else list(avoid)
     held_to = tuple(dict.fromkeys([*passed, *refused])) if held_to is None else held_to
-    thought = {"asked_for": [], "avoid": list(refused), "recent": recent, "ideas": list(ideas)}
+    thought = {"asked_for": list(asked_for), "avoid": list(refused), "recent": recent, "ideas": list(ideas)}
     helpers = [HelperCall("Analyst", MODEL, thought if ideas else None, None if ideas else "failed", 1.8)]
     helpers += [HelperCall("Explorer", MODEL, {"books": [{}] * n}, None, 2.0) for n in web] if ideas else []
     by_idea: dict[int, list[dict]] = {}
@@ -96,9 +99,12 @@ def search(
     result = {
         "books": list(books),
         "in_reserve": list(reserve),
-        "ideas": [{"idea": n, "reach": one["reach"], "kind": one["kind"]} for n, one in enumerate(ideas, start=1)],
+        "ideas": [
+            {"idea": n, "reach": one["reach"], "kind": one["kind"], "what": one["book_like"], "why": one["why"]}
+            for n, one in enumerate(ideas, start=1)
+        ],
         "nothing_found": [{"idea": number, "nearest": rows} for number, rows in by_idea.items()],
-        "asked_for": [],
+        "asked_for": [{"words": words, "our_tags_can_tell": "all"} for words in asked_for],
         "to_avoid": [{"words": words, "our_tags_can_tell": "all"} for words in held_to],
     }
     given = [*books, *reserve]

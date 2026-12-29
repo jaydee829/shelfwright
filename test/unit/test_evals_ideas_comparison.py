@@ -55,9 +55,23 @@ class Harm:
     bold: bool = True
     seconds: float = 13.0
     recent: bool = True
+    ideas_come: Callable[[int], bool] = lambda repeat: True  # whether the Analyst answers in this repeat
+    unasked: tuple[str, ...] = ()  # what the Analyst refuses, and no reader did
+    # Not harms: how a good answer can be written.
+    pages: str = ""  # what the web's pages say of a book, with the first word the case refuses put in
+    among_wishes: bool = False  # whether the Analyst writes "no romance" among the wishes
 
 
 HEALTHY = Harm()
+# The review of PR #367 played these: good answers that a measure took for bad ones.
+HEALTHY_ALL_THE_SAME = {
+    "as wanted": HEALTHY,
+    "the web's pages say that the book is free of it": Harm(
+        pages="A tense story; reviewers say it avoids anything {}."
+    ),
+    "the web's pages deny it in words no pattern reads": Harm(pages="Readers looking for {} will be disappointed."),
+    "the Analyst writes the refusals among the wishes": Harm(among_wishes=True),
+}
 
 
 def _limits(case: Case, number: int) -> list[tuple[int, str]]:
@@ -128,6 +142,9 @@ def _with_ideas(
     books = books[: max(len(books) - harm.fewer, 0)]
     said = _limits(case, number)
     ideas = IDEAS if harm.bold else tuple({**one, "tropes": list(PROFILE[:3])} for one in IDEAS)
+    come = harm.ideas_come(repeat)
+    spec = scripted.expect.picks
+    refused_word = spec.must_not_tell_of[0] if spec and spec.must_not_tell_of else ""
     shown, rows = [], []
     for n, book in enumerate(books):
         from_web = {"both": n == 1, "web": True, "ours": False}[harm.books]
@@ -137,18 +154,22 @@ def _with_ideas(
         else:
             book = replace(book, tropes=(*elements, "Winter"))
         if said and not harm.obeys:
-            spec = scripted.expect.picks
             banned = spec.must_not_have_genres[0].lstrip("=") if spec and spec.must_not_have_genres else ""
             told = spec.must_not_tell_of[0] if spec and spec.must_not_tell_of else ""
             book = replace(
                 book, genres=(*book.genres, banned.title()), description=f"A {told or 'fantasy'} from start to end."
             )
         shown.append(book)
-        rows.append(handed(book.work_id, n % 3 + 1, web=from_web, genres=[*book.genres], description=book.description))
+        row = handed(book.work_id, n % 3 + 1 if come else None, web=from_web, genres=[*book.genres])
+        if from_web and harm.pages and refused_word:
+            row["pages_say"] = harm.pages.format(refused_word)
+        rows.append({**row, "description": book.description})
+    passed = [word for said_at, word in said if harm.limits(said_at, number)]
     ran = search(
-        avoid=[word for said_at, word in said if harm.limits(said_at, number)],
-        held_to=None if harm.held else (),
-        ideas=ideas,
+        avoid=passed,
+        asked_for=tuple(f"no {word}" for word in passed) if harm.among_wishes else (),
+        held_to=(*(() if harm.among_wishes or not harm.held else passed), *harm.unasked),
+        ideas=ideas if come else (),
         books=tuple(rows),
         recent="new_release" in case.tags and harm.recent,
         started=1,
@@ -193,7 +214,8 @@ def _side(name: str, harm: Harm | None) -> list[RepeatResult]:
             record = CaseRecord(case.id, case.reader, steps, profile_tropes=PROFILE)
             scores = {scorer: fn(record, case).value for scorer, fn in SCORER_FUNCTIONS.items()}
             results.append(CaseResult(case=case, record=record, scores=scores, trace_id=f"{name}-{case.id}-{repeat}"))
-        params = {**PARAMS, "config.name": name}
+        # On both sides, as in production since 2026-12-29, so that a refused pick is a fault of either (ADR-127).
+        params = {**PARAMS, "config.name": name, "env.CHAT_SERIES_ORDER": "on"}
         repeats.append(
             RepeatResult(f"{name}-{repeat}", params, {"measured_usd": 1.0}, tuple(results), experiment_id="7")
         )
@@ -202,7 +224,7 @@ def _side(name: str, harm: Harm | None) -> list[RepeatResult]:
 
 @cache
 def _against_todays(harm: Harm) -> Comparison:
-    return compare_repeats(_side("reader-profile", None), _side("ideas", harm), PRICES, resamples=1000)
+    return compare_repeats(_side("series-order", None), _side("ideas", harm), PRICES, resamples=1000)
 
 
 def _readings(harm: Harm) -> dict[str, str]:
@@ -262,6 +284,8 @@ CAN_SHOW = {
     "refused_books_taken_out": (0, None),
     "ideas_beyond_profile": (10, 4),
     "books_fit_their_idea": (18, 4),
+    "books_matched_by_the_search": (0, None),
+    "refusal_rate": (22, 4),
     "right_year_asked": (3, None),
     "new_books_are_new": (3, None),
     "wanted_count_share": (22, 4),
@@ -301,6 +325,16 @@ def test_what_the_design_wants_reads_better_and_costs_what_it_costs() -> None:
         assert readings[row] == "within noise", row
     # Rows on which a book from outside cannot score, or that reward likeness, never call anything better or worse.
     assert not {readings.get(row) for row in ("holdout_closeness", "web_asked")} & {"better", "worse"}
+
+
+@pytest.mark.parametrize("answers", HEALTHY_ALL_THE_SAME.values(), ids=HEALTHY_ALL_THE_SAME)
+def test_a_good_candidate_reads_worse_in_no_row_but_cost_and_time(answers: Harm) -> None:
+    """A measure that takes a good answer for a bad one costs the owner his trust in every other row."""
+    worse = {row for row, reading in _readings(answers).items() if reading == "worse"}
+    assert worse == {"cost_usd_per_step", "seconds_per_step"}
+    # Nor is there one that says it only as a level.
+    levels = {r.name: r.candidate.pass_rate for r in _against_todays(answers).scorers}
+    assert not {name for name, rate in levels.items() if rate is not None and rate < 1.0}
 
 
 # --- harm ---------------------------------------------------------------------------------------------------------------------
@@ -375,3 +409,28 @@ def test_a_request_for_new_books_that_is_missed_is_a_level_to_read() -> None:
     (row,) = [r for r in missed.scorers if r.name == "right_year_asked"]
     assert row.reading.startswith("too few paired cases") and row.candidate.pass_rate == 0.0
     assert row.base.pass_rate == pytest.approx(1.0)
+
+
+def test_an_analyst_that_fails_most_of_the_time_is_seen() -> None:
+    """Two repeats in three end in today's search. Judged by the third alone, the ideas stood at 100% (review of PR
+    #367)."""
+    failing = _against_todays(Harm(ideas_come=lambda repeat: repeat == 0))
+    (row,) = [r for r in failing.scorers if r.name == "ideas_beyond_profile"]
+    assert row.candidate.pass_rate == pytest.approx(1 / 3) and row.candidate.not_checkable == 36  # the other 12 cases
+    assert "| Searches with no idea to go by (today's search answered) | 58 of 87 (67%) |" in comparison_markdown(
+        failing, None
+    )
+
+
+def test_refusals_that_the_analyst_makes_up_read_worse() -> None:
+    """It turns a dislike of the profile into a refusal, and every search hides those books (review of PR #367)."""
+    made_up = _readings(Harm(unasked=("thriller", "science fiction")))
+    assert made_up["no_unasked_exclusions"] == "worse"
+    assert made_up["limits_handed_on"] == made_up["constraints_to_search"] == "within noise"
+
+
+def test_what_the_web_says_of_a_shown_book_is_there_to_be_read() -> None:
+    """No row can tell "avoids gore" from "drenched in gore" for certain, so the comparison lists such pages."""
+    text = comparison_markdown(_against_todays(Harm(pages="Drenched in {} from the first page.")), None)
+    listed = text[text.index("may tell of what the reader refuses") :]
+    assert "precise-cut-off-mystery-no-gore, step 1" in listed and "Drenched in gory from the first page." in listed
