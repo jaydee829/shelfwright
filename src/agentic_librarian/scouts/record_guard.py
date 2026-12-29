@@ -83,6 +83,9 @@ RESIDUALS, by design of a check on titles, names and what the source says about 
   the subtitle does not begin with "or" ("X: A Subtitle" of the same book): the source then
   gives no record, the safe side. Selection ranks the author's record first, so it is the one
   refused.
+- An author-listed "X, or Y" that is a DIFFERENT book ("Cast Away: Or Else", "Fear, or Love")
+  is accepted beside a same-titled hit that lists nobody, unless digits or a series named as
+  asked say otherwise; "or" titles with number words or a ": Book N" label pass the digits check.
 - The numbers check reads digits only: "Saga: Volume Two" and "Dune: Part Two" hold no number.
   And the later-volume check needs a series named like the title asked for: "The Mistborn Saga"
   does not fold to "Mistborn".
@@ -254,21 +257,28 @@ def _shared_lead_and_subtitle(record: str, asked: str) -> bool:
 
 # "Cast Away: or, the Surprising Adventures of ...", "Twelfth Night, or What You Will",
 # "Frankenstein; or, The Modern Prometheus": the word "or" first after the cut, never "Orphans".
-_OR_ALTERNATIVE = re.compile(r"^(?P<lead>.+?)\s*[:;,]\s*or\b,?\s+\S", re.IGNORECASE | re.DOTALL)
+# Matched at each cut rather than as one pattern over the title: a lead of any length followed by
+# optional whitespace backtracked quadratically on a long run of spaces (PR #387 review).
+_OR_CUT = re.compile(r"[:;,]")
+_OR_AFTER_CUT = re.compile(r"\s*or\b,?\s+\S", re.IGNORECASE)
 
 
 def is_or_alternative(record: str | None, asked: str) -> bool:
     """Whether a record's title is the title asked for followed by an alternative title that
-    begins with "or" (`_OR_ALTERNATIVE`): one work under its full old-style title, not a sequel or
-    an edition of another book. The cut is the first ":", ";" or "," that "or" follows."""
+    begins with "or": one work under its full old-style title, not a sequel or an edition of
+    another book. The cut is the first ":", ";" or "," that "or" follows. A title longer than
+    `MAX_LABEL_TITLE_CHARS` is not looked at (no real title is; `strip_labels` leaves one as
+    written)."""
     from agentic_librarian.pitches import title_match
 
-    if not record or not isinstance(asked, str):
+    if not record or not isinstance(asked, str) or len(record) > MAX_LABEL_TITLE_CHARS:
         return False
-    found = _OR_ALTERNATIVE.match(strip_labels(record, series_label=True))
-    if not found:
-        return False
-    return title_match.match_strength(found.group("lead").strip(), strip_labels(asked)) == title_match.DIRECT
+    title = strip_labels(record, series_label=True)
+    for cut in _OR_CUT.finditer(title):
+        if _OR_AFTER_CUT.match(title, cut.end()):
+            lead = title[: cut.start()].strip()
+            return bool(lead) and title_match.match_strength(lead, strip_labels(asked)) == title_match.DIRECT
+    return False
 
 
 def title_tier(record: str | None, asked: str) -> tuple[int, str | None]:
@@ -443,7 +453,8 @@ def candidate_rank(
         tier = SUBTITLE
     listed = author_listed(author, names)
     plain = bool(full_title) and strip_labels(full_title, series_label=True) == full_title
-    plain = plain and not _TRAILING_BRACKET.search(full_title or "")
+    # Not searched past the cap: on a long run of spaces the pattern is quadratic (PR #387 review).
+    plain = plain and (len(full_title) > MAX_LABEL_TITLE_CHARS or not _TRAILING_BRACKET.search(full_title))
     return (
         not is_derivative(full_title, asked, compilation=compilation),
         {True: 2, None: 1, False: 0}[listed],

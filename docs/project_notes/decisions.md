@@ -2510,7 +2510,9 @@ rules above without raising (outside `must_answer`).
       count as a candidate. *Amended 2026-12-29 (bugs.md):* not asked of a record whose
       title is the asked title followed by an alternative title beginning with "or"
       ("Cast Away: or, ...", "Twelfth Night, or What You Will", "Frankenstein; or, ..."),
-      which is the same work; every other condition still applies.
+      which is the same work; every other condition still applies. Residual: the author's
+      OTHER book titled "X, or Y" passes beside a nameless "X" unless digits or a series named
+      as asked say otherwise (number words and ": Book N" labels pass the digits check).
     - the record **lists contributors and one is the author**;
     - both titles hold the **same numbers** ("Saga: Volume 2" is not "Saga");
     - **record longer** ("Mistborn" asked, "Mistborn: The Well of Ascension" returned):

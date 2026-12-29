@@ -291,3 +291,47 @@ def test_every_other_check_still_runs_on_an_or_alternative(record, asked, refusa
 )
 def test_is_or_alternative(record, asked, expected):
     assert rg.is_or_alternative(record, asked) is expected
+
+
+@pytest.mark.parametrize(
+    "full",
+    [
+        pytest.param("Cast Away: Or Else", id="or_else"),
+        pytest.param("Fear, or Love", id="fear_or_love"),
+        pytest.param("Cast Away, or Cast Away: Book 2", id="a_book_label_after_the_or"),
+        pytest.param("Cast Away: or, the Return, Part Two", id="a_number_word_after_the_or"),
+    ],
+)
+def test_known_residual_the_authors_other_or_titled_book_is_accepted_beside_a_nameless_one(full):
+    """KNOWN residual, named in `record_guard`: "X, or Y" by the author is taken as X's alternative
+    title, so the author's OTHER book of that shape passes beside a same-titled hit that lists
+    nobody, unless digits or a series named as asked say otherwise. Number words and a ": Book N"
+    label pass the digits check. Pinned so a later change sees these rows move."""
+    asked = full.split(",")[0].split(":")[0]
+
+    assert _verdict(_hardcover([_hit(1, asked, [], readers=400), _hit(2, full, [A])]), asked) is None
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "a" + " " * 8000,
+        "Cast Away:" + " " * 8000 + "or the Return",
+        "Cast Away" + " ," * 4000 + " or the Return",
+        "Cast Away:" + " " * 480 + "or the Return",
+    ],
+    ids=["spaces_past_the_cap", "spaces_after_the_cut_past_the_cap", "many_cuts", "spaces_below_the_cap"],
+)
+def test_a_long_run_of_whitespace_in_a_title_is_cheap_for_the_or_rule(title):
+    """The "or" pattern ran on a title over `MAX_LABEL_TITLE_CHARS` as written (`strip_labels`
+    leaves such a title alone): 8,000 spaces took about 0.8 seconds a call and 32,000 took 13, for
+    every search hit and in the guard (PR #387 review; the class PR #317 fixed in `strip_labels`)."""
+    import time
+
+    rg.is_or_alternative("Cast Away: or, x", "Cast Away")  # the first call imports modules; not timed
+    started = time.perf_counter()
+    rg.is_or_alternative(title, "Cast Away")
+    rg.is_or_alternative(title, "a")
+    rg.judge_record({"title": title, "contributors": [{"name": A}]}, title="Cast Away", author=A)
+    rg.candidate_rank(title, None, [A], asked="Cast Away", author=A)
+    assert time.perf_counter() - started < 0.5
