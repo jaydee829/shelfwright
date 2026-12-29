@@ -182,8 +182,10 @@ async function save() {
 for (const r of form.elements.choice) r.addEventListener('change', save);
 note.addEventListener('change', save);
 form.addEventListener('submit', (e) => e.preventDefault());
-form.elements.next.addEventListener('click', async () => { if (await save()) show(at + 1); });
-form.elements.back.addEventListener('click', async () => { if (await save()) show(at - 1); });
+// Moves from the pair it was clicked on, once: two quick clicks must not skip a pair.
+async function move(by) { const from = at; if (await save() && at === from) show(from + by); }
+form.elements.next.addEventListener('click', () => move(1));
+form.elements.back.addEventListener('click', () => move(-1));
 document.getElementById('again').addEventListener('click', () => {
   const open = pairs.findIndex((_, i) => !answers[i + 1]); show(open < 0 ? 0 : open); });
 const first = pairs.findIndex((_, i) => !answers[i + 1]);

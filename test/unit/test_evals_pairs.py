@@ -285,6 +285,8 @@ def test_a_save_that_arrives_late_never_undoes_a_newer_choice(tmp_path: Path) ->
     assert Answers(tmp_path / "x.json", pairs=2, key="k1").give(1, "A", "", order=2) is False  # also after a restart
     html = page(_two(), {}, "x")
     assert "order: ++sent" in html and "if (order !== latest[pair]) return true;" in html
+    # A second click on Next while the first save is on its way moves one pair, not two (review of PR #367).
+    assert "function move(by)" in html and "if (await save() && at === from) show(from + by);" in html
 
 
 def test_old_answers_never_count_under_new_pairs(tmp_path: Path) -> None:
