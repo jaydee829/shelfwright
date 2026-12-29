@@ -43,7 +43,8 @@ added to a removed row, or a description it filled, are reported and re-approved
 the scout lookup and the fallback writer link a removed row by its exact name. A trope that fails a
 structural fact (accepted by hand, renamed, aliased, removed again) is left and listed, and the rest are
 re-approved in one transaction; the "undone" record names both, so it says exactly what this undo did.
-With nothing to re-approve the undo refuses.
+With nothing to re-approve the undo refuses. ``undo --dry-run`` prints the same lists from a read-only
+snapshot, takes no lock and writes nothing, so a partial undo is seen before it commits.
 
 An error at COMMIT leaves the state unknown: the tool says so (exit 2) and that a fresh plan tells
 (0 tropes selected: it landed). The backup id and the fingerprint are printed before the apply starts
@@ -835,6 +836,14 @@ def last_decisions_select(trope_ids: Sequence[UUID]) -> Select:
     )
 
 
+def load_last_decisions(session: Session, trope_ids: Sequence[UUID]) -> dict[UUID, tuple[str, str, str]]:
+    """Each trope's last logged decision: (decision, decided_by, reason), by trope id."""
+    return {
+        trope_id: (decision, decided_by, reason)
+        for trope_id, decision, decided_by, reason in session.execute(last_decisions_select(trope_ids))
+    }
+
+
 def load_catalog(session: Session) -> Catalog:
     """Read the rows a plan is made from."""
     tropes = {row[0]: TropeFacts(*row) for row in session.execute(tropes_select())}
@@ -910,12 +919,7 @@ def apply_undo(session: Session, report: Report) -> UndoPlan:
     """
     _take_locks(session)
     catalog = load_catalog(session)
-    ids = [UUID(row.trope_id) for row in report.rows]
-    last = {
-        trope_id: (decision, decided_by, reason)
-        for trope_id, decision, decided_by, reason in session.execute(last_decisions_select(ids))
-    }
-    plan = check_undo(report, catalog, last)
+    plan = check_undo(report, catalog, load_last_decisions(session, [UUID(row.trope_id) for row in report.rows]))
     reason = undo_reason(report)
     try:
         for row in plan.rows:
@@ -936,6 +940,8 @@ def _plan(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         inputs = list_inputs(parse_list(read_text(args.list, "list file")))
     else:
         exceptions = parse_list(read_text(args.exceptions, "exceptions file")) if args.exceptions else ()
+        if args.exceptions and not exceptions:
+            raise PlanError(f"the --except file {args.exceptions} names no trope (only comments or blank lines)")
         inputs = genre_mood_inputs(args.min_works, exceptions)
     where = location(args.report)
     _refuse_taken(where)
@@ -1051,7 +1057,39 @@ def _apply(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     )
 
 
+def _print_undo(plan: UndoPlan) -> None:
+    """The lists an undo and its dry run both print, line for line."""
+    for row in plan.rows:
+        print(f"  approved again: {row.name!r} ({row.trope_id})")
+    for line in plan.grown:
+        print(f"  changed since the apply (approved with it): {line}")
+    if plan.left:
+        print(f"LEFT AS THEY ARE: {len(plan.left)} tropes of the report:")
+    for row, why in plan.left:
+        print(f"  {row.name!r} ({row.trope_id}): {why}")
+
+
+def _undo_dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
+    """What the undo would do now, in a read-only snapshot: no lock taken, nothing written, no record."""
+    report, _sha = _reviewed(db_manager, args)
+    with db_manager.get_session() as session:
+        session.execute(READ_ONLY_SNAPSHOT)
+        if session.execute(TRANSACTION_READ_ONLY).scalar() != "on":
+            raise RepairRefusedError("the dry run's transaction is not READ ONLY; nothing was read")
+        _require_schema(session)
+        catalog = load_catalog(session)
+        last = load_last_decisions(session, [UUID(row.trope_id) for row in report.rows])
+        session.rollback()
+    plan = check_undo(report, catalog, last)
+    print(f"UNDO DRY RUN (nothing was changed): {len(plan.rows)} tropes would be approved again.")
+    _print_undo(plan)
+    print("The undo itself may differ if the catalog changes before it runs; it decides again under its locks.")
+
+
 def _undo(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
+    if args.dry_run:
+        _undo_dry_run(db_manager, args)
+        return
     report, sha = _reviewed(db_manager, args)
     record = _beside(location(args.report), ".undone.json")
     _refuse_taken(record)
@@ -1059,12 +1097,7 @@ def _undo(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     with _committing(db_manager, "undo") as session:
         plan = apply_undo(session, report)
     print(f"UNDONE: {len(plan.rows)} tropes approved again, with their links.")
-    for line in plan.grown:
-        print(f"  changed since the apply (approved with it): {line}")
-    if plan.left:
-        print(f"LEFT AS THEY ARE: {len(plan.left)} tropes of the report:")
-    for row, why in plan.left:
-        print(f"  {row.name!r} ({row.trope_id}): {why}")
+    _print_undo(plan)
     _record(
         record,
         {
@@ -1104,6 +1137,10 @@ def build_parser() -> argparse.ArgumentParser:
         sub.add_argument("--accept-report-database", help="the report's 'database', when it is this one")
         if name == "apply":
             sub.add_argument("--backup-id", help="required: the id of the backup taken before this apply")
+        else:
+            sub.add_argument(
+                "--dry-run", action="store_true", help="print what the undo would do now; read-only, no record"
+            )
     return parser
 
 

@@ -10281,7 +10281,9 @@ Numbering: ADR-134 is held by PR #385 when written.
   after the first import. A trope that fails a structural fact is left and listed and the rest are re-approved, in one
   transaction: all-or-nothing would let one accept by hand block the tool's undo for good, while `<report>.undone.json`
   names what was re-approved, what grew and what was left with why, so the record says exactly what happened. With
-  nothing to re-approve the undo refuses.
+  nothing to re-approve the undo refuses. `undo --dry-run` shows those lists first: the plan's read-only snapshot
+  (checked as read-only), no lock, nothing written, no record; a test holds that it prints the same lists as the undo
+  for the same state. An `--except` file that names nothing refuses (it would plan the plain rule).
 - **Three mends found by reading every reader of a trope**, in the same change: `ideas/search.check_books` read every
   justified link, so a removed name could still refuse a found book (now approved only); the fallback prune of
   `trope_backfill` could delete a removed trope's links (it now skips tropes rejected with no alias, `removed_trope_ids`,

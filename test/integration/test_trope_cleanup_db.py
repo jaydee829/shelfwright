@@ -366,9 +366,17 @@ def test_undo_takes_back_a_removed_row_that_gained_links_and_a_description_and_s
         session.execute(update(Trope).where(Trope.id == ids["Dark"]).values(description="A mood, filled later."))
     grown = _snapshot(manager)
     capsys.readouterr()
+    # The dry run first (review of #390, N2): the same lists, and nothing changes, not even a file.
+    assert _consume(tmp_path, "undo", "plan", "--dry-run") == 0
+    dry = capsys.readouterr().out
+    assert "UNDO DRY RUN (nothing was changed): 2 tropes would be approved again." in dry
+    assert _snapshot(manager) == grown and not (tmp_path / "plan.undone.json").exists()
     assert _consume(tmp_path, "undo") == 0
     out = capsys.readouterr().out
     assert "UNDONE: 2 tropes approved again" in out and "links: 6 -> 7" in out
+    assert [line for line in dry.splitlines() if line.startswith("  ")] == [
+        line for line in out.splitlines() if line.startswith("  ")
+    ]
     undone = _snapshot(manager)
     assert undone["work_tropes"] == grown["work_tropes"]
     rows = _trope_rows(undone)

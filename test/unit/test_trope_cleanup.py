@@ -605,8 +605,11 @@ def test_the_pin_is_the_sha256_of_the_report_bytes():
 
 
 class _Result:
+    def __init__(self, statement: str = "") -> None:
+        self.statement = statement
+
     def scalar(self):
-        return True
+        return "on" if "transaction_read_only" in self.statement else True
 
     def scalar_one(self):
         return datetime(2026, 12, 29, tzinfo=UTC)
@@ -623,7 +626,10 @@ class _RecordingSession:
 
     def execute(self, statement, params=None):
         self.events.append(" ".join(str(statement).split()))
-        return _Result()
+        return _Result(self.events[-1])
+
+    def rollback(self) -> None:
+        self.events.append("ROLLBACK")
 
 
 class _RecordingManager:
@@ -692,3 +698,90 @@ def test_an_error_before_the_commit_still_says_nothing_was_changed(monkeypatch, 
     monkeypatch.setattr(tc.service, "remove", broken)
     assert tc.main(_APPLY, db_manager=_RecordingManager(events)) == 1
     assert "nothing was changed" in capsys.readouterr().out and "COMMIT" not in events
+
+
+def _wire_undo(monkeypatch, events: list[str]) -> tc.Report:
+    report, book = _report_and_book()
+    last = _applied(report, book)
+    dark = next(t for t in book.tropes.values() if t.name == "Dark")
+    book.link(dark.id, book.works_with(1))  # a link a later import added to the removed row
+    romance = next(t for t in book.tropes.values() if t.name == "Romance")
+    last[romance.id] = ("accept", "owner", "Back by hand.")
+    monkeypatch.setattr(tc, "_reviewed", lambda db_manager, args: (report, "a" * 64))
+    monkeypatch.setattr(tc, "_refuse_taken", lambda where: None)
+    monkeypatch.setattr(tc, "load_catalog", lambda session: events.append("LOAD") or book.catalog())
+    monkeypatch.setattr(tc, "load_last_decisions", lambda session, ids: events.append("LAST") or last)
+    monkeypatch.setattr(tc.service, "decide", lambda session, trope_id, *a, **k: events.append("ACCEPT"))
+    monkeypatch.setattr(tc, "_read_back", lambda *args: events.append("READ BACK"))
+    monkeypatch.setattr(tc, "_record", lambda where, payload: events.append("RECORD"))
+    return report
+
+
+_UNDO = ["undo", "--report", "r.json", "--expect-report-sha256", "a" * 64]
+
+
+def _lists(out: str) -> list[str]:
+    return [line for line in out.splitlines() if line.startswith("  ")]
+
+
+def test_the_undo_locks_in_order_reads_back_and_only_then_commits(monkeypatch, capsys):
+    """Review of #390, N3: the undo's read-back, like the apply's, runs before the commit."""
+    events: list[str] = []
+    _wire_undo(monkeypatch, events)
+    assert tc.main(_UNDO, db_manager=_RecordingManager(events)) == 0
+
+    def at(predicate) -> int:
+        return next(i for i, event in enumerate(events) if predicate(event))
+
+    timeout = at(lambda e: e == "SET LOCAL lock_timeout = '10s'")
+    tool = at(lambda e: "trope-cleanup-apply" in e)
+    decisions = at(lambda e: e.startswith("SELECT pg_advisory_xact_lock("))
+    tables = at(lambda e: e == "LOCK TABLE works, tropes, work_tropes IN SHARE ROW EXCLUSIVE MODE")
+    assert timeout < tool < decisions < tables < at(lambda e: e == "LOAD") < at(lambda e: e == "ACCEPT")
+    assert events[-4:] == ["ACCEPT", "READ BACK", "COMMIT", "RECORD"]
+    assert events.count("ACCEPT") == 1  # Romance was accepted by hand and is left
+
+
+def test_an_undo_dry_run_prints_what_the_undo_would_and_changes_nothing(monkeypatch, capsys):
+    """Review of #390, N2: a partial undo is seen before it commits."""
+    events: list[str] = []
+    _wire_undo(monkeypatch, events)
+    assert tc.main([*_UNDO, "--dry-run"], db_manager=_RecordingManager(events)) == 0
+    dry = capsys.readouterr().out
+    assert events[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
+    assert "SHOW transaction_read_only" in events and "ROLLBACK" in events
+    assert not [e for e in events if "LOCK" in e or "advisory" in e or e in ("ACCEPT", "READ BACK", "RECORD")]
+    assert "nothing was changed" in dry
+
+    events.clear()
+    assert tc.main(_UNDO, db_manager=_RecordingManager(events)) == 0
+    real = capsys.readouterr().out
+    assert _lists(dry) == _lists(real)
+    assert any("approved again: 'Dark'" in line for line in _lists(real))
+    assert any("'Romance'" in line and "accept by owner" in line for line in _lists(real))
+    assert any("links: 2 -> 3" in line for line in _lists(real))
+
+
+def test_an_except_file_with_no_entry_refuses_before_anything_is_read(tmp_path, capsys):
+    """Review of #390, N1: an --except file of comments only must not plan the plain rule."""
+    empty = tmp_path / "keep.txt"
+    empty.write_text("# none yet\n\n", encoding="utf-8")
+
+    class NoDatabase:
+        engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"), dispose=lambda: None)
+
+        def get_session(self):  # pragma: no cover - must not be reached
+            raise AssertionError("a refused plan opened a session")
+
+    argv = ["plan", "--rule", "genre-mood-words", "--except", str(empty), "--report", str(tmp_path / "p.json")]
+    assert tc.main(argv, db_manager=NoDatabase()) == 1
+    assert "names no trope" in capsys.readouterr().out
+    assert not (tmp_path / "p.json").exists()
+
+
+def test_an_undo_dry_run_refuses_a_transaction_that_is_not_read_only(monkeypatch, capsys):
+    events: list[str] = []
+    _wire_undo(monkeypatch, events)
+    monkeypatch.setattr(_Result, "scalar", lambda self: "off" if "transaction_read_only" in self.statement else True)
+    assert tc.main([*_UNDO, "--dry-run"], db_manager=_RecordingManager(events)) == 1
+    assert "not READ ONLY" in capsys.readouterr().out and "LOAD" not in events

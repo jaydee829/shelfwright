@@ -123,7 +123,7 @@ Cloud SQL. Copy it from the `gcloud` output.
 | `could not take the locks in time` | Run again in a quiet moment. Do not run it at the same time as the `work_rebuild` apply: the two form a deadlock pair, Postgres aborts one of them, no damage, but neither gets through. |
 | `the database has drifted from the report` | It names what moved. Plan again under a new name; the owner reads the new list and approves its SHA-256. |
 | `edited after it was written`, or the SHA-256 differs | The file is not the one approved. Plan again. |
-| `UNKNOWN: the database failed at COMMIT` | The change may or may not have landed. Run the same plan again under a new name: 0 tropes selected means it landed (write down the backup id and fingerprint the run printed; the applied record may be missing); the report's tropes selected again means it did not. |
+| `UNKNOWN: the database failed at COMMIT` | The change may or may not have landed; write down the backup id and fingerprint the run printed (the applied record may be missing). For a `--rule` report, run the same plan again under a new name: 0 tropes selected means it landed, the report's tropes selected again means it did not. For a `--list` report the re-plan cannot tell: if the apply landed it refuses (those tropes are no longer approved). Look at the read-back query of section 4 instead, keyed on the report's fingerprint: the report's number of tropes means it landed, 0 means it did not. |
 
 ## 4. Read back
 
@@ -144,9 +144,20 @@ Cloud SQL. Copy it from the `gcloud` output.
 
 ## 5. Undo
 
+First the dry run: read-only, no lock, no record. It prints exactly the lists the undo would print (each trope
+`approved again`, what `changed since the apply`, and `LEFT AS THEY ARE` with why):
+
+```bash
+$RUN python scripts/trope_cleanup.py undo --report "$R" --expect-report-sha256 <the SHA-256> --dry-run
+```
+
+Then, if those lists are what you want:
+
 ```bash
 $RUN python scripts/trope_cleanup.py undo --report "$R" --expect-report-sha256 <the SHA-256>
 ```
+
+The undo decides again under its locks, so a change between the two runs can change its lists; compare them.
 
 **The undo is the first way back.** It re-approves the report's tropes (the owner's `decide accept`), in one
 transaction, with every link they hold. Per trope it requires the same id and name, status still rejected with no
