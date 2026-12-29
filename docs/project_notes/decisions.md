@@ -8801,6 +8801,106 @@ the number lifts it too, ADR-128.)
   against Postgres (`test_evals_records_db.py`, `test_later_volume_db.py`).
   Not executed: any run with the switch on, `db series` on a real template.
 
+### ADR-125: A book's series is shown in short under its author: at most two, chosen in one place on the server, which also shows a title without the series it carries; nothing stored changes (2026-12-28)
+
+Numbering: ADR-123 is the highest on main; 124 belongs to an open PR.
+
+**Context:**
+- GH #300, slice (c) of `docs/superpowers/specs/2026-12-23-series-and-position-design.md`, the part a reader sees.
+  The catalog has held each book's series and position since 2026-12-25; no screen showed them.
+- The owner approved a clickable mock-up on 2026-12-28, in the form called "Short", and settled four points: the
+  short form under the author; two series at most, the smallest and the largest; titles without the series they
+  carry; the rating screen as well. That replaces the design's "Book 1 of City Watch · Discworld #8" and "keep them
+  all" on screen. In storage all are kept.
+- He saw the real screens the same day and approved them, with the taller card on a wide screen and the search box's
+  new words, "Search by title, author or series".
+- An independent review of PR #365 found what is marked *(review)* below.
+- In production 754 of 845 linked books are in one series, 81 in two, 10 in more. About one title in three carries
+  its series, from a Goodreads export: "Fourth Wing (The Empyrean, #1)".
+
+**Decision:**
+- **`series/display.py` decides, for every screen.** Each payload that names a book gains `series`, a list of
+  `{name, number}` in display order, already cut to two. The client (`components/SeriesLine`) joins the words.
+- **Which two.** The smallest and the largest by `main_books_count`, in that order. Series of one size are ordered by
+  name, then by id. **A series with no count, or 0, comes after the counted ones, by name, and is shown only when
+  fewer than two are counted:** nothing says that it is the smallest or the largest.
+- **The number** is a string: "8", "2.5", "1-3" for a set. It is null when the place is not known, and for a set whose
+  last volume is not known, since "#1" would say that the box is book 1.
+- **`title` is the title as shown.** The label goes when the book is linked to every series it names, at that number,
+  in any of the names the series has. The series need not be one of the two shown: "The Alloy of Law (Mistborn, #4)"
+  loses its label by The Mistborn Saga and shows Mistborn Era 2 and The Cosmere. Otherwise the title is shown as
+  stored.
+  - **Only a label that was understood in full goes** *(review)*. The parser takes what it can read, which is right for
+    finding a book and wrong for dropping text: of "(Discworld; City Watch, #1)" it reads City Watch alone.
+    `title_match.series_label_is_all_read` says whether anything was left over.
+  - **A later volume titled as its series keeps its label:** "Saga (Saga, #2)", where "Saga" alone is another book.
+    Also when the label adds a kind word, "Mistborn (Mistborn Trilogy, #2)" *(review)*. That second part is in
+    `series/display.py` alone, since the book lookup shares `without_series_label`.
+  - It replaces the value in the old field, and no second field was added. Every text made of the title is then
+    right by itself: undo and "Skipped ..." lines, button names, the delete question, the edit form. No client sends
+    a title back, and one from before this change shows the shorter title and ignores `series`.
+  - The "Because you loved X" line names X in the same way.
+  - Two books can now share a title on screen ("Omnibus", #1-3 and #4-6). The delete question therefore shows the
+    series, and in History the names of a row's buttons and stars include it where two rows share a title *(review)*.
+- **One odd title never takes a page away** *(review)*. A book whose series cannot be worked out is shown as stored,
+  with no series, and the log gets its id and the kind of error, not its title. A label number of 27 digits raised in
+  `names.to_position`, and with it History, To Read, a chat's reload and a rating failed for that reader.
+- **What stays the stored title:** the search, the agents' tools, the app note, and the eval's picks. So the change is
+  made where an answer leaves for the client, and not in `recommendations_for_turns`, which the eval reads.
+- **The History search also looks at the series,** all of them, with their numbers ("The Empyrean #2"). A
+  term is compared with a series without its brackets, commas and semicolons. So "Iron Flame (The Empyrean, #2)",
+  typed as imported, finds the book when the catalog's title is bare, too.
+  - **"#" and a number is a place and not text** *(review)*: "#1" does not find #10, nor "#2" the novella at 2.5, in a
+    series or in a stored title; an author's name is not asked. It does find a set that holds the volume: "#2" finds
+    "#1-3", because that is where the reader has volume 2. "#1-3" finds only that range. Of a place between volumes
+    nothing says that a set holds it.
+  - The dot between two series is no word, so a line copied from the screen finds its book.
+  - A set whose last volume is not known is found by its first ("#1"), which the screen does not show.
+- **Cost:** one more statement for each page of History, of the rating screen, of To Read and of a chat, whatever the
+  number of books; none for a page without books. It names the page's books and no reader.
+- **On the rating screen the stars do not move.** Measured, not calculated (`docs/frontend-visual-qc.md` has how):
+
+  | Screen | The card | The longest book tried | The stars |
+  |---|---|---|---|
+  | 768 px wide or more | 268 px high (was 216) | 234 px | same place for all 26 books |
+  | the same, 720 px high or less | 248 px | 234 px | same place; the buttons are in view at 640 px |
+  | a phone above 840 px high | 252 px or more (as before) | 336 px at 360 wide, 315 at 390 | same place: the free room around the card gives way |
+  | a phone up to 840 px high (was 700) | as high as the book needs | the same | fixed at the bottom, the book scrolls behind them |
+
+  With the line added and the old heights kept, such a book moved the stars by up to 82 px on a phone between 700 and
+  800 px high, and by 22 px on a wide screen. 268 px holds a title on two lines with two long series on two more and two rows of tropes.
+- **A screen reader** hears "Series: City Watch, number 1; Discworld, number 8" in place of the signs, and the rating
+  screen says it with each new book.
+
+**Alternatives considered:**
+- *A second field for the title as shown:* a dozen places in the client would each have to choose the right one.
+- *The size as the reader's place counts it* (`place.py`: with no count, the volumes the catalog links): it grows with
+  the catalog, so the order on screen would change by itself. An umbrella nobody counted would come first as "small".
+- *Filling two series into sentences* ("Book 1 of City Watch"): in the mock-up, and not chosen.
+- *Changing the stored titles now:* the design's last step, on its own, with its own report.
+
+**Consequences / residuals (named limits):**
+- **Two copies of one book look the same** ("Fourth Wing" stored with and without its series, 19 such pairs in the
+  local catalog). They are one book; the works merge is what joins them.
+- **A label the parser does not know stays** ("(Lunar Chronicles Book 3)"), and so does one the links do not bear out:
+  another number, a series ruled out, half of a double label.
+- **The Librarian's own words are not touched,** so a reply can say "Fourth Wing (The Empyrean, #1)" above a row that
+  says "Fourth Wing".
+- **A series that is hidden can find a book:** a search for "Mistborn Saga" finds a book whose line does not show it.
+- **On a high phone or a wide screen a title longer than those above still moves the stars:** three lines on a wide
+  screen together with a series and two rows of tropes, or about 100 characters on a phone.
+- **"Add a book" and the import** still answer with the title as typed.
+- **Two books with one title have the same button names on To Read, in the chat rows and in an "In progress" row.**
+  The series stands beside them, and what those buttons do can be undone or asks first.
+- **Only the kind words the app knows are seen through** (series, saga, trilogy, duet, books ...). A second volume called
+  "Dune (Dune Chronicles, #2)" would be shown as "Dune", with "Dune Chronicles #2" under it.
+- **"#2" finds a set in a stored title only by its first number,** when the book is linked to no series.
+- **No test in CI holds the stars in place:** a browser has to lay the page out. Whoever changes the card measures.
+- Executed locally: the rule, the payloads and the client over mocked sessions and answers, with 66 deliberate faults,
+  each caught by a test, and 120,000 made-up titles (the reviewer's probe); the look and the measurements on the
+  visual test page (Chromium only). CI only: the statements on Postgres
+  (`test_series_display_db.py`). No screen reader was used; what it is given is tested.
+
 ### ADR-128: A volume asked for by its series and number may be shown as one asked for by its title, by what the reader wrote; the refusal of a later volume says that it is not about the kind of book and that the other books stand (2026-12-28)
 
 Amends ADR-118 (what lifts the refusal, and its wording) and settles the open question of ADR-123. The switch

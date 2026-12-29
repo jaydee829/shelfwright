@@ -5,10 +5,12 @@ import { getBooksToRate, type BooksToRate, type HistoryItem } from '../api/clien
 import BookChips from '../components/BookChips'
 import LineIcon from '../components/LineIcon'
 import LoadError from '../components/LoadError'
+import SeriesLine from '../components/SeriesLine'
 import StarRating, { type StarRatingHandle } from '../components/StarRating'
 import { hasUsedRatingScreen, rememberRatingScreenUsed } from '../lib/ratingPrefs'
 import type { RatingState, RatingStore } from '../lib/ratingStore'
 import { articled, capitalised, monthYear, noLongerThere, notSavedYet, plural, starCount } from '../lib/ratingWords'
+import { seriesInWords } from '../lib/seriesWords'
 import { useLoad } from '../lib/useLoad'
 import { useRatings, useRatingStore } from '../lib/useRatings'
 import './HistoryView.css'
@@ -264,7 +266,8 @@ function Deck({ first, again, before, onAgain }: RunProps & { first: BooksToRate
     )
       stars.current?.focus()
     const last = line ? `${sentence(line.what, line.book, store)}${deck.came > 0 ? ' Next: ' : ' '}` : ''
-    say(`${last}${book.title} by ${book.authors.join(' and ')}.`)
+    const series = book.series?.length ? ` Series: ${seriesInWords(book.series)}.` : ''
+    say(`${last}${book.title} by ${book.authors.join(' and ')}.${series}`)
     // One announcement and one look at the focus per book, not per change of what is shown of it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at, ended, book?.id])
@@ -475,6 +478,7 @@ function BookCard({ book, came }: { book: HistoryItem; came: DeckState['came'] }
     <article className={`book-card quick-card${came > 0 ? ' next' : came < 0 ? ' prev' : ''}`}>
       <h3 className="quick-title">{book.title}</h3>
       <div className="quick-author">{book.authors.join(', ')}</div>
+      <SeriesLine series={book.series} />
       <p className="quick-when">
         {reads > 1
           ? `You have read this ${times}. The rating is for your latest read, ${

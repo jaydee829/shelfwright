@@ -3,6 +3,7 @@ import { Link, Route, Routes } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import * as client from '../api/client'
 import { deferred } from '../test/deferred'
+import { seriesDrawn } from '../test/seriesDrawn'
 import { withRatings } from '../test/withRatings'
 import HistoryView from './HistoryView'
 import RateView, { NEXT_BOOK_MS, PAGE, SETTLE_MS } from './RateView'
@@ -99,6 +100,23 @@ describe('the rating screen: its start', () => {
   ])('says which read is meant when a book was read %i times', async (n, text) => {
     await open(answer([book('a', 'The Lantern Road', { read_number: n, read_count: n, format: 'audiobook' })]))
     expect(screen.getByText(text)).toBeInTheDocument()
+  })
+
+  it('shows the series of the book, and says it with the book', async () => {
+    const series = [{ name: 'City Watch', number: '1' }, { name: 'Discworld', number: '8' }]
+    const { container } = await open(answer([book('a', 'Guards! Guards!', { series }), book('b', 'Circe', { series: [] })]))
+    expect(seriesDrawn(container)).toBe('City Watch #1 · Discworld #8')
+    await pass(100)
+    expect(said()).toBe('')
+
+    await rate(4)
+    expect(title()).toBe('Circe')
+    expect(seriesDrawn(container)).toBeNull()
+    expect(said()).toBe('Guards! Guards!: 4 stars. Next: Circe by Ines Calder.')
+
+    fireEvent.click(button('Back'))
+    await pass(100)
+    expect(said()).toBe('Guards! Guards! by Ines Calder. Series: City Watch, number 1; Discworld, number 8.')
   })
 
   it('manages without a format, tropes or a genre', async () => {

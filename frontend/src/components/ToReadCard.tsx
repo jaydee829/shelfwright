@@ -17,6 +17,7 @@ import FinishStep from './FinishStep'
 import FormatStep from './FormatStep'
 import { GenreIcon } from './GenreIcon'
 import { NewMarker } from './NewMarker'
+import SeriesLine from './SeriesLine'
 import './ToReadCard.css'
 
 const PROVENANCE: Record<ToReadEntry['source'], string> = {
@@ -113,6 +114,7 @@ export default function ToReadCard({
       <div className="rec-head">
         <span className="rec-title">{entry.title}</span>
         <span className="rec-authors">{entry.authors.join(', ')}</span>
+        <SeriesLine series={entry.series} />
         <ReadBadge entry={entry} />
       </div>
       {entry.justification && <p className="rec-why">{entry.justification}</p>}

@@ -4,7 +4,7 @@ the context (get_required_user_id) — never a parameter (ADR-048).
 
 GH #163: an assistant message carries the `turn_id` of the turn that produced it. The
 pitches made in that turn carry the same id, which is how the book rows under a reply are
-found — by one query (pitches.service.recommendations_for_turns) for both the live SSE
+found — by one function (`_book_rows`) for both the live SSE
 event and a reload, so the two are built the same way (state is live, so a reload shows
 what the reader has done since). Messages stored before #163 have no `turn_id` and so no
 rows.
@@ -32,6 +32,7 @@ from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.models import Conversation, Message
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.pitches import service as pitches
+from agentic_librarian.series.display import SeriesOnScreen, read_books_on_screen
 
 logger = logging.getLogger(__name__)
 
@@ -329,11 +330,30 @@ def append_message(conversation_id: UUID, role: str, content: str, turn_id: UUID
                 )
 
 
-def turn_recommendations(turn_id: UUID) -> list[pitches.RecItem]:
+class BookRow(pitches.RecItem):
+    """A book row as the client receives it: `title` as a screen shows it, and the book's series in
+    display order (`series.display`)."""
+
+    series: list[SeriesOnScreen]
+
+
+def _book_rows(session: Session, user_id: UUID, turn_ids: list[UUID]) -> dict[UUID, list[BookRow]]:
+    """The rows of each turn. The series are added here and not in `recommendations_for_turns`, which the
+    eval reads as well: what it compares with the model's calls is the stored title."""
+    by_turn = pitches.recommendations_for_turns(session, user_id=user_id, turn_ids=turn_ids)
+    titles = {UUID(row["work_id"]): row["title"] for rows in by_turn.values() for row in rows}
+    books = {str(work_id): book for work_id, book in read_books_on_screen(session, titles).items()}
+    return {
+        turn: [{**row, "title": books[row["work_id"]].title, "series": books[row["work_id"]].series} for row in rows]
+        for turn, rows in by_turn.items()
+    }
+
+
+def turn_recommendations(turn_id: UUID) -> list[BookRow]:
     """The book rows of one turn, with live state, for the current user."""
     user_id = get_required_user_id()
     with db_manager.get_session() as session:
-        return pitches.recommendations_for_turns(session, user_id=user_id, turn_ids=[turn_id]).get(turn_id, [])
+        return _book_rows(session, user_id, [turn_id]).get(turn_id, [])
 
 
 def messages_with_recommendations(ctx: TurnContext) -> list[dict]:
@@ -345,7 +365,7 @@ def messages_with_recommendations(ctx: TurnContext) -> list[dict]:
     by_turn: dict = {}
     if turn_ids:
         with db_manager.get_session() as session:
-            by_turn = pitches.recommendations_for_turns(session, user_id=user_id, turn_ids=turn_ids)
+            by_turn = _book_rows(session, user_id, turn_ids)
     messages = []
     for index, message in enumerate(ctx.history):
         out = dict(message)
