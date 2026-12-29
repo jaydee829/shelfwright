@@ -8824,6 +8824,11 @@ the number lifts it too, ADR-128.)
   Analyst to a limit that it gets as a list, and nothing else tells it that the reader wants books to read again.
 - **The Librarian's text** for the switch is `librarian_ideas.md`: today's without the steps that code took over, and
   about 300 characters shorter. `test_chat_prompt_files.py` holds that it differs nowhere else.
+  *2026-12-29, version 2 of it and of `librarian_ideas_critic.md` (#360):* one sentence more in the charter, the same
+  in both: "A reader who asks for their next book and says no more is not vague: 'find_books' knows what they have
+  read, so look first." In the first look of the Critic's step the Librarian answered "What would you recommend?"
+  from a reader with a history with a question about mood and genre (`docs/purpose.md`: it recommends). One run;
+  the two looks without the Critic searched. `librarian.md`, which production reads, is unchanged.
 - **Off, nothing changes:** the declarations, prompt hashes and golden turns of every agent are the pinned ones.
 - **With the other switches:** `CHAT_SERIES_ORDER` and `CHAT_AGENT_BRIEF` work as before; for the brief `find_books`
   notes itself what it looked for, left out and found. `CHAT_READER_PROFILE` changes only today's Analyst, whom

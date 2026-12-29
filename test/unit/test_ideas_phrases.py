@@ -340,6 +340,10 @@ def test_no_sequels_does_not_mean_no_first_volumes(said, standalone) -> None:
         (["like Pride and Prejudice"], "prejudice", []),  # a title, not a wish
         (["horror"], "anything but horror", [{"horror"}]),
         ([], "romance", []),
+        # GH #360: each made the refusal "both asked for and refused" in the first look of the Critic's step.
+        (["non-war books"], "war", []),
+        (["fresh fiction away from military or historical war conflicts"], "military conflict", []),
+        (["cozy non-gory murder mystery"], "gory", []),
     ],
 )
 def test_the_wishes_that_name_what_a_refusal_names(asked_for, refusal, found) -> None:
@@ -372,8 +376,23 @@ def test_plain_refusals_among_the_wishes() -> None:
         "no romance, set in space",
         "without gore",
         "a novel without war",
+        "non-war books",
+        "cozy non-gory murder mystery",
+        "non-fiction",
     ]
-    assert plain_refusals(wishes) == ["no romance", "without gore"]
+    assert plain_refusals(wishes) == ["no romance", "without gore", "non-war books"]
+    assert refusals_missing(["war"], ["non-war books"], []) == []
+
+
+def test_non_fiction_and_non_stop_are_still_wishes() -> None:
+    true_story = read_request(["non-fiction"], (), NAMES)
+    thriller = read_request(["a non-stop thriller"], (), NAMES)
+
+    assert true_story.true_story is True and true_story.contradicts(_book("Fantasy"))
+    assert _known("a non-stop thriller", _book("Thriller")) and not _known("a non-stop thriller", _book("Fantasy"))
+    for reading in (true_story, thriller):
+        assert [check.refused for check in reading.to_check] == [False]
+        assert not reading.has_what_is_refused(_book("Thriller", "Fantasy", "History"))
 
 
 @pytest.mark.parametrize(

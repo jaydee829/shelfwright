@@ -372,6 +372,13 @@ LIBRARIAN_IDEAS_CHANGES = [
         "it holds for the REST of the conversation unless they take it back: keep it in 'avoid' of every later"
         " 'find_books' call.",
     ),
+    # Version 2 (GH #360): in the first look of the Critic's step the Librarian answered "What would you recommend?"
+    # with a question about mood and genre, and searched for nothing (docs/purpose.md: it recommends).
+    (
+        "Keep them short and purposeful.",
+        "Keep them short and purposeful. A reader who asks for their next book and says no more is not vague:"
+        " 'find_books' knows what they have read, so look first.",
+    ),
 ]
 _FINDING = ("DELEGATION STRATEGY (internal-first", "FINDING BOOKS: ")
 _AFTER_FINDING = "A different volume is a different work with its own id"
@@ -388,6 +395,16 @@ def test_the_librarian_that_finds_books_with_one_tool_says_the_same_about_everyt
     (head, _, rest), (new_head, _, new_rest) = before.partition(_FINDING[0]), after.partition(_FINDING[1])
     assert new_head == head and head
     assert new_rest.partition(_AFTER_FINDING)[2] == rest.partition(_AFTER_FINDING)[2] != ""
+
+
+@pytest.mark.parametrize("name", ["librarian_ideas", "librarian_ideas_critic"])
+def test_the_ideas_librarians_version_2_differs_from_version_1_only_in_the_open_request_sentence(name):
+    store = PromptStore(CHAT_PACKAGE)
+    old, new = (_words(store.load(name, version).body) for version in (1, 2))
+    before, after = LIBRARIAN_IDEAS_CHANGES[-1]
+
+    assert old.count(before) == 1 and new == old.replace(before, after)
+    assert store.load(name).version == 2
 
 
 def test_the_librarian_that_finds_books_with_one_tool_is_told_no_step_that_code_does():

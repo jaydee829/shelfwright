@@ -101,7 +101,8 @@ class IdeaSearch:
 # A wish that refuses one thing and does nothing else, as the search reads it (ideas/phrases.plain_refusals; a test
 # holds the two together). "Nothing but romance" and "no book without a romance" ask for romance.
 _REFUSES_ONE_THING = re.compile(
-    r"\W*(?:no|not|without|nothing|never|avoid)\b(?!.*\b(?:but|except|other than|without|unless|and)\b)[^,;]+$",
+    r"\W*(?:no|not|without|nothing|never|avoid|non-(?!fiction|stop))\b(?!.*\b(?:but|except|other than|without|unless|and)\b)"
+    r"[^,;]+$",
     re.IGNORECASE,
 )
 

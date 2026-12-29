@@ -12,6 +12,24 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-29 - "Non-war books" among the wishes asked every book of ours to be a war book (#360)
+- **Issue**: in the first look of the Critic's step (`critic-look-1`), a reader who wanted "a break from war books"
+  got two books where three were asked for. No book of ours was a good match for any of the three ideas (0, 0, 0;
+  6, 3, 2 in the next turn), so only the web's three finds were left, the Critic left one out, and nothing was in
+  reserve. "War" and "military conflict" were reported as both asked for and refused, and "gory" in another case.
+- **Root Cause**: the Librarian passed no `avoid`, and the Analyst wrote the refusal among the wishes as "non-war
+  books" (its instruction says a refusal never goes there). `phrases._NO` did not know the prefix "non-", so the
+  entry was read as a wish for war: a good match must be known to have it, and war was refused. "Away from" was
+  missing as well, and "cozy non-gory murder mystery" made "gory" a wish.
+- **Solution**: "non-" (not "non-fiction" or "non-stop") and "away from" refuse what follows them. An entry with
+  more in it than the prefixed word ("a cozy non-gory murder mystery") is read as the wish without that word; the
+  word is not held from there, as with "a thriller with no romance". The eval's mirror of the rule
+  (`evals/idea_searches._REFUSES_ONE_THING`) reads "non-" as well.
+- **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
+- **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
+  fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good
+  match there.
+
 ### 2026-12-29 - A stale chat Save offered an Undo that removed an earlier save (#309)
 - **Issue**: a reply loaded in one tab, the same book saved in another, then Save tapped on the stale row:
   the row showed "Saved / Undo", and Undo removed the entry the other tab had made.

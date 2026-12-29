@@ -204,12 +204,17 @@ def _union(sets: Iterable[frozenset[str]]) -> frozenset[str]:
 
 # --- the request ---------------------------------------------------------------------------------------------
 
-# Words that refuse what follows them.
+# Words that refuse what follows them. Read as a wish, "non-war books" asked every book to be a war book, and none could
+# be, war being refused (GH #360, the first look of the Critic's step).
+_NON = r"non-(?!fiction|stop)"
 _NO = re.compile(
     r"\b(?:anything but|no|not|none|neither|never|nothing|without|zero|minimal|less|avoid|skip|except|other than"
-    r"|break from|free of|(?:light|low) on|hardly any|(?:^|with |very |as )little|\w+n['’]t|can ?not)\b"
+    r"|break from|away from|free of|(?:light|low) on|hardly any|(?:^|with |very |as )little|\w+n['’]t|can ?not"
+    rf"|{_NON})\b"
 )
 _STARTS_WITH_NO = re.compile(r"^\s*" + _NO.pattern)
+# The prefix refuses its own word alone: "a cozy non-gory murder mystery" asks for a cozy murder mystery.
+_NON_WORD = re.compile(rf"\b{_NON}\w+")
 # With one of these an entry is not read as a wish: it may refuse, without telling by its place what ("leave romance
 # out"), or it names a book to compare with, whatever the words of the title say ("like Pride and Prejudice").
 _NOT_A_WISH = re.compile(r"\b(?:but|enough|fewer|free|hates?|leave|like|opposite|out|similar to|tired|unlike)\b")
@@ -345,6 +350,13 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
     entries = [_Entry(said, refused=False) for said in filter(str.strip, asked_for)]
     for entry in entries:
         text = entry.said.lower()
+        wished = _NON_WORD.sub(" ", text)
+        if wished != text and words(wished) and not _NO.search(wished) and not _NOT_A_WISH.search(wished):
+            # The prefixed word is not held from here, nor is "romance" from "a thriller with no romance": a refusal
+            # belongs under what to avoid, where the Analyst is told to write it.
+            entry.wish(wished, dictionary)
+            entry.notes.append(False)
+            continue
         before, *denied = _NO.split(text)
         entry.refused = bool(denied)
         if denied and (words(before) or _NOVEL.search(before)):

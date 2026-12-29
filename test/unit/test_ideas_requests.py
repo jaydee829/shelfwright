@@ -129,6 +129,8 @@ def test_a_refusal_under_what_was_asked_for_reaches_every_thing_joined_by_or(req
         "something other than romance",
         "a break from romance",
         "anything except romance",
+        "non-romance books",
+        "something away from romance",
     ],
 )
 def test_a_refusal_is_never_read_as_a_wish(request_books, asked) -> None:
@@ -185,6 +187,28 @@ def test_a_wish_beside_a_refusal_that_no_name_could_say_costs_no_match(request_b
     outcome = request_books(asked_for=[asked])
 
     assert outcome.offered == ALL - ROMANCES and outcome.to_check == (ToCheck(asked, True, "part"),)
+
+
+def test_a_refusal_the_analyst_wrote_as_a_wish_in_the_first_look_of_the_critic_leaves_only_war_out(
+    request_books,
+) -> None:
+    """GH #360, first look of the Critic's step: "non-war books" was read as a wish for war, so no book of ours could
+    be a good match, war being refused, and the reader got the web's two finds alone."""
+    asked = ["non-war books", "fresh fiction away from military or historical war conflicts"]
+    outcome = request_books(asked_for=asked, avoid=["war", "military conflict"])
+
+    assert outcome.left_out == {"War"} and outcome.offered == ALL - {"War"}
+    assert [check.refused for check in outcome.to_check] == [True, True, True, True]
+    assert outcome.to_check[0] == ToCheck("non-war books", True, "all")
+
+
+def test_the_prefix_non_refuses_its_own_word_and_the_rest_is_a_wish(request_books) -> None:
+    """ "A cozy non-gory murder mystery" asks for a murder mystery. The prefix is not held from here: a refusal is
+    written under what to avoid."""
+    outcome = request_books(asked_for=["a non-romance mystery"])
+
+    assert outcome.offered == {"Mystery", "Murder Mystery"} and outcome.left_out == set()
+    assert outcome.to_check == (ToCheck("a non-romance mystery", False, "part"),)
 
 
 def test_what_follows_a_refusal_and_may_be_a_wish_hides_nothing(request_books) -> None:
