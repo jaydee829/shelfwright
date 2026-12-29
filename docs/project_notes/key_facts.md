@@ -1271,7 +1271,8 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   `CHAT_READER_PROFILE` none on the Librarian: the new Analyst always reads the profile. `CHAT_SERIES_ORDER` and
   `CHAT_AGENT_BRIEF` work with it. The mesh still builds today's Analyst, and nobody calls it.
 - **The order of the steps, the limits in seconds and what happens when a part fails** are in `ideas/cycle.py`
-  (`Limits`), ADR-124 and ADR-130. The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
+  (`Limits`), ADR-124 and ADR-130. *2026-12-29:* an idea's look-ups 12 s (were 7), a search 30 (25), a turn 42 (37), with
+  the Critic 37 and 56 (32, 51): in the first look 7 s left no time for a second look-up (#347). The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
   catalog), `web.py` (one web request for each idea), `finds.py` (looking up what the web named), `reply.py` (which
   books, in what order and words), `turn_state.py` (two searches and three new books a turn, and what the reader
   refuses), `record.py`.
@@ -1286,7 +1287,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 - **The Critic as a step** (ADR-130, GH #360): `CHAT_CYCLE_CRITIC=on`, which counts only with `CHAT_IDEAS` on
   (`switches.cycle_critic_on()`). Off by default, not deployed, unknown to the eval. `ideas/critic.py` has the text, the
   call and what counts of the answer (`judge`); model `CRITIC_IDEAS_MODEL`, or `gemini-3.5-flash-lite`; seven seconds on
-  top of a search's 25 (`Limits.critic`). The Librarian then holds no Critic.
+  top of a search's 30 (`Limits.critic`). The Librarian then holds no Critic.
   - **Five reasons to leave a book out, and no others** (the owner). "Unfamiliar", "unlike their books" and "not in our
     catalog" are none, and the Critic is not told which books are ours. "Not for me" may lower a book and never removes it.
   - **Code can check little of any reason,** only whether it could be true. A new check is a plain rule in `judge`. A book
@@ -1316,7 +1317,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
     makes one list per idea, which is looked up as the web's alone is: at most three look-ups an idea.
   - **The words** are the Analyst's own (`search_words`, `analyst_ideas_words.md`), else a fixed rule (`scouts.words_for`).
     Whether the Analyst's are good is **not measured**.
-  - **Limits:** 4 s for a source (`Limits.scouts`), beside the web; the search's 25 s and the turn's 37 s are unchanged. At
+  - **Limits:** 4 s for a source (`Limits.scouts`), beside the web; the search's 30 s and the turn's 42 s are unchanged by it. At
     most 20 Hardcover requests from the scouts in any minute per process (`scouts.HARDCOVER_PER_MINUTE`), 3 a search; Open
     Library through its own process-wide pace. Clients: `HardcoverScout._graphql(light=True)`, `OpenLibraryScout._fetch_json`.
   - **Hardcover's search filter is undocumented**; a filter it cannot read shows as `failed` scouts in the record. Its date

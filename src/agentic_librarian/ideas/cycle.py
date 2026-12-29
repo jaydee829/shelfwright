@@ -128,28 +128,30 @@ class Limits:
             second try. A stronger model took 6.4 s and up to 9.3: a change of model needs a look here.
         catalog: The catalog's search, beside the web. It takes less than half a second.
         web: The web's answer for one idea. The chat's Explorer takes 1.9 s; room for a second try.
-        look_up: Looking up what the web named for one idea. One look-up takes 3.4 s, and one in ten more than
-            5.6 s, so a second is tried only after a quick no (a book the reader has read).
+        look_up: Looking up what the web named for one idea. A book new to the catalog took 5.0 s to look up in the
+            first look (#347), 7.2 at most, and the sources are asked one after another: this is room for a second
+            look-up after a first that fell, which 7 s were not (17 of 18 ideas had a find, 13 kept one).
         scouts: Hardcover and Open Library for one idea, beside the web and counted from the same moment
             (``CHAT_FINDING_SCOUTS``). In the trial Hardcover took half a second and Open Library up to 2.3. Their finds
             are looked up after the web's answer, so they cost time only when the web answers sooner than this.
         critic: The Critic, beside the whole: about 700 tokens of answer, three seconds at the Analyst's pace, and room
-            for a second try. Not measured. With it a search takes 32 seconds at most, and the two searches of a turn 51:
-            far below the 300 after which Cloud Run ends a request.
-        turn: All searches of a turn together, so that a second one after a slow first is a short one.
+            for a second try. Not measured. With it a search takes 37 seconds at most, and the two searches of a turn 56:
+            far below the 300 after which Cloud Run ends a request, and the eval's timeout of a turn.
+        turn: All searches of a turn together, so that a second one after a slow first is a short one: it has 12
+            seconds after a first that used all of its 30, as long as one idea's look-ups.
         worth_asking: No model and no web search is asked with less than this left of the whole: it would be paid
             for, and its answer would come too late. (`gemini_helper` holds a second try to as much.)
     """
 
-    whole: float = 25.0
+    whole: float = 30.0
     prepare: float = 3.0
     analyst: float = 7.0
     catalog: float = 8.0
     web: float = 8.0
-    look_up: float = 7.0
+    look_up: float = 12.0
     scouts: float = 4.0
     critic: float = 7.0
-    turn: float = 37.0
+    turn: float = 42.0
     worth_asking: float = 3.0
 
 

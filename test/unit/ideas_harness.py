@@ -22,6 +22,8 @@ from agentic_librarian.db.models import TROPE_APPROVED
 from agentic_librarian.ideas import search
 from agentic_librarian.ideas.answer import Brainstorm, Idea
 from agentic_librarian.ideas.names import CatalogNames
+from agentic_librarian.series.display import LinkRow
+from agentic_librarian.series.names import series_key
 from agentic_librarian.series.place import SeriesRow, places
 
 READER = UUID("00000000-0000-4000-8000-0000000000a1")
@@ -174,6 +176,32 @@ class Library:
         ]
         return places(rows, work_ids)
 
+    def links(self, _session: object, work_ids: Collection[UUID]) -> dict[UUID, list[LinkRow]]:
+        """The series links of these books, as `series.display.read_links` returns them."""
+        self.asked.append("links")
+        found: dict[UUID, list[LinkRow]] = {work_id: [] for work_id in work_ids}
+        for book in self.books:
+            if key(book.title) not in found:
+                continue
+            for series, position in [
+                *([book.series] if book.series else []),
+                *filter(None, [self.also_in.get(book.title)]),
+            ]:
+                found[key(book.title)].append(
+                    LinkRow(
+                        key(book.title),
+                        key(series),
+                        series,
+                        series_key(series),
+                        (),
+                        None,
+                        Decimal(position),
+                        None,
+                        False,
+                    )
+                )
+        return found
+
     def completions(self, _session: object, user_id: UUID, work_ids: list[UUID]) -> dict[UUID, date]:
         self.asked.append("completions")
         assert user_id == READER
@@ -243,6 +271,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, library: Library) -> None:
     monkeypatch.setattr(search.pitches, "excluded_work_ids", excluded)
     monkeypatch.setattr(search.pitches, "latest_completions", library.completions)
     monkeypatch.setattr(search, "read_places", library.places)
+    monkeypatch.setattr(search, "read_links", library.links)
     monkeypatch.setattr(search, "_load", library.load)
 
 
