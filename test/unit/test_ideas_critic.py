@@ -276,6 +276,8 @@ def test_an_answer_that_throws_everything_out_for_its_idea_has_judged_nothing() 
     said = [_says("B1", "refused", "R1"), _says("B2", "not_the_idea"), _says("B3", "not_the_idea")]
 
     assert _judge(picks, *said, refused=["war"]) == {"One": "refused", "Two": "unchecked", "Three": "unchecked"}
+    # A book that it forgot is kept, so the others' reasons stand.
+    assert _judge(picks, *said[:2], refused=["war"]) == {"One": "refused", "Two": "not_the_idea", "Three": "unchecked"}
     # With one book kept it has judged, and with nothing but reasons that hold nothing comes back.
     assert _judge(picks, *said[:2], _says("B3"), refused=["war"])["Two"] == "not_the_idea"
     refused = [_says(f"B{n}", "refused", "R1") for n in (1, 2, 3)]
