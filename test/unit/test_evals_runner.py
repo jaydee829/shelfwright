@@ -490,12 +490,13 @@ def test_refusals_get_the_catalogs_names_and_keep_the_models_when_those_cannot_b
     steps = [runner._step_record(case, 0), runner._step_record(case, 1, refusals=(sent,))]
     named = replace(sent, catalog_title="Its Title", authors=("Its Author",))
     asked: list[Any] = []
-    monkeypatch.setattr(runner, "_session", lambda: nullcontext("session"))
+    opened: list[int] = []
+    monkeypatch.setattr(runner, "_session", lambda: opened.append(1) or nullcontext("session"))
     monkeypatch.setattr(runner, "with_refused_books", lambda *a: asked.append(a) or (named,))
 
     assert [s.refusals for s in runner._with_refused_books("c", steps)] == [(), (named,)]
     assert asked == [("session", (sent,))]
-    assert runner._with_refused_books("c", steps[:1]) == steps[:1] and len(asked) == 1  # nothing refused: no read
+    assert runner._with_refused_books("c", steps[:1]) == steps[:1] and len(opened) == 1  # nothing refused: no session
 
     def broken(*_: Any) -> Any:
         raise RuntimeError("the database went away")

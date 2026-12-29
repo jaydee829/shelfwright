@@ -16,8 +16,8 @@ This file tracks work history and ticket references.
 - **Status**: In review (branch `feat/300-measure-series-order`). The switch stays off in production. No run has
   been made or paid for; it needs a new catalog snapshot first, and the owner's go-ahead for both.
 - **Description**: The eval knows `CHAT_SERIES_ORDER`, has a check for later volumes that does not ask the
-  product's own rule, one for books held back wrongly, seven tagged cases, and `librarian-eval db series`; the
-  deploy takes the switch from a repo Variable (ADR-123).
+  product's own rule, one for books held back wrongly, one for readers left with fewer books, eight tagged
+  cases, and `librarian-eval db series`; the deploy takes the switch from a repo Variable (ADR-123).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/300
 - **Notes**: Steps and cost in key_facts.md, "Measuring the refusal of later volumes".
 

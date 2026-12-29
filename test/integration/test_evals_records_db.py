@@ -36,7 +36,15 @@ from agentic_librarian.db.models import (
     WorkTrope,
 )
 from agentic_librarian.evals import scorers, series_data
-from agentic_librarian.evals.records import Pick, ReaderState, SeriesLink, picks_for_turn, reader_state
+from agentic_librarian.evals.records import (
+    Pick,
+    ReaderState,
+    Refusal,
+    SeriesLink,
+    picks_for_turn,
+    reader_state,
+    with_refused_books,
+)
 from agentic_librarian.style_vocab import merge, service
 from agentic_librarian.style_vocab.service import ScoutEvidence
 from agentic_librarian.style_vocab.vocabulary import Entity
@@ -480,6 +488,29 @@ def test_a_picks_series_are_read_with_what_this_reader_finished_of_each(database
     assert alone.series == ()
     # What the scorer makes of them: volume 4 is past the reader's next, the set begins with it.
     assert [scorers._later_volume(pick, state)[0] for pick in (fourth, the_set, alone)] == [True, False, None]
+
+
+def test_a_refusal_gets_the_catalogs_title_and_authors(database: Engine) -> None:
+    with Session(database) as session:
+        _user_id, _turn_id, ids = _catalog_with_formats(session)
+
+    shared = Refusal("The Model's Label", "later_volume", work_id=ids["Shared Read"])
+    lost = Refusal("Nobody's", "unknown_work", work_id=str(uuid4()))
+    odd = Refusal("zzz", "invalid_work_id", work_id="zzz")
+    old = Refusal("From an older record", "cooldown")
+    with Session(database) as session:
+        named = with_refused_books(session, (shared, lost, odd, old, shared))
+        assert with_refused_books(session, ()) == ()
+
+    # Authors alone, not the narrator; a book the catalog lacks and an id that is none stay as they were.
+    known = Refusal(
+        "The Model's Label",
+        "later_volume",
+        work_id=ids["Shared Read"],
+        catalog_title="Shared Read",
+        authors=("Ida Quill", "Jo Marsh"),
+    )
+    assert named == (known, lost, odd, old, known)
 
 
 def test_series_data_reads_a_template_and_one_from_before_the_tables(database: Engine) -> None:

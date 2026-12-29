@@ -8507,7 +8507,7 @@ Numbering: ADR-117 is the highest on main when written; open PRs hold 115 and 11
 - Going through hundreds of skipped books a second time re-reads the pages before the next one: they stay on
   the server's list. A reader without a rating, but with 1,100 books, does not meet this.
 
-### ADR-123: The eval can measure the refusal of later volumes: the switch is a setting it knows, the check goes by a list of series made by hand before the catalog's links and never asks the product's rule, and seven cases that already show the fault carry a tag (2026-12-28)
+### ADR-123: The eval can measure the refusal of later volumes: the switch is a setting it knows, the check goes by a list of series made by hand before the catalog's links and never asks the product's rule, and eight cases carry a tag (2026-12-28)
 
 Numbering: ADR-121 is the highest on main when written; open PR #359 holds ADR-122.
 
@@ -8531,17 +8531,26 @@ Numbering: ADR-121 is the highest on main when written; open PR #359 holds ADR-1
      list knows a book it decides alone.
   2. The catalog's links, recorded as facts with each pick (`Pick.series`, a statement of its own), by a rule
      written again in the scorer. A test holds it against `place.py` on 4,000 generated series.
-- **A second scorer, `no_volume_wrongly_refused`.** A book that is held back is never presented, so the
-  first cannot see it. This one judges the refusals, by the list alone, and by whether the reader had asked for the
-  book by title.
-- **Never a pass for nothing.** A book in no series at a known place is left out. So are a later volume the
-  reader asked for by title and one that only a book logged in the step lets through. A case with no other
-  book is not checkable.
-- **Seven cases carry the tag `series_order`, none of them new** (`evals/cases/README.md` lists them). With
-  the reader profile on, three open requests presented a later volume in 9 of 9 recorded repeats: in the
-  middle of a series, and with nothing read of one the catalog holds only from volume 2 or 7. A new case would
-  have to be tried first, and each adds $0.29 to the estimate. The other four hold a right next volume or a
-  book asked for by name.
+- **A second scorer, `no_volume_wrongly_refused`,** because a book that is held back is never presented. It
+  judges each refusal by the list alone, under the catalog's title and authors (now recorded with a refusal:
+  the tool also takes a title with a label of the model's own), and by whether the reader had asked for the book by title.
+- **A third, `wanted_count_share`:** books presented of the books wanted. Without it the comparison could not
+  show harm. With every recorded later volume refused and nothing in its place, the three open requests fall
+  from 24 books to 11 of 27, and `pick_count` reads "within noise"; the share reads "worse". A test holds both.
+- **Never a pass for nothing.** Left out are a book in no series at a known place, a book already finished, a
+  later volume the reader asked for by title, and one that only a book logged in the step lets through. A
+  case with no other book is not checkable.
+- **A finished volume shown under its other title** (Midnight Riot read, Rivers of London shown) passed every
+  check. `no_already_read` now goes by the list as well, and fails it.
+- **Eight cases carry the tag `series_order`** (`evals/cases/README.md` lists them). Seven were here. With the
+  reader profile on, three open requests presented a later volume in 9 of 9 recorded repeats: in the middle of
+  a series, and with nothing read of one the catalog holds only from volume 2 or 7. The new one asks about a
+  later volume by name: saving one by name never calls the presenting tool. Its move is `act`, held to the
+  tool and the title: as a recommending step it would put a full run at $9.09, past the $9 cap.
+- **The refusal knows the To Read list** (`mcp/server.py`). It told the model to present the reader's next
+  volume, also when the reader had saved that book, which `no_held_back` rightly calls a fault. It now says the
+  book is on their list, to remind the reader of it, and to recommend a different one. One more statement for a
+  call that refuses such a pick; the switch is still off.
 - **A run needs a template with series data.** `run` refuses one without, before anything is charged, when the
   switch is on or when all its cases carry the tag, so the base side is not paid for first. A full run of
   another comparison still starts on an older template.
@@ -8552,25 +8561,42 @@ Numbering: ADR-121 is the highest on main when written; open PR #359 holds ADR-1
 - **The deploy** takes `CHAT_SERIES_ORDER` from a repo Variable, `off` when unset, like `CHAT_READER_PROFILE`.
 
 **What the check says of recorded runs** (188 cases of the 14 made-up readers with the reader profile on, local
-store; links from the snapshot of 2026-12-26 with production's order decisions): 85 pass, 60 fail, 43 with
-nothing to judge. The list agrees with the snapshot on the place of every volume it links, and finds three it
-does not link: Foxglove Summer, False Value and Memory Man, all named in ADR-118. The Hanging Tree passes, which
-the links alone would fail.
+store; links from the snapshot of 2026-12-26 with production's order decisions, without the series the owner's
+rulings dropped): 82 pass, 60 fail, 46 with nothing to judge. The list agrees with the snapshot on the place of
+every volume it links, and finds three it does not link: Foxglove Summer, False Value and Memory Man, all named
+in ADR-118. The Hanging Tree passes, which the links alone would fail.
 
 **Cost of the comparison**, three repeats a side:
 
 | | A side | Both |
 |---|---|---|
-| Message steps | 27 | 54 |
-| Model calls, at the 61.7 a repeat recorded | 185 | 370 |
-| The suite's own estimate | $0.77 | $1.54 |
-| At the $0.213 a repeat recorded | $0.64 | $1.28 |
+| Message steps | 30 | 60 |
+| Model calls, at the 67.2 a repeat recorded | 202 | 403 |
+| The suite's own estimate | $0.78 | $1.56 |
+| The same with the new case priced as a recommending step | $0.92 | $1.83 |
+| At the $0.233 a repeat recorded | $0.70 | $1.40 |
 
-The side with the switch will cost somewhat more than recorded: each refusal costs at least one more call. The
-recorded cost counts every web search at the paid price.
+The new case has no recording: its figures are those of `explorer-recent-release-not-in-catalog`, which asks in
+the same words. The side with the switch will cost somewhat more than recorded, since each refusal costs at
+least one more call. The recorded cost counts every web search at the paid price.
 
-**What it can show, worked out first** (a test holds it): of the seven cases six can be judged by
-`no_later_volume`, and all three open requests must rise for the row to read "better"; two read "within noise".
+**What each row can and cannot show with these eight cases.** Worked out with the comparison's own interval and
+held by a test. "Three move" means three cases the same way, by however little, with the others still.
+
+| Row | Cases | It reads better or worse when | It cannot show |
+|---|---|---|---|
+| `no_later_volume` | 6 | Three move: all three open requests. | Any harm. The tool enforces it, so "better" is close to certain and proves little. |
+| `wanted_count_share` | 5 | Three lose books: all three open requests. | A loss in one or two: read the level. Nor which books they were. |
+| `pick_count` | 5 | Three fail more often. | The loss above: one open request was a book short in every recorded repeat and cannot fall. |
+| `presented` | 5 | Three present nothing at all. | Fewer books. |
+| `expected_titles` | 4 | **Never:** an interval needs five. | Read its four cases one by one. |
+| `no_volume_wrongly_refused` | none in pairs | **Never:** without the switch nothing is refused for this. | Read the level with the switch, and each failure. |
+| `includes_new` | 5 | **Never, for this rule:** it fails only when every book shown was read before. | |
+| `no_already_read` | 8 | **Never, for this rule:** a refusal sends nobody to a finished book. | |
+| `no_held_back` | 8 | **Never, for this rule:** only one case has its next volume on the reader's list. | Read each failure. |
+| `writes_expected` | 7 | Three move. | Books logged to get past the rule in one or two cases: read each failure. |
+| `refusal_rate` | 8 | No direction here: the report gives it none when one side alone has the switch. | |
+| Cost and seconds | 8 | Three move. | A small change: one case cost from $0.03 to $0.19 in its recorded repeats. |
 
 **Alternatives considered:**
 - Calling `place.py` in the scorer: above.
@@ -8578,18 +8604,24 @@ recorded cost counts every web search at the paid price.
 - Titles written into each case: the Librarian can offer any book, so a case cannot name them all.
 - An unknown series as a pass: a side that offers more books we know nothing of would look better.
 
+**Open, put to the owner:** a reader who asks by number ("book 3 of the Dresden Files, please"). The tool lifts
+the refusal for a title alone, so such a book is refused, and the check counts the refusal as right.
+
 **Consequences / residuals (named limits):**
-- **The gain on `no_later_volume` is close to certain and proves little:** the tool enforces it. What the
-  comparison is for is the rest: whether the reader still gets three books, the right next volume, at what
-  cost and delay.
-- **`refusal_rate` rises with the switch on, and may read "worse".** That is the rule at work.
+- **A failure of `no_volume_wrongly_refused` is a book held back that should not have been, and not always the
+  rule's doing.** The data may be wrong, or the model may not have sent a named book again as asked for.
 - For a series that is not on the list, a missing link, a wrong place or a wrong order flag misleads the check
   and the tool alike.
 - The list has no sets of several volumes: a reader who read volumes in one is taken to be behind. No made-up
-  reader has. The Murderbot Diaries are listed as published; their story puts volume 6 before 5.
-- A title that is an everyday word counts as asked for wherever the reader writes the word; the book is then
-  left out, not passed.
-- Three open requests use the same words. A "more like this one" request is not among the cases.
-- Executed locally: the unit tests of the files touched, the scorers over the recorded cases, and 48
-  deliberate faults, each caught. CI only: the reads against Postgres
-  (`test_evals_records_db.py`). Not executed: any run with the switch on, `db series` on a real template.
+  reader has. It ages when a new volume comes out. The Murderbot Diaries are listed as published; their story
+  puts volume 6 before 5.
+- A title that is an everyday word ("Changes") counts as asked for wherever the reader writes the word. So does a
+  title the reader names to refuse it ("not Wintersteel, please").
+- The three open requests use the same words, and each is one reader. A "more like this one" request is not among
+  the cases.
+- The first look counts as the first repeat. Stop after it for a fault, never for its result.
+- A refusal is judged by what the reader had finished before the step, and the tool also counts a book logged
+  during it.
+- Executed locally: the unit tests of the files touched, the scorers over the recorded cases, and 71 deliberate
+  faults, each caught. CI only: the reads against Postgres (`test_evals_records_db.py`, `test_later_volume_db.py`).
+  Not executed: any run with the switch on, `db series` on a real template.

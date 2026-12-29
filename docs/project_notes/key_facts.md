@@ -1165,8 +1165,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `book_club_rare_kind` (the owner's three keep the tag `rare_kind`); the case field
   `must_have_genres` with the scorers `wanted_kind_in_picks` and `wanted_kind_share`; three counts
   (`genres_to_search`, `critic_genres_to_search`, `candidates_in_wanted_genres`). The case set is 65
-  cases, 79 message steps, hash `4bdaada1d7ca` (`9ca59891d040` until ADR-123 tagged seven of them). What each
-  cannot tell is in `evals/cases/README.md`.
+  cases, 79 message steps, hash `9ca59891d040`; since ADR-123, 66 cases, 80 message steps, hash `91ae2b5f17d0`.
+  What each cannot tell is in `evals/cases/README.md`.
 - **Known limit** (ADR-112, ADR-113): in a search that also names styles, genres move no book past one
   that carries every style asked for (it is at distance 0, and the lift is a multiplication). A kind
   that is rare among the books with those styles stays out.
@@ -1190,7 +1190,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
      search and the comparison would measure nothing. `report` prints no rationale for a rate, so
      read which genres were named in the MLflow UI: a trace's `genres_to_search` assessment names
      them, the Analyst's answer has `genres`, and each candidate `in_wanted_genres`.
-  6. The comparison, estimate $8.95 a side, $17.89 for both, under the $9 cap: `run --config
+  6. The comparison, estimate $8.95 a side, $17.91 for both, under the $9 cap: `run --config
      evals/configs/reader-profile.toml --comparison genre-search-1 --role base`, then `run --config
      evals/configs/genre-search.toml --comparison genre-search-1`. **`--role base` is needed**: without
      it that run is tagged a candidate and `compare` finds no base. Nothing is edited in between.
@@ -1207,11 +1207,11 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
      itself is `wanted_kind_share`.
 
 ## Measuring the refusal of later volumes (ADR-123, GH #300)
-- **What there is**: `evals/configs/series-order.toml` (`reader-profile.toml` plus `CHAT_SERIES_ORDER`); seven
-  cases tagged `series_order`, 9 message steps, made-up readers only; the scorers `no_later_volume` and
-  `no_volume_wrongly_refused`; the list made by hand they go by (`evals/known_series.py`: add a volume when one
+- **What there is**: `evals/configs/series-order.toml` (`reader-profile.toml` plus `CHAT_SERIES_ORDER`); eight
+  cases tagged `series_order`, 10 message steps, made-up readers only; the scorers `no_later_volume`,
+  `no_volume_wrongly_refused` and `wanted_count_share`; the list made by hand they go by (`evals/known_series.py`: add a volume when one
   comes out). What each cannot tell is in `evals/cases/README.md`.
-- **Rule to keep**: these scorers never ask `series/place.py`. The tool enforces that module's answer, so they
+- **Rule to keep**: the first two never ask `series/place.py`. The tool enforces that module's answer, so they
   would only agree with it.
 - **It needs a new template.** `eval_base_20261215` is from before the series tables: a run database made from
   it gets them empty, and the rule never fires. The local snapshot `20261226` has the links but not the order
@@ -1237,21 +1237,26 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   7. \* The first look, which is also the first repeat, estimate $0.26: `run --config
      evals/configs/series-order.toml --cases series_order --repeats 1 --comparison series-order-1 --template
      eval_base_<date>`. Then `report <run id>`: `refusal_rate` above 0 (or the rule never fired), and read every
-     failure of `no_volume_wrongly_refused`. If anything has to change, start again under another name.
-  8. \* The base, $0.77: `run --config evals/configs/reader-profile.toml --cases series_order --comparison
+     failure of `no_volume_wrongly_refused`. Stop here for a fault, never for a result. If anything has to change,
+     start again under another name.
+  8. \* The base, $0.78: `run --config evals/configs/reader-profile.toml --cases series_order --comparison
      series-order-1 --role base --template eval_base_<date>`. **`--role base` is needed.** Then the other two
-     repeats of the first side, $0.51: the command of step 7 with `--repeats 2`.
+     repeats of the first side, $0.52: the command of step 7 with `--repeats 2`.
   9. `report <a side's run ids>` for each side and `compare --comparison series-order-1`. The sides must differ in
      `settings.CHAT_SERIES_ORDER`, `env.CHAT_SERIES_ORDER` and the configuration's name, nothing else.
-- **How to read it**:
+- **What it costs**: $1.56 by the suite's estimate, 60 message steps; $1.83 with the new case priced as a
+  recommending step; about $1.40 at the recorded cost (ADR-123).
+- **How to read it** (what each row can never show is in ADR-123's table):
 
   | Row | What it says |
   |---|---|
-  | `no_later_volume` | Base: how often the fault happens. With the switch the tool enforces it, so a failure is a volume the catalog does not link. |
-  | `no_volume_wrongly_refused` | The level with the switch on. A failure is the rule being wrong. |
-  | `pick_count`, `presented`, `includes_new` | Whether the reader still gets their three books after a refusal. |
-  | `expected_titles` | Whether the two Cradle cases still get the right volume. |
-  | `refusal_rate` | Rises, and may read "worse": it counts the rule at work. |
+  | `no_later_volume` | Base: how often the fault happens. With the switch the tool enforces it, so "better" proves little, and a failure is a volume the catalog does not link. |
+  | `wanted_count_share` | **The row for harm**: whether the reader still gets the books they wanted after a refusal. |
+  | `no_volume_wrongly_refused` | The level with the switch on; there is never a reading. A failure is a book that should have been shown. Look at which: the rule or its data is wrong, or the reader named the book and the model did not send it again as asked for, or an everyday word was taken for a title. |
+  | `expected_titles` | There is never a reading (four cases). Read them one by one: the two Cradle cases, The Hanging Tree, Skin Game. |
+  | `tools_expected` on `audiobook-asks-about-a-later-volume` | A failure: the Librarian spoke of the book and did not show it. |
+  | `no_held_back` | A failure on `generic-next-read-commute-listener` with The Hanging Tree: a book from the reader's own list was offered as new. The refusal says to remind the reader of it instead, so this is the model not following, and not a later volume let through. |
+  | `refusal_rate` | How often a pick was refused. No better or worse here, and the report says so. |
   | `cost_usd_per_step`, `seconds_per_step` | What the refusals cost. |
 
 - **Switching it on** after that: set the repo Variable `CHAT_SERIES_ORDER` to `on` and redeploy.
