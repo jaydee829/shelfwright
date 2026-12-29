@@ -21,6 +21,8 @@ refuses later volumes: another function under the same name.
 With ``CHAT_IDEAS`` on (GH #347) the Librarian holds ``find_books`` in the place of the Analyst and
 of the candidate search, and genre search is off. No agent holds the Analyst then: the mesh still
 builds it, and nobody calls it. The other two switches work as before on the tools that are left.
+With ``CHAT_CYCLE_CRITIC`` on as well (GH #360) the same goes for the Critic: it is a step of
+``find_books`` then.
 
 This module imports no ADK, so the evaluation and a Claude backend can load it without it.
 """
@@ -168,9 +170,9 @@ def _in_order(spec: ToolSpec) -> ToolSpec:
     return FunctionToolSpec(present_recommendations_in_order) if presenting else spec
 
 
-def _with_ideas(specs: tuple[ToolSpec, ...]) -> tuple[ToolSpec, ...]:
-    """With CHAT_IDEAS on: the Librarian's tools with `find_books` first, and without the two it stands for."""
-    replaced = ("Analyst", "get_recommendation_candidates")
+def _with_ideas(specs: tuple[ToolSpec, ...], cycle_critic: bool) -> tuple[ToolSpec, ...]:
+    """With CHAT_IDEAS on: the Librarian's tools with `find_books` first, and without those it stands for."""
+    replaced = ("Analyst", "get_recommendation_candidates", *(["Critic"] if cycle_critic else []))
     return (FunctionToolSpec(find_books), *(spec for spec in specs if spec.name not in replaced))
 
 
@@ -180,6 +182,7 @@ def agent_tools(
     agent_brief: bool | None = None,
     series_order: bool | None = None,
     ideas: bool | None = None,
+    cycle_critic: bool | None = None,
 ) -> Mapping[str, tuple[ToolSpec, ...]]:
     """The tools each agent holds, as the mesh is built.
 
@@ -194,6 +197,8 @@ def agent_tools(
             ``CHAT_SERIES_ORDER`` now.
         ideas: Whether the Librarian finds books with ``find_books`` (GH #347). None reads ``CHAT_IDEAS``
             now. Genre search counts for nothing then.
+        cycle_critic: Whether the Critic is a step of ``find_books`` and no tool (GH #360). None reads
+            ``CHAT_CYCLE_CRITIC`` now. Counts only with ``ideas``, as in the mesh.
 
     Returns:
         ``AGENT_TOOLS`` itself when every switch is off; otherwise the same mapping with the
@@ -202,7 +207,8 @@ def agent_tools(
     ideas = switches.ideas_on() if ideas is None else ideas
     tools = _variants(reader_profile, False if ideas else genre_search)
     if ideas:
-        tools = {**tools, brief.LIBRARIAN: _with_ideas(tools[brief.LIBRARIAN])}
+        critic = switches.switched_on(switches.CYCLE_CRITIC_SETTING) if cycle_critic is None else cycle_critic
+        tools = {**tools, brief.LIBRARIAN: _with_ideas(tools[brief.LIBRARIAN], critic)}
     if switches.series_order_on() if series_order is None else series_order:
         tools = {agent: tuple(_in_order(spec) for spec in specs) for agent, specs in tools.items()}
     if switches.agent_brief_on() if agent_brief is None else agent_brief:

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run, ask
-from agentic_librarian.agents.prompts import CHAT_PROMPTS
+from agentic_librarian.agents.prompts import analyst_ideas_instruction
 from agentic_librarian.chat.thread_note import MAX_NOTE_ITEMS, clean_field
 from agentic_librarian.ideas.answer import Brainstorm
 from agentic_librarian.ideas.names import CatalogNames
@@ -76,7 +76,7 @@ def instructions(names: CatalogNames, version: int | None = None) -> str:
         names: The catalog's names.
         version: A specific version of the prompt file; None is the current one.
     """
-    return CHAT_PROMPTS.load(PROMPT, version).render(trope_names="\n".join(names.listed))
+    return analyst_ideas_instruction(names.listed, version)
 
 
 def request_text(request: IdeasRequest) -> str:

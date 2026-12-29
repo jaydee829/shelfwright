@@ -31,6 +31,9 @@ SERIES_ORDER_SETTING = "CHAT_SERIES_ORDER"
 # others but genre search, which then has no effect: it steers the search that is no longer asked. Nor does
 # the reader profile's switch do anything for the Librarian then: the new Analyst always reads the profile.
 IDEAS_SETTING = "CHAT_IDEAS"
+# On, together with the ideas: code has the Critic check and rank every set of books that ``find_books`` hands over, and
+# the Librarian no longer holds the Critic as a tool (GH #360, ADR-130). Without the ideas it does nothing.
+CYCLE_CRITIC_SETTING = "CHAT_CYCLE_CRITIC"
 
 
 def switched_on(setting: str) -> bool:
@@ -61,6 +64,12 @@ def agent_brief_on() -> bool:
 def ideas_on() -> bool:
     """Whether the app looks for books by way of ideas (``CHAT_IDEAS=on``)."""
     return switched_on(IDEAS_SETTING)
+
+
+def cycle_critic_on() -> bool:
+    """Whether the Critic is a fixed step of the search for books (``CHAT_CYCLE_CRITIC=on``). False whenever the search
+    by way of ideas is off, whatever the setting says."""
+    return ideas_on() and switched_on(CYCLE_CRITIC_SETTING)
 
 
 def series_order_on() -> bool:

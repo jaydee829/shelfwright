@@ -17,19 +17,21 @@ from sqlalchemy import func, select
 
 from agentic_librarian.agents import helpers
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
+from agentic_librarian.agents.switches import CYCLE_CRITIC_SETTING, IDEAS_SETTING
 from agentic_librarian.core import usage
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.db.models import Suggestions, Work
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
-from agentic_librarian.ideas import names
+from agentic_librarian.ideas import critic, names
 from agentic_librarian.ideas.cycle import Limits, find_books
 from agentic_librarian.ideas.turn_state import TurnState
 from agentic_librarian.ideas.web import WebFinds
 from agentic_librarian.mcp import server
-from test.integration.test_ideas_search_db import CREW, HEIST, MASK, ME, TODAY, WAR, Catalog
-from test.unit.find_books_harness import titles, web_book
+from agentic_librarian.reader_profile.reads import load_inputs
+from test.integration.test_ideas_search_db import CREW, FRIEND, HEIST, MASK, ME, TODAY, WAR, Catalog
+from test.unit.find_books_harness import Says, titles, web_book
 from test.unit.ideas_harness import brainstorm, idea
 
 pytestmark = pytest.mark.db_integration
@@ -49,10 +51,15 @@ class World:
         self.web: dict[str, list] = {}
         self.sources: dict[str, dict] = {}
         self.queued: list[str] = []
+        self.critic = Says()
+        self.critic_told: list[str] = []
 
     def answer(self, request: HelperRequest) -> HelperAnswer:
         if request.helper == "Analyst":
             return HelperAnswer(data=THREE)
+        if request.helper == "Critic":
+            self.critic_told.append(request.text)
+            return HelperAnswer(data=self.critic.answer(request.text))
         books = next((found for kind, found in self.web.items() if f"Kind of book: {kind}" in request.text), [])
         return HelperAnswer(data=WebFinds(books=books))
 
@@ -67,7 +74,8 @@ def world(db_url, monkeypatch) -> Iterator[World]:
     for module in (server, usage, two_phase):
         monkeypatch.setattr(module, "db_manager", manager)
     monkeypatch.setattr(names, "WARM_WAIT_SECONDS", 60.0)  # a slow CI machine is not what is tested here
-    monkeypatch.setattr("agentic_librarian.ideas.cycle.LIMITS", Limits(300, 60, 60, 60, 60, 60, 900))
+    parts = dict.fromkeys(("prepare", "analyst", "catalog", "web", "look_up", "critic"), 60)
+    monkeypatch.setattr("agentic_librarian.ideas.cycle.LIMITS", Limits(whole=300, turn=900, **parts))
     names._CACHE.reset()
     made = World(Catalog(manager))
     monkeypatch.setattr(helpers, "_registered", lambda _provider: made.answer)
@@ -198,3 +206,92 @@ def test_the_search_without_ideas_holds_its_books_against_the_same_rules(world, 
         "is not what they asked for": 1,
         "is a later volume than their next": 1,
     }
+
+
+# --- with the Critic as the last step (GH #360) -------------------------------------------------------------------------
+
+
+@pytest.fixture
+def critic_on(monkeypatch) -> None:
+    monkeypatch.setenv(IDEAS_SETTING, "on")
+    monkeypatch.setenv(CYCLE_CRITIC_SETTING, "on")
+
+
+def _turned_down(world: World) -> None:
+    """Two books that the reader marked Not for me, one they took back, and one of another reader's."""
+    for title, genre in (
+        ("Older No", "Fantasy"),
+        ("Newer No", "Western"),
+        ("Taken Back", "Horror"),
+        ("Theirs", "Poetry"),
+    ):
+        world.catalog.book(title, genres=[genre], author=title)
+    world.catalog.pitched("Older No", status="Dismissed", days_ago=30)
+    world.catalog.pitched("Newer No", status="Dismissed", days_ago=20)
+    world.catalog.pitched("Taken Back", status="Dismissed", days_ago=30)
+    world.catalog.pitched("Taken Back", status="Suggested", days_ago=5)
+    with world.catalog.manager.get_session() as session:
+        session.add(Suggestions(work_id=world.catalog.ids["Theirs"], user_id=FRIEND, status="Dismissed"))
+
+
+def test_the_critic_is_told_of_the_readers_own_dislikes_and_the_books_they_turned_down(world, critic_on) -> None:
+    for n in range(10):
+        world.catalog.book(f"Romance {n}", genres=["Romance"], author=f"R {n}", read=[(ME, date(2020, 1, n + 1), 1)])
+        world.catalog.book(f"History {n}", genres=["History"], author=f"H {n}", read=[(ME, date(2020, 2, n + 1), 5)])
+    world.catalog.book("Hearts", [HEIST, CREW], genres=["Romance", "Thriller"], author="B")
+    world.catalog.book("Vault", [HEIST, CREW], genres=["Thriller"], author="A")
+    # A book it keeps: with every book thrown out, a disliked kind would not count (`critic.judge`).
+    world.catalog.book("Plain", [HEIST, CREW], genres=["Thriller"], author="C")
+    _turned_down(world)
+    world.critic = Says(out={"Hearts": ("disliked_kind", ""), "Vault": ("disliked_kind", "")})
+
+    answer = _find(world)
+
+    (told,) = world.critic_told
+    assert "Mostly liked: History\nRead and did not enjoy: Romance\n" in told
+    assert 'MARKED "NOT FOR ME"\n- "Newer No" (Western)\n- "Older No" (Fantasy)\n\n' in told
+    assert told.count("MAY BE LEFT OUT as disliked_kind: Romance (10 read, 10 rated low, 0 liked)") == 1
+    assert sorted(titles(answer["books"])) == ["Plain", "Vault"]  # nothing in their ratings speaks against a thriller
+    assert answer["left_out"] == {"the Critic: is a kind they have rated low": 1}
+
+
+def test_what_the_critic_adds_to_the_statements_of_a_search(world, critic_on, monkeypatch) -> None:
+    world.catalog.book("Vault", [HEIST, CREW], author="A")
+    names.for_turn()
+    with world.catalog.statements() as with_it:
+        _find(world)
+    monkeypatch.delenv(CYCLE_CRITIC_SETTING)
+    with world.catalog.statements() as without:
+        _find(world)
+
+    # Two that limit the session, the reader's history (there is none, so no more of it) and the books turned down. Then
+    # two and one for the books by the same authors that they have finished.
+    assert len(with_it) - len(without) == 2 + 1 + 1 + 2 + 1
+    assert not [text for text in with_it if text.lstrip().startswith(("INSERT", "UPDATE", "DELETE"))]
+
+
+def test_the_critics_read_does_not_grow_with_what_the_reader_turned_down(world) -> None:
+    world.catalog.book("Read", [WAR], genres=["War"], author="C", read=[(ME, date(2020, 1, 1), 4)])
+    manager = world.catalog.manager
+    with manager.get_session() as session, world.catalog.statements() as profile:
+        load_inputs(session, ME)
+    with manager.get_session() as session, world.catalog.statements() as with_none:
+        assert critic.read_taste(session, ME).not_for_me == []
+    _turned_down(world)
+    with manager.get_session() as session, world.catalog.statements() as with_two:
+        assert [title for title, _genres in critic.read_taste(session, ME).not_for_me] == ["Newer No", "Older No"]
+
+    assert len(with_none) == len(with_two) == len(profile) + 1
+
+
+def test_a_later_volume_stays_when_the_reader_finished_an_unlinked_book_of_that_author(world, critic_on) -> None:
+    world.catalog.book("Read One", author="A", read=[(ME, date(2020, 1, 1), 4)])
+    world.catalog.book("Maybe Next", [HEIST, CREW], author="A")
+    world.catalog.book("Third of Another", [HEIST, CREW], author="B")
+    world.critic = Says(out={"Maybe Next": ("later_volume", ""), "Third of Another": ("later_volume", "")})
+    world.catalog.book("Plain", [HEIST, CREW], author="C")
+
+    answer = _find(world)
+
+    assert sorted(titles(answer["books"])) == ["Maybe Next", "Plain"]
+    assert answer["left_out"] == {"the Critic: is a later volume, and we do not know how far they are": 1}

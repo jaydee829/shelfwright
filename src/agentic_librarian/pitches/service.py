@@ -194,6 +194,17 @@ def dismissed_work_ids(session: Session, *, user_id: UUID) -> set[UUID]:
     return set(session.execute(_latest_dismissed_select(user_id)).scalars())
 
 
+def dismissed_books_select(user_id: UUID, limit: int) -> Select:
+    """(title, genres) of the books whose latest verdict is Not for me, the last ones first."""
+    return (
+        _latest_dismissed_select(user_id)
+        .join(Work, Work.id == Suggestions.work_id)
+        .with_only_columns(Work.title, Work.genres)
+        .order_by(Suggestions.suggested_at.desc(), Suggestions.id.desc())
+        .limit(limit)
+    )
+
+
 def cooling_work_ids(session: Session, *, user_id: UUID, now: datetime | None = None) -> set[UUID]:
     """Works pitched to the user within the cooldown and still without a verdict."""
     return {wid for wid, _turn, _id in session.execute(_cooling_select(user_id, _cutoff(now)))}

@@ -191,6 +191,12 @@ def for_turn() -> CatalogNames:
     return names
 
 
+def install(names: CatalogNames) -> None:
+    """Go by these names, as if they had just been loaded: for a measurement (the eval), which loads them strictly and
+    whose turns must all have the ones it recorded."""
+    _CACHE.install(names)
+
+
 def prime() -> None:
     """Start loading in the background, for app start-up. Never raises."""
     loaded_cache.prime(_CACHE, what=_WHAT, log=logger)
