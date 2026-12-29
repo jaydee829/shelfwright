@@ -93,13 +93,19 @@ def request_text(request: IdeasRequest) -> str:
 
 
 def think_up_ideas(
-    request: IdeasRequest, names: CatalogNames, *, provider: str = "gemini", run: Run | None = None
+    request: IdeasRequest,
+    names: CatalogNames,
+    *,
+    seconds: float = HelperRequest.timeout_seconds,
+    provider: str = "gemini",
+    run: Run | None = None,
 ) -> HelperAnswer[Brainstorm]:
     """Ask the Analyst for its reading of the request and three ideas. One model call.
 
     Args:
         request: What it is told.
         names: The catalog's names (`names.for_turn`).
+        seconds: How long it may take.
         provider: Who answers: the provider of the conversation.
         run: A provider's function in place of the registered one.
 
@@ -119,6 +125,7 @@ def think_up_ideas(
         instructions=instructions(names),
         text=request_text(request),
         answer=Brainstorm,
+        timeout_seconds=seconds,
     )
     return ask(question, provider=provider, run=run)
 

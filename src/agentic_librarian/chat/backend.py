@@ -7,7 +7,8 @@ to know which provider is behind a turn:
 1. Events: the backend reports progress through ``request.on_event`` in one vocabulary for
    every provider: ``("agent", "Librarian")`` first, then ``("tool", name)`` for each tool
    the Librarian calls, specialists included. A specialist's own tool calls are not
-   reported, and there are no thinking events.
+   reported, and there are no thinking events. The steps of ``find_books`` (``CHAT_IDEAS``, GH #347) are
+   reported by the app itself, under the names of the helpers and tools they stand for.
 2. Tools from one source: the tools a model may call come from one shared definition, not a
    per-provider copy, so a provider cannot drift from the others.
 3. Usage: every model call is metered into the same usage rows, whichever provider made it.
@@ -19,7 +20,8 @@ to know which provider is behind a turn:
    (``core.turn_context.pending_moves``, GH #293) is a dict the tools write to and
    ``run_turn`` reads, and the books its searches found (``found_books``, GH #182) and the
    turn's brief (``current_brief``, rule 6) are what one agent's tools write to and another's
-   read. So the tools must be handed those very
+   read. With ``CHAT_IDEAS`` on, ``find_books`` keeps its limits for the turn there too (``search_state``, GH #347),
+   and learns from ``turn_over`` that the reader has gone. So the tools must be handed those very
    objects (a context copied from the turn's, as ``asyncio.to_thread`` makes, shares them); a
    backend whose tools run in another process, or in a context built from scratch, must carry
    the writes back: a found book and a note in the brief before the next tool call, a move

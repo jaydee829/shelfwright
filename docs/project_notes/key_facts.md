@@ -582,7 +582,7 @@ This file tracks important project configuration, constants, and environment det
   (each entry carries the exact line). Rows with no work are never deleted (only a merge
   deletes a row). A book's label and Hardcover's series for it that differ only by a
   trailing Duet/Duology/Trilogy/Quartet/Saga/Series at an EQUAL position agree
-  (`compare.find_disputes`); nothing else uses that rule.
+  (`compare.find_disputes`). The screen's title uses the same rule (`series/display.py`), and nothing else does.
 
 ### The reader's place, and later volumes refused as picks (ADR-118, 2026-12-28)
 - **Switch**: `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. Off by
@@ -600,6 +600,20 @@ This file tracks important project configuration, constants, and environment det
 - **Rules to keep**: ask `place.py` whether a book is ahead, never work it out again; reads count by work id
   and series link; the rule is on picks and never reads a reason or a reply; every refusal must leave a way on
   that is not another volume; "no book linked at that place" is not "not in the catalog".
+
+### The series line on screen (ADR-125, 2026-12-28)
+- **Payloads**: every answer that names a book on a screen (`/api/history`, `/api/history/unrated`, `/api/to-read`,
+  `recommendations` in a chat) has `series`: at most two of `{name, number}`, in display order, `number` a string or
+  null. `title` is the title AS SHOWN: without its series label when the book is linked to that series at that number.
+- **Code**: `series/display.py`: `read_books_on_screen(session, {work id: stored title})`, one statement for any
+  number of books; `book_on_screen` (pure); `series_says`, `series_at` and `title_numbered` for the History search.
+  Client: `components/SeriesLine`, `lib/seriesWords`.
+- **History search**: "#2" is a place (2, or a set that holds it), not text; other words are substrings of the stored
+  title, an author or a series with its number.
+- **Rules to keep**: a new screen that names a book asks `read_books_on_screen` and draws `SeriesLine`; the client
+  chooses nothing. Agents, search and eval read the STORED title, so never put the shown one into a tool's answer.
+- **The rating card's height** (`views/RateView.css`) is measured: whoever adds a line to the card measures again
+  (`docs/frontend-visual-qc.md`, "Rating past books"). Visual test page: `qc.html?series=1`.
 
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
@@ -742,8 +756,10 @@ This file tracks important project configuration, constants, and environment det
 - **`analyst_profile_genres.md`, `librarian_genres.md`, `critic_genres.md`** (ADR-112, GH #334) are
   copies used when `CHAT_GENRE_SEARCH` is on. `test_chat_prompt_files.py` holds the only changes
   allowed between each and its original: a change to an original goes into its copy too.
-- **`analyst_ideas.md`** (ADR-122, GH #347) is the new Analyst's text, rendered by `ideas/analyst.py` with the
-  catalog's trope names. No agent of the chat is given it yet, so `chat_prompt_versions()` does not list it.
+- **`analyst_ideas.md`, `explorer_ideas.md`, `librarian_ideas.md`** (ADR-122, ADR-124, GH #347) are used when
+  `CHAT_IDEAS` is on. The first is rendered by `ideas/analyst.py` with the catalog's trope names, the second by
+  `ideas/web.py`. The third is `librarian.md` without the steps that code took over: `test_chat_prompt_files.py` holds
+  the only changes allowed outside its section on finding books. `chat_prompt_versions()` does not list them yet.
 - **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
   (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
   `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
@@ -1211,44 +1227,52 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
      a loss on them; every other code scorer from the comparison's table. The row to read for the gain
      itself is `wanted_kind_share`.
 
-## Ideas and a catalog search for each (ADR-122, GH #347, 2026-12-28)
-- **Not used by the chat yet.** The next PR adds the cycle, the tool `find_books` and the switch `CHAT_IDEAS`.
-- **What the cycle calls**, in this order, from a worker thread and with no session open during the model call:
-  1. `ideas.names.for_turn()`: the catalog's names, kept for five minutes. `ideas.names.prime()` at start-up saves
-     the first turn of a process the wait, which is two seconds at most; past that the turn has no names.
-  2. `ideas.analyst.think_up_ideas(IdeasRequest(message, reading, profile, offered), names, provider=...)`: a
-     `HelperAnswer`; `data` is a `Brainstorm`, or `problem` says why there is none. Never raises, also not for a
-     provider without helper calls, and takes 12 seconds at most, tries included.
-  3. `ideas.search.search_for_ideas(session, user_id=..., brainstorm=..., names=...)`: one `IdeaResult` per idea
-     (`good`, `re_reads`, `nearest`, `left_out`, `met`) and `to_check`.
+## Ideas, the catalog and the web: how the chat finds books with CHAT_IDEAS (ADR-122, ADR-124, GH #347, 2026-12-28)
+- **Switch**: `CHAT_IDEAS=on` (`switches.ideas_on()`), read when the agents are built, when a turn is planned and when
+  it starts. Off by default; production does not set it (it is not in `deploy.yml`). The eval does not know it yet.
+- **On**: the Librarian has `find_books(request, count, avoid, rereads)` in the place of the Analyst and of the candidate
+  search, and the instruction `librarian_ideas.md`. `CHAT_GENRE_SEARCH` has no effect then, and
+  `CHAT_READER_PROFILE` none on the Librarian: the new Analyst always reads the profile. `CHAT_SERIES_ORDER` and
+  `CHAT_AGENT_BRIEF` work with it. The mesh still builds today's Analyst, and nobody calls it.
+- **The order of the steps, the limits in seconds and what happens when a part fails** are in `ideas/cycle.py`
+  (`Limits`) and ADR-124. The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
+  catalog), `web.py` (one web request for each idea), `finds.py` (looking up what the web named), `reply.py` (which
+  books, in what order and words), `turn_state.py` (two searches and three new books a turn, and what the reader
+  refuses), `record.py`.
+- **The order within an idea** is the owner's (2026-12-28, PR #364) and stands in `reply._in_order` alone: close, ours
+  first and the web's second; stretch, the web's first. The find that is kept for an idea is always in the answer, with
+  what its pages say.
+- **What the reader refuses holds for the whole turn**, whoever read it, also in the search without ideas and for the
+  ideas themselves. When a wish names it too, the answer's `unsettled` says so, and what the Librarian passes on in the
+  second search decides (`cycle._Search._settle`, which also names the one case that is given up at once). A new check of a book belongs in `search.check_books`, which both searches use.
 - **The web is searched for every idea**, whatever the catalog holds (the owner, 2026-12-28, PR #359). `met` only
   decides whether the nearest books are named.
 - **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
 - **What the reader refuses and asks for** (`ideas/phrases.py`): a book that a name shows to have what is refused is
   left out; a book not known to have what was asked for is no good match and may be among the nearest, with
-  `not_known`. **`to_check` holds every refusal and every wish, always**, in the Analyst's words, with how much of it
-  the names can say. It is for the Critic, and for the Librarian until the Critic is a fixed step (#360). Do not add
-  patterns for rare phrasings: what is not understood is handed on.
-- **Refused styles** (`exclude_styles` of today's search) are not read.
-- **The model** is `ANALYST_IDEAS_MODEL`, or `gemini-3.5-flash-lite`; `ANALYST_MODEL` and `GEMINI_MODEL` do not apply
-  to it. No eval configuration sets it yet.
-- **Another provider** supplies one function, a `Run` (`agents/helpers.py`), one line in `_PROVIDERS` and one in
-  `ideas.analyst.MODELS`.
+  `not_known`. Every refusal and every wish is handed on as well, in the Analyst's words, with how much of it the names
+  can say. It is for the Critic, and for the Librarian until the Critic is a fixed step (#360). Do not add
+  patterns for rare phrasings: what is not understood is handed on. Never print `refused=True` as "the reader
+  refuses": it also stands on "nothing but romance".
+- **Refused styles** (`exclude_styles` of today's search) are not read, only handed on.
+- **Models**: `ANALYST_IDEAS_MODEL`, or `gemini-3.5-flash-lite` (`ANALYST_MODEL` and `GEMINI_MODEL` do not apply to
+  it), and the Explorer's model (`GROUNDING_MODEL`) for the web. A slower Analyst model needs a longer
+  `Limits.analyst`.
+- **Another provider** supplies one function, a `Run` (`agents/helpers.py`), one line in `_PROVIDERS` and one each in
+  `ideas.analyst.MODELS` and `ideas.web.MODELS`. Its `Run` offers its own web search when `web_search` is set.
+- **Long work in a tool** (`core/background.py`): start it with `background.start`, wait with a `TimeLeft`, and ask
+  `is_up()` between steps. It is up when the reader's turn is over too, which is the only way a thread learns of it.
+  Inside `within(time_left)` the book sources keep to it as well: no request without time, no late retry. A request that
+  was not sent for that reason raises `SourceSkippedError`: whoever counts a source's failures must not count it, since
+  Open Library's pause is one for the whole process, imports included.
+- **Hardcover's limit** (60 requests a minute, 10 at once, one key for everything) is reached by two searches at a time.
+  Look at `look_ups` in the record: late ones, or new books with 0 genres.
+- **To see what a search did**: the log line `find_books` (`jsonPayload.message`), or `shelfwright.find_books` on the
+  trace of the tool's span. Counts and seconds, no text.
 - **Count, do not reject:** `ideas.answer.goes_far_enough` says whether an idea leaves the reader's profile.
-- **For the PR that wires it in:**
-  - Show the Analyst's two lists word for word under "asked for" and "to avoid", with `names_say` as a hint and the
-    reader's own message beside them. Never print `refused=True` as "the reader refuses": it also stands on "nothing
-    but romance" and "can't get enough romance".
-  - The search knows only those two lists. Pass in limits set earlier in the chat, and compare with what the Analyst
-    wrote: it can drop a refusal.
-  - Books from the web carry no tags. The web request must carry `avoid`, and whoever ranks must be told that nobody
-    has checked these books.
-  - Send the web the kind and the story elements, not `book_like` alone: that often holds an invented plot.
-  - A copy that was read or refused and shares nothing with the idea is not seen: its twin can be offered as new. Two
-    ideas can find one book, or two copies of it.
-  - Count whether an open request got a stretch.
-  - Pass on refused styles, give the eval configurations `ANALYST_IDEAS_MODEL`, call `names.prime()` at start-up, and
-    keep to one re-read in a set.
+- **The names of the catalog** (`ideas/names.py`) are kept for five minutes; `prime()` loads them at start-up when the
+  switch is on. Without them nothing can be thought up, and the search falls back on today's. A failed load is tried
+  again after ten seconds.
 
 ## Measuring the refusal of later volumes (ADR-123, GH #300)
 - **What there is**: `evals/configs/series-order.toml` (`reader-profile.toml` plus `CHAT_SERIES_ORDER`); eight

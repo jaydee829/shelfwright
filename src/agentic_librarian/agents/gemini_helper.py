@@ -1,5 +1,9 @@
 """A helper's one call on Gemini (`agents/helpers.py`, ADR-122): generateContent with the answer's JSON
-schema enforced and no tools.
+schema enforced, and no tools but Google's own search when the request asks for it.
+
+Search and an enforced schema go together on Gemini 3 and later (structured output with built-in tools; the
+scouts have used the pair since ADR-093). generateContent reports only the searches that the answer cites, so the
+logged count is a lower bound, as it is for the chat's Explorer (`core/search_log.py`).
 
 Not ADK's agent tool: that runs an agent in a session of its own, raises when the answer is outside the format
 (GH #279), and ties the helper to one framework. Metering is therefore done here, on the response, and not by
@@ -32,13 +36,20 @@ from agentic_librarian.core.provider_errors import status_code_of
 from agentic_librarian.core.search_log import response_model_version, warn_if_rerouted
 from agentic_librarian.core.usage import record_llm_call
 from agentic_librarian.llm_retry import is_retryable
-from agentic_librarian.scouts.grounded_llm import gemini_token_counts
+from agentic_librarian.scouts.grounded_llm import _log_grounded_search, gemini_token_counts
 
 logger = logging.getLogger(__name__)
 
 # One more try, soon: a reader is waiting, and the caller has something to fall back on. (The scouts try five
 # times over half a minute, `llm_retry`.)
 _PAUSE_SECONDS = 0.5
+# With less than this left after the pause no answer would come in time, and it is paid for all the same.
+_WORTH_TRYING_SECONDS = 3.0
+
+# The SDK also sends its limit to Google (`X-Server-Timeout`), which may refuse a request that gives it less than
+# ten seconds. Its documentation does not say so, and nobody has tried it here: this is caution. A shorter limit is
+# kept all the same, by `helpers.ask`, which stops waiting.
+_SHORTEST_LIMIT_SENT = 10.0
 
 _MAKING_THE_CLIENT = threading.Lock()
 
@@ -65,7 +76,8 @@ def _config(request: HelperRequest[Any]) -> types.GenerateContentConfig:
         response_mime_type="application/json",
         response_json_schema=request.answer.model_json_schema(),
         max_output_tokens=request.max_output_tokens,
-        http_options=types.HttpOptions(timeout=int(request.timeout_seconds * 1000)),
+        tools=[types.Tool(google_search=types.GoogleSearch())] if request.web_search else None,
+        http_options=types.HttpOptions(timeout=int(max(request.timeout_seconds, _SHORTEST_LIMIT_SENT) * 1000)),
     )
 
 
@@ -78,6 +90,8 @@ def run(request: HelperRequest[T]) -> HelperAnswer[T]:
         status = status_code_of(error)
         return HelperAnswer(problem="failed", detail=" ".join(filter(None, (type(error).__name__, _text(status)))))
     _meter(request, response)
+    if request.web_search:
+        _log_grounded_search(request.model, response, f"helper.{request.helper.lower()}")
     return _read(request, response)
 
 
@@ -88,7 +102,8 @@ def _send(request: HelperRequest[Any]) -> types.GenerateContentResponse:
     try:
         return client.models.generate_content(model=request.model, contents=request.text, config=_config(request))
     except Exception as error:
-        if not is_retryable(error) or time.monotonic() + _PAUSE_SECONDS >= over:
+        left = over - time.monotonic() - _PAUSE_SECONDS
+        if not is_retryable(error) or left < _WORTH_TRYING_SECONDS or turn_context.is_turn_over():
             raise
     time.sleep(_PAUSE_SECONDS)
     return client.models.generate_content(model=request.model, contents=request.text, config=_config(request))

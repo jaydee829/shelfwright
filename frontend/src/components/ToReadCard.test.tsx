@@ -23,6 +23,7 @@ import {
 } from '../api/client'
 import { todayLocal } from '../lib/bookFormat'
 import { deferred } from '../test/deferred'
+import { seriesDrawn } from '../test/seriesDrawn'
 import { toReadEntry } from '../test/toReadFixtures'
 import ToReadCard from './ToReadCard'
 
@@ -60,6 +61,20 @@ describe('ToReadCard — what it shows', () => {
     expect(screen.getByText('Andy Weir, A. N. Other')).toBeInTheDocument()
     expect(screen.getByText('The same joyful competence you asked for.')).toBeInTheDocument()
     expect(screen.getByRole('img', { name: 'Science Fiction' })).toBeInTheDocument()
+  })
+
+  it('shows the series between the author and the reason', () => {
+    renderCard(toReadEntry({ series: [{ name: 'The Camel Club', number: '1-3' }] }))
+    const card = screen.getByRole('article')
+    expect(seriesDrawn(card)).toBe('The Camel Club #1-3')
+    expect(Array.from(card.querySelector('.rec-head')!.children).map((c) => c.classList[0])).toEqual([
+      'rec-title', 'rec-authors', 'series-line',
+    ])
+  })
+
+  it.each([['in no series', []], ['from an older server', undefined]])('leaves no gap for a book %s', (_what, series) => {
+    renderCard(toReadEntry({ series }))
+    expect(seriesDrawn(screen.getByRole('article'))).toBeNull()
   })
 
   it('shows no reason line when the entry did not come from a pitch', () => {

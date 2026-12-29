@@ -156,6 +156,10 @@ def require_tropes(names: CatalogNames) -> CatalogNames:
 
 _WHAT = "names of the catalog"
 
+# Without the names there are no ideas and the web is not asked, so a load that failed is tried again soon, and
+# not in five minutes like the lists that have a seed to go on with.
+_RETRY_SECONDS = 10.0
+
 _CACHE: LoadedCache[CatalogNames] = LoadedCache(
     load_from_database,
     seed=NO_NAMES,
@@ -163,6 +167,7 @@ _CACHE: LoadedCache[CatalogNames] = LoadedCache(
     what=_WHAT,
     size=lambda names: len(names.listed),
     log=logger,
+    retry=_RETRY_SECONDS,
     source=database_manager,
 )
 
@@ -170,11 +175,11 @@ _CACHE: LoadedCache[CatalogNames] = LoadedCache(
 def for_turn() -> CatalogNames:
     """The names for a chat turn. Never raises. It may block, so call it off the event loop.
 
-    What is cached is returned at once, a stale one while a new load runs in the background. Only with nothing
-    cached does it wait for the load, as long as the other lists do (`loaded_cache.awarm`): past that this turn has
-    no names, and the load goes on for a later one.
+    What is cached is returned at once, a stale one while a new load runs in the background. Only without any names
+    does it wait for the load, as long as the other lists do (`loaded_cache.awarm`): past that this turn has none, and
+    the load goes on for a later one. After a load that failed the turns of the next ten seconds go without.
     """
-    if not _CACHE.is_cached():
+    if not _CACHE.is_cached() or (_CACHE.current() is NO_NAMES and not _CACHE.is_fresh()):
         try:
             return _CACHE.start_refresh().result(timeout=WARM_WAIT_SECONDS)
         except TimeoutError:

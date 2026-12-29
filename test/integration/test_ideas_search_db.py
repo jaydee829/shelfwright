@@ -47,7 +47,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.ideas import analyst, names
 from agentic_librarian.ideas.analyst import IdeasRequest
-from agentic_librarian.ideas.search import CatalogAnswer, IdeaResult, search_for_ideas
+from agentic_librarian.ideas.search import CatalogAnswer, IdeaResult, check_find, search_for_ideas
 from agentic_librarian.mcp import server
 from test.unit.ideas_harness import brainstorm, idea, titles
 
@@ -233,7 +233,7 @@ def test_a_search_answers_every_idea_in_one_pass_and_writes_nothing(catalog) -> 
     assert set(first.good[0].tropes) == {HEIST, CREW, MASK}  # for the pick's because_tropes
     assert titles(second.good) == ["Siege"] and not second.met and second.unknown_tropes == ("unheard of",)
     assert third.good == () and third.nearest == ()
-    assert len(seen) == 10 and all(statement.lstrip().startswith(("SELECT", "WITH")) for statement in seen)
+    assert len(seen) == 11 and all(statement.lstrip().startswith(("SELECT", "WITH")) for statement in seen)
     assert catalog.rows() == before
 
 
@@ -250,7 +250,7 @@ def test_a_story_element_asked_for_costs_one_statement_more(catalog) -> None:
     assert titles(result.good) == ["Vault"]
     assert [(book.title, book.not_known) for book in result.nearest] == [("Ball", ("with a heist in it",))]
     assert result.left_out == {"to_avoid": 1}
-    assert len(seen) == 11
+    assert len(seen) == 12
 
 
 def test_equal_matches_are_ordered_by_how_near_their_other_elements_come(catalog) -> None:
@@ -351,6 +351,25 @@ def test_a_book_read_as_another_copy_is_not_new(catalog) -> None:
     assert titles(result.good) == ["Namesake"] and result.left_out == {"already_read": 1}
 
 
+def test_a_copy_that_shares_nothing_with_the_idea_leaves_the_book_out_for_its_reader_alone(catalog) -> None:
+    """An imported copy has no story elements, and its title carries the series' label."""
+    _fill(catalog)
+    long_ago = date(2010, 1, 1)
+    for title in ("Read", "Refused", "Listed", "Namesake"):
+        catalog.book(title, [HEIST, CREW], author=f"{title} Author")
+    catalog.book("Read (Vaults, #1)", author="Read Author", read=[(ME, long_ago, 5), (FRIEND, long_ago, 5)])
+    catalog.book("Refused (Vaults, #2)", author="Refused Author")
+    catalog.pitched("Refused (Vaults, #2)", status="Dismissed", days_ago=900)
+    catalog.book("Listed: A Novel", author="Listed Author")
+    catalog.on_list("Listed: A Novel")
+    catalog.book("Namesake (Vaults, #3)", author="Somebody Else", read=[(ME, long_ago, 5)])
+
+    mine, theirs = _first(catalog), _search(catalog, WANTED, reader=FRIEND).ideas[0]
+
+    assert titles(mine.good) == ["Namesake"] and mine.left_out == {"already_read": 1, "held_back": 2}
+    assert sorted(titles(theirs.good)) == ["Listed", "Namesake", "Refused"] and theirs.re_reads == ()
+
+
 def test_one_book_stored_twice_is_one_match(catalog) -> None:
     """Told by the authors that Postgres gathers with the facts, as the catalog holds them: spelled in two ways."""
     _fill(catalog)
@@ -391,6 +410,49 @@ def test_a_later_volume_gives_way_to_the_readers_next_one(catalog) -> None:
     assert titles(mine.good) == ["Coast Two"] and mine.left_out == {"later_volume": 2}
     assert [(book.title, book.stands_in_for) for book in mine.nearest] == [("Case One", "Case Nine")]
     assert theirs.good == () and theirs.left_out == {"later_volume": 3}
+
+
+# --- a book the web found ------------------------------------------------------------------------------------------------------
+
+
+def _check(catalog: Catalog, title: str, **asked) -> object:
+    found_names = names.for_turn()
+    with catalog.manager.get_session() as session:
+        return check_find(
+            session,
+            user_id=ME,
+            work_id=catalog.ids[title],
+            idea=WANTED,
+            brainstorm=brainstorm(WANTED, **asked),
+            names=found_names,
+            today=TODAY,
+        )
+
+
+def test_a_book_the_web_found_is_held_against_the_readers_side_and_the_request(catalog) -> None:
+    _fill(catalog)
+    catalog.book("New", genres=["Thriller"], year=2026)
+    catalog.book("Known", [HEIST, WAR], unjustified=[CREW], genres=["History"])
+    catalog.book("Read", read=[(ME, date(2001, 1, 1), 5)])
+    catalog.book("Refused")
+    catalog.pitched("Refused", status="Dismissed", days_ago=900)
+    catalog.book("Two", series=("Coast", 2))
+    names.for_turn()
+
+    with catalog.statements() as seen:
+        new = _check(catalog, "New")
+    known = _check(catalog, "Known")
+
+    assert (new.title, new.authors, new.shares, new.year, new.place) == ("New", ("Ada Vane",), (), 2026, None)
+    assert len(seen) == 9 and all(statement.lstrip().startswith("SELECT") for statement in seen)
+    assert (known.shares, known.of_kind) == ((HEIST,), True)  # the unjustified link is no evidence
+    assert _check(catalog, "Known", avoid=["war books"]) == "to_avoid"
+    assert _check(catalog, "Known", asked_for=["a novel"]) == "not_as_asked"
+    assert [_check(catalog, title) for title in ("Read", "Refused", "Two")] == [
+        "already_read",
+        "held_back",
+        "later_volume",
+    ]
 
 
 # --- the Analyst's call ------------------------------------------------------------------------------------------------------------

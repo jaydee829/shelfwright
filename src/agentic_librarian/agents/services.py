@@ -20,6 +20,7 @@ from agentic_librarian.chat import brief
 from agentic_librarian.chat.interactions import INTERACTIONS_API_SETTING, interactions_api_allowed
 from agentic_librarian.core.search_log import log_grounded_search, response_model_version, warn_if_rerouted
 from agentic_librarian.core.tiers import grounding_model_name
+from agentic_librarian.ideas.cycle import find_books
 from agentic_librarian.llm_retry import RETRY_OPTIONS
 from agentic_librarian.mcp.server import (
     add_book_to_history,
@@ -351,10 +352,14 @@ class LibrarianAgent(LlmAgent):
     ``CHAT_AGENT_BRIEF`` on (GH #182) that search and the look-up by title are noted in the turn's
     brief, and what the specialists are asked carries the brief's facts for them. With
     ``CHAT_SERIES_ORDER`` on (GH #300) its presenting tool refuses volumes past the reader's next.
-    Whatever the switches, what the Explorer is asked carries today's date."""
+    With ``CHAT_IDEAS`` on (GH #347) it finds books with ``find_books``, and holds neither the Analyst
+    nor the candidate search. Whatever the switches, what the Explorer is asked carries today's date."""
 
     def __init__(self, analyst, explorer, critic):
-        if switches.genre_search_on():
+        if switches.ideas_on():
+            instruction = prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
+            candidates_tool = None
+        elif switches.genre_search_on():
             instruction = prompts.ADK_LIBRARIAN_GENRES_INSTRUCTION
             candidates_tool = FunctionTool(make_async_tool(get_recommendation_candidates_with_genres))
         else:
@@ -367,9 +372,14 @@ class LibrarianAgent(LlmAgent):
             presenting_tool = FunctionTool(make_async_tool(present_recommendations))
         around_tools: dict[str, Any] = {"before_tool_callback": _tell_the_helper}
         if switches.agent_brief_on():
-            candidates_tool = _wrapped(candidates_tool, brief.librarians_search)
+            if candidates_tool is not None:
+                candidates_tool = _wrapped(candidates_tool, brief.librarians_search)
             look_up_tool = _wrapped(look_up_tool, brief.librarians_look_up)
             around_tools["after_tool_callback"] = _note_the_answer
+        if candidates_tool is None:
+            finding_tools = [FunctionTool(make_async_tool(find_books)), AgentTool(explorer), AgentTool(critic)]
+        else:
+            finding_tools = [AgentTool(analyst), AgentTool(explorer), AgentTool(critic), candidates_tool]
         super().__init__(
             model=(
                 _interactions_gemini(model_for("librarian"))
@@ -381,10 +391,7 @@ class LibrarianAgent(LlmAgent):
             instruction=instruction,
             on_tool_error_callback=_specialist_schema_failure,
             tools=[
-                AgentTool(analyst),
-                AgentTool(explorer),
-                AgentTool(critic),
-                candidates_tool,
+                *finding_tools,
                 FunctionTool(make_async_tool(check_reading_history)),
                 FunctionTool(make_async_tool(add_book_to_history)),
                 look_up_tool,

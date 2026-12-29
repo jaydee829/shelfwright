@@ -8800,6 +8800,326 @@ the refusal for a title alone, so such a book is refused, and the check counts t
   against Postgres (`test_evals_records_db.py`, `test_later_volume_db.py`).
   Not executed: any run with the switch on, `db series` on a real template.
 
+### ADR-124: The chat finds books with one tool whose steps code runs: ideas, the catalog, the web for every idea, the look-up; behind CHAT_IDEAS, which is off (2026-12-28)
+
+**Context:**
+- GH #347, slice 1 of `docs/superpowers/specs/2026-12-28-agent-jobs-design.md`, the second of two PRs. The first
+  (ADR-122) built the parts. This one runs them in the web chat.
+- The owner, 2026-12-28: code runs the steps; the web is searched for every idea of every turn that suggests books; and
+  the order of books within an idea (below).
+- An independent review of the first version found thirteen faults, most in how refusals hold and in finds that were
+  paid for and never told. This text says how it is since.
+
+**Decision: one tool, `find_books`** (`ideas/cycle.py`)
+- With `CHAT_IDEAS=on` the Librarian holds `find_books` in the place of the Analyst and of
+  `get_recommendation_candidates`. It decides when to look and says what the reader means. Code does the rest:
+  1. **Ideas:** `think_up_ideas`, with the reader's own message, the Librarian's reading, the profile, and the books
+     offered earlier in the chat with the reaction.
+  2. **Side by side:** `search_for_ideas`, and one web request for each of the three ideas, always.
+  3. **The web's finds are looked up** idea by idea with today's fast look-up, until one may be offered.
+  4. **One answer:** the books in order, a few in reserve, the ideas, those that found nothing with their nearest
+     books, the two lists, what was left out in counts, and what did not work.
+- **Its arguments are `request`, `count`, `avoid` and `rereads`.** The design had the first two. Code can only hold the
+  Analyst to a limit that it gets as a list, and nothing else tells it that the reader wants books to read again.
+- **The Librarian's text** for the switch is `librarian_ideas.md`: today's without the steps that code took over, and
+  about 300 characters shorter. `test_chat_prompt_files.py` holds that it differs nowhere else.
+- **Off, nothing changes:** the declarations, prompt hashes and golden turns of every agent are the pinned ones.
+- **With the other switches:** `CHAT_SERIES_ORDER` and `CHAT_AGENT_BRIEF` work as before; for the brief `find_books`
+  notes itself what it looked for, left out and found. `CHAT_READER_PROFILE` changes only today's Analyst, whom
+  nobody calls then: the new one always reads the profile. `CHAT_GENRE_SEARCH` has no effect. The Critic stays a
+  tool the Librarian may use, with today's search, and the Explorer stays for a question about one named book.
+
+**Decision: a refusal is a promise, for the whole turn**
+- The Librarian passes every limit in `avoid`. Code compares them with what the Analyst wrote and puts back what is
+  missing (`phrases.refusals_missing`). A limit counts as there only when an entry says the same and no more:
+  "explicit romance" is not "romance". One that comes back in other words is a second refusal, which costs nothing.
+- **Whoever read it, it holds for the rest of the turn** (`TurnState`): what the Librarian passed and what the Analyst
+  read, in the second search and in the search without ideas, which holds its books against the same rules
+  (`search.check_books`): names, true story or novel, series, copies, low-rated re-reads.
+- **An idea that is itself refused is not looked for** (`phrases.idea_is_refused`: its kind and story elements). The
+  Analyst has not read a limit that it dropped, and the web would be asked for the very thing. If all three fall, it is
+  today's search. It goes by words, so "war" also drops an idea with "Cold War Espionage". The Librarian is told, and
+  `ideas_refused` in the record counts it: the comparison will show how often it happens.
+- **A refusal and a wish for the same thing.** The reader may have changed their mind, or somebody may have misread them.
+  The Librarian knows the chat, so it is told (`unsettled`) and has the last word in its second search: a refusal that
+  it passes on again stands, and one that it leaves out is gone, whatever the Analyst reads. Until then the refusal
+  holds. It is given up at once in one case: the Librarian passed it on, a wish of the Analyst's is that very thing AND
+  NO MORE, and the reader's OWN message has the word in a clause without any word that refuses or compares. *Why so:* a
+  wrong "taken back" breaks a promise, and a wrong "held" costs a second search. "The Dark Ages", "a horror writer" and
+  "a historical fantasy" only contain the word, so they give up nothing. *What is left:* if the Analyst itself shortens
+  "about a horror writer" to "horror", horror is given up, and the Librarian is told.
+- **"Anything but horror" is a refusal of horror,** whoever wrote it, and the models get it as "horror": read in a list
+  of what somebody does not want, the whole phrase can be taken for the opposite. With a wish for horror beside it, it
+  is in doubt like any other.
+- **What is not understood is handed on, not enforced.** "Sequels" says nothing against a first volume, and "nothing but
+  horror" in a list of refusals means a wish.
+- A new book's own names are read as well as the catalog's (`own_names_show_what_is_refused`): it can bring
+  "Paranormal Romance" into a catalog that did not know the name.
+
+**Decision: the web request** (`ideas/web.py`, `explorer_ideas.md`)
+- It goes through `agents/helpers.py`, without Google's agent framework: a `HelperRequest` may now ask for the
+  provider's own web search. On Gemini that is generateContent with Google Search and the answer's format enforced,
+  which Gemini 3 and later take together (documented as a preview; the scouts use the pair).
+- It carries today's date, the kind, the story elements, the idea's sentence marked as "an idea, not a book that
+  exists", what the reader asked for and refuses, and the books offered before. **Not the reader's message:** a model
+  that searches puts what it is told into search queries. But the Librarian's `avoid` entries go there word for word,
+  so it is told to pass the thing alone, never the reason or a person. Nothing in code checks that.
+- **No request to a model or the web begins with less than three seconds left:** not a first one, by what is left of the
+  whole search (`Limits.worth_asking`), nor the second try after a failure, by what is left of its own limit. No second
+  search of the turn begins then either. The book sources have no such rule: they are asked as long as any time is left.
+- It is a new instruction. Today's Explorer keeps its own.
+
+**Decision: the look-up** (`ideas/finds.py`)
+- The first find of an idea that resolves and may be offered is kept. The next is tried only when one falls: not
+  found, read (however long ago), held back, refused by a tag, not what was asked for, not new, a later volume.
+- **At most three new books enter the catalog in a TURN,** not in a search, counted right before each is stored.
+- **`two_phase.enrich_fast` takes `may_store`,** asked twice: when the sources have answered, and right before the write,
+  when the links of the book's series are known too. So a new book that the reader refuses, a later volume
+  (`series.place.places_of_new_book`), any volume for a reader who wants a single book, and one that comes too late are
+  not stored, and no analysis is paid for.
+- **A second search of the turn** tells the Analyst and the web what the first one gave. A title that fell for good (no
+  such book, read, held back, a later volume) is not looked up again; one that was stored too late for the first
+  answer competes again.
+- **A title that every source misses is dropped without a web search of its own** (`WEB_FALLBACK_MODE`, on in
+  production). It came from the web, and an invented title would cost one or two more searches each time.
+
+**Decision: which books, in what order** (`ideas/reply.py`)
+- The best book of each idea in turn, then the second of each. The first close idea leads and the stretch comes
+  second, so a reader who wants two books gets one of each.
+- **Within an idea (the owner, 2026-12-28, PR #364):** for a close idea our best good match first and the web's find
+  second; for the stretch the web's find first and our best second; then the rest of ours. Until the Critic is a fixed
+  step (#360) and can rank both. It is one function, `reply._in_order`.
+- **The find that is kept for an idea is in the answer,** once, with what its pages say, also when it is a good match of
+  ours for this idea or another. The reserve grows for it. (Not kept: what came too late, and what the first search of
+  the turn gave.) The first version put
+  it behind all of ours and cut the list at three in reserve. Lost without a word, of the three finds of a search that
+  was asked for three books:
+
+  | Good matches of ours per idea | Finds stored, analysed and never told |
+  |---|---|
+  | 1, 1, 1 | 0 |
+  | 2 (first idea), 1, 1 | 1 |
+  | 2, 2 (stretch), 1 | 2 |
+  | 2, 2, 2 or more | 3 |
+- **A re-read:** one at most in the whole answer, for a close idea, and only after every idea has had the chance of a new
+  book. When the reader asks for re-reads they come first, without a limit, from two years on.
+- **Three books in reserve,** and more for the web's finds, because until the Critic is a fixed step the Librarian has
+  to take a book out that has what the reader refuses, or that the presenting tool turns down.
+- The two lists stand in the answer word for word (but "horror" for "anything but horror"), each entry with how much of it our tags could tell, beside the
+  reader's message. An entry's `refused` is not told: it stands on "nothing but romance" as well.
+
+**Decision: time.** One limit for a search, a share for each part, and what is late is left out and said.
+
+| Part | Limit (s) | Why |
+|---|---|---|
+| The names of the catalog and the profile | 3 | A cold start waits 2 s for the names |
+| The ideas | 7 | 1.8 s in the trial, 2.3 at most; room for a second try when the first fails within 3.5 s |
+| The catalog, beside the web | 8 | Under half a second as a rule |
+| The web, for each idea side by side | 8 | 1.9 s for today's Explorer; the design's ten would leave the look-up too little |
+| The look-ups, for each idea side by side | 7 | 3.4 s for one; one in ten over 5.6 |
+| **One search** | **25** | the sum of those that follow each other |
+| **All searches of a turn** | **37** | a second search after a slow first is a short one |
+
+- By the parts' usual times a search takes 7 to 8 seconds **[estimated, not measured]**: 1.8 for the ideas, 2 for the
+  web, 3.4 for the slowest look-up. The design had put a whole answer with the web at 11.8 s on average.
+- **A stronger model for the Analyst does not fit in 7 seconds:** it took 6.4 on average and up to 9.3. Change
+  `Limits.analyst` with it.
+
+**Decision: when a part fails**
+
+| What fails or is late | What the Librarian gets |
+|---|---|
+| The ideas, or all three are refused | Today's search with the Librarian's words, held against the same rules; no web |
+| The profile | Ideas from the message alone |
+| The web, for one idea or all | Our own books; an idea without one is named, with its nearest books |
+| A look-up | The answer without that book |
+| The catalog's search | The web's books |
+| Everything | No book, and a sentence that says so |
+| A second search finds only what the first gave | A sentence that says so |
+| A third search in one turn | A sentence that says so, at no cost |
+
+- **When the reader leaves,** `turn_context.turn_over` is done, and every thread looks at it between its steps: no
+  request to a model, no look-up and no write begins any more, and a look-up that is running asks no further source
+  (`core.background.within`). Python cannot stop a thread. What has been sent ends by its own limit (10 seconds a try),
+  and is metered if its thread gets to finish: Cloud Run may stall one that is left behind after the response.
+- **A failed load of the catalog's names is tried again after ten seconds,** not after five minutes like the lists that
+  have a seed. Without names an instance has neither ideas nor the web.
+- **Google may refuse a request that gives it less than ten seconds.** Its documentation does not say so and nobody has
+  tried it here, so ten is sent at least (`gemini_helper._SHORTEST_LIMIT_SENT`) and the shorter limit is kept by us.
+
+**Decision: the search of ADR-122 now sees every copy of a book.** A copy that was read or held back leaves the book out
+also when it shares nothing with the idea: one more statement (`readers_books_select`, 2 ms on the local catalog for
+60 books and a reader without books), so eleven a search and twelve with a story element asked for or refused.
+
+**What a search costs**
+
+| | One search | A turn at most (two searches) |
+|---|---|---|
+| Model calls behind the tool | 4: the Analyst and three web requests; each may be tried twice | 8 |
+| Web requests | 3 | 6 |
+| Titles looked up | 3 to 9 | 18 |
+| New books stored, each with an analysis | 0 to 3 | 3 |
+| Statements: the catalog's search | 11 or 12 | 24 |
+| Statements: for a find that we hold | 2 to know it and 9 to check it | |
+| Statements: the profile | 1 without a history, 7 or so with one | |
+| Statements: a new book with a series, before it is stored | 2 to 6 | |
+| Hardcover requests | 2 or 3 a look-up of a book we lack, so 6 to 9 as a rule | |
+
+Each session of the search begins with two more that limit how long a statement may take.
+
+**Measuring.** One log line a search, `find_books` (`core/search_log.py`), and the same JSON on the trace of the tool's
+span as `shelfwright.find_books`: per idea the reach, whether it leaves the profile, good matches, what the web named,
+what was looked up, kept and dropped and why; each look-up with its seconds, what came of it and how many genres the
+sources gave a new book; seconds per part; what was late or failed. No title and no word of anybody's.
+
+**Alternatives considered:**
+- *Google's agent tool for the web request:* ties the step to one framework (GH #189) and raises on a wrong format.
+- *The catalog first, then the web:* a fifth of a second slower or more, and it would keep the house rule on sessions to
+  the letter. The rule is kept for each thread: none that asks a model, the web or a source holds a session.
+- *Only `request` and `count`, and limits found in the text:* reading refusals out of prose is what ADR-122 warns of.
+- *All of ours before the web's find:* the first version. It lost finds that were paid for (the table above).
+- *The web's find first for every idea:* more discovery, but it is the one nobody has checked. It leads wherever we hold
+  no good match anyway, which was so for 33 of the 54 trial ideas, and for the stretch.
+- *Giving up a refusal on the Analyst's word alone,* or holding to it whatever the reader writes: see above.
+
+**Consequences / residuals (named limits):**
+- **Nothing changes for readers** until the owner switches it on. The recommendation on #360 stands: not before the
+  Critic is a fixed step.
+- **No model has run with any of it.** Not known: whether the Librarian model passes the limits, reads the two lists and
+  presents in order; what the web finds for an idea; how long a real search takes.
+- **A limit that the Librarian forgets in a later message is lost.** Code holds the Analyst to what the Librarian passes, and
+  nothing holds the Librarian. #268 (standing preferences) would.
+- **The words of a page about a book are not checked against a refusal,** only the names the book sources give it. The
+  answer says so.
+- **Nor against what was asked for.** The answer says that too, and each book names what is not known of it.
+- **A later volume is known before it is stored only when a source or the title names its series.** Otherwise it comes in
+  as a book of its own, as everywhere else.
+- **Hardcover allows 60 requests a minute, 10 at once, on one key that the imports share** (its documentation, not
+  measured). One search may use up such a burst, and two at the same moment do. A refused request is tried again after
+  0, 2 and 4 seconds, which nearly fills the 7. Now a try that could not begin in time is not made, and no try of a
+  look-up by title is given longer than the reader waits. An import, for which nobody waits, still makes every try. But
+  it shares the 60 a minute, so beside a search its requests can be refused more often. The refusals show in the record
+  as late look-ups or new books without genres. Nothing paces the look-ups.
+- **Open Library's pace and pause are one for the whole process.** So look-ups and an import take turns, and a request
+  whose turn is more than two seconds away is skipped. When Open Library fails during a look-up, it is paused for 30
+  seconds for everybody, as for any other caller. A look-up whose time is up no longer pauses it: that is
+  `SourceSkippedError` (`scouts/errors.py`) and no outage. No other source has a pause.
+- **A write that has begun when the time runs out is finished.** That book is in the catalog and is not offered.
+- **Up to five sessions at once for one search** (the catalog, three look-ups, a usage row), of the seven connections an
+  instance has. Two or three searches at one moment wait for each other, and a part can be late for it.
+- **Four more usage rows a search on `gemini-3.5-flash-lite`** count towards the reader's 300 grounded calls a day.
+- The command line has no turn, so there the limits of a turn count for one search only.
+- **For the eval's pull request:** `CHAT_IDEAS` and `ANALYST_IDEAS_MODEL` are not among its known settings; the
+  calls behind the tool are no spans of the agent framework, so their tokens are in the usage rows and not in the
+  trace, and a run's measured cost would miss them; `chat_prompt_versions()` does not list the three new texts;
+  `tools_expected` looks for a catalog search.
+- **Executed locally:** whole searches over a made-up world, whole turns on ADK with scripted models, the call through
+  Google's library with a fake connection, 118 deliberate faults in three rounds (eighteen went unnoticed at first: fourteen have a test
+  now, three showed code that nothing needed and that is gone, and one changes nothing, because a second check does the
+  same). The statement for the copies ran read-only on the
+  local catalog. **CI only:** the search on Postgres (`test_find_books_db.py`, `test_ideas_search_db.py`). No model, no
+  embedding and no web request was made.
+
+### ADR-125: A book's series is shown in short under its author: at most two, chosen in one place on the server, which also shows a title without the series it carries; nothing stored changes (2026-12-28)
+
+Numbering: ADR-123 is the highest on main; 124 belongs to an open PR.
+
+**Context:**
+- GH #300, slice (c) of `docs/superpowers/specs/2026-12-23-series-and-position-design.md`, the part a reader sees.
+  The catalog has held each book's series and position since 2026-12-25; no screen showed them.
+- The owner approved a clickable mock-up on 2026-12-28, in the form called "Short", and settled four points: the
+  short form under the author; two series at most, the smallest and the largest; titles without the series they
+  carry; the rating screen as well. That replaces the design's "Book 1 of City Watch · Discworld #8" and "keep them
+  all" on screen. In storage all are kept.
+- He saw the real screens the same day and approved them, with the taller card on a wide screen and the search box's
+  new words, "Search by title, author or series".
+- An independent review of PR #365 found what is marked *(review)* below.
+- In production 754 of 845 linked books are in one series, 81 in two, 10 in more. About one title in three carries
+  its series, from a Goodreads export: "Fourth Wing (The Empyrean, #1)".
+
+**Decision:**
+- **`series/display.py` decides, for every screen.** Each payload that names a book gains `series`, a list of
+  `{name, number}` in display order, already cut to two. The client (`components/SeriesLine`) joins the words.
+- **Which two.** The smallest and the largest by `main_books_count`, in that order. Series of one size are ordered by
+  name, then by id. **A series with no count, or 0, comes after the counted ones, by name, and is shown only when
+  fewer than two are counted:** nothing says that it is the smallest or the largest.
+- **The number** is a string: "8", "2.5", "1-3" for a set. It is null when the place is not known, and for a set whose
+  last volume is not known, since "#1" would say that the box is book 1.
+- **`title` is the title as shown.** The label goes when the book is linked to every series it names, at that number,
+  in any of the names the series has. The series need not be one of the two shown: "The Alloy of Law (Mistborn, #4)"
+  loses its label by The Mistborn Saga and shows Mistborn Era 2 and The Cosmere. Otherwise the title is shown as
+  stored.
+  - **Only a label that was understood in full goes** *(review)*. The parser takes what it can read, which is right for
+    finding a book and wrong for dropping text: of "(Discworld; City Watch, #1)" it reads City Watch alone.
+    `title_match.series_label_is_all_read` says whether anything was left over.
+  - **A later volume titled as its series keeps its label:** "Saga (Saga, #2)", where "Saga" alone is another book.
+    Also when the label adds a kind word, "Mistborn (Mistborn Trilogy, #2)" *(review)*. That second part is in
+    `series/display.py` alone, since the book lookup shares `without_series_label`.
+  - It replaces the value in the old field, and no second field was added. Every text made of the title is then
+    right by itself: undo and "Skipped ..." lines, button names, the delete question, the edit form. No client sends
+    a title back, and one from before this change shows the shorter title and ignores `series`.
+  - The "Because you loved X" line names X in the same way.
+  - Two books can now share a title on screen ("Omnibus", #1-3 and #4-6). The delete question therefore shows the
+    series, and in History the names of a row's buttons and stars include it where two rows share a title *(review)*.
+- **One odd title never takes a page away** *(review)*. A book whose series cannot be worked out is shown as stored,
+  with no series, and the log gets its id and the kind of error, not its title. A label number of 27 digits raised in
+  `names.to_position`, and with it History, To Read, a chat's reload and a rating failed for that reader.
+- **What stays the stored title:** the search, the agents' tools, the app note, and the eval's picks. So the change is
+  made where an answer leaves for the client, and not in `recommendations_for_turns`, which the eval reads.
+- **The History search also looks at the series,** all of them, with their numbers ("The Empyrean #2"). A
+  term is compared with a series without its brackets, commas and semicolons. So "Iron Flame (The Empyrean, #2)",
+  typed as imported, finds the book when the catalog's title is bare, too.
+  - **"#" and a number is a place and not text** *(review)*: "#1" does not find #10, nor "#2" the novella at 2.5, in a
+    series or in a stored title; an author's name is not asked. It does find a set that holds the volume: "#2" finds
+    "#1-3", because that is where the reader has volume 2. "#1-3" finds only that range. Of a place between volumes
+    nothing says that a set holds it.
+  - The dot between two series is no word, so a line copied from the screen finds its book.
+  - A set whose last volume is not known is found by its first ("#1"), which the screen does not show.
+- **Cost:** one more statement for each page of History, of the rating screen, of To Read and of a chat, whatever the
+  number of books; none for a page without books. It names the page's books and no reader.
+- **On the rating screen the stars do not move.** Measured, not calculated (`docs/frontend-visual-qc.md` has how):
+
+  | Screen | The card | The longest book tried | The stars |
+  |---|---|---|---|
+  | 768 px wide or more | 268 px high (was 216) | 234 px | same place for all 26 books |
+  | the same, 720 px high or less | 248 px | 234 px | same place; the buttons are in view at 640 px |
+  | a phone above 840 px high | 252 px or more (as before) | 336 px at 360 wide, 315 at 390 | same place: the free room around the card gives way |
+  | a phone up to 840 px high (was 700) | as high as the book needs | the same | fixed at the bottom, the book scrolls behind them |
+
+  With the line added and the old heights kept, such a book moved the stars by up to 82 px on a phone between 700 and
+  800 px high, and by 22 px on a wide screen. 268 px holds a title on two lines with two long series on two more and two rows of tropes.
+- **A screen reader** hears "Series: City Watch, number 1; Discworld, number 8" in place of the signs, and the rating
+  screen says it with each new book.
+
+**Alternatives considered:**
+- *A second field for the title as shown:* a dozen places in the client would each have to choose the right one.
+- *The size as the reader's place counts it* (`place.py`: with no count, the volumes the catalog links): it grows with
+  the catalog, so the order on screen would change by itself. An umbrella nobody counted would come first as "small".
+- *Filling two series into sentences* ("Book 1 of City Watch"): in the mock-up, and not chosen.
+- *Changing the stored titles now:* the design's last step, on its own, with its own report.
+
+**Consequences / residuals (named limits):**
+- **Two copies of one book look the same** ("Fourth Wing" stored with and without its series, 19 such pairs in the
+  local catalog). They are one book; the works merge is what joins them.
+- **A label the parser does not know stays** ("(Lunar Chronicles Book 3)"), and so does one the links do not bear out:
+  another number, a series ruled out, half of a double label.
+- **The Librarian's own words are not touched,** so a reply can say "Fourth Wing (The Empyrean, #1)" above a row that
+  says "Fourth Wing".
+- **A series that is hidden can find a book:** a search for "Mistborn Saga" finds a book whose line does not show it.
+- **On a high phone or a wide screen a title longer than those above still moves the stars:** three lines on a wide
+  screen together with a series and two rows of tropes, or about 100 characters on a phone.
+- **"Add a book" and the import** still answer with the title as typed.
+- **Two books with one title have the same button names on To Read, in the chat rows and in an "In progress" row.**
+  The series stands beside them, and what those buttons do can be undone or asks first.
+- **Only the kind words the app knows are seen through** (series, saga, trilogy, duet, books ...). A second volume called
+  "Dune (Dune Chronicles, #2)" would be shown as "Dune", with "Dune Chronicles #2" under it.
+- **"#2" finds a set in a stored title only by its first number,** when the book is linked to no series.
+- **No test in CI holds the stars in place:** a browser has to lay the page out. Whoever changes the card measures.
+- Executed locally: the rule, the payloads and the client over mocked sessions and answers, with 66 deliberate faults,
+  each caught by a test, and 120,000 made-up titles (the reviewer's probe); the look and the measurements on the
+  visual test page (Chromium only). CI only: the statements on Postgres
+  (`test_series_display_db.py`). No screen reader was used; what it is given is tested.
+
 ### ADR-126: The judge clean-up: the preference queue goes, `customized` is retired, `stays_on_task` is checked on seven answers, and `justification_supported` gets a second version that also sees the book's description (2026-12-28)
 
 **Context:**

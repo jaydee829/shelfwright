@@ -38,6 +38,12 @@ Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse
   2026-12-23). Never the URL (Google Books carries its key there), a header, the error's
   text or anything about the book asked for.
 
+* ``find_books`` (INFO), one per search for books by way of ideas (GH #347, ADR-124; ``CHAT_IDEAS``):
+  for each idea its reach, how many good matches the catalog had, how many books the web named, how
+  many were looked up and why some fell; how many books were handed over; seconds per part; and the
+  parts that were late or failed (``ideas/record.py``). Counts only: no title, no word of the
+  reader's, no reader.
+
 The lines are written directly, not through ``logging``: the app configures no logging, and
 a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
 duplicate nor silence them. Nothing here logs prompt text, query text or reader data; only the
@@ -57,6 +63,7 @@ AUDIOBOOK_DISCARDED = "audiobook_answer_discarded_no_search"
 EDITION_COMPLETION = "edition_completion"
 SERIES_ORDER = "series_order"
 SCOUT_REQUEST_FAILED = "scout_request_failed"
+FIND_BOOKS = "find_books"
 
 _write_lock = threading.Lock()
 
@@ -165,6 +172,21 @@ def log_scout_request_failed(*, source: str, kind: str, status: int | None) -> N
         if isinstance(status, int) and not isinstance(status, bool):
             fields["status"] = status
         _emit("WARNING", SCOUT_REQUEST_FAILED, fields)
+
+
+def log_find_books(fields: dict[str, object]) -> str:
+    """Write one ``find_books`` line. Never raises.
+
+    Args:
+        fields: What the search did (``ideas.record.Record.fields``).
+
+    Returns:
+        The fields as JSON, for the turn's trace; empty when they cannot be written so.
+    """
+    with contextlib.suppress(Exception):  # the line must not cost the reader the books
+        _emit("INFO", FIND_BOOKS, fields)
+        return json.dumps(fields, sort_keys=True)
+    return ""
 
 
 def response_model_version(response) -> str | None:

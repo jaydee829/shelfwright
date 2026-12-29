@@ -216,7 +216,13 @@ _NOT_A_WISH = re.compile(r"\b(?:but|enough|fewer|free|hates?|leave|like|opposite
 _NOVEL = re.compile(r"(?<!non-)(?<!non )\b(novels?|fiction(al)?)\b")
 # What asks for a true story. "History" does not: it is as often a novel's subject ("a town with a dark history").
 _TRUE_KINDS = _word_set("autobiography biography essay journalism memoir nonfiction reportage")
-_SERIES = frozenset(words("series sequel trilogy"))
+_SERIES = frozenset(words("series trilogy"))
+_THINGS = r"(?:\s+(?:other|books?|novels?|kinds?|genres?|stor(?:y|ies)|of))*\s+"
+_BUT = r"(?:but|except(?:ing)?|other than|apart from|besides)\b"
+# "Anything but thrillers" refuses thrillers.
+_ANY_BUT = re.compile(rf"^\W*(?:any|every|all)\w*{_THINGS}{_BUT}\s*", re.IGNORECASE)
+# "Nothing but thrillers", "no books without a thriller": whoever writes that into a list of refusals means a wish.
+_WISH = re.compile(rf"^\W*(?:no\w*{_THINGS}{_BUT}|(?:any|every|all|no)\w*{_THINGS}(?:unless|without)\b)", re.IGNORECASE)
 
 
 class ToCheck(NamedTuple):
@@ -266,7 +272,8 @@ class _Entry:
 
     def refuse(self, text: str, names: Dictionary) -> None:
         """Read what is refused, thing by thing. What is one name stays one thing ("cat and mouse"), unless its
-        parts are names too ("romance and fantasy")."""
+        parts are names too ("romance and fantasy"). A "sequel" is no thing that a name shows, nor a reason to
+        leave out a first volume: it is handed on."""
         things = [thing for thing in re.split(r"[,;/&]|\b(?:and|n?or|but)\b", text) if thing.strip()]
         if len(things) > 1 and names.is_name(text) and not all(map(names.is_name, things)):
             things = [text]
@@ -353,7 +360,8 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
             entry.wish(text, dictionary)
     for said in filter(str.strip, avoid):
         entries.append(_Entry(said, refused=True))
-        entries[-1].refuse(said.lower(), dictionary)
+        if not _WISH.search(said):
+            entries[-1].refuse(plain_refusal(said).lower(), dictionary)
 
     truth = {entry.true_story for entry in entries} - {None}
     for entry in entries if len(truth) > 1 else ():
@@ -365,6 +373,98 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
         standalone=any(entry.standalone for entry in entries),
         true_story=truth.pop() if len(truth) == 1 else None,
     )
+
+
+def own_names_show_what_is_refused(
+    asked_for: Sequence[str],
+    avoid: Sequence[str],
+    genres: Collection[str],
+    moods: Collection[str],
+    tropes: Mapping[str, UUID],
+) -> bool:
+    """Whether a book's own names show something the reader refuses.
+
+    `Reading.has_what_is_refused` goes by the names the catalog had when it was read, and a book that has just come
+    from the web can bring one that no other book has.
+    """
+    own = Dictionary(dict.fromkeys(genres, 1), moods, tropes)
+    tags = Tags(frozenset(genres), frozenset(moods), frozenset(tropes.values()))
+    return read_request(asked_for, avoid, own).has_what_is_refused(tags)
+
+
+def refusals_missing(limits: Iterable[str], asked_for: Sequence[str], avoid: Sequence[str]) -> list[str]:
+    """Those of the reader's limits that the Analyst's two lists do not hold, each once.
+
+    A limit is there only when an entry says the same and no more: "explicit romance" is less than "romance". One
+    that is there in other words comes back as a second refusal, which costs nothing.
+    """
+    there = {refused_thing(entry) for entry in (*avoid, *plain_refusals(asked_for))}
+    missing: dict[frozenset[str], str] = {}
+    for limit in filter(str.strip, limits):
+        if refused_thing(limit) not in there:
+            missing.setdefault(refused_thing(limit), limit)
+    return list(missing.values())
+
+
+def refused_thing(entry: str) -> frozenset[str]:
+    """What an entry of a list of refusals refuses, to be compared with others: its words without a "no" before
+    them. The letters of the whole, when no word says anything ("fiction"). "Nothing but horror" keeps its "but", and
+    so is not "horror"."""
+    thing = _STARTS_WITH_NO.sub(" ", entry.lower())
+    return frozenset(words(thing)) or frozenset({fold(thing)})
+
+
+def plain_refusal(entry: str) -> str:
+    """ "Horror" for "anything but horror", which a model that reads it in a list of refusals can take for the
+    opposite. Every other entry as it is."""
+    return _ANY_BUT.sub("", entry)
+
+
+def plain_refusals(asked_for: Iterable[str]) -> list[str]:
+    """The entries among the wishes that refuse one thing and do nothing else ("no romance"). The Analyst is told
+    to write them under what to avoid, and does not always."""
+    found = []
+    for entry in asked_for:
+        _before, _no, rest = _STARTS_WITH_NO.sub("\0", entry.lower()).partition("\0")
+        if rest.strip() and not _WISH.search(entry) and not re.search(r"[,;]|\b(?:and|but)\b", rest):
+            found.append(entry)
+    return found
+
+
+def wishes_naming(refusal: str, asked_for: Iterable[str]) -> list[frozenset[str]]:
+    """The wishes, as words, that name the thing a refusal names. One that says more ("a horror writer") may mean
+    something else by it. "No explicit romance" beside a wish for romance is not named."""
+    wishes = [frozenset(words(entry)) for entry in asked_for if not _refuses_or_compares(entry)]
+    return [wish for wish in wishes if refused_thing(refusal) <= wish]
+
+
+def plainly_asks_for(message: str, refusal: str) -> bool:
+    """Whether the reader's own message names, as a wish, the thing that an earlier refusal of theirs names.
+
+    It must stand in a clause without any word that refuses or compares, and in no other clause that has one: "I said
+    no romance, but a romance is fine" is not plain, and neither is "I don't mind romance".
+    """
+    thing = refused_thing(refusal)
+    clauses = [clause for clause in re.split(r"[.,;:!?\n]", message) if thing <= frozenset(words(clause))]
+    return bool(clauses) and not any(map(_refuses_or_compares, clauses))
+
+
+def _refuses_or_compares(text: str) -> bool:
+    return bool(_NO.search(text.lower()) or _NOT_A_WISH.search(text.lower()))
+
+
+def idea_is_refused(refusals: Sequence[str], kind: str, tropes: Iterable[str], dictionary: Dictionary) -> bool:
+    """Whether an idea is itself something the reader refuses: its kind or a story element of it names the thing, or
+    it is a kind of true story where they want none, or a novel."""
+    ids = {name: UUID(int=n) for n, name in enumerate(tropes)}
+    if own_names_show_what_is_refused([], refusals, [kind], [], ids):
+        return True
+    reading = read_request([], refusals, dictionary)
+    if reading.true_story is None:
+        return False
+    if reading.true_story:
+        return bool(_NOVEL.search(kind.lower())) or not _INVENTED.isdisjoint(words(kind))
+    return read_kind(kind, dictionary).true_story
 
 
 # --- the kind of book --------------------------------------------------------------------------------------------

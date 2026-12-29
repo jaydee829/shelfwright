@@ -1,0 +1,8 @@
+/* ---- a book's series, under its author (GH #300) ---- */
+.series-line {
+  display: block; position: relative; /* holds its text for screen readers */
+  font-size: var(--fs-sm); line-height: 1.35; color: var(--text-muted);
+  text-wrap: pretty; overflow-wrap: anywhere;
+}
+/* a second series that does not fit beside the first moves to the next line as a whole */
+.series-later { display: inline-block; max-width: 100%; }
