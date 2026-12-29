@@ -894,3 +894,97 @@ def test_a_series_prefixed_hit_ranks_above_a_hit_whose_title_is_another_books():
     assert prefixed[2] == rg.SUBTITLE and prefixed > other
     assert no_series == other
     assert rg.title_tier(ORRIS, "The Beginning") == (rg.NO_MATCH, None)  # the title rule alone is unchanged
+
+
+# --- a decade in a descriptive subtitle is not a volume number (eval 2026-12-29) ----------------
+
+CORNISH = "Murder on the Cornish Cliffs"
+
+
+@pytest.mark.parametrize(
+    ("record", "asked", "refusal"),
+    [
+        # Seen live (Google Books gives the subtitle apart): refused for "different numbers".
+        pytest.param(
+            _record(CORNISH, subtitle="A Completely Unputdownable 1920s Cozy Murder Mystery"),
+            CORNISH,
+            None,
+            id="decade_in_the_records_marketing_subtitle",
+        ),
+        pytest.param(
+            _record("The Gilded Cage: Murder in 1950s Soho", series_names=[]),
+            "The Gilded Cage",
+            None,
+            id="decade_in_the_records_subtitle",
+        ),
+        pytest.param(
+            _record("The Gilded Cage", series_names=[]),
+            "The Gilded Cage: Murder in 1950s Soho",
+            None,
+            id="decade_in_the_subtitle_asked_for",
+        ),
+        pytest.param(
+            _record("The Gilded Cage: Murder in 1950s Soho, Volume 2", series_names=[]),
+            "The Gilded Cage: Murder in 1950s Soho",
+            "subtitle match: the two titles hold different numbers",
+            id="a_volume_number_beside_a_decade_in_both",
+        ),
+        # A number that is not a decade still says another book; when in doubt, refused.
+        pytest.param(
+            _record("1984: Volume 2"),
+            "1984",
+            "subtitle match: the two titles hold different numbers",
+            id="a_volume_of_a_title_that_is_a_year",
+        ),
+        pytest.param(
+            _record("Catch-22: Volume 2"),
+            "Catch-22",
+            "subtitle match: the two titles hold different numbers",
+            id="a_volume_of_a_title_with_a_number",
+        ),
+        pytest.param(
+            _record("Best Stories: 2024"),
+            "Best Stories",
+            "subtitle match: the two titles hold different numbers",
+            id="an_annual_edition_by_its_year",
+        ),
+        pytest.param(
+            _record("Best Stories: 2024"),
+            "Best Stories: 2023",
+            "title: it is another book's",
+            id="two_annual_editions",
+        ),
+        pytest.param(
+            _record("Saga: The 1920s, Volume 2"),
+            "Saga",
+            "subtitle match: the two titles hold different numbers",
+            id="a_decade_beside_a_volume_number",
+        ),
+        pytest.param(
+            _record("The Roaring Years: The 1920s"),
+            "The Roaring Years: The 1930s",
+            "title: it is another book's",
+            id="two_decades_are_two_books",
+        ),
+        pytest.param(
+            _record("A History of 1920s Fashion: The 1930s"),
+            "A History of 1920s Fashion",
+            "subtitle match: the two titles hold different numbers",
+            id="the_shorter_title_holds_a_number",
+        ),
+        pytest.param(
+            _record("Code Name Verity: A World War 2 Novel of Spies"),
+            "Code Name Verity",
+            "subtitle match: the two titles hold different numbers",
+            id="world_war_2_stays_refused",
+        ),
+        pytest.param(
+            _record("2001: A Space Odyssey"),
+            "2001",
+            None,
+            id="the_same_number_in_both",
+        ),
+    ],
+)
+def test_a_decade_in_descriptive_words_is_not_a_volume_number(record, asked, refusal):
+    assert rg.judge_record(record, title=asked, author=AUTHOR) == refusal

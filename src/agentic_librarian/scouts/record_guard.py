@@ -33,7 +33,10 @@ Lunar Chronicles").
     * the source's own results held no direct match (`direct_candidate` is False; selection
       prefers a direct match, and a source that does not say gets no weaker match);
     * the record lists contributors and one of them is the author;
-    * the two titles hold the same numbers ("Saga: Volume 2" is not "Saga");
+    * the two titles hold the same numbers ("Saga: Volume 2" is not "Saga"). A decade
+      ("1920s") is not counted in a title whose only numbers are decades, when the other
+      title holds none ("...: A Completely Unputdownable 1920s Cozy Murder Mystery"). A year
+      ("Best Stories: 2024"), "World War 2" and a decade beside any other number still count;
     * when the record's title is the longer one and the record is past position 1 of a
       series named like the title asked for, it is refused (asked "Mistborn", record
       "Mistborn: The Well of Ascension", position 2);
@@ -208,6 +211,27 @@ def is_derivative(record: str | None, asked: str, *, compilation: object = False
 
 def _numbers(title: str) -> frozenset[str]:
     return frozenset(re.findall(r"\d+", unicodedata.normalize("NFKC", title)))
+
+
+# "1920s", "1800s": a decade or a century as descriptive words use it, never a volume number.
+_DECADE = re.compile(r"\b\d{3}0s\b", re.IGNORECASE)
+
+
+def _same_numbers(record: str, asked: str) -> bool:
+    """Whether two titles hold the same numbers, for the subtitle tier. A title whose only
+    numbers are decades ("A Completely Unputdownable 1920s Cozy Murder Mystery") counts as
+    holding none, but only against a title that holds no number at all: a decade never stands
+    in for a number the other title has."""
+    record_numbers, asked_numbers = _numbers(record), _numbers(asked)
+    if record_numbers == asked_numbers:
+        return True
+
+    def only_decades(title: str) -> bool:
+        return not _numbers(_DECADE.sub(" ", unicodedata.normalize("NFKC", title)))
+
+    if not asked_numbers:
+        return only_decades(record)
+    return not record_numbers and only_decades(asked)
 
 
 def _split_subtitle(title: str) -> tuple[str, str] | None:
@@ -442,7 +466,7 @@ def _subtitle_refusal(record: dict, *, full_title: str, title: str, longer: str 
 
     if record.get("direct_candidate") is not False:
         return "the source had a direct title match among its results, or does not say"
-    if _numbers(strip_labels(full_title, series_label=True)) != _numbers(strip_labels(title)):
+    if not _same_numbers(strip_labels(full_title, series_label=True), strip_labels(title)):
         return "the two titles hold different numbers"
     if longer == SERIES_IN_FRONT:
         return None
