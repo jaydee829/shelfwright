@@ -8917,9 +8917,13 @@ the number lifts it too, ADR-128.)
 | The ideas | 7 | 1.8 s in the trial, 2.3 at most; room for a second try when the first fails within 3.5 s |
 | The catalog, beside the web | 8 | Under half a second as a rule |
 | The web, for each idea side by side | 8 | 1.9 s for today's Explorer; the design's ten would leave the look-up too little |
-| The look-ups, for each idea side by side | 7 | 3.4 s for one; one in ten over 5.6 |
-| **One search** | **25** | the sum of those that follow each other |
-| **All searches of a turn** | **37** | a second search after a slow first is a short one |
+| The look-ups, for each idea side by side | 12 | 5.0 s for a new book in the first look, 7.2 at most: room for a second after a first that fell |
+| **One search** | **30** | the sum of those that follow each other |
+| **All searches of a turn** | **42** | a second search after a slow first is a short one: 12 s after a first that used its 30 |
+
+- **2026-12-29, the look-ups 7 → 12 s (one search 25 → 30, a turn 37 → 42):** in the first look (#347) the look-ups were
+  late in 6 of 6 searches. A new book took 5.0 s to look up and 7.2 at most, so an idea whose first find fell had no time
+  for its second: 17 of 18 ideas had a find and 13 kept one. The search as a whole took 11.8 s, 12.7 at most.
 
 - By the parts' usual times a search takes 7 to 8 seconds **[estimated, not measured]**: 1.8 for the ideas, 2 for the
   web, 3.4 for the slowest look-up. The design had put a whole answer with the web at 11.8 s on average.
@@ -8997,7 +9001,7 @@ sources gave a new book; seconds per part; what was late or failed. No title and
   as a book of its own, as everywhere else.
 - **Hardcover allows 60 requests a minute, 10 at once, on one key that the imports share** (its documentation, not
   measured). One search may use up such a burst, and two at the same moment do. A refused request is tried again after
-  0, 2 and 4 seconds, which nearly fills the 7. Now a try that could not begin in time is not made, and no try of a
+  0, 2 and 4 seconds, which takes half of the 12. Now a try that could not begin in time is not made, and no try of a
   look-up by title is given longer than the reader waits. An import, for which nobody waits, still makes every try. But
   it shares the 60 a minute, so beside a search its requests can be refused more often. The refusals show in the record
   as late look-ups or new books without genres. Nothing paces the look-ups.
@@ -9652,9 +9656,10 @@ ratings could not be read, and when the Critic did not answer. It holds no Criti
 checked or not, a book whose own facts plainly show a thing they refuse is left out.
 
 **Decision: time and failure**
-- The Critic has 7 seconds of its own, on top of a search's 25, so it is there however slow the others were. A search takes
-  32 seconds at most and the two searches of a turn 51. Cloud Run ends a request after 300.
-- **Its time does not count towards the turn's 37 seconds,** or a second search would have less than without a Critic.
+- The Critic has 7 seconds of its own, on top of a search's 30, so it is there however slow the others were. A search takes
+  37 seconds at most and the two searches of a turn 56. Cloud Run ends a request after 300.
+- **Its time does not count towards the turn's 42 seconds,** or a second search would have less than without a Critic.
+- *2026-12-29:* 25, 32, 51 and 37 became 30, 37, 56 and 42 when an idea's look-ups got 12 s instead of 7 (ADR-124, #347).
 - Late, failed, or a fault in our own step: code's order, every book `unchecked`, and a sentence that nobody checked.
 - When the reader has gone it is not asked. The reader's record is read at the start, beside the Analyst: the
   profile's statements once more, one for "Not for me", and two that limit the session. The books by the same authors that
@@ -9814,8 +9819,9 @@ Numbering: ADR-130 is the highest on main when written; 126, 127 and 129 are hel
 
 **Time, requests, and what a failing source costs**
 - Each source has 4 seconds from the moment the web is asked (`Limits.scouts`), beside the web's 8; its finds join after the
-  web's answer. The per-idea path is at most max(8, 4) + 7 for the look-up = 15 s, as before; the search's 25 s and the
-  turn's 37 s are unchanged (the Critic's 7 s apart). A source costs time only when the web answers in under 4 seconds and
+  web's answer. The per-idea path is at most max(8, 4) + 12 for the look-up = 20 s, as without the scouts; the search's 30 s
+  and the turn's 42 s are unchanged by them (the Critic's 7 s apart). *2026-12-29:* the look-ups went from 7 to 12 s, so
+  15, 25 and 37 became 20, 30 and 42 (ADR-124, #347). A source costs time only when the web answers in under 4 seconds and
   the source has not.
 - **A slow, failing or unasked source costs only its own finds.** It is recorded per idea (`scouts.<source>.problem`: `late`,
   `failed`, `not_asked`) and in the search's `late` / `failed` lists (`hardcover_2`, `open_library_3`), and the Librarian is
