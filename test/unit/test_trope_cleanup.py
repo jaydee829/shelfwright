@@ -6,10 +6,14 @@ test/integration/test_trope_cleanup_db.py (CI only)."""
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.dialects import postgresql
+from sqlalchemy.exc import OperationalError
 
 from agentic_librarian.etl import report_store
 from agentic_librarian.etl import trope_cleanup as tc
@@ -363,7 +367,7 @@ def test_a_list_entry_that_no_longer_resolves_is_drift():
     plan = tc.make_plan(book.catalog(), tc.list_inputs(("Psychological",)))
     report = tc.parse_report(tc.serialize_report(plan, generated_at=GENERATED, database=DATABASE))
     book.trope("psychological")  # the name is now ambiguous
-    assert "the list no longer resolves" in _drift(report, book)
+    assert "the inputs no longer resolve" in _drift(report, book)
     assert psych
 
 
@@ -380,27 +384,69 @@ def _applied(report: tc.Report, book: Book) -> dict[UUID, tuple[str, str, str]]:
 def test_the_undo_takes_back_exactly_the_applied_rows():
     report, book = _report_and_book()
     last = _applied(report, book)
-    assert [row.name for row in tc.check_undo(report, book.catalog(), last)] == ["Dark", "Romance"]
+    plan = tc.check_undo(report, book.catalog(), last)
+    assert [row.name for row in plan.rows] == ["Dark", "Romance"] and plan.left == [] and plan.grown == []
 
 
-def test_the_undo_refuses_a_trope_whose_last_decision_is_not_this_reports_removal():
+def test_links_and_a_description_gained_since_the_apply_are_reported_not_refused():
+    """Review of #390, F2: the scout lookup and the fallback writer still link a removed row by its exact name,
+    and fill its empty description; the first import after an apply must not make the undo refuse."""
     report, book = _report_and_book()
     last = _applied(report, book)
     dark = next(t for t in book.tropes.values() if t.name == "Dark")
-    last[dark.id] = ("remove", "owner", "removed by hand for another reason")
-    with pytest.raises(DriftError, match="its last decision is not this report's removal"):
-        tc.check_undo(report, book.catalog(), last)
-
-
-def test_the_undo_refuses_a_trope_approved_again_or_a_link_added_since():
-    report, book = _report_and_book()
-    last = _applied(report, book)
-    dark = next(t for t in book.tropes.values() if t.name == "Dark")
-    book.tropes[dark.id] = tc.TropeFacts(dark.id, "Dark", "approved", None, "d", True)
+    book.tropes[dark.id] = tc.TropeFacts(dark.id, "Dark", "rejected", None, "a mood", True)
     book.link(dark.id, book.works_with(1))
-    with pytest.raises(DriftError) as refused:
+    plan = tc.check_undo(report, book.catalog(), last)
+    assert [row.name for row in plan.rows] == ["Dark", "Romance"] and plan.left == []
+    (grown,) = plan.grown
+    assert grown.startswith(f"'Dark' ({dark.id}):")
+    assert "links: 2 -> 3" in grown and "description: 'd' -> 'a mood'" in grown
+
+
+@pytest.mark.parametrize(
+    ("change", "why"),
+    [
+        pytest.param(
+            "accepted", "its last decision is not this report's removal (it is: accept by owner)", id="accepted"
+        ),
+        pytest.param("renamed", "renamed to 'Darkness'", id="renamed"),
+        pytest.param("aliased", "is rejected with alias", id="aliased"),
+        pytest.param(
+            "removed-again",
+            "its last decision is not this report's removal (it is: remove by owner)",
+            id="other-removal",
+        ),
+        pytest.param("gone", "no longer exists", id="gone"),
+    ],
+)
+def test_a_trope_that_fails_a_structural_fact_is_left_and_listed_and_the_rest_are_undone(change, why):
+    report, book = _report_and_book()
+    last = _applied(report, book)
+    dark = next(t for t in book.tropes.values() if t.name == "Dark")
+    if change == "accepted":
+        book.tropes[dark.id] = tc.TropeFacts(dark.id, "Dark", "approved", None, "d", True)
+        last[dark.id] = ("accept", "owner", "Back by hand.")
+    elif change == "renamed":
+        book.tropes[dark.id] = tc.TropeFacts(dark.id, "Darkness", "rejected", None, "d", True)
+    elif change == "aliased":
+        book.tropes[dark.id] = tc.TropeFacts(dark.id, "Dark", "rejected", uuid4(), "d", True)
+    elif change == "removed-again":
+        last[dark.id] = ("remove", "owner", "removed by hand for another reason")
+    else:
+        del book.tropes[dark.id]
+    plan = tc.check_undo(report, book.catalog(), last)
+    assert [row.name for row in plan.rows] == ["Romance"]
+    assert [(row.name, reason) for row, reason in plan.left] == [("Dark", plan.left[0][1])]
+    assert why in plan.left[0][1]
+
+
+def test_the_undo_refuses_when_no_trope_can_be_re_approved():
+    report, book = _report_and_book()
+    last = _applied(report, book)
+    for trope_id in list(last):
+        last[trope_id] = ("accept", "owner", "Back by hand.")
+    with pytest.raises(RepairRefusedError, match="no trope of the report can be re-approved"):
         tc.check_undo(report, book.catalog(), last)
-    assert "status: 'rejected' -> 'approved'" in str(refused.value) and "links: 2 -> 3" in str(refused.value)
 
 
 def test_the_removal_reason_names_the_report_and_fits_the_log():
@@ -408,6 +454,84 @@ def test_the_removal_reason_names_the_report_and_fits_the_log():
     reason = tc.removal_reason(report)
     assert report.fingerprint[:16] in reason and "GH #377" in reason
     assert len(reason) <= service.REASON_MAX
+
+
+# --- the owner's exceptions to the rule, and the works it leaves bare (review of #390) -------------------
+
+
+def test_the_rule_minus_the_owners_exceptions_is_a_file_and_a_fresh_plan():
+    book = Book()
+    book.works_with(10, genres=["Romance", "Magic"], moods=["Dark"])
+    magic = book.trope("Magic")
+    book.trope("Romance")
+    book.trope("Dark")
+    inputs = tc.genre_mood_inputs(10, tc.parse_list(f"# keep these\nRomance\n{magic}\n"))
+    assert inputs == {"rule": "genre_mood_words", "min_works": 10, "except": ["Romance", str(magic)]}
+    assert {row.name for row in tc.make_plan(book.catalog(), inputs).rows} == {"Dark"}
+    assert tc.genre_mood_inputs(10) == {"rule": "genre_mood_words", "min_works": 10}
+
+
+@pytest.mark.parametrize(
+    ("entries", "message"),
+    [
+        pytest.param(["Found Family"], "is not selected by the rule", id="not-selected"),
+        pytest.param(["Romanse"], "no trope is named 'Romanse'", id="unknown"),
+        pytest.param(["Romance", "Romance"], "listed twice", id="twice"),
+    ],
+)
+def test_an_exception_that_does_not_name_a_selected_trope_refuses_the_plan(entries, message):
+    book = Book()
+    book.works_with(10, genres=["Romance"])
+    book.trope("Romance")
+    book.trope("Found Family")
+    with pytest.raises(PlanError, match=message):
+        tc.make_plan(book.catalog(), tc.genre_mood_inputs(10, entries))
+
+
+def test_the_works_left_bare_are_counted_again_at_apply_and_any_change_refuses():
+    """Review of #390, F4: the owner approves on this number."""
+    book = Book()
+    works = book.works_with(10, genres=["Romance"])
+    book.link(book.trope("Romance"), works[:2])
+    real = book.trope("Forbidden Love")
+    book.link(real, works[:2])
+    report = tc.parse_report(
+        tc.serialize_report(
+            tc.make_plan(book.catalog(), tc.genre_mood_inputs(10)), generated_at=GENERATED, database=DATABASE
+        )
+    )
+    assert report.left_without_trope == ()
+    book.links = [link for link in book.links if not (link[0] == real and link[1] == works[0])]
+    assert "works left with no approved trope: 0 in the report, 1 now" in _drift(report, book)
+
+
+def test_the_works_left_bare_are_in_the_fingerprint():
+    payload = json.loads(_report_text())
+    payload["works_left_without_an_approved_trope"] = [str(uuid4())]
+    with pytest.raises(ReportError, match="edited after it was written"):
+        tc.parse_report(json.dumps(payload))
+
+
+def test_the_table_the_owner_reads_names_the_sha256_of_its_report(tmp_path):
+    _book, plan = _plan()
+    data = tc.write_plan(plan, str(tmp_path / "plan.json"), generated_at=GENERATED, database=DATABASE)
+    first = (tmp_path / "plan.md").read_text(encoding="utf-8").splitlines()[:4]
+    assert any(report_store.sha256(data) in line for line in first)
+
+
+def test_a_report_is_not_left_without_its_table(tmp_path, monkeypatch):
+    _book, plan = _plan()
+    real = report_store.create
+
+    def fail_on_table(where, data):
+        if where.endswith(".md"):
+            raise report_store.ReportStoreError("disk full")
+        real(where, data)
+
+    monkeypatch.setattr(report_store, "create", fail_on_table)
+    with pytest.raises(RepairRefusedError, match="disk full"):
+        tc.write_plan(plan, str(tmp_path / "plan.json"), generated_at=GENERATED, database=DATABASE)
+    assert not (tmp_path / "plan.json").exists()
 
 
 # --- PostgreSQL statements (executed in test_trope_cleanup_db.py) ---------------------------------------
@@ -475,3 +599,96 @@ def test_plan_takes_a_rule_or_a_list_never_both():
 def test_the_pin_is_the_sha256_of_the_report_bytes():
     text = _report_text().encode("utf-8")
     assert report_store.sha256(text) != tc.parse_report(text.decode("utf-8")).fingerprint
+
+
+# --- the apply's order of statements, and a commit whose outcome is unknown (review of #390, F5 and F6) ---
+
+
+class _Result:
+    def scalar(self):
+        return True
+
+    def scalar_one(self):
+        return datetime(2026, 12, 29, tzinfo=UTC)
+
+
+class _RecordingSession:
+    """Counts what reaches the database, in order: the house probe (`test_two_phase_sessions.py`)."""
+
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+
+    def get_bind(self):
+        return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+    def execute(self, statement, params=None):
+        self.events.append(" ".join(str(statement).split()))
+        return _Result()
+
+
+class _RecordingManager:
+    def __init__(self, events: list[str], commit_error: Exception | None = None) -> None:
+        self.events, self.commit_error = events, commit_error
+        self.engine = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"), dispose=lambda: None)
+
+    @contextmanager
+    def get_session(self):
+        yield _RecordingSession(self.events)
+        if self.commit_error is not None:
+            raise self.commit_error
+        self.events.append("COMMIT")
+
+
+def _wire_apply(monkeypatch, events: list[str]) -> tc.Report:
+    report, book = _report_and_book()
+    monkeypatch.setattr(tc, "_reviewed", lambda db_manager, args: (report, "a" * 64))
+    monkeypatch.setattr(tc, "_refuse_taken", lambda where: None)
+    monkeypatch.setattr(tc, "load_catalog", lambda session: events.append("LOAD") or book.catalog())
+    monkeypatch.setattr(tc.service, "remove", lambda session, trope_id, reason: events.append("REMOVE"))
+    monkeypatch.setattr(tc, "_read_back", lambda *args: events.append("READ BACK"))
+    monkeypatch.setattr(tc, "_record", lambda where, payload: events.append("RECORD"))
+    return report
+
+
+_APPLY = ["apply", "--report", "r.json", "--expect-report-sha256", "a" * 64, "--backup-id", "1797247701269"]
+
+
+def test_the_apply_locks_in_order_reads_back_and_only_then_commits(monkeypatch, capsys):
+    events: list[str] = []
+    report = _wire_apply(monkeypatch, events)
+    assert tc.main(_APPLY, db_manager=_RecordingManager(events)) == 0
+
+    def at(predicate) -> int:
+        return next(i for i, event in enumerate(events) if predicate(event))
+
+    timeout = at(lambda e: e == "SET LOCAL lock_timeout = '10s'")
+    tool = at(lambda e: "trope-cleanup-apply" in e)
+    decisions = at(lambda e: e.startswith("SELECT pg_advisory_xact_lock("))
+    tables = at(lambda e: e == "LOCK TABLE works, tropes, work_tropes IN SHARE ROW EXCLUSIVE MODE")
+    assert timeout < tool < decisions < tables < at(lambda e: e == "LOAD") < at(lambda e: e == "REMOVE")
+    assert events[-4:] == ["REMOVE", "READ BACK", "COMMIT", "RECORD"]
+    out = capsys.readouterr().out
+    assert out.count("Backup id: 1797247701269") == 2 and out.count(f"Fingerprint: {report.fingerprint}") == 2
+    assert out.index("Backup id") < out.index("APPLIED")
+
+
+def test_an_error_at_commit_says_the_state_is_unknown_not_that_nothing_changed(monkeypatch, capsys):
+    events: list[str] = []
+    _wire_apply(monkeypatch, events)
+    lost = OperationalError("COMMIT", {}, Exception("server closed the connection unexpectedly"))
+    assert tc.main(_APPLY, db_manager=_RecordingManager(events, commit_error=lost)) == 2
+    out = capsys.readouterr().out
+    assert "state is unknown" in out and "plan" in out and "nothing was changed" not in out
+    assert "RECORD" not in events and "Backup id: 1797247701269" in out
+
+
+def test_an_error_before_the_commit_still_says_nothing_was_changed(monkeypatch, capsys):
+    events: list[str] = []
+    _wire_apply(monkeypatch, events)
+
+    def broken(session, trope_id, reason):
+        raise OperationalError("UPDATE", {}, Exception("deadlock detected"))
+
+    monkeypatch.setattr(tc.service, "remove", broken)
+    assert tc.main(_APPLY, db_manager=_RecordingManager(events)) == 1
+    assert "nothing was changed" in capsys.readouterr().out and "COMMIT" not in events

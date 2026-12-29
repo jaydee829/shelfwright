@@ -19,7 +19,7 @@ from sqlalchemy import event, select, text, update
 from sqlalchemy.orm import Session, selectinload
 
 from agentic_librarian.api.tropes import ranked_tropes
-from agentic_librarian.db.models import Trope, Work, WorkTrope
+from agentic_librarian.db.models import Trope, TropeDecision, Work, WorkTrope
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import report_store, trope_backfill
 from agentic_librarian.etl import trope_cleanup as tc
@@ -250,6 +250,28 @@ def test_plan_apply_undo_round_trip(manager, tmp_path, capsys, monkeypatch):
     assert _plan(tmp_path, "again")["rows"] == report["rows"]
 
 
+def test_the_prune_keeps_only_removed_tropes_links_and_prunes_an_approved_tropes_with_a_decision(manager):
+    """Review of #390, F1: the prune holds rejected tropes without an alias, not every trope in the log."""
+    ids = _seed(manager)
+    with manager.get_session() as session:
+        work = Work(title="A cosy one", genres=["Cozy"], moods=[])
+        cozy = Trope(name="Cozy", embedding=_vec(7), status="proposed")
+        session.add_all([work, cozy])
+        session.flush()
+        service.decide(session, cozy.id, service.ACCEPT, decided_by=service.DISCRIMINATOR, reason="A genre word.")
+        session.add(WorkTrope(work_id=work.id, trope_id=cozy.id, relevance_score=0.5))
+        session.add(WorkTrope(work_id=work.id, trope_id=ids["Forbidden Love"], relevance_score=0.5, justification="J"))
+        session.flush()
+        service.remove(session, ids["Romance"], reason="Removed for the test.")
+        cozy_id, work_id = cozy.id, work.id
+    with manager.get_session() as session:
+        assert service.removed_trope_ids(session) == {ids["Romance"]}
+        pruned = {change.work_id: change.deleted_trope_ids for change in trope_backfill.plan_fallback_prune(session)}
+    assert pruned[work_id] == [cozy_id]
+    assert all(ids["Romance"] not in deleted for deleted in pruned.values())
+    assert {ids["r0"], ids["r1"]}.isdisjoint(pruned)  # their only fallback link is the removed Romance
+
+
 # --- drift ----------------------------------------------------------------------------------------------
 
 
@@ -331,18 +353,56 @@ def test_a_second_plan_in_the_same_second_never_overwrites_the_first(manager, tm
     assert _plan(tmp_path, "plan-2")["rows"][1]["links"] == 7
 
 
-def test_undo_refuses_on_drift_since_the_apply(manager, tmp_path, capsys):
+def test_undo_takes_back_a_removed_row_that_gained_links_and_a_description_and_says_so(manager, tmp_path, capsys):
+    """Review of #390, F2: an import after the apply links a removed row by its exact name (the fallback writer,
+    the scout lookup) and fills its empty description; the undo re-approves it with them and names the growth."""
     ids = _seed(manager)
+    with manager.get_session() as session:
+        session.execute(update(Trope).where(Trope.id == ids["Dark"]).values(description=None))
     _plan(tmp_path)
     assert _consume(tmp_path, "apply") == 0
     with manager.get_session() as session:
         _add_link(session, ids)
-    drifted = _snapshot(manager)
+        session.execute(update(Trope).where(Trope.id == ids["Dark"]).values(description="A mood, filled later."))
+    grown = _snapshot(manager)
     capsys.readouterr()
+    assert _consume(tmp_path, "undo") == 0
+    out = capsys.readouterr().out
+    assert "UNDONE: 2 tropes approved again" in out and "links: 6 -> 7" in out
+    undone = _snapshot(manager)
+    assert undone["work_tropes"] == grown["work_tropes"]
+    rows = _trope_rows(undone)
+    assert rows[ids["Romance"]][2] == rows[ids["Dark"]][2] == "approved"
+    assert rows[ids["Dark"]][4] == "A mood, filled later."
+    record = json.loads((tmp_path / "plan.undone.json").read_text(encoding="utf-8"))
+    assert {t["trope_id"] for t in record["tropes"]} == {str(ids["Romance"]), str(ids["Dark"])}
+    assert record["left"] == []
+    changed = " ".join(record["changed_since_the_apply"])
+    assert "links: 6 -> 7" in changed and "description: None -> 'A mood, filled later.'" in changed
+
+
+def test_undo_leaves_a_trope_accepted_by_hand_and_re_approves_the_rest(manager, tmp_path, capsys):
+    ids = _seed(manager)
+    _plan(tmp_path)
+    assert _consume(tmp_path, "apply") == 0
+    with manager.get_session() as session:
+        service.decide(session, ids["Dark"], service.ACCEPT, decided_by=service.OWNER, reason="Back by hand.")
+    capsys.readouterr()
+    assert _consume(tmp_path, "undo") == 0
+    out = capsys.readouterr().out
+    assert "UNDONE: 1 tropes approved again" in out and "LEFT AS THEY ARE: 1" in out
+    assert "its last decision is not this report's removal (it is: accept by owner)" in out
+    with manager.get_session() as session:
+        log = session.execute(
+            select(TropeDecision.trope_id, TropeDecision.decision).order_by(TropeDecision.decided_at)
+        ).all()
+    assert [d for t, d in log if t == ids["Dark"]] == ["remove", "accept"]  # no second accept
+    assert [d for t, d in log if t == ids["Romance"]] == ["remove", "accept"]
+    record = json.loads((tmp_path / "plan.undone.json").read_text(encoding="utf-8"))
+    assert [t["name"] for t in record["tropes"]] == ["Romance"]
+    assert [(t["name"], t["why"][:38]) for t in record["left"]] == [("Dark", "its last decision is not this report's")]
+    # A second undo has nothing left to do, and the record of the first stays.
     assert _consume(tmp_path, "undo") == 1
-    assert "links: 6 -> 7" in capsys.readouterr().out
-    assert _snapshot(manager) == drifted
-    assert not (tmp_path / "plan.undone.json").exists()
 
 
 # --- the explicit list ----------------------------------------------------------------------------------

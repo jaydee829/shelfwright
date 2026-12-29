@@ -956,7 +956,12 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   like a catalog genre; once "Romance" is removed there is no approved spelling to alias "romance" to, so the word would
   come back approved under another spelling.
 - **Root Cause**: each reader predates the removal (ADR-088) or never had to tell an owner's removal from a fallback.
-- **Solution**: approved links only in `check_books`; the prune skips `cleanup_held_trope_ids`; a spelling of an
-  owner-removed trope is rejected by a structural screen (`REMOVED`) before the genre screens (ADR-135).
+- **Solution**: approved links only in `check_books`; the prune skips tropes rejected with no alias
+  (`removed_trope_ids`); a spelling of an owner-removed trope is rejected by a structural screen (`REMOVED`) before the
+  genre screens, and an empty spelling key never matches (ADR-135).
+- **Second lesson (review of #390)**: the first prune mend reused `cleanup_held_trope_ids`, which also holds every
+  trope in the decisions log; that set protects trope ROWS from deletion (the log's foreign key), not links, so approved
+  genre tropes the discriminator accepted would never have been pruned again. Reuse a "held" set only for the reason
+  it was made.
 - **Prevention**: a status change is only as good as its readers. Before a tool changes a status in bulk, list every
   query on the table and its links and say what each does with the new status.

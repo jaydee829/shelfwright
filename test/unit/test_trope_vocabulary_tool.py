@@ -95,6 +95,15 @@ def test_a_spelling_of_a_word_the_owner_removed_is_rejected_not_approved_as_a_ge
     assert tool.screen(_context("Cozy Mystery", [], genre_mood_name=True, removed=["Romance"])).kind == "fallback"
 
 
+def test_a_removed_name_with_no_letters_the_key_keeps_rejects_nothing():
+    """Review of #390, F7: `loose_key` keeps ASCII letters only, so two names of other scripts both
+    have an empty key; a removed one must not reject every such proposal."""
+    assert tool.loose_key("Ωμέγα") == tool.loose_key("Τέλος") == ""
+    screened = tool.screen(_context("Τέλος", [], genre_mood_name=True, removed=["Ωμέγα"]))
+    assert screened.kind == "fallback"
+    assert tool.screen(_context("Τέλος", [], removed=["Ωμέγα"])) is None
+
+
 def test_a_proposal_is_never_its_own_spelling_match_and_its_lookups_reach_the_discriminator():
     assert tool.spelling_matches("Found Family", ["Found Family", "Found family"]) == ["Found family"]
     context = _context(

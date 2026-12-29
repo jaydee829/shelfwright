@@ -25,8 +25,8 @@ apply.
 | The Analyst's list of names (`ideas/names.py`) | Gone after the names cache's next reload: up to five minutes in each running process. |
 | A found book's check against the reader's refusals (`ideas/search.py`) | Mended in this change: it read every justified link, so a removed name could still refuse a book. |
 | The fallback writer and the scout lookup (`TropeManager`) | Find the removed row by its exact name and link it, unread. Neither re-approves it nor makes a new row of that name. A scout trope near it in meaning is never matched onto it (rejected rows are skipped), so the misfiled links stop growing. |
-| The trope discriminator | Mended in this change: a proposal spelled like a removed trope ("romance") is rejected without a model call, where before the genre screens approved it. |
-| `clean_catalog.py` fallback prune | Mended in this change: it no longer deletes a removed trope's links (an undo would bring fewer back). |
+| The trope discriminator | Mended in this change: a proposal spelled like a removed trope ("romance") is rejected without a model call, where before the genre screens approved it. This holds for anything the owner removed, for any reason: such a spelling is not approved again without the owner. (Production, 2026-12-29: no trope was ever removed by the owner, so this changes nothing before the first apply.) |
+| `clean_catalog.py` fallback prune | Mended in this change: it no longer deletes the links of a trope rejected with no alias (an undo would bring fewer back). Approved tropes are pruned as before, decided or not. |
 
 Not changed, and true after the apply: a catalog tag spelled another way ("urbanfantasy" cleans to "Urbanfantasy") still
 makes the fallback writer create a new approved trope of that spelling for a work with no real trope, as it does today.
@@ -59,6 +59,13 @@ The genre and mood words (the word is a genre or mood on ten or more works):
 $RUN python scripts/trope_cleanup.py plan --rule genre-mood-words --report "$R"
 ```
 
+The owner's exceptions to the rule (tropes it selects that he keeps): ids or exact names in a file, one a line,
+and a fresh plan. No report is edited by hand.
+
+```bash
+$RUN python scripts/trope_cleanup.py plan --rule genre-mood-words --except <file> --report "$R"
+```
+
 Or a list the owner wrote (the rarer words, the joined slash tropes): one trope id or exact name a line, `#` lines
 skipped. An unknown name, a name that differs only in case or punctuation, a name two tropes share, an entry listed
 twice or a trope that is not approved refuses the whole plan, naming each.
@@ -69,7 +76,8 @@ $RUN python scripts/trope_cleanup.py plan --list <file> --report "$R"
 
 It reads in one read-only transaction and writes two files: the report, and beside it the same as a table to read
 (`.md` for `.json`). It prints every trope with its links and id, `Works left with no approved trope`, and the report's
-SHA-256. A report name is never reused: a second plan to the same name refuses and leaves the first as it was.
+SHA-256. A report name is never reused: a second plan to the same name refuses and leaves the first as it was. The
+table's first line names the report's SHA-256: the owner approves that number, and it is the one the apply pins.
 
 **The owner reads the table, all of it.** Per trope: how many works link it, how many of those links have a
 justification, how many sit on works that carry the word as a genre or mood (the trope adds nothing there), and how
@@ -79,6 +87,10 @@ row hides it, and its original name is not stored). `Works left with no approved
 ## 3. Apply
 
 With the owner's go-ahead for this report's SHA-256.
+
+- **Plan again right before the apply** if days passed since the owner read it: imports add links to genre rows,
+  and the apply refuses on any change. A new plan with the same rows has another SHA-256: the owner approves that one
+  (the table shows what changed).
 
 - Take a backup and note its id (`rollback.md` section 5):
 
@@ -100,18 +112,29 @@ already rejected, a trope the rule now selects or no longer selects. Then it rem
 (one `remove` decision a trope, its reason naming the report), reads back, and writes `<report>.applied.json` with the
 backup id beside the report. Expect `APPLIED, and read back as written: N tropes removed, their links kept.`
 
-`REFUSED: the database has drifted` names what moved. Nothing was changed: make a new plan and read what is new. A
-book imported between the plan and the apply can be enough (a new link to a genre row); keep the two close.
+`--backup-id` is recorded in the applied record and printed before and after the apply; it is not checked against
+Cloud SQL. Copy it from the `gcloud` output.
+
+**On each refusal (nothing was changed in any of them):**
+
+| It says | Do |
+|---|---|
+| `another trope clean-up apply or undo is running` | Wait for it to end, then run again. |
+| `could not take the locks in time` | Run again in a quiet moment. Do not run it at the same time as the `work_rebuild` apply: the two form a deadlock pair, Postgres aborts one of them, no damage, but neither gets through. |
+| `the database has drifted from the report` | It names what moved. Plan again under a new name; the owner reads the new list and approves its SHA-256. |
+| `edited after it was written`, or the SHA-256 differs | The file is not the one approved. Plan again. |
+| `UNKNOWN: the database failed at COMMIT` | The change may or may not have landed. Run the same plan again under a new name: 0 tropes selected means it landed (write down the backup id and fingerprint the run printed; the applied record may be missing); the report's tropes selected again means it did not. |
 
 ## 4. Read back
 
 - The same plan again, with a new report name: `Tropes to remove: 0`.
-- Read-only, through the proxy (pre-approved):
+- Read-only, through the proxy (pre-approved). `<F16>` is the first 16 characters of the report's fingerprint (printed
+  by the plan and the apply, and in the report); keying on it counts this report alone, not an earlier apply cycle:
 
   ```sql
   BEGIN READ ONLY;
-  SELECT count(*) FROM tropes WHERE status = 'rejected' AND decided_by = 'owner' AND reason LIKE 'GH #377%';
-  SELECT count(*) FROM trope_decisions WHERE decision = 'remove' AND reason LIKE 'GH #377%';
+  SELECT count(*) FROM tropes WHERE status = 'rejected' AND decided_by = 'owner' AND reason LIKE '%report <F16>:%';
+  SELECT count(*) FROM trope_decisions WHERE decision = 'remove' AND reason LIKE '%report <F16>:%';
   ROLLBACK;
   ```
 
@@ -125,13 +148,17 @@ book imported between the plan and the apply can be enough (a new link to a genr
 $RUN python scripts/trope_cleanup.py undo --report "$R" --expect-report-sha256 <the SHA-256>
 ```
 
-Re-approves every trope of the report (the owner's `decide accept`), in one transaction, with every link it had. It
-refuses unless each trope is exactly as the apply left it and its last decision is this report's removal: a trope
-approved again by hand, or a link added since (a new book's fallback link to a removed genre row) refuses the whole
-undo. Then bring one back at a time:
+**The undo is the first way back.** It re-approves the report's tropes (the owner's `decide accept`), in one
+transaction, with every link they hold. Per trope it requires the same id and name, status still rejected with no
+alias, and its last decision this report's removal. Links a later import added to a removed row and a description it
+filled are printed (`changed since the apply`) and come back with the trope. A trope that fails a fact (accepted by
+hand, renamed, removed again) is left and printed under `LEFT AS THEY ARE`, and the rest are re-approved;
+`<report>.undone.json` names both. With nothing to re-approve it refuses. One trope by hand:
 
 ```bash
 $RUN python scripts/trope_vocabulary.py decide --name "<trope>" accept --reason "<why>"
 ```
 
-Anything larger: restore the backup from section 3 (`rollback.md` section 5).
+**Restoring the backup is the last resort.** It is a restore of the whole instance (`rollback.md` section 5): every
+reader's writes since the backup are lost (reads logged, To Read entries, chats, imports). Use it only for damage the
+undo cannot reach.

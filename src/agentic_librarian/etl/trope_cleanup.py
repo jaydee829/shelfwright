@@ -10,7 +10,8 @@ WHAT A PLAN SELECTS, by one of two inputs:
   (`ideas.phrases.fold`), equals a genre or a mood that ``--min-works`` (10) or more works carry in
   ``works.genres`` or ``works.moods`` (a work that carries it as both counts once). Structural only:
   ``work_tropes.justification`` is never read to select (bugs.md 2026-06-24: real scout tropes lack
-  one too). "Romance of the Three Kingdoms" is not "Romance".
+  one too). "Romance of the Three Kingdoms" is not "Romance". ``--except <file>`` (ids or exact names,
+  as a list) keeps tropes the rule selects out of it: the owner's exclusions are a file and a fresh plan.
 * ``--list <file>``: trope ids or exact names, one a line (``#`` lines and blank lines skipped), for the
   rows the owner decides one by one. An unknown name, a name that matches only in another case, a name
   that another trope shares by the folding rule, an entry listed twice, or a trope that is not approved
@@ -23,25 +24,35 @@ on works that carry its word as a genre or mood; justified on works that do not)
 
 THE GATE (CLAUDE.md rules 6 and 7). ``plan`` reads in one REPEATABLE READ, READ ONLY transaction and
 writes the JSON report (local or ``gs://``, never overwritten) with a Markdown table beside it. The
-report carries its inputs, the catalog's size, the time and a fingerprint over the inputs and every
-row, ``why`` included. ``apply --report <r> --expect-report-sha256 <sha> --backup-id <id>`` in ONE
+report carries its inputs, the catalog's size, the time, the works the plan would leave with no
+approved trope, and a fingerprint over the inputs, every row (``why`` included) and those works. The
+table's first lines name the report's SHA-256; the two are written together or not at all (a local
+report whose table failed is taken back). ``apply --report <r> --expect-report-sha256 <sha> --backup-id <id>`` in ONE
 transaction: this tool's advisory lock, the trope decision lock, writers held off ``works``,
 ``tropes`` and ``work_tropes``; then every reviewed row is made again from the database and compared
 field by field, and the rule (or the list) is run again and must select exactly the reviewed tropes.
 ANY difference refuses the whole run and is named: a trope gone, renamed, its status, alias,
 description or a link count changed, a trope already rejected (drift, not a no-op), one the rule now
-selects or no longer selects. Then each row goes through `service.remove`, which logs one decision a
+selects or no longer selects, a different set of works left with no approved trope. Then each row goes through `service.remove`, which logs one decision a
 trope; the reason names the report's fingerprint, so the undo can tell its own removals. What was
 written is read back before the commit, and an "applied" record is written beside the report.
 
-UNDO. ``undo --report <r> --expect-report-sha256 <sha>``: each trope must still be exactly as the apply
-left it (rejected, no alias, the same name, description and link counts) and its last decision must be
-this report's removal; any difference refuses. Then the owner's accept (`service.decide`) for each, in
-one transaction, and an "undone" record beside the report.
+UNDO. ``undo --report <r> --expect-report-sha256 <sha>``: structural facts decide, per trope: the same id
+and name, still rejected with no alias, and its last decision this report's removal. Links a later import
+added to a removed row, or a description it filled, are reported and re-approved with it, not refused:
+the scout lookup and the fallback writer link a removed row by its exact name. A trope that fails a
+structural fact (accepted by hand, renamed, aliased, removed again) is left and listed, and the rest are
+re-approved in one transaction; the "undone" record names both, so it says exactly what this undo did.
+With nothing to re-approve the undo refuses.
+
+An error at COMMIT leaves the state unknown: the tool says so (exit 2) and that a fresh plan tells
+(0 tropes selected: it landed). The backup id and the fingerprint are printed before the apply starts
+and again after it, so they are on screen if the record cannot be written.
 
 The backup id. Every house runbook takes an on-demand backup before an apply that changes production
 data; the house tools check only the report's SHA-256. This tool also refuses to apply without
-``--backup-id`` and writes it into the applied record, so the record says where to go back to.
+``--backup-id`` and writes it into the applied record, so the record says where to go back to. It is
+recorded, not checked against Cloud SQL.
 
 SCHEMA (rule 11). This branch alters no model: the tool runs at head and is no migration gate, so
 there is no earlier schema it must tolerate. Every statement names its columns.
@@ -60,6 +71,7 @@ import json
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, fields
 from datetime import UTC, datetime
 from pathlib import Path
@@ -221,15 +233,19 @@ class Plan:
     left_without_trope: tuple[str, ...] = ()
 
 
-def genre_mood_inputs(min_works: int = DEFAULT_MIN_WORKS) -> dict[str, Any]:
-    """The genre-and-mood rule's inputs.
+def genre_mood_inputs(min_works: int = DEFAULT_MIN_WORKS, exceptions: Sequence[str] = ()) -> dict[str, Any]:
+    """The genre-and-mood rule's inputs: its threshold, and the trope ids or exact names the owner keeps
+    out of it (``--except``), as written.
 
     Raises:
         PlanError: The threshold is below 1.
     """
     if isinstance(min_works, bool) or not isinstance(min_works, int) or min_works < 1:
         raise PlanError(f"--min-works must be a whole number of at least 1, not {min_works!r}")
-    return {"rule": GENRE_MOOD_RULE, "min_works": min_works}
+    inputs: dict[str, Any] = {"rule": GENRE_MOOD_RULE, "min_works": min_works}
+    if exceptions:
+        inputs["except"] = list(exceptions)
+    return inputs
 
 
 def list_inputs(entries: Sequence[str]) -> dict[str, Any]:
@@ -263,17 +279,31 @@ def _select_rule(catalog: Catalog, inputs: Mapping[str, Any]) -> dict[UUID, dict
         count = counts.get(word)
         if trope.status == service.APPROVED and count and count.works_with_the_word >= inputs["min_works"]:
             chosen[trope.id] = {"word": word, **asdict(count)}
+    if "except" in inputs:
+        kept, problems = _resolve(catalog, inputs["except"] or ())
+        problems += [
+            f"except entry {entry!r}: {catalog.tropes[trope_id].name!r} is not selected by the rule"
+            for trope_id, entry in kept.items()
+            if trope_id not in chosen
+        ]
+        if not inputs["except"]:
+            problems.append("the --except file names no trope")
+        if problems:
+            raise PlanError("the exceptions cannot be planned; nothing was planned:\n  " + "\n  ".join(problems))
+        for trope_id in kept:
+            del chosen[trope_id]
     return chosen
 
 
-def _select_list(catalog: Catalog, entries: Sequence[str]) -> dict[UUID, dict[str, Any]]:
-    if not entries:
-        raise PlanError("the list names no trope")
+def _resolve(catalog: Catalog, entries: Sequence[str]) -> tuple[dict[UUID, str], list[str]]:
+    """Trope ids or exact names to tropes, by id: (resolved, what does not resolve). An unknown id or name, a
+    name that differs only in case or punctuation, a name another trope shares by the folding rule and an
+    entry listed twice do not resolve."""
     by_name = {trope.name: trope for trope in catalog.tropes.values()}
     by_fold: dict[str, list[TropeFacts]] = defaultdict(list)
     for trope in catalog.tropes.values():
         by_fold[fold(trope.name)].append(trope)
-    chosen: dict[UUID, dict[str, Any]] = {}
+    resolved: dict[UUID, str] = {}
     problems: list[str] = []
     for number, entry in enumerate(entries, start=1):
         trope: TropeFacts | None = None
@@ -300,13 +330,24 @@ def _select_list(catalog: Catalog, entries: Sequence[str]) -> dict[UUID, dict[st
                 listed = "; ".join(f"{t.name!r} ({t.id})" for t in near)
                 problems.append(f"entry {number}: {entry!r} is ambiguous, more than one trope folds to it: {listed}")
                 continue
-        if trope.id in chosen:
+        if trope.id in resolved:
             problems.append(f"entry {number}: {trope.name!r} ({trope.id}) is listed twice")
             continue
+        resolved[trope.id] = entry
+    return resolved, problems
+
+
+def _select_list(catalog: Catalog, entries: Sequence[str]) -> dict[UUID, dict[str, Any]]:
+    if not entries:
+        raise PlanError("the list names no trope")
+    resolved, problems = _resolve(catalog, entries)
+    chosen: dict[UUID, dict[str, Any]] = {}
+    for trope_id, entry in resolved.items():
+        trope = catalog.tropes[trope_id]
         if trope.status != service.APPROVED:
-            problems.append(f"entry {number}: {trope.name!r} is {trope.status}; only an approved trope can be removed")
+            problems.append(f"entry {entry!r}: {trope.name!r} is {trope.status}; only an approved trope can be removed")
             continue
-        chosen[trope.id] = {"entry": entry}
+        chosen[trope_id] = {"entry": entry}
     if problems:
         raise PlanError("the list cannot be planned; nothing was planned:\n  " + "\n  ".join(problems))
     return chosen
@@ -381,13 +422,6 @@ def make_plan(catalog: Catalog, inputs: Mapping[str, Any]) -> Plan:
             f"{', '.join(bare)}. Remove them by hand (`trope_vocabulary.py remove`) or leave them out."
         )
     approved = {t.id for t in catalog.tropes.values() if t.status == service.APPROVED}
-    kept = approved - set(chosen)
-    before, after = set(), set()
-    for trope_id, work_id, _justified in catalog.links:
-        if trope_id in approved:
-            before.add(work_id)
-        if trope_id in kept:
-            after.add(work_id)
     return Plan(
         dict(inputs),
         rows,
@@ -397,8 +431,21 @@ def make_plan(catalog: Catalog, inputs: Mapping[str, Any]) -> Plan:
             "approved_tropes": len(approved),
             "links": len(catalog.links),
         },
-        tuple(sorted(str(work_id) for work_id in before - after)),
+        works_left_without(catalog, chosen),
     )
+
+
+def works_left_without(catalog: Catalog, removed: Iterable[UUID]) -> tuple[str, ...]:
+    """The works that link an approved trope now and would link none once ``removed`` are removed."""
+    approved = {t.id for t in catalog.tropes.values() if t.status == service.APPROVED}
+    kept = approved - set(removed)
+    before, after = set(), set()
+    for trope_id, work_id, _justified in catalog.links:
+        if trope_id in approved:
+            before.add(work_id)
+        if trope_id in kept:
+            after.add(work_id)
+    return tuple(sorted(str(work_id) for work_id in before - after))
 
 
 # --- drift ----------------------------------------------------------------------------------------------
@@ -447,7 +494,7 @@ def check_apply(report: Report, catalog: Catalog) -> list[Row]:
     try:
         fresh = set(select_tropes(catalog, report.inputs))
     except PlanError as error:
-        lines.append(f"the list no longer resolves: {error}")
+        lines.append(f"the inputs no longer resolve: {error}")
     else:
         reviewed = {UUID(row.trope_id) for row in report.rows}
         for trope_id in sorted(fresh - reviewed, key=str):
@@ -455,12 +502,39 @@ def check_apply(report: Report, catalog: Catalog) -> list[Row]:
         for trope_id in sorted(reviewed - fresh, key=str):
             name = catalog.tropes[trope_id].name if trope_id in catalog.tropes else "?"
             lines.append(f"in the report, no longer selected: {name!r} ({trope_id})")
+    left = works_left_without(catalog, [UUID(row.trope_id) for row in report.rows])
+    if left != report.left_without_trope:
+        lines.append(
+            f"works left with no approved trope: {len(report.left_without_trope)} in the report, {len(left)} now "
+            f"(now: {', '.join(left) or 'none'})"
+        )
     _refuse(lines)
     return list(report.rows)
 
 
-def check_undo(report: Report, catalog: Catalog, last: Mapping[UUID, tuple[str, str, str]]) -> list[Row]:
-    """The rows an undo re-approves, when each trope is exactly as this report's apply left it.
+@dataclass(frozen=True)
+class UndoPlan:
+    """What an undo does.
+
+    Attributes:
+        rows: The tropes it re-approves: each still as this report's apply left it in its structure.
+        left: (row, why) of the tropes it leaves as they are.
+        grown: Per re-approved trope, what changed since the apply that does not hold it back (links a later
+            import added to the removed row, a description it filled).
+    """
+
+    rows: list[Row]
+    left: list[tuple[Row, str]]
+    grown: list[str]
+
+
+def check_undo(report: Report, catalog: Catalog, last: Mapping[UUID, tuple[str, str, str]]) -> UndoPlan:
+    """Which tropes an undo re-approves. Structural facts only decide: the same id and name, status still
+    rejected with no alias, and the trope's last decision this report's removal. Links added to a removed row
+    since the apply, or a description filled, are reported (`UndoPlan.grown`), not refused: the scout lookup and
+    the fallback writer still link a removed row by its exact name, and a re-approved trope holding those links
+    is what it would hold had it stayed approved. A trope that fails a structural fact is left as it is and
+    listed; the rest are re-approved.
 
     Args:
         report: The applied report.
@@ -468,19 +542,40 @@ def check_undo(report: Report, catalog: Catalog, last: Mapping[UUID, tuple[str, 
         last: Each trope's last logged decision: (decision, decided_by, reason).
 
     Raises:
-        DriftError: A trope differs from what the apply left, or its last decision is not this report's
-            removal.
+        RepairRefusedError: Not one trope can be re-approved. Nothing was changed.
     """
     counts = _link_counts(catalog)
     reason = removal_reason(report)
-    lines = []
+    plan = UndoPlan([], [], [])
     for row in report.rows:
-        left = Row(**{**row.facts(), "status": service.REJECTED, "alias_to": None}, why=row.why)
-        lines += _differences(left, build_row(catalog, UUID(row.trope_id), row.why, counts))
-        if last.get(UUID(row.trope_id)) != (service.REMOVE, service.OWNER, reason):
-            lines.append(f"{row.name!r} ({row.trope_id}): its last decision is not this report's removal")
-    _refuse(lines)
-    return list(report.rows)
+        trope_id = UUID(row.trope_id)
+        now = build_row(catalog, trope_id, row.why, counts)
+        decided = last.get(trope_id)
+        if now is None:
+            plan.left.append((row, "no longer exists"))
+        elif now.name != row.name:
+            plan.left.append((row, f"renamed to {now.name!r}"))
+        elif decided != (service.REMOVE, service.OWNER, reason):
+            what = "none" if decided is None else f"{decided[0]} by {decided[1]}"
+            plan.left.append((row, f"its last decision is not this report's removal (it is: {what})"))
+        elif now.status != service.REJECTED or now.alias_to is not None:
+            plan.left.append((row, f"is {now.status} with alias {now.alias_to} since the apply"))
+        else:
+            plan.rows.append(row)
+            was, is_ = row.facts(), now.facts()
+            changed = [
+                f"{name}: {was[name]!r} -> {is_[name]!r}"
+                for name in was
+                if name not in ("status", "alias_to") and was[name] != is_[name]
+            ]
+            if changed:
+                plan.grown.append(f"{row.name!r} ({row.trope_id}): {'; '.join(changed)}")
+    if not plan.rows:
+        lines = [f"{row.name!r} ({row.trope_id}): {why}" for row, why in plan.left]
+        raise RepairRefusedError(
+            "no trope of the report can be re-approved; nothing was changed:\n  " + "\n  ".join(lines)
+        )
+    return plan
 
 
 def removal_reason(report: Report) -> str:
@@ -508,14 +603,20 @@ class Report:
     inputs: dict[str, Any]
     rows: tuple[Row, ...]
     fingerprint: str
+    left_without_trope: tuple[str, ...] = ()
 
 
-def fingerprint(inputs: Mapping[str, Any], rows: Iterable[Row]) -> str:
-    """SHA-256 over the inputs and every row, ``why`` included, in a canonical form."""
+def fingerprint(inputs: Mapping[str, Any], rows: Iterable[Row], left_without_trope: Iterable[str] = ()) -> str:
+    """SHA-256 over the inputs, every row (``why`` included) and the works the plan leaves with no approved
+    trope, in a canonical form."""
     import hashlib
 
     canonical = json.dumps(
-        {"inputs": inputs, "rows": [row.to_json() for row in _sorted(rows)]},
+        {
+            "inputs": inputs,
+            "rows": [row.to_json() for row in _sorted(rows)],
+            "works_left_without_an_approved_trope": sorted(left_without_trope),
+        },
         separators=(",", ":"),
         sort_keys=True,
         ensure_ascii=False,
@@ -548,7 +649,7 @@ def serialize_report(plan: Plan, *, generated_at: str, database: str) -> str:
         "summary": _summary(plan),
         "operations": OPERATIONS,
         "works_left_without_an_approved_trope": list(plan.left_without_trope),
-        "fingerprint": fingerprint(plan.inputs, plan.rows),
+        "fingerprint": fingerprint(plan.inputs, plan.rows, plan.left_without_trope),
         "rows": [row.to_json() for row in plan.rows],
     }
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
@@ -577,30 +678,44 @@ def parse_report(report_text: str) -> Report:
         ("rows", list),
         ("summary", dict),
         ("fingerprint", str),
+        ("works_left_without_an_approved_trope", list),
     ):
         if not isinstance(payload.get(name), allowed):
             raise ReportError(f"the report has no valid '{name}'")
     rows = [Row.from_json(item) for item in payload["rows"]]
     if len({row.trope_id for row in rows}) != len(rows):
         raise ReportError("a trope is listed more than once")
-    if payload["fingerprint"] != fingerprint(payload["inputs"], rows):
+    left = payload["works_left_without_an_approved_trope"]
+    if not all(isinstance(work_id, str) for work_id in left):
+        raise ReportError("the report's 'works_left_without_an_approved_trope' is malformed")
+    if payload["fingerprint"] != fingerprint(payload["inputs"], rows, left):
         raise ReportError(
-            "the rows or inputs do not match the report's own fingerprint: the report was edited after it was "
+            "the rows, inputs or works left bare do not match the report's own fingerprint: the report was edited after it was "
             "written. Run a new plan and review that report."
         )
     if payload["summary"].get("operations") != len(rows):
         raise ReportError(f"summary.operations is {payload['summary'].get('operations')!r}, not {len(rows)}")
-    return Report(payload["generated_at"], payload["database"], payload["inputs"], tuple(rows), payload["fingerprint"])
+    return Report(
+        payload["generated_at"],
+        payload["database"],
+        payload["inputs"],
+        tuple(rows),
+        payload["fingerprint"],
+        tuple(sorted(left)),
+    )
 
 
 def _cell(value: object) -> str:
     return " ".join(str(value).replace("\\", "\\\\").replace("|", r"\|").split())
 
 
-def reading_list(plan: Plan, *, generated_at: str, database: str) -> str:
-    """The same rows for a person to read: one line a trope."""
+def reading_list(plan: Plan, *, generated_at: str, database: str, report_sha256: str = "") -> str:
+    """The same rows for a person to read: one line a trope. Its first lines name the SHA-256 of the report
+    it was written with, which is what an apply pins."""
     if plan.inputs["rule"] == GENRE_MOOD_RULE:
         rule = f"the trope's name is a genre or mood on {plan.inputs['min_works']} or more works"
+        if plan.inputs.get("except"):
+            rule += f", less the owner's {len(plan.inputs['except'])} exceptions"
     else:
         rule = f"the owner's list of {len(plan.inputs['entries'])} entries"
     summary = _summary(plan)
@@ -617,6 +732,8 @@ def reading_list(plan: Plan, *, generated_at: str, database: str) -> str:
     )
     lines = [
         "# Tropes to take out of use (GH #377)",
+        "",
+        f"Report SHA-256: `{report_sha256}` (the JSON beside this table; an apply pins it).",
         "",
         f"Plan of {generated_at} against `{database}`. Nothing was changed.",
         "",
@@ -668,11 +785,28 @@ def write_plan(plan: Plan, where: str, *, generated_at: str, database: str) -> b
     _refuse_taken(where)
     _refuse_taken(readable)
     data = serialize_report(plan, generated_at=generated_at, database=database).encode("utf-8")
+    table = reading_list(
+        plan, generated_at=generated_at, database=database, report_sha256=report_store.sha256(data)
+    ).encode("utf-8")
     try:
         report_store.create(where, data)
-        report_store.create(readable, reading_list(plan, generated_at=generated_at, database=database).encode())
     except report_store.ReportStoreError as error:
         raise RepairRefusedError(str(error)) from error
+    try:
+        report_store.create(readable, table)
+    except report_store.ReportStoreError as error:
+        # The two fail together: a report without its table is not one the owner read. A local report is
+        # this run's own file (created exclusively) and is taken back; Cloud Storage has no delete here.
+        target = report_store.parse_location(where)
+        if isinstance(target, Path):
+            target.unlink(missing_ok=True)
+            raise RepairRefusedError(
+                f"the table could not be written, so the report was taken back: {error}"
+            ) from error
+        raise RepairRefusedError(
+            f"the table could not be written: {error}. The report at {where} has no table: do not approve it; "
+            "plan again under a new name."
+        ) from error
     return data
 
 
@@ -767,11 +901,12 @@ def apply_report(session: Session, report: Report) -> list[service.DecisionResul
     return results
 
 
-def apply_undo(session: Session, report: Report) -> list[service.DecisionResult]:
-    """Re-approve exactly what this report's apply removed, or refuse. The caller commits on return.
+def apply_undo(session: Session, report: Report) -> UndoPlan:
+    """Re-approve what this report's apply removed and is still as it left it (`check_undo`). The caller
+    commits on return.
 
     Raises:
-        RepairRefusedError: As `apply_report`; drift is measured against what the apply left.
+        RepairRefusedError: As `apply_report`, or not one trope can be re-approved. Nothing was changed.
     """
     _take_locks(session)
     catalog = load_catalog(session)
@@ -780,18 +915,15 @@ def apply_undo(session: Session, report: Report) -> list[service.DecisionResult]
         trope_id: (decision, decided_by, reason)
         for trope_id, decision, decided_by, reason in session.execute(last_decisions_select(ids))
     }
-    rows = check_undo(report, catalog, last)
+    plan = check_undo(report, catalog, last)
     reason = undo_reason(report)
-    results = []
     try:
-        for row in rows:
-            results.append(
-                service.decide(session, UUID(row.trope_id), service.ACCEPT, decided_by=service.OWNER, reason=reason)
-            )
+        for row in plan.rows:
+            service.decide(session, UUID(row.trope_id), service.ACCEPT, decided_by=service.OWNER, reason=reason)
     except service.DecisionError as error:
         raise RepairRefusedError(f"the re-approval was refused; nothing was changed: {error}") from error
-    _read_back(session, rows, service.APPROVED, catalog)
-    return results
+    _read_back(session, plan.rows, service.APPROVED, catalog)
+    return plan
 
 
 # --- CLI ------------------------------------------------------------------------------------------------
@@ -799,9 +931,12 @@ def apply_undo(session: Session, report: Report) -> list[service.DecisionResult]
 
 def _plan(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     if args.list:
+        if args.exceptions:
+            raise RepairRefusedError("--except goes with --rule; a --list names its tropes itself")
         inputs = list_inputs(parse_list(read_text(args.list, "list file")))
     else:
-        inputs = genre_mood_inputs(args.min_works)
+        exceptions = parse_list(read_text(args.exceptions, "exceptions file")) if args.exceptions else ()
+        inputs = genre_mood_inputs(args.min_works, exceptions)
     where = location(args.report)
     _refuse_taken(where)
     _refuse_taken(_beside(where, ".md"))
@@ -823,6 +958,7 @@ def _plan(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     for row in plan.rows:
         print(f"  {row.name!r}  links {row.links}  justified {row.justified_links}  {row.trope_id}")
     print(f"Works left with no approved trope: {summary['works_left_without_an_approved_trope']}")
+    print(f"Fingerprint: {fingerprint(plan.inputs, plan.rows, plan.left_without_trope)}")
     print(f"Report written to: {where}")
     print(f"The same as a table to read: {_beside(where, '.md')}")
     print(f"Report SHA-256: {report_store.sha256(data)}")
@@ -864,13 +1000,41 @@ def _record(where: str, payload: Mapping[str, Any]) -> None:
     print(f"Record written to: {where}")
 
 
+class CommitUnknownError(Exception):
+    """The database failed at COMMIT: the change may or may not have landed."""
+
+
+@contextmanager
+def _committing(db_manager: DatabaseManager, what: str):
+    """A session that commits on leaving; an error at the COMMIT itself is `CommitUnknownError`."""
+    reached = False
+    try:
+        with db_manager.get_session() as session:
+            yield session
+            reached = True
+    except DBAPIError as error:
+        if reached:
+            raise CommitUnknownError(
+                f"the database failed at COMMIT, so the state is unknown: {error.orig}. Run `plan` again with the "
+                f"same inputs: 0 tropes selected means the {what} landed; the report's tropes selected again means "
+                "it did not."
+            ) from error
+        raise
+
+
 def _apply(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     report, sha = _reviewed(db_manager, args)
     record = _beside(location(args.report), ".applied.json")
     _refuse_taken(record)
-    with db_manager.get_session() as session:
+    backup = args.backup_id.strip()
+    # Said before anything is written, so the backup is on the operator's screen whatever happens next.
+    print(f"Backup id: {backup}")
+    print(f"Fingerprint: {report.fingerprint}")
+    with _committing(db_manager, "apply") as session:
         results = apply_report(session, report)
     print(f"APPLIED, and read back as written: {len(results)} tropes removed, their links kept.")
+    print(f"Backup id: {backup}")
+    print(f"Fingerprint: {report.fingerprint}")
     _record(
         record,
         {
@@ -878,7 +1042,7 @@ def _apply(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
             "applied": True,
             "report_sha256": sha,
             "fingerprint": report.fingerprint,
-            "backup_id": args.backup_id.strip(),
+            "backup_id": backup,
             "database": report.database,
             "applied_at": datetime.now(UTC).isoformat(),
             "reason": removal_reason(report),
@@ -891,9 +1055,16 @@ def _undo(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     report, sha = _reviewed(db_manager, args)
     record = _beside(location(args.report), ".undone.json")
     _refuse_taken(record)
-    with db_manager.get_session() as session:
-        results = apply_undo(session, report)
-    print(f"UNDONE: {len(results)} tropes approved again, with their links.")
+    print(f"Fingerprint: {report.fingerprint}")
+    with _committing(db_manager, "undo") as session:
+        plan = apply_undo(session, report)
+    print(f"UNDONE: {len(plan.rows)} tropes approved again, with their links.")
+    for line in plan.grown:
+        print(f"  changed since the apply (approved with it): {line}")
+    if plan.left:
+        print(f"LEFT AS THEY ARE: {len(plan.left)} tropes of the report:")
+    for row, why in plan.left:
+        print(f"  {row.name!r} ({row.trope_id}): {why}")
     _record(
         record,
         {
@@ -903,7 +1074,10 @@ def _undo(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
             "fingerprint": report.fingerprint,
             "database": report.database,
             "undone_at": datetime.now(UTC).isoformat(),
-            "tropes": [{"trope_id": row.trope_id, "name": row.name} for row in report.rows],
+            "reason": undo_reason(report),
+            "tropes": [{"trope_id": row.trope_id, "name": row.name} for row in plan.rows],
+            "changed_since_the_apply": list(plan.grown),
+            "left": [{"trope_id": row.trope_id, "name": row.name, "why": why} for row, why in plan.left],
         },
     )
 
@@ -917,6 +1091,11 @@ def build_parser() -> argparse.ArgumentParser:
     source.add_argument("--rule", choices=sorted(RULE_CHOICES), help="select by a named rule")
     source.add_argument("--list", help="a file (local or gs://) of trope ids or exact names, one a line")
     plan.add_argument("--min-works", type=int, default=DEFAULT_MIN_WORKS, help="genre-mood-words: the threshold")
+    plan.add_argument(
+        "--except",
+        dest="exceptions",
+        help="with --rule: a file of trope ids or exact names the rule selects and the owner keeps",
+    )
     plan.add_argument("--report", required=True, help="the report to create (never overwritten); .md beside it")
     for name, what in (("apply", "remove exactly the tropes in --report"), ("undo", "re-approve them")):
         sub = commands.add_parser(name, help=what)
@@ -939,7 +1118,8 @@ def main(argv: Sequence[str] | None = None, *, db_manager: DatabaseManager | Non
     """Operator entry point.
 
     Returns:
-        0 when the run did what was asked, 1 when it refused (nothing was changed).
+        0 when the run did what was asked, 1 when it refused (nothing was changed), 2 when the database
+        failed at COMMIT (the state is unknown).
     """
     args = build_parser().parse_args(argv)
     db_manager = db_manager or DatabaseManager()
@@ -956,6 +1136,9 @@ def main(argv: Sequence[str] | None = None, *, db_manager: DatabaseManager | Non
     except RepairRefusedError as refusal:
         print(f"REFUSED: {refusal}")
         return 1
+    except CommitUnknownError as unknown:
+        print(f"UNKNOWN: {unknown}")
+        return 2
     except DBAPIError as error:
         print(f"REFUSED: the database rejected the run and it was rolled back; nothing was changed: {error.orig}")
         return 1

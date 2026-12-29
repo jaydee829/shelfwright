@@ -220,8 +220,9 @@ def screen(context: Context) -> Screened | None:
     matches = spelling_matches(context.name, context.approved_names)
     if len(matches) == 1:
         return Screened(SPELLING, service.ALIAS, SPELLING_REASON, matches[0])
+    # An empty key (a name of no ASCII letters) would equal every other empty key.
     key = loose_key(context.name)
-    if removed := next((name for name in context.removed_names if loose_key(name) == key), None):
+    if key and (removed := next((name for name in context.removed_names if loose_key(name) == key), None)):
         return Screened(REMOVED, service.REJECT, REMOVED_REASON.format(name=removed[:200]))
     if context.fallback_works:
         return Screened(FALLBACK, service.ACCEPT, FALLBACK_REASON.format(works=context.fallback_works))

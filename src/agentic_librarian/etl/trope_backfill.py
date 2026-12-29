@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from agentic_librarian.db.models import Trope, Work, WorkTrope
 from agentic_librarian.etl.tag_cleaning import _normalize, clean_trope_name
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
-from agentic_librarian.trope_vocab.service import cleanup_held_trope_ids
+from agentic_librarian.trope_vocab.service import cleanup_held_trope_ids, removed_trope_ids
 
 logger = logging.getLogger(__name__)
 
@@ -202,10 +202,12 @@ def plan_fallback_prune(session: Session) -> list[FallbackPrune]:
     real tropes with fallbacks. We match by name/genre membership instead, via the shared
     is_fallback_trope_name predicate (GH #111). Read-only.
 
-    A held trope's link (`cleanup_held_trope_ids`: not approved, or in the decisions log) is never
-    pruned: a removed trope keeps its links so that re-approving it brings them back (GH #377). It
-    still counts as the work's own trope where the predicate says it is one."""
-    held = cleanup_held_trope_ids(session)
+    The link of a trope that is rejected with no alias (`removed_trope_ids`) is never pruned: a
+    removed trope keeps its links so that re-approving it brings them back (GH #377). Only those:
+    an approved trope with a decision row (the discriminator accepts genre-named proposals) is
+    pruned as before; the decisions log protects trope ROWS from deletion, not their links. A
+    removed trope still counts as the work's own trope where the predicate says it is one."""
+    held = removed_trope_ids(session)
     rows = (
         session.query(WorkTrope.work_id, WorkTrope.trope_id, Trope.name, Work.title, Work.genres, Work.moods)
         .join(Trope, Trope.id == WorkTrope.trope_id)
