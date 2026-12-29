@@ -201,3 +201,15 @@ def test_a_catalog_without_a_story_element_is_no_answer(database) -> None:
     database.rows = [[], [], [], 0]
 
     assert names.for_turn() is NO_NAMES
+
+
+def test_names_that_were_put_in_place_are_what_the_next_turns_get(monkeypatch) -> None:
+    """The eval loads a run's names once, strictly, and every turn of the run has to go by them."""
+    monkeypatch.setattr(names, "load_from_database", lambda: pytest.fail("they were loaded again"))
+    names._CACHE.reset()
+    mine = names.CatalogNames({"The Heist": UUID(int=1)}, {"The Heist": 3}, {}, {}, 9)
+
+    names.install(mine)
+
+    assert names.for_turn() is mine and names.for_turn() is mine
+    names._CACHE.reset()

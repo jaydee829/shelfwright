@@ -16,7 +16,9 @@ an original is made in its copy too (``test_chat_prompt_files.py``).
 And with ``CHAT_IDEAS`` on (GH #347, ADR-124) the Librarian is given ``librarian_ideas``: ``librarian``
 without the steps that code has taken over, and with how to use ``find_books``. The two helpers behind that
 tool have ``analyst_ideas`` and ``explorer_ideas``, which are not rendered here (``ideas/analyst.py``,
-``ideas/web.py``).
+``ideas/web.py``). With ``CHAT_CYCLE_CRITIC`` on as well (GH #360, ADR-130) the Librarian's text is
+``librarian_ideas_critic``, a copy without the checking that the Critic then does, and the Critic behind the tool has
+``critic_ideas`` (``ideas/critic.py``).
 
 The Librarian is ONE file for both backends. Its text is the ADK (web chat) instruction; the
 few words that name the specialists are placeholders, filled with ``LIBRARIAN_TERMS[backend]``:
@@ -158,8 +160,23 @@ def analyst_instruction(
     return render_chat_prompt("analyst_profile" if reader_profile else "analyst", vocabulary=vocabulary)
 
 
+def analyst_ideas_instruction(trope_names: Sequence[str], version: int | None = None) -> str:
+    """The instruction of the Analyst that thinks up ideas (``CHAT_IDEAS``, GH #347).
+
+    Args:
+        trope_names: The catalog's trope names it may copy (``ideas.names.CatalogNames.listed``).
+        version: A specific version of the prompt file; None is the current one.
+    """
+    return CHAT_PROMPTS.load("analyst_ideas", version).render(trope_names="\n".join(trope_names))
+
+
 def render_librarian(
-    backend: Backend, version: int | None = None, *, genre_search: bool = False, ideas: bool = False
+    backend: Backend,
+    version: int | None = None,
+    *,
+    genre_search: bool = False,
+    ideas: bool = False,
+    cycle_critic: bool = False,
 ) -> str:
     """The Librarian's instruction in one backend's terms.
 
@@ -168,6 +185,8 @@ def render_librarian(
         version: A specific version of the file; None is current.
         genre_search: Render ``librarian_genres`` (``CHAT_GENRE_SEARCH`` on), not ``librarian``.
         ideas: Render ``librarian_ideas`` (``CHAT_IDEAS`` on), whatever ``genre_search`` says.
+        cycle_critic: With ``ideas``, render ``librarian_ideas_critic`` (``CHAT_CYCLE_CRITIC`` on). Without them it
+            counts for nothing, as the switch does.
 
     Raises:
         ValueError: An unknown backend.
@@ -176,7 +195,7 @@ def render_librarian(
         raise ValueError(f"no Librarian terms for backend {backend!r}; known: {sorted(LIBRARIAN_TERMS)}")
     terms = LIBRARIAN_TERMS[backend]
     if ideas:
-        prompt = CHAT_PROMPTS.load("librarian_ideas", version)
+        prompt = CHAT_PROMPTS.load("librarian_ideas_critic" if cycle_critic else "librarian_ideas", version)
         # It names no Analyst, and a prompt refuses a value it has no place for.
         return prompt.render(**{term: terms[term] for term in prompt.placeholders()})
     name = "librarian_genres" if genre_search else "librarian"
@@ -201,7 +220,9 @@ class PromptVersion:
 
 
 def chat_prompt_versions(
-    vocabulary: Vocabulary = SEED_VOCABULARY, genre_tags: Sequence[str] = SEED_GENRES
+    vocabulary: Vocabulary = SEED_VOCABULARY,
+    genre_tags: Sequence[str] = SEED_GENRES,
+    trope_names: Sequence[str] | None = None,
 ) -> dict[str, PromptVersion]:
     """The current chat prompts as the web chat renders them, for a tool to record.
 
@@ -211,11 +232,15 @@ def chat_prompt_versions(
             the database the run reads; the seed is right only while the database holds it.
         genre_tags: The genres the text of an Analyst that names genres lists. The same holds:
             the web chat renders the database's (agents/genre_list).
+        trope_names: The catalog's trope names, which the text of the Analyst that thinks up ideas lists
+            (``ideas.names.CatalogNames.listed``). Given, the five texts of the search by way of ideas are listed as well
+            (GH #347, GH #360). None: they are not, since that Analyst has no text without the names.
 
     Keys: ``analyst``, ``analyst_profile``, ``explorer``, ``critic``, ``critic_verdict`` and
     ``librarian`` (the ADK rendering); then ``analyst_profile_genres``, ``critic_genres`` and
     ``librarian_genres``, which take the places of ``analyst_profile``, ``critic`` and
-    ``librarian`` when ``CHAT_GENRE_SEARCH`` is on as well. The one-shot pipeline's Critic sends ``critic`` followed
+    ``librarian`` when ``CHAT_GENRE_SEARCH`` is on as well. With ``trope_names`` also ``librarian_ideas``,
+    ``librarian_ideas_critic``, ``analyst_ideas``, ``explorer_ideas`` and ``critic_ideas``. The one-shot pipeline's Critic sends ``critic`` followed
     by ``critic_verdict``. Both Analyst texts are always listed, whichever the Analyst is
     given: ``analyst_profile`` when ``CHAT_READER_PROFILE`` is on, ``analyst`` otherwise. This
     record does not say which. An eval run records the switch only when its configuration's
@@ -233,6 +258,14 @@ def chat_prompt_versions(
         "critic_genres": render_chat_prompt("critic_genres"),
         "librarian_genres": render_librarian("adk", genre_search=True),
     }
+    if trope_names is not None:
+        texts |= {
+            "librarian_ideas": render_librarian("adk", ideas=True),
+            "librarian_ideas_critic": render_librarian("adk", ideas=True, cycle_critic=True),
+            "analyst_ideas": analyst_ideas_instruction(trope_names),
+            "explorer_ideas": CHAT_PROMPTS.load("explorer_ideas").render(),
+            "critic_ideas": CHAT_PROMPTS.load("critic_ideas").render(),
+        }
     return {
         name: PromptVersion(
             name=name,
@@ -267,3 +300,5 @@ CRITIC_GENRES_INSTRUCTION = render_chat_prompt("critic_genres")
 ADK_LIBRARIAN_GENRES_INSTRUCTION = render_librarian("adk", genre_search=True)
 # What the Librarian is given with CHAT_IDEAS on (GH #347).
 ADK_LIBRARIAN_IDEAS_INSTRUCTION = render_librarian("adk", ideas=True)
+# And with CHAT_CYCLE_CRITIC on as well (GH #360).
+ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION = render_librarian("adk", ideas=True, cycle_critic=True)

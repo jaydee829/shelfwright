@@ -32,6 +32,7 @@ class Record:
         late: The parts that did not answer in time.
         failed: The parts that broke off.
         books: How many were handed over, in reserve, from the web alone, new to the catalog, read before.
+        critic: What the Critic did (`critic.counts`). Empty, and then not in the line, when it is no step of the search.
         reader_left: Whether the turn ended before the search did. What is late then was not slow.
     """
 
@@ -42,6 +43,7 @@ class Record:
     late: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     books: dict[str, int] = field(default_factory=dict)
+    critic: dict[str, Any] = field(default_factory=dict)
     reader_left: bool = False
     _started: float = field(default_factory=time.monotonic)
 
@@ -64,6 +66,7 @@ class Record:
             "failed": self.failed,
             "books": self.books,
             "reader_left": self.reader_left,
+            **({"critic": self.critic} if self.critic else {}),
         }
 
 

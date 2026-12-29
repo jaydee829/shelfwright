@@ -1,0 +1,66 @@
+"""A reply without the web links a model writes from memory (`chat/reply_text.py`)."""
+
+from __future__ import annotations
+
+import time
+from uuid import uuid4
+
+import pytest
+
+from agentic_librarian.chat import transcript
+from agentic_librarian.chat.reply_text import without_links
+from agentic_librarian.core.user_context import as_user
+from test.unit.test_chat_turn import _USER, _Conv, _run, store  # noqa: F401 - `store` is a fixture
+
+_OUR_ID = "34f37bf7-fa89-4efb-9bdb-d3d3af5e02e2"
+
+
+@pytest.mark.parametrize(
+    ("reply", "shown"),
+    [
+        (f"1. **[New]** [Shorefall](https://openlibrary.org/works/OL{_OUR_ID}) by R. J. Bennett", "1. **[New]** Shorefall by R. J. Bennett"),
+        ("* **[Shorefall](https://app.thestorygraph.com/books/1)** is next", "* **Shorefall** is next"),
+        ("[Fourth Wing (The Empyrean, #1)](https://example.org/a)", "Fourth Wing (The Empyrean, #1)"),
+        # an address with brackets of its own, as Wikipedia has them
+        ("see [Origin](https://en.wikipedia.org/wiki/Origin_(Brown_novel)), then", "see Origin, then"),
+        ("[*Circe*](http://a.org) and [Emma](https://b.org 'Emma')", "*Circe* and Emma"),
+        ("[[New] Circe](https://a.org)", "[New] Circe"),
+        ("**[New]** *Circe* (a retelling)", "**[New]** *Circe* (a retelling)"),
+        ("[Re-read: last read 2022] (worth it)", "[Re-read: last read 2022] (worth it)"),
+        ("the address is https://shelfwright.app", "the address is https://shelfwright.app"),
+        ("[a note](see below)", "[a note](see below)"),
+        ("", ""),
+    ],
+)  # fmt: skip
+def test_a_link_leaves_its_words_and_nothing_else_changes(reply: str, shown: str) -> None:
+    assert without_links(reply) == shown
+
+
+@pytest.mark.parametrize(
+    "text", ["[" * 20000, "[a](https://" * 5000, "[a](https://b.org/" + "(" * 20000, "[[a]" * 8000]
+)
+def test_a_long_odd_reply_is_cheap_to_read(text: str) -> None:
+    started = time.perf_counter()
+    without_links(text)
+    assert time.perf_counter() - started < 1
+
+
+def test_the_reader_and_the_store_get_the_reply_without_links(store, monkeypatch) -> None:  # noqa: F811
+    async def _asend(self, message: str) -> str:
+        return f"Try [Emma](https://openlibrary.org/works/OL{_OUR_ID})."
+
+    monkeypatch.setattr(_Conv, "asend", _asend)
+    result = _run(store)
+    assert result.reply == "Try Emma."
+    assert "https://" not in str(store["messages"]) and "Try Emma." in str(store["messages"])
+
+
+def test_an_earlier_reply_is_shown_without_them_and_the_readers_words_are_left_alone() -> None:
+    link = "[Emma](https://a.org)"
+    context = transcript.TurnContext(
+        conversation_id=uuid4(),
+        history=[{"role": "user", "content": f"what of {link}?"}, {"role": "assistant", "content": f"{link} it is"}],
+    )
+    with as_user(_USER):
+        shown = transcript.messages_with_recommendations(context)
+    assert [message["content"] for message in shown] == [f"what of {link}?", "Emma it is"]
