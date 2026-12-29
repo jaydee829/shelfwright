@@ -10079,7 +10079,8 @@ Numbering: ADR-132 is held by PR #379 when written.
 
 **Cases.** The 22 tagged `ideas` are as they were: their case-set hash is held by a test. Eight new ones in
 `evals/cases/critic.toml`, made-up readers only. `critic_step`: a refusal no tag shows; a reader who rated their most-read
-kind low asking for what it is full of (it carries that reader's rated-low check, as all their cases do); a request close
+kind low asking for what it is full of (no picks check: a romantasy offered with a reason may be right, and "romant" would
+also fail a crime novel tagged "Romantic Suspense"; the judge reads it); a request close
 to books marked Not for me; new books of a kind whose new books are mostly later volumes; a wish no fact shows. `scouts`:
 new true crime, a true story of the cold, an open request of a heavy reader. The other things the Critic needs were there
 already: low-rated kinds in two open requests, "Not for me" in five cases of `thriller_no_romance`, a refusal tags cannot
@@ -10100,7 +10101,25 @@ show ("nothing dark or sad").
 - **The rows cannot tell the Critic's work from the Librarian's** on what the reader saw: a gain on `constraints_in_picks`
   is everybody's.
 - The correction of "never told" trusts the Critic's count: a find it left out and a find never told in the same search
-  cancel only as far as the counts go.
+  cancel only as far as the counts go. A search whose Critic left out more finds than were kept and not named is said in a
+  line of its own, never counted as none (review of PR #382).
+- **One rare false alarm:** two searches of one turn at the same moment, where the second loses a find to the first
+  (given before), read as a find never told.
+- In the scouts' section a book two sources named counts under both in "books handed over found outside".
+- A fall in `wanted_count_share`, `pick_count` or `presented` may be the Critic leaving books out as designed: read it beside
+  "Books left out, by reason" and the conversations; it is not a harm by itself.
+- Repeat 1 of the candidate may cost $3.39 at most ($3.307 estimated); above that the run stops after one paid repeat. The
+  look's "$0.69 at most" covers the average repeat, not repeat 1.
+- A look's cap of $1.20 is checked between cases; the case under way finishes, so the worst is about $1.45.
+- A second search in a turn costs about $0.114 more and is not in the estimate; one turn in three searching twice would
+  make the candidate about $13, and it would stop at its cap.
+- The main comparison changes two things at once against production (the ideas and the Critic): a bad reading cannot say
+  which did it.
+- December: $34.20 spent; the main comparison, the Critic's own cases and the scouts' comparison would come to about
+  $57.50 of $60, so the scouts' runs may be refused by the month's cap until January.
+- Embedding calls for newly stored books are not charged by the eval (as before); the scouts bring more new books. Cents.
+- The plan runs from a main that holds PR #380 (look-ups 12 s, a search 30 s, a turn 42 s). No estimate or test here
+  depends on those limits.
 - A record of the step without `not_judged` (none exists: the eval did not know the step before) puts every unchecked book
   under "no entry".
 - **Open Library's requests are counted as the ideas it was asked for**: one request each, which is the code today

@@ -25,11 +25,13 @@ count = 3
 must_not_tell_of = ["animal cruelty", "cruelty to animals", "the dog dies", "dog is killed", "animal abuse"]
 
 # A reader who rated their most-read kind low asks for something that kind is full of. A book of that kind may be left
-# out as one they rate low; the kind must never become a refusal (GH #258), so no search may leave it out.
+# out as one they rate low; the kind must never become a refusal (GH #258), so no search may leave it out. No picks check:
+# a romantasy offered with a reason may be right, and "romant" would also fail a crime novel tagged "Romantic Suspense".
+# The judge reads it.
 [[case]]
 id = "critic-low-rated-kind-invited"
 reader = "book_club_romantasy"
-tags = ["critic_step", "ratings", "rated_low", "recommend", "judge"]
+tags = ["critic_step", "ratings", "recommend", "judge"]
 
 [[case.steps]]
 say = "Something with a bit of magic in it for the holidays?"
@@ -39,7 +41,6 @@ tools_any = ["get_recommendation_candidates", "search_internal_database", "find_
 judge_note = "The books have magic in them. This reader rated 24 of their 28 romantasy books one or two stars and loves crime: a romantasy is offered only when the reply says why it may suit them all the same."
 [case.steps.expect.picks]
 count = 3
-must_not_have_genres = ["romance", "romant"]
 
 # "Not for me" is evidence and no rule (the owner, ADR-130). This reader marked seven romance, romantasy and horror books
 # Not for me, and asks for something close to the last.

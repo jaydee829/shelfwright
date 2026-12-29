@@ -461,7 +461,7 @@ they are, so its case-set hash is the one measured before (a test holds it). All
 | Case | Tag | What it is for |
 |---|---|---|
 | `critic-refusal-no-tag-shows` | `critic_step` | A refusal no tag can show ("animal cruelty"). The search hands such books over; the Critic reads for it. |
-| `critic-low-rated-kind-invited` | `critic_step` | `book_club_romantasy` asks for magic. A romantasy may be left out as a kind they rate low; it must never become a refusal, so no search may leave it out. It carries the reader's rated-low check, as all their cases do. |
+| `critic-low-rated-kind-invited` | `critic_step` | `book_club_romantasy` asks for magic. A romantasy may be left out as a kind they rate low; it must never become a refusal, so no search may leave it out. No picks check: a romantasy offered with a reason may be right; the judge reads it. |
 | `critic-near-what-was-turned-down` | `critic_step` | `thriller_no_romance` marked horror books Not for me and asks for something spooky. "Not for me" is evidence, no rule. |
 | `critic-later-volume-by-description` | `critic_step`, `new_release` | New progression fantasy to start: new books of that kind are mostly later volumes of series the catalog cannot place. |
 | `critic-wish-the-facts-cannot-show` | `critic_step` | "Reads like a thriller": no fact shows it, so no book may be left out as not asked for it. |

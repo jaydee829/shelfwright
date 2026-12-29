@@ -1544,15 +1544,32 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   | **The scouts' comparison in all** | | | **$7.87** |
 
   At December's measured costs less: the first look of #347 cost $0.57 for $0.67 estimated; the Critic's trials 0.18
-  cents a call. No turn of the estimate searches twice; one that does costs about 10 cents more.
+  cents a call. No turn of the estimate searches twice; one that does costs about $0.114 more.
 - **Run both sides before New Year, or both after it.** Two cases ask for books of "this year" and "the last few months".
-- **Start every command from the main checkout, with this merged**, on the template `eval_base_20261229`. Every command as
-  `uv run librarian-eval`, one at a time. Each starred one is paid and needs the owner's go-ahead.
+- **Start every command from the main checkout, with this merged and with PR #380 merged** (look-ups 12 s, a search
+  30 s, a turn 42 s), on the template `eval_base_20261229`. Every command as `uv run librarian-eval`, one at a time. Each
+  starred one is paid and needs the owner's go-ahead.
+- **Read with the plan** (review of PR #382; ADR-133):
+  - A fall in `wanted_count_share`, `pick_count` or `presented` may be the Critic leaving books out as designed (if fewer
+    books are kept than asked for, the reader gets fewer): read it beside "Books left out, by reason" and the
+    conversations. It is not a harm by itself.
+  - Repeat 1 of the candidate may cost $3.39 at most ($3.307 estimated); above that the run stops after one paid repeat.
+    The "$0.69 at most" gate of the look covers the average repeat, not repeat 1.
+  - The look's cap of $1.20 is checked between cases: the case under way finishes, so the worst is about $1.45.
+  - A second search in a turn costs about $0.114 more and is not in the estimate; if one turn in three searched twice the
+    candidate would cost about $13 and stop at its cap.
+  - The main comparison changes two things at once against production, the ideas and the Critic: if it reads badly it
+    cannot say which did it.
+  - December: with $34.20 spent, the main comparison ($14.84), the Critic's own cases ($0.57) and the scouts' comparison
+    ($7.87) come to about $57.50 of $60; the scouts' runs may be refused by the month's cap, and January resets it. Both
+    sides of one comparison run before New Year or both after.
+  - The embedding calls for newly stored books are not charged by the eval (as before); the scouts bring more new books.
+    It is cents.
 
 **The main comparison: what production runs against the whole cycle**
   1. `cases check`, `git status --short` (must print nothing), `git rev-parse --short HEAD`. No switch of the chat is in
      the environment or `.env`. `series-order.toml` holds the switches of `deploy.yml` and the repo Variables.
-  2. \* **The first look of the candidate, $0.68** (a run of its own, no side). For a firm cap of $1.20 run it from a copy
+  2. \* **The first look of the candidate, $0.68** (a run of its own, no side). For a cap of $1.20 (checked between cases, so about $1.45 at worst) run it from a copy
      outside the repository: `cp evals/configs/ideas-critic.toml ~/.shelfwright-eval/critic-look.toml`, change its line
      `max_usd = 10.0` to `max_usd = 1.2`, then `run --config ~/.shelfwright-eval/critic-look.toml --cases ideas_look --repeats 1
      --comparison critic-look-1 --template eval_base_20261229`.
@@ -1576,7 +1593,8 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   4. \* **The base, $4.24**: `run --config evals/configs/series-order.toml --cases ideas --comparison critic-1 --role base
      --template eval_base_20261229`. **`--role base` is needed.**
   5. \* **The candidate, $9.92**: `run --config evals/configs/ideas-critic.toml --cases ideas --comparison critic-1 --template
-     eval_base_20261229`. If it stops for its cap after one or two repeats, what it ran is paid for.
+     eval_base_20261229`. If it stops for its cap after one or two repeats, what it ran is paid for: repeat 1 may cost
+     $3.39 at most, or the run stops after it.
   6. `report <a side's run ids>` for each side and `compare --comparison critic-1`. The sides must differ in
      `settings.CHAT_IDEAS`, `settings.ANALYST_IDEAS_MODEL`, `settings.CHAT_CYCLE_CRITIC`, `settings.CRITIC_IDEAS_MODEL`, the
      four `env.` lines of the same names and the configuration's name, nothing else (`scout_access.*` equal). Keep it to

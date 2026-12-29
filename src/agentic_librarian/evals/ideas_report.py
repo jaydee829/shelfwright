@@ -171,6 +171,8 @@ class SearchTotals:
         kept: Finds that may be offered, by whether they are new to the catalog or known.
         untold: Of those, how many do not stand in the answer as found outside, and were not left out by the Critic. The
             app promises every other one of them (ADR-124, ADR-130).
+        left_out_beyond: Searches whose Critic says it left out more finds than were kept and not named: a record the
+            product should not write, said rather than counted as none.
         look_ups: The seconds of each look-up.
         without_genres: New books that the sources gave no genre for, a sign that a source had refused us.
         dropped: Finds that fell, by reason.
@@ -202,6 +204,7 @@ class SearchTotals:
     looked_up: int = 0
     kept: Counter[str] = field(default_factory=Counter)
     untold: int = 0
+    left_out_beyond: int = 0
     look_ups: list[float] = field(default_factory=list)
     without_genres: int = 0
     dropped: Counter[str] = field(default_factory=Counter)
@@ -266,7 +269,9 @@ def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
     told = sum(any(source in str(row.get("from")) for source in _OUTSIDE) for row in search.books)
     critic = did.get("critic") if isinstance(did.get("critic"), dict) else {}
     left_out = _number(critic.get("finds_left_out", critic.get("web_left_out")))
-    totals.untold += max(sum(bool(idea.get("kept")) for idea in ideas) - told - left_out, 0)
+    missing = sum(bool(idea.get("kept")) for idea in ideas) - told
+    totals.untold += max(missing - left_out, 0)
+    totals.left_out_beyond += left_out > max(missing, 0)
     if "critic" in did:
         _add_critic(totals.critic, critic, did)
     if any("scouts" in idea for idea in ideas):
@@ -527,6 +532,13 @@ def ideas_markdown(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> 
         rows.append(("Calls past the most a turn may have", str(t.refused_searches)))
     if t.unrecorded:
         rows.append(("Searches that left no record (missing in every number here)", str(t.unrecorded)))
+    if t.left_out_beyond:
+        rows.append(
+            (
+                "Searches whose Critic left out more finds than were kept and not named (read them)",
+                str(t.left_out_beyond),
+            )
+        )
     if t.assumed:
         rows.append(("Helper calls charged at an assumed cost, because no usage row told it", str(t.assumed)))
     lines = [
@@ -647,7 +659,8 @@ def _scouts_section(s: ScoutTotals) -> list[str]:
         ("Kept finds that a source had named: the web / Hardcover / Open Library", by_source),
         ("Kept finds that two sources had named", str(s.kept_by_two)),
         (
-            "Books handed over found outside, by source: the web / Hardcover / Open Library",
+            "Books handed over found outside, by each source that named them (a book two named counts twice): the web"
+            " / Hardcover / Open Library",
             " / ".join(str(s.shown_from[x]) for x in _SOURCES),
         ),
         (

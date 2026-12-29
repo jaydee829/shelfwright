@@ -701,8 +701,6 @@ _RATED_LOW = {
             "holdout-three-unread-book-club-romantasy",
             "rated-low-what-next",
             "rated-low-three-for-the-weekend",
-            # GH #360: a request for magic, which this reader's low-rated kind is full of (`critic_step`).
-            "critic-low-rated-kind-invited",
         },
         _ROMANCE_GENRES,
         _ROMANCE_TROPES,
@@ -732,10 +730,11 @@ def test_the_rated_low_readers_ask_open_requests_whose_picks_must_not_be_the_kin
     rated_low = {c.id: c for c in cases if "rated_low" in c.tags}
 
     assert set(rated_low) == {case_id for ids, _, _ in _RATED_LOW.values() for case_id in ids}
-    assert len(rated_low) == 8
+    assert len(rated_low) == 7
     for reader, (ids, genres, tropes) in _RATED_LOW.items():
-        # Every case of this reader carries the check, and no other reader's does.
-        assert {c.id for c in cases if c.reader == reader} == ids
+        # Every case of this reader carries the check, and no other reader's does. The Critic's cases (GH #360) leave
+        # the kind to the judge: a romantasy offered with a reason may be right there.
+        assert {c.id for c in cases if c.reader == reader and "critic_step" not in c.tags} == ids
         assert len({rated_low[i].steps[0].say for i in ids}) == len(ids)
         for case_id in ids:
             case = rated_low[case_id]

@@ -296,6 +296,11 @@ def test_the_scouts_section_is_plain_and_names_no_source_better() -> None:
     section = text[text.index("### The finding scouts") :]
     assert "| Search words: the Analyst's / the fixed rule's / none | 3 / 0 / 0 |" in section
     assert "| Kept finds that a source had named: the web / Hardcover / Open Library | 0 / 1 / 0 |" in section
+    # A book two sources named counts under both (review of PR #382).
+    assert (
+        "| Books handed over found outside, by each source that named them (a book two named counts twice): the web"
+        in section
+    )
     for word in ("better", "worse"):
         assert section.count(word) == 1  # once, in "None of these is better or worse by itself"
 
@@ -346,7 +351,13 @@ def test_each_thing_the_critic_has_to_show_has_a_case() -> None:
         "critic-wish-the-facts-cannot-show",
     }
     assert by_id["critic-refusal-no-tag-shows"].steps[0].expect.exclude_expected == ["animal"]
-    assert by_id["critic-low-rated-kind-invited"].reader.startswith("book_club_")  # 24 of 28 of a kind rated low
+    low = by_id["critic-low-rated-kind-invited"]
+    assert low.reader.startswith("book_club_")  # 24 of 28 of a kind rated low
+    # A romantasy offered with a reason is right by its judge note, and "romant" would also fail a crime novel tagged
+    # "Romantic Suspense" for a reader who loves crime: the kind is left to the judge, and no check is ours.
+    picks = low.steps[0].expect.picks
+    assert picks is None or not (picks.must_not_have_genres or picks.must_not_have_tropes)
+    assert "rated_low" not in low.tags
     assert by_id["critic-near-what-was-turned-down"].reader == "thriller_no_romance"  # seven books Not for me
     assert "new_release" in by_id["critic-later-volume-by-description"].tags
     # Only the refusal names something to leave out: a kind rated low must never become one (GH #258).
@@ -386,3 +397,19 @@ def test_a_source_counts_as_asked_only_where_the_record_says_it_was() -> None:
     scouts = _totals(_scouted(_idea(hc=unsure, ol={"asked": None}))).scouts
     assert +scouts.asked == {"web": 1} and scouts.open_library_requests == 0
     assert scouts.problems == {("hardcover", "late"): 1}
+
+
+def test_a_record_that_left_out_more_finds_than_could_be_missing_is_said_not_hidden() -> None:
+    """Review of PR #382: two kept finds, one told, and the Critic says it left out two. The subtraction would read 0
+    untold and hide a record the product should never write; the report says it in a line of its own."""
+    odd = _answer(handed("a", 1, web=True), critic=_critic(web_left_out=2, finds_left_out=2))
+    fine = _answer(handed("a", 1, web=True), critic=_critic(web_left_out=1, finds_left_out=1))
+
+    totals = _totals(odd, fine)
+
+    assert (totals.untold, totals.left_out_beyond) == (0, 1)
+    text = "\n".join(ideas_markdown([record(step(1, tool_calls=(odd, fine)))], {}))
+    line = "| Searches whose Critic left out more finds than were kept and not named (read them) | 1 |"
+    assert line in text
+    clean = "\n".join(ideas_markdown([record(step(1, tool_calls=(fine,)))], {}))
+    assert "left out more finds than were kept" not in clean
