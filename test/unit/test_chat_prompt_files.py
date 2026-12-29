@@ -543,6 +543,7 @@ def test_every_chat_prompt_file_loads_through_importlib_resources():
     on_disk = sorted(entry.name[: -len(".md")] for entry in folder.iterdir() if entry.name.endswith(".md"))
     assert on_disk == [
         "analyst",
+        "analyst_ideas",
         "analyst_profile",
         "analyst_profile_genres",
         "critic",

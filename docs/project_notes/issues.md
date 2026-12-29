@@ -1324,3 +1324,13 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/300
 - **Notes**: The slice's second half, using the held work for a lookup under another title, was built and taken out
   after review: `parked/300-reuse-under-other-title`. ADR-120 says why, and what it would need first.
+
+### 2026-12-28 - GH #347: three ideas from the Analyst and a catalog search for each (slice 1 of the agents' design, first PR)
+- **Status**: In review (branch `feat/347-ideas`, PR #359). Nothing in the chat uses it.
+- **Description**: The Analyst's new answer, its instruction and its call through a provider-neutral function; one
+  catalog search per idea that says whether we hold a good match (ADR-122).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/347
+- **Notes**: Next: the cycle, `find_books`, the web for every idea (the owner, 2026-12-28) and `CHAT_IDEAS`. No model
+  has run with the instruction as it stands; it differs in five places from the one tried. An independent review
+  found twelve faults before anything was merged, most in how refusals and wishes were read; ADR-122 has the
+  principles they were settled by.

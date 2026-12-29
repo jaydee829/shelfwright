@@ -742,6 +742,8 @@ This file tracks important project configuration, constants, and environment det
 - **`analyst_profile_genres.md`, `librarian_genres.md`, `critic_genres.md`** (ADR-112, GH #334) are
   copies used when `CHAT_GENRE_SEARCH` is on. `test_chat_prompt_files.py` holds the only changes
   allowed between each and its original: a change to an original goes into its copy too.
+- **`analyst_ideas.md`** (ADR-122, GH #347) is the new Analyst's text, rendered by `ideas/analyst.py` with the
+  catalog's trope names. No agent of the chat is given it yet, so `chat_prompt_versions()` does not list it.
 - **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
   (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
   `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
@@ -1206,6 +1208,45 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
      a loss on them; every other code scorer from the comparison's table. The row to read for the gain
      itself is `wanted_kind_share`.
 
+## Ideas and a catalog search for each (ADR-122, GH #347, 2026-12-28)
+- **Not used by the chat yet.** The next PR adds the cycle, the tool `find_books` and the switch `CHAT_IDEAS`.
+- **What the cycle calls**, in this order, from a worker thread and with no session open during the model call:
+  1. `ideas.names.for_turn()`: the catalog's names, kept for five minutes. `ideas.names.prime()` at start-up saves
+     the first turn of a process the wait, which is two seconds at most; past that the turn has no names.
+  2. `ideas.analyst.think_up_ideas(IdeasRequest(message, reading, profile, offered), names, provider=...)`: a
+     `HelperAnswer`; `data` is a `Brainstorm`, or `problem` says why there is none. Never raises, also not for a
+     provider without helper calls, and takes 12 seconds at most, tries included.
+  3. `ideas.search.search_for_ideas(session, user_id=..., brainstorm=..., names=...)`: one `IdeaResult` per idea
+     (`good`, `re_reads`, `nearest`, `left_out`, `met`) and `to_check`.
+- **The web is searched for every idea**, whatever the catalog holds (the owner, 2026-12-28, PR #359). `met` only
+  decides whether the nearest books are named.
+- **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
+- **What the reader refuses and asks for** (`ideas/phrases.py`): a book that a name shows to have what is refused is
+  left out; a book not known to have what was asked for is no good match and may be among the nearest, with
+  `not_known`. **`to_check` holds every refusal and every wish, always**, in the Analyst's words, with how much of it
+  the names can say. It is for the Critic, and for the Librarian until the Critic is a fixed step (#360). Do not add
+  patterns for rare phrasings: what is not understood is handed on.
+- **Refused styles** (`exclude_styles` of today's search) are not read.
+- **The model** is `ANALYST_IDEAS_MODEL`, or `gemini-3.5-flash-lite`; `ANALYST_MODEL` and `GEMINI_MODEL` do not apply
+  to it. No eval configuration sets it yet.
+- **Another provider** supplies one function, a `Run` (`agents/helpers.py`), one line in `_PROVIDERS` and one in
+  `ideas.analyst.MODELS`.
+- **Count, do not reject:** `ideas.answer.goes_far_enough` says whether an idea leaves the reader's profile.
+- **For the PR that wires it in:**
+  - Show the Analyst's two lists word for word under "asked for" and "to avoid", with `names_say` as a hint and the
+    reader's own message beside them. Never print `refused=True` as "the reader refuses": it also stands on "nothing
+    but romance" and "can't get enough romance".
+  - The search knows only those two lists. Pass in limits set earlier in the chat, and compare with what the Analyst
+    wrote: it can drop a refusal.
+  - Books from the web carry no tags. The web request must carry `avoid`, and whoever ranks must be told that nobody
+    has checked these books.
+  - Send the web the kind and the story elements, not `book_like` alone: that often holds an invented plot.
+  - A copy that was read or refused and shares nothing with the idea is not seen: its twin can be offered as new. Two
+    ideas can find one book, or two copies of it.
+  - Count whether an open request got a stretch.
+  - Pass on refused styles, give the eval configurations `ANALYST_IDEAS_MODEL`, call `names.prime()` at start-up, and
+    keep to one re-read in a set.
+
 ## Measuring the refusal of later volumes (ADR-123, GH #300)
 - **What there is**: `evals/configs/series-order.toml` (`reader-profile.toml` plus `CHAT_SERIES_ORDER`); eight
   cases tagged `series_order`, 10 message steps, made-up readers only; the scorers `no_later_volume`,
@@ -1260,6 +1301,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   | `cost_usd_per_step`, `seconds_per_step` | What the refusals cost. |
 
 - **Switching it on** after that: set the repo Variable `CHAT_SERIES_ORDER` to `on` and redeploy.
+
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

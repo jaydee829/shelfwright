@@ -1,0 +1,471 @@
+"""What the Analyst's words come to in the catalog's names (GH #347, ADR-122).
+
+What a reader asked for, what they refuse and the kind of an idea are in their own words ("a funny science fiction
+book", "romance", "cosy fantasy novel"). This finds the genres, moods and story elements that say them, by words
+and never by distance between vectors, which says little in this catalog. Pure: no database, no model.
+
+- **A refusal is a promise.** Every book that a name shows to have the thing is left out ("Dark Romance", for
+  "romance"). That is no proof that the others are free of it, so the refusal is ALSO handed on, always.
+- **A wish ranks and informs, it does not hide.** A book has what was asked for when its names say it, as far as
+  any name can. Of the others it is not KNOWN: no good match, but one that may be named among the nearest. Only a
+  plain contradiction leaves a book out: a true story where a novel was asked for, or the reverse.
+- **`Reading.to_check`** hands every entry on, whole, to whoever judges the books next. So a phrasing that is not
+  understood here costs little: nothing is made of it, and that is said. Do not add patterns for rare ones.
+
+Residuals: a book nobody tagged "Romance" can have a romance in it. A word stands for itself and the few in `_SAME`:
+"whales" is not found for "about the sea", and "Sea of Sand" is. A refusal in words not listed here ("romance makes
+me ill") is read as a wish when it stands among the wishes.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from functools import lru_cache
+from typing import Literal, NamedTuple
+from uuid import UUID
+
+from agentic_librarian.etl.genre_match import NOT_A_KIND_KEYS, genre_key
+
+
+def _word_set(text: str) -> frozenset[str]:
+    return frozenset(text.split())
+
+
+# More than a fifth of all books. In the catalog of 2026-12-15 that is one story element, "Found Family" (on
+# a third), and four genres that name a kind: "Fantasy" (on half), "Adventure", "Science Fiction" and "Young
+# Adult". Books that shared such an element and one other were most of the bad matches (ADR-122).
+_BROAD_SHARE = 0.2
+
+
+# --- words --------------------------------------------------------------------------------------------------
+
+# Several words, or one, that mean what a name says in others. What is one thing becomes one word: "no science"
+# is not "no science fiction".
+_REWRITTEN = tuple(
+    (re.compile(pattern), words)
+    for pattern, words in (
+        (r"\b(science[ -]?fiction|sci[ -]?fi|sf)\b", "sciencefiction"),
+        (r"\b(ya|young adults?)\b", "youngadult"),
+        (r"\balternat(?:e|ive) histor(?:y|ies)\b", "alternatehistory"),
+        (r"\b(stand[ -]?alone|one[ -]?off|self[ -]contained|single (volume|book))\b", "standalone"),
+        (r"\btrue (story|stories|account|accounts|events?)\b|\bnon[ -]?fiction\b", "nonfiction"),
+        (r"\blove (story|stories|interests?|affairs?|plots?|subplots?)\b", "romance"),
+        (r"\brom[ -]?coms?\b", "romance humor"),
+        (r"\bromantasy\b", "romance fantasy"),
+        (r"\blight[ -]?hearted\b", "lighthearted"),
+        (r"\blight novels?\b", "lightnovel"),
+    )
+)
+_SAME = {
+    **dict.fromkeys(("comic", "comedic", "comedy", "funny", "humorous", "humour", "satire", "satirical"), "humor"),
+    "cosy": "cozy",
+    "dystopia": "dystopian",
+    "light": "lighthearted",
+    "romantic": "romance",
+}
+# Words that say nothing about a book by themselves.
+_EMPTY = _word_set(
+    "a about account all an and another any anything as at be book collection contain element feature for from full genre"
+    " good great has have i in include involving is it its kind like mood more much novel of on one or other part"
+    " plot please possible quite read really scene set setting some something story subplot tale that the theme there this title"
+    " to too type very want whatsoever with work"
+)
+
+
+def fold(name: str) -> str:
+    """What two spellings of one name are compared by: its letters and digits, whatever the case."""
+    return "".join(character for character in name.casefold() if character.isalnum())
+
+
+def says_little(carriers: int, books: int) -> bool:
+    """Whether a name is on so many of the catalog's books (`_BROAD_SHARE`) that sharing it says little."""
+    return carriers > _BROAD_SHARE * books
+
+
+def _singular(word: str) -> str:
+    if len(word) > 4 and word.endswith("ies"):
+        return f"{word[:-3]}y"
+    return word[:-1] if len(word) > 3 and word.endswith("s") and not word.endswith(("ss", "us", "is")) else word
+
+
+def words(text: str) -> tuple[str, ...]:
+    """The words of a phrase or a name that say something, in their order: lower case, singular, with one
+    word for those that mean the same."""
+    text = text.lower().replace("’", "'")
+    for pattern, rewritten in _REWRITTEN:
+        text = pattern.sub(rewritten, text)
+    found = (_SAME.get(word, word) for word in re.findall(r"[^\W_]+", text.replace("'", "")))
+    singular = (_singular(word) for word in found)
+    return tuple(word for word in singular if word not in _EMPTY)
+
+
+# --- names ---------------------------------------------------------------------------------------------------
+
+
+class _Name(NamedTuple):
+    """One name of the catalog and the sets of words it can be read as."""
+
+    source: Literal["genre", "mood", "trope"]
+    key: str | UUID
+    readings: tuple[frozenset[str], ...]
+
+
+_FICTION = frozenset({"fiction"})  # "literary fiction" is what "Literary" says
+# "A novel for adults" asks for nothing that a genre can show.
+_SAYS_NOTHING = frozenset({frozenset({"adult"}), frozenset()})
+# Said of a book's length or age, which no name tells. "Short Stories" is not what "a short one" asks for.
+_NOT_IN_NAMES = _word_set("brief latest long new quick recent short shorter")
+
+
+class Tags(NamedTuple):
+    """What a book is tagged with, as far as a phrase can ask for it."""
+
+    genres: frozenset[str] = frozenset()
+    moods: frozenset[str] = frozenset()
+    tropes: frozenset[UUID] = frozenset()
+
+
+class _Said(NamedTuple):
+    """Words that names can say, and those names, each with the words it says."""
+
+    needed: frozenset[str]
+    by: Mapping[_Name, frozenset[str]]
+
+    def in_(self, tags: Tags) -> bool:
+        """Whether the book's names together say every word."""
+        carried = {"genre": tags.genres, "mood": tags.moods, "trope": tags.tropes}
+        return self.needed <= _union(said for name, said in self.by.items() if name.key in carried[name.source])
+
+
+class Dictionary:
+    """The catalog's names, ready to be looked up by word.
+
+    Args:
+        genres: Each genre tag with the number of books that carry it.
+        moods: The mood tags.
+        tropes: Each story element's name with its id. A name of several parts ("The Heist / Long Con") is
+            also read by each part.
+        books: How many books the catalog holds.
+    """
+
+    def __init__(
+        self, genres: Mapping[str, int], moods: Iterable[str], tropes: Mapping[str, UUID], books: int = 0
+    ) -> None:
+        # "Fantasyromance" is read as "Fantasy Romance", where some book spells it so.
+        spelled = {key: tag for tag in sorted(genres) if " " in tag and (key := genre_key(tag))}
+        self.genre_books = dict(genres)
+        self.books = books
+        self.genres = {tag: frozenset(words(spelled.get(genre_key(tag), tag))) for tag in genres}
+        names = [_Name("genre", tag, (said,)) for tag, said in self.genres.items()]
+        names += [_Name("mood", tag, (frozenset(words(tag)),)) for tag in moods]
+        names += [_Name("trope", trope_id, _readings(name)) for name, trope_id in tropes.items()]
+        self._names = [
+            name._replace(readings=kept)
+            for name in names
+            if (kept := tuple(said for reading in name.readings if (said := reading - _FICTION) not in _SAYS_NOTHING))
+        ]
+
+    def is_name(self, text: str) -> bool:
+        """Whether a text says what one name says, no word more and no word less."""
+        said = _phrase(text)
+        return any(said in name.readings for name in self._names)
+
+    def say(self, phrase: frozenset[str]) -> _Said | None:
+        """What the names can say of a phrase, or None for nothing.
+
+        All of it, when some name holds it all, alone or with more words ("Power Vacuum and Political Intrigue").
+        Else the words of the names that say nothing else, which a book may carry together ("Mystery", "Murder").
+        """
+        phrase -= _NOT_IN_NAMES
+        parts = {name: _union(said for said in name.readings if said <= phrase) for name in self._names}
+        needed = phrase if self._holding(phrase) else _union(parts.values())
+        by = {name: said for name, said in parts.items() if said} | dict.fromkeys(self._holding(needed), needed)
+        return _Said(needed, by) if needed else None
+
+    def _holding(self, phrase: frozenset[str]) -> list[_Name]:
+        return [name for name in self._names if any(phrase <= reading for reading in name.readings)]
+
+
+def _readings(name: str) -> tuple[frozenset[str], ...]:
+    parts = [part for part in re.split(r"[/()]", name) if part.strip()]
+    whole = [name] if len(parts) > 1 else []
+    return tuple(dict.fromkeys(frozenset(words(part)) for part in (*parts, *whole)))
+
+
+def _phrase(text: str) -> frozenset[str]:
+    return frozenset(words(text)) - _FICTION
+
+
+def _union(sets: Iterable[frozenset[str]]) -> frozenset[str]:
+    return frozenset().union(*sets)
+
+
+# --- the request ---------------------------------------------------------------------------------------------
+
+# Words that refuse what follows them.
+_NO = re.compile(
+    r"\b(?:anything but|no|not|none|neither|never|nothing|without|zero|minimal|less|avoid|skip|except|other than"
+    r"|break from|free of|(?:light|low) on|hardly any|(?:^|with |very |as )little|\w+n['’]t|can ?not)\b"
+)
+_STARTS_WITH_NO = re.compile(r"^\s*" + _NO.pattern)
+# With one of these an entry is not read as a wish: it may refuse, without telling by its place what ("leave romance
+# out"), or it names a book to compare with, whatever the words of the title say ("like Pride and Prejudice").
+_NOT_A_WISH = re.compile(r"\b(?:but|enough|fewer|free|hates?|leave|like|opposite|out|similar to|tired|unlike)\b")
+_NOVEL = re.compile(r"(?<!non-)(?<!non )\b(novels?|fiction(al)?)\b")
+# What asks for a true story. "History" does not: it is as often a novel's subject ("a town with a dark history").
+_TRUE_KINDS = _word_set("autobiography biography essay journalism memoir nonfiction reportage")
+_SERIES = frozenset(words("series sequel trilogy"))
+
+
+class ToCheck(NamedTuple):
+    """One entry of what the reader asked for or refused, for whoever judges the books: the entry, whole, in the
+    Analyst's words for what the reader said; whether a word of refusal stands in it, which is also so in "nothing
+    but romance"; and how much of it the catalog's names can say. Books that a name shows to have what is refused are
+    left out. Not even "all" is proof that the others are free of it."""
+
+    said: str
+    refused: bool
+    names_say: Literal["all", "part", "nothing"]
+
+
+@dataclass
+class _Entry:
+    """An entry, read. A book has what it wishes for, or refuses, when it has ``any_of`` what names can say of it.
+    ``notes`` holds, for each thing in the entry, whether names can say it. ``unread`` is whether they could say the
+    wish that stands beside a refusal, which is not read."""
+
+    said: str
+    refused: bool
+    any_of: list[_Said] = field(default_factory=list)
+    notes: list[bool] = field(default_factory=list)
+    standalone: bool = False
+    true_story: bool | None = None
+    unread: bool = False
+
+    def in_(self, tags: Tags) -> bool:
+        return any(said.in_(tags) for said in self.any_of)
+
+    def wish(self, text: str, names: Dictionary) -> None:
+        """Read a wish. "Mystery or thriller" is met by either. Of anything else a book must have all."""
+        if re.search(r" or |/", text):
+            phrases = [_phrase(part) for part in re.split(r",? or |[,/]", text)]
+        else:
+            phrase = _phrase(text)
+            self.standalone = "standalone" in phrase
+            if _NOVEL.search(text):
+                self.true_story = False
+            elif _TRUE_KINDS & phrase and not _INVENTED & phrase:
+                self.true_story = True
+            phrases = [phrase - {"nonfiction", "standalone"}]
+        if any(phrases):
+            said = [names.say(phrase) for phrase in phrases]
+            self.any_of = said if all(said) else []
+            self.notes += [all(said), [one and one.needed for one in said] == phrases]
+
+    def refuse(self, text: str, names: Dictionary) -> None:
+        """Read what is refused, thing by thing. What is one name stays one thing ("cat and mouse"), unless its
+        parts are names too ("romance and fantasy")."""
+        things = [thing for thing in re.split(r"[,;/&]|\b(?:and|n?or|but)\b", text) if thing.strip()]
+        if len(things) > 1 and names.is_name(text) and not all(map(names.is_name, things)):
+            things = [text]
+        for thing in (_STARTS_WITH_NO.sub(" ", thing) for thing in things):
+            phrase = _phrase(thing)
+            if _SERIES >= phrase - _NOT_IN_NAMES > set():
+                self.standalone = True
+            elif not phrase:
+                # "Novels" and "fiction" are no names; "historical fiction" is not all fiction.
+                self.true_story = True if _NOVEL.search(thing) else self.true_story
+            else:
+                self.true_story = False if phrase == {"nonfiction"} else self.true_story
+                # A part alone will not do: "no explicit romance" is not "no romance", nor is "not funny" "funny".
+                said = names.say(phrase)
+                self.notes.append(said is not None and said.needed == phrase)
+                self.any_of += [said] if self.notes[-1] else []
+
+    def to_check(self) -> ToCheck:
+        notes = [*self.notes, *([True] if self.true_story is not None else [])]
+        notes += [True, False] if self.standalone else []  # a book can be in a series nobody has linked it to
+        return ToCheck(self.said, self.refused, "nothing" if not any(notes) else "all" if all(notes) else "part")
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What a request asks of every book.
+
+    Attributes:
+        to_check: What was asked for and refused, in the Analyst's order.
+        standalone: Whether it must be in no series.
+        true_story: Whether it must be a true story (True) or a novel (False). None: neither was said, or both.
+    """
+
+    entries: tuple[_Entry, ...] = ()
+    to_check: tuple[ToCheck, ...] = ()
+    standalone: bool = False
+    true_story: bool | None = None
+
+    def tropes(self) -> set[UUID]:
+        """The story elements the reading looks for, so that a search need read no others."""
+        said = [said for entry in self.entries for said in entry.any_of]
+        return {name.key for one in said for name in one.by if name.source == "trope"}
+
+    def has_what_is_refused(self, tags: Tags) -> bool:
+        """Whether a book's names show anything the reader refuses."""
+        return any(entry.refused and entry.in_(tags) for entry in self.entries)
+
+    def contradicts(self, tags: Tags) -> bool:
+        """Whether a book is a true story and a novel was asked for, or the reverse."""
+        return self.true_story is not None and true_or_novel(tags.genres) is (not self.true_story)
+
+    def not_known_of(self, tags: Tags) -> tuple[str, ...]:
+        """What was asked for and is not known of a book that does not contradict it."""
+        wishes = [entry for entry in self.entries if entry.unread or (entry.any_of and not entry.refused)]
+        missing = [entry.said for entry in wishes if not entry.in_(tags)]
+        if self.true_story is not None and true_or_novel(tags.genres) is None:
+            missing.append("a true story" if self.true_story else "a novel")
+        return tuple(missing)
+
+
+def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dictionary) -> Reading:
+    """What the Analyst's reading of the request asks of every book.
+
+    Args:
+        asked_for: What every book should have. Of an entry that says "no" to something only the refusal is read.
+        avoid: What the reader does not want.
+        dictionary: The catalog's names.
+    """
+    entries = [_Entry(said, refused=False) for said in filter(str.strip, asked_for)]
+    for entry in entries:
+        text = entry.said.lower()
+        before, *denied = _NO.split(text)
+        entry.refused = bool(denied)
+        if denied and (words(before) or _NOVEL.search(before)):
+            # "A thriller with no romance", but also "romance is a no-go": not read, so not known of any book.
+            entry.notes.append(False)
+            entry.unread = dictionary.say(_phrase(before)) is not None
+        for rest in denied:
+            # What a comma or an "and" brings in may be a wish again: "no romance, set in space".
+            first, *unread = re.split(r"[,;]|\b(?:and|but)\b", rest, maxsplit=1)
+            entry.refuse(first, dictionary)
+            entry.notes += [False] * len(unread)
+        if not denied and not _NOT_A_WISH.search(text):
+            entry.wish(text, dictionary)
+    for said in filter(str.strip, avoid):
+        entries.append(_Entry(said, refused=True))
+        entries[-1].refuse(said.lower(), dictionary)
+
+    truth = {entry.true_story for entry in entries} - {None}
+    for entry in entries if len(truth) > 1 else ():
+        entry.notes += [False] if entry.true_story is not None else []
+        entry.true_story = None
+    return Reading(
+        entries=tuple(entries),
+        to_check=tuple(entry.to_check() for entry in entries),
+        standalone=any(entry.standalone for entry in entries),
+        true_story=truth.pop() if len(truth) == 1 else None,
+    )
+
+
+# --- the kind of book --------------------------------------------------------------------------------------------
+
+KindSays = Literal["same", "broadly", "unknown", "other"]
+
+# A genre on fewer books than this is not used steadily enough to say that the others are not of it: the
+# least the Analyst's genre list asks for (`agents/genre_list.py`).
+_STEADY_BOOKS = 5
+# Last words of a kind of true story, besides those a reader asks for one by.
+_TRUE_KINDS_BY_LAST_WORD = _TRUE_KINDS | _word_set(
+    "chronicle diary history philosophy psychology science travelogue writing"
+)
+# How a book is written, not what kind it is, and sources tag it as they please.
+_MANNER = frozenset({"literary", "classic", "contemporary"})
+
+# What a genre tag of a true story says, and what one of a novel does. "Politics" and "War" sit on both.
+_TRUE = _word_set(
+    "architecture autobiography biography business cooking design economic education essay game health history"
+    " journalism mathematic medical medicine memoir nature nonfiction parenting pet philosophy psychology"
+    " recreation reference religion science sociology sport technology travel"
+)
+_INVENTED = _word_set(
+    "alien alternatehistory dystopian fae fairy fantasy fiction horror litrpg magic mystery romance sciencefiction"
+    " superhero thriller vampire"
+)
+# A tag that outweighs a stray novel's genre beside it.
+_SURELY_TRUE = frozenset({frozenset({"nonfiction"}), frozenset({"true", "crime"})})
+
+
+@lru_cache(maxsize=4096)
+def _words_of_tag(tag: str) -> frozenset[str]:
+    """The words of a genre tag. Kept: a search reads the same few hundred tags thousands of times."""
+    return frozenset(words(tag))
+
+
+def true_or_novel(genres: Collection[str]) -> bool | None:
+    """Whether a book's genres say that it is a true story (True) or a novel (False). None for the tenth of the
+    catalog that they leave open.
+
+    "History" makes a true story only where no tag is a novel's: sources put it on novels set in the past.
+    """
+    tags = [_words_of_tag(tag) for tag in genres]
+    if any(tag in _SURELY_TRUE for tag in tags):
+        return True
+    if any(tag & _INVENTED for tag in tags):
+        return False
+    return True if any(tag & _TRUE for tag in tags) else None
+
+
+@dataclass(frozen=True)
+class Kind:
+    """The kind of book an idea is.
+
+    Attributes:
+        true_story: Whether it names a kind of true story ("narrative history", "memoir").
+        genres: The tags that name it, by its last word that a tag says: "cosy fantasy novel" is named by
+            "Cozy Fantasy" and by "Fantasy". Empty when no genre names it ("heist novel").
+        broad: Those of them that so many books carry that they say little ("Fantasy" is on half).
+        beside: The words of a second genre it names, which a book must have as well ("science fiction comedy").
+    """
+
+    true_story: bool
+    genres: frozenset[str]
+    broad: frozenset[str] = frozenset()
+    beside: frozenset[str] = frozenset()
+
+    def of(self, genres: Collection[str]) -> KindSays:
+        """What a book's genres say: it is of this kind, broadly so, of another, or they do not tell.
+
+        "Unknown" is no reason to refuse a book: a quarter of the catalog has no genre that names a kind.
+        """
+        true = true_or_novel(genres)
+        if self.true_story:
+            return "unknown" if true is None else "same" if true else "other"
+        if true or not self.genres:
+            return "other" if true else "unknown"
+        if carried := self.genres.intersection(genres):
+            both = self.beside <= _union(map(_words_of_tag, genres))
+            return "same" if carried - self.broad and both else "broadly"
+        return "other" if any(genre_key(tag) not in NOT_A_KIND_KEYS for tag in genres) else "unknown"
+
+
+def read_kind(kind: str, dictionary: Dictionary) -> Kind:
+    """The kind an idea names, in the catalog's genres."""
+    said = words(kind)
+    a_novel = not _INVENTED.isdisjoint(said) or _NOVEL.search(kind.lower())
+    names_a_true_kind = said[-1:] and (said[-1] in _TRUE_KINDS_BY_LAST_WORD or frozenset(said[-2:]) in _SURELY_TRUE)
+    if names_a_true_kind and not a_novel:
+        return Kind(true_story=True, genres=frozenset())
+    naming = {
+        tag: reading
+        for tag, reading in dictionary.genres.items()
+        if reading and reading <= set(said) and genre_key(tag) not in NOT_A_KIND_KEYS and not reading <= _MANNER
+    }
+    named = _union(naming.values())
+    last = next((word for word in reversed(said) if word in named), None)
+    tags = frozenset(tag for tag, reading in naming.items() if last in reading)
+    carriers = dictionary.genre_books
+    if sum(carriers.get(tag, 0) for tag in tags) < _STEADY_BOOKS:
+        return Kind(true_story=False, genres=frozenset())
+    beside = _union(said for tag, said in naming.items() if last not in said and carriers[tag] >= _STEADY_BOOKS)
+    broad = frozenset(tag for tag in tags if says_little(carriers[tag], dictionary.books))
+    return Kind(true_story=False, genres=tags, broad=broad, beside=beside)
