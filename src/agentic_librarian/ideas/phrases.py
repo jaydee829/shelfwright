@@ -216,7 +216,12 @@ _NOT_A_WISH = re.compile(r"\b(?:but|enough|fewer|free|hates?|leave|like|opposite
 _NOVEL = re.compile(r"(?<!non-)(?<!non )\b(novels?|fiction(al)?)\b")
 # What asks for a true story. "History" does not: it is as often a novel's subject ("a town with a dark history").
 _TRUE_KINDS = _word_set("autobiography biography essay journalism memoir nonfiction reportage")
-_SERIES = frozenset(words("series sequel trilogy"))
+_SERIES = frozenset(words("series trilogy"))
+# "Anything but thrillers", standing among what the reader does NOT want, says that they want thrillers.
+_ALL_BUT = re.compile(
+    r"^\W*(?:any|every|all|no|none)\w*(?:\s+(?:other|books?|novels?|kinds?|genres?|stor(?:y|ies)|of))*"
+    r"\s+(?:but|except(?:ing)?|other than|apart from|besides|unless|without)\b"
+)
 
 
 class ToCheck(NamedTuple):
@@ -266,7 +271,8 @@ class _Entry:
 
     def refuse(self, text: str, names: Dictionary) -> None:
         """Read what is refused, thing by thing. What is one name stays one thing ("cat and mouse"), unless its
-        parts are names too ("romance and fantasy")."""
+        parts are names too ("romance and fantasy"). A "sequel" is no thing that a name shows, nor a reason to
+        leave out a first volume: it is handed on."""
         things = [thing for thing in re.split(r"[,;/&]|\b(?:and|n?or|but)\b", text) if thing.strip()]
         if len(things) > 1 and names.is_name(text) and not all(map(names.is_name, things)):
             things = [text]
@@ -353,7 +359,8 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
             entry.wish(text, dictionary)
     for said in filter(str.strip, avoid):
         entries.append(_Entry(said, refused=True))
-        entries[-1].refuse(said.lower(), dictionary)
+        if not _ALL_BUT.search(said.lower()):
+            entries[-1].refuse(said.lower(), dictionary)
 
     truth = {entry.true_story for entry in entries} - {None}
     for entry in entries if len(truth) > 1 else ():
@@ -390,19 +397,69 @@ def refusals_missing(limits: Iterable[str], asked_for: Sequence[str], avoid: Seq
     A limit is there only when an entry says the same and no more: "explicit romance" is less than "romance". One
     that is there in other words comes back as a second refusal, which costs nothing.
     """
-    there = {_refused_thing(entry) for entry in avoid}
-    there |= {_refused_thing(entry) for entry in asked_for if _STARTS_WITH_NO.search(entry.lower())}
+    there = {refused_thing(entry) for entry in (*avoid, *plain_refusals(asked_for))}
     missing: dict[frozenset[str], str] = {}
     for limit in filter(str.strip, limits):
-        if _refused_thing(limit) not in there:
-            missing.setdefault(_refused_thing(limit), limit)
+        if refused_thing(limit) not in there:
+            missing.setdefault(refused_thing(limit), limit)
     return list(missing.values())
 
 
-def _refused_thing(entry: str) -> frozenset[str]:
-    """The words of a refusal without its "no"; the letters, when none of them says anything ("fiction")."""
-    thing = _STARTS_WITH_NO.sub(" ", entry.lower())
+def refused_thing(entry: str) -> frozenset[str]:
+    """What an entry of a list of refusals refuses, to be compared with others: its words without a "no" before
+    them. The letters of the whole, when no word says anything ("fiction") or it is not read ("anything but")."""
+    text = entry.lower()
+    if _ALL_BUT.search(text):
+        return frozenset({fold(text)})
+    thing = _STARTS_WITH_NO.sub(" ", text)
     return frozenset(words(thing)) or frozenset({fold(thing)})
+
+
+def plain_refusals(asked_for: Iterable[str]) -> list[str]:
+    """The entries among the wishes that refuse one thing and do nothing else ("no romance"). The Analyst is told
+    to write them under what to avoid, and does not always."""
+    found = []
+    for entry in asked_for:
+        _before, _no, rest = _STARTS_WITH_NO.sub("\0", entry.lower()).partition("\0")
+        if rest.strip() and not _ALL_BUT.search(entry.lower()) and not re.search(r"[,;]|\b(?:and|but)\b", rest):
+            found.append(entry)
+    return found
+
+
+def wanted_and_refused(asked_for: Iterable[str], avoid: Iterable[str]) -> list[str]:
+    """The refusals that name what a wish names: the reader has changed their mind, or one of the two lists is wrong.
+    "No explicit romance" beside a wish for romance is neither."""
+    wishes = [frozenset(words(entry)) for entry in asked_for if not _refuses_or_compares(entry)]
+    return [entry for entry in avoid if any(refused_thing(entry) <= wish for wish in wishes)]
+
+
+def plainly_asks_for(message: str, refusal: str) -> bool:
+    """Whether the reader's own message names, as a wish, the thing that an earlier refusal of theirs names.
+
+    It must stand in a clause without any word that refuses or compares, and in no other clause that has one: "I said
+    no romance, but a romance is fine" is not plain, and neither is "I don't mind romance".
+    """
+    thing = refused_thing(refusal)
+    clauses = [clause for clause in re.split(r"[.,;:!?\n]", message) if thing <= frozenset(words(clause))]
+    return bool(clauses) and not any(map(_refuses_or_compares, clauses))
+
+
+def _refuses_or_compares(text: str) -> bool:
+    return bool(_NO.search(text.lower()) or _NOT_A_WISH.search(text.lower()))
+
+
+def idea_is_refused(refusals: Sequence[str], kind: str, tropes: Iterable[str], dictionary: Dictionary) -> bool:
+    """Whether an idea is itself something the reader refuses: its kind or a story element of it names the thing, or
+    it is a kind of true story where they want none, or a novel."""
+    ids = {name: UUID(int=n) for n, name in enumerate(tropes)}
+    if own_names_show_what_is_refused([], refusals, [kind], [], ids):
+        return True
+    reading = read_request([], refusals, dictionary)
+    if reading.true_story is None:
+        return False
+    if reading.true_story:
+        return bool(_NOVEL.search(kind.lower())) or not _INVENTED.isdisjoint(words(kind))
+    return read_kind(kind, dictionary).true_story
 
 
 # --- the kind of book --------------------------------------------------------------------------------------------

@@ -15,6 +15,7 @@ from requests.adapters import HTTPAdapter
 from urllib3.exceptions import TimeoutError as Urllib3TimeoutError
 from urllib3.util.retry import Retry
 
+from agentic_librarian.core import background
 from agentic_librarian.core.api_keys import gemini_api_key
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.core.llm_json import json_payload
@@ -71,13 +72,27 @@ except ImportError:
 
 # --- CORE ABSTRACTIONS ---
 
+
+class _RetryInTime(Retry):
+    """urllib3's retry, given up when the caller's time runs out before the next try (`core.background.within`,
+    GH #347). Without such a limit, which is so for imports and everything else, it is urllib3's own."""
+
+    def increment(self, method=None, url=None, response=None, error=None, _pool=None, _stacktrace=None):
+        """As in urllib3; also raises what it raises when the tries are spent if no time is left for another."""
+        retries = super().increment(method, url, response, error, _pool, _stacktrace)
+        left = background.seconds_left_here()
+        if left is not None and left <= retries.get_backoff_time():
+            return self.new(total=0).increment(method, url, response, error, _pool, _stacktrace)
+        return retries
+
+
 # Retry transient HTTP failures (429 + 5xx) with bounded exponential backoff. Google Books
 # rate-limits the per-discovery enrichment burst with 429s (REC-016/REC-020); without this, a burst
 # of discoveries silently loses all REST metadata. Bounded (total=3: four tries, with waits of
 # 0+2+4s, since urllib3 sends the first retry at once) and Retry-After is NOT
 # honored on purpose: a single rate-limited lookup must not stall an interactive recommendation by
 # the server-dictated delay — transient blips recover, sustained limits degrade gracefully (skip).
-_API_RETRY = Retry(
+_API_RETRY = _RetryInTime(
     total=3,
     backoff_factor=1.0,
     status_forcelist=(429, 500, 502, 503, 504),
@@ -300,13 +315,21 @@ class APIScout(BaseScout):
 
         `light`: one try with `LIGHT_TIMEOUT` instead of the search session's retries (four
         tries of 10 s with backoff): a request added on top of a lookup whose wall time is
-        bounded (`ScoutManager.corroborate`, GH #230)."""
+        bounded (`ScoutManager.corroborate`, GH #230).
+
+        Under a time limit (`core.background.within`, GH #347) a try has no longer than what is left of it, and
+        with nothing left no request is sent: a search that a reader waits for, or has left, goes on to no
+        further source."""
+        left = background.seconds_left_here()
+        if left is not None and left <= 0:
+            return {}
         response = None
         try:
             if light:
                 response = self._single_try_session().request(method, url, timeout=LIGHT_TIMEOUT, **kwargs)
             else:
-                response = self._session.request(method, url, timeout=self.timeout, **kwargs)
+                timeout = self.timeout if left is None else min(self.timeout, left)
+                response = self._session.request(method, url, timeout=timeout, **kwargs)
             response.raise_for_status()
             return response.json()
         except requests.RequestException as e:
@@ -350,10 +373,13 @@ class APIScout(BaseScout):
         """A light request's JSON body; None for a 404.
 
         Raises:
-            SourceUnavailableError: no answer, any other non-2xx status, or a body that is not a
+            SourceUnavailableError: no time left for the request (`core.background.within`), no answer, any other non-2xx status, or a body that is not a
                 JSON object. The response, when there is one, is on the exception's
                 `response` attribute.
         """
+        left = background.seconds_left_here()
+        if left is not None and left <= 0:
+            raise SourceUnavailableError(f"{self.source_name}: no time is left")
         try:
             response = self._send(method, url, **kwargs)
         except requests.RequestException as error:
