@@ -300,17 +300,19 @@ def test_without_the_readers_record_it_judges_the_rest(look, lines) -> None:
     assert lines()[0]["failed"] == ["taste"]
 
 
-def test_a_fault_in_reading_its_answer_costs_the_reader_nothing_but_the_search(look, monkeypatch, caplog) -> None:
-    """`find_books` never raises, and no word of the reader's gets into the log."""
+@pytest.mark.parametrize("part", ["judge", "request_text"])
+def test_a_fault_in_our_own_step_does_not_lose_the_books(look, monkeypatch, caplog, lines, part) -> None:
+    """They are found and paid for. And no word of the reader's gets into the log."""
 
     def broken(*_args):
         raise ValueError("about my divorce")
 
-    monkeypatch.setattr(cycle.critic, "judge", broken)
+    monkeypatch.setattr(cycle.critic, part, broken)
 
     answer = look(_world(), message="about my divorce")
 
-    assert answer["books"] == [] and "did not work" in answer["missing"][0] and "divorce" not in caplog.text
+    assert _given(answer) == BY_CODE and all(book["unchecked"] for book in answer["books"])
+    assert "ValueError" in caplog.text and "divorce" not in caplog.text and lines()[0]["failed"] == ["critic"]
 
 
 # --- the house rules ----------------------------------------------------------------------------------------------------------

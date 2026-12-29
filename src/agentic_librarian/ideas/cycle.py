@@ -22,8 +22,7 @@ left out, and the answer says so.
 
 **Failure.** Every part can fail by itself, and the others go on. Without ideas it is today's search of the
 catalog with the Librarian's words, its books held against the same rules. Without the Critic it is code's own order,
-with every book marked unchecked. `find_books` never raises, but for a
-missing reader (ADR-048).
+with every book marked unchecked. `find_books` never raises, but for a missing reader (ADR-048).
 
 **What the reader refuses** holds for the whole turn, whoever read it (`TurnState`). When the same thing is asked for as
 well, see `_settle`.
@@ -594,11 +593,15 @@ class _Search:
         late = time_left.seconds() < LIMITS.worth_asking  # so when the reader has gone
         if not late:
             self.state.at_step(critic.HELPER)
-            answer = critic.ask_the_critic(request, seconds=time_left.seconds(), provider=self.state.provider)
-            self.record.seconds["critic"] = round(time.monotonic() - started, 2)
-            if answer.data is not None:
-                return critic.judge(answer.data, request)
-            late = answer.detail == "TimeoutError"
+            try:
+                answer = critic.ask_the_critic(request, seconds=time_left.seconds(), provider=self.state.provider)
+                if answer.data is not None:
+                    return critic.judge(answer.data, request)
+                late = answer.detail == "TimeoutError"
+            except Exception as error:  # noqa: BLE001 - the books are found and paid for: they are not lost with it
+                logger.warning("the Critic's step failed (%s at %s)", type(error).__name__, server._raised_at(error))
+            finally:
+                self.record.seconds["critic"] = round(time.monotonic() - started, 2)
         self.record.missed("critic", late=late)
         self.missing.append(
             f"The Critic did not answer {'in time' if late else 'this time'}: nobody has held these books against what"
