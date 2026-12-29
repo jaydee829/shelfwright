@@ -482,6 +482,9 @@ def test_summarise_reads_back_what_the_real_suite_writes(
         "librarian_ideas",
         "analyst_ideas",
         "explorer_ideas",
+        "librarian_ideas_critic",
+        "critic_ideas",
+        "analyst_ideas_words",
     }
     for name, prompt in versions.items():
         assert f"| {name} | {prompt.version} | {prompt.sha256[:12]} |" in markdown
