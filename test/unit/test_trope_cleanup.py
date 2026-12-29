@@ -1,0 +1,477 @@
+"""The trope clean-up tool without a database (GH #377, ADR-135): which tropes the genre-and-mood rule
+selects, how an explicit list resolves, what a row counts, the report and its fingerprint, and every
+drift the apply and the undo refuse on. The real command-line round trip against Postgres is in
+test/integration/test_trope_cleanup_db.py (CI only)."""
+
+from __future__ import annotations
+
+import json
+from uuid import UUID, uuid4
+
+import pytest
+from sqlalchemy.dialects import postgresql
+
+from agentic_librarian.etl import report_store
+from agentic_librarian.etl import trope_cleanup as tc
+from agentic_librarian.etl.merge_repair import DriftError, PlanError, RepairRefusedError, ReportError
+from agentic_librarian.trope_vocab import service
+
+GENERATED = "2026-12-29T12:00:00+00:00"
+DATABASE = "localhost:5432/test"
+
+
+class Book:
+    """Builds a catalog: works with tags, tropes, links."""
+
+    def __init__(self) -> None:
+        self.tropes: dict[UUID, tc.TropeFacts] = {}
+        self.works: dict[UUID, tuple[tuple[str, ...], tuple[str, ...]]] = {}
+        self.links: list[tuple[UUID, UUID, bool]] = []
+
+    def works_with(self, count: int, *, genres=(), moods=()) -> list[UUID]:
+        ids = [uuid4() for _ in range(count)]
+        for work_id in ids:
+            self.works[work_id] = (tuple(genres), tuple(moods))
+        return ids
+
+    def trope(self, name: str, *, status="approved", alias_to=None, description="d", embedded=True) -> UUID:
+        trope_id = uuid4()
+        self.tropes[trope_id] = tc.TropeFacts(trope_id, name, status, alias_to, description, embedded)
+        return trope_id
+
+    def link(self, trope_id: UUID, work_ids, *, justified=True) -> None:
+        self.links.extend((trope_id, work_id, justified) for work_id in work_ids)
+
+    def catalog(self) -> tc.Catalog:
+        return tc.Catalog(dict(self.tropes), dict(self.works), list(self.links))
+
+
+def _selected(catalog: tc.Catalog, min_works: int = 10) -> set[str]:
+    return {row.name for row in tc.make_plan(catalog, tc.genre_mood_inputs(min_works)).rows}
+
+
+# --- the genre-and-mood rule ----------------------------------------------------------------------------
+
+
+def test_the_rule_selects_a_word_ten_works_carry_and_not_one_nine_carry():
+    book = Book()
+    book.works_with(10, genres=["Romance"])
+    book.works_with(9, genres=["Fantasy"])
+    book.trope("Romance")
+    book.trope("Fantasy")
+    assert _selected(book.catalog()) == {"Romance"}
+    assert _selected(book.catalog(), min_works=9) == {"Romance", "Fantasy"}
+
+
+def test_a_mood_counts_like_a_genre_and_a_work_that_carries_both_counts_once():
+    book = Book()
+    book.works_with(10, moods=["dark"])
+    book.works_with(6, genres=["Cozy"])
+    book.works_with(4, moods=["cozy"])
+    book.works_with(5, genres=["Heist"], moods=["heist"])
+    book.trope("Dark")
+    book.trope("Cozy")
+    book.trope("Heist")
+    plan = tc.make_plan(book.catalog(), tc.genre_mood_inputs(10))
+    assert {row.name for row in plan.rows} == {"Dark", "Cozy"}
+    cozy = next(row for row in plan.rows if row.name == "Cozy")
+    assert (cozy.why["genre_works"], cozy.why["mood_works"], cozy.why["works_with_the_word"]) == (6, 4, 10)
+
+
+def test_case_spaces_and_punctuation_are_ignored_but_a_longer_name_is_another_name():
+    book = Book()
+    book.works_with(10, genres=["Science Fiction", "Romance", "Action & Adventure"])
+    book.trope("science-fiction")
+    book.trope("ACTION AND ADVENTURE")  # "and" is a word, not punctuation
+    book.trope("Romance of the Three Kingdoms")
+    book.trope("Romantic Subplot")
+    assert _selected(book.catalog()) == {"science-fiction"}
+
+
+def test_only_approved_tropes_are_selected_and_justification_never_decides():
+    book = Book()
+    works = book.works_with(12, genres=["Mystery", "Fantasy"], moods=["Tense", "Realm"])
+    mystery = book.trope("Mystery")
+    book.link(mystery, works[:3], justified=True)
+    tense = book.trope("Tense")
+    book.link(tense, works, justified=False)
+    book.trope("Fantasy", status="rejected")
+    book.trope("Realm", status="proposed")
+    assert _selected(book.catalog()) == {"Mystery", "Tense"}
+
+
+def test_a_trope_without_an_embedding_is_refused_because_its_undo_would_need_one():
+    book = Book()
+    book.works_with(10, genres=["Romance"])
+    book.trope("Romance", embedded=False)
+    with pytest.raises(PlanError, match="no embedding"):
+        tc.make_plan(book.catalog(), tc.genre_mood_inputs(10))
+
+
+def test_the_threshold_must_be_a_positive_number():
+    with pytest.raises(PlanError, match="at least 1"):
+        tc.genre_mood_inputs(0)
+
+
+# --- what a row counts ----------------------------------------------------------------------------------
+
+
+def test_a_row_counts_all_justified_on_works_with_the_word_and_justified_on_works_without():
+    book = Book()
+    tagged = book.works_with(10, genres=["Romance"])
+    untagged = book.works_with(5, genres=["Thriller"])
+    romance = book.trope("Romance", description="A love affair that is forbidden")
+    book.link(romance, tagged[:4], justified=False)
+    book.link(romance, tagged[4:6], justified=True)
+    book.link(romance, untagged[:3], justified=True)
+    book.link(romance, untagged[3:], justified=False)
+    (row,) = tc.make_plan(book.catalog(), tc.genre_mood_inputs(10)).rows
+    assert row.to_json() == {
+        "operation": "remove",
+        "trope_id": str(romance),
+        "name": "Romance",
+        "status": "approved",
+        "alias_to": None,
+        "description": "A love affair that is forbidden",
+        "has_embedding": True,
+        "links": 11,
+        "justified_links": 5,
+        "links_on_works_with_the_word": 6,
+        "justified_links_on_works_without_the_word": 3,
+        "why": {"word": "romance", "genre_works": 10, "mood_works": 0, "works_with_the_word": 10},
+    }
+
+
+def test_the_plan_counts_the_works_it_would_leave_with_no_approved_trope():
+    book = Book()
+    works = book.works_with(10, genres=["Romance"])
+    romance = book.trope("Romance")
+    real = book.trope("Forbidden Love")
+    book.link(romance, works)
+    book.link(real, works[:7])
+    gone = book.trope("Old Word", status="rejected")
+    book.link(gone, works[7:8])
+    plan = tc.make_plan(book.catalog(), tc.genre_mood_inputs(10))
+    assert plan.left_without_trope == tuple(sorted(map(str, works[7:])))
+    assert plan.catalog_size == {"works": 10, "tropes": 3, "approved_tropes": 2, "links": 18}
+
+
+# --- the explicit list ----------------------------------------------------------------------------------
+
+
+def _listed(book: Book, *lines: str) -> set[str]:
+    entries = tc.parse_list("\n".join(lines))
+    return {row.name for row in tc.make_plan(book.catalog(), tc.list_inputs(entries)).rows}
+
+
+def test_a_list_takes_ids_and_exact_names_and_skips_comments_and_blank_lines():
+    book = Book()
+    slash = book.trope("The MacGuffin / Legendary Creature")
+    book.trope("Psychological")
+    book.trope("Amateur Sleuths")
+    assert _listed(book, "# the owner's picks", "", str(slash), "  Psychological  ") == {
+        "The MacGuffin / Legendary Creature",
+        "Psychological",
+    }
+
+
+@pytest.mark.parametrize(
+    ("lines", "message"),
+    [
+        pytest.param(["Psychologcal"], "no trope is named 'Psychologcal'", id="unknown-name"),
+        pytest.param(["psychological"], "differs from 'Psychological'", id="case-only-is-not-exact"),
+        pytest.param([str(UUID(int=7))], "no trope has id", id="unknown-id"),
+        pytest.param(["Psychological", "Psychological"], "listed twice", id="duplicate-name"),
+        pytest.param(["Psychological", "{psych}"], "listed twice", id="name-and-its-id"),
+        pytest.param(["Fantasy"], "is rejected", id="already-rejected"),
+        pytest.param(["Cozy"], "more than one trope", id="ambiguous"),
+        pytest.param([], "the list names no trope", id="empty"),
+    ],
+)
+def test_a_list_refuses_the_whole_plan(lines, message):
+    book = Book()
+    psych = book.trope("Psychological")
+    book.trope("Fantasy", status="rejected")
+    book.trope("Cozy")
+    book.trope("cozy!")
+    lines = [line.replace("{psych}", str(psych)) for line in lines]
+    with pytest.raises(PlanError, match=message):
+        _listed(book, *lines)
+
+
+# --- the report -----------------------------------------------------------------------------------------
+
+
+def _plan() -> tuple[Book, tc.Plan]:
+    book = Book()
+    works = book.works_with(10, genres=["Romance"], moods=["Dark"])
+    book.link(book.trope("Romance"), works[:3])
+    book.link(book.trope("Dark"), works[3:5], justified=False)
+    book.trope("Found Family")
+    return book, tc.make_plan(book.catalog(), tc.genre_mood_inputs(10))
+
+
+def _report_text() -> str:
+    return tc.serialize_report(_plan()[1], generated_at=GENERATED, database=DATABASE)
+
+
+def test_a_report_says_what_it_was_computed_from_and_reads_back_as_written():
+    text = _report_text()
+    payload = json.loads(text)
+    assert payload["tool"] == tc.TOOL_NAME and payload["generated_at"] == GENERATED
+    assert payload["database"] == DATABASE
+    assert payload["inputs"] == {"rule": "genre_mood_words", "min_works": 10}
+    assert payload["catalog"] == {"works": 10, "tropes": 3, "approved_tropes": 3, "links": 5}
+    assert payload["summary"]["operations"] == 2 and payload["summary"]["links"] == 5
+    assert [row["name"] for row in payload["rows"]] == ["Dark", "Romance"]
+    report = tc.parse_report(text)
+    assert report.inputs == payload["inputs"] and report.fingerprint == payload["fingerprint"]
+    assert [row.to_json() for row in report.rows] == payload["rows"]
+
+
+def _edited(change) -> str:
+    payload = json.loads(_report_text())
+    change(payload)
+    return json.dumps(payload, indent=2)
+
+
+@pytest.mark.parametrize(
+    ("change", "message"),
+    [
+        pytest.param(lambda p: p["rows"][0].update(links=99), "edited after it was written", id="a-count"),
+        pytest.param(lambda p: p["rows"][0].update(name="Darkness"), "edited after it was written", id="a-name"),
+        pytest.param(lambda p: p["rows"][1]["why"].update(genre_works=1), "edited after", id="its-evidence"),
+        pytest.param(lambda p: p["rows"].pop(), "edited after it was written", id="a-row-dropped"),
+        pytest.param(lambda p: p["inputs"].update(min_works=1), "edited after it was written", id="the-inputs"),
+        pytest.param(lambda p: p["rows"][0].update(operation="alias"), "operation 'alias'", id="the-operation"),
+        pytest.param(lambda p: p.update(tool="retitle-works-300"), "not a trope clean-up report", id="tool"),
+        pytest.param(lambda p: p["rows"].append(p["rows"][0]), "listed more than once", id="a-row-twice"),
+    ],
+)
+def test_an_edited_report_is_refused(change, message):
+    with pytest.raises(ReportError, match=message):
+        tc.parse_report(_edited(change))
+
+
+def test_an_operation_edited_with_its_fingerprint_recomputed_is_still_refused():
+    def change(payload):
+        payload["rows"][0]["operation"] = "alias"
+        rows = [tc.Row.from_json(row, check_operation=False) for row in payload["rows"]]
+        payload["fingerprint"] = tc.fingerprint(payload["inputs"], rows)
+
+    with pytest.raises(ReportError, match="operation 'alias'"):
+        tc.parse_report(_edited(change))
+
+
+def test_two_plans_never_share_a_file_and_the_first_stays_as_written(tmp_path):
+    _book, plan = _plan()
+    where = str(tmp_path / "plan.json")
+    tc.write_plan(plan, where, generated_at=GENERATED, database=DATABASE)
+    first = (tmp_path / "plan.json").read_bytes(), (tmp_path / "plan.md").read_bytes()
+    with pytest.raises(RepairRefusedError, match="already exists"):
+        tc.write_plan(plan, where, generated_at="2026-12-29T12:00:00.5+00:00", database=DATABASE)
+    assert ((tmp_path / "plan.json").read_bytes(), (tmp_path / "plan.md").read_bytes()) == first
+    # The reading list is checked before the report is written: no report without its table.
+    (tmp_path / "other.md").write_text("someone's notes", encoding="utf-8")
+    with pytest.raises(RepairRefusedError, match="already exists"):
+        tc.write_plan(plan, str(tmp_path / "other.json"), generated_at=GENERATED, database=DATABASE)
+    assert not (tmp_path / "other.json").exists()
+
+
+def test_the_reading_list_has_a_line_a_trope_with_its_counts_and_id():
+    _book, plan = _plan()
+    text = tc.reading_list(plan, generated_at=GENERATED, database=DATABASE)
+    romance = next(row for row in plan.rows if row.name == "Romance")
+    assert f"| Romance | 3 | 3 | 3 | 0 | 10 | 10 | d | {romance.trope_id} |" in text
+    assert "Nothing was changed" in text and "genre or mood on 10 or more works" in text
+
+
+# --- drift ----------------------------------------------------------------------------------------------
+
+
+def _report_and_book() -> tuple[tc.Report, Book]:
+    book, plan = _plan()
+    return tc.parse_report(tc.serialize_report(plan, generated_at=GENERATED, database=DATABASE)), book
+
+
+def _drift(report: tc.Report, book: Book) -> str:
+    with pytest.raises(DriftError) as refused:
+        tc.check_apply(report, book.catalog())
+    return str(refused.value)
+
+
+def test_the_catalog_as_planned_is_no_drift():
+    report, book = _report_and_book()
+    assert [row.name for row in tc.check_apply(report, book.catalog())] == ["Dark", "Romance"]
+
+
+def test_a_link_added_since_the_plan_is_drift_and_named():
+    report, book = _report_and_book()
+    romance = next(t for t in book.tropes.values() if t.name == "Romance")
+    book.link(romance.id, book.works_with(1, genres=["Thriller"]))
+    message = _drift(report, book)
+    assert "'Romance'" in message and "links: 3 -> 4" in message
+    assert "justified_links_on_works_without_the_word: 0 -> 1" in message
+
+
+def test_a_renamed_trope_is_drift():
+    report, book = _report_and_book()
+    dark = next(t for t in book.tropes.values() if t.name == "Dark")
+    book.tropes[dark.id] = tc.TropeFacts(dark.id, "Dark!", dark.status, None, dark.description, True)
+    assert "name: 'Dark' -> 'Dark!'" in _drift(report, book)
+
+
+def test_a_trope_already_rejected_is_drift_not_a_no_op():
+    report, book = _report_and_book()
+    dark = next(t for t in book.tropes.values() if t.name == "Dark")
+    book.tropes[dark.id] = tc.TropeFacts(dark.id, "Dark", "rejected", None, dark.description, True)
+    assert "status: 'approved' -> 'rejected'" in _drift(report, book)
+
+
+def test_an_alias_or_a_description_changed_since_is_drift():
+    report, book = _report_and_book()
+    dark = next(t for t in book.tropes.values() if t.name == "Dark")
+    other = uuid4()
+    book.tropes[dark.id] = tc.TropeFacts(dark.id, "Dark", "approved", other, "new words", True)
+    message = _drift(report, book)
+    assert f"alias_to: None -> '{other}'" in message and "description: 'd' -> 'new words'" in message
+
+
+def test_a_trope_gone_since_is_drift():
+    report, book = _report_and_book()
+    dark = next(t for t in book.tropes.values() if t.name == "Dark")
+    del book.tropes[dark.id]
+    book.links = [link for link in book.links if link[0] != dark.id]
+    assert "no longer exists" in _drift(report, book)
+
+
+def test_a_trope_the_rule_selects_now_and_did_not_then_is_drift():
+    report, book = _report_and_book()
+    book.trope("Romance!")
+    assert "now selected, not in the report" in _drift(report, book) and "Romance!" in _drift(report, book)
+
+
+def test_a_trope_the_rule_no_longer_selects_is_drift():
+    report, book = _report_and_book()
+    book.works = dict.fromkeys(book.works, (("Romance",), ()))  # nobody carries "Dark" any more
+    assert "no longer selected" in _drift(report, book)
+
+
+def test_a_list_entry_that_no_longer_resolves_is_drift():
+    book = Book()
+    psych = book.trope("Psychological")
+    plan = tc.make_plan(book.catalog(), tc.list_inputs(("Psychological",)))
+    report = tc.parse_report(tc.serialize_report(plan, generated_at=GENERATED, database=DATABASE))
+    book.trope("psychological")  # the name is now ambiguous
+    assert "the list no longer resolves" in _drift(report, book)
+    assert psych
+
+
+# --- undo -----------------------------------------------------------------------------------------------
+
+
+def _applied(report: tc.Report, book: Book) -> dict[UUID, tuple[str, str, str]]:
+    for row in report.rows:
+        old = book.tropes[UUID(row.trope_id)]
+        book.tropes[old.id] = tc.TropeFacts(old.id, old.name, "rejected", None, old.description, True)
+    return {UUID(row.trope_id): ("remove", "owner", tc.removal_reason(report)) for row in report.rows}
+
+
+def test_the_undo_takes_back_exactly_the_applied_rows():
+    report, book = _report_and_book()
+    last = _applied(report, book)
+    assert [row.name for row in tc.check_undo(report, book.catalog(), last)] == ["Dark", "Romance"]
+
+
+def test_the_undo_refuses_a_trope_whose_last_decision_is_not_this_reports_removal():
+    report, book = _report_and_book()
+    last = _applied(report, book)
+    dark = next(t for t in book.tropes.values() if t.name == "Dark")
+    last[dark.id] = ("remove", "owner", "removed by hand for another reason")
+    with pytest.raises(DriftError, match="its last decision is not this report's removal"):
+        tc.check_undo(report, book.catalog(), last)
+
+
+def test_the_undo_refuses_a_trope_approved_again_or_a_link_added_since():
+    report, book = _report_and_book()
+    last = _applied(report, book)
+    dark = next(t for t in book.tropes.values() if t.name == "Dark")
+    book.tropes[dark.id] = tc.TropeFacts(dark.id, "Dark", "approved", None, "d", True)
+    book.link(dark.id, book.works_with(1))
+    with pytest.raises(DriftError) as refused:
+        tc.check_undo(report, book.catalog(), last)
+    assert "status: 'rejected' -> 'approved'" in str(refused.value) and "links: 2 -> 3" in str(refused.value)
+
+
+def test_the_removal_reason_names_the_report_and_fits_the_log():
+    report, _book = _report_and_book()
+    reason = tc.removal_reason(report)
+    assert report.fingerprint[:16] in reason and "GH #377" in reason
+    assert len(reason) <= service.REASON_MAX
+
+
+# --- PostgreSQL statements (executed in test_trope_cleanup_db.py) ---------------------------------------
+
+
+def test_the_apply_locks_compile_to_the_statements_meant():
+    dialect = postgresql.dialect()
+    assert str(tc.LOCK_TABLES.compile(dialect=dialect)) == (
+        "LOCK TABLE works, tropes, work_tropes IN SHARE ROW EXCLUSIVE MODE"
+    )
+    assert "pg_try_advisory_xact_lock(%(namespace)s, hashtext('trope-cleanup-apply'))" in str(
+        tc.TOOL_LOCK.compile(dialect=dialect)
+    )
+    assert tc.LOCK_NAMESPACE not in (service.DECISION_LOCK_NAMESPACE, 301, 302, 303)
+
+
+def test_the_last_decision_query_takes_one_row_a_trope_newest_first():
+    sql = str(tc.last_decisions_select([uuid4()]).compile(dialect=postgresql.dialect()))
+    assert "DISTINCT ON (trope_decisions.trope_id)" in sql
+    assert "ORDER BY trope_decisions.trope_id, trope_decisions.decided_at DESC, trope_decisions.id DESC" in sql
+
+
+# --- the command line -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("argv", "message"),
+    [
+        pytest.param(["apply", "--report", "r.json", "--backup-id", "1"], "--expect-report-sha256", id="no-pin"),
+        pytest.param(
+            ["apply", "--report", "r.json", "--expect-report-sha256", "a" * 64], "--backup-id", id="no-backup"
+        ),
+        pytest.param(
+            ["apply", "--report", "r.json", "--expect-report-sha256", "a" * 64, "--backup-id", " "],
+            "--backup-id",
+            id="blank-backup",
+        ),
+        pytest.param(["undo", "--report", "r.json"], "--expect-report-sha256", id="undo-no-pin"),
+    ],
+)
+def test_apply_and_undo_refuse_without_their_pins_before_reading_anything(argv, message, capsys):
+    class NoDatabase:
+        class engine:  # noqa: N801 - stands in for DatabaseManager.engine
+            class dialect:  # noqa: N801
+                name = "postgresql"
+
+            @staticmethod
+            def dispose() -> None:
+                pass
+
+        def get_session(self):  # pragma: no cover - must not be reached
+            raise AssertionError("a refused run opened a session")
+
+    assert tc.main(argv, db_manager=NoDatabase()) == 1
+    assert message in capsys.readouterr().out
+
+
+def test_plan_takes_a_rule_or_a_list_never_both():
+    with pytest.raises(SystemExit):
+        tc.build_parser().parse_args(["plan", "--report", "r.json", "--rule", "genre-mood-words", "--list", "f"])
+    with pytest.raises(SystemExit):
+        tc.build_parser().parse_args(["plan", "--report", "r.json"])
+
+
+def test_the_pin_is_the_sha256_of_the_report_bytes():
+    text = _report_text().encode("utf-8")
+    assert report_store.sha256(text) != tc.parse_report(text.decode("utf-8")).fingerprint

@@ -10177,3 +10177,62 @@ show ("nothing dark or sad").
   both switches on through the eval's recorder, a whole search with the fake Google API and the app's metering, and
   28 deliberate faults, 27 caught at once and the 28th (a source without `asked` counted as asked) after a test was added. CI only: the full suite and `db_integration`. No model, embedding, web, book source or judge call was
   made.
+
+### ADR-135: Tropes are taken out of use as one reviewed list: a plan by a structural rule or the owner's list, an apply that consumes exactly the reviewed rows through the owner's removal, an undo through the owner's re-approval (2026-12-29)
+
+Numbering: ADR-134 is held by PR #385 when written.
+
+**Context:**
+- GH #377. The measurement of 29 Dec (issue comment): 80 genre and mood words are stored as tropes, 46 of them a genre or
+  mood on ten or more works. They came in as stand-ins for books without tropes, then drew scout tropes onto them by the
+  semantic match ("Romance" holds forbidden love, a con artist falling for her mark): 284 justified links on works that do
+  not carry the word. The owner said yes to a tool around the existing removal, a dry run he reads, a backup, and exactly
+  that list applied, each trope back by one command.
+- The removal exists (`service.remove`, ADR-088): rejected, no alias, links kept and unread; the owner's accept undoes it.
+  What was missing is the gate a list needs (CLAUDE.md rules 6, 7, 11).
+
+**Decision:**
+- **`etl/trope_cleanup.py`, three commands.** `plan` reads in one REPEATABLE READ, READ ONLY transaction and writes a report
+  (local or `gs://`, never overwritten) and a table beside it. `apply --report --expect-report-sha256 --backup-id` and
+  `undo --report --expect-report-sha256`, each in one transaction.
+- **The rule `genre-mood-words`** (`--min-works`, default 10): an approved trope whose name, by `ideas.phrases.fold` (case,
+  spaces, punctuation ignored), equals a genre or mood that many works carry, a work with it as both counted once.
+  Structural only; `justification` never selects. A longer name holding the word is another name.
+- **`--list`**: trope ids or exact names for the owner's row-by-row decisions; anything that does not resolve to exactly
+  one approved trope refuses the whole plan.
+- **The row**: id, name, status, alias, description, has an embedding, four link counts, operation `remove`; `why` beside it.
+  The fingerprint covers the inputs and every row, `why` included; the report also states the catalog's size and the works
+  the plan would leave with no approved trope. A trope without an embedding is refused at plan time (the undo's accept
+  needs one and the tool makes no embedding call).
+- **The apply** takes this tool's advisory lock (namespace 377), the decision lock, then `LOCK TABLE works, tropes,
+  work_tropes IN SHARE ROW EXCLUSIVE MODE`; every row is made again and compared field by field, and the rule or list is
+  run again and must select exactly the reviewed set. Any difference refuses and is named; a trope already rejected is
+  drift. Then `service.remove` per row (its reason names the report's fingerprint), a read-back, and
+  `<report>.applied.json` with the backup id.
+- **The backup id is required.** The house tools pin only the report's SHA-256 and leave the backup to the runbook; this
+  tool also refuses without `--backup-id` and records it. It is not verified against Cloud SQL.
+- **The undo** requires each trope as the apply left it and its last decision this report's removal (`DISTINCT ON`), then
+  the owner's accept per row and `<report>.undone.json`.
+- **Three mends found by reading every reader of a trope**, in the same change: `ideas/search.check_books` read every
+  justified link, so a removed name could still refuse a found book (now approved only); the fallback prune of
+  `trope_backfill` could delete a removed trope's links (held tropes are skipped now); the trope discriminator approved a
+  proposal spelled like a removed word by its genre screens (a spelling of an owner-removed trope is now rejected without a
+  model call, `REMOVED`).
+
+**Alternatives:**
+- An alias of each genre word to a real trope: rejected; the links hold many different ideas, and a split costs model calls
+  (the issue's measurement).
+- Deleting the rows: rejected; the decisions log references them and nothing could be brought back.
+- Comparing the genre counts (`why`) on apply: rejected; any import adds a Fantasy book. Whether the rule still selects the
+  same tropes is compared instead.
+
+**Consequences:**
+- The removed rows stay readable to the fallback writer and the scout lookup by exact name (linked, unread); the semantic
+  match skips them, so nothing new collapses onto them.
+- Residuals: the Analyst's names cache lists a removed name for up to five minutes per process; a work whose only real tropes
+  were removed would show none and is not re-enriched (the plan counts them: 0 in the local copy); the fallback writer
+  still creates an approved trope for a tag spelled another way ("Urbanfantasy"), as before.
+- No model alters: no pre-state schema fixture is needed (rule 11), stated in the module.
+- Executed locally: the unit tests of the touched files, one file at a time, and the plan on the local copy
+  `eval_base_20261229` (46 tropes, the measured 46). CI only: the `db_integration` round trip and drift tests, and the
+  mends' integration tests. No apply was run anywhere but in the test database.

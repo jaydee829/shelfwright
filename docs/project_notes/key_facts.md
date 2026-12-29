@@ -1643,6 +1643,16 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
      mark (`docs/purpose.md`).
 
 
+## Trope clean-up (ADR-135, GH #377)
+- **Tool**: `scripts/trope_cleanup.py` / `python -m agentic_librarian.etl.trope_cleanup`; runbook `docs/runbooks/trope-cleanup.md`.
+  `plan --rule genre-mood-words [--min-works 10]` or `plan --list <file>`; `apply --report --expect-report-sha256
+  --backup-id`; `undo --report --expect-report-sha256`. Advisory-lock namespace 377. Reports beside: `.md`, `.applied.json`,
+  `.undone.json`, never overwritten.
+- **The decision reason** of each removal is `GH #377 trope clean-up, report <fingerprint[:16]>: ...`; the undo goes by it.
+- **Local plan of 2026-12-29** (`eval_base_20261229`, read-only): 46 tropes, 771 links (410 justified, 447 on works carrying
+  the word, 284 justified on works that do not), 0 works left without an approved trope; the same 46 as the issue's
+  measurement. Production's list comes from production's own plan, on the owner's word. Nothing is applied anywhere.
+
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.
 - **DO NOT** store PII.

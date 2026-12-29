@@ -298,6 +298,16 @@ def aliased_spellings(session: Session, *, reviewed: bool = True) -> list[tuple[
     return [(name, target_name) for name, target_name in session.execute(statement)]
 
 
+def owner_removed_names(session: Session) -> list[str]:
+    """The names of tropes the owner removed without an alias (rejected, decided by the owner)."""
+    statement = (
+        select(Trope.name)
+        .where(Trope.status == REJECTED, Trope.alias_to.is_(None), Trope.decided_by == OWNER)
+        .order_by(Trope.name)
+    )
+    return list(session.execute(statement).scalars())
+
+
 def catalog_genre_mood_names(session: Session) -> frozenset[str]:
     """Every genre and mood any work carries, lower case (they are stored cleaned)."""
     names: set[str] = set()

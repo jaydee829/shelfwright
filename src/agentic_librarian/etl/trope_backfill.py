@@ -200,7 +200,12 @@ def plan_fallback_prune(session: Session) -> list[FallbackPrune]:
     The justification column is deliberately NOT used: it is unreliable — many real scout tropes have
     NULL justification (semantic-collapse "attractor" tropes shared across books), so it conflates
     real tropes with fallbacks. We match by name/genre membership instead, via the shared
-    is_fallback_trope_name predicate (GH #111). Read-only."""
+    is_fallback_trope_name predicate (GH #111). Read-only.
+
+    A held trope's link (`cleanup_held_trope_ids`: not approved, or in the decisions log) is never
+    pruned: a removed trope keeps its links so that re-approving it brings them back (GH #377). It
+    still counts as the work's own trope where the predicate says it is one."""
+    held = cleanup_held_trope_ids(session)
     rows = (
         session.query(WorkTrope.work_id, WorkTrope.trope_id, Trope.name, Work.title, Work.genres, Work.moods)
         .join(Trope, Trope.id == WorkTrope.trope_id)
@@ -218,7 +223,8 @@ def plan_fallback_prune(session: Session) -> list[FallbackPrune]:
         for trope_id, name in w["links"]:
             verdict = is_fallback_trope_name(name, w["genres"], w["moods"])
             if verdict is True:  # the trope is (a clean of) one of this work's genres/moods
-                fallback.append((trope_id, name))
+                if trope_id not in held:
+                    fallback.append((trope_id, name))
             elif verdict is False:  # cleans to something outside genres/moods -> a genuine narrative trope
                 real += 1
             # else: verdict is None (junk) -> leave it; the --tropes pass deletes junk-named tropes

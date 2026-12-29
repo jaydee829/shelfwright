@@ -946,3 +946,17 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   both sides.
 - **Prevention**: a field added to a shared expectation model needs a decision in every
   scorer that reads the model; the guard test now fails until that decision is written down.
+
+### 2026-12-29 - Three readers of a trope did not honour a removal (#377)
+- **Issue**: found while checking what removing a trope does everywhere it is read, before the clean-up tool.
+  (1) `ideas/search.check_books` took every justified link's trope name, of any status, into the check against the
+  reader's refusals: a removed trope could still get a found book refused as "to_avoid". (2) `trope_backfill.plan_fallback_prune`
+  deleted links of tropes named like the work's genre or mood whatever their status: a removed genre word would lose those
+  links, and its re-approval would bring fewer back. (3) The trope discriminator's genre screens approve a proposal named
+  like a catalog genre; once "Romance" is removed there is no approved spelling to alias "romance" to, so the word would
+  come back approved under another spelling.
+- **Root Cause**: each reader predates the removal (ADR-088) or never had to tell an owner's removal from a fallback.
+- **Solution**: approved links only in `check_books`; the prune skips `cleanup_held_trope_ids`; a spelling of an
+  owner-removed trope is rejected by a structural screen (`REMOVED`) before the genre screens (ADR-135).
+- **Prevention**: a status change is only as good as its readers. Before a tool changes a status in bulk, list every
+  query on the table and its links and say what each does with the new status.

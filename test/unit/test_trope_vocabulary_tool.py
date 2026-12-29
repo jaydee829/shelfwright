@@ -18,7 +18,7 @@ START = datetime(2026, 12, 7, 16, 15, tzinfo=UTC)
 END = START + timedelta(days=7)
 
 
-def _context(name, approved=(), *, fallback_works=0, nearest=(), genre_mood_name=False):
+def _context(name, approved=(), *, fallback_works=0, nearest=(), genre_mood_name=False, removed=()):
     return tool.Context(
         name=name,
         description=None,
@@ -31,6 +31,7 @@ def _context(name, approved=(), *, fallback_works=0, nearest=(), genre_mood_name
         samples=(),
         fallback_works=fallback_works,
         genre_mood_name=genre_mood_name,
+        removed_names=tuple(removed),
     )
 
 
@@ -72,6 +73,26 @@ def test_a_name_any_work_carries_as_a_genre_or_mood_is_approved_without_a_model_
     # A spelling variant of an approved trope is still aliased first.
     spelled = tool.screen(_context("cozy mystery", ["Cozy Mystery"], genre_mood_name=True))
     assert (spelled.kind, spelled.alias_to) == ("spelling", "Cozy Mystery")
+
+
+def test_a_spelling_of_a_word_the_owner_removed_is_rejected_not_approved_as_a_genre_word():
+    """GH #377: after the owner removes "Romance", a proposal "romance" no longer has an approved spelling
+    to be aliased to, and the genre screens would approve it: the removed word back under another spelling."""
+    for fallback, genre_mood in ((2, False), (0, True)):
+        screened = tool.screen(
+            _context(
+                "romance",
+                ["Romantic Subplot"],
+                fallback_works=fallback,
+                genre_mood_name=genre_mood,
+                removed=["Romance"],
+            )
+        )
+        assert (screened.kind, screened.decision, screened.alias_to) == ("removed", "reject", None)
+        assert "Romance" in screened.reason and len(screened.reason) <= service.REASON_MAX
+    # An approved spelling still wins, and a name the owner did not remove is screened as before.
+    assert tool.screen(_context("romance", ["Romance"], removed=["ROMANCE!"])).kind == "spelling"
+    assert tool.screen(_context("Cozy Mystery", [], genre_mood_name=True, removed=["Romance"])).kind == "fallback"
 
 
 def test_a_proposal_is_never_its_own_spelling_match_and_its_lookups_reach_the_discriminator():
