@@ -61,6 +61,7 @@ _NAMED = [
     # ordinals
     ("the 3rd Dresden Files novel", DRESDEN, 3),
     ("Third Dresden Files book please", DRESDEN, 3),
+    ("the third Dresden Files audiobook", DRESDEN, 3),
     ("I want the third Dresden Files.", DRESDEN, 3),
     ("the third Dresden Files, please", DRESDEN, 3),
     ("the seventh book of the Cradle series", CRADLE, 7),
@@ -200,6 +201,7 @@ def test_they_name_that_volume_and_no_other(text, series, number) -> None:
         ("I read Cradle in 7", CRADLE, 7),
         ("Cradle '07", CRADLE, 7),
         ("Cradle $7", CRADLE, 7),
+        ("I bought Cradle 7 dollars each", CRADLE, 7),
         ("Cradle 7:30", CRADLE, 7),
         ("Cradle 7 pm", CRADLE, 7),
         # another number than this volume's
@@ -274,6 +276,7 @@ def test_a_number_that_is_not_this_volume_names_nothing(text, series, number) ->
         ("Cradle book I", CRADLE, 1),  # "I" is the reader
         ("Cradle 7, I gave the last one 5 stars", CRADLE, 7),  # a bare number in a message with a rating
         ("Is there a seventh Cradle book?", CRADLE, 7),  # as "a second one, please"
+        ("Is the seventh Cradle any good?", CRADLE, 7),  # as "the seventh Cradle reread"
     ],
 )
 def test_named_limits_stay_refused(text, series, number) -> None:

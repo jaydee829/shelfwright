@@ -18,7 +18,8 @@ RESIDUALS. Not read as a volume, though a reader may mean it:
 - a short name the app does not store ("Murderbot 3" for The Murderbot Diaries);
 - the later ones of a list ("Cradle 3 and 4") and a plural ("the third and fourth Cradle books");
 - a name between the two ("book 7 of Will Wight's Cradle"), or the two in separate sentences;
-- "part 7", "a seventh Cradle book", and "I" for 1, which is nearly always the reader.
+- "part 7", "a seventh Cradle book", "is the seventh Cradle any good?" (an ordinal needs "book" or an end), and
+  "I" for 1, which is nearly always the reader.
 Read as a volume, though it may not be: a number that stands where a volume's would and is the reader's own
 rating or rank without a word that says so ("Cradle 5, Discworld 4"), a volume named to turn it down ("not
 Cradle 7"), a series of another author with the same name, and a longer name that no series we hold has.
@@ -66,7 +67,7 @@ _THE = rf"[{_QUOTES}]*{_ARTICLE}[{_QUOTES}]*"
 _SET_OFF = rf"[ {_QUOTES},:()\[\]–—-]*"
 _KIND = r"(?: (?:series|saga|trilogy|duology|quartet|cycle)(?!\w))?+"
 _BOOK = r"(?:book|volume|(?:bk|vol)\.?)(?: number| no\.?| ?#)?"
-_ONE_BOOK = r"(?:book|novel|volume|instal?lment|entry|one)(?!\w)"
+_ONE_BOOK = r"(?:book|audiobook|novel|volume|instal?lment|entry|one)(?!\w)"
 _IN = r" (?:of|in|from) "
 _ENDS = r"(?! ?[:(\[])"  # "book 2 of Discworld: Death" is a book of another series
 _NOT_THEIR_COUNT = r"(?! (?:that )?(?:i|ive|we|weve)(?!\w))"  # "the second Cradle book I read"
@@ -75,7 +76,8 @@ _ANY_NUMBER = rf"(?:\d|(?:{'|'.join(_ONES + _TENS)})(?!\w))"
 _COUNTED = (
     r"(?:times?|stars?|books?|novels|novellas|volumes|audiobooks|titles|stories|parts?|entries|more|others?|fans?"
     r"|years?|yrs?|months?|weeks?|days?|hours?|hrs?|minutes?|mins?|pages?|chapters?|points?|percent|am|pm|copies"
-    r"|people|friends|readers|picks|recs|recommendations|suggestions|options|january|february|march|april|june|july|august|september|october|november|december"
+    r"|people|friends|readers|picks|recs|recommendations|suggestions|options|dollars|euros|pounds"
+    r"|january|february|march|april|june|july|august|september|october|november|december"
     r"|jan|feb|apr|jun|jul|aug|sept?|oct|nov|dec)(?!\w)"
 )
 # Right after a number: it counts something, rates something, or is not the whole of it.

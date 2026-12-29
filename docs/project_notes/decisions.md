@@ -8855,7 +8855,8 @@ with an initial. No phrase lifts another book of the same authors, and no title 
 **Consequences / residuals (named limits).** The reader can always write the title.
 - **Still refused, though meant:** a short name; the later ones of a list ("Cradle 3 and 4", "the third and fourth
   Cradle books"); a name in between ("book 7 of Will Wight's Cradle"); series and number in two sentences;
-  "part 7"; "a seventh Cradle book"; "Cradle 7" in a message with a rating; "I" for 1; a set of several volumes.
+  "part 7"; "a seventh Cradle book"; "is the seventh Cradle any good?", with no "book"; "Cradle 7" in a message with
+  a rating; "I" for 1; a set of several volumes.
 - **Lifted, though not meant:** a rating or rank with no word that says so ("Cradle 5, Discworld 4"); a volume named
   to turn it down ("not Cradle 7"), as with a title; a series of another author under the same name.
 - A wrong place in the catalog lifts the wrong volume, as it refuses it.
