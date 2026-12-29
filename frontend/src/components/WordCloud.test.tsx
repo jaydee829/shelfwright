@@ -2,7 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ranked } from '../api/client'
-import { CLOUD_SHAPES } from '../test/cloudShapes'
+import { CLOUD_SHAPES, SIGNATURE_TROPES } from '../test/cloudShapes'
 import { LARGE_PX, maxPx, planCloud } from './wordCloudLayout'
 
 // d3-cloud needs a real <canvas>; jsdom can't lay out. The fake keeps the one behaviour of
@@ -109,6 +109,77 @@ describe('WordCloud', () => {
     )
     // 'Alpha' (5) and 'Beta' (5+2=7) -> 2 distinct words
     expect(screen.getByRole('img').getAttribute('aria-label')).toContain('Word cloud of 2 words')
+  })
+
+  it('says the style cloud’s words are the most frequent, by default', () => {
+    render(<WordCloud items={[{ name: 'Dark', count: 9 }, { name: 'Lyrical', count: 3 }]} />)
+    expect(screen.getByRole('img').getAttribute('aria-label')).toBe(
+      'Word cloud of 2 words. Most frequent: Dark, Lyrical.',
+    )
+  })
+
+  it('says what a ranked cloud’s words are, in its order, with the books each is on (GH #257)', () => {
+    const { container } = render(
+      <WordCloud
+        items={SIGNATURE_TROPES}
+        ranking="Most distinctive"
+        noun="trope"
+        describeCount={(n) => `on ${n} of your books`}
+      />,
+    )
+    expect(screen.getByRole('img').getAttribute('aria-label')).toBe(
+      'Word cloud of 10 tropes. Most distinctive: Found Family, on 3 of your books; ' +
+        'Enemies to Lovers, on 3 of your books; Unreliable Narrator Reveals the Truth, on 4 of your books;' +
+        ' and 7 more.',
+    )
+    expect(screen.getByRole('img').getAttribute('aria-label')).not.toMatch(/frequent/i)
+    // Each drawn word names its books on hover.
+    const titles = [...container.querySelectorAll('svg text title')].map((t) => t.textContent)
+    expect(titles).toContain('Found Family: on 3 of your books')
+    expect(titles).toContain('Outsider Hero: on 12 of your books')
+    expect(titles).toHaveLength(10)
+  })
+
+  it('counts and names a ranked cloud’s tropes, not the words their names split into (GH #257)', () => {
+    const items = [
+      { name: 'Generation Ship / Ark', count: 12, weight: 1 },
+      { name: 'Identity and Divergence (The Clone Problem)', count: 11, weight: 0.917 },
+      { name: 'Heist / Long Con', count: 4, weight: 0.833 },
+      { name: 'Rogue Agent', count: 3, weight: 0.75 },
+    ]
+    const { container } = render(
+      <WordCloud items={items} ranking="Most distinctive" noun="trope" describeCount={(n) => `on ${n} of your books`} />,
+    )
+    expect(screen.getByRole('img').getAttribute('aria-label')).toBe(
+      'Word cloud of 4 tropes. Most distinctive: Generation Ship / Ark, on 12 of your books; ' +
+        'Identity and Divergence (The Clone Problem), on 11 of your books; Heist / Long Con, on 4 of your books;' +
+        ' and 1 more.',
+    )
+    // The cloud still draws the split words; each one's hover names its whole trope.
+    const texts = [...container.querySelectorAll('svg text')]
+    const titleOf = (word: string) => texts.find((t) => t.firstChild?.textContent === word)?.querySelector('title')?.textContent
+    expect(texts).toHaveLength(6)
+    expect(titleOf('Ark')).toBe('Generation Ship / Ark: on 12 of your books')
+    expect(titleOf('Long Con')).toBe('Heist / Long Con: on 4 of your books')
+    expect(titleOf('Rogue Agent')).toBe('Rogue Agent: on 3 of your books')
+  })
+
+  it('draws a ranked cloud’s words largest first in the order given, not by count (GH #257)', () => {
+    // Short names, so that no word is shrunk to fit its row; the counts run against the order.
+    const items = SIGNATURE_TROPES.map((t, i) => ({ ...t, name: `Trope ${i}` }))
+    const { container } = render(<WordCloud items={items} ranking="Most distinctive" />)
+    const sizeOf = (name: string) =>
+      parseFloat(
+        [...container.querySelectorAll<SVGTextElement>('svg text')].find((t) => t.textContent === name)!.style.fontSize,
+      )
+    const sizes = items.map((t) => sizeOf(t.name))
+    for (let i = 1; i < sizes.length; i++) expect(sizes[i]).toBeLessThan(sizes[i - 1])
+    expect(items[8].count).toBe(Math.max(...items.map((t) => t.count)))
+  })
+
+  it('adds no hover text to a cloud that does not ask for it', () => {
+    const { container } = render(<WordCloud items={[{ name: 'Dark', count: 9 }]} />)
+    expect(container.querySelectorAll('svg text title')).toHaveLength(0)
   })
 
   it('renders nothing when empty', () => {

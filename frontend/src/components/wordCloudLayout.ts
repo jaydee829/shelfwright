@@ -14,6 +14,12 @@ export function maxPx(width: number): number {
   return clamp(Math.round(width * MAX_FACTOR), MAX_FLOOR, MAX_CEIL)
 }
 
+/** What a word is sized by: its weight when the list carries one (the signature tropes, ranked
+ * by the server, GH #257), otherwise its count. */
+export function sizeValue(word: Ranked): number {
+  return word.weight ?? word.count
+}
+
 /** Count -> px in proportion to the largest count, from a legible floor to a width-responsive
  * cap. Anchoring on the smallest count instead (the earlier rule) squeezed every word below a
  * runaway leader to the floor (GH #265). */
@@ -98,13 +104,13 @@ export type CloudPlan = { height: number; placements: Map<string, Placement> }
 
 function placeUnder(words: Ranked[], width: number, height: number, cap: number): Map<string, Placement> {
   // Spread is safe here: a cloud holds at most a few hundred words, far below the call-stack limit.
-  const largest = Math.max(...words.map((w) => w.count))
+  const largest = Math.max(...words.map(sizeValue))
   const placements = new Map<string, Placement>()
   let top = Infinity
   words.forEach((w, rank) => {
     const rotate = orientationFor(w.name, width)
     const fit = rank > 0 && width >= NARROW_PX ? FIT_LATER : FIT
-    const fitted = fitPx(w.name, sizeUnder(w.count, largest, cap), width, height, rotate, fit)
+    const fitted = fitPx(w.name, sizeUnder(sizeValue(w), largest, cap), width, height, rotate, fit)
     // A long top label is shrunk to fit; nothing below it may then outgrow it, or the cloud
     // would read as if another word led. Equal sizes also keep d3-cloud's (stable) largest-
     // first order, so the top word is placed first, on an empty board.

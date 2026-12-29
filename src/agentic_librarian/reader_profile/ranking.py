@@ -79,6 +79,12 @@ MAX_RATED_GENRES = 8
 MAX_RATED_GENRES_PROFILE_CHARS = 2700
 # No approved trope, genre or style tag is near this long; one that is would crowd out the rest.
 MAX_NAME_CHARS = 80
+# The Analysis page's signature tropes (GH #257, ADR-132): ranked as the profile ranks them, on at
+# least 3 of the reader's books or 5% of them, whichever is more. Without it the most unusual
+# tropes of a heavy reader are mostly ones on a single book; the chat keeps its own, looser rule.
+SIGNATURE_MIN_BOOKS = 3
+SIGNATURE_MIN_SHARE = 0.05
+MAX_SIGNATURE_TROPES = 10
 
 BASIS_THIN = "thin"
 BASIS_READS_ONLY = "reads_only"
@@ -341,6 +347,63 @@ def rank_items(
     return ranked
 
 
+def rank_tropes(
+    trope_links: Iterable[tuple[Hashable, str]],
+    books: Mapping[Hashable, Book],
+    baseline: float,
+    catalog: Catalog,
+) -> list[RankedItem]:
+    """The reader's tropes, ranked against the catalog: the one trope ranking.
+
+    The chat's profile (``build_profile``) and the Analysis page (``signature_tropes``) both rank
+    with it, so both order tropes alike. Their lists still differ: the page keeps only tropes on
+    ``signature_min_books`` or more books, the profile tropes on two (single-book ones last).
+
+    Args:
+        trope_links: ``(book, trope name)`` per approved, justified link. A book not in
+            ``books`` (logged between two queries) and a name that cannot be listed are left out.
+        books: The reader's books.
+        baseline: The reader's baseline.
+        catalog: How common each trope is across the catalog.
+    """
+    carriers: dict[str, set[Hashable]] = {}
+    for book, trope in trope_links:
+        if book in books and _usable(trope):
+            carriers.setdefault(trope, set()).add(book)
+    return rank_items(carriers, books, baseline, population=len(books), catalog=catalog)
+
+
+def signature_min_books(books_read: int) -> int:
+    """The fewest of the reader's books a signature trope is on: 3, or 5% of them when more."""
+    return max(SIGNATURE_MIN_BOOKS, math.ceil(SIGNATURE_MIN_SHARE * books_read))
+
+
+def signature_tropes(
+    reads: Iterable[tuple[Hashable, date, object]],
+    trope_links: Iterable[tuple[Hashable, str]],
+    catalog: Catalog,
+    *,
+    top_n: int = MAX_SIGNATURE_TROPES,
+) -> tuple[int, list[RankedItem]]:
+    """The reader's signature tropes for the Analysis page (GH #257).
+
+    Args:
+        reads: ``(book, finished, rating)`` per history row; a re-read counts once.
+        trope_links: ``(book, trope name)`` per approved, justified link of the reader's books.
+        catalog: How common those tropes are across the catalog.
+        top_n: The most to return.
+
+    Returns:
+        The minimum number of books (``signature_min_books`` of the books read), and the tropes
+        on at least that many, in the profile's order, at most ``top_n``. A reader with few books
+        gets few or none: nothing below the minimum is put in to fill the list.
+    """
+    books = collapse_reads(reads)
+    minimum = signature_min_books(len(books))
+    ranked = rank_tropes(trope_links, books, baseline(books), catalog)
+    return minimum, [item for item in ranked if item.books >= minimum][:top_n]
+
+
 def genre_counts(genres_by_book: Mapping[Hashable, Iterable[object] | None]) -> list[tuple[str, int]]:
     """How many books carry each genre, most first, then by name. A book counts once per genre."""
     counts: dict[str, int] = {}
@@ -489,11 +552,7 @@ def build_profile(inputs: ProfileInputs, *, rated_genres: bool = False) -> dict:
     base = baseline(books)
     rated = sum(1 for book in books.values() if book.rating is not None)
 
-    trope_carriers: dict[str, set[Hashable]] = {}
-    for book, trope in inputs.trope_links:
-        if book in books and _usable(trope):
-            trope_carriers.setdefault(trope, set()).add(book)
-    tropes = rank_items(trope_carriers, books, base, population=len(books), catalog=inputs.catalog)
+    tropes = rank_tropes(inputs.trope_links, books, base, inputs.catalog)
 
     genres_by_book = {b: g for b, g in inputs.genres_by_book.items() if b in books}
     ranked_genres: list[RankedItem] = []

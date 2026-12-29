@@ -118,6 +118,10 @@ export interface FinishResult {
 export interface Ranked {
   name: string
   count: number
+  /** The word's size in a cloud, 0 to 1, when the list is ranked by something other than its
+   * count (the signature tropes, GH #257): the cloud then keeps the list's order. Without it a
+   * cloud orders and sizes its words by count. */
+  weight?: number
 }
 
 export type StyleAxis =
@@ -158,7 +162,11 @@ export interface Analysis {
   }
   genres: Ranked[]
   moods: Ranked[]
+  /** The reader's most distinctive tropes, ranked as the chat ranks them (GH #257); `count` is
+   * how many of the reader's books carry each, a re-read once. */
   top_tropes: Ranked[]
+  /** How many of the reader's books a signature trope must be on (3, or 5% of them). */
+  signature_min_books?: number
   authors: Ranked[]
   narrators: Ranked[]
   style_radar?: StyleRadar

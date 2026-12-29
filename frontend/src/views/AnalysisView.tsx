@@ -28,6 +28,41 @@ function RankedList({ title, items }: { title: string; items: Ranked[] }) {
   )
 }
 
+// The server's floor when it names no minimum (GH #257).
+const SIGNATURE_FLOOR = 3
+
+const onBooks = (n: number) => `on ${n} of your book${n === 1 ? '' : 's'}`
+
+function SignatureTropes({
+  items,
+  minBooks,
+  booksRead,
+  rated,
+}: {
+  items: Ranked[]
+  minBooks: number
+  booksRead: number
+  rated: boolean
+}) {
+  if (items.length === 0) {
+    return (
+      <p className="muted">
+        {booksRead === 0 ? 'No data yet.' : `No trope is on ${minBooks} or more of your books yet.`}
+      </p>
+    )
+  }
+  return (
+    <>
+      <p className="muted">
+        The tropes that most set your reading apart from the catalog,
+        {rated ? ' weighted by your ratings where you gave them,' : ''} each on at least {minBooks} of your books.
+        Larger words rank higher.
+      </p>
+      <WordCloud items={items} ranking="Most distinctive" noun="trope" describeCount={onBooks} />
+    </>
+  )
+}
+
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <section className="analysis-section">
@@ -62,7 +97,12 @@ export default function AnalysisView() {
       </Section>
 
       <Section title="Your signature tropes">
-        <WordCloud items={data.top_tropes} />
+        <SignatureTropes
+          items={data.top_tropes}
+          minBooks={data.signature_min_books ?? SIGNATURE_FLOOR}
+          booksRead={data.snapshot.total_read}
+          rated={data.snapshot.average_rating !== null}
+        />
       </Section>
 
       <Section title="Genre & mood">

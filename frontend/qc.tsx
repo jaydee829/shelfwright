@@ -142,16 +142,16 @@ const analysis = {
   snapshot: { total_read: 142, read_this_year: 31, average_rating: 4.2, distinct_authors: 96, formats: [{ name: 'audiobook', count: 71 }, { name: 'hardcover', count: 38 }, { name: 'ebook', count: 33 }] },
   genres: [{ name: 'fantasy', count: 58 }, { name: 'science fiction', count: 47 }, { name: 'literary', count: 18 }, { name: 'mystery', count: 12 }],
   moods: [{ name: 'reflective', count: 40 }, { name: 'adventurous', count: 33 }, { name: 'dark', count: 22 }],
+  // GH #257: the most distinctive tropes, as the server ranks them, with the books each is on
+  // and a size stepped by place; a reader of 142 books needs a trope on 8 of them.
   top_tropes: [
-    { name: 'Found Family', count: 29 }, { name: 'Enemies / Lovers', count: 24 },
-    { name: 'Morally Grey', count: 21 }, { name: 'The Chosen One', count: 18 },
-    { name: 'Slow Burn', count: 17 }, { name: 'Hidden Identity', count: 14 },
-    { name: 'Quest', count: 12 }, { name: 'Mentor / Protege', count: 10 },
-    { name: 'Forbidden Love', count: 9 }, { name: 'A Court Intrigue', count: 7 },
-    { name: 'Redemption Arc', count: 6 }, { name: 'Found Family', count: 5 },
-    { name: 'Unreliable Narrator', count: 4 }, { name: 'Time Loop', count: 3 },
-    { name: 'Heist', count: 2 },
+    { name: 'Scholarly Magic', count: 9, weight: 1 }, { name: 'The Unreliable Archivist', count: 8, weight: 0.917 },
+    { name: 'Generation Ship / Ark', count: 11, weight: 0.833 }, { name: 'Court Intrigue', count: 14, weight: 0.75 },
+    { name: 'Braided Timelines', count: 8, weight: 0.667 }, { name: 'Morally Grey Mentor', count: 12, weight: 0.583 },
+    { name: 'Faerie Bargain', count: 9, weight: 0.5 }, { name: 'First Contact', count: 17, weight: 0.417 },
+    { name: 'Heist / Long Con', count: 10, weight: 0.333 }, { name: 'Found Family', count: 29, weight: 0.25 },
   ],
+  signature_min_books: 8,
   authors: [{ name: 'N. K. Jemisin', count: 6 }, { name: 'Ursula K. Le Guin', count: 5 }],
   narrators: [{ name: 'Ray Porter', count: 8 }, { name: 'Moira Quirk', count: 4 }],
   style_radar: { pace: 0.74, density: 0.42, depth: 0.66, inner_focus: 0.55, humor: 0.21, warmth: 0.7, lexicon: 0.5, world_building: 0.82 },
@@ -212,13 +212,28 @@ const taggedAnalysis = {
 // no-word-dropped check runs (GH #265; `src/test/cloudShapes.ts`). Synthetic names only.
 // `&slow=<ms>` delays the /analysis answer so the clouds mount after the page.
 const withClouds = (shape: CloudShape) => ({ ...taggedAnalysis, top_tropes: shape.tropes, style_cloud: shape.styles })
-const readers: Record<string, typeof analysis> = {
+const readers: Record<string, Record<string, unknown>> = {
   tagged: taggedAnalysis,
   heavy: withClouds(HEAVY_SHAPE),
   even: withClouds(EVEN_SHAPE),
   runaway: withClouds(CLOUD_SHAPES.runaway),
   flat: withClouds(CLOUD_SHAPES.flat),
   long: withClouds(CLOUD_SHAPES.long),
+  // GH #257: `signature` is the trope cloud as the API now sends it, beside a counted style
+  // cloud; `few` a reader of 12 books with two tropes on three of them; `none` one with none.
+  signature: withClouds(CLOUD_SHAPES.signature),
+  few: {
+    ...analysis,
+    snapshot: { ...analysis.snapshot, total_read: 12, read_this_year: 4, distinct_authors: 10 },
+    top_tropes: [{ name: 'Locked-Room Mystery', count: 3, weight: 1 }, { name: 'Amateur Sleuth', count: 4, weight: 0.917 }],
+    signature_min_books: 3,
+  },
+  none: {
+    ...analysis,
+    snapshot: { ...analysis.snapshot, total_read: 6, read_this_year: 2, distinct_authors: 6 },
+    top_tropes: [],
+    signature_min_books: 3,
+  },
 }
 const analysisFor = (reader: string | null) => readers[reader ?? ''] ?? analysis
 
