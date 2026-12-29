@@ -51,6 +51,9 @@ This file tracks important project configuration, constants, and environment det
       as `INGEST_USER_ID` (default: the operator).
 - **Interface**: Web UI (Vite/React/Next.js), FastAPI (Backend)
 - **AI/LLM**: `google-genai` (Gemini), Google AI Agent SDK, LangChain
+  - **2026-12-29 (GH #190):** `google-adk` 2.17.1 (was 2.14.1) and `anthropic` 2.25.0 as a base dependency, the
+    ground for Claude models through ADK (`google.adk.models.anthropic_llm.AnthropicLlm`). No agent uses Claude
+    yet. ADK 2.15+ needs watchdog 7, which is why Dagster went first (ADR-134).
 - **Protocols**: MCP (Data Access), A2A (Agent Mesh)
   - **Data Access Strategy**: Hybrid (Direct ORM for Flow 1 Ingest; Coarse-Grained MCP for Flow 2 Agents).
   - **Agent Mesh**: 4-Agent Specialist Model (Librarian, Analyst, Explorer, Critic).
@@ -918,7 +921,8 @@ anywhere else (the web service included) it is ignored with one warning, because
 and this switch makes Google retain what is sent. The eval's opener keeps each conversation's newest
 Librarian interaction id in the eval process's memory only (`chat/interactions.py`, no table, no
 migration) and seeds it on the last replayed Librarian reply, which is where ADK 2.14.1 looks for it
-(`flows/llm_flows/context/_interactions.py`); ADK then sends only the current turn. The eval records
+(`flows/llm_flows/context/_interactions.py`; unchanged in 2.17.1 apart from skipping rewound turns, checked
+2026-12-29); ADK then sends only the current turn. The eval records
 each model call's request-side `previous_interaction_id` (a before-model callback, eval path only), and
 the report's "Chained Librarian turns" line counts turns whose first Librarian request continued the
 previous turn's interaction (0 for every run with the switch off). Configuration:
@@ -933,7 +937,7 @@ the baseline therefore mix a transport effect with a context effect and cannot b
 transport alone.
 
 **Retention.** An Interactions run sends every selected case to Google to be retained there: ADK 2.14.1
-sends no `store` field and cannot set one (checked in the installed source), so the API default
+sends no `store` field and cannot set one (checked in the installed source; still so in 2.17.1, 2026-12-29), so the API default
 applies, which google-genai 2.34.0 documents as `store=True`; the retention period is Google's default,
 per Google's documentation (55 days as of the plan; not re-verified). **The owner approved on
 2026-12-17 sending both consenting real readers' eval cases in Interactions runs**, retained at Google

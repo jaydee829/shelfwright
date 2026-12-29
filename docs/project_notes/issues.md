@@ -1430,3 +1430,14 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/190
 - **Notes**: Follow-up for GH #383: whether production needs the whole `standard` extra (watchfiles is only for
   `--reload`, which nothing of ours uses) or only uvloop and httptools.
+
+### 2026-12-29 - GH #190: ADK 2.17.1 and the anthropic package (slice 1)
+- **Status**: In review (branch `chore/190-adk-anthropic`); changes the production image, needs the owner's merge word.
+- **Description**: `google-adk` 2.14.1 -> 2.17.1, `watchdog` 6 -> 7 (ADK is its only user), `anthropic` 2.25.0 added as a
+  base dependency; production also gains `jiter` and `docstring-parser`. Nothing else moves; `google-genai` stays 2.34.0.
+  No Claude code path; the pinned mesh snapshots and the golden turn pass unchanged.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: For slice 2 (a reader's key): a client built without a key runs Anthropic's credential chain (environment
+  and an on-disk profile); with an explicit key it still reads `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS`; the
+  key sits in `client.api_key` and is sent as `authorization`; reprs and error strings do not show it, but
+  `vars(client)` and `exc.request.headers` hold it.
