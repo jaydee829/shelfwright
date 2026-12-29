@@ -8,7 +8,7 @@ import LoadError from '../components/LoadError'
 import StarRating, { type StarRatingHandle } from '../components/StarRating'
 import { hasUsedRatingScreen, rememberRatingScreenUsed } from '../lib/ratingPrefs'
 import type { RatingState, RatingStore } from '../lib/ratingStore'
-import { articled, capitalised, monthYear, notSavedYet, plural, starCount } from '../lib/ratingWords'
+import { articled, capitalised, monthYear, noLongerThere, notSavedYet, plural, starCount } from '../lib/ratingWords'
 import { useLoad } from '../lib/useLoad'
 import { useRatings, useRatingStore } from '../lib/useRatings'
 import './HistoryView.css'
@@ -76,12 +76,13 @@ function Run({ again, before, onAgain }: RunProps) {
   return <Deck first={load.data} again={again} before={before} onAgain={onAgain} />
 }
 
-/** One page of the server's list. It may hold a book rated here earlier, whose rating was cleared on
- *  another device since: the store takes that over, or the book would be passed over in silence. */
+/** One page of the server's list. It may hold a book rated or skipped here earlier, whose rating was
+ *  cleared on another device since: the store takes that over, or the book would be passed over in
+ *  silence. */
 async function fetchPage(store: RatingStore, offset: number, again: boolean) {
   const since = store.mark()
   const page = await getBooksToRate(PAGE, offset, again)
-  store.absorb(page.books, since)
+  store.absorb(page.books, since, !again)
   return page
 }
 
@@ -268,6 +269,10 @@ function Deck({ first, again, before, onAgain }: RunProps & { first: BooksToRate
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [at, ended, book?.id])
 
+  // A deleted book is named at the end, and before that only right after the answer about it. One
+  // not named here is left for History to name.
+  useEffect(() => store.told(ended ? queue.map((b) => b.id) : line ? [line.book.id] : []))
+
   const done = () => void navigate('/history', { state: { focusHeading: true } })
   const stuck = store.unsaved()
   const unsaved = stuck.length > 0 && (
@@ -420,7 +425,7 @@ function Deleted({ books }: { books: HistoryItem[] }) {
   if (books.length === 0) return null
   return (
     <p className="is-problem" role="alert">
-      Not saved: {books.length === 1 ? `${books[0].title} is` : `${books.length} books are`} no longer in your History.
+      {noLongerThere(books)}
     </p>
   )
 }
@@ -441,8 +446,7 @@ function LastAnswer({ line, state, store }: {
   const { book, what } = line
   // A failed one is in the line above this, with its Try again.
   if (state?.status === 'failed') return null
-  if (state?.status === 'gone')
-    return <p className="is-problem">Not saved: {book.title} is no longer in your History.</p>
+  if (state?.status === 'gone') return <p className="is-problem">{noLongerThere([book])}</p>
   if (what === 'was-skipped') return <p className="quick-saved">You skipped this book. Tap a star to rate it after all.</p>
   if (what === 'skipped')
     return <p className="quick-saved">Skipped {book.title}. It will not come up again unless you ask.</p>

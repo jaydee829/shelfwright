@@ -339,6 +339,25 @@ describe('RatingStore: what the server says later', () => {
     expect(store.get('a')).toMatchObject({ value: 4, status: 'failed' })
   })
 
+  it('the list of books to ask about undoes a skip saved before it was asked for, and no other rows do', async () => {
+    store.skip(book())
+    calls[0].answer.resolve({})
+    await flush()
+    store.absorb([book()], store.mark()) // History, or the list of skipped books: no news of the skip
+    expect(store.get('a')).toMatchObject({ skipped: true, status: 'saved' })
+    store.absorb([book()], store.mark(), true)
+    expect(store.get('a')).toMatchObject({ value: null, skipped: false, status: 'idle' })
+  })
+
+  it('a skip saved after the list was asked for stays', async () => {
+    const since = store.mark()
+    store.skip(book())
+    calls[0].answer.resolve({})
+    await flush()
+    store.absorb([book()], since, true)
+    expect(store.get('a')).toMatchObject({ skipped: true, status: 'saved' })
+  })
+
   it('forgets an entry that was edited or deleted, and ignores its late answer', async () => {
     store.rate(book(), 4)
     store.forget('a')

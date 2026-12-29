@@ -1,7 +1,8 @@
 import type { Ref } from 'react'
 import { Link } from 'react-router'
 import type { RatingCounts } from '../api/client'
-import { notSavedYet, plural } from '../lib/ratingWords'
+import { noLongerThere, notSavedYet, plural } from '../lib/ratingWords'
+import type { RatingState } from '../lib/ratingStore'
 import { useRatingStore } from '../lib/useRatings'
 import LineIcon from './LineIcon'
 
@@ -10,21 +11,41 @@ const MANY = 5
 
 /** Ratings that did not save and that no row says so of: those from the rating screen, and those
  *  given in a row that is no longer in the list, because a search was cleared or begun, or because
- *  the reader left the page and the row is on a later one. */
-export function UnsavedLine({ listed }: {
+ *  the reader left the page and the row is on a later one. One whose book was deleted elsewhere is
+ *  named, and cannot be tried again. */
+export function UnsavedLine({ listed, onRetry }: {
   /** The entries whose rows are on show; null while the list is being fetched. */
   listed: ReadonlySet<string> | null
+  /** Called as the line goes, and with it the button that has the focus. */
+  onRetry: () => void
 }) {
   const store = useRatingStore()
-  const stuck = store.unsaved().filter((s) => s.fromScreen || (listed !== null && !listed.has(s.entry.id)))
-  if (stuck.length === 0) return null
+  const noRow = (s: RatingState) => listed !== null && !listed.has(s.entry.id)
+  const stuck = store.unsaved().filter((s) => s.fromScreen || noRow(s))
+  const lost = store.lost().filter(noRow)
   return (
-    <p className="rate-line rate-problem" role="alert">
-      {notSavedYet(stuck)}
-      <button type="button" className="link-btn" onClick={() => store.retry(stuck.map((s) => s.entry.id))}>
-        Try again
-      </button>
-    </p>
+    <>
+      {lost.length > 0 && (
+        <p className="rate-line rate-problem" role="alert">
+          {noLongerThere(lost.map((s) => s.entry))}
+        </p>
+      )}
+      {stuck.length > 0 && (
+        <p className="rate-line rate-problem" role="alert">
+          {notSavedYet(stuck)}
+          <button
+            type="button"
+            className="link-btn"
+            onClick={() => {
+              store.retry(stuck.map((s) => s.entry.id))
+              onRetry()
+            }}
+          >
+            Try again
+          </button>
+        </p>
+      )}
+    </>
   )
 }
 
@@ -87,7 +108,16 @@ export function RatingLines({
 /** The line, once hidden: a button in the header while any book is left to rate. */
 export function RatingButton({ ref }: { ref?: Ref<HTMLAnchorElement> }) {
   return (
-    <Link ref={ref} to="/history/rate" className="btn btn--ghost history-import-link">
+    <Link
+      ref={ref}
+      to="/history/rate"
+      className="btn btn--ghost history-import-link"
+      onKeyDown={(e) => {
+        // "Hide" hands the focus over while its Enter key may still be down, and Firefox opens a link
+        // at the key's repeats too.
+        if (e.repeat && e.key === 'Enter') e.preventDefault()
+      }}
+    >
       <LineIcon name="star" size={18} className="history-import-icon" />
       Rate past books
     </Link>
