@@ -5,4 +5,5 @@
 - `compare`: the title label against Hardcover's links, and the two-of-three vote that
   settles a disagreement.
 - `service`: the only writer of the `series` and `work_series` tables.
+- `display`: what a screen shows of a book's series, and of its title.
 """

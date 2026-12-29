@@ -15,19 +15,45 @@ const API: RatingApi = {
  *  ("4 stars, saved") need an empty moment between them. */
 const EMPTY_MOMENT_MS = 60
 
+/** Puts the newest text in the live region after an empty moment, for as long as the page is there: a save
+ *  can be answered after it has gone, and then there is nobody left to tell. */
+class Voice {
+  #speak: (text: string) => void
+  #timer: ReturnType<typeof setTimeout> | undefined
+  #isOn = true
+
+  constructor(speak: (text: string) => void) {
+    this.#speak = speak
+  }
+
+  /** On from the start, and again after the unmount that React makes in development as a check. */
+  on(): void {
+    this.#isOn = true
+  }
+
+  off(): void {
+    this.#isOn = false
+    clearTimeout(this.#timer)
+  }
+
+  say = (text: string): void => {
+    if (!this.#isOn) return
+    clearTimeout(this.#timer)
+    this.#speak('')
+    this.#timer = setTimeout(() => this.#speak(text), EMPTY_MOMENT_MS)
+  }
+}
+
 /** Holds the ratings on their way to the server while the reader is signed in, and the few things
  *  every group of stars on the page shares: the help text, the "not saved" pattern and the voice. */
 export default function RatingsProvider({ children }: { children: ReactNode }) {
   const [spoken, setSpoken] = useState('')
-  const [ratings] = useState<Ratings>(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const say = (text: string) => {
-      clearTimeout(timer)
-      setSpoken('')
-      timer = setTimeout(() => setSpoken(text), EMPTY_MOMENT_MS)
-    }
-    return { store: new RatingStore(API, say), say }
-  })
+  const [voice] = useState(() => new Voice(setSpoken))
+  const [ratings] = useState<Ratings>(() => ({ store: new RatingStore(API, voice.say), say: voice.say }))
+  useEffect(() => {
+    voice.on()
+    return () => voice.off()
+  }, [voice])
 
   // "You rated 3 books" belongs to the way back from the rating screen, not to a later visit.
   const { pathname } = useLocation()

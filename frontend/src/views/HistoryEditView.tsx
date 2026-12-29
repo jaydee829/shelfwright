@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Navigate, useLocation, useNavigate, useParams } from 'react-router'
 import { ApiError, updateHistory, type HistoryItem } from '../api/client'
+import SeriesLine from '../components/SeriesLine'
 import StarRating from '../components/StarRating'
 import { useRatings } from '../lib/useRatings'
 import './HistoryEditView.css'
@@ -54,6 +55,7 @@ export default function HistoryEditView() {
         <br />
         {row.authors.join(', ')}
         {row.format ? ` · ${row.format}` : ''}
+        <SeriesLine series={row.series} />
       </p>
       <form onSubmit={onSubmit} className="history-edit-form">
         <label>

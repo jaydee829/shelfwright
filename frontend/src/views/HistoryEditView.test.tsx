@@ -14,6 +14,7 @@ vi.mock('../api/client', async (importOriginal) => ({
 }))
 import * as client from '../api/client'
 import { deferred } from '../test/deferred'
+import { seriesDrawn } from '../test/seriesDrawn'
 import { withRatings } from '../test/withRatings'
 import { useRatings } from '../lib/useRatings'
 import type { RatingStore } from '../lib/ratingStore'
@@ -58,6 +59,20 @@ describe('HistoryEditView', () => {
       expect(client.updateHistory).toHaveBeenCalledWith('h1', expect.objectContaining({ date_completed: '2019-03-14' })),
     )
     expect(await screen.findByText('history-list')).toBeInTheDocument()
+  })
+
+  it('shows the series, and sends the server neither it nor the title', async () => {
+    vi.mocked(client.updateHistory).mockClear().mockResolvedValueOnce(row)
+    const { container } = renderAt({ ...row, series: [{ name: 'Vlad Taltos', number: '1' }] })
+    expect(seriesDrawn(container)).toBe('Vlad Taltos #1')
+    await save()
+    const [, body] = vi.mocked(client.updateHistory).mock.calls[0]
+    expect(Object.keys(body).sort()).toEqual(['date_completed', 'notes', 'rating'])
+  })
+
+  it('leaves no gap for a book in no series, or opened from a page loaded before there were any', () => {
+    const { container } = renderAt(row)
+    expect(seriesDrawn(container)).toBeNull()
   })
 
   it.each([

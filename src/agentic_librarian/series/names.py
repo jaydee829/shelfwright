@@ -132,11 +132,12 @@ def to_position(value: object) -> Decimal | None:
         return None
     try:
         number = Decimal(value.strip() if isinstance(value, str) else str(value))
+        if not number.is_finite() or number < 0:
+            return None
+        # Raises as well: for a number of 27 digits or more.
+        number = number.quantize(_PLACES, rounding=ROUND_HALF_UP)
     except (InvalidOperation, ValueError):
         return None
-    if not number.is_finite() or number < 0:
-        return None
-    number = number.quantize(_PLACES, rounding=ROUND_HALF_UP)
     return number if number <= MAX_POSITION else None
 
 
