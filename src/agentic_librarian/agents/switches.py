@@ -26,6 +26,11 @@ AGENT_BRIEF_SETTING = "CHAT_AGENT_BRIEF"
 # On: the Librarian's presenting tool refuses a book further on in a series than the reader's next
 # volume, where the series' order matters (GH #300, ADR-118). It stands alone.
 SERIES_ORDER_SETTING = "CHAT_SERIES_ORDER"
+# On: the Librarian has one tool for finding books, ``find_books``, in the place of the Analyst and of
+# the candidate search, and code runs the steps behind it (GH #347, ADR-124). It works with each of the
+# others but genre search, which then has no effect: it steers the search that is no longer asked. Nor does
+# the reader profile's switch do anything for the Librarian then: the new Analyst always reads the profile.
+IDEAS_SETTING = "CHAT_IDEAS"
 
 
 def switched_on(setting: str) -> bool:
@@ -42,14 +47,20 @@ def genre_search_on() -> bool:
     """Whether the agents are built with genre search (``CHAT_GENRE_SEARCH=on``).
 
     False whenever the reader profile is off, whatever the setting says: without the profile
-    the Analyst sees no genres to choose from (the owner's decision, 2026-12-26).
+    the Analyst sees no genres to choose from (the owner's decision, 2026-12-26). False as well
+    with ``CHAT_IDEAS`` on: a kind of book is then part of each idea.
     """
-    return reader_profile_on() and switched_on(GENRE_SEARCH_SETTING)
+    return reader_profile_on() and not ideas_on() and switched_on(GENRE_SEARCH_SETTING)
 
 
 def agent_brief_on() -> bool:
     """Whether the helpers are told the turn's facts by code (``CHAT_AGENT_BRIEF=on``)."""
     return switched_on(AGENT_BRIEF_SETTING)
+
+
+def ideas_on() -> bool:
+    """Whether the app looks for books by way of ideas (``CHAT_IDEAS=on``)."""
+    return switched_on(IDEAS_SETTING)
 
 
 def series_order_on() -> bool:

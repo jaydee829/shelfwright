@@ -14,8 +14,9 @@ One module for every provider. A backend calls `with_facts` on the request befor
 and `note_answer` with what the helper answered. The rest happens in the tool wrappers,
 which come with the tools (`agents/tool_registry.py`): `librarians_search` notes what a search
 left out and what it offered, `librarians_look_up` which book a title was resolved to, and
-`critics_search` leaves out what the Librarian's searches of this turn left out. `run_turn` starts
-the brief and puts it in the turn context.
+`critics_search` leaves out what the Librarian's searches of this turn left out. With `CHAT_IDEAS` on
+the Librarian has `find_books` in their place, which notes all of that itself (`note_found_books`).
+`run_turn` starts the brief and puts it in the turn context.
 
 Nothing here may break a turn. A failure leaves the request, or the search, exactly as the model
 wrote it, and the log gets the kind of the error alone: its message can hold the reader's words.
@@ -176,6 +177,29 @@ def note_answer(agent: str, answer: object) -> None:
             brief.targets = Targets(*(_texts(answer.get(name)) for name in Targets._fields))
     except Exception as error:  # noqa: BLE001 - the Librarian has the answer either way
         _log_failure("note the Analyst's answer", error)
+
+
+def note_found_books(
+    *, tropes: Iterable[str], kinds: Iterable[str], avoid: Iterable[str], books: Iterable[Mapping[str, Any]]
+) -> None:
+    """Note what `find_books` looked for, left out and handed over (`CHAT_IDEAS`, GH #347): it stands in for the
+    Analyst's answer and for the Librarian's search, whose tools the Librarian then does not hold.
+
+    Args:
+        tropes: The story elements of the ideas.
+        kinds: The kinds of book they are.
+        avoid: What the reader does not want.
+        books: The books handed over, as a search returns them (`id`, `read_status`, `last_read`).
+    """
+    brief = turn_context.current_brief.get()
+    if brief is None:
+        return
+    try:
+        brief.targets = Targets(_texts(list(tropes)), (), _texts(list(kinds)))
+        brief.searches.append(Search(LIBRARIAN, "find_books", _texts(list(avoid)), (), ()))
+        brief.candidates.append(tuple(Candidate(book["id"], _standing(book)) for book in books))
+    except Exception as error:  # noqa: BLE001 - the Librarian has the books either way
+        _log_failure("note what find_books found", error)
 
 
 # --- the tools ------------------------------------------------------------------------------------------

@@ -2485,6 +2485,39 @@ def get_work_details(work_id: str) -> dict:
         }
 
 
+def look_up_book(
+    title: str, author: str, fmt: str, may_store: Callable[[dict], bool] | None = None
+) -> tuple[UUID, bool] | None:
+    """The catalog's book of this title and author, looked up and stored if it is new: the body of
+    `enrich_and_persist_work`, which the search for books (`ideas/finds.py`, GH #347) uses as well.
+    The deep pass of a new book is queued here, so no caller can forget it.
+
+    Args:
+        title: The title.
+        author: The author.
+        fmt: A canonical format.
+        may_store: Says whether a new book may be stored (`two_phase.enrich_fast`).
+
+    Returns:
+        (work id, whether it is new), or None when the title did not resolve or may not be stored.
+
+    Raises:
+        Exception: Whatever the look-up raised.
+    """
+    resolved = two_phase.enrich_fast(title, author, fmt, **({} if may_store is None else {"may_store": may_store}))
+    if resolved is None:
+        return None
+    work_id, created = resolved
+    if created:
+        try:
+            enqueue_enrichment(str(work_id), user_id=_current_user_id_or_none())
+        except Exception:  # noqa: BLE001 - deep pass is best-effort; fast data already persisted
+            logger.exception("deep-enrichment enqueue failed for work %s", work_id)
+    # Under the title the model used, which is the one it will repeat, not the catalog's.
+    turn_context.note_found([{"id": str(work_id), "title": title, "authors": [author]}])
+    return work_id, created
+
+
 @mcp.tool()
 def enrich_and_persist_work(title: str, author: str, format: str = "ebook") -> str | None:
     """De-dup a discovered book against the catalog; if new, run the FAST scouts and
@@ -2511,18 +2544,8 @@ def enrich_and_persist_work(title: str, author: str, format: str = "ebook") -> s
         logger.warning("enrich_and_persist_work rejected unrecognised format %r", format)
         return f"Error: format must be one of {FORMAT_CHOICES}; got {format!r}. Nothing was written."
     try:
-        resolved = two_phase.enrich_fast(title, author, fmt)
-        if resolved is None:
-            return None
-        work_id, created = resolved
-        if created:
-            try:
-                enqueue_enrichment(str(work_id), user_id=_current_user_id_or_none())
-            except Exception:  # noqa: BLE001 - deep pass is best-effort; fast data already persisted
-                logger.exception("deep-enrichment enqueue failed for work %s", work_id)
-        # Under the title the model used, which is the one it will repeat, not the catalog's.
-        turn_context.note_found([{"id": str(work_id), "title": title, "authors": [author]}])
-        return str(work_id)
+        resolved = look_up_book(title, author, fmt)
+        return None if resolved is None else str(resolved[0])
     except Exception:  # noqa: BLE001 - degrade gracefully, never crash the agent loop
         logger.exception("enrich_and_persist_work failed for %r by %r", title, author)
         return None

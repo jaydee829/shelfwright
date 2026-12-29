@@ -25,6 +25,9 @@
   "explorer": {
     "1": "f3b490b3e988d7b655659788df54c104bcc27d881f023ac2a77ec13ad6a2205c"
   },
+  "explorer_ideas": {
+    "1": "d40155ca9ffb7bb0715c954ba729b19de3a2f6d424d152397137bf0cbe5d9cdc"
+  },
   "librarian": {
     "1": "92f21dce1885a8e189a11410a3a997af532d378b242f9c3c6354318fad3d973d",
     "2": "b505eb588b47d2ad7445d18d933bfd2116317edab608923e2e147e4e0bef1e79",
@@ -33,5 +36,8 @@
   },
   "librarian_genres": {
     "1": "306b392c3e01b60c3a31ee6a135b4de068e65dfc6d945d95d89432240d88f49b"
+  },
+  "librarian_ideas": {
+    "1": "df0863efe9d7d62096f295289d76717c2262ebd8359e2ce8ed9a95608a044583"
   }
 }

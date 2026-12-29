@@ -12,7 +12,7 @@ import pytest
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.ideas import search
 from agentic_librarian.ideas.phrases import ToCheck
-from test.unit.ideas_harness import TODAY, Book, Library, brainstorm, idea, searcher, titles
+from test.unit.ideas_harness import TODAY, Book, Library, brainstorm, checker, idea, searcher, titles
 
 HEIST, CREW, MASK, WAR, FAMILY = "The Heist / Long Con", "Assembling the Crew", "The Masquerade", "War", "Found Family"
 WANTED = idea(HEIST, CREW, MASK)
@@ -557,4 +557,142 @@ def test_the_number_of_statements_does_not_grow_with_what_is_found(ask) -> None:
     ask(many, brainstorm(WANTED, idea(WAR, HEIST, CREW), idea(MASK, CREW, WAR)))
 
     assert few.asked == many.asked
-    assert few.asked == ["likeness", "facts", "history", "holds", "places", "completions", "load"]
+    assert few.asked == ["likeness", "facts", "history", "holds", "places", "completions", "copies", "load"]
+
+
+# --- a copy of the reader's that shares nothing with the idea ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("why", ["read", "read long ago", "held", "somebody else's"])
+def test_a_copy_that_shares_nothing_with_the_idea_still_leaves_the_book_out(ask, why) -> None:
+    """The reader's own copy came from an import and has no story elements: "Not for me" stands on it all the same."""
+    mine = Book(
+        "Fourth Vault (The Vaults, #4)", (), authors=("ada vane",) if why != "somebody else's" else ("Bo Reed",)
+    )
+    library = Library([mine, _two("Fourth Vault")])
+    if why == "held":
+        library.held = {mine.title}
+    else:
+        library.read = [(mine.title, date(2010, 1, 1) if why == "read long ago" else date(2026, 1, 1), 5)]
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert titles(result.good) == (["Fourth Vault"] if why == "somebody else's" else [])
+    assert result.re_reads == ()
+    assert result.left_out == {"held": {"held_back": 1}, "somebody else's": {}}.get(why, {"already_read": 1})
+
+
+def test_a_book_is_not_offered_again_when_another_copy_of_it_was_read_lately(ask) -> None:
+    library = Library(
+        [_two("Old Friend"), Book("Old Friend (Friends, #1)", ())],
+        read=[("Old Friend", date(2010, 1, 1), 5), ("Old Friend (Friends, #1)", date(2024, 1, 1), 5)],
+    )
+
+    assert _first(ask(library, brainstorm(WANTED))).re_reads == ()
+
+
+# --- what the Librarian can say of a book --------------------------------------------------------------------------------------
+
+
+def test_a_found_book_says_its_year_and_where_the_reader_stands_in_its_series(ask) -> None:
+    library = Library(
+        [
+            Book("Coast One", (WAR,), series=("Coast", 1)),
+            _two("Coast Two", series=("Coast", 2), year=1999),
+            _two("Alone"),
+        ],
+        read=[("Coast One", date(2026, 1, 1), 5)],
+    )
+
+    found = {book.title: book for book in _first(ask(library, brainstorm(WANTED))).good}
+
+    place = found["Coast Two"].place
+    assert (found["Coast Two"].year, place.series, place.position, place.is_next) == (1999, "Coast", 2, True)
+    assert found["Alone"].place is None
+
+
+# --- a book the web found ------------------------------------------------------------------------------------------------------
+
+
+NEW = Book("New Arrival", (), genres=("Thriller",), year=2026)
+
+
+@pytest.fixture
+def check(monkeypatch):
+    return checker(monkeypatch)
+
+
+def test_a_book_from_the_web_need_share_nothing_we_know_of(check) -> None:
+    """Our analysis of it takes a minute or two, and the web was asked for this very idea."""
+    found = check(Library([NEW]), "New Arrival", brainstorm(WANTED))
+
+    assert (found.title, found.shares, found.of_kind, found.year, found.re_read) == (
+        "New Arrival",
+        (),
+        None,
+        2026,
+        False,
+    )
+
+
+def test_a_book_of_ours_that_the_web_names_says_what_it_shares(check) -> None:
+    found = check(Library([_two("Vault")]), "Vault", brainstorm(WANTED))
+
+    assert found.shares == (HEIST, CREW) and found.tropes
+
+
+@pytest.mark.parametrize(
+    ("library", "asked", "reason"),
+    [
+        (Library([NEW], held={"New Arrival"}), {}, "held_back"),
+        (Library([NEW], read=[("New Arrival", date(2026, 5, 1), 5)]), {}, "already_read"),
+        (Library([NEW], read=[("New Arrival", date(2010, 5, 1), 5)]), {}, "already_read"),  # new books are wanted
+        (Library([NEW], copies={"New Arrival": date(2010, 5, 1)}), {}, "already_read"),
+        (
+            Library([NEW, Book("New Arrival (Arrivals, #1)", ())], held={"New Arrival (Arrivals, #1)"}),
+            {},
+            "held_back",
+        ),
+        (Library([Book("New Arrival", (), genres=("Thriller", "Romance"))]), {"avoid": ["romance"]}, "to_avoid"),
+        (Library([Book("New Arrival", (WAR,))]), {"avoid": ["war"]}, "to_avoid"),
+        (Library([Book("New Arrival", (), genres=("History",))]), {"asked_for": ["a novel"]}, "not_as_asked"),
+        (Library([Book("New Arrival", (), year=2019)]), {"recent": True}, "not_new"),
+        (Library([Book("New Arrival", (), series=("Arrivals", 1))]), {"asked_for": ["standalone"]}, "not_as_asked"),
+        (
+            Library([Book("Arrival One", (), series=("Arrivals", 1)), Book("New Arrival", (), series=("Arrivals", 2))]),
+            {},
+            "later_volume",
+        ),
+    ],
+)
+def test_a_book_from_the_web_is_held_against_the_rules_of_the_search(check, library, asked, reason) -> None:
+    assert check(library, "New Arrival", brainstorm(WANTED, **asked)) == reason
+
+
+def test_a_refusal_is_seen_in_a_name_that_only_the_new_book_has(check) -> None:
+    """The catalog's names were read before the book came in, and it brought "Paranormal Romance" with it."""
+    library = Library([Book("New Arrival", (), genres=("Paranormal Romance",))])
+    before = Library([_two("Vault")]).names()
+
+    assert check(library, "New Arrival", brainstorm(WANTED, avoid=["romance"]), names=before) == "to_avoid"
+    assert check(library, "New Arrival", brainstorm(WANTED, avoid=["horror"]), names=before).title == "New Arrival"
+
+
+def test_a_book_whose_year_only_the_web_knows_is_new_by_that_year(check) -> None:
+    library = Library([Book("New Arrival", (), year=None)])
+    recent = brainstorm(WANTED, recent=True)
+
+    assert check(library, "New Arrival", recent, year=2026).not_known == ()
+    assert check(library, "New Arrival", recent, year=2011) == "not_new"
+    assert check(library, "New Arrival", recent).not_known == ("a new book",)
+
+
+def test_a_book_that_was_deleted_meanwhile_is_none(check) -> None:
+    assert check(Library([NEW], gone={"New Arrival"}), "New Arrival", brainstorm(WANTED)) is None
+
+
+def test_checking_one_book_costs_the_same_whatever_it_is(check) -> None:
+    library = Library([NEW])
+    check(library, "New Arrival", brainstorm(WANTED))
+
+    assert library.asked == ["load", "history", "holds", "places", "completions", "copies"]

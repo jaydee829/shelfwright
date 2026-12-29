@@ -28,14 +28,22 @@ one the catalog holds.
 And, with CHAT_AGENT_BRIEF on, it carries the turn's brief (GH #182, chat/brief.py): what the
 helper agents are told by code. None in every other turn.
 
+And, with CHAT_IDEAS on, it carries what the app's own search for books keeps in one turn (GH #347,
+ideas/turn_state.py): the books offered before, how often it ran, how many new books it brought in.
+
 And it carries the turn's date, the reader's own when their browser named its time zone
 (core/reader_date.py): the Explorer is told the day the Librarian was told, and the history tools
 go by it, also in a turn that runs past midnight.
+
+And it says when the turn is over. A tool runs in a thread, and nothing can stop a thread from
+outside: when a reader goes away, the turn's task is cancelled and its tool's thread goes on. So
+work that takes long looks at `turn_over` and stops by itself.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
+from concurrent.futures import Future
 from contextlib import contextmanager
 from contextvars import ContextVar
 from datetime import date
@@ -44,6 +52,7 @@ from uuid import UUID
 
 if TYPE_CHECKING:
     from agentic_librarian.chat.brief import Brief
+    from agentic_librarian.ideas.turn_state import TurnState
 
 current_conversation_id: ContextVar[UUID | None] = ContextVar("current_conversation_id", default=None)
 current_turn_id: ContextVar[UUID | None] = ContextVar("current_turn_id", default=None)
@@ -73,6 +82,9 @@ current_found_books: ContextVar[list[FoundBook] | None] = ContextVar("current_fo
 # Shared by reference as well: the Librarian's tools and callbacks fill it, the Critic's read it.
 current_brief: ContextVar[Brief | None] = ContextVar("current_brief", default=None)
 current_today: ContextVar[date | None] = ContextVar("current_today", default=None)
+current_search_state: ContextVar[TurnState | None] = ContextVar("current_search_state", default=None)
+# A future and not an event, so that a thread can wait for "the answer or the end of the turn" at once.
+current_turn_over: ContextVar[Future[None] | None] = ContextVar("current_turn_over", default=None)
 
 
 @contextmanager
@@ -82,6 +94,7 @@ def as_turn(
     reader_message: str | None = None,
     brief: Brief | None = None,
     today: date | None = None,
+    search_state: TurnState | None = None,
 ) -> Iterator[None]:
     """Run a block as one chat turn of one conversation.
 
@@ -91,6 +104,7 @@ def as_turn(
         reader_message: The reader's own text of this turn, without the app note.
         brief: The turn's brief; None when the turn keeps none.
         today: The turn's date; None leaves `get_today` to the clock.
+        search_state: What `find_books` keeps in the turn; None when the turn has no such tool.
     """
     conversation_token = current_conversation_id.set(conversation_id)
     turn_token = current_turn_id.set(turn_id)
@@ -99,9 +113,15 @@ def as_turn(
     found_token = current_found_books.set([])
     brief_token = current_brief.set(brief)
     today_token = current_today.set(today)
+    state_token = current_search_state.set(search_state)
+    over: Future[None] = Future()
+    over_token = current_turn_over.set(over)
     try:
         yield
     finally:
+        over.set_result(None)  # however the turn ends: the reader left, it failed, or it is done
+        current_turn_over.reset(over_token)
+        current_search_state.reset(state_token)
         current_today.reset(today_token)
         current_brief.reset(brief_token)
         current_found_books.reset(found_token)
@@ -128,6 +148,22 @@ def get_today() -> date:
     One function for both, so that the tools never call the day the Librarian was told the future.
     """
     return current_today.get() or date.today()
+
+
+def turn_over() -> Future[None] | None:
+    """Done when the running turn has ended, however it ended; None outside a turn."""
+    return current_turn_over.get()
+
+
+def is_turn_over() -> bool:
+    """Whether the turn this code was started in has ended. Outside a turn, never."""
+    over = turn_over()
+    return over is not None and over.done()
+
+
+def search_state() -> TurnState | None:
+    """What `find_books` keeps in the running turn; None outside a turn or with CHAT_IDEAS off."""
+    return current_search_state.get()
 
 
 def pending_moves() -> dict[UUID, int | None] | None:

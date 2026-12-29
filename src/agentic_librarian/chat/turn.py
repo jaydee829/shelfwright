@@ -21,6 +21,7 @@ from agentic_librarian.chat.brief import Brief
 from agentic_librarian.chat.thread_note import build_note, compose_agent_message
 from agentic_librarian.core.turn_context import as_turn, get_today
 from agentic_librarian.core.user_context import as_user
+from agentic_librarian.ideas.turn_state import TurnState
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +30,8 @@ logger = logging.getLogger(__name__)
 class TurnPlan:
     """What a turn needs before it runs: its conversation, the app note, its id, its route and its date.
 
-    With CHAT_AGENT_BRIEF on (GH #182), also the books the app note is made of, for the brief."""
+    With CHAT_AGENT_BRIEF (GH #182) or CHAT_IDEAS (GH #347) on, also the books the app note is made of:
+    the brief and the search for books tell the helpers of them."""
 
     ctx: transcript.TurnContext
     note: str
@@ -55,11 +57,11 @@ class TurnResult:
 
 
 def _thread_note(conversation_id: UUID, today: date) -> tuple[str, tuple[dict, ...]]:
-    """The app note for this turn and, with CHAT_AGENT_BRIEF on, the books it is made of. Failing
+    """The app note for this turn and, with CHAT_AGENT_BRIEF or CHAT_IDEAS on, the books it is made of. Failing
     open: the note then gives the date and says that the books are missing. Losing sight of taps and
     earlier work ids for one turn is better than refusing the turn."""
     try:
-        if switches.agent_brief_on():
+        if switches.agent_brief_on() or switches.ideas_on():
             items = transcript.thread_items(conversation_id)
             return build_note(items, today), tuple(items)
         return transcript.thread_note(conversation_id, today), ()
@@ -97,6 +99,20 @@ def plan_turn(user_id: UUID, *, continue_conversation: UUID | None = None, today
     # assistant message both carry it, which is what ties book rows to a reply.
     # Every turn runs on Gemini on the app's key until routing exists (GH #190).
     return TurnPlan(ctx=ctx, note=note, turn_id=uuid4(), route=GEMINI_APP_ROUTE, offered=offered, today=today)
+
+
+def _search_state(plan: TurnPlan, on_event: Callable[[str, str], None] | None) -> TurnState | None:
+    """What `find_books` keeps in this turn; None with CHAT_IDEAS off.
+
+    The search runs in worker threads, and `on_event` belongs to the event loop (it fills an asyncio queue), so
+    the steps are handed over to the loop."""
+    if not switches.ideas_on():
+        return None
+    state = TurnState(offered=plan.offered, provider=plan.route.provider)
+    if on_event is not None:
+        loop = asyncio.get_running_loop()
+        state.tell = lambda step: loop.call_soon_threadsafe(on_event, "tool", step)
+    return state
 
 
 async def run_turn(
@@ -140,7 +156,14 @@ async def run_turn(
     try:
         with (
             as_user(user_id),
-            as_turn(plan.ctx.conversation_id, plan.turn_id, reader_message=message, brief=brief, today=plan.today),
+            as_turn(
+                plan.ctx.conversation_id,
+                plan.turn_id,
+                reader_message=message,
+                brief=brief,
+                today=plan.today,
+                search_state=_search_state(plan, on_event),
+            ),
         ):
             # Opened here, not by the caller, so the open runs inside the event loop, not the
             # sync endpoint frame.
