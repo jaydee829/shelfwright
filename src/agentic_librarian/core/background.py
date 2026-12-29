@@ -83,6 +83,11 @@ def within(time_left: TimeLeft) -> Iterator[None]:
         _here.reset(token)
 
 
+def time_left_here() -> TimeLeft | None:
+    """The time limit this code runs under, to wait by; None without one."""
+    return _here.get()
+
+
 def seconds_left_here() -> float | None:
     """What is left of the time limit this code runs under; None without one, which is so everywhere but in a search
     that a reader waits for."""

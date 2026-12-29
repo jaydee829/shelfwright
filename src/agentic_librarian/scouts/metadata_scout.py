@@ -7,6 +7,7 @@ import os
 import re
 from abc import ABC, abstractmethod
 from collections.abc import Collection
+from concurrent.futures import wait as wait_for_all
 from contextlib import suppress
 
 import requests
@@ -1478,6 +1479,7 @@ class ScoutManager:
         catalog: bool | None = None,
         must_answer: Collection[str] = (),
         bounce: bool = True,
+        at_once: bool = False,
         **kwargs,
     ) -> list[tuple[BaseScout, dict]]:
         """Ask the registered scouts and return each one's answer, unjudged and unmerged.
@@ -1494,6 +1496,11 @@ class ScoutManager:
                 Hardcover again for the book holding that source's ISBN. False: only drop
                 the contradicted record (the edition sweep's paced arithmetic counts no
                 such request).
+            at_once: Ask every scout at the same time, each in a thread of its own, and wait
+                for them as long as the caller's time limit allows (`core.background.within`).
+                A scout that has not answered by then is left out, as one that failed is.
+                Only the chat's look-up asks so (GH #347). The answers come in priority order
+                all the same, and `corroborate` runs after all of them, as without it.
             **kwargs: Passed to each scout's `search` (`isbn`, `edition_only`).
 
         Returns:
@@ -1507,15 +1514,23 @@ class ScoutManager:
                 (its `search` raised `SourceUnavailableError`). The asking ends there: no
                 scout after it in priority order is asked. A named source that has no
                 record, or whose scout failed in any other way, does not raise.
+            ValueError: `at_once` with `must_answer`. Stopping at the first required
+                source that did not answer needs the scouts asked one after the other.
         """
+        if at_once and must_answer:
+            raise ValueError("at_once cannot keep must_answer: the scouts after a missing one would already be asked")
+        asked = [
+            scout
+            for scout, _ in self.scouts
+            if (catalog is None or scout.catalog_record is catalog)
+            # An audiobook-only scout is asked for an audiobook alone.
+            and not (isinstance(scout, DirectKnowledgeScout) and "audiobook" not in format.lower())
+        ]
+        if at_once:
+            found = self._ask_at_once(asked, title, author, format, **kwargs)
+            return self.corroborate(found, title=title, author=author, format=format, bounce=bounce, **kwargs)
         found: list[tuple[BaseScout, dict]] = []
-        for scout, _ in self.scouts:
-            if catalog is not None and scout.catalog_record is not catalog:
-                continue
-            # Skip audiobook-only scouts if format is not audiobook
-            if isinstance(scout, DirectKnowledgeScout) and "audiobook" not in format.lower():
-                continue
-
+        for scout in asked:
             try:
                 res = scout.search(title, author, format=format, **kwargs)
             except Exception as e:  # noqa: BLE001 - one scout's failure must not discard the others' data
@@ -1531,6 +1546,47 @@ class ScoutManager:
         return self.corroborate(
             found, title=title, author=author, format=format, must_answer=must_answer, bounce=bounce, **kwargs
         )
+
+    @staticmethod
+    def _ask_at_once(
+        asked: list[BaseScout], title: str, author: str, format: str, **kwargs
+    ) -> list[tuple[BaseScout, dict]]:
+        """`collect`'s answers with every scout asked at the same time, in priority order (GH #347).
+
+        Each scout runs in a thread of its own that carries a copy of the caller's context
+        (`core.background.start`): the time limit and the turn that the requests look at, and
+        the count of Hardcover's requests. A scout still asking when the time is up is left
+        behind: its answer is never read, and its next request is not sent (`_make_request`,
+        `_check_time`). A source that does not answer cannot be stopped, only left.
+        """
+        limit = background.time_left_here()
+        if limit is not None and limit.is_up():
+            return []
+        asking = [
+            (
+                scout,
+                background.start(
+                    lambda scout=scout: scout.search(title, author, format=format, **kwargs),
+                    f"source-{scout.source_name}",
+                ),
+            )
+            for scout in asked
+        ]
+        if limit is None:
+            wait_for_all([answer for _, answer in asking])
+        else:
+            limit.wait(*(answer for _, answer in asking))
+        found: list[tuple[BaseScout, dict]] = []
+        for scout, answer in asking:
+            if not answer.done():
+                print(f"Warning: {scout.source_name} scout did not answer in time; left behind")
+                continue
+            if (error := answer.exception()) is not None:
+                print(f"Warning: {scout.source_name} scout failed: {error}")
+                continue
+            if res := answer.result():
+                found.append((scout, res))
+        return found
 
     def corroborate(
         self,

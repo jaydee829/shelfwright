@@ -12,6 +12,15 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-29 - GH #347: a look-up in the chat asks its sources at the same time
+- **Status**: In review (branch `feat/347-sources-at-once`). `CHAT_IDEAS` stays off; no new switch.
+- **Description**: `ScoutManager.collect(at_once=True)`, passed only by `ideas/finds._look_up` through `look_up_book` and
+  `enrich_fast`: Hardcover, Google Books and Open Library at once, under the look-up's time limit; every other caller in
+  turn (ADR-124, dated paragraph).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/347
+- **Notes**: The second look (run `d5377e5d`) took 16.2 s a reply against the mark of 14; expected 1.2 to 1.8 s less
+  [estimated]. Measure the next look with `OPEN_LIBRARY_CONTACT` set: the second ran Open Library at the slow pace.
+
 ### 2026-12-29 - GH #347, GH #378: three mends before the comparison of the search by ideas
 - **Status**: In review (branch `fix/347-look-mends`). Every chat switch stays off.
 - **Description**: An idea's look-ups get 12 s (a search 30, a turn 42; with the Critic 37 and 56); any markdown link in

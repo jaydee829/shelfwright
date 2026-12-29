@@ -51,6 +51,7 @@ from datetime import date
 
 import requests
 
+from agentic_librarian.core import background
 from agentic_librarian.core.formats import canonical_format
 from agentic_librarian.scouts.errors import SourceSkippedError, SourceUnavailableError
 from agentic_librarian.scouts.metadata_scout import _LIGHT_RETRY, APIScout, _retries_spent_on_timeouts
@@ -261,6 +262,7 @@ class OpenLibraryScout(APIScout):
                 finding scouts (GH #360, ADR-131) say no: a reader's search gives up after a few seconds, and its
                 slowness must not stop the imports for 30. A refusal (5xx, 401, 403, a refused connection) and a 429
                 still pause it.
+                Under a reader's time limit it never does, whatever this says (`_pauses_when_slow`, GH #347).
         """
         super().__init__(api_key=None)
         self._gate = gate or _GATE
@@ -291,16 +293,24 @@ class OpenLibraryScout(APIScout):
             )
             if status == 429:
                 self._gate.pause(_retry_after(response))
-            elif status is None and timed_out and not self._pause_when_slow:
+            elif status is None and timed_out and not self._pauses_when_slow():
                 pass
             elif status is None or status >= 500 or status in (401, 403):
                 self._gate.pause(FAILURE_PAUSE_SECONDS)
             raise
         elapsed = self._gate.now() - started
-        if elapsed > SLOW_CALL_SECONDS and self._pause_when_slow:
+        if elapsed > SLOW_CALL_SECONDS and self._pauses_when_slow():
             logger.warning("Open Library answered in %.1fs; pausing it for %.0fs", elapsed, FAILURE_PAUSE_SECONDS)
             self._gate.pause(FAILURE_PAUSE_SECONDS)
         return body
+
+    def _pauses_when_slow(self) -> bool:
+        """Whether a timeout or a slow answer of this request pauses Open Library for every caller.
+
+        Never under a reader's time limit (`core.background.within`: the chat's look-up, GH #347): that request gives up
+        by itself, and a thread it left behind may answer long after. Its slowness must not stop the imports for 30
+        seconds, as ADR-131 decided for the finding scouts. A refusal still pauses."""
+        return self._pause_when_slow and background.seconds_left_here() is None
 
     def search(self, title: str, author: str, **kwargs) -> dict:
         format_val = kwargs.get("format", "Paperback")
