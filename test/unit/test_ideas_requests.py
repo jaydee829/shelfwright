@@ -202,13 +202,21 @@ def test_a_refusal_the_analyst_wrote_as_a_wish_in_the_first_look_of_the_critic_l
     assert outcome.to_check[0] == ToCheck("non-war books", True, "all")
 
 
-def test_the_prefix_non_refuses_its_own_word_and_the_rest_is_a_wish(request_books) -> None:
-    """ "A cozy non-gory murder mystery" asks for a murder mystery. The prefix is not held from here: a refusal is
-    written under what to avoid."""
-    outcome = request_books(asked_for=["a non-romance mystery"])
+@pytest.mark.parametrize("asked", ["a non-romance mystery", "a non‑romance mystery"])
+def test_a_wish_beside_a_non_refusal_is_read_as_beside_a_no(request_books, asked) -> None:
+    """Review of PR #388: "a non-romance mystery" is "a mystery with no romance": romance is held, and the mystery
+    is not read, so no book is known to be one."""
+    outcome = request_books(asked_for=[asked])
 
-    assert outcome.offered == {"Mystery", "Murder Mystery"} and outcome.left_out == set()
-    assert outcome.to_check == (ToCheck("a non-romance mystery", False, "part"),)
+    assert outcome.left_out == ROMANCES and outcome.offered == set()
+    assert outcome.to_check == (ToCheck(asked, True, "part"),)
+
+
+@pytest.mark.parametrize("asked", ["running away from home", "a quiet life away from the city", "non-human narrator"])
+def test_what_only_looks_like_a_refusal_leaves_no_book_out(request_books, asked) -> None:
+    outcome = request_books(asked_for=[asked])
+
+    assert outcome.left_out == set() and not outcome.to_check[0].refused
 
 
 def test_what_follows_a_refusal_and_may_be_a_wish_hides_nothing(request_books) -> None:

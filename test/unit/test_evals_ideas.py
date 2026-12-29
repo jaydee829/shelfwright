@@ -222,6 +222,22 @@ def test_a_refusal_among_the_wishes_is_read_as_the_search_reads_it() -> None:
     assert read == {entry: plain_refusals([entry]) == [entry] for entry in entries}
 
 
+def test_what_the_eval_counts_as_held_the_search_holds_over_the_whole_review_table() -> None:
+    """Review of PR #388: the eval credited "non-war fiction" as held while the search held nothing. The other way
+    round is the strict side ("anything but horror", "light on gore", "free of war", "less violence" are held and not
+    counted), a residual named in the PR."""
+    from agentic_librarian.evals.idea_searches import _REFUSES_ONE_THING
+    from agentic_librarian.ideas.phrases import plain_refusals, read_request
+    from test.unit.test_ideas_phrases import MORE_NAMES, NAMES, REVIEW_TABLE
+
+    credited = [phrase for phrase, *_ in REVIEW_TABLE if _REFUSES_ONE_THING.match(phrase)]
+    for names in (NAMES, MORE_NAMES):
+        for phrase in credited:
+            assert plain_refusals([phrase], names) == [phrase], phrase
+            assert read_request([phrase], (), names).to_check[0].refused, phrase
+    assert credited
+
+
 def test_the_search_itself_keeps_to_a_refusal_among_the_wishes(searching: Searching) -> None:
     """What the measure rests on, held against the product."""
     hot = vault("Hot Vault", genres=("Romance",))

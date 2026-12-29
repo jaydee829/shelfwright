@@ -21,13 +21,30 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   books" (its instruction says a refusal never goes there). `phrases._NO` did not know the prefix "non-", so the
   entry was read as a wish for war: a good match must be known to have it, and war was refused. "Away from" was
   missing as well, and "cozy non-gory murder mystery" made "gory" a wish.
-- **Solution**: "non-" (not "non-fiction" or "non-stop") and "away from" refuse what follows them; in the search,
-  "non-" refuses only a word that some name of the catalog says, so "a non-linear narrative" stays a wish (the
-  helpers without the names, `plain_refusals` and the eval's copy, still count such an entry as a refusal of a thing
-  no name shows, which holds nothing out). An entry with
-  more in it than the prefixed word ("a cozy non-gory murder mystery") is read as the wish without that word; the
-  word is not held from there, as with "a thriller with no romance". The eval's mirror of the rule
-  (`evals/idea_searches._REFUSES_ONE_THING`) reads "non-" as well.
+- **Solution** (after an independent review of PR #388, which found that the first mend made faults of its own):
+  - **"Non-"** refuses only a name of the catalog that follows it whole, after the rewrites ("non-sci-fi" is
+    "non-sciencefiction"): "non-war books", "non-fantasy novels" (still a novel), "non-young adult". Before any other
+    word it describes a trait and reads exactly as before: "non-human narrator", "non-binary protagonist",
+    "a non-linear narrative" (`phrases._read_nons`, `Dictionary.is_name`).
+  - A wish left beside it is read as beside a "no": "a non-romance mystery" is "a mystery, no romance": romance is
+    held, the entry is refused, and the mystery is not read, so no book of ours is known to be one (as for "a thriller
+    with no romance").
+  - **"Away from"** refuses only at the head of an entry, with nothing before it but empty words or "fresh",
+    "different", "new" ("away from war", "something away from romance", the run's "fresh fiction away from military
+    or historical war conflicts"). "Running away from home" and "a quiet life away from the city" are wishes.
+  - The non-breaking hyphen and the en dash (U+2010 to U+2013) are read as a hyphen.
+  - Without the catalog's names (`plain_refusals`, `refusals_missing` and `scouts.words_for` called without them)
+    "non-" refuses nothing. The search passes the names; the eval's copy (`evals/idea_searches._REFUSES_ONE_THING`)
+    never counts "non-", so it never calls held what the search does not hold. A test runs both rules over the
+    review's whole table.
+  - A search word of the Analyst's is dropped only when the phrases read it as beginning with a refusal
+    (`phrases.starts_with_a_refusal`): "non-war books", not "non-human narrator".
+- **Residuals**: "non-" before a name refuses it whatever the reader meant: with a "Western" genre, "non-Western
+  setting" refuses Westerns. "Non war books" and "non -war books" are still wishes for war. "Non-war fiction" holds war,
+  but `refusals_missing` puts back a "war" beside it (its words are "war fiction"), which costs nothing. The app reads
+  "anything but horror", "light on gore", "free of war", "less violence" as refusals and the eval's copy does not:
+  the strict side, as before. The two helpers without names (`holds_a_refusal`, `wishes_naming`) take any "non-" for
+  a refusal, so a wish "non-human narrator" names nothing for a refusal.
 - **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
 - **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
   fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good

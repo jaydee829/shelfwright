@@ -353,12 +353,42 @@ def test_genres_are_written_only_for_an_analyst_with_the_reader_profile():
 # --- the Librarian that finds books with one tool (GH #347) ----------------------------------------------
 
 # What the copy says in the place of its original, outside the section on finding books.
+# Version 2 of both ideas texts (GH #360, the first look of the Critic's step): the Librarian answered "What would you
+# recommend?" from a reader with a history with a question (docs/purpose.md: it recommends), and passed no 'avoid' for
+# "I need a break from war books", the refusal being in the very message that asked. Each pair is version 1 against 2.
+IDEAS_VERSION_2_CHANGES = [
+    (
+        "go into 'avoid' of every later 'find_books' call unless they have taken it back since,",
+        "go into 'avoid' of this 'find_books' call and every later one, also when said with the request (\"a break"
+        ' from war books"), unless they have taken it back since,',
+    ),
+    (
+        "keep it in 'avoid' of every later 'find_books' call.",
+        "keep it in 'avoid' of this and every later 'find_books' call.",
+    ),
+    (
+        "Keep them short and purposeful.",
+        "Keep them short and purposeful. A reader with a reading history who asks for their next book and says no"
+        " more is not vague: look first.",
+    ),
+]
+
+
+def _at_version_2(text: str) -> str:
+    for before, after in IDEAS_VERSION_2_CHANGES:
+        text = text.replace(before, after)
+    return text
+
+
+# What the copy says in the place of its original, outside the section on finding books.
 LIBRARIAN_IDEAS_CHANGES = [
     (
         "become exclude_tropes/exclude_styles on the next retrieval, and a deflected book is never pitched again"
         " (the candidate tools already hold back books",
-        "go into 'avoid' of every later 'find_books' call unless they have taken it back since, and a deflected"
-        " book is never pitched again (the app holds back books",
+        _at_version_2(
+            "go into 'avoid' of every later 'find_books' call unless they have taken it back since, and a deflected"
+            " book is never pitched again (the app holds back books"
+        ),
     ),
     (
         "- You may run MULTIPLE ROUNDS with the {analyst}, {critic}, and {explorer} until you are satisfied the set"
@@ -369,16 +399,12 @@ LIBRARIAN_IDEAS_CHANGES = [
     (
         "carry it as a session constraint for the REST of the conversation: give it to the {analyst} and pass it as"
         " exclude_tropes/exclude_styles on every later retrieval.",
-        "it holds for the REST of the conversation unless they take it back: keep it in 'avoid' of every later"
-        " 'find_books' call.",
+        _at_version_2(
+            "it holds for the REST of the conversation unless they take it back: keep it in 'avoid' of every later"
+            " 'find_books' call."
+        ),
     ),
-    # Version 2 (GH #360): in the first look of the Critic's step the Librarian answered "What would you recommend?"
-    # with a question about mood and genre, and searched for nothing (docs/purpose.md: it recommends).
-    (
-        "Keep them short and purposeful.",
-        "Keep them short and purposeful. A reader who asks for their next book and says no more is not vague:"
-        " 'find_books' knows what they have read, so look first.",
-    ),
+    ("Keep them short and purposeful.", _at_version_2("Keep them short and purposeful.")),
 ]
 _FINDING = ("DELEGATION STRATEGY (internal-first", "FINDING BOOKS: ")
 _AFTER_FINDING = "A different volume is a different work with its own id"
@@ -398,12 +424,13 @@ def test_the_librarian_that_finds_books_with_one_tool_says_the_same_about_everyt
 
 
 @pytest.mark.parametrize("name", ["librarian_ideas", "librarian_ideas_critic"])
-def test_the_ideas_librarians_version_2_differs_from_version_1_only_in_the_open_request_sentence(name):
+def test_the_ideas_librarians_version_2_differs_from_version_1_in_exactly_three_sentences(name):
     store = PromptStore(CHAT_PACKAGE)
     old, new = (_words(store.load(name, version).body) for version in (1, 2))
-    before, after = LIBRARIAN_IDEAS_CHANGES[-1]
 
-    assert old.count(before) == 1 and new == old.replace(before, after)
+    for before, after in IDEAS_VERSION_2_CHANGES:
+        assert old.count(before) == 1 and new.count(after) == 1, before
+    assert new == _at_version_2(old) != old
     assert store.load(name).version == 2
 
 

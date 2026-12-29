@@ -43,7 +43,7 @@ from typing import Any, Literal
 
 from agentic_librarian.etl.tag_cleaning import clean_genres
 from agentic_librarian.ideas.answer import Idea
-from agentic_librarian.ideas.phrases import _STARTS_WITH_NO
+from agentic_librarian.ideas.phrases import Dictionary, starts_with_a_refusal
 from agentic_librarian.ideas.turn_state import BookName
 from agentic_librarian.ideas.web import WebBook
 from agentic_librarian.scouts.errors import SourceSkippedError, SourceUnavailableError
@@ -191,16 +191,17 @@ class Words:
         return (*self.required, *self.any_of)
 
 
-def words_for(idea: Idea) -> Words | None:
+def words_for(idea: Idea, dictionary: Dictionary | None = None) -> Words | None:
     """The words to look for an idea by: the Analyst's, else the fixed rule's. None: nothing to look for it by.
 
     The fixed rule takes the kind of book and any one of the story elements, each by its name. It is weaker than the
     trial's (whose table of other words for each theme is not kept here), which found a fitting new book for only 7 and
-    8 of 20 ideas.
+    8 of 20 ideas. With the catalog's names (``dictionary``) "non-war books" is known for a refusal too, and
+    "non-human narrator" is not.
     """
     # A refusal ("no romance") would be a phrase that every book must show: the look-up and the Critic hold refusals.
     entries = [entry for entry in getattr(idea, "search_words", ()) if isinstance(entry, str)]
-    given = [_group(entry.split("/")) for entry in entries if not _STARTS_WITH_NO.match(entry.lower())]
+    given = [_group(entry.split("/")) for entry in entries if not starts_with_a_refusal(entry, dictionary)]
     analysts = tuple(group for group in given if group)[:WORDS_PER_IDEA]
     if analysts:
         return Words(analysts)

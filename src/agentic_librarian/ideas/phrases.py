@@ -74,6 +74,10 @@ _EMPTY = _word_set(
 )
 
 
+# A model writes "non‑war" with a non-breaking hyphen, or an en dash, as often as with a hyphen.
+_DASHES = str.maketrans(dict.fromkeys("‐‑‒–", "-"))
+
+
 def fold(name: str) -> str:
     """What two spellings of one name are compared by: its letters and digits, whatever the case."""
     return "".join(character for character in name.casefold() if character.isalnum())
@@ -93,7 +97,7 @@ def _singular(word: str) -> str:
 def words(text: str) -> tuple[str, ...]:
     """The words of a phrase or a name that say something, in their order: lower case, singular, with one
     word for those that mean the same."""
-    text = text.lower().replace("’", "'")
+    text = text.lower().replace("’", "'").translate(_DASHES)
     for pattern, rewritten in _REWRITTEN:
         text = pattern.sub(rewritten, text)
     found = (_SAME.get(word, word) for word in re.findall(r"[^\W_]+", text.replace("'", "")))
@@ -204,17 +208,24 @@ def _union(sets: Iterable[frozenset[str]]) -> frozenset[str]:
 
 # --- the request ---------------------------------------------------------------------------------------------
 
-# Words that refuse what follows them. Read as a wish, "non-war books" asked every book to be a war book, and none could
-# be, war being refused (GH #360, the first look of the Critic's step).
-_NON = r"non-(?!fiction|stop)"
+# Words that refuse what follows them.
 _NO = re.compile(
     r"\b(?:anything but|no|not|none|neither|never|nothing|without|zero|minimal|less|avoid|skip|except|other than"
-    r"|break from|away from|free of|(?:light|low) on|hardly any|(?:^|with |very |as )little|\w+n['’]t|can ?not"
-    rf"|{_NON})\b"
+    r"|break from|free of|(?:light|low) on|hardly any|(?:^|with |very |as )little|\w+n['’]t|can ?not)\b"
 )
 _STARTS_WITH_NO = re.compile(r"^\s*" + _NO.pattern)
-# The prefix refuses its own word alone: "a cozy non-gory murder mystery" asks for a cozy murder mystery.
-_NON_WORD = re.compile(rf"\b{_NON}\w+")
+# "Away from" refuses only at the head of an entry: "away from war", "something away from romance", and the "fresh
+# fiction away from military or historical war conflicts" of GH #360. "Running away from home" and "a ship far away
+# from earth" are wishes.
+_AWAY_FROM = re.compile(r"^(?P<lead>.*?)\baway from\b")
+_AWAY_LEAD = _word_set("fresh different new")
+# "Non-" refuses a name of the catalog that follows it whole: read as a wish, "non-war books" asked every book to be a
+# war book, and none could be, war being refused (GH #360, the first look of the Critic's step). Before a word that no
+# name is ("non-human narrator", "non-linear") it describes a trait and is read as it always was. Without the
+# catalog's names nothing tells the two apart, so there it refuses nothing.
+_NON = re.compile(r"\bnon-(?!fiction|stop)(?=[^\W_])")
+_NON_ANY = re.compile(r"\bnon-(?!fiction|stop)[^\W_]")
+_NON_WORDS = 3
 # With one of these an entry is not read as a wish: it may refuse, without telling by its place what ("leave romance
 # out"), or it names a book to compare with, whatever the words of the title say ("like Pride and Prejudice").
 _NOT_A_WISH = re.compile(r"\b(?:but|enough|fewer|free|hates?|leave|like|opposite|out|similar to|tired|unlike)\b")
@@ -349,18 +360,7 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
     """
     entries = [_Entry(said, refused=False) for said in filter(str.strip, asked_for)]
     for entry in entries:
-        # A "non-" before a word that no name of ours says describes a trait: "a non-linear narrative" asks for one.
-        text = _NON_WORD.sub(
-            lambda found: found[0] if dictionary.say(_phrase(found[0][4:])) else found[0].replace("-", "", 1),
-            entry.said.lower(),
-        )
-        wished = _NON_WORD.sub(" ", text)
-        if wished != text and words(wished) and not _NO.search(wished) and not _NOT_A_WISH.search(wished):
-            # The prefixed word is not held from here, nor is "romance" from "a thriller with no romance": a refusal
-            # belongs under what to avoid, where the Analyst is told to write it.
-            entry.wish(wished, dictionary)
-            entry.notes.append(False)
-            continue
+        text, novel = _read_nons(_prepared(entry.said), dictionary)
         before, *denied = _NO.split(text)
         entry.refused = bool(denied)
         if denied and (words(before) or _NOVEL.search(before)):
@@ -374,10 +374,13 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
             entry.notes += [False] * len(unread)
         if not denied and not _NOT_A_WISH.search(text):
             entry.wish(text, dictionary)
+        if novel:
+            entry.true_story = False  # "non-fantasy novels" still asks for novels
     for said in filter(str.strip, avoid):
         entries.append(_Entry(said, refused=True))
         if not _WISH.search(said):
-            entries[-1].refuse(plain_refusal(said).lower(), dictionary)
+            # A wish of "non-war books" that the turn holds to comes back here in later searches.
+            entries[-1].refuse(_read_nons(_prepared(plain_refusal(said)), dictionary)[0], dictionary)
 
     truth = {entry.true_story for entry in entries} - {None}
     for entry in entries if len(truth) > 1 else ():
@@ -389,6 +392,65 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
         standalone=any(entry.standalone for entry in entries),
         true_story=truth.pop() if len(truth) == 1 else None,
     )
+
+
+def _prepared(text: str) -> str:
+    """An entry as the rules read it: lower case, one hyphen for every dash, and "no" for an "away from" at its head."""
+    text = text.lower().replace("’", "'").translate(_DASHES)
+    found = _AWAY_FROM.match(text)
+    if found and not frozenset(words(found["lead"])) - _FICTION - _AWAY_LEAD:
+        text = f"{found['lead']}no{text[found.end() :]}"
+    return text
+
+
+# What may follow a refused name in its "non-" compound: "non-war books", "non-fantasy novels".
+_KINDS_OF_BOOK = _word_set("book books novel novels fiction stories story read reads")
+_JOINED = re.compile(r"[^\W_]+(?:[ -][^\W_]+)*")
+
+
+def _read_nons(text: str, dictionary: Dictionary | None) -> tuple[str, bool]:
+    """An entry with each "non-" that refuses a name moved to a "no" at its end, as "a mystery, no romance", and every
+    other "non-" written apart, as "non human narrator", which reads the same words. Also whether a novel is asked for
+    ("non-fantasy novels"). Without the names the entry is as it was."""
+    if dictionary is None or not _NON.search(text):
+        return text, False
+    refused: list[str] = []
+    kept, rest = "", text
+    while found := _NON.search(rest):
+        kept += rest[: found.start()]
+        tail = rest[found.end() :]
+        for pattern, rewritten in _REWRITTEN:
+            tail = pattern.sub(rewritten, tail)
+        ends = [word.end() for word in re.finditer(r"[^\W_]+", tail)][:_NON_WORDS]
+        name = next(
+            (
+                tail[:end]
+                for end in reversed(ends)
+                if _JOINED.fullmatch(tail[:end])
+                and (words(tail[:end].split()[-1]) or tail[:end].split()[-1] in _KINDS_OF_BOOK)
+                and dictionary.is_name(tail[:end])
+            ),
+            None,
+        )
+        if name is None:
+            kept += "non "
+            rest = tail
+        else:
+            refused.append(name)
+            rest = tail[len(name) :]
+    kept += rest
+    if not refused:
+        return kept, False
+    novel = any(_NOVEL.search(part) for part in (*refused, kept))
+    no = "no " + " or ".join(refused)
+    left = kept.strip(" ,;")
+    return (f"{left}, {no}" if words(left) or _NO.search(left) or _NOVEL.search(left) else no), novel
+
+
+def starts_with_a_refusal(entry: str, dictionary: Dictionary | None = None) -> bool:
+    """Whether an entry begins by refusing something: "no romance", "away from war", and with the names "non-war
+    books". Not "non-human narrator" or "non-fiction"."""
+    return bool(_STARTS_WITH_NO.match(_read_nons(_prepared(entry), dictionary)[0]))
 
 
 def own_names_show_what_is_refused(
@@ -408,13 +470,16 @@ def own_names_show_what_is_refused(
     return read_request(asked_for, avoid, own).has_what_is_refused(tags)
 
 
-def refusals_missing(limits: Iterable[str], asked_for: Sequence[str], avoid: Sequence[str]) -> list[str]:
+def refusals_missing(
+    limits: Iterable[str], asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dictionary | None = None
+) -> list[str]:
     """Those of the reader's limits that the Analyst's two lists do not hold, each once.
 
     A limit is there only when an entry says the same and no more: "explicit romance" is less than "romance". One
-    that is there in other words comes back as a second refusal, which costs nothing.
+    that is there in other words comes back as a second refusal, which costs nothing. With the catalog's names a
+    "non-war books" among the wishes holds war.
     """
-    there = {refused_thing(entry) for entry in (*avoid, *plain_refusals(asked_for))}
+    there = {refused_thing(entry) for entry in (*avoid, *plain_refusals(asked_for, dictionary))}
     missing: dict[frozenset[str], str] = {}
     for limit in filter(str.strip, limits):
         if refused_thing(limit) not in there:
@@ -426,7 +491,7 @@ def refused_thing(entry: str) -> frozenset[str]:
     """What an entry of a list of refusals refuses, to be compared with others: its words without a "no" before
     them. The letters of the whole, when no word says anything ("fiction"). "Nothing but horror" keeps its "but", and
     so is not "horror"."""
-    thing = _STARTS_WITH_NO.sub(" ", entry.lower())
+    thing = _STARTS_WITH_NO.sub(" ", re.sub(r"^\s*non-(?!fiction|stop)", " ", _prepared(entry)))
     return frozenset(words(thing)) or frozenset({fold(thing)})
 
 
@@ -436,12 +501,13 @@ def plain_refusal(entry: str) -> str:
     return _ANY_BUT.sub("", entry)
 
 
-def plain_refusals(asked_for: Iterable[str]) -> list[str]:
+def plain_refusals(asked_for: Iterable[str], dictionary: Dictionary | None = None) -> list[str]:
     """The entries among the wishes that refuse one thing and do nothing else ("no romance"). The Analyst is told
-    to write them under what to avoid, and does not always."""
+    to write them under what to avoid, and does not always. A "non-" counts only with the catalog's names."""
     found = []
     for entry in asked_for:
-        _before, _no, rest = _STARTS_WITH_NO.sub("\0", entry.lower()).partition("\0")
+        text = _read_nons(_prepared(entry), dictionary)[0]
+        _before, _no, rest = _STARTS_WITH_NO.sub("\0", text).partition("\0")
         if rest.strip() and not _WISH.search(entry) and not re.search(r"[,;]|\b(?:and|but)\b", rest):
             found.append(entry)
     return found
@@ -450,7 +516,8 @@ def plain_refusals(asked_for: Iterable[str]) -> list[str]:
 def holds_a_refusal(entry: str) -> bool:
     """Whether a word that refuses stands in an entry, also beside a wish ("a thriller with no romance"). Not in
     "nothing but thrillers", which is a wish."""
-    return bool(_NO.search(plain_wish(entry).lower()))
+    text = _prepared(plain_wish(entry))
+    return bool(_NO.search(text) or _NON_ANY.search(text))
 
 
 def plain_wish(entry: str) -> str:
@@ -478,7 +545,9 @@ def plainly_asks_for(message: str, refusal: str) -> bool:
 
 
 def _refuses_or_compares(text: str) -> bool:
-    return bool(_NO.search(text.lower()) or _NOT_A_WISH.search(text.lower()))
+    # Any "non-" counts: without the names a wish of "non-war books" must not be taken for one of war.
+    text = _prepared(text)
+    return bool(_NO.search(text) or _NON_ANY.search(text) or _NOT_A_WISH.search(text))
 
 
 def idea_is_refused(refusals: Sequence[str], kind: str, tropes: Iterable[str], dictionary: Dictionary) -> bool:

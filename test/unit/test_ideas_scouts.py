@@ -84,6 +84,27 @@ def test_a_refusal_written_as_a_search_word_is_dropped(refusal: str) -> None:
     assert words.required == (("fantasy",),)
 
 
+@pytest.mark.parametrize(
+    ("said", "dropped"),
+    [
+        ("non-war books", True),
+        ("away from war", True),
+        ("non-human narrator", False),
+        ("non-linear narrative", False),
+        ("non-fiction about whales", False),
+        ("away from home", True),
+        ("runaways from home", False),
+    ],
+)
+def test_a_search_word_is_dropped_only_when_the_phrases_read_it_as_a_refusal(said: str, dropped: bool) -> None:
+    """Review of PR #388: the first version dropped every phrase that began with "non-"."""
+    from test.unit.test_ideas_phrases import MORE_NAMES
+
+    words = scouts.words_for(_idea(["fantasy", said]), MORE_NAMES)
+
+    assert len(words.required) == (1 if dropped else 2) and words.required[0] == ("fantasy",)
+
+
 def test_when_only_refusals_were_written_the_fixed_rule_takes_over() -> None:
     words = scouts.words_for(_idea(["no romance", "not gory"]))
 
