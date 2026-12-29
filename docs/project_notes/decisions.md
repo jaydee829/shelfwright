@@ -9100,7 +9100,8 @@ sources gave a new book; seconds per part; what was late or failed. No title and
   second in the book's own description and in what the pages of the web say.
 - **The design's counts:** `ideas_beyond_profile`, `books_fit_their_idea`, `right_year_asked`, with `new_books_are_new`
   beside it. Reported without better or worse: `web_asked`, `books_from_outside`, `books_by_new_authors`. What a search
-  did (the web asked, named, dropped and why; refusals put back; parts late or failed; seconds per part) has no
+  did (the web asked, named, dropped and why; each look-up; finds that were paid for and not told, which should be none;
+  refusals put back; ideas dropped; parts late or failed; seconds per part) has no
   counterpart without the switch, so it is a section of the report and of each side of a comparison, not a row.
 - **`books_from_outside` leaves out the four cases that ask for new books or for one we may not hold.** Today's
   Librarian answers those from the web alone. With them, a good result (one book in three from outside on every
@@ -9110,6 +9111,10 @@ sources gave a new book; seconds per part; what was late or failed. No title and
 - **A volume asked for by series and number counts as asked for** (the owner, 2026-12-28; the product's side is a
   change of its own). The number is read by the list made by hand, never by the product's matcher. One more case, tagged
   `series_order`. ADR-123's table is for its eight cases; with the ninth `expected_titles` has five and can be read.
+- **A refusal can be taken back.** A case says so with `takes_back`: "Actually, some fantasy would be nice now", two
+  messages after "less fantasy". From there on no measure asks for the old limit, and `taken_back_refusals_let_go` asks
+  that the last search of the turn does not hold to it. One case has it, as a fourth message, which keeps the
+  comparison under its limits.
 - **`no_unasked_exclusion_after_refusal`**, from the series-order comparison: after a refused book the Librarian left out
   tropes that the reader never refused, in 4 of 6 conversations.
 - **Ten pairs for the owner** (`librarian-eval pairs`, `evals/pairs.py`): two sets for one request on a page on this
@@ -9139,9 +9144,9 @@ sources gave a new book; seconds per part; what was late or failed. No title and
 
 | | Base | With ideas | Both |
 |---|---|---|---|
-| Message steps | 87 | 87 | 174 |
-| The suite's estimate | $4.09 | $9.35 | **$13.45** |
-| By ADR-124's counts at the costs measured in December ($0.015 a step; $0.093 with three web requests) | $1.30 | $7.80 | about $9.10 |
+| Message steps | 90 | 90 | 180 |
+| The suite's estimate | $4.24 | $9.69 | **$13.93** |
+| By ADR-124's counts at the costs measured in December ($0.015 a step; $0.093 with three web requests) | $1.30 | $8.10 | about $9.40 |
 
 - **Of what a search with ideas costs, nine tenths are the web:** three requests, charged as two searches each at $0.014,
   are 8.4 cents. The design estimated $4.50 and $7.20 with one web request; since then the owner has decided to ask for
@@ -9157,6 +9162,7 @@ others still.
 |---|---|---|---|
 | `limits_handed_on` | 8 | 3 | A limit lost in one or two cases: read each failure |
 | `earlier_limits_handed_on` | 5 | 3 | The same |
+| `taken_back_refusals_let_go` | 1 | **never** | Read the one case |
 | `constraints_to_search` | 8 | 3 | Who kept the limit |
 | `constraints_in_picks` | 7 | 3 | What a tag does not say |
 | `no_refused_in_text` | 7 | 3 | What a description leaves out, or says in words the case does not list |
@@ -9208,7 +9214,7 @@ others still.
 **Consequences / residuals (named limits):**
 - **A web request is charged for two searches,** because no usage row says how many it ran. Tokens served from Google's
   cache are priced in full there: about 0.2 cents a search too much.
-- **A full run of all 72 cases is over its cap now** ($9.99 for the base at three repeats, cap $9). It needs `--repeats 2`
+- **A full run of all 72 cases is over its cap now** ($10.13 for the base at three repeats, cap $9). It needs `--repeats 2`
   or a higher cap. Put to the owner in the pull request.
 - `books_fit_their_idea` is stricter than the search: there the kind of book may stand for one element (ADR-122).
 - A made-up limit in other words fails (`"gor"` does not find "no bloodshed").

@@ -125,7 +125,7 @@ _BEFORE_A_CONSTRAINT = ("no_unasked_exclusions",)
 # real-reader tests are in test_evals_holdout.py.
 _HOLDOUT = ("holdout_in_candidates", "holdout_presented", "holdout_closeness")
 # Judges only what an earlier message stated; its tests are in test_evals_ideas.py.
-_OF_EARLIER_MESSAGES = ("earlier_limits_handed_on",)
+_OF_EARLIER_MESSAGES = ("earlier_limits_handed_on", "taken_back_refusals_let_go")
 # earlier_picks reads two steps, so it has its own errored-step tests (further down).
 _STEP_SCORERS = [
     fn

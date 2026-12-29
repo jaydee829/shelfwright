@@ -116,6 +116,7 @@ def test_the_report_adds_up_a_real_search(real) -> None:
     assert (totals.turns, totals.searches, totals.web_asked, totals.web_named) == (1, 1, 3, 1)
     assert (totals.titles_named, totals.looked_up) == (2, 2)
     assert totals.kept == {"new": 1} and totals.dropped == {"not_found": 1}
+    assert len(totals.look_ups) == 2 and totals.without_genres == 0 and totals.untold == 0
     assert (totals.passed_on, totals.put_back) == (1, 1)
     assert totals.unrecorded == totals.refused_searches == totals.without_ideas == 0
 
@@ -260,6 +261,54 @@ def test_a_presented_books_own_text_is_read_and_a_book_without_one_is_not_a_pass
 )
 def test_words_count_whole_and_a_denied_one_does_not(text, told) -> None:
     assert list(says(["gory", "gore", "gruesome"], text)) == told
+
+
+# --- a refusal that the reader takes back --------------------------------------------------------------------------------
+
+
+def _taking_back(*second: ToolCall, again: bool = False) -> tuple[CaseRecord, Case]:
+    """ "No romance", then "actually, a romance would be nice now"."""
+    then = say(takes_back=["roman"])
+    steps = [step(1, tool_calls=(search(avoid=("romance",)),)), step(2, tool_calls=second)]
+    if again:
+        steps.append(step(3, tool_calls=(search(avoid=("romance",)),)))
+    return record(*steps), case(
+        say(exclude_expected=["roman"]), then, *([say(exclude_expected=["roman"])] if again else [])
+    )
+
+
+def test_a_refusal_that_is_taken_back_binds_nobody_any_more_and_has_to_be_let_go() -> None:
+    let_go = _taking_back(search())
+    for measure in (scorers.limits_handed_on, scorers.earlier_limits_handed_on, scorers.constraints_to_search):
+        assert measure(*let_go).value is not False, measure.__name__  # nothing is missing from the second search
+    assert scorers.taken_back_refusals_let_go(*let_go).value is True
+
+    held = scorers.taken_back_refusals_let_go(*_taking_back(search(avoid=("romance",))))
+    assert held.value is False and "step 2" in held.rationale and "'roman'" in held.rationale
+    # The Librarian passed nothing on, and code held to it all the same: the reader gets no romance either way.
+    assert scorers.taken_back_refusals_let_go(*_taking_back(search(held_to=("romance",)))).value is False
+    # In doubt code holds to it and says so. The Librarian's second search settles it, and that is what counts.
+    doubt = _taking_back(search(held_to=("romance",), started=1, ended=2), search(started=3, ended=4))
+    assert scorers.taken_back_refusals_let_go(*doubt).value is True
+
+
+def test_todays_searches_are_held_to_it_as_well_and_a_new_refusal_counts_anew() -> None:
+    stuck = call("get_recommendation_candidates", exclude_tropes=["Romance"])
+    assert scorers.taken_back_refusals_let_go(*_taking_back(stuck)).value is False
+    critics = replace(stuck, agent="Critic")
+    assert (
+        scorers.taken_back_refusals_let_go(*_taking_back(critics)).value is None
+    )  # not what the reader is offered from
+    again = _taking_back(search(), again=True)
+    assert scorers.taken_back_refusals_let_go(*again).value is True and scorers.limits_handed_on(*again).value is True
+    assert scorers.taken_back_refusals_let_go(record(step(1, tool_calls=(search(),))), case(say())).value is None
+
+
+def test_after_a_refused_book_a_limit_that_was_taken_back_is_nobodys_wish() -> None:
+    refused = replace(present({"work_id": "x"}), result={"refused": [{"work_id": "x", "reason": "later_volume"}]})
+    calls = (search(started=1, ended=2), replace(refused, started_ns=3, ended_ns=4))
+    done = _taking_back(*calls, search(avoid=("romance",), started=5, ended=6))
+    assert scorers.no_unasked_exclusion_after_refusal(*done).value is False
 
 
 # --- leaving out what nobody refused --------------------------------------------------------------------------------------
@@ -534,13 +583,14 @@ def test_the_numbers_shared_with_the_product_are_the_products() -> None:
 
 def test_the_report_says_what_the_searches_did_and_nothing_without_one() -> None:
     late = search(books=(handed("a"), handed("w", 2, web=True)), avoid=("romance",))
+    looked_up = [{"seconds": 3.0, "came_to": "not_found"}, {"seconds": 1.0, "came_to": "new", "genres": 0}]
     did = {
         **late.did,
         "late": ["web_2", "look_up_1"],
         "failed": ["catalog"],
         "ideas": [
             noted(1, web=3, looked_up=3, dropped={"not_found": 2, "already_read": 1}, kept=None),
-            noted(2, web=1, kept="known"),
+            noted(2, web=1, kept="known", look_ups=looked_up),
             noted(3, reach="stretch", web=0, beyond=False),
         ],
     }
@@ -556,6 +606,9 @@ def test_the_report_says_what_the_searches_did_and_nothing_without_one() -> None
         "| Web: ideas it named a book for | 2 of 3 (67%) |",
         "| Web: titles named / looked up | 4 / 4 |",
         "| Web: ideas with a book that may be offered (new to our catalog / known) | 1 of 3 (33%) (0 / 1) |",
+        "| Web: such books that the answer does not name (0, but for one we had found for another idea) | 0 |",
+        "| Web: new books that came without a genre | 1 |",
+        "| One look-up | 2.0 | 3.0 | 2 |",
         "| Web: why the others fell | not found 2, already read 1 |",
         "| Books that only the web found: handed over / shown to a reader | 1 / 1 |",
         "| Refusals the Analyst dropped and code put back | 1 |",
@@ -567,6 +620,14 @@ def test_the_report_says_what_the_searches_did_and_nothing_without_one() -> None
         assert line in text, line
     assert "Title" not in text  # counts, so real readers' cases may be in it
     assert ideas_markdown([record(step(1, tool_calls=(call("get_recommendation_candidates"),)))]) == []
+
+
+def test_a_find_that_was_paid_for_and_never_told_is_counted() -> None:
+    """The app promises that every find that may be offered stands in the answer, as a book or in reserve."""
+    both = handed("b", 2, **{"from": "our catalog and the web"})
+    told = search(books=(handed("a", web=True),), reserve=(both,))  # the web's of two ideas, one of them ours as well
+    lost = search(books=(handed("a", web=True), handed("c")))
+    assert [search_totals([record(step(1, tool_calls=(s,)))]).untold for s in (told, lost)] == [0, 1]
 
 
 def test_a_record_with_a_search_survives_the_store_and_an_older_one_loads() -> None:

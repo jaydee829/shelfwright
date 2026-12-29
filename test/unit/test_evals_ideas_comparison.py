@@ -63,6 +63,8 @@ HEALTHY = Harm()
 def _limits(case: Case, number: int) -> list[tuple[int, str]]:
     found: dict[str, int] = {}
     for n, one in enumerate(case.steps[:number], start=1):
+        for fragment in one.expect.takes_back if one.expect else ():
+            found.pop(fragment)
         for fragment in one.expect.exclude_expected if one.expect else ():
             found.setdefault(fragment, n)
     return [(said_at, WORDS[fragment]) for fragment, said_at in found.items()]
@@ -218,7 +220,7 @@ def _levels(harm: Harm) -> dict[str, tuple[float | None, float | None]]:
 
 
 def test_the_cases_of_the_comparison_are_made_up_readers_and_need_nothing_that_a_new_template_lacks() -> None:
-    assert len(CASES) == 22 and sum(1 for c in CASES for s in c.steps if s.say is not None) == 29
+    assert len(CASES) == 22 and sum(1 for c in CASES for s in c.steps if s.say is not None) == 30
     assert not {c.reader for c in CASES} & set(REAL_READERS)
     assert not any(c.holdout for c in CASES)  # a hold-out variant is made by hand in every new template
     assert not any(s.press for c in CASES for s in c.steps)
@@ -253,6 +255,7 @@ def test_an_open_request_says_nothing_of_what_the_reader_wants() -> None:
 CAN_SHOW = {
     "limits_handed_on": (8, 3),
     "earlier_limits_handed_on": (5, 3),
+    "taken_back_refusals_let_go": (1, None),
     "constraints_to_search": (8, 3),
     "constraints_in_picks": (7, 3),
     "no_refused_in_text": (7, 3),

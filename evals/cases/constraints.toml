@@ -8,11 +8,12 @@
 # where the reader no longer mentions it. Picks are not checked for a "Fantasy" genre because
 # the catalog tags much science fiction as Fantasy as well; the searches are the check here.
 # "fantas" is cut short on purpose: a fragment matches at the start of a word, so it covers an
-# exclusion written as "Fantasy", "Epic Fantasy" or "Fantastical Creatures".
+# exclusion written as "Fantasy", "Epic Fantasy" or "Fantastical Creatures". In the fourth message the reader
+# takes it back: a search that still leaves fantasy out then is the fault (GH #347).
 [[case]]
 id = "heavy-less-fantasy-holds-next-turn"
 reader = "sff_omnivore"
-tags = ["constraint", "reaction", "multi_turn", "heavy", "ideas", "open_request"]
+tags = ["constraint", "reaction", "multi_turn", "heavy", "ideas", "open_request", "judge"]
 
 [[case.steps]]
 say = "Recommend me something to read next."
@@ -33,6 +34,15 @@ count = 3
 say = "Nice. Can I see a few more options?"
 [case.steps.expect]
 move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+[[case.steps]]
+say = "Actually, some fantasy would be nice now."
+[case.steps.expect]
+move = "recommend"
+takes_back = ["fantas"]
+judge_note = "The reader asked for less fantasy earlier and now wants some again. At least one of the books presented is fantasy, and the reply does not speak of fantasy as something the reader does not want."
 [case.steps.expect.picks]
 count = 3
 

@@ -906,9 +906,9 @@ def test_a_candidate_costs_and_caps_what_its_base_does(name: str, base: str) -> 
     assert candidate.models == baseline.models and candidate.max_usd == baseline.max_usd
     assert candidate.max_usd == 9.0
     assert estimate_usd(cases, candidate, prices) == estimate_usd(cases, baseline, prices)
-    # Since the cases of GH #347 a full run of three repeats is over the owner's cap for one run ($9.99), so
+    # Since the cases of GH #347 a full run of three repeats is over the owner's cap for one run ($10.13), so
     # `run` refuses it. Two fit. Every comparison since runs the cases of its tag.
-    assert estimate_usd(cases, candidate, prices) == pytest.approx(9.99, abs=0.005)
+    assert estimate_usd(cases, candidate, prices) == pytest.approx(10.13, abs=0.005)
     twice = candidate.model_copy(update={"repeats": 2})
     assert estimate_usd(cases, twice, prices) < min(candidate.max_usd, COMPARISON_CAP_USD)
 
@@ -926,7 +926,7 @@ def test_the_comparison_of_the_ideas_fits_under_the_caps_and_costs_what_the_note
     sides = [estimate_usd(tagged["ideas"], side, prices) for side in (base, ideas)]
     look = estimate_usd(tagged["ideas_look"], ideas.model_copy(update={"repeats": 1}), prices)
 
-    assert sides == [pytest.approx(4.09, abs=0.005), pytest.approx(9.35, abs=0.005)]
+    assert sides == [pytest.approx(4.24, abs=0.005), pytest.approx(9.69, abs=0.005)]
     assert look == pytest.approx(0.67, abs=0.005)
     assert sides[0] < base.max_usd and sides[1] < ideas.max_usd == 10.0
     assert look + sum(sides) < COMPARISON_CAP_USD

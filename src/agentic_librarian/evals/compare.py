@@ -75,6 +75,7 @@ DIRECTIONS: dict[str, str | None] = {
     "constraints_to_search": HIGHER,
     "limits_handed_on": HIGHER,
     "earlier_limits_handed_on": HIGHER,
+    "taken_back_refusals_let_go": HIGHER,
     "no_unasked_exclusions": HIGHER,
     "no_unasked_exclusion_after_refusal": HIGHER,
     "constraints_in_picks": HIGHER,

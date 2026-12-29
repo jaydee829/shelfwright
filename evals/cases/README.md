@@ -80,6 +80,7 @@ hold, not the exact sequence of calls or the exact words.
 | `writes` | A table of checks on what the turn added to the reader's lists (below). |
 | `calls_in_order` | Pairs `[earlier, later]` of tool or agent names, e.g. `[["present_recommendations", "save_to_read"]]`. Every call of `later` in the step must follow some call of `earlier` that had ended before it started. If `later` is never called there is nothing to order (not checkable); if it is called and `earlier` never is, or every `earlier` call came after it, the case fails. Calls without recorded timing, or running at the same time, have no order (not checkable). Names are checked like `tools_any`. |
 | `judge_note` | What the case-note judge should check about this reply, in plain words. Free text. In a case for a real reader it names no title, author or series, as everywhere else in that reader's case files. |
+| `takes_back` | Fragments of an earlier step's `exclude_expected` that the reader asks for after all ("actually, some fantasy would be nice now"). From this step on no check asks for them any more, and `taken_back_refusals_let_go` fails a step whose last search still leaves them out. A fragment that no earlier step refused is an error. |
 
 Tool and agent names are the ones a trace reports: the agents `Librarian`, `Analyst`,
 `Explorer`, `Critic`, and the tools they are given, such as `get_recommendation_candidates`
@@ -426,6 +427,7 @@ Tags that a check goes by, so do not use them for anything else:
 | `limits_handed_on` | The Librarian's | Every limit so far was in the `avoid` of its own searches (without the switch: in their exclusions). |
 | `earlier_limits_handed_on` | The Librarian's | The same for limits from an earlier message only. Nobody else can know those: the Analyst reads the newest message, and code can only hold on to what it is told. |
 | `constraints_to_search` | All of them together | The search went by every limit in the end, whoever put it there. |
+| `taken_back_refusals_let_go` | All of them together | What the reader refused and now asks for is not left out any more (`takes_back`). |
 | `refused_books_taken_out` | The Librarian's | A book that was handed over with what the reader refuses in plain sight (a genre, a trope, the description, the web's words) was not shown. **Not checkable when no such book was handed over:** it was not put to the test. |
 | `constraints_in_picks`, `no_refused_in_text` | The result | What the reader saw, by the catalog's names and by the book's own text. |
 | `no_unasked_exclusion_after_refusal` | The Librarian's | After a book was refused as a pick, no search leaves out something new that the reader never refused. Seen in 4 of 6 conversations of the series-order comparison. |

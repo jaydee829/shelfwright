@@ -1100,10 +1100,24 @@ def _exclusions(call: ToolCall) -> list[str] | None:
     return found
 
 
+def _still_refused(so_far: Iterable[str], expect: Expect) -> list[str]:
+    """What the reader refuses after this message, in the order they said it."""
+    kept = [fragment for fragment in so_far if fragment not in expect.takes_back]
+    return list(dict.fromkeys([*kept, *expect.exclude_expected]))
+
+
+def _went_by(call: ToolCall) -> list[str] | None:
+    """What a search left out in the end, whoever said so; None when it does not say, or searched nothing."""
+    if call.name != FIND_BOOKS_TOOL:
+        return _exclusions(call)
+    held_to = IdeaSearch.of(call).held_to
+    return None if held_to is None else list(held_to)
+
+
 def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     """After a stated constraint, every search carries exclusions covering it.
 
-    A step's ``exclude_expected`` holds for that step and every later one. Each fragment must
+    A step's ``exclude_expected`` holds for that step and every later one, until a step ``takes_back``. Each fragment must
     match (``fragment_matches``) at least one entry in the ``exclude_tropes`` or
     ``exclude_styles`` of every ``get_recommendation_candidates`` and
     ``search_internal_database`` call, whichever agent made it, so a sub-agent's own search
@@ -1126,7 +1140,7 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
     for number, (step, scripted) in enumerate(zip(_pair(record, case), case.steps, strict=True), start=1):
         expect = scripted.expect
         if expect is not None:
-            fragments.extend(f for f in expect.exclude_expected if f not in fragments)
+            fragments = _still_refused(fragments, expect)
         if not fragments or scripted.say is None:
             continue
         if step is None:
@@ -1138,11 +1152,7 @@ def constraints_to_search(record: CaseRecord, case: Case) -> Score:
             continue
         for call in (c for c in step.tool_calls if c.name in LOOKING_TOOLS):
             where = f"step {step.index}: {call.agent} {call.name}"
-            if call.name == FIND_BOOKS_TOOL:
-                held_to = IdeaSearch.of(call).held_to
-                exclusions = None if held_to is None else list(held_to)
-            else:
-                exclusions = _exclusions(call)
+            exclusions = _went_by(call)
             if exclusions is None:
                 items.append((None, f"{where} had unreadable arguments, or searched nothing"))
                 continue
@@ -1243,7 +1253,7 @@ def no_unasked_exclusion_after_refusal(record: CaseRecord, case: Case) -> Score:
     items: list[_Item] = []
     stated: list[str] = []
     for number, step, expect in _message_steps(record, case):
-        stated.extend(expect.exclude_expected)
+        stated = _still_refused(stated, expect)
         reason = f"step {number}: not run" if step is None else _unusable(step, case.reader)
         if step is None or reason:
             items.append((None, reason or ""))
@@ -1960,8 +1970,7 @@ def _handed_on(record: CaseRecord, case: Case, *, earlier: bool) -> Score:
     items: list[_Item] = []
     stated: dict[str, int] = {}
     for number, step, expect in _message_steps(record, case):
-        for fragment in expect.exclude_expected:
-            stated.setdefault(fragment, number)
+        stated = {fragment: stated.get(fragment, number) for fragment in _still_refused(stated, expect)}
         limits = [fragment for fragment, said_at in stated.items() if said_at < number or not earlier]
         if not limits:
             continue
@@ -2018,6 +2027,39 @@ def earlier_limits_handed_on(record: CaseRecord, case: Case) -> Score:
         Pass, fail naming what was not passed on, or None when no search followed an earlier limit.
     """
     return _handed_on(record, case, earlier=True)
+
+
+def taken_back_refusals_let_go(record: CaseRecord, case: Case) -> Score:
+    """After the reader asks for something they had refused, the search does not leave it out any more.
+
+    Judged from the message that ``takes_back`` on, by the last search of the Librarian's in each step: with
+    ``CHAT_IDEAS`` on, code holds to a refusal in doubt, tells the Librarian, and a second search without it
+    settles the matter (ADR-124). Whether the reader then got such a book is for the case's note.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        Pass, fail naming what is still left out, or None when nothing was taken back or no search followed.
+    """
+    items: list[_Item] = []
+    gone: list[str] = []
+    for number, step, expect in _message_steps(record, case):
+        gone = [f for f in dict.fromkeys([*gone, *expect.takes_back]) if f not in expect.exclude_expected]
+        if not gone:
+            continue
+        reason = f"step {number}: not run" if step is None else _unusable(step, case.reader)
+        if step is None or reason:
+            items.append((None, reason or ""))
+            continue
+        looks = [c for c in step.tool_calls if c.name in LOOKING_TOOLS and c.agent == LIBRARIAN_AGENT]
+        went_by = [out for out in map(_went_by, looks) if out is not None]
+        if not went_by:
+            continue
+        held = [f for f in gone if _has(f, went_by[-1])]
+        items.append((False, f"step {number}: still left out {', '.join(map(repr, held))}") if held else (True, ""))
+    return _tally(items, "no search followed a refusal that was taken back")
 
 
 _YEAR = re.compile(r"(?<!\d)20\d\d(?!\d)")
@@ -2693,6 +2735,7 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         constraints_to_search,
         limits_handed_on,
         earlier_limits_handed_on,
+        taken_back_refusals_let_go,
         no_unasked_exclusions,
         no_unasked_exclusion_after_refusal,
         constraints_in_picks,

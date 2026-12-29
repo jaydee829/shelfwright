@@ -123,6 +123,8 @@ class Expect(_Strict):
     tools_any: list[str] = []
     tools_none: list[str] = []
     exclude_expected: list[str] = []
+    # Fragments of an earlier step's exclude_expected that the reader asks for after all: refused no longer, from here on.
+    takes_back: list[str] = []
     picks: PickExpect | None = None
     writes: WriteExpect | None = None
     # Each [earlier, later]: every call of `later` follows a call of `earlier` that had ended.
@@ -237,6 +239,20 @@ class Case(_Strict):
                     raise EvalInputError(
                         f"step {index + 1}: {field} {target_number} is not a step that expects move 'recommend'"
                     )
+        return self
+
+    @model_validator(mode="after")
+    def _only_a_refusal_is_taken_back(self) -> "Case":
+        refused: set[str] = set()
+        for number, step in enumerate(self.steps, start=1):
+            if step.expect is None:
+                continue
+            never = [fragment for fragment in step.expect.takes_back if fragment not in refused]
+            if never:
+                raise EvalInputError(
+                    f"step {number}: takes_back {', '.join(map(repr, never))} is in no earlier step's exclude_expected"
+                )
+            refused = (refused - set(step.expect.takes_back)) | set(step.expect.exclude_expected)
         return self
 
     @model_validator(mode="after")

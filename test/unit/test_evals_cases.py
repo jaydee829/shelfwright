@@ -166,6 +166,21 @@ def test_pick_below_one_is_refused(tmp_path: Path, pick: int) -> None:
     _refused(tmp_path, body, "c1", "step 2", "pick")
 
 
+def test_only_what_was_refused_can_be_taken_back() -> None:
+    """A misspelled fragment would leave the old limit standing, and the check of the new one would pass for nothing."""
+
+    def case_of(*expects: dict) -> Case:
+        steps = [{"say": "x", "expect": {"move": "recommend", **e}} for e in expects]
+        return Case.model_validate({"id": "a", "reader": "r", "steps": steps})
+
+    refused, taken_back = {"exclude_expected": ["roman"]}, {"takes_back": ["roman"]}
+    assert case_of(refused, taken_back, refused, taken_back).steps[3].expect.takes_back == ["roman"]
+    wrong = [(taken_back,), ({**refused, **taken_back},), (refused, {"takes_back": ["romance"]})]
+    for steps in [*wrong, (refused, taken_back, taken_back)]:
+        with pytest.raises(ValueError, match="takes_back .* is in no earlier step"):
+            case_of(*steps)
+
+
 def test_of_step_below_one_is_refused(tmp_path: Path) -> None:
     body = _one_case(_say("recommend") + _PRESS.format(pick=1) + "of_step = 0\n")
     _refused(tmp_path, body, "c1", "step 2", "of_step")
@@ -418,7 +433,7 @@ def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
     assert len(cases) == 72
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 88
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 89
     generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1

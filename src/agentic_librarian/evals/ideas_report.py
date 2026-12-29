@@ -22,13 +22,14 @@ from agentic_librarian.evals.idea_searches import IdeaSearch, idea_searches
 from agentic_librarian.evals.records import CaseRecord, StepRecord
 
 # The parts of a search in the order they run (ideas/cycle.py). "whole" is the search from call to answer.
-_PARTS = ("prepare", "analyst", "catalog", "web", "look_up", "search", "whole")
+_PARTS = ("prepare", "analyst", "catalog", "web", "look_up", "one_look_up", "search", "whole")
 _PART_NAMES = {
     "prepare": "Names of the catalog and reading profile",
     "analyst": "Three ideas",
     "catalog": "Our catalog",
     "web": "The web (slowest of the three)",
     "look_up": "Looking up what the web named (slowest of the three)",
+    "one_look_up": "One look-up",
     "search": "Catalog, web and look-ups together",
     "whole": "The whole search",
 }
@@ -51,6 +52,9 @@ class SearchTotals:
         titles_named: Titles the web named.
         looked_up: Titles that were looked up.
         kept: Finds that may be offered, by whether they are new to the catalog or known.
+        untold: Of those, how many do not stand in the answer as the web's. The app promises every one of them (ADR-124).
+        look_ups: The seconds of each look-up.
+        without_genres: New books that the sources gave no genre for, a sign that a source had refused us.
         dropped: Finds that fell, by reason.
         put_back: Refusals that the Analyst had dropped and code put back.
         unsettled: Things that were both asked for and refused, which the Librarian was told of.
@@ -77,6 +81,9 @@ class SearchTotals:
     titles_named: int = 0
     looked_up: int = 0
     kept: Counter[str] = field(default_factory=Counter)
+    untold: int = 0
+    look_ups: list[float] = field(default_factory=list)
+    without_genres: int = 0
     dropped: Counter[str] = field(default_factory=Counter)
     put_back: int = 0
     unsettled: int = 0
@@ -109,6 +116,9 @@ def _add_idea(totals: SearchTotals, idea: dict) -> None:
     totals.dropped.update({str(why): int(n) for why, n in (idea.get("dropped") or {}).items()})
     if idea.get("kept"):
         totals.kept[str(idea["kept"])] += 1
+    for one in idea.get("look_ups") or ():
+        totals.look_ups.append(float(one.get("seconds") or 0))
+        totals.without_genres += one.get("genres") == 0
 
 
 def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
@@ -127,6 +137,8 @@ def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
     totals.without_ideas += not ideas
     for idea in ideas:
         _add_idea(totals, idea)
+    told = sum("the web" in str(row.get("from")) for row in search.books)
+    totals.untold += max(sum(bool(idea.get("kept")) for idea in ideas) - told, 0)
     asked = did.get("request") or {}
     totals.put_back += int(asked.get("refusals_put_back") or 0)
     totals.unsettled += int(asked.get("unsettled") or 0)
@@ -195,6 +207,8 @@ def ideas_markdown(records: Iterable[CaseRecord]) -> list[str]:
             "Web: ideas with a book that may be offered (new to our catalog / known)",
             f"{_of(t.kept.total(), t.web_asked)} ({t.kept['new']} / {t.kept['known']})",
         ),
+        ("Web: such books that the answer does not name (0, but for one we had found for another idea)", str(t.untold)),
+        ("Web: new books that came without a genre", str(t.without_genres)),
         ("Web: why the others fell", _listed(t.dropped)),
         (
             "Books handed to the Librarian: to present / in reserve",
@@ -227,9 +241,11 @@ def ideas_markdown(records: Iterable[CaseRecord]) -> list[str]:
         "|---|---|",
         *(f"| {name} | {value} |" for name, value in rows),
         "",
-        "| Seconds per part of a search | Median | Longest | Searches |",
+        "| Seconds per part of a search | Median | Longest | How many |",
         "|---|---|---|---|",
     ]
+    if t.look_ups:
+        t.seconds["one_look_up"] = t.look_ups
     known = [part for part in _PARTS if t.seconds.get(part)]
     for part in [*known, *sorted(set(t.seconds) - set(_PARTS))]:
         taken = t.seconds[part]

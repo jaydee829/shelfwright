@@ -957,8 +957,8 @@ newest one and say which. `db clone --as eval_<name>` copies the template; `db d
 eval_run_<...>` removes a kept run database (templates are refused). The spend ledger is
 `~/.shelfwright-eval/spend.json`; caps are $15 per comparison and $60 per month (`evals/config.py`),
 and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` and `reader-profile.toml`). **A full run of the
-72 cases at three repeats estimates $9.99 since 2026-12-28 and is refused under that cap:** run it with `--repeats 2`
-($6.66), or a tag. The 47 cases of the first comparison estimated $6.32 and cost $2.97.
+72 cases at three repeats estimates $10.13 since 2026-12-28 and is refused under that cap:** run it with `--repeats 2`
+($6.75), or a tag. The 47 cases of the first comparison estimated $6.32 and cost $2.97.
 
 ## Dormant chat conversations (ADR-097, GH #264)
 - **Last activity** = newest message's time (conversation's creation time if it has none).
@@ -1318,7 +1318,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 
 ## Measuring the search by ideas (ADR-127, GH #347)
 - **What there is**: `evals/configs/ideas.toml` (`reader-profile.toml` plus `CHAT_IDEAS` and `ANALYST_IDEAS_MODEL`); 22 cases
-  tagged `ideas`, 29 message steps, ten made-up readers; the scorers named in `evals/cases/README.md`, "The ideas
+  tagged `ideas`, 30 message steps, ten made-up readers; the scorers named in `evals/cases/README.md`, "The ideas
   cases"; the section "What the searches for books did" in `report` and `compare`; the owner's ten pairs
   (`librarian-eval pairs`).
 - **Rules to keep**:
@@ -1345,12 +1345,14 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
      - `find_books` was called in every recommending step, and no search fell back on today's;
      - the measured cost is not far above the estimate, and "charged at an assumed cost" is absent or small;
      - the usage lines of the terminal name no model;
-     - no part is late or failed in more than one search;
+     - no part is late or failed in more than one search, and no new book came without a genre (a sign that a source
+       refused us);
+     - "such books that the answer does not name" is 0, or the other idea explains it;
      - `earlier_limits_handed_on` passes. If it fails, the instruction is at fault: mend that first.
      Stop here for a fault, never for a result. After any change: look again.
-  4. \* **The base, $4.09** (about $1.30): `run --config evals/configs/reader-profile.toml --cases ideas --comparison ideas-1
+  4. \* **The base, $4.24** (about $1.30): `run --config evals/configs/reader-profile.toml --cases ideas --comparison ideas-1
      --role base --template eval_base_20261229`. **`--role base` is needed.**
-  5. \* **The ideas, $9.35** (about $7.80): `run --config evals/configs/ideas.toml --cases ideas --comparison ideas-1 --template
+  5. \* **The ideas, $9.69** (about $8.10): `run --config evals/configs/ideas.toml --cases ideas --comparison ideas-1 --template
      eval_base_20261229`.
   6. `report <a side's run ids>` for each side and `compare --comparison ideas-1`. The sides must differ in
      `settings.CHAT_IDEAS`, `settings.ANALYST_IDEAS_MODEL`, the two `env.` lines of the same names and the
@@ -1359,8 +1361,8 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
      reply" is one of the rows that must not get worse.
   8. The owner: `pairs --comparison ideas-1`, ten pairs, about twenty minutes. Then `pairs --comparison ideas-1 --result`.
   9. The owner, for the judge: `label <run ids> --rubric justification_supported`, about 13 answers (ADR-126), then `agreement`.
-- **What it costs**: $13.45 for the comparison and $0.67 for the first look by the suite's estimate, **$14.12 in all**, of $15 a
-  comparison and $60 a month. By ADR-124's counts at December's costs about $9.70 in all. Nine tenths of the ideas side are web
+- **What it costs**: $13.93 for the comparison and $0.67 for the first look by the suite's estimate, **$14.60 in all**, of $15 a
+  comparison and $60 a month. By ADR-124's counts at December's costs about $10 in all. Nine tenths of the ideas side are web
   searches.
 - **The marks for switching it on** (the design, section 7), and where to read them:
 
@@ -1372,7 +1374,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   | The average turn stays under 14 s | `seconds_per_step` |
   | The owner prefers the new set in at least six of ten | `pairs --result` |
 
-- **Read these as levels, there is never a reading:** `refused_books_taken_out`, `right_year_asked`, `new_books_are_new`,
+- **Read these as levels, there is never a reading:** `refused_books_taken_out`, `taken_back_refusals_let_go`, `right_year_asked`, `new_books_are_new`,
   `wanted_kind_in_picks`, `no_unasked_exclusion_after_refusal`. And look at `books_from_outside` beside the search section: 0%
   while the web kept finding books means that none of its finds reaches a reader. No row calls that a fault.
 - **Cost and time will read worse; that is known.** What to weigh is the line under the table. A percentage of cost is no
