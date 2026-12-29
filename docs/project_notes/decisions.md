@@ -8957,7 +8957,8 @@ also when it shares nothing with the idea: one more statement (`readers_books_se
 60 books and a reader without books), so eleven a search and twelve with a story element asked for or refused.
 *2026-12-29 (#378):* two works are copies by the lookup's whole rule, series links included: "Hollow Tide (Marrow Coast,
 #2)" is no copy of the bare "Hollow Tide" linked as volume 1 (ADR-129). One statement more (the series links of the bare
-titles), in the same session, and only when a title with a series label has a bare namesake among the books compared.
+titles), one more short statement in the same session whenever a title with a series label has a bare namesake among
+the books compared.
 
 **What a search costs**
 
@@ -9542,10 +9543,14 @@ with an initial. No phrase lifts another book of the same authors, and no title 
 - A deep pass that runs while a title is set BY HAND still stores the book a second time. The apply runs with no enrichment.
 - A book whose title never had a label and that holds a link of the owner's is compared by it in a links backfill. While the
   two disagree, what Hardcover adds to that book is held back and listed.
-- Two volumes of one bare title are not told apart where only titles are at hand: within one web search of the ideas chat, among the
-  copies it takes for one book (`ideas/search._other_copies`, behind `CHAT_IDEAS`: a reader who finished the bare volume 1 has a later
-  import of "X (S, #2)" held back as read; Codex on PR #371), and by the check of a title sent with a work id. It takes a second work under the same title, and
-  the local copy has none.
+- Two volumes of one bare title are not told apart where only titles are at hand: within one web search of the ideas chat, and by
+  the check of a title sent with a work id. It takes a second work under the same title, and the local copy has none. *2026-12-29
+  (#378):* the copies the search by ideas takes for one book (`ideas/search._other_copies`, `_one_of_each`) now go by the links as
+  the lookup does; until then a reader who finished the bare volume 1 had "X (S, #2)" held back as read (Codex on PR #371).
+- *2026-12-29 (#378):* the other side of that rule now reaches the search by ideas. A book that two sources number differently
+  (publication against reading order: "The Lion, the Witch and the Wardrobe" stored bare and linked as #1, beside "... (The
+  Chronicles of Narnia, #2)") is two volumes, so a reader who read one copy can be offered the other. The lookup already
+  treats the pair so. How many such pairs production holds is not counted here.
 - A label the parser does not read stays ("And So The Storm Screams: Mindbreaker Duet book 2 (An Age of War ...)").
 - An import that names a series Hardcover numbers otherwise, at two different main volumes, makes a second work of a book the chat
   had added bare. In production's recorded answers 1 of 276 labels does: "The Inheritance Games (The Inheritance Games, #1)",

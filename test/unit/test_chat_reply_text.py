@@ -51,11 +51,29 @@ def test_a_link_leaves_its_words_and_nothing_else_changes(reply: str, shown: str
         ("![the cover of Emma](https://covers.example.org/emma.jpg)", "the cover of Emma"),
         ("![](cover.jpg)Emma", "Emma"),
         ("[Emma](emma.html 'Emma')", "Emma"),
+        # a link around an image, as a shop's badge is written, and a link inside a link's words
+        ("[![cover of Emma](https://c/e.jpg)](https://shop/emma)", "cover of Emma"),
+        ("[[a](b)](c)", "a"),
     ],
 )  # fmt: skip
 def test_any_link_leaves_its_words_whatever_it_points_at(reply: str, shown: str) -> None:
     """The chat draws every link as its raw text, so one that leads nowhere is as wrong as a web link."""
     assert without_links(reply) == shown
+
+
+def _every_reply() -> list[str]:
+    marks = [
+        test_a_link_leaves_its_words_and_nothing_else_changes,
+        test_any_link_leaves_its_words_whatever_it_points_at,
+    ]
+    return [reply for test in marks for reply, _shown in test.pytestmark[0].args[1]]
+
+
+@pytest.mark.parametrize("reply", _every_reply())
+def test_a_cleaned_reply_is_cleaned_once_and_for_all(reply: str) -> None:
+    """The live reply (`chat/turn.py`) is stored cleaned and cleaned again when the chat is opened (`chat/transcript.py`):
+    both must show the same text."""
+    assert without_links(without_links(reply)) == without_links(reply)
 
 
 @pytest.mark.parametrize(
@@ -70,6 +88,8 @@ def test_any_link_leaves_its_words_whatever_it_points_at(reply: str, shown: str)
         "[a](" + "x" * 50000,
         "[a](javascript:void" + "(0" * 20000,
         "[]" * 20000 + "(",
+        "[" * 5000 + "a" + "](b)" * 5000,  # nested deeper than the passes go
+        "[[a](b)](c)" * 4000,
     ],
 )
 def test_a_long_odd_reply_is_cheap_to_read(text: str) -> None:

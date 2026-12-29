@@ -23,6 +23,12 @@ _LINK = re.compile(
     r"\((?:[^()\s]|\([^()\s]{0,200}\)){0,2000}+(?:[ ][\"'][^\"'\n]{0,200}[\"'])?\)"
 )
 
+# A link's words may hold one level of brackets, so a pass leaves the link that was inside them: "[![cover](a)](b)"
+# becomes "![cover](a)", and "[[a](b)](c)" becomes "[a](b)". What a model writes nests a link in a link at most once
+# (a shop's badge: a link around an image), which takes two passes and a third to see nothing change. Each level deeper
+# takes one pass more, so the cap keeps a hostile reply to four times the cost of one pass; past it, raw text is left.
+_PASSES = 4
+
 
 def without_links(reply: str) -> str:
     """The reply with each markdown link replaced by its words, and each image by its alt words.
@@ -33,4 +39,9 @@ def without_links(reply: str) -> str:
     Returns:
         The same text without a link that the chat would show as raw markdown.
     """
-    return _LINK.sub(lambda link: link["words"], reply)
+    for _ in range(_PASSES):
+        cleaned = _LINK.sub(lambda link: link["words"], reply)
+        if cleaned == reply:
+            break
+        reply = cleaned
+    return reply

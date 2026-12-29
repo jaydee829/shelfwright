@@ -36,7 +36,10 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Prevention**: read whole replies after a run, not only the checks: none of them looks at a reply's text.
 - **2026-12-29, again (#347):** "[analysis still running](javascript:void(0))" reached three replies of the first look:
   the cleaner took only http(s) targets. Now any markdown link becomes its words whatever its target (javascript:,
-  mailto:, #, a relative path, none), and an image `![alt](target)` its alt words.
+  mailto:, #, a relative path, none), and an image `![alt](target)` its alt words, until nothing changes (at most four
+  passes: a link around an image takes two). Residual: a tag with a parenthesis straight after it and no space inside,
+  "[New](1815)", loses the parenthesis, because CommonMark reads it as a link. No instruction file writes "(...)" right
+  after a tag.
 
 ### 2026-12-28 - Two eval tests ran the main checkout's code when started from a worktree
 - **Issue**: two tests of `test_evals_runner.py` start a Python process of their own. Started from a worktree, that process

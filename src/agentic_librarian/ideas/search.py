@@ -35,7 +35,8 @@ who sees the set.
 
 Read-only, and no model or embedding call, so a session may stay open for it. All three ideas are answered in
 one pass of eleven statements, or twelve when a story element is asked for or to be avoided, however many books
-they find; one more, for series links, when a title with a series label has a bare namesake among them. It needs the two series tables, so no tool that can run before migration f2a3b4c5d6e7 may import it.
+they find; one more short statement, for series links, whenever a title with a series label has a bare namesake among
+them. It needs the two series tables, so no tool that can run before migration f2a3b4c5d6e7 may import it.
 
 Residuals:
 - Two ideas can find the same book, and two copies of it. The caller picks.
@@ -693,7 +694,7 @@ class _Volumes:
     @classmethod
     def read(cls, session: Session, titles: Mapping[UUID, str]) -> _Volumes:
         """The links of every bare title among these that a title with a series label could be another volume of: one
-        statement when there is such a title, none when there is not (the usual case)."""
+        short statement whenever there is such a title, none when there is not."""
         keys = {work_id: _title_keys(title) for work_id, title in titles.items()}
         bare: dict[str, set[UUID]] = defaultdict(set)
         for work_id, its in keys.items():
