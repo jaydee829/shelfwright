@@ -21,7 +21,10 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   books" (its instruction says a refusal never goes there). `phrases._NO` did not know the prefix "non-", so the
   entry was read as a wish for war: a good match must be known to have it, and war was refused. "Away from" was
   missing as well, and "cozy non-gory murder mystery" made "gory" a wish.
-- **Solution**: "non-" (not "non-fiction" or "non-stop") and "away from" refuse what follows them. An entry with
+- **Solution**: "non-" (not "non-fiction" or "non-stop") and "away from" refuse what follows them; in the search,
+  "non-" refuses only a word that some name of the catalog says, so "a non-linear narrative" stays a wish (the
+  helpers without the names, `plain_refusals` and the eval's copy, still count such an entry as a refusal of a thing
+  no name shows, which holds nothing out). An entry with
   more in it than the prefixed word ("a cozy non-gory murder mystery") is read as the wish without that word; the
   word is not held from there, as with "a thriller with no romance". The eval's mirror of the rule
   (`evals/idea_searches._REFUSES_ONE_THING`) reads "non-" as well.

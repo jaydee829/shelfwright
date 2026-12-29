@@ -384,13 +384,17 @@ def test_plain_refusals_among_the_wishes() -> None:
     assert refusals_missing(["war"], ["non-war books"], []) == []
 
 
-def test_non_fiction_and_non_stop_are_still_wishes() -> None:
+def test_non_fiction_non_stop_and_a_non_before_a_trait_are_still_wishes() -> None:
+    """Review of PR #388: "a non-linear narrative" asks for one. "Non-" refuses only a word that some name says."""
     true_story = read_request(["non-fiction"], (), NAMES)
     thriller = read_request(["a non-stop thriller"], (), NAMES)
 
     assert true_story.true_story is True and true_story.contradicts(_book("Fantasy"))
     assert _known("a non-stop thriller", _book("Thriller")) and not _known("a non-stop thriller", _book("Fantasy"))
-    for reading in (true_story, thriller):
+    traits = [read_request([said], (), NAMES) for said in ("a non-linear narrative", "non-human narrator", "non-war")]
+    assert [reading.to_check[0].refused for reading in traits] == [False, False, True]
+    assert traits[2].has_what_is_refused(_book("War"))
+    for reading in (true_story, thriller, *traits[:2]):
         assert [check.refused for check in reading.to_check] == [False]
         assert not reading.has_what_is_refused(_book("Thriller", "Fantasy", "History"))
 

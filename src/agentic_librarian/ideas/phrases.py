@@ -349,7 +349,11 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
     """
     entries = [_Entry(said, refused=False) for said in filter(str.strip, asked_for)]
     for entry in entries:
-        text = entry.said.lower()
+        # A "non-" before a word that no name of ours says describes a trait: "a non-linear narrative" asks for one.
+        text = _NON_WORD.sub(
+            lambda found: found[0] if dictionary.say(_phrase(found[0][4:])) else found[0].replace("-", "", 1),
+            entry.said.lower(),
+        )
         wished = _NON_WORD.sub(" ", text)
         if wished != text and words(wished) and not _NO.search(wished) and not _NOT_A_WISH.search(wished):
             # The prefixed word is not held from here, nor is "romance" from "a thriller with no romance": a refusal

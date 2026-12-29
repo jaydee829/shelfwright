@@ -215,6 +215,8 @@ def test_a_refusal_among_the_wishes_is_read_as_the_search_reads_it() -> None:
         "non-war books",
         "non-fiction",
         "a cozy non-gory mystery",
+        "away from war",
+        "break from war",
     )
     read = {entry: bool(_REFUSES_ONE_THING.match(entry)) for entry in entries}
     assert read == {entry: plain_refusals([entry]) == [entry] for entry in entries}
