@@ -331,6 +331,35 @@ def test_add_by_title_that_does_not_resolve_is_422_and_saves_nothing(client, mon
     assert resp.json() == {"detail": "We couldn't find that book. Check the title and author."}
 
 
+@pytest.mark.parametrize("created", [True, False])
+def test_save_by_pitch_says_whether_this_request_created_the_entry(client, monkeypatch, created):
+    """GH #309: a chat row offers Undo only for an entry its own Save created. A save that found
+    the entry already there (saved meanwhile in another tab) must say so, or Undo removes it."""
+    pitch_id, work_id, entry_id = uuid4(), uuid4(), uuid4()
+    saves = []
+
+    def _get_pitch(session, *, user_id, pitch_id):
+        assert user_id == USER_ID
+        return SimpleNamespace(id=pitch_id, work_id=work_id)
+
+    def _save(session, *, user_id, work_id, source, suggestion_id):
+        saves.append((user_id, work_id, source, suggestion_id))
+        return SimpleNamespace(id=entry_id), created
+
+    monkeypatch.setattr(pitches, "get_pitch", _get_pitch)
+    monkeypatch.setattr(service, "save", _save)
+    monkeypatch.setattr(
+        api, "_load_payload", lambda session, user_id, entry_id: {"id": str(entry_id), "state": "saved"}
+    )
+    monkeypatch.setattr(api, "enqueue_enrichment", _raises(AssertionError("a catalog work was queued for enrichment")))
+
+    resp = client.post("/api/to-read", json={"pitch_id": str(pitch_id)})
+
+    assert resp.status_code == 200
+    assert resp.json() == {"id": str(entry_id), "state": "saved", "created": created}
+    assert saves == [(USER_ID, work_id, "chat", pitch_id)]
+
+
 @pytest.mark.parametrize(
     "body", [{}, {"title": "Only A Title"}, {"work_id": str(uuid4()), "title": "x", "author": "y"}]
 )
