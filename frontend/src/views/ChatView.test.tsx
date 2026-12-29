@@ -23,7 +23,7 @@ import {
   saveToReadByPitch,
   streamChat,
   type ChatRec,
-  type ToReadEntry,
+  type SavedToReadEntry,
 } from '../api/client'
 import ChatView from './ChatView'
 
@@ -503,7 +503,7 @@ describe('ChatView', () => {
     })
 
     it('a tap on a row never sends a chat message, and survives the next turn', async () => {
-      vi.mocked(saveToReadByPitch).mockResolvedValueOnce({ id: 'e1', state: 'saved' } as ToReadEntry)
+      vi.mocked(saveToReadByPitch).mockResolvedValueOnce({ id: 'e1', state: 'saved', created: true } as SavedToReadEntry)
       vi.mocked(dismissPitch).mockResolvedValueOnce({ pitch_id: 'p2', state: 'dismissed' })
       render(<ChatView />)
       await screen.findByPlaceholderText(/ask the librarian/i)

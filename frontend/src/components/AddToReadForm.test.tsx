@@ -10,11 +10,11 @@ vi.mock('../api/client', async (importOriginal) => ({
   addToRead: vi.fn(),
 }))
 
-import { ApiError, addToRead, type ToReadEntry } from '../api/client'
+import { ApiError, addToRead, type SavedToReadEntry } from '../api/client'
 import { deferred } from '../test/deferred'
 import AddToReadForm from './AddToReadForm'
 
-const entry = { id: 'e1', title: 'Piranesi' } as ToReadEntry
+const entry = { id: 'e1', title: 'Piranesi', created: true } as SavedToReadEntry
 
 function renderForm() {
   const onAdded = vi.fn()
@@ -79,7 +79,7 @@ describe('AddToReadForm', () => {
   })
 
   it('cannot be submitted twice while the lookup is in flight', async () => {
-    const pending = deferred<ToReadEntry>()
+    const pending = deferred<SavedToReadEntry>()
     vi.mocked(addToRead).mockReturnValueOnce(pending.promise)
     const { onAdded } = renderForm()
     await fill('Piranesi', 'Susanna Clarke')
