@@ -8850,8 +8850,9 @@ Numbering: ADR-123 is the highest on main; 124 belongs to an open PR.
   term is compared with a series without its brackets, commas and semicolons. So "Iron Flame (The Empyrean, #2)",
   typed as imported, finds the book when the catalog's title is bare, too.
   - **"#" and a number is a place and not text** *(review)*: "#1" does not find #10, nor "#2" the novella at 2.5, in a
-    series or in a stored title. It does find a set that holds the volume: "#2" finds "#1-3", because that is where
-    the reader has volume 2. "#1-3" finds only that range. Of a place between volumes nothing says that a set holds it.
+    series or in a stored title; an author's name is not asked. It does find a set that holds the volume: "#2" finds
+    "#1-3", because that is where the reader has volume 2. "#1-3" finds only that range. Of a place between volumes
+    nothing says that a set holds it.
   - The dot between two series is no word, so a line copied from the screen finds its book.
   - A set whose last volume is not known is found by its first ("#1"), which the screen does not show.
 - **Cost:** one more statement for each page of History, of the rating screen, of To Read and of a chat, whatever the

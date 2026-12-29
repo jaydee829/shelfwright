@@ -63,7 +63,7 @@ def test_a_title_typed_with_its_series_label_is_compared_with_the_series_without
 @pytest.mark.parametrize("typed", ["#2", "(#2)", "#2),", "#2;"])
 def test_a_number_is_compared_as_a_place_and_not_as_text(typed):
     sql, params = _sql(typed)
-    assert "works.title ILIKE" not in sql and "series.name" not in sql
+    assert "ILIKE" not in sql  # neither the title, nor a series' name, nor an author's
     assert Decimal("2") in params.values()
     assert "work_series.position" in sql
     # In a stored title "#2" must be the whole number: not #20 and not #2.5.

@@ -260,6 +260,10 @@ def _history_filtered_query(session, user_id: UUID, q: str | None):
     for term in (q or "").split():
         if term == LINE_DOT:
             continue
+        in_series = series_term(term)
+        if place := place_sought(in_series):
+            query = query.filter(or_(title_numbered(Work.title, place), series_at(Work.id, place)))
+            continue
         pattern = _like_contains(term)
         author_match = (
             exists()
@@ -268,13 +272,9 @@ def _history_filtered_query(session, user_id: UUID, q: str | None):
             .where(WorkContributor.role == "Author")  # the same contributors the row displays
             .where(Author.name.ilike(pattern, escape="\\"))
         )
-        in_series = series_term(term)
-        if place := place_sought(in_series):
-            matches = [title_numbered(Work.title, place), author_match, series_at(Work.id, place)]
-        else:
-            matches = [Work.title.ilike(pattern, escape="\\"), author_match]
-            if in_series:
-                matches.append(series_says(Work.id, _like_contains(in_series)))
+        matches = [Work.title.ilike(pattern, escape="\\"), author_match]
+        if in_series:
+            matches.append(series_says(Work.id, _like_contains(in_series)))
         query = query.filter(or_(*matches))
     return query
 
