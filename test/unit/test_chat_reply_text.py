@@ -37,7 +37,40 @@ def test_a_link_leaves_its_words_and_nothing_else_changes(reply: str, shown: str
 
 
 @pytest.mark.parametrize(
-    "text", ["[" * 20000, "[a](https://" * 5000, "[a](https://b.org/" + "(" * 20000, "[[a]" * 8000]
+    ("reply", "shown"),
+    [
+        # three replies of the first look at the search by ideas (#347)
+        (
+            "Hollow Tide ([analysis still running](javascript:void(0)); we go by its description)",
+            "Hollow Tide (analysis still running; we go by its description)",
+        ),
+        ("[write to us](mailto:help@example.org)", "write to us"),
+        ("[see above](#ideas) and [her list](/library/list)", "see above and her list"),
+        ("[Emma]() is next", "Emma is next"),
+        ("an empty [](https://a.org) link", "an empty  link"),
+        ("![the cover of Emma](https://covers.example.org/emma.jpg)", "the cover of Emma"),
+        ("![](cover.jpg)Emma", "Emma"),
+        ("[Emma](emma.html 'Emma')", "Emma"),
+    ],
+)  # fmt: skip
+def test_any_link_leaves_its_words_whatever_it_points_at(reply: str, shown: str) -> None:
+    """The chat draws every link as its raw text, so one that leads nowhere is as wrong as a web link."""
+    assert without_links(reply) == shown
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[" * 20000,
+        "[a](https://" * 5000,
+        "[a](https://b.org/" + "(" * 20000,
+        "[[a]" * 8000,
+        "![" * 20000,
+        "[a](" * 10000,
+        "[a](" + "x" * 50000,
+        "[a](javascript:void" + "(0" * 20000,
+        "[]" * 20000 + "(",
+    ],
 )
 def test_a_long_odd_reply_is_cheap_to_read(text: str) -> None:
     started = time.perf_counter()

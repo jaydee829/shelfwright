@@ -34,6 +34,9 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Not changed**: an address on its own, without words, stays. The model still reads its earlier links in a chat
   that is going on.
 - **Prevention**: read whole replies after a run, not only the checks: none of them looks at a reply's text.
+- **2026-12-29, again (#347):** "[analysis still running](javascript:void(0))" reached three replies of the first look:
+  the cleaner took only http(s) targets. Now any markdown link becomes its words whatever its target (javascript:,
+  mailto:, #, a relative path, none), and an image `![alt](target)` its alt words.
 
 ### 2026-12-28 - Two eval tests ran the main checkout's code when started from a worktree
 - **Issue**: two tests of `test_evals_runner.py` start a Python process of their own. Started from a worktree, that process
