@@ -8,7 +8,8 @@ reader a sentence on each.
 **A small model answers, so code reads the answer** (`judge`). Each of the five reasons counts only where it can be
 true:
 
-- ``refused`` and ``not_asked`` have to name an entry of the list they mean, by its number;
+- ``refused`` and ``not_asked`` have to name an entry of the list they mean, by its number. A wish with a "no" in it
+  ("a thriller with no romance") refuses something as well;
 - ``disliked_kind`` counts only where the reader's own ratings speak against the book, which code has worked out
   (`reader_profile.record`);
 - ``later_volume`` only where we do not know the book's place in a series: where we do, code has checked it;
@@ -23,7 +24,8 @@ count, and those books are unchecked.
 rule as without it (`reply.spread`). So its ranking counts within an idea alone, and three safe books cannot crowd out a
 stretch.
 
-What the text says of a book never includes whether it is ours or the web's: that is no fault, so it is no fact.
+The text does not say whether a book is ours or the web's: that is no fault, so it is no fact. (The model can guess it: a
+new book is not analysed yet, and comes with what the web's pages say.)
 Everything a reader, a model or the web wrote is put on one line without the characters our own lines are made of.
 """
 
@@ -44,7 +46,7 @@ from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.chat.thread_note import clean_field
 from agentic_librarian.ideas import reply
 from agentic_librarian.ideas.analyst import MAX_MESSAGE_CHARS, MAX_READING_CHARS, _quoted
-from agentic_librarian.ideas.phrases import wishes_naming
+from agentic_librarian.ideas.phrases import holds_a_refusal, wishes_naming
 from agentic_librarian.ideas.reply import ForIdea, Pick
 from agentic_librarian.ideas.search import FoundBook
 from agentic_librarian.ideas.turn_state import Given
@@ -308,9 +310,13 @@ def judge(answer: Verdicts, request: CriticRequest) -> Judgement:
         request: What it was asked.
     """
     books = request.numbered()
+    wishes = {f"A{n}": wish for n, wish in enumerate(request.asked_for, start=1)}
     entries = {
-        "refused": {f"R{n}" for n in range(1, len(request.refused) + 1)},
-        "not_asked": {f"A{n}" for n in range(1, len(request.asked_for) + 1)},
+        "refused": {
+            *(f"R{n}" for n in range(1, len(request.refused) + 1)),
+            *(label for label, wish in wishes.items() if holds_a_refusal(wish)),
+        },
+        "not_asked": set(wishes),
     }
 
     def holds(one: Judged, pick: Pick) -> bool:

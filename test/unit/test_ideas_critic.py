@@ -214,6 +214,14 @@ def test_a_book_is_left_out_only_for_one_of_five_reasons_that_can_be_true(reason
     assert came == ({"Vault": reason, "Other": 0} if counts else {"Vault": 0, "Other": 1})
 
 
+@pytest.mark.parametrize("wish", ["no romance", "a thriller with no romance"])
+def test_a_refusal_that_the_analyst_wrote_among_the_wishes_is_a_refusal_there_too(wish) -> None:
+    picks = [_pick("Vault"), _pick("Hearts"), _pick("Other")]
+    said = [_says("B1"), _says("B2", "refused", "A2"), _says("B3", "refused", "A1")]
+
+    assert _judge(picks, *said, asked_for=["short", wish]) == {"Vault": 0, "Hearts": "refused", "Other": 1}
+
+
 def test_an_open_request_leaves_no_book_out_as_not_asked_or_refused() -> None:
     came = _judge([_pick("Vault"), _pick("Other")], _says("B1", "not_asked", "A1"), _says("B2", "refused", "R1"))
 

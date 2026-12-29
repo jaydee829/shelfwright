@@ -431,6 +431,11 @@ def plain_refusals(asked_for: Iterable[str]) -> list[str]:
     return found
 
 
+def holds_a_refusal(entry: str) -> bool:
+    """Whether a word that refuses stands in an entry, also beside a wish ("a thriller with no romance")."""
+    return bool(_NO.search(entry.lower()))
+
+
 def wishes_naming(refusal: str, asked_for: Iterable[str]) -> list[frozenset[str]]:
     """The wishes, as words, that name the thing a refusal names. One that says more ("a horror writer") may mean
     something else by it. "No explicit romance" beside a wish for romance is not named."""

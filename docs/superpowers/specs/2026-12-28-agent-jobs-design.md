@@ -207,6 +207,10 @@ there is no new dependency.
 
 ### 2.4 The Critic: quality control
 
+*Built in ADR-130, without the rounds of 2.6. Code holds each of the five reasons to where it can be true: a refusal and a
+wish have to be named, the dislike is worked out by code, and a later volume counts only where we do not know the
+place. "Not for me" comes without a reason, because the app stores none.*
+
 One model call, without tools. Code gives it all books of the turn (about ten), each with its idea and what is
 known, plus `asked_for`, `avoid`, the reader's words, their likes and their dislikes. That also ends the failed look-ups: 212
 of 463 before #345 [R]. For each book it answers keep or leave out, a place in the ranking, and one sentence
@@ -284,7 +288,8 @@ does not have to remember to call anyone.
 - **Time [E]:** a rethink adds about 3 s from the catalog and 8 s with the web; a substitute about 4 s and 9 s.
 - **More rounds** are a number to raise, not a new design. The record keeps every request and what came of it, so
   we can see whether a round changed what the reader was offered, and whether it was chosen.
-- Both come with slice 2, after the ideas themselves have been measured.
+- Both come with slice 2, after the ideas themselves have been measured. *(ADR-130 built the Critic without them, and says
+  what each would need.)*
 
 ## 3. One turn, today and with the design
 
