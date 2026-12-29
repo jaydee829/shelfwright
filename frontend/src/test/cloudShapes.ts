@@ -31,11 +31,24 @@ const EVEN_STYLE_COUNTS = STYLE_NAMES.map((_, i) => Math.round(90 - (i * (90 - 1
 
 export type CloudShape = { tropes: Ranked[]; styles: Ranked[] }
 
-export const CLOUD_SHAPES: Record<'runaway' | 'flat' | 'long', CloudShape> = {
+/** Signature tropes as the API sends them (GH #257): ranked by how distinctive they are, each
+ * with the books it is on and a size stepped by place. The counts run against the order: the
+ * most distinctive tropes are on the fewest books. */
+export const SIGNATURE_WEIGHTS = [1, 0.917, 0.833, 0.75, 0.667, 0.583, 0.5, 0.417, 0.333, 0.25]
+const SIGNATURE_COUNTS = [3, 3, 4, 3, 5, 3, 6, 4, 12, 9]
+export const SIGNATURE_TROPES: Ranked[] = TROPE_NAMES.map((name, i) => ({
+  name,
+  count: SIGNATURE_COUNTS[i],
+  weight: SIGNATURE_WEIGHTS[i],
+}))
+
+export const CLOUD_SHAPES: Record<'runaway' | 'flat' | 'long' | 'signature', CloudShape> = {
   runaway: { tropes: ranked(TROPE_NAMES, RUNAWAY_TROPE_COUNTS), styles: ranked(STYLE_NAMES, RUNAWAY_STYLE_COUNTS) },
   // every count within 20% of the largest
   flat: { tropes: ranked(TROPE_NAMES, FLAT_TROPE_COUNTS), styles: ranked(STYLE_NAMES, FLAT_STYLE_COUNTS) },
   long: { tropes: ranked(LONG_TROPE_NAMES, EVEN_TROPE_COUNTS), styles: ranked(LONG_STYLE_NAMES, EVEN_STYLE_COUNTS) },
+  // the trope cloud since GH #257, beside the style cloud, which still counts
+  signature: { tropes: SIGNATURE_TROPES, styles: ranked(STYLE_NAMES, EVEN_STYLE_COUNTS) },
 }
 
 // `?reader=heavy` / `?reader=even` in the harness (GH #255): the runaway tropes, or an even

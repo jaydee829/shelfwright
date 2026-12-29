@@ -10,6 +10,7 @@ from agentic_librarian.api import auth
 from agentic_librarian.api import main as api_main
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID
 from agentic_librarian.db.models import (
+    TROPE_PROPOSED,
     Author,
     Edition,
     Narrator,
@@ -133,7 +134,9 @@ def test_analysis_aggregates_the_users_reading(client, db_url):
     assert {f["name"]: f["count"] for f in snap["formats"]} == {"audiobook": 2}
     assert {g["name"]: g["count"] for g in body["genres"]} == {"Sci-Fi": 2}
     assert {m["name"] for m in body["moods"]} == {"epic", "dark"}
-    assert len(body["top_tropes"]) == 2
+    # GH #257: a signature trope needs a justified link on 3 books; these two books have none.
+    assert body["top_tropes"] == []
+    assert body["signature_min_books"] == 3
     assert {a["name"]: a["count"] for a in body["authors"]} == {"Herbert": 1, "Simmons": 1}
     assert {n["name"]: n["count"] for n in body["narrators"]} == {"Vance": 2}
 
@@ -150,6 +153,7 @@ def test_analysis_empty_for_user_with_no_reading(client):
     assert body["genres"] == []
     assert body["moods"] == []
     assert body["top_tropes"] == []
+    assert body["signature_min_books"] == 3
     assert body["authors"] == []
     assert body["narrators"] == []
 
@@ -341,3 +345,132 @@ def test_author_radars_add_no_query_per_author(client, db_url):
     assert len(body["author_radars"]["authors"]) == 5
     assert all(r["enough_data"] for r in body["author_radars"]["authors"])
     assert five_authors == one_author
+
+
+# --- signature tropes (GH #257, ADR-132) -------------------------------------------------------------
+
+
+def _seed_troped_books(manager, *, user_id, prefix, links, rereads=(), status=None):
+    """Books ``{prefix}0..`` read once each by ``user_id``, unrated, with the given trope links.
+
+    ``links`` maps a trope name to ``[(book index, justified?), ...]``; one Trope row per name is
+    shared by every book that carries it, as in the catalog. ``status`` maps a name to a
+    non-default status. ``rereads`` are book indexes read a second time, a year earlier.
+    Returns each book's work id, captured before the session closes.
+    """
+    status = status or {}
+    count = 1 + max(i for on in links.values() for i, _ in on)
+    work_ids = []
+    with manager.get_session() as s:
+        editions = []
+        for i in range(count):
+            work = Work(title=f"{prefix}{i}", genres=["Fantasy"], moods=["calm"])
+            s.add(work)
+            s.flush()
+            edition = Edition(work_id=work.id, format="ebook")
+            s.add(edition)
+            s.flush()
+            work_ids.append(work.id)
+            editions.append(edition.id)
+        for name, on in links.items():
+            trope = s.query(Trope).filter(Trope.name == name).one_or_none()
+            if trope is None:
+                trope = Trope(name=name, **({"status": status[name]} if name in status else {}))
+                s.add(trope)
+                s.flush()
+            for i, justified in on:
+                s.add(
+                    WorkTrope(
+                        work_id=work_ids[i],
+                        trope_id=trope.id,
+                        relevance_score=1.0,
+                        justification="The plot turns on it." if justified else None,
+                    )
+                )
+        for i, edition_id in enumerate(editions):
+            s.add(ReadingHistory(edition_id=edition_id, user_id=user_id, date_completed=date.today(), user_rating=None))
+            if i in rereads:
+                s.add(
+                    ReadingHistory(
+                        edition_id=edition_id,
+                        user_id=user_id,
+                        date_completed=date.today() - timedelta(days=365),
+                        user_rating=None,
+                    )
+                )
+        s.flush()
+    return work_ids
+
+
+def _yes(*indexes):
+    return [(i, True) for i in indexes]
+
+
+def test_signature_tropes_are_the_distinctive_ones_on_three_books_by_the_chats_ranking(client, db_url):
+    manager = DatabaseManager(db_url)
+    other_id = uuid4()
+    with manager.get_session() as s:
+        s.add(User(id=other_id, email="other257@example.com"))
+        s.flush()
+    # Another reader's twenty books all carry Found Family: it is common in the catalog.
+    _seed_troped_books(manager, user_id=other_id, prefix="Theirs ", links={"Found Family": _yes(*range(20))})
+    _seed_troped_books(
+        manager,
+        user_id=DEFAULT_USER_ID,
+        prefix="Mine ",
+        links={
+            "Heist": _yes(0, 1, 2),
+            "Found Family": _yes(0, 1, 2, 3, 4),
+            # On five books but never justified: the chat does not read it, nor does the page.
+            "Pioneer Spirit": [(i, False) for i in range(5)],
+            "Two Books": _yes(3, 4),
+            # Read three times over two books: still two books.
+            "Reread Twice": _yes(4, 5),
+            "Not Approved": _yes(0, 1, 2),
+        },
+        rereads=(5,),
+        status={"Not Approved": TROPE_PROPOSED},
+    )
+
+    body = client.get("/api/analysis").json()
+
+    assert body["snapshot"]["total_read"] == 7  # six books, one read twice
+    assert body["signature_min_books"] == 3
+    # Heist: (3/6) / (4/27); Found Family: (5/6) / (26/27). The catalog has 26 books with a
+    # justified, approved trope: these six and the other reader's twenty.
+    assert body["top_tropes"] == [
+        {"name": "Heist", "count": 3, "weight": 1.0},
+        {"name": "Found Family", "count": 5, "weight": 0.917},
+    ]
+    # The other lists still count history rows.
+    assert {g["name"]: g["count"] for g in body["genres"]} == {"Fantasy": 7}
+
+
+def test_signature_tropes_cost_a_fixed_number_of_statements(client, db_url):
+    """The ranking reads the profile's four statements, one of them the catalog counts for every
+    trope at once: the page's statement count does not grow with the reader's tropes."""
+    from sqlalchemy import event
+
+    manager = DatabaseManager(db_url)
+    engine = analysis_mod.db_manager.engine
+    statements: list[str] = []
+
+    def record(_conn, _cursor, statement, *_rest):
+        statements.append(statement)
+
+    _seed_troped_books(manager, user_id=DEFAULT_USER_ID, prefix="First ", links={"Heist": _yes(0, 1, 2)})
+    event.listen(engine, "before_cursor_execute", record)
+    try:
+        client.get("/api/analysis")
+        few = len(statements)
+        more = {f"Trope {k}": _yes(k, k + 1, k + 2) for k in range(8)}
+        _seed_troped_books(manager, user_id=DEFAULT_USER_ID, prefix="Second ", links=more)
+        statements.clear()
+        body = client.get("/api/analysis").json()
+        many = len(statements)
+    finally:
+        event.remove(engine, "before_cursor_execute", record)
+
+    assert len(body["top_tropes"]) == 9
+    assert many == few
+    assert sum(1 for sql in statements if "GROUP BY tropes.name" in sql) == 1

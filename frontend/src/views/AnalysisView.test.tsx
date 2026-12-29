@@ -19,7 +19,8 @@ const base: Analysis = {
   },
   genres: [{ name: 'Sci-Fi', count: 6 }],
   moods: [{ name: 'Epic', count: 5 }],
-  top_tropes: [{ name: 'Chosen One', count: 3 }],
+  top_tropes: [{ name: 'Chosen One', count: 3, weight: 1 }, { name: 'Heist', count: 5, weight: 0.917 }],
+  signature_min_books: 3,
   authors: [{ name: 'Herbert', count: 2 }],
   narrators: [{ name: 'Vance', count: 4 }],
   style_radar: {
@@ -44,6 +45,56 @@ describe('AnalysisView', () => {
     expect(screen.getByRole('img', { name: /atmospheric/i })).toBeInTheDocument()
     expect(screen.getByText('Vance')).toBeInTheDocument()
     expect(screen.getByRole('img', { name: /shape of your reading/i })).toBeInTheDocument()
+  })
+
+  it('says the signature tropes are the most distinctive, on at least the minimum of books (GH #257)', async () => {
+    vi.mocked(getAnalysis).mockResolvedValueOnce({ ...base, signature_min_books: 10 })
+    render(<AnalysisView />)
+    const cloud = await screen.findByRole('img', { name: /chosen one/i })
+    expect(cloud.getAttribute('aria-label')).toBe(
+      'Word cloud of 2 tropes. Most distinctive: Chosen One, on 3 of your books; Heist, on 5 of your books.',
+    )
+    const caption = screen.getByText(/set your reading apart from the catalog/i)
+    expect(caption).toHaveTextContent(/each on at least 10 of your books/i)
+    expect(caption).toHaveTextContent(/weighted by your ratings where you gave them/i)
+    // The style cloud still counts.
+    expect(screen.getByRole('img', { name: /atmospheric/i }).getAttribute('aria-label')).toMatch(/most frequent/i)
+  })
+
+  it('does not speak of ratings to a reader who gave none', async () => {
+    vi.mocked(getAnalysis).mockResolvedValueOnce({ ...base, snapshot: { ...base.snapshot, average_rating: null } })
+    render(<AnalysisView />)
+    const caption = await screen.findByText(/set your reading apart from the catalog/i)
+    expect(caption).not.toHaveTextContent(/rating/i)
+    expect(caption).toHaveTextContent(/each on at least 3 of your books/i)
+  })
+
+  it('says why there are no signature tropes when none is on enough books', async () => {
+    vi.mocked(getAnalysis).mockResolvedValueOnce({ ...base, top_tropes: [], signature_min_books: 3 })
+    render(<AnalysisView />)
+    expect(await screen.findByText(/no trope is on 3 or more of your books yet/i)).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: /most distinctive/i })).not.toBeInTheDocument()
+    expect(screen.queryByText(/set your reading apart/i)).not.toBeInTheDocument()
+    expect(screen.getByText('Vance')).toBeInTheDocument()
+  })
+
+  it('shows no trope note to a reader with no books', async () => {
+    vi.mocked(getAnalysis).mockResolvedValueOnce({
+      ...base,
+      snapshot: { ...base.snapshot, total_read: 0 },
+      top_tropes: [],
+      signature_min_books: 3,
+    })
+    render(<AnalysisView />)
+    expect(await screen.findByText('Vance')).toBeInTheDocument()
+    expect(screen.queryByText(/no trope is on/i)).not.toBeInTheDocument()
+    expect(screen.getAllByText('No data yet.').length).toBeGreaterThan(0)
+  })
+
+  it('names the floor of three books when the server does not send a minimum', async () => {
+    vi.mocked(getAnalysis).mockResolvedValueOnce({ ...base, signature_min_books: undefined })
+    render(<AnalysisView />)
+    expect(await screen.findByText(/set your reading apart/i)).toHaveTextContent(/at least 3 of your books/i)
   })
 
   it('overlays the reader’s top authors from the payload on the style radar', async () => {
