@@ -86,7 +86,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -119,7 +119,10 @@ from agentic_librarian.etl.series_backfill import _main_volume
 from agentic_librarian.etl.series_link_merge import SeriesLinkOp
 from agentic_librarian.etl.style_tag_merge import StyleMergeOp
 from agentic_librarian.pitches.title_match import series_label_positions
+from agentic_librarian.series.display import LinkRow, label_says_another_volume, read_links
+from agentic_librarian.series.names import series_key
 from agentic_librarian.series.service import LinkPlace
+from agentic_librarian.series.stored_title import bare_title
 from agentic_librarian.style_vocab.vocabulary import Entity
 
 # See the module docstring: the only shape in which this module may load Suggestions.
@@ -811,13 +814,15 @@ def _plan_duplicate_works(session: Session) -> list[WorkDupReport]:
 #   per-pair reasons are what shows it.
 # - Two different authors whose names fold alike ("Ali Smith" / "A. Li Smith") and two titles
 #   that fold alike ("The Stand" / "Stand", "C++ Primer" / "C Primer") are lookup pairs.
-# - Two works alone, "X" and "X (S, #2)", are an applyable pair: nothing knows whether the bare
-#   copy is volume two or volume one. (With volume one also stored it is a conflict.)
+# - Two works alone, "X" and "X (S, #2)", are an applyable pair when "X" has no series link:
+#   nothing knows whether the bare copy is volume two or volume one. (With volume one also stored
+#   it is a conflict; linked to S at another place, the pair is blocked.)
 # - The dry run and the apply must be run from the same version of this code. The token
 #   block's marker is versioned for that (`PLAN_TOKENS_START`): either mismatch refuses.
-# - A deep pass in flight on a survivor that takes a title persists by exact title afterwards
-#   and creates the bare work again. Nothing here prevents it: the runbook applies with the
-#   enrichment queue idle and runs the dry run again afterwards.
+# - A deep pass in flight on a survivor that takes a title comes back with the bare one, and
+#   persist then finds the work by the lookup's rule (`persist._find_work`). One in flight on a
+#   LOSER with another title creates that work again: the runbook applies with the enrichment
+#   queue idle and runs the dry run again afterwards.
 #
 # CONTRACT REVERSAL (2026-07-15, the same prod dry-run): the report-only classes
 # works_same_isbn_title_mismatch, works_fuzzy_report_only and (since GH #300)
@@ -1141,13 +1146,19 @@ def _label_taken_from(cluster: WorksMergeCluster, loser_id: UUID) -> str | None:
     return dropped[: dropped.rindex(")") + 1] if ")" in dropped else None
 
 
-def survivor_title_plan(cluster: WorksMergeCluster) -> tuple[str, str | None]:
+def survivor_title_plan(cluster: WorksMergeCluster, links: Sequence[LinkRow] = ()) -> tuple[str, str | None]:
     """The survivor's title as it is, and the title it takes in the merge (None: it keeps its own).
 
     The survivor is picked by enrichment, never by title. When its title has no series label
-    and a loser is its labelled copy (`_label_taken_from`), the survivor takes that label: the
-    label is the only record of the series until series are stored (GH #300), and without it
-    the next plan pairs the bare survivor with ANOTHER volume of the series (PR #303 review).
+    and a loser is its labelled copy (`_label_taken_from`), the survivor takes that label, UNLESS the
+    series links it has after the merge carry all that the label says (ADR-129): a stored title does
+    not repeat them, and the links keep the survivor apart from another volume (reason 5 of
+    `_why_not_applyable`). Where they do not, the label is the only record of the series, and without
+    it the next plan pairs the bare survivor with ANOTHER volume (PR #303 review).
+
+    Args:
+        cluster: An applyable cluster.
+        links: The survivor's series links as the merge leaves them (`_links_after_merge`).
 
     The new title is the survivor's OWN title with the label appended, not the loser's string:
     "The Stand" beside "Stand (Castle Rock, #1)" becomes "The Stand (Castle Rock, #1)", and an
@@ -1165,8 +1176,52 @@ def survivor_title_plan(cluster: WorksMergeCluster) -> tuple[str, str | None]:
         label = _label_taken_from(cluster, loser_id)
         if label is not None:
             new_title = f"{current.rstrip()} {label}"
+            if bare_title(new_title, links) is not None:
+                continue
             taken.setdefault(two_phase._title_keys(new_title).full, new_title)
     return current, next(iter(taken.values())) if len(taken) == 1 else None
+
+
+def _links_after_merge(
+    session: Session, survivor_id: UUID, loser_ids: Sequence[UUID], operations: Iterable[SeriesLinkOp]
+) -> list[LinkRow]:
+    """READ ONLY. The survivor's series links as the merge's own operations leave them. A drop can keep a link
+    that has no place over one that has it, so what the losers were linked to is not enough."""
+    if not series_link_merge.has_series_tables(session):
+        return []
+    rows = {
+        work_id: {link.series_id: link for link in links}
+        for work_id, links in read_links(session, [survivor_id, *loser_ids]).items()
+    }
+    held = dict(rows[survivor_id])
+    for op in operations:
+        # A link to a series ruled "not a series" is moved like any other and is no link of a title's.
+        if op.operation in (series_link_merge.MOVE, series_link_merge.REPLACE) and op.series_id in rows[op.loser_id]:
+            held[op.series_id] = rows[op.loser_id][op.series_id]
+    return list(held.values())
+
+
+def _label_names_another_volume(labelled: WorkStats, bare: WorkStats) -> bool:
+    """Whether the label of one work's title places it elsewhere in a series the other work is linked to, when
+    the first is in none of the other's series itself. (When it is, the two links are compared.) Series are
+    compared by name, without their other names."""
+    if two_phase._title_keys(bare.title).unlabelled is not None or labelled.series.keys() & bare.series.keys():
+        return False
+    links = [
+        LinkRow(
+            bare.work_id,
+            series_id,
+            name,
+            match_key=series_key(name),
+            alias_keys=(),
+            main_books=None,
+            position=place.position,
+            position_end=place.position_end,
+            is_compilation=place.is_compilation,
+        )
+        for series_id, (name, place) in bare.series.items()
+    ]
+    return label_says_another_volume(labelled.title, links)
 
 
 def _why_not_applyable(
@@ -1216,6 +1271,10 @@ def _why_not_applyable(
        paired them and whoever promoted the pair. A link with no position contradicts no
        link of its own kind. Residual: a WRONG link blocks a merge that is right, until the
        link is corrected.
+    6. The series label of one work's title names another volume than the series links of a
+       bare one do (ADR-129): "Omnibus (Series, #4-6)", which is linked to nothing, beside the
+       "Omnibus" that is linked to Series as 1-3. Until its title lost its label the second
+       said so itself (reason 2), and the same exemption holds.
     """
     lines = series_link_merge.position_conflicts(
         {work_id: stats_by_work[work_id].series for work_id in cluster.work_ids}, cluster.work_ids
@@ -1238,6 +1297,13 @@ def _why_not_applyable(
                 f"{a} and {b} carry different series labels of one title: "
                 f"{stats_by_work[a].title!r} / {stats_by_work[b].title!r}"
             )
+        elif not (len(members) == 2 and pair in operator_pairs):
+            for labelled, bare in ((stats_by_work[a], stats_by_work[b]), (stats_by_work[b], stats_by_work[a])):
+                if _label_names_another_volume(labelled, bare):
+                    lines.append(
+                        f"the series label of {labelled.work_id} {labelled.title!r} names another volume than "
+                        f"{bare.work_id} {bare.title!r} is linked to"
+                    )
     for pair in sorted(feed_pairs, key=lambda p: sorted(str(work_id) for work_id in p)):
         if pair in operator_pairs:
             continue
@@ -2076,7 +2142,8 @@ def plan_works_merge(session: Session) -> WorksMergeClusters:
 KEPT_FROM_THE_SURVIVOR = (
     "kept from the survivor: its title, first-publication year, description, genres and moods, as they are; "
     "the losers' are dropped with their rows. The one exception is listed per cluster as 'survivor takes "
-    "title': a survivor whose title has no series label takes the label of its labelled copy. What goes stale: "
+    "title': a survivor whose title has no series label takes the label of its labelled copy, when its series "
+    "links do not carry what the label says. What goes stale: "
     "a pitch's reason (suggestions.because_title) stores a catalog title and is matched to the reader's books by "
     "the lookup's title rule, so one that names a title the surviving work's title will not match stops showing "
     "(no wrong book is named). A reason that names a bare title still matches its series-labelled copy; a cluster "
@@ -2701,12 +2768,17 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
 
     Of the works themselves the survivor's columns are kept and the losers' dropped, with ONE
     exception (PR #303 review): a survivor whose title has no series label takes the one
-    labelled title among the losers (`survivor_title_plan`). Nothing else of a loser's row is
-    carried over."""
+    labelled title among the losers, unless its series links say it (`survivor_title_plan`). Nothing
+    else of a loser's row is carried over."""
     survivor_id = cluster.survivor_id
     loser_ids = sorted((wid for wid in cluster.work_ids if wid != survivor_id), key=str)
     comp = WorkMergeComposition(cluster=cluster, survivor_id=survivor_id, loser_ids=loser_ids)
-    comp.survivor_title, comp.retitle = survivor_title_plan(cluster)
+    # Series links (GH #300): step 5c of the apply, decided first because the title depends on them. The
+    # survivor ends up in every series any of the cluster's works is in. A cluster whose works sit
+    # at different positions of one series never gets here (`_why_not_applyable`).
+    comp.series_link_ops = series_link_merge.plan_merges(session, survivor_id, loser_ids)
+    links = _links_after_merge(session, survivor_id, loser_ids, comp.series_link_ops)
+    comp.survivor_title, comp.retitle = survivor_title_plan(cluster, links)
     # `because_title` came with the same revision as `to_read` (e5f6a7b8c9d0): not read before it.
     if _has_to_read(session):
         comp.stale_pitch_reasons = count_stale_pitch_reasons(session, cluster, comp.retitle or comp.survivor_title)
@@ -2939,11 +3011,6 @@ def compose_cluster_merge(session: Session, cluster: WorksMergeCluster) -> WorkM
         )
     if style_tag_merge.works_hold_tags(session, [survivor_id, *loser_ids]):
         comp.recompute_author_ids = style_tag_merge.authors_of_works(session, [survivor_id, *loser_ids])
-
-    # --- 5c. Series links (GH #300) ----------------------------------------------------------------
-    # The survivor ends up in every series any of the cluster's works is in. A cluster whose
-    # works sit at different positions of one series never gets here (`_why_not_applyable`).
-    comp.series_link_ops = series_link_merge.plan_merges(session, survivor_id, loser_ids)
 
     # --- 6. Loser Work rows, last -----------------------------------------------------------------
     comp.delete_work_ids = list(loser_ids)

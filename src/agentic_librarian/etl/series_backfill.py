@@ -9,7 +9,11 @@ writes what the write path would have written:
   search, the pick among its hits, the book request with its series links) and the scouts' own
   wrong-book guard (`record_guard.judge_record`). The format asked for is "ebook": series links
   do not depend on it, and it is the request with the fewest parts.
-* **The title's label** ("Unsouled (Cradle, #1)", `names.label_links`).
+* **The title's label** ("Unsouled (Cradle, #1)", `names.label_links`). A stored title loses its label
+  once the links carry it (ADR-129). What the label said is then read back from the links whose place is
+  not Hardcover's word: the label's own (`title_label`) and the owner's, which stand in for it
+  (`label_of`). Without that, a book whose label Hardcover disputes would look undisputed to a later
+  run, which would then plan the links the dispute holds back.
 * **Open Library only for a book whose label disagrees with Hardcover**, as the third voice
   of the two-of-three vote (`series/compare.py`; its subjects by `compare.subjects_wanted`,
   the rule the fast pass uses).
@@ -64,7 +68,8 @@ fail. A credit costs two requests, three when Hardcover's first search page lack
 local JSON-lines file, and flushed to disk before the next request, so a run that dies or
 stops keeps what it fetched: the same command with the same checkpoint asks only what is
 missing. A failed answer is not kept as final and is asked again. A kept answer is used only
-while the work's title and Author credits are what was asked. The file names the database
+while the work's title and Author credits are what was asked; a title that has lost its series label since
+is the same question, because every source is searched for the title without it. The file names the database
 it was made against; a rehearsal's answers (a local copy of prod holds the same works under
 the same ids) are used for prod only with `--accept-checkpoint-database`.
 
@@ -218,7 +223,11 @@ Residuals, named so nobody assumes otherwise:
 - The checkpoint is a plain local file. Its answers are copied into the report, where they
   are hashed and reviewed; an answer kept for weeks is as old as its `asked_at` says.
 - Pairs of series that share most of their books (beyond the alternate-order list), the
-  "does order matter" flag and the retitle are not in this tool.
+  "does order matter" flag and the retitle (etl/retitle.py) are not in this tool.
+- A bare title whose label AGREED with Hardcover keeps no trace of it: the link is Hardcover's. If
+  Hardcover's place changes later, that is listed (`stored_link_differs`) and no longer a dispute.
+- A book whose title never had a label and that holds a link of the owner's is compared the same way, so
+  what Hardcover adds to it later is held back while the two disagree.
 - Rulings: a merge does not carry an order decision (nothing writes one yet) nor the merged
   row's `main_books_count`; a `name` does not change how `compare.find_disputes` compares a
   label with Hardcover (by key, not by a row's aliases), so a label of the owner's name beside
@@ -241,6 +250,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from decimal import Decimal
+from functools import cached_property
 from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid5
@@ -393,6 +403,11 @@ CLASSES = {
         "written loses its planned operations, and the apply then refuses the report."
     ),
     NOT_ASKED: "No answer is recorded for the work (beyond --limit, or added since). Nothing is planned.",
+    "a_title_without_its_label": (
+        "Not a class. A stored title loses its label once the links carry it (ADR-129). Wherever these texts say "
+        "'the title's label', such a title's label is read back from the stored links whose source is title_label "
+        "or operator."
+    ),
     "report_only": {
         "no_two_agree": "A dispute no two sources agree on. Nothing stored; for the owner's ruling.",
         "label_outvoted": (
@@ -632,6 +647,11 @@ class Catalog:
     works: Mapping[str, WorkRow]
     series: tuple[SeriesRow, ...] = ()
     links: Mapping[str, tuple[LinkRow, ...]] = field(default_factory=dict)
+
+    @cached_property
+    def rows(self) -> dict[UUID, SeriesRow]:
+        """The series rows by id."""
+        return {row.id: row for row in self.series}
 
 
 @dataclass(frozen=True)
@@ -965,18 +985,60 @@ def hardcover_links_of(answer: HardcoverAnswer) -> list[SeriesLink] | None:
     return names.hardcover_links([dict(link) for link in answer.series_links])
 
 
-def subjects_missing(answer: Answer) -> bool:
-    """Whether the vote wants Open Library's subjects for this work and they were not read."""
+def label_of(catalog: Catalog, work_id: str, hardcover: Sequence[SeriesLink] | None) -> list[SeriesLink]:
+    """What the label of a work's title says; for a title that has none, what it said (ADR-129).
+
+    A title loses its label only when every series it named is stored, at that place. Where the place is not
+    Hardcover's word the link says so by its `source`: the label's (`title_label`), or the owner's, whose link
+    stands in for the label of that series (`service.stood_in_by_operator`). Read back as the label's entries,
+    they take its part in the comparison with Hardcover, with Open Library and in the vote. A link of
+    Hardcover's needs no such trace: there the two agreed. A link the plan's own corrections add in this run is
+    not read (`catalog` is the database as it was).
+
+    Args:
+        catalog: The database as the plan read it.
+        work_id: The work.
+        hardcover: Hardcover's links for it. An entry about one of Hardcover's series is given Hardcover's key,
+            since the stored row can have the owner's name or have taken in others.
+    """
+    if label := names.label_links(catalog.works[work_id].title):
+        return label
+    kept = []
+    for link in sorted(catalog.links.get(work_id, ()), key=lambda link: str(link.series_id)):
+        row = catalog.rows.get(link.series_id)
+        if row is None or row.not_a_series or link.position is None or link.source not in (TITLE_LABEL, OPERATOR):
+            continue
+        by_id = [h.key for h in hardcover or () if h.hardcover_series_id and row.holds(h.hardcover_series_id)]
+        by_name = [h.key for h in hardcover or () if row.answers_to(h.key)]
+        kept.append(
+            SeriesLink(
+                name=row.name,
+                key=next(iter([*by_id, *by_name]), row.match_key),
+                position=link.position,
+                position_end=link.position_end,
+                position_text=link.position_text,
+                is_compilation=link.is_compilation,
+                source=TITLE_LABEL,
+            )
+        )
+    return kept
+
+
+def subjects_missing(answer: Answer, label: Sequence[SeriesLink] | None = None) -> bool:
+    """Whether the vote wants Open Library's subjects for this work and they were not read.
+
+    Args:
+        answer: The recorded answers.
+        label: What the work's label says (`label_of`); None reads it from the title that was asked about.
+    """
     found = answer.open_library
     if found is None or found.status != FOUND or found.subjects is not None:
         return False
-    wanted = compare.subjects_wanted(
-        names.label_links(answer.title), hardcover_links_of(answer.hardcover), found.record
-    )
-    return wanted is not None
+    label = names.label_links(answer.title) if label is None else label
+    return compare.subjects_wanted(label, hardcover_links_of(answer.hardcover), found.record) is not None
 
 
-def open_library_is_final(answer: Answer) -> bool:
+def open_library_is_final(answer: Answer, label: Sequence[SeriesLink] | None = None) -> bool:
     """Whether a disputed work's Open Library answer is one the next run will NOT ask again.
 
     The one rule for both of its users: the checkpoint reuses exactly these answers, and
@@ -984,25 +1046,28 @@ def open_library_is_final(answer: Answer) -> bool:
     final: no answer; a failed one; one with a failed request among its requests (the work
     was read and its editions were not, say); one asked under another credit than Hardcover's
     record was found under; one whose subjects the vote now wants and were not read. Final
-    all the same: "no record" and "refused", which are answers.
+    all the same: "no record" and "refused", which are answers. `label` as for `subjects_missing`.
     """
     found = answer.open_library
     if found is None or found.failed_requests or found.status == FAILED:
         return False
     if found.asked_author != answer.hardcover.asked_author:
         return False
-    return not subjects_missing(answer)
+    return not subjects_missing(answer, label)
 
 
-def series_plan(answer: Answer) -> tuple[compare.SeriesPlan, tuple[names.SeriesClaim, ...] | None]:
+def series_plan(
+    answer: Answer, label: Sequence[SeriesLink] | None = None
+) -> tuple[compare.SeriesPlan, tuple[names.SeriesClaim, ...] | None]:
     """The links to store for one work, from its recorded answers: `two_phase._series_links`
     without its request. Open Library's opinion is read only when the label disagrees with
     Hardcover; a record whose wanted subjects were not read says nothing (not settled).
+    `label` as for `subjects_missing`.
 
     Returns:
         The plan, and Open Library's claims as the vote read them (None: no answer).
     """
-    label = names.label_links(answer.title)
+    label = names.label_links(answer.title) if label is None else label
     hardcover = hardcover_links_of(answer.hardcover)
     claims = None
     if compare.find_disputes(label, hardcover or []):
@@ -1016,10 +1081,10 @@ def series_plan(answer: Answer) -> tuple[compare.SeriesPlan, tuple[names.SeriesC
     return compare.plan_links(label, hardcover, claims, title=answer.title), claims
 
 
-def is_disputed(title: str, hardcover: HardcoverAnswer) -> bool:
-    """Whether the title's label disagrees with Hardcover's links: the only works Open
-    Library is asked about."""
-    return bool(compare.find_disputes(names.label_links(title), hardcover_links_of(hardcover) or []))
+def is_disputed(label: Sequence[SeriesLink], hardcover: HardcoverAnswer) -> bool:
+    """Whether what a work's label says (`label_of`) disagrees with Hardcover's links: the only
+    works Open Library is asked about."""
+    return bool(compare.find_disputes(label, hardcover_links_of(hardcover) or []))
 
 
 def unread_series_marker(title: object) -> str | None:
@@ -1069,6 +1134,7 @@ class Plan:
         after: The catalog as the operations leave it (a second plan from it plans nothing).
         id_less_links: How many links the vote decided on that carry no Hardcover series id
             (a correction's removals left out): the links `before_a_full_run` is about.
+        labels: What the label of each work the vote ruled on says (`label_of`).
     """
 
     inputs: PlanInputs
@@ -1081,6 +1147,7 @@ class Plan:
     measures: dict[str, Any] = field(default_factory=dict)
     after: Catalog | None = None
     id_less_links: int = 0
+    labels: dict[str, list[SeriesLink]] = field(default_factory=dict)
 
     def operations(self) -> list[Token]:
         """Every operation as a tagged token, sorted: the reviewed set."""
@@ -2456,7 +2523,7 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
             )
             continue
         hardcover = hardcover_links_of(answer.hardcover)
-        label = names.label_links(work.title)
+        label = label_of(catalog, work_id, hardcover)
         if answer.hardcover.status == FAILED:
             by_class[HARDCOVER_FAILED] += 1
             report_only["hardcover_failed"].append({**ref, "detail": answer.hardcover.detail})
@@ -2487,7 +2554,8 @@ def plan_backfill(catalog: Catalog, inputs: PlanInputs, *, notes: Mapping[str, N
                 }
             )
             continue
-        decided, claims = series_plan(answer)
+        plan.labels[work_id] = label
+        decided, claims = series_plan(answer, label)
         klass = _work_class(answer, decided, hardcover, bool(label))
         by_class[klass] += 1
         if answer.hardcover.status == FOUND and answer.hardcover.book_id is not None:
@@ -3245,11 +3313,18 @@ class _Watched:
 
 
 def ask_open_library_about(
-    work: WorkRow, hardcover: HardcoverAnswer, scout, watch: _Watched, *, now: Callable[[], str] = _now
+    work: WorkRow,
+    hardcover: HardcoverAnswer,
+    scout,
+    watch: _Watched,
+    *,
+    label: Sequence[SeriesLink] | None = None,
+    now: Callable[[], str] = _now,
 ) -> OpenLibraryAnswer:
     """Open Library's opinion on one work whose label disagrees with Hardcover: its scout's
     own search (the work's series link, its editions' series text), the guard, and the
-    work's subjects when the vote wants them (`compare.subjects_wanted`)."""
+    work's subjects when the vote wants them (`compare.subjects_wanted`). `label` as for
+    `subjects_missing`."""
     credit = hardcover.asked_author or (work.authors[0] if work.authors else "")
     failed_before = watch.failures
     try:
@@ -3275,7 +3350,8 @@ def ask_open_library_about(
         "editions": None,
     }
     subjects: tuple[str, ...] | None = None
-    wanted = compare.subjects_wanted(names.label_links(work.title), hardcover_links_of(hardcover), series)
+    label = names.label_links(work.title) if label is None else label
+    wanted = compare.subjects_wanted(label, hardcover_links_of(hardcover), series)
     if wanted is not None:
         try:
             subjects = tuple(scout.work_subjects(wanted))
@@ -3296,10 +3372,12 @@ def ask_open_library(
     scout,
     *,
     on_answer: Callable[[str, WorkRow, OpenLibraryAnswer], None],
+    labels: Mapping[str, Sequence[SeriesLink]] | None = None,
     sleep: Callable[[float], None] = time.sleep,
     progress: Callable[[str], None] = print,
 ) -> AskOutcome:
     """Ask Open Library about each disputed work. Call with NO database session open.
+    `labels` is what each work's label says (`label_of`).
 
     The scout paces itself (its process-wide gate). After an ask with a failed request the
     gate is paused, so this waits the pause out before the next work, and stops asking after
@@ -3310,7 +3388,7 @@ def ask_open_library(
     asked = failures = 0
     for work_id in sorted(works):
         work, hardcover = works[work_id]
-        answer = ask_open_library_about(work, hardcover, scout, watch)
+        answer = ask_open_library_about(work, hardcover, scout, watch, label=(labels or {}).get(work_id))
         on_answer(work_id, work, answer)
         asked += 1
         if answer.failed_requests:
@@ -3329,6 +3407,19 @@ def ask_open_library(
 
 HARDCOVER_SOURCE = "hardcover"
 OPEN_LIBRARY_SOURCE = "open_library"
+
+
+def _asks_the_same(kept: str, title: str) -> bool:
+    """Whether an answer kept for a title answers the question about the title now stored: the same title, or
+    the same without the series label (and the spaces) it has lost since (ADR-129). Every source is searched
+    without the label (`record_guard.search_title`), so nothing else would be asked. The other way round the
+    label is new, and is asked about."""
+    from agentic_librarian.pitches.title_match import fold_title, without_series_label
+
+    if title in (kept, " ".join(kept.split())):
+        return True
+    bare = without_series_label(kept)
+    return bare is not None and not names.label_links(title) and fold_title(bare) == fold_title(title)
 
 
 class Checkpoint:
@@ -3462,7 +3553,7 @@ class Checkpoint:
 
     def _entry(self, source: str, work_id: str, work: WorkRow) -> dict[str, Any] | None:
         entry = self._lines.get((source, work_id))
-        if entry is None or (entry["title"], entry["authors"]) != (work.title, list(work.authors)):
+        if entry is None or entry["authors"] != list(work.authors) or not _asks_the_same(entry["title"], work.title):
             return None
         return entry
 
@@ -3484,15 +3575,17 @@ class Checkpoint:
             return False
         return HardcoverAnswer.from_json(entry["answer"]).status != FAILED
 
-    def open_library(self, work_id: str, work: WorkRow, hardcover: HardcoverAnswer) -> OpenLibraryAnswer | None:
+    def open_library(
+        self, work_id: str, work: WorkRow, hardcover: HardcoverAnswer, label: Sequence[SeriesLink] | None = None
+    ) -> OpenLibraryAnswer | None:
         """The kept answer, or None: none kept, kept for another title, other credits or
         another Hardcover credit, one with a failed request, or one whose subjects the vote
-        now wants and were not read."""
+        now wants and were not read. `label` as for `subjects_missing`."""
         entry = self._entry(OPEN_LIBRARY_SOURCE, work_id, work)
         if entry is None:
             return None
         answer = OpenLibraryAnswer.from_json(entry["answer"])
-        final = open_library_is_final(Answer(work_id, work.title, work.authors, hardcover, answer))
+        final = open_library_is_final(Answer(work_id, work.title, work.authors, hardcover, answer), label)
         return answer if final else None
 
     def open_library_as_kept(self, work_id: str, work: WorkRow, hardcover: HardcoverAnswer) -> OpenLibraryAnswer | None:
@@ -3603,7 +3696,9 @@ def before_a_full_run(plan: Plan) -> dict[str, Any] | None:
     # Only works the plan ruled on: a stale or failed work is counted above, once.
     ruled_on = {entry["work_id"] for entry in disputes} - not_settled
     retried = sum(
-        1 for answer in plan.inputs.answers if answer.work_id in ruled_on and not open_library_is_final(answer)
+        1
+        for answer in plan.inputs.answers
+        if answer.work_id in ruled_on and not open_library_is_final(answer, plan.labels.get(answer.work_id))
     )
     why = []
     if from_a_label or second_names or plan.id_less_links:
@@ -4170,19 +4265,22 @@ def _collect_answers(catalog: Catalog, args: argparse.Namespace, database: str) 
             "again to continue from there. No report was written."
         )
     kept = {w: checkpoint.hardcover_as_kept(w, catalog.works[w]) for w in in_scope}
+    labels = {w: label_of(catalog, w, hardcover_links_of(answer)) for w, answer in kept.items() if answer is not None}
     disputed = {
         w: (catalog.works[w], answer)
         for w, answer in kept.items()
-        if answer is not None and answer.status == FOUND and is_disputed(catalog.works[w].title, answer)
+        if answer is not None and answer.status == FOUND and is_disputed(labels[w], answer)
     }
     todo_open_library = {
-        w: pair for w, pair in disputed.items() if checkpoint.open_library(w, pair[0], pair[1]) is None
+        w: pair for w, pair in disputed.items() if checkpoint.open_library(w, *pair, labels[w]) is None
     }
     print(
         f"{len(disputed)} works carry a label that disagrees with Hardcover; Open Library is asked about "
         f"{len(todo_open_library)} of them (the rest are kept in the checkpoint)"
     )
-    second = ask_open_library(todo_open_library, open_library_scout, on_answer=checkpoint.add_open_library)
+    second = ask_open_library(
+        todo_open_library, open_library_scout, on_answer=checkpoint.add_open_library, labels=labels
+    )
     if second.stopped:
         print(f"WARNING: {second.stopped}; the works not asked about stay 'not_settled' (report_only.not_settled).")
     answers = tuple(
