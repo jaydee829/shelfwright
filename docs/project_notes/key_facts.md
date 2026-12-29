@@ -763,7 +763,12 @@ This file tracks important project configuration, constants, and environment det
 - **`analyst_ideas.md`, `explorer_ideas.md`, `librarian_ideas.md`** (ADR-122, ADR-124, GH #347) are used when
   `CHAT_IDEAS` is on. The first is rendered by `ideas/analyst.py` with the catalog's trope names, the second by
   `ideas/web.py`. The third is `librarian.md` without the steps that code took over: `test_chat_prompt_files.py` holds
-  the only changes allowed outside its section on finding books. `chat_prompt_versions()` does not list them yet.
+  the only changes allowed outside its section on finding books.
+- **`librarian_ideas_critic.md`, `critic_ideas.md`** (ADR-130, GH #360) are used when `CHAT_CYCLE_CRITIC` is on as well.
+  The first is `librarian_ideas.md` without the checking of books, so a change to that one goes into it too (the same
+  test file holds them together). The second is rendered by `ideas/critic.py`.
+- **`chat_prompt_versions(trope_names=...)`** lists these five as well; without the catalog's trope names it lists the nine of
+  before, since the text of `analyst_ideas` holds the names.
 - **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
   (`audiobook_facts`, `audiobook_facts_json`, `tropes`, `tropes_json`, `web_identify_research`,
   `web_identify_retry`, `web_identify_extraction`), rendered by `scouts/scout_prompts.py`.
@@ -1244,7 +1249,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   `CHAT_READER_PROFILE` none on the Librarian: the new Analyst always reads the profile. `CHAT_SERIES_ORDER` and
   `CHAT_AGENT_BRIEF` work with it. The mesh still builds today's Analyst, and nobody calls it.
 - **The order of the steps, the limits in seconds and what happens when a part fails** are in `ideas/cycle.py`
-  (`Limits`) and ADR-124. The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
+  (`Limits`), ADR-124 and ADR-130. The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
   catalog), `web.py` (one web request for each idea), `finds.py` (looking up what the web named), `reply.py` (which
   books, in what order and words), `turn_state.py` (two searches and three new books a turn, and what the reader
   refuses), `record.py`.
@@ -1256,6 +1261,23 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   second search decides (`cycle._Search._settle`, which also names the one case that is given up at once). A new check of a book belongs in `search.check_books`, which both searches use.
 - **The web is searched for every idea**, whatever the catalog holds (the owner, 2026-12-28, PR #359). `met` only
   decides whether the nearest books are named.
+- **The Critic as a step** (ADR-130, GH #360): `CHAT_CYCLE_CRITIC=on`, which counts only with `CHAT_IDEAS` on
+  (`switches.cycle_critic_on()`). Off by default, not deployed, unknown to the eval. `ideas/critic.py` has the text, the
+  call and what counts of the answer (`judge`); model `CRITIC_IDEAS_MODEL`, or `gemini-3.5-flash-lite`; seven seconds on
+  top of a search's 25 (`Limits.critic`). The Librarian then holds no Critic.
+  - **Five reasons to leave a book out, and no others** (the owner). "Unfamiliar", "unlike their books" and "not in our
+    catalog" are none, and the Critic is not told which books are ours. "Not for me" may lower a book and never removes it.
+  - **Code can check little of any reason,** only whether it could be true. A new check is a plain rule in `judge`. A book
+    whose `refused` or `not_asked` cannot be tied to an entry stays and is `unchecked`; it must never pass for checked.
+  - **When it wants every book out,** what is `refused` stays out and the rest comes back `unchecked`.
+  - **What the Critic is told** is put together in `cycle._for_the_critic`: a wish for a thing that is held to as refused is
+    left out there.
+  - **What the reader's ratings say of a kind** is `reader_profile/record.py`, on the profile's own dislike
+    (`ranking.is_disliked`).
+  - **Its ranking counts within an idea.** Between ideas `reply.spread` decides, with a Critic and without.
+  - **To see what it did**: `critic` in the `find_books` line. `overruled` are its reasons that did not hold.
+  - **Before it is switched on for a comparison**: `python scripts/critic_trial.py` prints the plan of a trial with planted
+    faults; `--run` makes 24 paid calls (about 5 cents, never more than `--cap`) and needs the owner's go-ahead.
 - **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
 - **What the reader refuses and asks for** (`ideas/phrases.py`): a book that a name shows to have what is refused is
   left out; a book not known to have what was asked for is no good match and may be among the nearest, with
@@ -1279,7 +1301,8 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 - **To see what a search did**: the log line `find_books` (`jsonPayload.message`), or `shelfwright.find_books` on the
   trace of the tool's span. Counts and seconds, no text.
 - **Count, do not reject:** `ideas.answer.goes_far_enough` says whether an idea leaves the reader's profile.
-- **The names of the catalog** (`ideas/names.py`) are kept for five minutes; `prime()` loads them at start-up when the
+- **The names of the catalog** (`ideas/names.py`) are kept for five minutes; `install()` puts a run's own in place (the
+  eval), and `prime()` loads them at start-up when the
   switch is on. Without them nothing can be thought up, and the search falls back on today's. A failed load is tried
   again after ten seconds.
 

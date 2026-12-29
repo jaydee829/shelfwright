@@ -242,12 +242,13 @@ def _reader_profile_switch_off_by_default(monkeypatch):
     """GH #258: every test builds the chat agents with `CHAT_READER_PROFILE` unset, as
     production does, whatever the developer's environment or .env holds. Tests of the switch
     set it themselves. The same for `CHAT_GENRE_SEARCH` (GH #334), `CHAT_AGENT_BRIEF` (GH #182),
-    `CHAT_SERIES_ORDER` (GH #300) and `CHAT_IDEAS` (GH #347)."""
+    `CHAT_SERIES_ORDER` (GH #300), `CHAT_IDEAS` (GH #347) and `CHAT_CYCLE_CRITIC` (GH #360)."""
     monkeypatch.delenv("CHAT_READER_PROFILE", raising=False)
     monkeypatch.delenv("CHAT_GENRE_SEARCH", raising=False)
     monkeypatch.delenv("CHAT_AGENT_BRIEF", raising=False)
     monkeypatch.delenv("CHAT_SERIES_ORDER", raising=False)
     monkeypatch.delenv("CHAT_IDEAS", raising=False)
+    monkeypatch.delenv("CHAT_CYCLE_CRITIC", raising=False)
 
 
 @pytest.fixture(autouse=True)
