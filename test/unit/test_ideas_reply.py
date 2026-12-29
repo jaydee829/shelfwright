@@ -7,13 +7,14 @@ the web's find second, for the stretch the other way round, until a Critic ranks
 from __future__ import annotations
 
 import itertools
+from dataclasses import replace
 from datetime import date
 from uuid import uuid4
 
 import pytest
 
 from agentic_librarian.ideas.finds import Kept
-from agentic_librarian.ideas.reply import IN_RESERVE, ForIdea, Pick, choose, shown
+from agentic_librarian.ideas.reply import IN_RESERVE, ForIdea, Pick, choose, found_something, shown
 from agentic_librarian.ideas.search import FoundBook, IdeaResult
 from test.unit.find_books_harness import THREE, web_book
 
@@ -105,3 +106,34 @@ def test_what_was_given_before_is_not_given_again() -> None:
     left = [pick.book.title for pick in choose(ideas, rereads=False, given=[first.given])]
 
     assert left == ["web 0"] and isinstance(first, Pick)
+
+
+@pytest.mark.parametrize("ours", [1, 4])
+@pytest.mark.parametrize("count", [1, 3])
+def test_a_find_that_is_a_good_match_for_another_idea_keeps_what_the_pages_say(ours, count) -> None:
+    """As the last of our matches for the first idea it was cut, or told without a word of the web."""
+    ideas = _ideas((ours, 4, 4), web=(False, False, False))
+    shared = ideas[CLOSE].catalog.good[-1]
+    ideas[OTHER] = ForIdea(2, THREE.ideas[OTHER], IdeaResult(THREE.ideas[OTHER]), Kept(shared, web_book("x"), False))
+
+    books, reserve = shown(choose(ideas, rereads=False, given=[]), count)
+
+    (told,) = (pick for pick in [*books, *reserve] if pick.book is shared)
+    assert told.find is not None
+    assert found_something(ideas[OTHER])  # told under the first idea, and no reason to say that this one has none
+
+
+def test_every_find_is_told_with_its_pages_whichever_idea_has_it_too() -> None:
+    """Every mix for one idea that lies close and the stretch."""
+    kinds = (None, "its own", "ours for it", "ours for the other idea")
+    for close, stretch, *webs in itertools.product((0, 1, 3), (0, 1, 3), kinds, kinds):
+        ideas = _ideas((close, 0, stretch), web=(webs[0] == "its own", False, webs[1] == "its own"))
+        for n, other, web in ((CLOSE, STRETCH, webs[0]), (STRETCH, CLOSE, webs[1])):
+            held = ideas[other if web == "ours for the other idea" else n].catalog.good
+            if web not in (None, "its own") and held:
+                ideas[n] = replace(ideas[n], web=Kept(held[-1], web_book("x"), False))
+        finds = {one.web.book.work_id for one in ideas if one.web}
+        books, reserve = shown(choose(ideas, rereads=False, given=[]), 1)
+        told = [*books, *reserve]
+        assert finds == {pick.book.work_id for pick in told if pick.find is not None}, (close, stretch, webs)
+        assert len({pick.book.work_id for pick in told}) == len(told)

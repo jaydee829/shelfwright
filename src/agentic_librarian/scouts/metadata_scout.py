@@ -369,17 +369,23 @@ class APIScout(BaseScout):
             self._light_session = session
         return session.request(method, url, timeout=LIGHT_TIMEOUT, **kwargs)
 
+    def _check_time(self) -> None:
+        """Raise `SourceSkippedError` when whoever waits for this has no time left (`core.background.within`). That
+        says nothing about the source."""
+        left = background.seconds_left_here()
+        if left is not None and left <= 0:
+            raise SourceSkippedError(f"{self.source_name}: no time is left")
+
     def _fetch_json(self, method: str, url: str, **kwargs) -> dict | None:
         """A light request's JSON body; None for a 404.
 
         Raises:
-            SourceUnavailableError: no time left for the request (`core.background.within`), no answer, any other non-2xx status, or a body that is not a
+            SourceSkippedError: not sent, as in `_check_time`.
+            SourceUnavailableError: no answer, any other non-2xx status, or a body that is not a
                 JSON object. The response, when there is one, is on the exception's
                 `response` attribute.
         """
-        left = background.seconds_left_here()
-        if left is not None and left <= 0:
-            raise SourceUnavailableError(f"{self.source_name}: no time is left")
+        self._check_time()
         try:
             response = self._send(method, url, **kwargs)
         except requests.RequestException as error:

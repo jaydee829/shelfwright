@@ -287,12 +287,19 @@ def test_a_hung_call_ends_at_the_limit_and_is_not_sent_again(slow_google, usage)
 
 
 def test_a_second_try_does_not_get_a_limit_of_its_own(slow_google, usage) -> None:
-    replies = [lambda: httpx.Response(503, json={"error": {"code": 503}}), lambda: time.sleep(3)]
+    replies = [lambda: httpx.Response(503, json={"error": {"code": 503}}), lambda: time.sleep(6)]
     sent = slow_google(lambda: replies.pop(0)())
 
-    answer, took = _timed(_request(timeout_seconds=1.0))
+    answer, took = _timed(_request(timeout_seconds=3.5))
 
-    assert answer.problem == "failed" and len(sent) == 2 and took < 2.5
+    assert answer.problem == "failed" and len(sent) == 2 and took < 5
+
+
+def test_a_second_try_without_time_for_an_answer_is_not_paid_for(slow_google, usage) -> None:
+    """The first took all but two seconds, and an answer takes about two."""
+    sent = slow_google(lambda: httpx.Response(503, json={"error": {"code": 503}}))
+
+    assert helpers.ask(_request(timeout_seconds=2.9)).problem == "failed" and len(sent) == 1
 
 
 # --- one client --------------------------------------------------------------------------------------------------

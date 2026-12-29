@@ -9,7 +9,8 @@ The limits of a TURN are kept here, since one call knows nothing of the other: h
 many new books enter the catalog, and which books have been handed over or tried already.
 
 So are the reader's own limits, what they do not want. Every one that a search held to counts in the next as well,
-whoever read it, the Librarian or the Analyst: the reader has said nothing in between.
+whoever read it, the Librarian or the Analyst: the reader has said nothing in between. The exception is one that the
+Librarian was asked about (`TurnState.doubt`): there its next call decides.
 """
 
 from __future__ import annotations
@@ -87,7 +88,6 @@ class TurnState:
     _calls: int = 0
     _new_books: int = 0
     _limits: dict[str, None] = field(default_factory=dict)
-    _taken_back: set[frozenset[str]] = field(default_factory=set)
     _in_doubt: set[frozenset[str]] = field(default_factory=set)
     _brought_in: set[UUID] = field(default_factory=set)
     _tried: list[tuple[int, BookName]] = field(default_factory=list)
@@ -103,8 +103,8 @@ class TurnState:
 
         Returns:
             The number of this search, and every limit of the turn: what an earlier call of it held to counts
-            still. Not one that the reader has taken back, nor one that was left in doubt (`doubt`) when the
-            Librarian, who was told so, does not pass it on again.
+            still. Not one that was in doubt (`doubt`) when the Librarian, who was told so, does not pass it on
+            again.
         """
         limits = list(limits)
         passed = set(map(refused_thing, limits))
@@ -112,7 +112,7 @@ class TurnState:
             if self._calls >= MAX_CALLS:
                 return None
             self._calls += 1
-            gone = self._taken_back | (self._in_doubt - passed)
+            gone = self._in_doubt - passed
             self._limits = {limit: None for limit in (*self._limits, *limits) if refused_thing(limit) not in gone}
             return self._calls, list(self._limits)
 
@@ -121,17 +121,15 @@ class TurnState:
         with self._lock:
             self._limits.update(dict.fromkeys(limits))
 
-    def take_back(self, limit: str) -> None:
-        """The reader's newest message asks for what this limit refuses: it is none any more."""
-        with self._lock:
-            thing = refused_thing(limit)
-            self._taken_back.add(thing)
-            self._limits = {kept: None for kept in self._limits if refused_thing(kept) != thing}
-
     def doubt(self, limit: str) -> None:
-        """The limit is held to, and the Librarian is told that the reader may have taken it back."""
+        """The reader may have taken this limit back, and the Librarian is told so with the answer."""
         with self._lock:
             self._in_doubt.add(refused_thing(limit))
+
+    def in_doubt(self) -> frozenset[frozenset[str]]:
+        """What the Librarian has been told to decide so far: the things that those limits name."""
+        with self._lock:
+            return frozenset(self._in_doubt)
 
     def offered_so_far(self) -> list[Mapping[str, Any]]:
         """The books that the helpers must not come up with again: those that an earlier search of this turn gave

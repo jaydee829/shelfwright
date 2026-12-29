@@ -7,7 +7,7 @@ good match leads and what the web named comes second; for the stretch the web's 
 stretch is where a book the reader would never have met counts most; and a close idea begins with a book whose tags
 were held against the request, which nobody has done for the web's.
 
-**What the web named and was looked up is always in the answer**, however many books of ours there are: the reserve
+**The find that is kept for an idea is always in the answer**, however many books of ours there are: the reserve
 grows for it (`shown`). It was paid for, and the Librarian cannot weigh what it never hears of.
 
 **A re-read** is at most one in the whole answer, stands for an idea that lies close, and comes after every idea has
@@ -117,7 +117,12 @@ def choose(ideas: Sequence[ForIdea], *, rereads: bool, given: Sequence[Given]) -
         return None
 
     in_turn = _close_then_stretch(ideas)
-    new = {one.number: _in_order(one) for one in in_turn}
+    finds = [
+        Pick(one.web.book, one.number, one.web.find, in_catalog_search=False, new=one.web.new)
+        for one in ideas
+        if one.web
+    ]
+    new = {one.number: _in_order(one, finds) for one in in_turn}
     again = {one.number: _re_reads(one) for one in in_turn}
     if rereads:
         new = {number: [*again[number], *books] for number, books in new.items()}
@@ -149,23 +154,24 @@ def _close_then_stretch(ideas: Sequence[ForIdea]) -> list[ForIdea]:
     return [*close[:1], *stretch, *close[1:]]
 
 
-def _in_order(one: ForIdea) -> list[Pick]:
+def _in_order(one: ForIdea, finds: Sequence[Pick]) -> list[Pick]:
     """The new books for one idea, in the order they are given. The owner's decision of 2026-12-28 (PR #364), for as
-    long as no Critic ranks both (GH #360). It stands here alone."""
-    ours = [Pick(book, one.number) for book in (one.catalog.good if one.catalog else ())]
-    if one.web is None:
+    long as no Critic ranks both (GH #360). It stands here alone.
+
+    A book of ours that the web named as well, for this idea or another (``finds``), has what its pages say.
+    """
+    ours = []
+    for book in one.catalog.good if one.catalog else ():
+        pick = Pick(book, one.number)
+        ours.append(replace(pick, find=next((webs.find for webs in finds if webs.given.same_as(pick.given)), None)))
+    webs = next((find for find in finds if find.idea == one.number), None)
+    if webs is None:
         return ours
-    webs = Pick(one.web.book, one.number, one.web.find, in_catalog_search=False, new=one.web.new)
-    twin = next((pick for pick in ours if pick.given.same_as(webs.given)), None)
-    if (
-        twin is not None
-    ):  # both found it: it is ours, with what the pages say, and stands where the better of the two would
-        webs = replace(twin, find=webs.find)
-        best_of_both = twin is ours[0]
-        ours.remove(twin)
-        if best_of_both:
-            return [webs, *ours]
-    return [webs, *ours] if one.idea.reach == "stretch" else [*ours[:1], webs, *ours[1:]]
+    webs = next((pick for pick in ours if pick.given.same_as(webs.given)), webs)
+    rest = [pick for pick in ours if pick is not webs]
+    # What both found stands where the better of the two would.
+    leads = one.idea.reach == "stretch" or webs in ours[:1]
+    return [webs, *rest] if leads else [*rest[:1], webs, *rest[1:]]
 
 
 def shown(picks: Iterable[Pick], count: int) -> tuple[list[Pick], list[Pick]]:
@@ -185,7 +191,7 @@ def shown(picks: Iterable[Pick], count: int) -> tuple[list[Pick], list[Pick]]:
 
 def found_something(one: ForIdea) -> bool:
     """Whether there is a new book for an idea, given already or not."""
-    return bool(_in_order(one))
+    return one.web is not None or bool(one.catalog and one.catalog.good)
 
 
 def _re_reads(one: ForIdea) -> list[Pick]:
