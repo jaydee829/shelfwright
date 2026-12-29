@@ -10,6 +10,7 @@ vi.mock('@isoterik/react-word-cloud', () => ({
 }))
 
 import { getAnalysis } from '../api/client'
+import { CREDITED_SOURCES, expectDataCredit } from '../test/dataCredit'
 import AnalysisView from './AnalysisView'
 
 const base: Analysis = {
@@ -44,6 +45,15 @@ describe('AnalysisView', () => {
     expect(screen.getByRole('img', { name: /atmospheric/i })).toBeInTheDocument()
     expect(screen.getByText('Vance')).toBeInTheDocument()
     expect(screen.getByRole('img', { name: /shape of your reading/i })).toBeInTheDocument()
+  })
+
+  it('ends the page with one line naming the sources of the book data, after every section', async () => {
+    const { container } = render(<AnalysisView />)
+    expect(await screen.findByText('12')).toBeInTheDocument()
+    const line = expectDataCredit()
+    expect(container.querySelector('.analysis')?.lastElementChild).toBe(line)
+    // the page's own links are the line's alone: nothing else on it became a link
+    expect(screen.getAllByRole('link')).toHaveLength(CREDITED_SOURCES.length)
   })
 
   it('overlays the reader’s top authors from the payload on the style radar', async () => {

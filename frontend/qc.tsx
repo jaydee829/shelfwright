@@ -10,6 +10,7 @@ import '@fontsource-variable/literata'
 import { applyTheme, resolveInitialTheme } from './src/theme'
 import { AuthProvider } from './src/auth/AuthContext'
 import AppShell from './src/components/AppShell'
+import SignIn from './src/components/SignIn'
 import AddBookView from './src/views/AddBookView'
 import AnalysisView from './src/views/AnalysisView'
 import ChatView from './src/views/ChatView'
@@ -411,6 +412,8 @@ createRoot(document.getElementById('root')!).render(
             <Route path="add" element={<AddBookView />} />
             <Route path="import" element={<ImportView />} />
           </Route>
+          {/* `#/signin`: the signed-out screen, outside the shell as in the app; its button is not stubbed */}
+          <Route path="signin" element={<SignIn />} />
         </Routes>
       </MemoryRouter>
     </AuthProvider>

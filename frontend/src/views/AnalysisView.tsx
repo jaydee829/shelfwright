@@ -1,4 +1,5 @@
 import AuthorStyleCompare from '../components/AuthorStyleCompare'
+import DataCredit from '../components/DataCredit'
 import GenreMoodBars from '../components/GenreMoodBars'
 import LoadError from '../components/LoadError'
 import ProportionBar from '../components/ProportionBar'
@@ -83,6 +84,8 @@ export default function AnalysisView() {
           <RankedList title="Narrators" items={data.narrators} />
         </div>
       </Section>
+
+      <DataCredit />
     </div>
   )
 }
