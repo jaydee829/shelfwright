@@ -34,6 +34,10 @@ IDEAS_SETTING = "CHAT_IDEAS"
 # On, together with the ideas: code has the Critic check and rank every set of books that ``find_books`` hands over, and
 # the Librarian no longer holds the Critic as a tool (GH #360, ADR-130). Without the ideas it does nothing.
 CYCLE_CRITIC_SETTING = "CHAT_CYCLE_CRITIC"
+# On, together with the ideas: Hardcover and Open Library are searched for each idea beside the web, and the Analyst writes
+# a few search words for them (GH #360 slice 3, ADR-131). Without the ideas it does nothing. Hardcover's terms ask for a
+# credit line where its data is shown, which the app does not have yet: it must not go on before that exists.
+FINDING_SCOUTS_SETTING = "CHAT_FINDING_SCOUTS"
 
 
 def switched_on(setting: str) -> bool:
@@ -70,6 +74,12 @@ def cycle_critic_on() -> bool:
     """Whether the Critic is a fixed step of the search for books (``CHAT_CYCLE_CRITIC=on``). False whenever the search
     by way of ideas is off, whatever the setting says."""
     return ideas_on() and switched_on(CYCLE_CRITIC_SETTING)
+
+
+def finding_scouts_on() -> bool:
+    """Whether Hardcover and Open Library are asked for books beside the web (``CHAT_FINDING_SCOUTS=on``). False whenever
+    the search by way of ideas is off, whatever the setting says."""
+    return ideas_on() and switched_on(FINDING_SCOUTS_SETTING)
 
 
 def series_order_on() -> bool:

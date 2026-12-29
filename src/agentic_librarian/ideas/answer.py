@@ -52,6 +52,26 @@ class Brainstorm(BaseModel):
     ideas: list[Idea] = Field(min_length=IDEAS, max_length=IDEAS, description="Three clearly different ideas.")
 
 
+class ScoutedIdea(Idea):
+    """An idea with a few words to search the book sources by (``CHAT_FINDING_SCOUTS``, GH #360, ADR-131).
+
+    No limit is set on the list: an answer whose list is too long would be refused whole, and the turn would lose its
+    ideas for it. Code reads what it can use (`ideas.scouts.words_for`).
+    """
+
+    search_words: list[str] = Field(
+        default_factory=list,
+        description="Two or three things a description of such a book would name, the kind first. Alternatives with a"
+        " slash.",
+    )
+
+
+class ScoutedBrainstorm(Brainstorm):
+    """The reading of the request, and three ideas with their search words."""
+
+    ideas: list[ScoutedIdea] = Field(min_length=IDEAS, max_length=IDEAS, description="Three clearly different ideas.")
+
+
 def without_ideas(asked_for: Iterable[str] = (), avoid: Iterable[str] = (), recent: bool = False) -> Brainstorm:
     """The reading of a request alone, for a search that has no idea to go by."""
     return Brainstorm.model_construct(asked_for=list(asked_for), avoid=list(avoid), recent=recent, ideas=[])

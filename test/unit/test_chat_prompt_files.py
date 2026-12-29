@@ -558,6 +558,7 @@ def test_the_texts_of_the_search_by_ideas_are_listed_for_a_run_that_names_the_ca
         "librarian_ideas": prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION,
         "librarian_ideas_critic": prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION,
         analyst.PROMPT: analyst.instructions(names),
+        analyst.PROMPT_WITH_WORDS: analyst.instructions(names, with_words=True),
         web.PROMPT: store.load(web.PROMPT).render(),
         critic.PROMPT: store.load(critic.PROMPT).render(),
     }
@@ -660,6 +661,7 @@ def test_every_chat_prompt_file_loads_through_importlib_resources():
     assert on_disk == [
         "analyst",
         "analyst_ideas",
+        "analyst_ideas_words",
         "analyst_profile",
         "analyst_profile_genres",
         "critic",
