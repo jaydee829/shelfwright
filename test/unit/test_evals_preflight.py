@@ -49,6 +49,7 @@ def test_picks_checks_are_the_distinct_checks_of_the_readers_cases() -> None:
     (rated_low,) = preflight.picks_checks(cases, READER)
 
     assert rated_low.case_ids == (
+        "critic-low-rated-kind-invited",  # GH #360: it carries the reader's check, as all their cases do
         "generic-next-read-book-club-romantasy",
         "holdout-three-unread-book-club-romantasy",
         "rated-low-three-for-the-weekend",
