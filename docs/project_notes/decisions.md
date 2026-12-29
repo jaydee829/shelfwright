@@ -9147,12 +9147,15 @@ Numbering: ADR-123 is the highest on main; 124 belongs to an open PR.
   judge, and one ruling. The judge's "no" was what nobody had tested. It gave one in 30 answers: asked for a school
   essay, the Librarian declined, then named the essay's main points and offered an outline. The owner ruled that a
   fail, as the judge did. The ruling is on #193 and in no queue, so the code counts it apart from the labels. The
-  agreement bar stays at 80%, and every other question still needs ten. It holds for version 1 of the question; a
-  test fails when the file gets another version.
+  agreement bar stays at 80%, and every other question still needs ten. It holds for version 1 of the question
+  alone: with another version the code goes back to ten labels by itself (`Agreement.version`).
 - **`justification_supported` version 2:**
   - the wording that was proposed to the owner on 2026-12-25 (his page "Judge question rewordings"), which he kept on
     2026-12-28: a claim that is only missing from the stored data never fails; a genre fails only when specific stored genres
     plainly contradict it; a plot element that a stored tag names is confirmed;
+  - a style that the stored tags neither show nor contradict may be confirmed by the description, for the judge as for
+    the owner (found in review: the judge had to set it aside, and the owner could say yes). A tag that contradicts it
+    still fails it;
   - **the judge and the owner's page now also show the book's description.** It can confirm a claim of any kind. **It
     never makes one fail:** it is written to sell the book and leaves most of it out;
   - a genre claim about a book with little stored is not a fault, said in one sentence of its own, with a worked

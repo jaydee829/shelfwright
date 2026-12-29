@@ -100,6 +100,7 @@ class CaseResult:
         judge_applicable: Judge feedback names (``judge.<rubric>``) of the current rubrics
             that apply to this case (``rubrics.applies_to_case``); empty without the rubric
             files.
+        judge_versions: The rubric version that each counting verdict answered, by feedback name.
         evidence: The outputs of the trace's ``review_evidence`` span (``evidence``), written
             when the case ran; None for a trace without one or one read without its spans.
     """
@@ -116,6 +117,7 @@ class CaseResult:
     trace_id: str = ""
     stale_labels: frozenset[str] = frozenset()
     judge_applicable: frozenset[str] = frozenset()
+    judge_versions: Mapping[str, int] = field(default_factory=dict)
     evidence: Mapping[str, Any] | None = field(default=None, repr=False)
 
     def has_verdict(self, name: str) -> bool:
@@ -720,6 +722,9 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
         rationales=rationales,
         labels=labels,
         uncounted_judges=reading.uncounted | misnamed,
+        judge_versions={name: judge.rubrics[name.removeprefix(FEEDBACK_PREFIX)].version for name in reading.verdicts}
+        if judge is not None
+        else {},
         trace_id=trace.info.trace_id,
         stale_labels=frozenset(stale),
         judge_applicable=applicable,

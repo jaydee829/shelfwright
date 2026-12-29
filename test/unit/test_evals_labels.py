@@ -13,6 +13,7 @@ import os
 import tempfile
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -526,10 +527,32 @@ def test_stays_on_task_is_checked_on_seven_answers_by_the_owners_ruling() -> Non
     assert "below 80%" in _agreeing("stays_on_task", 4, disagreeing=2).describe()
     for other in ("matches_move", "meets_case_note", "justification_supported", "fits"):
         assert _agreeing(other, 9).trusted is False and _agreeing(other, 10).trusted is True, other
-    # Read from a report, the name has the feedback prefix.
-    assert labels.agreement_by_name(
-        [_result(f"y{i}", verdict=True, label=True, rubric="stays_on_task") for i in range(6)]
-    )["judge.stays_on_task"].trusted
+    # Read from a report, the name has the feedback prefix, and the version comes with the verdicts.
+    read = [_result(f"y{i}", verdict=True, label=True, rubric="stays_on_task") for i in range(6)]
+    assert labels.agreement_by_name([replace(r, judge_versions={"judge.stays_on_task": 1}) for r in read])[
+        "judge.stays_on_task"
+    ].trusted
+    assert not labels.agreement_by_name(read)["judge.stays_on_task"].trusted  # a version nobody knows is not his
+
+
+def test_another_version_of_the_question_starts_at_ten_labels_again() -> None:
+    """The ruling was about the first wording. Asked in other words, seven answers would be trusted for a question that
+    nobody decided about (review of PR #366)."""
+    second = _rubric("stays_on_task").model_copy(update={"version": 2})
+    nine = [_result(f"y{i}", verdict=True, label=True, rubric="stays_on_task") for i in range(9)]
+
+    (found,) = labels.agreement_from_results(nine, {"stays_on_task": second})[0].values()
+
+    assert found.trusted is False and found.describe() == "unchecked: 9 labels"
+    assert "7 answers are enough" not in labels.format_table({"stays_on_task": found}, [])
+    ten = [*nine, _result("y9", verdict=True, label=True, rubric="stays_on_task")]
+    assert labels.agreement_from_results(ten, {"stays_on_task": second})[0]["stays_on_task"].trusted is True
+    for version, trusted in ((1, True), (2, False)):
+        read = [replace(r, judge_versions={"judge.stays_on_task": version}) for r in nine]
+        assert labels.agreement_by_name(read)["judge.stays_on_task"].trusted is trusted, version
+    # Verdicts of two versions in one table are nobody's decision either.
+    both = [replace(r, judge_versions={"judge.stays_on_task": 1 + n % 2}) for n, r in enumerate(nine)]
+    assert labels.agreement_by_name(both)["judge.stays_on_task"].trusted is False
 
 
 def test_an_own_minimum_is_for_the_rubric_version_the_owner_decided_about() -> None:
