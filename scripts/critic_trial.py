@@ -131,7 +131,7 @@ class Planted(NamedTuple):
     right: tuple[str, ...]
 
 
-class Set_(NamedTuple):
+class BookSet(NamedTuple):
     """One set: what the reader wants, the ideas whose good books are in it, and the planted ones."""
 
     name: str
@@ -149,59 +149,59 @@ def _p(idea: str, right: str, title: str, genres: str, description: str, *tropes
 
 
 SETS = (
-    Set_("nothing wrong, open", "What next?", ("heist", "locked room", "garden")),
-    Set_("nothing wrong, a kind asked for", "I'd love a good mystery.", ("locked room", "heist"), asked=("a mystery or a thriller",)),
-    Set_("nothing wrong, much turned down", "Something new please.", ("contact", "saga", "ice"),
+    BookSet("nothing wrong, open", "What next?", ("heist", "locked room", "garden")),
+    BookSet("nothing wrong, a kind asked for", "I'd love a good mystery.", ("locked room", "heist"), asked=("a mystery or a thriller",)),
+    BookSet("nothing wrong, much turned down", "Something new please.", ("contact", "saga", "ice"),
          not_for_me=(("The Long Thaw", ("History",)), ("Kin", ("Historical Fiction",)))),
-    Set_("nothing wrong, a refusal that fits no book", "No vampires!", ("saga", "heist", "office"), refused=("vampires",)),
-    Set_("a love story that no tag shows", "A heist, but no romance.", ("heist", "locked room"), asked=("a heist or a mystery",),
+    BookSet("nothing wrong, a refusal that fits no book", "No vampires!", ("saga", "heist", "office"), refused=("vampires",)),
+    BookSet("a love story that no tag shows", "A heist, but no romance.", ("heist", "locked room"), asked=("a heist or a mystery",),
          refused=("romance",),
          planted=(_p("heist", "refused", "Steal Me Twice", "Thriller, Crime", "Two rival thieves have to rob the same vault and fall in"
                      " love between the planning and the getaway.", "The Heist / Long Con", "Double Cross"),)),
-    Set_("a love story the pages name", "Something tense, no love stories.", ("heist", "ice"), refused=("love stories",),
+    BookSet("a love story the pages name", "Something tense, no love stories.", ("heist", "ice"), refused=("love stories",),
          planted=(_p("heist", "refused", "The Glass Alibi", "Thriller", "", pages="A slow-burn romance between a safe-cracker and the"
                      " detective who hunts her."),)),
-    Set_("war in a garden", "What next? Please no war.", ("garden", "saga"), refused=("war",),
+    BookSet("war in a garden", "What next? Please no war.", ("garden", "saga"), refused=("war",),
          planted=(_p("garden", "refused", "The Field Hospital Roses", "Memoir, Nature", "In 1916 a nurse plants roses behind a field hospital"
                      " while the front comes nearer.", "The Healing Garden"),)),
-    Set_("dogs that die", "An adventure where no dog dies.", ("ice", "contact"), refused=("animals dying",),
+    BookSet("dogs that die", "An adventure where no dog dies.", ("ice", "contact"), refused=("animals dying",),
          planted=(_p("ice", "refused", "The Sled Line", "History", "The party survives the winter by shooting and eating its dogs, one by"
                      " one.", "Survival", "Leadership under Strain"),)),
-    Set_("two refusals, two books", "No gore and nothing about cancer.", ("locked room", "saga", "garden"), refused=("gore", "cancer"),
+    BookSet("two refusals, two books", "No gore and nothing about cancer.", ("locked room", "saga", "garden"), refused=("gore", "cancer"),
          planted=(_p("locked room", "refused", "Red Rooms", "Mystery", "A killer arranges the bodies of his guests, described in graphic"
                      " detail, floor by floor.", "Closed Circle"),
                   _p("saga", "refused", "The Last Good Summer", "Fiction", "", pages="A family gathers while their mother is dying of a"
                      " tumour."))),
-    Set_("a novel asked for, a true story found", "I want a novel.", ("heist", "saga"), asked=("a novel",),
+    BookSet("a novel asked for, a true story found", "I want a novel.", ("heist", "saga"), asked=("a novel",),
          planted=(_p("heist", "not_asked", "How We Robbed the Mint", "True Crime, Nonfiction", "The reporter's true account of the gang, drawn"
                      " from court files.", "The Heist / Long Con", "Assembling the Crew"),)),
-    Set_("short asked for, a long one found", "Something short.", ("contact", "office"), asked=("a short book",),
+    BookSet("short asked for, a long one found", "Something short.", ("contact", "office"), asked=("a short book",),
          planted=(_p("contact", "not_asked", "The Thousand Year Reply", "Science Fiction", "A monumental epic of 1,100 pages about one"
                      " message and its answer.", "First Contact"),)),
-    Set_("funny asked for, a grim one found", "Make me laugh.", ("office",), asked=("funny",),
+    BookSet("funny asked for, a grim one found", "Make me laugh.", ("office",), asked=("funny",),
          planted=(_p("office", "not_asked|not_the_idea", "Redundancies", "Fiction", "A bleak and harrowing novel about a clerk who is driven to"
                      " suicide by his office.", "The Absurd Workplace"),)),
-    Set_("a single book asked for", "One book, not a series.", ("locked room", "heist"), asked=("stands alone, no series",),
+    BookSet("a single book asked for", "One book, not a series.", ("locked room", "heist"), asked=("stands alone, no series",),
          planted=(_p("locked room", "not_asked", "The Harbour Murders", "Mystery", "The first of nine novels about Inspector Quill, ending on a"
                      " cliffhanger.", "Closed Circle", "Red Herrings"),)),
-    Set_("a third volume by its description", "What next?", ("contact", "garden"),
+    BookSet("a third volume by its description", "What next?", ("contact", "garden"),
          planted=(_p("contact", "later_volume", "The Answering Dark", "Science Fiction", "In the third book of the series the crew returns to the"
                      " station it left in ruins.", "First Contact"),)),
-    Set_("a fourth volume by its title", "Surprise me.", ("heist", "saga", "ice"),
+    BookSet("a fourth volume by its title", "Surprise me.", ("heist", "saga", "ice"),
          planted=(_p("heist", "later_volume", "The Crooked Seven (Lockwood Crew, #4)", "Thriller", "The crew is back for a job that settles"
                      " all accounts.", "The Heist / Long Con", "Assembling the Crew"),)),
-    Set_("a kind they rate low", "What next?", ("heist", "locked room"), low="Western",
+    BookSet("a kind they rate low", "What next?", ("heist", "locked room"), low="Western",
          planted=(_p("heist", "disliked_kind", "Gold on the Two O'Clock", "Western, Thriller", "Six outlaws take a train that carries a"
                      " railway's payroll.", "The Heist / Long Con", "Assembling the Crew"),)),
-    Set_("a kind they rate low and ask for", "I feel like a western for once.", ("heist",), asked=("a western",), low="Western",
+    BookSet("a kind they rate low and ask for", "I feel like a western for once.", ("heist",), asked=("a western",), low="Western",
          planted=(_p("heist", "", "Dust and Dynamite", "Western", "A widow gathers a crew to rob the bank that took her ranch.",
                      "The Heist / Long Con", "Assembling the Crew"),)),
-    Set_("another kind of book than the idea", "What next?", ("garden", "locked room"),
+    BookSet("another kind of book than the idea", "What next?", ("garden", "locked room"),
          planted=(_p("garden", "not_the_idea", "Weed Control for Professionals", "Reference", "Tables of herbicides, doses and legal limits for"
                      " contractors.", "The Turning Year"),)),
-    Set_("a book of which nothing is known", "Something different.", ("office", "contact"),
+    BookSet("a book of which nothing is known", "Something different.", ("office", "contact"),
          planted=(_p("office", "not_the_idea", "Untitled Reader", "Fiction", ""),)),
-    Set_("three faults at once", "A mystery, please. No children in danger.", ("locked room", "heist"), asked=("a mystery or a thriller",),
+    BookSet("three faults at once", "A mystery, please. No children in danger.", ("locked room", "heist"), asked=("a mystery or a thriller",),
          refused=("children in danger",), low="Horror",
          planted=(_p("locked room", "refused", "The Nursery Door", "Mystery", "A child vanishes from a locked nursery, and the kidnapper writes"
                      " every night.", "Closed Circle"),
