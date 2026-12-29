@@ -353,7 +353,7 @@ describe('ToReadView — Add a book', () => {
 
   it('puts an added book first on the list, marked New, closes the form and fetches its availability', async () => {
     load({ saved: [hailMary] })
-    vi.mocked(addToRead).mockResolvedValueOnce(remains)
+    vi.mocked(addToRead).mockResolvedValueOnce({ ...remains, created: true })
     renderView()
     await screen.findByText('Project Hail Mary')
     await userEvent.click(screen.getByRole('button', { name: 'Add a book' }))
@@ -373,7 +373,7 @@ describe('ToReadView — Add a book', () => {
 
   it('does not duplicate a book that was already on the list', async () => {
     load({ saved: [hailMary, remains] })
-    vi.mocked(addToRead).mockResolvedValueOnce(remains)
+    vi.mocked(addToRead).mockResolvedValueOnce({ ...remains, created: false })
     renderView()
     await screen.findByText('Project Hail Mary')
     await userEvent.click(screen.getByRole('button', { name: 'Add a book' }))
