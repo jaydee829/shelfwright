@@ -61,6 +61,16 @@ def test_no_planted_fault_is_one_that_code_leaves_out_before_the_critic_is_asked
             assert label_links(pick.book.title) in ([], ()), pick.book.title
 
 
+def test_every_good_book_of_a_set_is_what_its_reader_asks_for_as_far_as_its_genres_tell() -> None:
+    """Else a Critic that leaves it out as not asked for is right, and the trial counts a good book thrown out (in the
+    first run: two heist thrillers for a reader who asked for a western)."""
+    for case in CASES:
+        reading = read_request(case.request.asked_for, (), trial.dictionary())
+        for pick in case.request.books:
+            if not case.right[pick.book.title]:
+                assert reading.not_known_of(Tags(frozenset(pick.book.genres))) == (), (case.name, pick.book.title)
+
+
 def test_a_critic_that_is_right_gets_full_marks_so_our_own_checks_let_every_right_answer_through() -> None:
     rows = trial.run_trial(CASES, run=_critic(lambda title: RIGHT[title][0] if title in RIGHT else "no"))
     counts = trial.total(rows)
