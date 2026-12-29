@@ -254,11 +254,17 @@ class _OnTheWeb:
 
 @dataclass
 class _Scouting:
-    """The book sources asked for one idea: their answers to come, and until when they are waited for."""
+    """The book sources asked for one idea: their answers to come, until when they are waited for, and when each came.
+
+    An answer that came after ``deadline`` is late, even when it is there by the time the web has answered: its source's
+    four seconds do not grow with the web's.
+    """
 
     words: Words | None
     asked: dict[str, Future[tuple[Any, float]]]
     time_left: TimeLeft
+    deadline: float
+    came_at: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass
@@ -531,7 +537,12 @@ class _Search:
             )
             asked[OPEN_LIBRARY] = self._start(lambda: _timed(lambda: ask_open_library(idea, words)), "open-library")
         one.sent = tuple(asked)
-        return _Scouting(words, asked, TimeLeft(LIMITS.scouts, within=self.whole))
+        time_left = TimeLeft(LIMITS.scouts, within=self.whole)
+        scouting = _Scouting(words, asked, time_left, deadline=time.monotonic() + time_left.seconds())
+        for source, future in asked.items():
+            # Called at once for an answer that is already there: the list of new releases, asked for before the ideas.
+            future.add_done_callback(lambda _done, source=source: scouting.came_at.setdefault(source, time.monotonic()))
+        return scouting
 
     def _with_the_scouts(
         self, idea: Idea, web: WebFinds | None, scouting: _Scouting, brainstorm: Brainstorm, one: _OnTheWeb
@@ -540,7 +551,8 @@ class _Search:
         scouting.time_left.wait(*scouting.asked.values())
         found: dict[str, Sequence[Find]] = {WEB: web.books if web else []}
         for source, future in scouting.asked.items():
-            error = future.exception() if future.done() else TimeoutError()
+            in_time = future.done() and scouting.came_at.get(source, float("inf")) <= scouting.deadline
+            error = future.exception() if in_time else TimeoutError()
             if error is None:
                 came, seconds = future.result()
                 if source == HARDCOVER and brainstorm.recent:

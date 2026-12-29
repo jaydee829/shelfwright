@@ -252,6 +252,20 @@ def test_a_failing_or_slow_source_costs_its_own_finds_is_recorded_and_told(look,
     )
 
 
+def test_a_source_that_answers_after_its_time_is_late_even_when_the_web_is_slower(look, lines) -> None:
+    """Its finds do not count: a source's limit does not grow with the web's."""
+    look.limits(scouts=0.3)
+    world = _world()
+    slow = {("hardcover", "siege"): 0.8, ("web", "siege story"): 1.5}
+    world.before = lambda what, word: time.sleep(slow.get((what, word), 0))
+
+    answer = look(world)
+
+    (line,) = lines()
+    assert line["ideas"][1]["scouts"]["hardcover"] == {"asked": True, "problem": "late"}
+    assert "hardcover_2" in line["late"] and "Hard Siege" not in titles(_all(answer))
+
+
 def test_a_source_asked_by_a_thread_that_is_still_running_counts_as_late() -> None:
     """The record is read while a late thread may still be writing: what it has not written yet is late."""
     from agentic_librarian.ideas.cycle import _OnTheWeb
