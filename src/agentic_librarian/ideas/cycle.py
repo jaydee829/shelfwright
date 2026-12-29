@@ -580,7 +580,7 @@ class _Search:
             return lambda given: critic.unchecked(among(given))
         self.critic_left_out = Counter(critic.WHY_LEFT_OUT[why] for why in judgement.left_out.values())
         left = {pick.idea for pick in picks if pick.book.work_id not in judgement.left_out}
-        if not left:
+        if not left:  # only what is refused can leave nothing (`critic.judge`)
             self.missing.append(
                 "Nothing is left: by the Critic's reading every book it was given has something the reader refuses."
                 " Tell them so."

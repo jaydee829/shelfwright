@@ -9339,6 +9339,9 @@ and ends before the call that could take it over its cap (25 cents unless `--cap
 - **What it knows of a famous book counts for a refusal,** also when it is wrong.
 - **Of a series that we have not linked nobody knows how far the reader is.** A first volume they read elsewhere, or that we
   did link, does not save the next one from being left out as a later volume; the Librarian hears that it is not known.
+- **"Every book" holds for a set of one or two as well.** There one right "later volume" or "not asked" brings the book back,
+  in doubt. A least size for the rule was suggested by the automated review; it is not in the words put to the owner. The
+  trial counts how often every book is thrown out.
 - **What our tags show of a wish is believed.** Where a tag is wrong, the Critic's right word against it only marks the book.
 - **A wish that says more than what is refused** ("about a horror writer", beside "horror") is not told while the refusal is in
   doubt. The Librarian hears of both.

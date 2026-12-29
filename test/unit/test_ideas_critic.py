@@ -372,6 +372,16 @@ def test_when_it_throws_out_every_book_only_the_refused_ones_stay_out(reason) ->
     assert _judge(picks, *said[:2], **lists) == {"One": "refused", "Two": reason, "Three": "unchecked"}
 
 
+def test_a_set_of_one_book_goes_by_the_same_rule() -> None:
+    """So when nothing is left, it is always for a refusal, and the Librarian may say so."""
+    came = {
+        reason: _judge([_pick("One")], _says("B1", reason, "A1 R1"), asked_for=["short"], refused=["war"])
+        for reason in REASONS
+    }
+
+    assert came == {reason: {"One": "refused" if reason == "refused" else "unchecked"} for reason in REASONS}
+
+
 def test_a_refusal_holds_for_every_book_and_one_that_cannot_be_read_does_not_save_the_others() -> None:
     picks = [_pick("One"), _pick("Two"), _pick("Three")]
     refused = [_says(f"B{n}", "refused", "R1") for n in (1, 2, 3)]
