@@ -27,7 +27,7 @@ from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import as_user, get_required_user_id
 from agentic_librarian.enrichment import two_phase
-from agentic_librarian.ideas import cycle, finds
+from agentic_librarian.ideas import cycle, finds, scouts
 from agentic_librarian.ideas import names as catalog_names
 from agentic_librarian.ideas.answer import Brainstorm
 from agentic_librarian.ideas.critic import Judged, Taste, Verdicts
@@ -71,6 +71,41 @@ PROFILE = {
     "genres": [{"genre": "Thriller", "books": 20}],
     "style": {"books_tagged": 0, "usual": {}, "tags": []},
 }
+
+
+def hc_doc(
+    title: str, author: str = "Hal Cover", year: int = 2024, says: str = "Hardcover's blurb.", genres: tuple = ()
+) -> dict:
+    """A book as Hardcover's search names it."""
+    return {
+        "title": title,
+        "author_names": [author],
+        "contributions": [{"contribution": None, "author": {"name": author}}],
+        "release_year": year,
+        "description": says,
+        "genres": list(genres),
+        "featured_series_position": None,
+        "compilation": False,
+    }
+
+
+def hc_new(title: str, author: str = "Nell Newman", released: str = "2026-12-01", says: str = "", genres=()) -> dict:
+    """A book as Hardcover's list of new releases names it."""
+    return {
+        "title": title,
+        "release_date": released,
+        "description": says or None,
+        "contributions": [{"contribution": "Author", "author": {"name": author}}],
+        "genres": [{"tag": genre} for genre in genres],
+        "moods": [],
+        "featured_book_series": None,
+        "compilation": False,
+    }
+
+
+def ol_doc(title: str, author: str = "Olive Library", year: int = 2010, subjects=("Survival",)) -> dict:
+    """A book as Open Library's search names it."""
+    return {"title": title, "author_name": [author], "first_publish_year": year, "subject": list(subjects)}
 
 
 def web_book(
@@ -135,6 +170,10 @@ class World:
         critic: What the Critic answers; an exception or a `HelperAnswer` for one that fails.
         taste: What the reader's own record says to the Critic, or an exception.
         unplaced: {work id: titles} of finished books by a book's author that are linked to no series, or an exception.
+        hardcover: {word: Hardcover's books, or an exception} for an idea whose request holds that word.
+        open_library: The same for Open Library.
+        new_releases: Hardcover's list of new releases, or an exception.
+        scouts_asked: (source, word) for every request to a book source that finds books.
         before: Called with ("analyst" | "critic" | "web" | "sources" | "session" | "stored", detail) before that is answered;
             it may wait. "stored" is while a book is being written: too late to stop it.
         asked: Every request to a helper, in order.
@@ -155,6 +194,10 @@ class World:
     critic: Says | BaseException | HelperAnswer = field(default_factory=Says)
     taste: Taste | BaseException = NO_TASTE
     unplaced: Any = field(default_factory=dict)
+    hardcover: dict[str, Any] = field(default_factory=dict)
+    open_library: dict[str, Any] = field(default_factory=dict)
+    new_releases: Any = field(default_factory=list)
+    scouts_asked: list[tuple[str, str]] = field(default_factory=list)
     before: Callable[[str, str], None] = lambda what, detail: None
     asked: list[HelperRequest] = field(default_factory=list)
     looked_up: list[str] = field(default_factory=list)
@@ -199,6 +242,38 @@ class World:
         """`helpers.ask`, after a count of the sessions of the thread that waits for the answer."""
         self.open_while_asking.append(self._open[threading.get_ident()])
         return helpers.ask(request, **options)
+
+    # --- the finding scouts
+
+    def _scouted(self, source: str, request: str, known: dict[str, Any]) -> Any:
+        self.open_while_asking.append(self._open[threading.get_ident()])
+        first = re.search(r"description:\[`([^`]+)`|subject:\"([^\"]+)\"", request)
+        named = next((word for word in known if f"`{word}`" in request or f'"{word}"' in request), None)
+        word = named or (next(filter(None, first.groups()), "") if first else "")
+        with self._lock:
+            self.scouts_asked.append((source, word))
+        self.before(source, word)
+        came = known.get(word, [])
+        if isinstance(came, BaseException):
+            raise came
+        return came
+
+    def hardcover_send(self, query: str, variables: dict) -> dict:
+        """Hardcover's GraphQL endpoint: its search, or its list of new releases."""
+        if "books(where" in query:
+            self.open_while_asking.append(self._open[threading.get_ident()])
+            with self._lock:
+                self.scouts_asked.append(("hardcover", "new releases"))
+            self.before("hardcover", "new releases")
+            if isinstance(self.new_releases, BaseException):
+                raise self.new_releases
+            return {"books": self.new_releases}
+        hits = self._scouted("hardcover", variables["f"], self.hardcover)
+        return {"search": {"results": {"found": len(hits), "hits": [{"document": doc} for doc in hits]}}}
+
+    def open_library_send(self, params: dict) -> dict:
+        """Open Library's search."""
+        return {"docs": self._scouted("open_library", params["q"], self.open_library)}
 
     # --- the look-up
 
@@ -301,6 +376,14 @@ class FindBooks:
         patch(two_phase, "_warm_embeddings", lambda _row: None)
         patch(two_phase, "_plan_series", world.plan_series)
         patch(finds, "places_of_new_book", world.places_of_new)
+        patch(cycle, "ask_hardcover", lambda *a, **k: scouts.ask_hardcover(*a, **k, send=world.hardcover_send))
+        patch(cycle, "ask_open_library", lambda *a, **k: scouts.ask_open_library(*a, **k, send=world.open_library_send))
+        patch(
+            cycle,
+            "ask_hardcover_new_releases",
+            lambda *a, **k: scouts.ask_hardcover_new_releases(*a, **k, send=world.hardcover_send),
+        )
+        patch(scouts, "_HARDCOVER_MINUTE", scouts._Minute(10_000))
 
     @staticmethod
     def _raised(value: Any) -> Any:

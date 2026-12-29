@@ -9,6 +9,8 @@ says what the reader means; everything after that is fixed:
 2. **Side by side:** the catalog is searched for all three (`search`), and the web is asked for each of them
    (`web`), always: the owner's decision of 2026-12-28.
 3. **What the web named is looked up** as soon as its idea's answer is there (`finds`), until one book may be offered.
+   With ``CHAT_FINDING_SCOUTS`` on, Hardcover and Open Library are asked for each idea beside the web (`scouts`, GH #360,
+   ADR-131), and what the three name is looked up as one list.
 4. **The Critic** (`critic`), with `CHAT_CYCLE_CRITIC` on: every book that may be offered is held against what the
    reader asked for, refused and dislikes, and the good ones are ranked (GH #360, ADR-130). Off, code's own order holds.
 5. **One answer** (`reply`): the books in order, a few in reserve, and what nobody could check.
@@ -43,7 +45,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field, replace
 from datetime import date
@@ -60,7 +62,7 @@ from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.ideas import critic, reply
 from agentic_librarian.ideas import names as catalog_names
 from agentic_librarian.ideas.analyst import IdeasRequest, think_up_ideas
-from agentic_librarian.ideas.answer import Brainstorm, goes_far_enough, without_ideas
+from agentic_librarian.ideas.answer import Brainstorm, Idea, goes_far_enough, without_ideas
 from agentic_librarian.ideas.critic import CriticRequest
 from agentic_librarian.ideas.finds import LookedUp, Reader, look_up_the_first
 from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
@@ -79,9 +81,26 @@ from agentic_librarian.ideas.phrases import (
 )
 from agentic_librarian.ideas.record import Record, publish
 from agentic_librarian.ideas.reply import IN_RESERVE, ForIdea, Pick
+from agentic_librarian.ideas.scouts import (
+    HARDCOVER,
+    MAX_LOOK_UPS,
+    NAMES,
+    OPEN_LIBRARY,
+    WEB,
+    Find,
+    ScoutBook,
+    ScoutError,
+    Words,
+    ask_hardcover,
+    ask_hardcover_new_releases,
+    ask_open_library,
+    merge,
+    rank_new,
+    words_for,
+)
 from agentic_librarian.ideas.search import REREAD_YEARS, CatalogAnswer, FoundBook, WhyNot, check_books, search_for_ideas
 from agentic_librarian.ideas.turn_state import MAX_CALLS, TurnState
-from agentic_librarian.ideas.web import WebRequest, _years, ask_the_web
+from agentic_librarian.ideas.web import WebFinds, WebRequest, _years, ask_the_web
 from agentic_librarian.mcp import server
 from agentic_librarian.series.place import unplaced_reads
 
@@ -111,6 +130,9 @@ class Limits:
         web: The web's answer for one idea. The chat's Explorer takes 1.9 s; room for a second try.
         look_up: Looking up what the web named for one idea. One look-up takes 3.4 s, and one in ten more than
             5.6 s, so a second is tried only after a quick no (a book the reader has read).
+        scouts: Hardcover and Open Library for one idea, beside the web and counted from the same moment
+            (``CHAT_FINDING_SCOUTS``). In the trial Hardcover took half a second and Open Library up to 2.3. Their finds
+            are looked up after the web's answer, so they cost time only when the web answers sooner than this.
         critic: The Critic, beside the whole: about 700 tokens of answer, three seconds at the Analyst's pace, and room
             for a second try. Not measured. With it a search takes 32 seconds at most, and the two searches of a turn 51:
             far below the 300 after which Cloud Run ends a request.
@@ -125,6 +147,7 @@ class Limits:
     catalog: float = 8.0
     web: float = 8.0
     look_up: float = 7.0
+    scouts: float = 4.0
     critic: float = 7.0
     turn: float = 37.0
     worth_asking: float = 3.0
@@ -180,6 +203,7 @@ def find_books(
             record=record,
             whole=TimeLeft(seconds),
             with_critic=switches.cycle_critic_on(),
+            with_scouts=switches.finding_scouts_on(),
         )
         return step.run()
     except Exception as error:  # noqa: BLE001 - the Librarian can still talk with the reader
@@ -200,7 +224,12 @@ def find_books(
 
 @dataclass
 class _OnTheWeb:
-    """What the web gave for one idea, filled in by its own thread. ``stage`` is what that thread came to."""
+    """What the web gave for one idea, filled in by its own thread. ``stage`` is what that thread came to.
+
+    With the finding scouts: ``web_problem`` is what went wrong with the web when the book sources' finds were looked up
+    all the same, ``words`` who chose the words they were asked by, ``scouts`` what each source did, and ``merged`` how
+    many books the three named together, ``named_by_two`` how many of them more than one did.
+    """
 
     stage: str = "web"
     named: int = 0
@@ -208,6 +237,20 @@ class _OnTheWeb:
     seconds_look_up: float = 0.0
     problem: str = ""
     looked_up: LookedUp = field(default_factory=LookedUp)
+    web_problem: str = ""
+    words: str | None = None
+    scouts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    merged: int = 0
+    named_by_two: int = 0
+
+
+@dataclass
+class _Scouting:
+    """The book sources asked for one idea: their answers to come, and until when they are waited for."""
+
+    words: Words | None
+    asked: dict[str, Future[tuple[Any, float]]]
+    time_left: TimeLeft
 
 
 @dataclass
@@ -223,10 +266,12 @@ class _Search:
     record: Record
     whole: TimeLeft
     with_critic: bool = False
+    with_scouts: bool = False
     missing: list[str] = field(default_factory=list)
     unsettled: list[str] = field(default_factory=list)
     critic_left_out: Counter[str] = field(default_factory=Counter)
     _taste: Future[critic.Taste] = field(default_factory=Future)
+    _new_releases: Future[tuple[Any, float]] | None = None
     today: date = field(default_factory=turn_context.get_today)
 
     def run(self) -> dict[str, Any]:
@@ -260,6 +305,10 @@ class _Search:
         self.state.at_step("get_recommendation_candidates")
         self.state.at_step("Explorer")
         started = time.monotonic()
+        if self.with_scouts and brainstorm.recent:  # one list for the whole search, which each idea ranks for itself
+            self._new_releases = self._start(
+                lambda: _timed(lambda: ask_hardcover_new_releases(self.today)), "hardcover"
+            )
         catalog = self._start(lambda: self._search_catalog(brainstorm, names), "catalog")
         reader = Reader(self.user_id, self.today, brainstorm, names, self.state, self.record.call)
         on_the_web = [_OnTheWeb() for _ in brainstorm.ideas]
@@ -306,6 +355,7 @@ class _Search:
             names,
             seconds=TimeLeft(LIMITS.analyst, within=self.whole).seconds(),
             provider=self.state.provider,
+            with_words=self.with_scouts,
         )
         self.record.seconds["analyst"] = round(time.monotonic() - started, 2)
         if answer.data is None:
@@ -407,13 +457,15 @@ class _Search:
         return found
 
     def _ask_the_web(self, number: int, one: _OnTheWeb, reader: Reader) -> None:
-        """One idea on the web, then its finds in the catalog."""
+        """One idea on the web, and with the finding scouts at the book sources beside it; then its finds in the
+        catalog."""
         brainstorm = reader.brainstorm
         idea = brainstorm.ideas[number]
         started = time.monotonic()
         if self.whole.seconds() < LIMITS.worth_asking:
             one.problem = "late"
             return
+        scouting = self._send_scouts(idea, brainstorm, one) if self.with_scouts else None
         answer = ask_the_web(
             WebRequest(
                 idea=idea,
@@ -428,19 +480,77 @@ class _Search:
         )
         one.seconds_web = round(time.monotonic() - started, 2)
         if answer.data is None:
-            one.problem = "late" if answer.detail == "TimeoutError" else "failed"
-            return
-        one.named = len(answer.data.books)
+            problem = "late" if answer.detail == "TimeoutError" else "failed"
+            if scouting is None:
+                one.problem = problem
+                return
+            one.web_problem = problem  # what the book sources named is looked up all the same
+        else:
+            one.named = len(answer.data.books)
+        finds: Sequence[Find] = (
+            answer.data.books
+            if scouting is None
+            else self._with_the_scouts(idea, answer.data, scouting, brainstorm, one)
+        )
         one.stage = "look_up"
         started = time.monotonic()
         # In a thread of its own, because a source that does not answer cannot be stopped, only left behind.
         time_left = TimeLeft(LIMITS.look_up, within=self.whole)
+        most = None if scouting is None else MAX_LOOK_UPS
         looking = background.start(
-            lambda: look_up_the_first(answer.data.books, idea, reader, time_left, one.looked_up), "find-books-look-up"
+            lambda: look_up_the_first(finds, idea, reader, time_left, one.looked_up, most=most), "find-books-look-up"
         )
         if not time_left.wait(looking):
             one.problem = "late"
         one.seconds_look_up = round(time.monotonic() - started, 2)
+
+    def _send_scouts(self, idea: Idea, brainstorm: Brainstorm, one: _OnTheWeb) -> _Scouting:
+        """Ask the book sources for one idea, beside the web: Hardcover and Open Library by the idea's words, or for new
+        releases Hardcover's list of them, which the search asked for once (`run`)."""
+        words = words_for(idea)
+        one.words = words.origin if words else None
+        asked: dict[str, Future[tuple[Any, float]]] = {}
+        if brainstorm.recent:
+            one.scouts[OPEN_LIBRARY] = {"asked": False, "why": "new_releases"}  # it could not name this month's
+            if self._new_releases is not None:
+                asked[HARDCOVER] = self._new_releases
+        elif words is None:
+            one.scouts |= {source: {"asked": False, "why": "no_words"} for source in (HARDCOVER, OPEN_LIBRARY)}
+        else:
+            asked[HARDCOVER] = self._start(
+                lambda: _timed(lambda: ask_hardcover(idea, words, asked_for=brainstorm.asked_for)), "hardcover"
+            )
+            asked[OPEN_LIBRARY] = self._start(lambda: _timed(lambda: ask_open_library(idea, words)), "open-library")
+        return _Scouting(words, asked, TimeLeft(LIMITS.scouts, within=self.whole))
+
+    def _with_the_scouts(
+        self, idea: Idea, web: WebFinds | None, scouting: _Scouting, brainstorm: Brainstorm, one: _OnTheWeb
+    ) -> list[ScoutBook]:
+        """The finds of the web and of the book sources that answered in time, as one list (`scouts.merge`)."""
+        scouting.time_left.wait(*scouting.asked.values())
+        found: dict[str, Sequence[Find]] = {WEB: web.books if web else []}
+        for source, future in scouting.asked.items():
+            error = future.exception() if future.done() else TimeoutError()
+            if error is None:
+                came, seconds = future.result()
+                if source == HARDCOVER and brainstorm.recent:
+                    others = [words_for(other) for other in brainstorm.ideas if other is not idea]
+                    came = rank_new(came, scouting.words, others=others)
+                books = came
+                found[source] = books
+                one.scouts[source] = {"asked": True, "named": len(books), "seconds": seconds}
+                continue
+            if isinstance(error, ScoutError):
+                problem = error.kind
+            elif isinstance(error, TimeoutError):
+                problem = "late"
+            else:
+                logger.warning("asking %s for an idea failed (%s)", source, type(error).__name__)
+                problem = "failed"
+            one.scouts[source] = {"asked": problem != "not_asked", "problem": problem}
+        merged = merge(found, recent=brainstorm.recent)
+        one.merged, one.named_by_two = len(merged), sum(len(book.sources) > 1 for book in merged)
+        return merged
 
     def _what_came(
         self,
@@ -474,9 +584,52 @@ class _Search:
                 "dropped": dict(came.dropped),
                 "kept": None if kept is None else "new" if kept.new else "known",
             }
+            if self.with_scouts:
+                self.record.ideas[number - 1] |= self._scouted(number, one, came)
         self.record.seconds["web"] = max(one.seconds_web for one in on_the_web)
         self.record.seconds["look_up"] = max(one.seconds_look_up for one in on_the_web)
+        if self.with_scouts:
+            self._tell_what_the_scouts_missed(on_the_web)
+            self.record.scouts = _scouts_in_all([idea["scouts"] for idea in self.record.ideas], looked_up)
         return ideas, looked_up
+
+    def _scouted(self, number: int, one: _OnTheWeb, came: LookedUp) -> dict[str, Any]:
+        """What the finding scouts did for one idea, for the record: who was asked, what each named, how long it took,
+        and which sources had named the book that was kept."""
+        web = {"asked": True, "named": one.named, "seconds": one.seconds_web, **_problem(one.web_problem)}
+        if one.web_problem:
+            self.record.missed(f"web_{number}", late=one.web_problem == "late")
+        for source, did in one.scouts.items():
+            if did.get("problem") in ("late", "failed"):
+                self.record.missed(f"{source}_{number}", late=did["problem"] == "late")
+        kept = came.kept.find if came.kept else None
+        return {
+            "words": one.words,
+            "scouts": {WEB: web, **one.scouts},
+            "merged": one.merged,
+            "named_by_two": one.named_by_two,
+            "not_looked_up": came.not_looked_up,
+            "kept_from": list(kept.sources) if isinstance(kept, ScoutBook) else None,
+        }
+
+    def _tell_what_the_scouts_missed(self, on_the_web: Sequence[_OnTheWeb]) -> None:
+        """One sentence for each source and kind of trouble, with the ideas it hit: the Librarian is told what was not
+        asked, and so is not among the books."""
+        missed: dict[tuple[str, str], list[int]] = {}
+        for number, one in enumerate(on_the_web, start=1):
+            if one.web_problem:
+                missed.setdefault((WEB, one.web_problem), []).append(number)
+            for source, did in one.scouts.items():
+                if did.get("problem"):
+                    missed.setdefault((source, did["problem"]), []).append(number)
+        for (source, problem), numbers in missed.items():
+            ideas = f"idea {numbers[0]}" if len(numbers) == 1 else f"ideas {', '.join(map(str, numbers))}"
+            what = {
+                "late": "did not answer in time",
+                "failed": "did not answer this time",
+                "not_asked": "was not asked this time",
+            }[problem]
+            self.missing.append(f"For {ideas} {NAMES[source]} {what}: what it holds is not among these books.")
 
     def _web_problem(self, number: int, one: _OnTheWeb, came: LookedUp, thread: Future[None]) -> str | None:
         """What went wrong for one idea on the web, noted and told."""
@@ -494,10 +647,11 @@ class _Search:
             return None
         self.record.missed(f"{stage}_{number}", late=problem == "late")
         how = "in time" if problem == "late" else "this time"
+        named = "the books found outside our catalog" if self.with_scouts else "the web named books that"
         self.missing.append(
             f"For idea {number} the web did not answer {how}."
             if stage == "web"
-            else f"For idea {number} the web named books that could not be looked up {how}. They are left out."
+            else f"For idea {number} {named} could not be looked up {how}. They are left out."
         )
         return f"{stage} {problem}"
 
@@ -564,6 +718,14 @@ class _Search:
             "re_reads": sum(pick.book.re_read for pick in picks),
             "new_this_turn": self.state.new_books,
         }
+        if self.with_scouts:
+            outside = Counter(
+                source
+                for pick in picks
+                if isinstance(pick.find, ScoutBook) and not pick.in_catalog_search
+                for source in pick.find.sources
+            )
+            self.record.books["from_outside"] = {source: outside[source] for source in (WEB, HARDCOVER, OPEN_LIBRARY)}
         return books, reserve
 
     def _as_the_critic_has_it(
@@ -818,6 +980,39 @@ def _tags_tell(entry: ToCheck, names: CatalogNames) -> bool:
     if wish == entry.said and not entry.refused:
         return entry.names_say == "all"
     return all(one.names_say == "all" for one in read_request([wish], [], names.dictionary).to_check)
+
+
+def _scouts_in_all(ideas: Sequence[Mapping[str, Mapping[str, Any]]], looked_up: Sequence[LookedUp]) -> dict[str, Any]:
+    """What each source that finds books did in the whole search (`Record.scouts`)."""
+    kept = Counter(
+        source
+        for came in looked_up
+        if came.kept and isinstance(came.kept.find, ScoutBook)
+        for source in came.kept.find.sources
+    )
+    summary = {}
+    for source in (WEB, HARDCOVER, OPEN_LIBRARY):
+        did = [idea[source] for idea in ideas if source in idea]
+        problems = Counter(entry.get("problem") for entry in did)
+        summary[source] = {
+            "asked": sum(bool(entry.get("asked")) for entry in did),
+            "named": sum(entry.get("named", 0) for entry in did),
+            "kept": kept[source],
+            "seconds": max((entry.get("seconds", 0.0) for entry in did), default=0.0),
+            **{problem: problems[problem] for problem in ("late", "failed", "not_asked") if problems[problem]},
+        }
+    return summary
+
+
+def _timed(work: Callable[[], T]) -> tuple[T, float]:
+    """What a source answered, and in how many seconds."""
+    started = time.monotonic()
+    came = work()
+    return came, round(time.monotonic() - started, 2)
+
+
+def _problem(problem: str) -> dict[str, str]:
+    return {"problem": problem} if problem else {}
 
 
 def _texts(value: Any) -> list[str]:
