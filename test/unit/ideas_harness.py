@@ -18,6 +18,7 @@ from uuid import UUID, uuid5
 
 import pytest
 
+from agentic_librarian.db.models import TROPE_APPROVED
 from agentic_librarian.ideas import search
 from agentic_librarian.ideas.answer import Brainstorm, Idea
 from agentic_librarian.ideas.names import CatalogNames
@@ -136,6 +137,20 @@ class Library:
             if key(trope) in asked
         ]
 
+    def readers_books(self, user_id: UUID, work_ids: Collection[UUID], held: Collection[UUID]) -> list[tuple]:
+        """Every book they read or that is held back, whoever wrote it: the search compares the authors as well."""
+        assert user_id == READER and work_ids
+        return [
+            (
+                key(book.title),
+                book.title,
+                list(book.authors),
+                max((w for t, w, _ in self.read if t == book.title), default=None),
+            )
+            for book in self.books
+            if key(book.title) in held or book.title in {title for title, _when, _rating in self.read}
+        ]
+
     def places(self, _session: object, *, user_id: UUID, work_ids: Collection[UUID]) -> Mapping:
         self.asked.append("places")
         assert user_id == READER
@@ -175,11 +190,21 @@ class Library:
                 title=book.title,
                 genres=list(book.genres),
                 description=f"About {book.title}.",
+                original_publication_year=book.year,
                 contributors=[
                     *(SimpleNamespace(role="Author", author=SimpleNamespace(name=name)) for name in book.authors),
                     SimpleNamespace(role="Narrator", author=SimpleNamespace(name="Bo Reader")),
                 ],
-                tropes=[],
+                moods=list(book.moods),
+                tropes=[
+                    SimpleNamespace(
+                        trope=SimpleNamespace(name=name, status=TROPE_APPROVED),
+                        trope_id=key(name),
+                        relevance_score=0.9,
+                        justification="It is one.",
+                    )
+                    for name in book.tropes
+                ],
             )
             for book in self.books
             if key(book.title) in work_ids and book.title not in self.gone
@@ -198,30 +223,57 @@ class _Session:
         return rows
 
 
+def _install(monkeypatch: pytest.MonkeyPatch, library: Library) -> None:
+    """Let the made-up library answer the search's statements."""
+
+    def excluded(_session: object, *, user_id: UUID) -> set[UUID]:
+        library.asked.append("holds")
+        assert user_id == READER
+        return {key(title) for title in library.held}
+
+    def history(user_id: UUID) -> tuple[str, list[tuple]]:
+        assert user_id == READER
+        return "history", [(key(title), when, rating) for title, when, rating in library.read]
+
+    monkeypatch.setattr(search, "likeness_select", lambda *ids: ("likeness", library.likeness(*ids)))
+    monkeypatch.setattr(search, "facts_select", lambda *ids: ("facts", library.facts(*ids)))
+    monkeypatch.setattr(search, "asked_tropes_select", lambda *ids: ("asked", library.asked_tropes(*ids)))
+    monkeypatch.setattr(search, "readers_books_select", lambda *ids: ("copies", library.readers_books(*ids)))
+    monkeypatch.setattr(search, "history_select", history)
+    monkeypatch.setattr(search.pitches, "excluded_work_ids", excluded)
+    monkeypatch.setattr(search.pitches, "latest_completions", library.completions)
+    monkeypatch.setattr(search, "read_places", library.places)
+    monkeypatch.setattr(search, "_load", library.load)
+
+
 def searcher(monkeypatch: pytest.MonkeyPatch) -> Callable[..., search.CatalogAnswer]:
     """``searcher(monkeypatch)(library, brainstorm, **options)`` searches a made-up library."""
 
     def run(library: Library, brainstorm: Brainstorm, **options) -> search.CatalogAnswer:
-        def excluded(_session: object, *, user_id: UUID) -> set[UUID]:
-            library.asked.append("holds")
-            assert user_id == READER
-            return {key(title) for title in library.held}
-
-        def history(user_id: UUID) -> tuple[str, list[tuple]]:
-            assert user_id == READER
-            return "history", [(key(title), when, rating) for title, when, rating in library.read]
-
-        monkeypatch.setattr(search, "likeness_select", lambda *ids: ("likeness", library.likeness(*ids)))
-        monkeypatch.setattr(search, "facts_select", lambda *ids: ("facts", library.facts(*ids)))
-        monkeypatch.setattr(search, "asked_tropes_select", lambda *ids: ("asked", library.asked_tropes(*ids)))
-        monkeypatch.setattr(search, "history_select", history)
-        monkeypatch.setattr(search.pitches, "excluded_work_ids", excluded)
-        monkeypatch.setattr(search.pitches, "latest_completions", library.completions)
-        monkeypatch.setattr(search, "read_places", library.places)
-        monkeypatch.setattr(search, "_load", library.load)
+        _install(monkeypatch, library)
         options.setdefault("today", TODAY)
         return search.search_for_ideas(
             _Session(library), user_id=READER, brainstorm=brainstorm, names=library.names(), **options
+        )
+
+    return run
+
+
+def checker(monkeypatch: pytest.MonkeyPatch) -> Callable[..., search.FoundBook | search.WhyNot | None]:
+    """``checker(monkeypatch)(library, title, brainstorm, **options)`` holds one book that the web found for the
+    first idea against the rules."""
+
+    def run(library: Library, title: str, brainstorm: Brainstorm, **options) -> search.FoundBook | str | None:
+        _install(monkeypatch, library)
+        options.setdefault("names", library.names())
+        return search.check_find(
+            _Session(library),
+            user_id=READER,
+            work_id=key(title),
+            idea=brainstorm.ideas[0],
+            brainstorm=brainstorm,
+            today=TODAY,
+            **options,
         )
 
     return run

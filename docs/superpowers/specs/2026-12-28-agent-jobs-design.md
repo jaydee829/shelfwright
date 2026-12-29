@@ -188,7 +188,8 @@ the catalog is good enough.)* It gets `book_like`, `asked_for`, `avoid`, the
 books already offered, and **today's date**. It returns up to three books: title, author, year, and what the
 pages say the book is like.
 
-**Then code** looks up at most two finds per idea with today's fast look-up. As now, a title that does not
+**Then code** looks up at most two finds per idea with today's fast look-up. *(As built, ADR-124: up to three, one
+after the other, until one may be offered; at most three new books a turn.)* As now, a title that does not
 resolve is dropped. So is a book the reader has read or that is held back: 64 of 350 finds in open searches were
 books already finished [R #269]. The Librarian keeps the Explorer as a tool for questions about one named book
 or series.
@@ -236,6 +237,10 @@ each idea in turn, so three safe picks cannot crowd out a stretch the Critic kep
 asked for, the reader gets fewer.
 
 ### 2.5 Who runs the cycle: a mix
+
+*Changed when it was built (ADR-124): `find_books` also takes `avoid` (every limit the reader has set in the chat, so
+that code can hold the helpers to it) and `rereads`; the web has eight seconds, not ten. Until the Critic ranks, the
+owner decided the order within an idea: close, our best first and the web's second; stretch, the web's first.*
 
 | Option | Judgement |
 |---|---|

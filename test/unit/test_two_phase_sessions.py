@@ -222,3 +222,75 @@ def test_enrich_fast_refuses_an_unrecognised_format_before_any_session_or_scout(
         two_phase.enrich_fast("New Book", "New Author", fmt)
 
     assert scouted == []
+
+
+# --- a caller that may refuse a new book (GH #347) ---
+
+
+@pytest.fixture
+def new_book(monkeypatch):
+    """A title the catalog lacks and the sources know. ``steps`` holds what the look-up did, in order, and with
+    how many sessions open."""
+    state = {"open": 0, "steps": []}
+
+    class FakeSession:
+        def __enter__(self):
+            state["open"] += 1
+            session = MagicMock()
+            session.get_bind.return_value.dialect.name = "sqlite"
+            return session
+
+        def __exit__(self, *_exc):
+            state["open"] -= 1
+            return False
+
+    def step(name, answer=None):
+        def run(*_args, **_kwargs):
+            state["steps"].append((name, state["open"]))
+            return answer
+
+        return run
+
+    manager = MagicMock()
+    manager.get_session = FakeSession
+    work = MagicMock(id="new-work")
+    monkeypatch.setattr(two_phase, "db_manager", manager)
+    monkeypatch.setattr(two_phase, "create_fast_scout_manager", MagicMock)
+    monkeypatch.setattr(two_phase, "find_existing_work", lambda *_args: None)
+    monkeypatch.setattr(two_phase, "_run_scouts", step("sources", {"genres": ["Romance"]}))
+    monkeypatch.setattr(two_phase, "_warm_embeddings", step("embeddings"))
+    monkeypatch.setattr(two_phase, "_plan_series", step("series"))
+    monkeypatch.setattr(two_phase, "_persist_row", step("write", work))
+    monkeypatch.setattr(two_phase.web_fallback, "rescue", step("web search"))
+    return state["steps"]
+
+
+def test_a_new_book_that_may_be_stored_is_and_the_caller_is_asked_without_a_session(new_book):
+    def may_store(row):
+        new_book.append(("asked", 0))
+        assert row["genres"] == ["Romance"]
+        return True
+
+    assert two_phase.enrich_fast("New", "Author", may_store=may_store) == ("new-work", True)
+    assert [name for name, _open in new_book] == [
+        "sources", "asked", "embeddings", "series", "asked", "write",
+    ]  # fmt: skip
+    assert [name for name, sessions in new_book if sessions] == ["write"]
+
+
+@pytest.mark.parametrize(
+    ("answers", "done"), [([False], ["sources"]), ([True, False], ["sources", "embeddings", "series"])]
+)
+def test_a_refused_book_is_never_written(new_book, answers, done):
+    """The first no costs nothing more; the second comes when the reader has gone while the series were read."""
+    assert two_phase.enrich_fast("New", "Author", may_store=lambda _row: answers.pop(0)) is None
+    assert [name for name, _open in new_book] == done and answers == []
+
+
+def test_a_title_no_source_knows_is_searched_on_the_web_for_everybody_else(new_book, monkeypatch):
+    monkeypatch.setattr(two_phase, "_run_scouts", lambda *_args, **_kwargs: None)
+
+    assert two_phase.enrich_fast("Invented", "Author", may_store=lambda _row: True) is None
+    assert new_book == []
+    assert two_phase.enrich_fast("Invented", "Author") is None
+    assert new_book == [("web search", 0)]

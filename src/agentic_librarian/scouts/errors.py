@@ -9,9 +9,10 @@ class SourceUnavailableError(Exception):
 
 
 class SourceSkippedError(SourceUnavailableError):
-    """The request was never sent: the source's own pacing had no turn soon enough, or it is
-    paused after a failure. The cross-check asks no further source about that ISBN, so a busy
-    Open Library does not move every lookup onto the Google Books daily quota."""
+    """The request was never sent: the source's own pacing had no turn soon enough, it is
+    paused after a failure, or whoever waits for the answer has no time left (GH #347). The
+    cross-check asks no further source about that ISBN, so a busy Open Library does not move
+    every lookup onto the Google Books daily quota."""
 
 
 class RequiredSourceUnavailableError(Exception):
