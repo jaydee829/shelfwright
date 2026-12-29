@@ -201,6 +201,11 @@ class TurnState:
         with self._lock:
             return work_id in self._brought_in
 
+    def given(self) -> tuple[Given, ...]:
+        """The books that the Librarian has been given so far."""
+        with self._lock:
+            return tuple(self._given)
+
     def hand_over(self, choose: Callable[[Sequence[Given]], Sequence[Given]]) -> None:
         """Let ``choose`` pick books among those the turn has not given yet, and remember its choice.
 

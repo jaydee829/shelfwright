@@ -19,6 +19,9 @@
   "critic_genres": {
     "1": "af7973b2f8bdc02ec01f7918c2c50bfac8fd16949ab36636ee71de7073edbbec"
   },
+  "critic_ideas": {
+    "1": "67e67dfa9d4d8c4791d03b6d50d50f98f554676d24d9bfb1aca1ca3e80b47286"
+  },
   "critic_verdict": {
     "1": "ed4fb39ac0c105d7b3fc3d50110e61812248e2acd2fef62d7d65126fcfaa98d8"
   },
@@ -39,5 +42,8 @@
   },
   "librarian_ideas": {
     "1": "df0863efe9d7d62096f295289d76717c2262ebd8359e2ce8ed9a95608a044583"
+  },
+  "librarian_ideas_critic": {
+    "1": "edd22cfb05084a2e740552dd92d1927cf12185abae7be5c0b28238d15bbe9bff"
   }
 }

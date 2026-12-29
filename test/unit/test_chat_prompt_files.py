@@ -15,6 +15,7 @@ import subprocess
 import sys
 from importlib import resources
 from pathlib import Path
+from uuid import UUID
 
 import pytest
 
@@ -90,6 +91,9 @@ def test_the_public_names_are_the_current_renderings():
     assert prompts.render_librarian("adk", ideas=True) == prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
     # Genre search has no effect then, so it cannot choose the text either.
     assert prompts.render_librarian("adk", ideas=True, genre_search=True) == prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
+    with_critic = prompts.render_librarian("adk", ideas=True, cycle_critic=True)
+    assert with_critic == prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION
+    assert prompts.render_librarian("adk", cycle_critic=True) == prompts.ADK_LIBRARIAN_INSTRUCTION
 
 
 def test_librarian_version_2_differs_from_version_1_only_in_the_because_title_rule():
@@ -405,6 +409,33 @@ def test_the_librarian_that_finds_books_with_one_tool_is_told_no_step_that_code_
     assert _UNFILLED.search(ideas) is None and "{" not in ideas
 
 
+# --- the Librarian of the search that checks its books itself (GH #360) ----------------------------------------
+
+
+def test_the_librarian_whose_books_are_checked_has_a_shorter_text_that_differs_only_where_the_critic_was():
+    """Change `librarian_ideas.md` and this fails until `librarian_ideas_critic.md` follows."""
+    store = PromptStore(CHAT_PACKAGE)
+    before, after = (_words(store.load(name).body) for name in ("librarian_ideas", "librarian_ideas_critic"))
+    pasted = " or the {critic}'s full answer into it"
+    assert before.count(pasted) == 1
+    before = before.replace(pasted, " into it")
+
+    parts = ("- CHECK 'asked_for' AND", "- 'shares_with_idea' is why", "- Present all the", 'Never drop a "stretch"')
+    head, rest = before.split(parts[0])
+    new_head, new_rest = after.split("- A helper has held the books")
+    assert new_head == head
+    assert (
+        new_rest[new_rest.index(parts[1]) : new_rest.index(parts[2])]
+        == rest[rest.index(parts[1]) : rest.index(parts[2])]
+    )
+    critics = rest[rest.index("- {delegate} '{critic}'") : rest.index("SERIES: when you")]
+    assert new_rest[new_rest.index(parts[3]) :] == rest[rest.index(parts[3]) :].replace(critics, "")
+
+    with_critic, without = prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION, prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
+    assert len(with_critic) < len(without) and "Critic" not in with_critic and "Critic" in without
+    assert _UNFILLED.search(with_critic) is None and "{" not in with_critic
+
+
 # --- one Librarian file, two renderings ---------------------------------------------------------------
 
 
@@ -512,6 +543,28 @@ def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
         assert record.sha256 == _sha(record.text)
 
 
+def test_the_texts_of_the_search_by_ideas_are_listed_for_a_run_that_names_the_catalogs_tropes():
+    """The Analyst's holds the names, so without them there is no text that it was given (GH #360)."""
+    from agentic_librarian.ideas import analyst, critic, web
+    from agentic_librarian.ideas.names import CatalogNames
+
+    names = CatalogNames({"The Heist": UUID(int=1), "The Siege": UUID(int=2)}, {}, {}, {}, 9)
+    today = prompts.chat_prompt_versions()
+    versions = prompts.chat_prompt_versions(trope_names=names.listed)
+
+    assert {name: versions[name] for name in today} == today
+    store = PromptStore(CHAT_PACKAGE)
+    assert {name: version.text for name, version in versions.items() if name not in today} == {
+        "librarian_ideas": prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION,
+        "librarian_ideas_critic": prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION,
+        analyst.PROMPT: analyst.instructions(names),
+        web.PROMPT: store.load(web.PROMPT).render(),
+        critic.PROMPT: store.load(critic.PROMPT).render(),
+    }
+    assert versions["analyst_ideas"].text.endswith("The Heist\nThe Siege\n") and set(versions) == set(store.names())
+    assert all(record.sha256 == _sha(record.text) and record.name == name for name, record in versions.items())
+
+
 def test_chat_prompt_versions_records_the_genre_list_it_is_given():
     plain, given = prompts.chat_prompt_versions(), prompts.chat_prompt_versions(genre_tags=("History",))
     assert given["analyst_profile_genres"].text == prompts.analyst_instruction(
@@ -611,12 +664,14 @@ def test_every_chat_prompt_file_loads_through_importlib_resources():
         "analyst_profile_genres",
         "critic",
         "critic_genres",
+        "critic_ideas",
         "critic_verdict",
         "explorer",
         "explorer_ideas",
         "librarian",
         "librarian_genres",
         "librarian_ideas",
+        "librarian_ideas_critic",
     ]
     store = PromptStore(CHAT_PACKAGE)
     assert list(store.names()) == on_disk
