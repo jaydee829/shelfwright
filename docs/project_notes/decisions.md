@@ -1972,11 +1972,14 @@ rules above without raising (outside `must_answer`).
   `block_reason` reports as "dismissed"), the flag lifts the hold only when the reader's words
   name the book, by the check ADR-100 gives a recent read (`names_title` over `_reader_texts`,
   with the sibling titles and, for a title with a colon, its series names) and, for a book also
-  held as a later volume, ADR-128's series-and-number (`names_volume`). The reader's words are
-  their own messages only (the running one and theirs among the newest `seed_limit()` of the
-  conversation); the Librarian's never count. Which of them may lift a Not for me is chosen in
-  one place (`mcp.server._dismissal_texts`, today the same window); the owner may narrow it to
-  the message just sent. Unnamed, the pick is refused as `dismissed`, nothing is written, and
+  held as a later volume, ADR-128's series-and-number (`names_volume`), applied to **only the
+  message the reader just sent** (owner, 29 Dec 2026: "only the latest message";
+  `mcp.server._dismissal_texts`, from `turn_context`, the same with or without a stored
+  conversation; with no message in the context nothing names the book). A title written
+  earlier, even while turning the book down, does not count, and the Librarian's words never
+  do. The older holds (recent read, later volume) keep the conversation window
+  (`_reader_texts`), so a dismissed recent read named three turns ago and sent with the flag
+  now has its read hold lifted and its Not for me kept: refused as `dismissed`. Unnamed, the pick is refused as `dismissed`, nothing is written, and
   the message keeps the verdict and has the Librarian ask the reader to write the title ("You
   marked 'X' Not for me before. If you want it anyway, tell me its title."; a yes alone is
   refused again, by design), and, where the APP NOTE shows the book as marked Not for me, mention
@@ -1989,8 +1992,9 @@ rules above without raising (outside `must_answer`).
   Limits, named: the word check is the second lock, behind the model setting the flag on that
   very book, and it reads no meaning. (a) A reader turning the book down by name names it ("Not
   X again", "Anything but X", "X, not for me", "Stop suggesting X"), and so does "something like
-  X". (b) A title that is an ordinary word is named by ordinary prose ("Is it any good?" names
-  "It"; "something to read at home" names "Home"; also "The Road", "Room", "Still Life").
+  X", but only in the very message the flag is set on (rare). (b) A title that is an ordinary
+  word is named by ordinary prose ("Is it any good?" names "It"; "something to read at home"
+  names "Home"; also "The Road", "Room", "Still Life"), likewise only in the latest message.
   (c) For a book also held as a later volume, its series and number lift the Not for me too
   (ADR-128, kept), and `CHAT_SERIES_ORDER` is on in production, so that path is live. (d) The
   `reader_asked` field description and the Librarian's instruction still say "named or

@@ -1545,11 +1545,11 @@ def _notes_dropped_on_error(pending: dict[UUID, int | None] | None, noted: list[
 _REFUSALS = {
     "invalid_work_id": "work_id must be a catalog id (UUID) exactly as a tool returned it.",
     "unknown_work": "No catalog book has this id. Use 'enrich_and_persist_work' for a discovery first.",
-    # GH #392: reader_asked lifts a Not for me only when the reader wrote the title, so this
-    # must not offer the retry for a book that was only described.
+    # GH #392: reader_asked lifts a Not for me only when the reader's latest message writes the
+    # title, so this must not offer the retry for a book that was only described.
     "dismissed": (
-        "The reader marked this book Not for me. Do not recommend it. Only if the reader wrote this book's"
-        " title in this conversation and asked for it, call again with reader_asked=true."
+        "The reader marked this book Not for me. Do not recommend it. Only if the message the reader just sent"
+        " writes this book's title and asks for it, call again with reader_asked=true."
     ),
     "cooldown": (
         "You pitched this book to this reader recently. Recommend a different book. Only if the reader named or"
@@ -1584,21 +1584,23 @@ def _echo(text) -> str:
 
 
 def _unnamed_dismissal(title: str) -> str:
-    """The refusal of a Not for me book sent with reader_asked whose title the reader has not
-    written (GH #392). The model set the flag on books nobody named, and lifting the hold took
-    the reader's verdict back in the database; a reader who described the book is asked.
+    """The refusal of a Not for me book sent with reader_asked whose title the message the reader
+    just sent does not write (GH #392). The model set the flag on books nobody named, and lifting
+    the hold took the reader's verdict back in the database; a reader who described the book is
+    asked.
 
     The question it suggests must make the reader WRITE the title: a yes to a question that only
     the Librarian's message names would be refused again, since the Librarian's own words never
     count. The card's Undo (`POST /api/pitches/{id}/undismiss`) is named only where the APP NOTE
     shows the book as marked Not for me, i.e. where its card is in this conversation."""
     return (
-        "The reader marked this book Not for me, and they have not written its title in this conversation,"
+        "The reader marked this book Not for me, and the message they just sent does not write its title,"
         " so reader_asked does not apply and their Not for me stands. Nothing was recorded for this pick:"
-        " leave it out of your reply and do not show it unless they write its title. If they seem to want it,"
-        f" ask them to write it, for example: \"You marked '{_echo(title)}' Not for me before. If you want it"
-        ' anyway, tell me its title." A yes alone does not lift it. If the APP NOTE lists this book as marked'
-        " Not for me, you may also tell them they can tap Undo beside Not for me on its card."
+        " leave it out of your reply and do not show it unless their next message writes its title. If they"
+        f" seem to want it, ask them to write it, for example: \"You marked '{_echo(title)}' Not for me before."
+        ' If you want it anyway, tell me its title." A yes alone does not lift it, and neither does a title'
+        " they wrote earlier. If the APP NOTE lists this book as marked Not for me, you may also tell them they"
+        " can tap Undo beside Not for me on its card."
     )
 
 
@@ -1608,8 +1610,8 @@ def _unnamed_read(*, dismissed: bool) -> str:
     if not dismissed:
         return _UNNAMED_READ
     return (
-        f"{_UNNAMED_READ} They also marked it Not for me, so do not offer it to them again unless they write its"
-        " title; that lifts both."
+        f"{_UNNAMED_READ} They also marked it Not for me, so do not offer it to them again unless their next"
+        " message writes its title; that lifts both."
     )
 
 
@@ -1630,11 +1632,13 @@ def _names_pick(
     return held_by is not None and names_volume(texts, *_series_volumes(session, work_id))
 
 
-def _dismissal_texts(reader_texts: list[str]) -> list[str]:
-    """The reader's messages that may name a Not for me book for reader_asked (GH #392). As built,
-    the same window as the other holds (`_reader_texts`). Chosen here alone, so that narrowing it
-    (to the message the reader just sent, an owner decision) changes this function only."""
-    return reader_texts
+def _dismissal_texts() -> list[str]:
+    """The reader's messages that may name a Not for me book for reader_asked (GH #392): only the
+    message they just sent (the owner, 29 Dec 2026: "only the latest message"), from the turn
+    context, with or without a stored conversation. A title typed earlier, even while turning
+    the book down, never lifts it. With no message in the context, nothing names the book."""
+    current = turn_context.get_reader_message()
+    return [current] if current else []
 
 
 _RIVAL_POOL = 50  # catalog titles looked at when a title matched only by its part before a colon
@@ -2017,7 +2021,8 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
 
     reader_asked lifts a hold only when the reader's words name the book (`names_title`; for a later volume
     also `names_volume`) for a recent read, a later volume and a Not for me (GH #392); a cooldown alone is
-    lifted by the flag. Every pick sent with it reads, and locks, its latest pitch row.
+    lifted by the flag. The older two read the conversation (`_reader_texts`); a Not for me only the message
+    the reader just sent (`_dismissal_texts`). Every pick sent with it reads, and locks, its latest pitch row.
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
@@ -2125,9 +2130,10 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                     in_series = series_names(session, work_id) if ":" in title or "\uff1a" in title else ()
                     siblings = _sibling_titles(session, work_id)
                     named = _names_pick(session, reader_texts, work_id, title, siblings, in_series, held_by)
-                    named_for_dismissal = named
-                    if dismissed and (texts := _dismissal_texts(reader_texts)) is not reader_texts:
-                        named_for_dismissal = _names_pick(session, texts, work_id, title, siblings, in_series, held_by)
+                    # The older holds read the conversation; a Not for me only the latest message.
+                    named_for_dismissal = dismissed and _names_pick(
+                        session, _dismissal_texts(), work_id, title, siblings, in_series, held_by
+                    )
                     if not named:
                         # One refusal. The other holds come first: each tells the model what the reader
                         # would have to write, and that lifts a Not for me on the book too.

@@ -321,13 +321,17 @@ def _days_ago(days: int) -> date:
 _ASKED = ["Can I have Book again? I loved it."]  # the reader wrote the catalog title, "Book"
 
 
-def _present(picks, completions, *, block=None, reader_texts=(), siblings=(), title="Book", series=(), holds=None):
+def _present(
+    picks, completions, *, block=None, reader_texts=(), siblings=(), title="Book", series=(), holds=None, now=None
+):
     """Run present_recommendations against a mocked session; returns (result, mocks).
 
     `completions` is what the batch history query finds: {work_id: date_completed}.
     `reader_texts` is what the reader wrote in the conversation (`_reader_texts`).
     `title` is the catalog's title of every pick, `series` the names of the series it is in.
-    `holds` answers `pitches.dismissal_holds` per pick; by default it follows `block`."""
+    `holds` answers `pitches.dismissal_holds` per pick; by default it follows `block`.
+    `now` is the message the reader just sent (`turn_context`): the only one that can lift a
+    Not for me (GH #392, the owner's "only the latest message")."""
 
     def _record(_session, **kw):
         row = SimpleNamespace(
@@ -341,7 +345,7 @@ def _present(picks, completions, *, block=None, reader_texts=(), siblings=(), ti
 
     with (
         as_user(_ME),
-        as_turn(uuid4(), uuid4()),
+        as_turn(uuid4(), uuid4(), reader_message=now),
         patch.object(server, "db_manager") as db,
         patch.object(server, "advisory_xact_lock"),
         patch.object(server, "_next_turn_position", return_value=0),
@@ -672,7 +676,9 @@ _ELSEWHERE = ["Something like the last one, but funnier?"]  # avoids the mocked 
 
 def test_reader_asked_on_a_dismissed_book_the_reader_did_not_name_is_refused_and_keeps_the_dismissal():
     work = uuid4()
-    out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed", reader_texts=_ELSEWHERE)
+    out, mocks = _present(
+        [_book(work, reader_asked=True)], {}, block="dismissed", reader_texts=_ELSEWHERE, now=_ELSEWHERE[0]
+    )
 
     assert out == {
         "presented": [],
@@ -688,7 +694,7 @@ def test_reader_asked_on_a_dismissed_book_the_reader_did_not_name_is_refused_and
 
 def test_reader_asked_on_a_dismissed_book_the_reader_named_takes_the_dismissal_back():
     work = uuid4()
-    out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed", reader_texts=_ASKED)
+    out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed", reader_texts=_ASKED, now=_ASKED[0])
 
     assert out == {"presented": [_presented_item(work)], "refused": []}
     assert _recorded(mocks.record_pitch) == [(work, 0)]
@@ -707,6 +713,7 @@ def test_a_sibling_title_does_not_name_a_dismissed_book():
         block="dismissed",
         reader_texts=["Can I read Book Two next?"],
         siblings=["Book Two"],
+        now="Can I read Book Two next?",
     )
     assert [(r["reason"], r["message"]) for r in out["refused"]] == [("dismissed", server._unnamed_dismissal("Book"))]
     assert mocks.siblings.call_args.args[1] == work
@@ -724,6 +731,7 @@ def test_a_dismissed_book_with_a_colon_is_named_as_a_recent_read_is(wrote):
         reader_texts=[wrote],
         title=title,
         series=["The Mistborn Saga"],
+        now=wrote,
     )
     named = "Final Empire" in wrote
     mocks.series.assert_called_once()
@@ -755,6 +763,7 @@ def test_a_dismissed_book_also_read_recently_gets_one_refusal(named):
         {work: _days_ago(_RECENT)},
         block="dismissed",
         reader_texts=_ASKED if named else _ELSEWHERE,
+        now=(_ASKED if named else _ELSEWHERE)[0],
     )
     if named:
         assert out["refused"] == [] and [p["work_id"] for p in out["presented"]] == [str(work)]
@@ -791,7 +800,7 @@ def test_one_dismissed_book_refused_does_not_hold_back_the_other():
 def test_the_dismissed_message_says_only_the_title_lifts_it_and_the_cooldown_message_is_unchanged():
     dismissed = " ".join(server._REFUSALS["dismissed"].split())
     assert "Not for me" in dismissed
-    assert "wrote this book's title in this conversation" in dismissed
+    assert "the message the reader just sent writes this book's title" in dismissed
     assert "described" not in dismissed
     # the cooldown is still lifted by the flag alone, so its words stay as they were
     assert "named or described this book in this conversation, call again with reader_asked=true" in " ".join(
@@ -824,7 +833,7 @@ def test_a_recent_read_that_is_also_not_for_me_says_so_and_a_plain_one_is_unchan
     assert "reader_asked=true" not in both
 
 
-def _glass(reader_texts, **more):
+def _glass(reader_texts, now, **more):
     work = more.pop("work")
     return _present(
         [_book(work, reader_asked=True, title="The Glass Orchard")],
@@ -833,42 +842,94 @@ def _glass(reader_texts, **more):
         reader_texts=reader_texts,
         siblings=["The Glass Orchard Returns"],
         title="The Glass Orchard",
+        now=now,
         **more,
     )
 
 
 def test_the_ask_the_refusal_suggests_ends_with_the_book_once_the_reader_writes_its_title():
-    """The three turns the message leads to. The Librarian's question names the book, but its
-    messages are never the reader's (`_reader_texts` keeps role "user" only), so "yes please"
-    is refused again, by design, with a message asking for the title; the title lifts it."""
+    """The turns the message leads to. Only the message the reader just sent can lift a Not for
+    me (the owner's "only the latest message"), and the Librarian's messages are never the
+    reader's: "yes please" to a question naming the book is refused again, by design, with a
+    message asking for the title; the title in the reader's next message lifts it."""
     work = uuid4()
     question = "You marked 'The Glass Orchard' Not for me before. If you want it anyway, tell me its title."
-    stored = [("user", "Something like that heist one you mentioned?")]
+    stored: list[tuple[str, str]] = []
 
-    def texts(now: str) -> list[str]:
+    def turn(now: str):
         session = MagicMock()
         session.execute.return_value.all.return_value = list(reversed(stored))  # newest first
         with as_turn(uuid4(), uuid4(), reader_message=now):
-            return server._reader_texts(session, _ME, uuid4())
+            texts = server._reader_texts(session, _ME, uuid4())
+        out, mocks = _glass(texts, now, work=work)
+        stored.extend([("user", now), ("assistant", question)])
+        return texts, out, mocks
 
-    first, mocks = _glass(texts("Something like that heist one you mentioned?"), work=work)
+    _texts, first, mocks = turn("Something like that heist one you mentioned?")
     assert [r["reason"] for r in first["refused"]] == ["dismissed"]
     mocks.clear_dismissal.assert_not_called()
 
-    stored.append(("assistant", question))
-    yes = texts("yes please")
+    yes, second, mocks = turn("yes please")
     assert question not in yes  # the Librarian's words are not the reader's
-    second, mocks = _glass(yes, work=work)
     assert second["refused"] == first["refused"]
     assert "tell me its title" in second["refused"][0]["message"]
     mocks.clear_dismissal.assert_not_called()
     mocks.record_pitch.assert_not_called()
 
-    stored.append(("user", "yes please"))
-    third, mocks = _glass(texts("The Glass Orchard, then"), work=work)
+    _texts, third, mocks = turn("The Glass Orchard, then")
     assert third["refused"] == [] and [p["work_id"] for p in third["presented"]] == [str(work)]
     mocks.clear_dismissal.assert_called_once()
     assert _recorded(mocks.record_pitch) == [(work, 0)]
+
+
+@pytest.mark.parametrize(
+    "earlier",
+    ["Can I have The Glass Orchard after all?", "The Glass Orchard isn't for me"],
+    ids=["asked_for_by_title_before", "turned_down_by_title_before"],
+)
+def test_a_title_written_earlier_and_a_plain_yes_now_leave_the_not_for_me(earlier):
+    """The owner's decision (29 Dec 2026, "only the latest message"): a title in an EARLIER
+    message, even one the reader wrote while turning the book down, does not lift a Not for me
+    for a flag set now."""
+    work = uuid4()
+    out, mocks = _glass(["yes", earlier], "yes", work=work)
+    assert out == {
+        "presented": [],
+        "refused": [
+            {"work_id": str(work), "reason": "dismissed", "message": server._unnamed_dismissal("The Glass Orchard")}
+        ],
+    }
+    mocks.clear_dismissal.assert_not_called()
+    mocks.record_pitch.assert_not_called()
+
+
+def test_a_dismissed_recent_read_named_earlier_lifts_the_read_hold_but_not_the_not_for_me():
+    """Both holds, two windows: the recent-read hold reads the conversation, as before, and is
+    lifted by the title three turns ago; the Not for me reads only the latest message, which does
+    not name the book, so the pick is refused as "dismissed" and nothing is written."""
+    work = uuid4()
+    out, mocks = _present(
+        [_book(work, reader_asked=True)],
+        {work: _days_ago(_RECENT)},
+        block="dismissed",
+        reader_texts=["yes", "go on", "ok", "Can I have Book again? I loved it."],
+        now="yes",
+    )
+    assert out == {
+        "presented": [],
+        "refused": [{"work_id": str(work), "reason": "dismissed", "message": server._unnamed_dismissal("Book")}],
+    }
+    mocks.clear_dismissal.assert_not_called()
+    mocks.record_pitch.assert_not_called()
+
+
+def test_without_the_readers_latest_message_nothing_lifts_a_not_for_me():
+    """No running message in the turn context (none was handed to the tools): nothing names the
+    book, whatever the stored conversation says."""
+    work = uuid4()
+    out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed", reader_texts=_ASKED, now=None)
+    assert [r["reason"] for r in out["refused"]] == ["dismissed"]
+    mocks.clear_dismissal.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -884,21 +945,33 @@ def test_the_ask_the_refusal_suggests_ends_with_the_book_once_the_reader_writes_
 def test_known_residual_words_that_count_as_naming_a_dismissed_book(title, wrote):
     """KNOWN behaviour, a named residual (GH #392 review), not a goal: `names_title` reads no
     negation, so a reader turning the book down BY NAME, or asking for something like it, names
-    it; and a title that is an ordinary word is named by ordinary prose. The Librarian must still
-    have set reader_asked on that very book: the word check is the second lock, not the first."""
+    it; and a title that is an ordinary word is named by ordinary prose. Since the owner's "only
+    the latest message" (29 Dec 2026) this holds only for words in the very message the flag is
+    set on. The Librarian must still have set reader_asked on that very book: the word check is
+    the second lock, not the first."""
     work = uuid4()
     out, mocks = _present(
-        [_book(work, reader_asked=True, title=title)], {}, block="dismissed", reader_texts=[wrote], title=title
+        [_book(work, reader_asked=True, title=title)],
+        {},
+        block="dismissed",
+        reader_texts=[wrote],
+        title=title,
+        now=wrote,
     )
     assert out["refused"] == [] and [p["work_id"] for p in out["presented"]] == [str(work)]
     mocks.clear_dismissal.assert_called_once()
 
 
-def test_the_texts_that_may_lift_a_not_for_me_are_chosen_in_one_place():
-    """As built, the conversation window the other holds use. The owner may narrow it to the
-    message the reader just sent (GH #392); that is a change to `_dismissal_texts` alone."""
-    texts = ["this turn", "an earlier message"]
-    assert server._dismissal_texts(texts) is texts
+def test_only_the_message_the_reader_just_sent_may_lift_a_not_for_me():
+    """The owner's decision (29 Dec 2026): "only the latest message". It comes from the turn
+    context (`turn_context.get_reader_message`), with or without a stored conversation."""
+    with as_turn(uuid4(), uuid4(), reader_message="The Glass Orchard, please"):
+        assert server._dismissal_texts() == ["The Glass Orchard, please"]
+    with as_turn(None, None, reader_message="The Glass Orchard, please"):
+        assert server._dismissal_texts() == ["The Glass Orchard, please"]
+    with as_turn(uuid4(), uuid4()):
+        assert server._dismissal_texts() == []
+    assert server._dismissal_texts() == []
 
 
 def test_reader_asked_on_a_book_read_long_ago_needs_no_naming():

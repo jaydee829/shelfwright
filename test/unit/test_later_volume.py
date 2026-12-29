@@ -68,7 +68,17 @@ def _pick(work: UUID, **extra) -> dict:
 
 
 def _call(
-    tool, picks, rows=(), *, completions=None, block=None, reader_texts=(), siblings=(), unplaced=None, listed=()
+    tool,
+    picks,
+    rows=(),
+    *,
+    completions=None,
+    block=None,
+    reader_texts=(),
+    siblings=(),
+    unplaced=None,
+    listed=(),
+    now=None,
 ):
     """Run a presenting tool against a mocked session; returns (result, mocks)."""
 
@@ -88,7 +98,7 @@ def _call(
 
     with (
         as_user(ME),
-        as_turn(uuid4(), uuid4()),
+        as_turn(uuid4(), uuid4(), reader_message=now),
         patch.object(server, "db_manager") as db,
         patch.object(server, "advisory_xact_lock"),
         patch.object(server, "_next_turn_position", return_value=0),
@@ -586,7 +596,7 @@ def test_reader_asked_without_the_title_is_refused_and_writes_nothing(text) -> N
 )
 def test_reader_asked_lifts_it_when_the_reader_wrote_the_series_and_its_number(text) -> None:
     """As its title does, an older Not for me included (ADR-128)."""
-    out, mocks = _on([_pick(THIRD, reader_asked=True)], _brass(), reader_texts=[text], block="dismissed")
+    out, mocks = _on([_pick(THIRD, reader_asked=True)], _brass(), reader_texts=[text], block="dismissed", now=text)
     assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
     mocks.record_pitch.assert_called_once()
     mocks.clear_dismissal.assert_called_once()
@@ -615,7 +625,12 @@ def test_a_number_does_not_lift_a_not_for_me_on_a_volume_that_is_not_held_back(t
     """GH #392: a Not for me is lifted by the check its other hold uses. The series and number name a later volume
     (ADR-128), so they lift that volume's Not for me with it; a book held by its Not for me alone needs its title."""
     out, mocks = _call(
-        tool, [_pick(SECOND, reader_asked=True)], _brass(FIRST), reader_texts=["Brass Cycle 2"], block="dismissed"
+        tool,
+        [_pick(SECOND, reader_asked=True)],
+        _brass(FIRST),
+        reader_texts=["Brass Cycle 2"],
+        block="dismissed",
+        now="Brass Cycle 2",
     )
     assert _refused(out) == [(str(SECOND), "dismissed")]
     assert out["refused"][0]["message"] == server._unnamed_dismissal(TITLES[SECOND])

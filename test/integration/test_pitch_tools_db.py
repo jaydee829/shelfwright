@@ -1119,6 +1119,52 @@ def test_present_reader_asked_on_a_dismissed_recent_read_gives_one_refusal(manag
     assert _history_rows(manager) == 1
 
 
+@pytest.mark.parametrize(
+    "earlier",
+    ["Can I have Pitched Book after all?", "Pitched Book isn't for me"],
+    ids=["asked_for_by_title_before", "turned_down_by_title_before"],
+)
+def test_present_reader_asked_a_title_in_an_earlier_message_does_not_lift_a_not_for_me(manager, earlier):
+    """The owner's decision (29 Dec 2026, "only the latest message"): the stored conversation
+    names the book, the message just sent is a plain yes; the Not for me stands."""
+    work_id = _work(manager)
+    before = _seed_pitch(manager, work_id, status="Dismissed", days_ago=3, turn_id=uuid4(), turn_position=0)
+
+    out, owed = _present_asked(manager, work_id, wrote="yes please", earlier=(earlier,))
+
+    assert out == {
+        "presented": [],
+        "refused": [
+            {"work_id": work_id, "reason": "dismissed", "message": mcp_server._unnamed_dismissal("Pitched Book")}
+        ],
+    }
+    assert _pitches(manager) == [before]
+    assert owed == {}
+    _no_side_effects(manager)
+
+
+def test_present_reader_asked_a_dismissed_recent_read_named_turns_ago_stays_not_for_me(manager):
+    """Both holds, two windows. The title three turns ago lifts the recent-read hold (the
+    conversation counts there, as before); the latest message does not name the book, so the
+    Not for me stands and the pick is refused as dismissed, with nothing written."""
+    work_id = _work(manager)
+    _read(manager, work_id, 30)
+    before = _seed_pitch(manager, work_id, status="Dismissed", days_ago=100)
+
+    out, owed = _present_asked(manager, work_id, wrote="yes", earlier=("Show me Pitched Book again", "go on", "ok"))
+
+    assert out == {
+        "presented": [],
+        "refused": [
+            {"work_id": work_id, "reason": "dismissed", "message": mcp_server._unnamed_dismissal("Pitched Book")}
+        ],
+    }
+    assert _pitches(manager) == [before]
+    assert owed == {}
+    assert _entries(manager) == []
+    assert _history_rows(manager) == 1
+
+
 def test_present_reader_asked_refuses_only_the_unnamed_dismissed_book_of_two(manager):
     dismissed, fine = _work(manager, "Turned Down"), _work(manager, "Fresh Find")
     before = _seed_pitch(manager, dismissed, status="Dismissed", days_ago=10)
