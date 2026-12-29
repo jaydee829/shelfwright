@@ -1,4 +1,4 @@
-"""deploy.yml and the chat agents' switches (GH #258, GH #334, GH #182, GH #300).
+"""deploy.yml and the chat agents' switches (GH #258, GH #334, GH #182, GH #300, GH #347).
 
 `--set-env-vars` replaces the whole set of settings, so a switch that is not in the workflow is
 turned off by the next deploy, and nothing would look broken: the chat falls back to the agents
@@ -12,6 +12,7 @@ import pytest
 from agentic_librarian.agents.switches import (
     AGENT_BRIEF_SETTING,
     GENRE_SEARCH_SETTING,
+    IDEAS_SETTING,
     READER_PROFILE_SETTING,
     SERIES_ORDER_SETTING,
     reader_profile_on,
@@ -47,3 +48,8 @@ def test_the_agent_brief_is_not_deployed() -> None:
 def test_the_series_order_switch_is_not_deployed() -> None:
     # The owner decides on it after its own comparison (GH #300).
     assert SERIES_ORDER_SETTING not in _env()
+
+
+def test_the_search_by_way_of_ideas_is_not_deployed() -> None:
+    # The owner decides on it after the comparison, and together with the Critic as a fixed step (GH #360).
+    assert IDEAS_SETTING not in _env()

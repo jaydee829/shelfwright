@@ -550,8 +550,10 @@ def test_every_chat_prompt_file_loads_through_importlib_resources():
         "critic_genres",
         "critic_verdict",
         "explorer",
+        "explorer_ideas",
         "librarian",
         "librarian_genres",
+        "librarian_ideas",
     ]
     store = PromptStore(CHAT_PACKAGE)
     assert list(store.names()) == on_disk

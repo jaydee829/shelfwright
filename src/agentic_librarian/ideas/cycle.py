@@ -48,7 +48,7 @@ from agentic_librarian.ideas import names as catalog_names
 from agentic_librarian.ideas import reply
 from agentic_librarian.ideas.analyst import IdeasRequest, think_up_ideas
 from agentic_librarian.ideas.answer import Brainstorm, goes_far_enough
-from agentic_librarian.ideas.finds import LookedUp, Reader, first_to_offer
+from agentic_librarian.ideas.finds import LookedUp, Reader, look_up_the_first
 from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
 from agentic_librarian.ideas.phrases import ToCheck, own_names_show_what_is_refused, read_request, refusals_missing
 from agentic_librarian.ideas.record import Record, publish
@@ -71,7 +71,7 @@ REREAD_YEARS_WHEN_ASKED = 2.0
 
 @dataclass(frozen=True)
 class Limits:
-    """How long the parts may take, in seconds. They add up to the whole.
+    """How long the parts may take, in seconds. Those that follow each other add up to the whole.
 
     Attributes:
         whole: One search, from the Librarian's call to its answer.
@@ -79,6 +79,7 @@ class Limits:
             process, which waits two seconds for them at most; the profile is a handful of short statements.
         analyst: The ideas. The small model took 1.8 s in the trial and never more than 2.3; this leaves room for a
             second try. A stronger model took 6.4 s and up to 9.3: a change of model needs a look here.
+        catalog: The catalog's search, beside the web. It takes less than half a second.
         web: The web's answer for one idea. The chat's Explorer takes 1.9 s; room for a second try.
         look_up: Looking up what the web named for one idea. One look-up takes 3.4 s, and one in ten more than
             5.6 s, so a second is tried only after a quick no (a book the reader has read).
@@ -88,6 +89,7 @@ class Limits:
     whole: float = 25.0
     prepare: float = 3.0
     analyst: float = 7.0
+    catalog: float = 8.0
     web: float = 8.0
     look_up: float = 7.0
     turn: float = 37.0
@@ -153,7 +155,7 @@ def find_books(
 
 @dataclass
 class _OnTheWeb:
-    """What the web gave for one idea, filled in by its own thread. ``stage`` is what that thread is at."""
+    """What the web gave for one idea, filled in by its own thread. ``stage`` is what that thread came to."""
 
     stage: str = "web"
     named: int = 0
@@ -197,7 +199,10 @@ class _Search:
             self._start(lambda n=n, one=one: self._ask_the_web(n, one, reader), "web")
             for n, one in enumerate(on_the_web)
         ]
-        TimeLeft(LIMITS.web + LIMITS.look_up, within=self.whole).wait(catalog, *asked)
+        for_the_catalog = TimeLeft(LIMITS.catalog, within=self.whole)
+        # Each of them keeps to its own two limits. This one is for a thread that is stuck between them.
+        TimeLeft(LIMITS.web + LIMITS.look_up, within=self.whole).wait(*asked)
+        for_the_catalog.wait(catalog)
         found = self._what_came(brainstorm, catalog, on_the_web, asked)
         self.record.seconds["search"] = round(time.monotonic() - started, 2)
         return self._hand_over(brainstorm, names, *found)
@@ -295,9 +300,14 @@ class _Search:
         one.named = len(answer.data.books)
         one.stage = "look_up"
         started = time.monotonic()
-        one.looked_up = first_to_offer(answer.data.books, idea, reader, TimeLeft(LIMITS.look_up, within=self.whole))
+        # In a thread of its own, because a source that does not answer cannot be stopped, only left behind.
+        time_left = TimeLeft(LIMITS.look_up, within=self.whole)
+        looking = background.start(
+            lambda: look_up_the_first(answer.data.books, idea, reader, time_left, one.looked_up), "find-books-look-up"
+        )
+        if not time_left.wait(looking):
+            one.problem = "late"
         one.seconds_look_up = round(time.monotonic() - started, 2)
-        one.stage = "done"
 
     def _what_came(
         self,
@@ -313,9 +323,8 @@ class _Search:
         ideas: list[ForIdea] = []
         looked_up: list[LookedUp] = []
         for number, (idea, one, thread) in enumerate(zip(brainstorm.ideas, on_the_web, asked, strict=True), start=1):
-            problem = self._web_problem(number, one, thread)
-            # Read once: a thread that is late may still be writing.
-            came = one.looked_up
+            came = one.looked_up.so_far()  # a thread that is late may still be writing
+            problem = self._web_problem(number, one, came, thread)
             result = ours.ideas[number - 1] if ours else None
             kept = came.kept
             ideas.append(ForIdea(number, idea, result, kept))
@@ -335,7 +344,7 @@ class _Search:
         self.record.seconds["look_up"] = max(one.seconds_look_up for one in on_the_web)
         return ideas, looked_up
 
-    def _web_problem(self, number: int, one: _OnTheWeb, thread: Future[None]) -> str | None:
+    def _web_problem(self, number: int, one: _OnTheWeb, came: LookedUp, thread: Future[None]) -> str | None:
         """What went wrong for one idea on the web, noted and told."""
         error = thread.exception() if thread.done() else TimeoutError()
         if isinstance(error, TimeoutError):
@@ -344,11 +353,9 @@ class _Search:
             logger.warning("asking the web for an idea failed (%s)", type(error).__name__)
             stage, problem = one.stage, "failed"
         elif one.problem:
-            stage, problem = "web", one.problem
-        elif one.looked_up.kept is None and one.looked_up.dropped.get("late"):
-            stage, problem = "look_up", "late"
-        elif one.looked_up.kept is None and one.looked_up.dropped.get("failed"):
-            stage, problem = "look_up", "failed"
+            stage, problem = one.stage, one.problem
+        elif came.kept is None and (came.dropped["late"] or came.dropped["failed"]):
+            stage, problem = one.stage, "late" if came.dropped["late"] else "failed"
         else:
             return None
         self.record.missed(f"{stage}_{number}", late=problem == "late")

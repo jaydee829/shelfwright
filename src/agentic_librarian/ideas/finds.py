@@ -70,40 +70,46 @@ class Kept:
     new: bool
 
 
-@dataclass(frozen=True)
+@dataclass
 class LookedUp:
-    """What came of an idea's finds: the one that is kept, how many were looked up, and why the others fell."""
+    """What has come of an idea's finds so far: the one that is kept, how many were looked up, and why the others
+    fell. It is filled in while the look-ups run, so that something is known of them when they are late."""
 
     kept: Kept | None = None
     looked_up: int = 0
-    dropped: Mapping[Dropped, int] = field(default_factory=dict)
+    dropped: Counter[Dropped] = field(default_factory=Counter)
+
+    def so_far(self) -> LookedUp:
+        """A copy that no thread is still writing to."""
+        return LookedUp(self.kept, self.looked_up, Counter(dict(self.dropped)))
 
 
-def first_to_offer(finds: Sequence[WebBook], idea: Idea, reader: Reader, time_left: TimeLeft) -> LookedUp:
-    """The first of an idea's finds that may be offered. Never raises.
+def look_up_the_first(
+    finds: Sequence[WebBook], idea: Idea, reader: Reader, time_left: TimeLeft, result: LookedUp
+) -> None:
+    """Look up an idea's finds until one may be offered. Never raises.
 
     Args:
         finds: What the web named, best first.
         idea: The idea they were found for.
         reader: Who they are for.
         time_left: How long this may take. No look-up starts once it is up, and none that is running stores a book.
+        result: Filled in as it goes.
     """
-    dropped: Counter[Dropped] = Counter()
-    looked_up = 0
     for find in finds:
         if time_left.is_up():
-            dropped["late"] += 1
-            break
+            result.dropped["late"] += 1
+            return
         if not reader.state.first_to_try(BookName.of(find.title, [find.author])):
-            dropped["same_book"] += 1
+            result.dropped["same_book"] += 1
             continue
-        looked_up += 1
+        result.looked_up += 1
         reader.state.at_step(STEP)
-        result = _look_up(find, idea, reader, time_left)
-        if isinstance(result, Kept):
-            return LookedUp(result, looked_up, dropped)
-        dropped[result] += 1
-    return LookedUp(None, looked_up, dropped)
+        came = _look_up(find, idea, reader, time_left)
+        if isinstance(came, Kept):
+            result.kept = came
+            return
+        result.dropped[came] += 1
 
 
 def _look_up(find: WebBook, idea: Idea, reader: Reader, time_left: TimeLeft) -> Kept | Dropped:
