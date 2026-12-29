@@ -442,6 +442,7 @@ def test_add_by_work_id_saves_a_reader_entry(client, manager):
         "reader",
         "saved",
     )
+    assert body["created"] is True
     row = _row(manager, body["id"])
     assert (row["user_id"], row["work_id"], row["source"], row["state"]) == (ME, work_id, "reader", "saved")
     assert (row["format"], row["started_at"], row["resolved_at"], row["suggestion_id"]) == (None, None, None, None)
@@ -457,6 +458,7 @@ def test_add_twice_returns_the_same_entry_with_200(client, manager):
 
     assert (first.status_code, second.status_code) == (200, 200)
     assert first.json()["id"] == second.json()["id"]
+    assert (first.json()["created"], second.json()["created"]) == (True, False)
     assert _counts(manager)["to_read"] == 1
 
 
@@ -468,6 +470,7 @@ def test_add_a_book_already_in_reading_returns_it_untouched(client, manager):
     resp = client.post("/api/to-read", json={"work_id": str(work_id)})
 
     assert (resp.status_code, resp.json()["id"], resp.json()["state"]) == (200, entry_id, "reading")
+    assert resp.json()["created"] is False
     assert _row(manager, entry_id) == before
 
 

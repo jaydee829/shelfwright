@@ -80,7 +80,10 @@ function BookRow({ item }: { item: ChatRec }) {
     run('save', "Couldn't save. Try again.", async () => {
       const entry = await saveToReadByPitch(item.pitch_id)
       // Already being read: the save found that entry, and removing it is not this row's Undo.
-      return entry.state === 'reading' ? { state: 'reading' } : { state: 'savedHere', entryId: entry.id }
+      if (entry.state === 'reading') return { state: 'reading' }
+      // Found already on the list, saved after this reply loaded (another tab, #309): not this
+      // row's save either. Only the server can tell; the entry's state and source cannot.
+      return entry.created ? { state: 'savedHere', entryId: entry.id } : { state: 'saved' }
     })
 
   const dismiss = () =>

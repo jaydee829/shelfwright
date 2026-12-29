@@ -12,6 +12,17 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-29 - A stale chat Save offered an Undo that removed an earlier save (#309)
+- **Issue**: a reply loaded in one tab, the same book saved in another, then Save tapped on the stale row:
+  the row showed "Saved / Undo", and Undo removed the entry the other tab had made.
+- **Root Cause**: POST /api/to-read returns the entry already on the list for a repeat save and threw away
+  the service's `created` flag, so the row took every answer that was not "reading" as its own new save.
+- **Solution**: the POST's entry carries `created`; the client types it (`SavedToReadEntry`) and the row
+  offers Undo only when it is true, else shows "On your list". The To Read page's Add has no Undo of an add
+  and was not affected.
+- **Prevention**: an Undo must be decided by what the server says this request did, not inferred from the
+  entry's state or source, which another tab can share.
+
 ### 2026-12-29 - Replies showed raw web links, some of them made up
 - **Issue**: 41 of 565 recorded replies with books (made-up readers) hold a link such as
   "[Shorefall](https://app.thestorygraph.com/books/<our own book id>)". Six had our id in another site's address
