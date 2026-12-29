@@ -439,9 +439,9 @@ def _ranked(picks: Sequence[Pick], judgement: Judgement) -> list[Pick]:
 def counts(picks: Sequence[Pick], judgement: Judgement | None, ideas: Sequence[ForIdea]) -> dict[str, object]:
     """What the Critic did, for the search's record. Counts alone.
 
-    ``overruled`` are the reasons that did not count, ``threw_out_all`` that it wanted every book out, ``moved`` the kept books that stand elsewhere within their idea
-    than in code's order. That it leaves out what the web found, or the stretch, is counted by itself: those are the
-    books that a cautious Critic would lose first.
+    ``overruled`` are the reasons that did not count, ``threw_out_all`` that it wanted every book out, ``moved`` the kept
+    books that stand elsewhere within their idea than in code's order. That it leaves out what the web found, or the
+    stretch, is counted by itself: those are the books that a cautious Critic would lose first.
     """
     if judgement is None:
         return {"books": len(picks), "kept": 0, "unchecked": len(picks)}
