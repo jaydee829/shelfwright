@@ -591,12 +591,16 @@ This file tracks important project configuration, constants, and environment det
   backend ignores it.
 - **On**: `present_recommendations` refuses a book past the reader's next volume of a series whose order
   matters (`later_volume`), and says so in its description. No instruction file changes.
+- **What lifts the refusal** (ADR-128): `reader_asked=true` and, in one message the reader wrote, the book's title
+  or the name of one of its series with its own number ("Dresden Files 3", "the third Dresden Files book"). Code
+  decides it: `pitches/title_match.names_title`, `pitches/volume_match.names_volume`. The names are the stored ones and
+  their aliases; in doubt it stays refused. A book read lately needs its title.
 - **Before switching on**: link the unlinked volumes of ordered series in production, and have PR #353 (new
   series get their order decision by themselves) deployed. ADR-118 has the list and the numbers.
 - **Code**: `series/place.py`: `read_places` (one statement for any number of books), `places` (pure),
   `refusing` (the series to name, with the reader's next volume), `unplaced_reads` (finished books of the
   author with no series link, one of which may be that volume). `mcp/server.py`:
-  `present_recommendations_in_order`, `_later_volume_message`.
+  `present_recommendations_in_order`, `_later_volume_message`, `_series_volumes` (the names and numbers).
 - **Rules to keep**: ask `place.py` whether a book is ahead, never work it out again; reads count by work id
   and series link; the rule is on picks and never reads a reason or a reply; every refusal must leave a way on
   that is not another volume; "no book linked at that place" is not "not in the catalog".
