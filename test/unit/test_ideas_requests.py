@@ -203,13 +203,12 @@ def test_a_refusal_the_analyst_wrote_as_a_wish_in_the_first_look_of_the_critic_l
 
 
 @pytest.mark.parametrize("asked", ["a non-romance mystery", "a non‑romance mystery"])
-def test_a_wish_beside_a_non_refusal_is_read_as_beside_a_no(request_books, asked) -> None:
-    """Review of PR #388: "a non-romance mystery" is "a mystery with no romance": romance is held, and the mystery
-    is not read, so no book is known to be one."""
+def test_a_wish_beside_a_non_refusal_is_read_and_the_name_is_held(request_books, asked) -> None:
+    """Second review of PR #388: "a non-romance mystery" asks for a mystery and refuses romance."""
     outcome = request_books(asked_for=[asked])
 
-    assert outcome.left_out == ROMANCES and outcome.offered == set()
-    assert outcome.to_check == (ToCheck(asked, True, "part"),)
+    assert outcome.left_out == ROMANCES and outcome.offered == {"Mystery", "Murder Mystery"}
+    assert outcome.to_check == (ToCheck(asked, True, "all"),)
 
 
 @pytest.mark.parametrize("asked", ["running away from home", "a quiet life away from the city", "non-human narrator"])
@@ -460,3 +459,19 @@ def test_to_refuse_nonfiction_leaves_out_every_true_story_and_what_is_tagged_so(
 
 def test_no_historical_fiction_is_not_no_fiction(request_books) -> None:
     assert request_books(avoid=["historical fiction"]).offered == ALL
+
+
+@pytest.mark.parametrize("misread", ["non war books", "non -war books", "war books"])
+def test_a_wish_misread_as_needing_a_refused_name_leaves_only_that_name_out(request_books, misread) -> None:
+    """The guard of PR #388: the run's entries with the wish misread. A refused name is never what a good match must
+    have; the wish's other names still count."""
+    asked = [misread, "fresh fiction away from military or historical war conflicts"]
+    outcome = request_books(asked_for=asked, avoid=["war"])
+
+    assert outcome.left_out == {"War"} and outcome.offered == ALL - {"War"}
+
+
+def test_the_other_names_of_a_wish_still_count_beside_a_refused_one(request_books) -> None:
+    outcome = request_books(asked_for=["murder mystery or romance"], avoid=["romance"])
+
+    assert outcome.offered == {"Murder Mystery"} and outcome.left_out >= ROMANCES

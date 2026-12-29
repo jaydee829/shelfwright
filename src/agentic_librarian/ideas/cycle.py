@@ -77,6 +77,7 @@ from agentic_librarian.ideas.phrases import (
     plainly_asks_for,
     read_request,
     refusals_missing,
+    refused_said,
     refused_thing,
     wishes_naming,
 )
@@ -420,9 +421,17 @@ class _Search:
                 avoid.append(limit)
                 if wishes:
                     self._hold_in_doubt(limit)
+        # A plain refusal among the wishes ("non-war books", "no gore") is held as the thing it refuses, under to_avoid:
+        # what the Librarian, the eval, the Analyst of the next search and the web read (review of PR #388).
+        plain = plain_refusals(asked_for, dictionary)
+        held = {refused_thing(limit) for limit in avoid}
+        for entry in plain:
+            if refused_thing(entry) not in held:
+                avoid.append(refused_said(entry, dictionary))
+                held.add(refused_thing(entry))
         self.record.request["refusals_put_back"] = len(put_back)
         self.record.request["unsettled"] = len(self.unsettled)
-        self.state.hold_to([*avoid, *plain_refusals(asked_for, dictionary)])
+        self.state.hold_to(avoid)
         return answer.model_copy(update={"asked_for": asked_for, "avoid": avoid})
 
     def _hold_in_doubt(self, limit: str) -> None:
@@ -436,8 +445,9 @@ class _Search:
 
     def _leave_out_refused_ideas(self, brainstorm: Brainstorm, names: CatalogNames) -> Brainstorm:
         """The Analyst's answer without the ideas that are themselves what the reader refuses. It has not read a limit
-        that it dropped, and the web would be asked for the very thing."""
-        refusals = [*brainstorm.avoid, *plain_refusals(brainstorm.asked_for, names.dictionary)]
+        that it dropped, and the web would be asked for the very thing. `_settle` has written every plain refusal among
+        the wishes into ``avoid`` as the thing it refuses."""
+        refusals = list(brainstorm.avoid)
         kept = [
             idea for idea in brainstorm.ideas if not idea_is_refused(refusals, idea.kind, idea.tropes, names.dictionary)
         ]

@@ -191,7 +191,7 @@ class Words:
         return (*self.required, *self.any_of)
 
 
-def words_for(idea: Idea, dictionary: Dictionary | None = None) -> Words | None:
+def words_for(idea: Idea, dictionary: Dictionary | None) -> Words | None:
     """The words to look for an idea by: the Analyst's, else the fixed rule's. None: nothing to look for it by.
 
     The fixed rule takes the kind of book and any one of the story elements, each by its name. It is weaker than the

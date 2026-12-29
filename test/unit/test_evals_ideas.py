@@ -219,7 +219,7 @@ def test_a_refusal_among_the_wishes_is_read_as_the_search_reads_it() -> None:
         "break from war",
     )
     read = {entry: bool(_REFUSES_ONE_THING.match(entry)) for entry in entries}
-    assert read == {entry: plain_refusals([entry]) == [entry] for entry in entries}
+    assert read == {entry: plain_refusals([entry], None) == [entry] for entry in entries}
 
 
 def test_what_the_eval_counts_as_held_the_search_holds_over_the_whole_review_table() -> None:
@@ -244,7 +244,9 @@ def test_the_search_itself_keeps_to_a_refusal_among_the_wishes(searching: Search
     world = World(Library([vault(), hot]), THREE.model_copy(update={"asked_for": ["no romance"]}))
     ran = searching(world, ["romance"])
 
-    assert [row["title"] for row in IdeaSearch.of(ran).books] == ["Vault"] and ran.result["to_avoid"] == []
+    # Held as the thing it refuses (review of PR #388), so the measure reads it from the answer's own list too.
+    assert [row["title"] for row in IdeaSearch.of(ran).books] == ["Vault"]
+    assert [entry["words"] for entry in ran.result["to_avoid"]] == ["romance"]
     done = record(step(1, tool_calls=(ran,)))
     assert scorers.constraints_to_search(done, case(say(exclude_expected=["roman"]))).value is True
 

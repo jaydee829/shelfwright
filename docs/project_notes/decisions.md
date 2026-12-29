@@ -8825,13 +8825,19 @@ the number lifts it too, ADR-128.)
 - **The Librarian's text** for the switch is `librarian_ideas.md`: today's without the steps that code took over, and
   about 300 characters shorter. `test_chat_prompt_files.py` holds that it differs nowhere else.
   *2026-12-29, version 2 of it and of `librarian_ideas_critic.md` (#360):* three sentences, the same in both. The charter
-  adds "A reader with a reading history who asks for their next book and says no more is not vague: look first." In
-  the first look of the Critic's step the Librarian answered "What would you recommend?" from a reader with a history
-  with a question about mood and genre (`docs/purpose.md`: it recommends). The Librarian is not told whether a reader
-  has a history, so a new reader may still get a question. And a refusal goes into `avoid` of "this 'find_books' call
-  and every later one, also when said with the request", in the charter and in the feedback rules: both said "every
-  later" call, and the Librarian passed no `avoid` for "I need a break from war books". One run each; the two looks
-  without the Critic searched and passed `avoid`. `librarian.md`, which production reads, is unchanged.
+  adds "A reader who asks for their next book and says no more is not vague: look first; 'find_books' reads their
+  history." In the first look of the Critic's step the Librarian answered "What would you recommend?" from a reader with
+  a history with a question about mood and genre (`docs/purpose.md`: it recommends). And a refusal goes into `avoid` of
+  "this 'find_books' call and every later one, also when said with the request", in the charter and in the feedback
+  rules: both said "every later" call, and the Librarian passed no `avoid` for "I need a break from war books". One run
+  each; the two looks without the Critic searched and passed `avoid`. `librarian.md`, which production reads, is
+  unchanged.
+- **A refusal wins over a wish for the same name (2026-12-29, #360, PR #388).** In that look the Analyst wrote "non-war
+  books" among the wishes while war was refused, the wish was read as needing war, and no book of ours could be a good
+  match (0, 0, 0). `phrases._without_refused_names`: a name that the search refuses is never what a good match must
+  have; the wish's other names still count. The contradiction is still told in `unsettled`, and a refusal that the
+  Librarian takes back after the note is gone from `avoid` before the search reads it. The readings of "non-" and
+  "away from" are the second line (bugs.md, same date).
 - **Off, nothing changes:** the declarations, prompt hashes and golden turns of every agent are the pinned ones.
 - **With the other switches:** `CHAT_SERIES_ORDER` and `CHAT_AGENT_BRIEF` work as before; for the brief `find_books`
   notes itself what it looked for, left out and found. `CHAT_READER_PROFILE` changes only today's Analyst, whom

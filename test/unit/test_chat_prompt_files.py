@@ -368,8 +368,8 @@ IDEAS_VERSION_2_CHANGES = [
     ),
     (
         "Keep them short and purposeful.",
-        "Keep them short and purposeful. A reader with a reading history who asks for their next book and says no"
-        " more is not vague: look first.",
+        "Keep them short and purposeful. A reader who asks for their next book and says no more is not vague: look"
+        " first; 'find_books' reads their history.",
     ),
 ]
 
