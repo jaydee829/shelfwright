@@ -191,6 +191,8 @@ def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
         "CHAT_SERIES_ORDER",
         "CHAT_IDEAS",
         "ANALYST_IDEAS_MODEL",
+        "CHAT_CYCLE_CRITIC",
+        "CRITIC_IDEAS_MODEL",
     ):
         assert name in suite.AMBIENT_SETTINGS
         assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET

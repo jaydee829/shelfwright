@@ -59,6 +59,9 @@ READER_PROFILE_SWITCH = "CHAT_READER_PROFILE"
 GENRE_SEARCH_SWITCH = "CHAT_GENRE_SEARCH"
 SERIES_ORDER_SWITCH = "CHAT_SERIES_ORDER"
 IDEAS_SWITCH = "CHAT_IDEAS"
+# The Critic as a fixed step of the search (agents/switches.CYCLE_CRITIC_SETTING, GH #360, ADR-130). Known so that a
+# run with it set around it is refused or recorded; the eval does not measure that step yet.
+CYCLE_CRITIC_SWITCH = "CHAT_CYCLE_CRITIC"
 CHAT_SWITCHES: tuple[str, ...] = (
     "CHAT_CRITIC_VERDICT",
     "CHAT_EXPLORER_LIST",
@@ -67,10 +70,13 @@ CHAT_SWITCHES: tuple[str, ...] = (
     GENRE_SEARCH_SWITCH,
     SERIES_ORDER_SWITCH,
     IDEAS_SWITCH,
+    CYCLE_CRITIC_SWITCH,
 )
 # The model that thinks up the ideas (ideas/analyst.MODELS). ``models.analyst`` names the Analyst of
 # today's chat, which nobody calls with CHAT_IDEAS on.
 IDEAS_MODEL_SETTING = "ANALYST_IDEAS_MODEL"
+# The Critic's model (ideas/critic.MODELS), refused when set around a run like the switches.
+CRITIC_MODEL_SETTING = "CRITIC_IDEAS_MODEL"
 
 # Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike
 # results"): one recommendation turn was about 57k input tokens over 12 model calls.
@@ -201,7 +207,7 @@ def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None 
         EvalInputError: Naming each such switch, never its value.
     """
     environ = os.environ if environ is None else environ
-    named = (*CHAT_SWITCHES, IDEAS_MODEL_SETTING)
+    named = (*CHAT_SWITCHES, IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING)
     stray = [name for name in named if name in environ and name not in config.settings]
     if stray:
         raise EvalInputError(

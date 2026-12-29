@@ -145,6 +145,7 @@ def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
         "CHAT_GENRE_SEARCH",
         "CHAT_SERIES_ORDER",
         "CHAT_IDEAS",
+        "CHAT_CYCLE_CRITIC",
     }
     # A switch a run refuses when stray must also be one a configuration may set and a run records.
     assert set(CHAT_SWITCHES) <= set(suite.AMBIENT_SETTINGS)
@@ -305,6 +306,20 @@ def test_a_model_of_the_ideas_set_around_the_run_is_refused_like_a_switch() -> N
     with pytest.raises(EvalInputError, match="ANALYST_IDEAS_MODEL is set in the environment") as raised:
         refuse_stray_switches(_config(), {"ANALYST_IDEAS_MODEL": "stray-value-913"})
     assert "stray-value-913" not in str(raised.value)
+
+
+def test_the_critics_switch_and_model_set_around_the_run_are_refused_and_recorded() -> None:
+    """The Critic's fixed step is on main (#370, ADR-130). Set around a run, it would change the run unrecorded."""
+    from agentic_librarian.agents import switches
+    from agentic_librarian.evals.config import CHAT_SWITCHES, KNOWN_SETTINGS, refuse_stray_switches
+    from agentic_librarian.evals.constants import AMBIENT_SETTINGS
+    from agentic_librarian.ideas import critic
+
+    assert switches.CYCLE_CRITIC_SETTING in CHAT_SWITCHES and critic.MODELS["gemini"][0] in AMBIENT_SETTINGS
+    assert {switches.CYCLE_CRITIC_SETTING, critic.MODELS["gemini"][0]} <= KNOWN_SETTINGS
+    for name in (switches.CYCLE_CRITIC_SETTING, critic.MODELS["gemini"][0]):
+        with pytest.raises(EvalInputError, match=f"{name} is set in the environment"):
+            refuse_stray_switches(_config(), {name: "on"})
 
 
 def test_a_search_by_ideas_is_estimated_with_the_calls_behind_it_and_two_searches_for_each_web_request() -> None:

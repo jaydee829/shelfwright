@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.constants import REAL_READERS
-from agentic_librarian.evals.idea_searches import IdeaSearch, idea_searches, says
+from agentic_librarian.evals.idea_searches import IdeaSearch, denies, idea_searches, says
 from agentic_librarian.evals.records import CaseRecord, StepRecord
 
 # The parts of a search in the order they run (ideas/cycle.py). "whole" is the search from call to answer.
@@ -216,6 +216,47 @@ def _pages_to_read(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> 
     return lines
 
 
+def _denials_to_read(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> list[str]:
+    """One line for each shown book whose description, or web pages, name a refused word that the rule reads as denied.
+    On either side: no denial passes in silence, since a rule that reads words can take a telling for one."""
+    lines: list[str] = []
+    hidden = 0
+    for record in records:
+        case = cases.get(record.case_id)
+        for step, scripted in zip(record.steps, case.steps if case else (), strict=False):
+            spec = scripted.expect.picks if scripted.expect else None
+            if spec is None or not spec.must_not_tell_of:
+                continue
+            pages = {str(r.get("work_id")): str(r.get("pages_say") or "") for s in idea_searches(step) for r in s.books}
+            for pick in step.picks:
+                for text in (pick.description or "", pages.get(pick.work_id, "")):
+                    text = " ".join(text.split())
+                    denied = list(denies(spec.must_not_tell_of, text))
+                    if not denied:
+                        continue
+                    if record.reader in REAL_READERS:
+                        hidden += 1
+                        continue
+                    words = ", ".join(map(repr, denied))
+                    lines.append(f'- {record.case_id}, step {step.index}, {pick.title}: {words} in "{text}"')
+    if hidden:
+        lines.append(f"- {hidden} book{'' if hidden == 1 else 's'} of a real reader's case, not named here")
+    return lines
+
+
+def _denials_section(records: list[CaseRecord], cases: Mapping[str, Case]) -> list[str]:
+    to_read = _denials_to_read(records, cases)
+    if not to_read:
+        return []
+    return [
+        "",
+        "Shown books whose description denies what the reader refuses, as the rule reads it. Read each one: a denial"
+        " the rule takes wrongly would pass a book that has it:",
+        "",
+        *to_read,
+    ]
+
+
 def ideas_markdown(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> list[str]:
     """The section of the run report about the searches for books; empty when there was none.
 
@@ -226,7 +267,8 @@ def ideas_markdown(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> 
     records = list(records)
     t = search_totals(records)
     if not t.turns:
-        return []
+        denials = _denials_section(records, cases)
+        return ["", "## Words for a person to read", *denials] if denials else []
     ideas = t.ideas.total()
     rows = [
         ("Turns with a search / searches", f"{t.turns} / {t.searches}"),
@@ -293,7 +335,7 @@ def ideas_markdown(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> 
             "",
             *to_read,
         ]
-    return lines
+    return lines + _denials_section(records, cases)
 
 
 __all__ = ["SearchTotals", "ideas_markdown", "search_totals"]

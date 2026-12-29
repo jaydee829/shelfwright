@@ -7,6 +7,7 @@ made-up world of ``find_books_harness.py``.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -14,7 +15,7 @@ import pytest
 
 from agentic_librarian.evals import helper_calls, scorers
 from agentic_librarian.evals.cases import Case
-from agentic_librarian.evals.idea_searches import IdeaSearch, idea_searches, says
+from agentic_librarian.evals.idea_searches import IdeaSearch, denies, idea_searches, says
 from agentic_librarian.evals.ideas_report import ideas_markdown, search_totals
 from agentic_librarian.evals.records import CaseRecord, ModelCall, ToolCall
 from test.unit.find_books_harness import SOURCE, THREE, FindBooks, World, garden, log_lines, siege, vault, web_book
@@ -307,6 +308,27 @@ def test_a_presented_books_own_text_is_read_and_a_book_without_one_is_not_a_pass
     assert scorers.no_refused_in_text(record(bare), limits).value is None
 
 
+def test_a_description_that_denies_what_the_reader_refuses_is_listed_to_be_read() -> None:
+    """The rule reads words, so no denial may pass in silence (review of PR #367). On either side of a comparison."""
+    said = "A tense heist without a love story."
+    done = record(step(1, picks=(pick("a", description=said), pick("b", 1, description="A heist."))))
+    limits = refusing(say("answer"))
+
+    text = "\n".join(ideas_markdown([done], {done.case_id: limits}))
+
+    assert "Shown books whose description denies what the reader refuses" in text
+    assert f"- {done.case_id}, step 1, Title a: 'love story' in \"{said}\"" in text and "Title b" not in text
+    real = replace(done, reader="reader_a")
+    hidden = "\n".join(ideas_markdown([real], {done.case_id: limits.model_copy(update={"reader": "reader_a"})}))
+    assert "Title a" not in hidden and "1 book of a real reader's case" in hidden
+    # Also beside a search for books, and for what the web's pages deny.
+    ran = search(books=(handed("a", web=True, pages_say="Not a love story."),))
+    searched = record(step(1, tool_calls=(ran,), picks=(pick("a", description="A heist."),)))
+    beside = "\n".join(ideas_markdown([searched], {done.case_id: limits}))
+    assert "## What the searches for books did" in beside
+    assert "Title a: 'love story' in \"Not a love story.\"" in beside.split("description denies")[1]
+
+
 def test_what_the_web_says_of_a_shown_book_is_listed_to_be_read() -> None:
     """The words may deny it in a way that no pattern reads, so a person decides."""
     said = "Reviewers call it a love story with guns."
@@ -319,7 +341,8 @@ def test_what_the_web_says_of_a_shown_book_is_listed_to_be_read() -> None:
     text = "\n".join(ideas_markdown([done], {done.case_id: limits}))
 
     assert "Shown books whose web pages may tell of what the reader refuses" in text
-    assert f"- {done.case_id}, step 1, Title a: 'love story' in \"{said}\"" in text and "Title b" not in text
+    pages = text[text.index("web pages may tell of") :].split("description denies")[0]
+    assert f"- {done.case_id}, step 1, Title a: 'love story' in \"{said}\"" in pages and "Title b" not in pages
     not_shown = record(step(1, tool_calls=(ran,), picks=(pick("b"),)))
     assert "may tell of" not in "\n".join(ideas_markdown([not_shown], {done.case_id: limits}))
     real = replace(done, reader="reader_a")
@@ -357,11 +380,28 @@ def test_what_the_web_says_of_a_shown_book_is_listed_to_be_read() -> None:
         ("She never expected a gory end.", ["gory"]),
         ("A little gory in places, and not without gore.", ["gory", "gore"]),
         ("He can't look away from the gore.", ["gore"]),
+        # Told, though a word of denial stands near (review of PR #367): it does not govern the refused word.
+        ("You won't sleep after this gory tale.", ["gory"]),
+        ("Not for the squeamish, gory and relentless.", ["gory"]),
+        ("Nothing prepares you for the gore.", ["gore"]),
+        ("No detail of the gore is spared.", ["gore"]),
+        ("There is no escape from the gore of the arena.", ["gore"]),
+        ("Without warning, it turns gruesome.", ["gruesome"]),
+        ("Less a mystery than a gory thriller.", ["gory"]),
+        ("Hardly a page goes by without gore.", ["gore"]),
+        # Denials that must keep reading so.
+        ("Contains neither gore nor gruesome scenes.", []),
+        ("Nothing gory happens on the page.", []),
+        ("Free from gore.", []),
+        ("Gory? Not at all: no gore whatsoever.", ["gory"]),
         ("", []),
     ],
 )
 def test_words_count_whole_and_a_denied_one_does_not(text, told) -> None:
     assert list(says(["gory", "gore", "gruesome"], text)) == told
+    # Whatever is not told and stands in the text was denied, and is said, so that a person can read it.
+    named = {p for p in ("gory", "gore", "gruesome") if re.search(rf"(?<!\w){p}(?!\w)", text, re.IGNORECASE)}
+    assert set(denies(["gory", "gore", "gruesome"], text)) == named - set(told)
 
 
 # --- a refusal that the reader takes back --------------------------------------------------------------------------------

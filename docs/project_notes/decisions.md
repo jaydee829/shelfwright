@@ -9374,6 +9374,15 @@ the wishes. Three of these read worse before the review of PR #367.
 - A made-up limit in other words fails (`"gor"` does not find "no bloodshed").
 - A reason can give away which side a set is from ("new to us"). Nothing rewrites what the Librarian said.
 - `refused_books_taken_out` trusts the words listed in a case (`must_not_tell_of`).
+- **A denial counts only where it governs the refused word** (a word of denial right before it, or with only words like
+  "any" or "feature" between). Every hit it reads as denied is listed in the report for a person, on both sides, so no
+  denial passes in silence (found in the second review: "no escape from the gore" read as clean).
+- `right_year_asked` passes a search whose three web requests were all made and all failed: it judges whether the web
+  was asked under the right year, not whether it answered. The search section counts the failed requests.
+- The test harness gives two ideas of one kind the same trope names; the matching by sentence keeps them apart, but the
+  harness does not prove more than that.
+- `no_unasked_exclusions` fails a refusal that the Analyst read into a request that has none. Read the rationale: it says
+  whose each refusal was, and an Analyst that reads one into "surprise me" is a fault of the Analyst, not of code.
 - Executed: the unit tests of the files touched, whole searches over a made-up world with the recorder in place, two whole
   turns through the framework with scripted models, the page in a browser with invented books, and the
   deliberate faults named in the pull request. CI only: the usage row on a real flush

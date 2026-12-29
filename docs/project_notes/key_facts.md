@@ -1388,10 +1388,15 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   compose host, one at a time. Each starred one is paid and needs the owner's go-ahead.
   1. `cases check`, `git status --short` (must print nothing), `git rev-parse --short HEAD`: every run below starts from that
      one clean commit. No switch of the chat is in the environment or `.env`.
-  2. \* **The first look, $0.67** (about $0.56 at December's costs): `run --config evals/configs/ideas.toml --cases ideas_look
-     --repeats 1 --comparison ideas-look-1 --template eval_base_20261229`. Four cases, six messages: an open request, a
-     stretch, and two with a limit that is not said again. It is a run of its own and counts for no side, because the
-     comparison is over other cases.
+  2. \* **The first look, estimated at $0.67** (about $0.56 at December's costs). **$0.67 is an estimate, not a limit.** The
+     only hard stop is a configuration's `max_usd`, checked against the measured spend between cases; for `ideas.toml`
+     that is $10. If every turn searched twice, the look would cost about $1.20. For a firm cap of $1.20, run it from a
+     copy outside the repository (a copy inside it would make the tree dirty):
+     `cp evals/configs/ideas.toml ~/.shelfwright-eval/ideas-look.toml`, then change its line `max_usd = 10.0` to
+     `max_usd = 1.2`, then `run --config ~/.shelfwright-eval/ideas-look.toml --cases ideas_look --repeats 1 --comparison
+     ideas-look-1 --template eval_base_20261229`. The case under way when the cap is passed still finishes. Four cases, six
+     messages: an open request, a stretch, and two with a limit that is not said again. It is a run of its own and
+     counts for no side, because the comparison is over other cases.
   3. `report <run id>`, and read all six conversations in MLflow. **Go on when:**
      - `find_books` was called in every recommending step, and no search fell back on today's;
      - the measured cost is not far above the estimate, and "charged at an assumed cost" is absent or small;
@@ -1446,6 +1451,8 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 - **Cost and time will read worse; that is known.** What to weigh is the line under the table. A percentage of cost is no
   mark: with one setup on both sides it rose by more than 5% in 35 of 100 resampled comparisons.
 - ADR-127 has the table of what each row can never show.
+- **The eval does not measure the Critic step yet** (`CHAT_CYCLE_CRITIC`, ADR-130): it only refuses the switch and
+  `CRITIC_IDEAS_MODEL` when set around a run, and records them as `env.*`. Its measures and a configuration are the follow-up.
 
 
 ## Security Guidelines

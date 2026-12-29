@@ -156,43 +156,135 @@ def idea_searches(step: StepRecord) -> list[IdeaSearch]:
 
 # Where a denial ends: "a slow start, but gory", "it is not long, a gory little book".
 _NEW_CLAUSE = re.compile(
-    r"[.;:!?\u2014]|\s-\s|,\s(?=(?:an?|the|it|this|that|his|her|their|with)\b)"
+    r"[.;:!?\u2014]|\s-\s|,\s(?=(?:an?|the|it|this|that|his|her|their|with|she|he|they|we|you|i)\b)"
     r"|\b(?:but|yet|however|although|though)\b",
     re.IGNORECASE,
 )
-# A phrase within five words of one of these, in one clause, is denied and not told: "a thriller without a romance",
-# "does not feature any graphic gore". Not "not only", "no one", "a little gory", nor what somebody did not expect.
-_DENIED = re.compile(
-    r"""(?:
-        \b(?:no(?!\s+(?:one|doubt|wonder|ordinary|mere|longer)\b)|(?<!not\s)without|nothing|neither|nor|none
-          |lack(?:s|ing)?|avoid(?:s|ed|ing)?|eschew(?:s|ed|ing)?|devoid\s+of|(?:free|clear)\s+(?:of|from)
-          |(?:light|short|low)\s+on|(?<!\ba\s)little|minimal|hardly|barely|scarcely|rather\s+than|instead\s+of|less
-          |(?:decades|years|centuries|generations|long)\s+after)\b
-        |(?:\b(?:not(?!\s+(?:only|just|merely|simply|your|without)\b)|never)|(?<!ca)(?<!could)n['\u2019]t)\b
-          (?!\s+(?:\w+\s+)?(?:expect|plan|want|mean|intend|look|think|imagin|count|believ|dream))
-    )(?:\W+\w+){0,4}\W*$""",
+# A word of denial counts only when it governs the refused word: right before it, or with nothing between but words
+# like these ("does not feature any graphic gore", "no gore or gruesome scenes"). So "no escape from the gore", "no
+# detail of the gore", "you won't sleep after this gory tale" and "nothing prepares you for the gore" tell of it.
+_BETWEEN = frozenset(
+    [
+        "a",
+        "an",
+        "the",
+        "any",
+        "much",
+        "real",
+        "graphic",
+        "explicit",
+        "gratuitous",
+        "overt",
+        "single",
+        "such",
+        "quite",
+        "so",
+        "too",
+        "very",
+        "really",
+        "actual",
+        "more",
+        "excessive",
+        "heavy",
+        "of",
+        "about",
+        "or",
+        "nor",
+        "have",
+        "has",
+        "had",
+        "having",
+        "feature",
+        "features",
+        "featuring",
+        "contain",
+        "contains",
+        "containing",
+        "include",
+        "includes",
+        "including",
+        "involve",
+        "involves",
+        "show",
+        "shows",
+        "depict",
+        "depicts",
+        "mention",
+        "mentions",
+        "sign",
+        "hint",
+        "trace",
+        "is",
+        "are",
+        "was",
+        "be",
+        "get",
+        "gets",
+        "turn",
+        "turns",
+        "become",
+        "becomes",
+    ]
+)
+_DENIAL = re.compile(
+    r"""(?:\b(?:no|not|never|without|nothing|neither|nor|none|lack(?:s|ing)?|avoid(?:s|ed|ing)?|eschew(?:s|ed|ing)?
+          |devoid\s+of|(?:free|clear)\s+(?:of|from)|(?:light|short|low)\s+on|(?<!\ba\s)little|minimal|hardly|barely
+          |scarcely|rather\s+than|instead\s+of|less|(?:decades|years|centuries|generations|long)\s+after)
+        |\w+n['\u2019]t)$""",
     re.IGNORECASE | re.VERBOSE,
 )
+# "Hardly a page goes by without gore" tells of it: two denials cancel.
+_DOUBLE = re.compile(r"\b(?:no|not|never|hardly|scarcely|barely|rarely|seldom)\b|n['\u2019]t\b", re.IGNORECASE)
 _FREE_OF_IT = re.compile(r"\s?-?\s?free\b", re.IGNORECASE)
+
+
+def _denied(before: str, phrases: Iterable[str]) -> bool:
+    """Whether the end of a clause, up to a refused word, is a denial that governs it."""
+    allowed = _BETWEEN | {word.casefold() for phrase in phrases for word in re.findall(r"\w+", phrase)}
+    words = re.findall(r"[\w'\u2019]+", before)
+    while words:
+        if _DENIAL.search(" ".join(words[-3:])):
+            end = _DENIAL.search(" ".join(words[-3:])).group(0)
+            head = " ".join(words)[: -len(end)]
+            return not (end.lower() == "without" and _DOUBLE.search(head))
+        if words[-1].casefold() not in allowed:
+            return False
+        words.pop()
+    return False
+
+
+def _hits(phrases: Iterable[str], text: str) -> Iterator[tuple[str, bool]]:
+    """Each phrase that a text names, as whole words in any case, and whether it tells of it (or only denies it)."""
+    phrases = list(phrases)
+    line = " ".join(text.split())
+    for phrase in phrases:
+        found_any = told = False
+        for found in re.finditer(rf"(?<!\w){re.escape(phrase)}(?!\w)", line, re.IGNORECASE):
+            found_any = True
+            before = _NEW_CLAUSE.split(line[: found.start()])[-1]
+            if not _denied(before, phrases) and not _FREE_OF_IT.match(line, found.end()):
+                told = True
+                break
+        if found_any:
+            yield phrase, told
 
 
 def says(phrases: Iterable[str], text: str) -> Iterator[str]:
     """The phrases that a text tells of, as whole words in any case, leaving out those it denies.
 
-    A pattern reads words and not sense, so a denial it does not know counts as told, and the other way round. Both sides
-    of a comparison are read alike.
+    A pattern reads words and not sense: a denial it does not know counts as told, and one it takes for a denial is
+    listed for a person to read (``denies``). Both sides of a comparison are read alike.
 
     Args:
         phrases: What to look for ("love story").
         text: A book's description, or what the pages of the web say of it.
     """
-    line = " ".join(text.split())
-    for phrase in phrases:
-        for found in re.finditer(rf"(?<!\w){re.escape(phrase)}(?!\w)", line, re.IGNORECASE):
-            before = _NEW_CLAUSE.split(line[: found.start()])[-1]
-            if not _DENIED.search(before) and not _FREE_OF_IT.match(line, found.end()):
-                yield phrase
-                break
+    return (phrase for phrase, told in _hits(phrases, text) if told)
 
 
-__all__ = ["IdeaSearch", "folded", "idea_searches", "says"]
+def denies(phrases: Iterable[str], text: str) -> Iterator[str]:
+    """The phrases that a text names and, by this rule, only denies: what a person should read again."""
+    return (phrase for phrase, told in _hits(phrases, text) if not told)
+
+
+__all__ = ["IdeaSearch", "denies", "folded", "idea_searches", "says"]
