@@ -205,9 +205,9 @@ await page.locator('.history-list').screenshot({ path: `${OUT}/variant.png` })
 - **Blank page** → missing/empty `.env.local` (Firebase `getAuth()` throws). Add the dummy values above.
 - **Styles must load in the app's order** → `src/main.tsx` imports `index.css` after the components, so
   `primitives.css` wins over a component's rule of the same weight. `qc.tsx` imports it last for the same
-  reason. Until 2026-12-28 it came first there, and the rating card's approved pictures showed a look the
-  live app did not have (#334). A component that restyles a primitive needs both classes
-  (`.book-card.quick-card`).
+  reason. Until 2026-12-28 it came first there, and the pictures of the rating card showed an edge and
+  spacing the live app never had (#334; the owner chose to keep the live look). A component that means
+  to restyle a primitive needs both classes (`.book-card.quick-card`).
 - **`@import`ed CSS doesn't hot-reload** → editing `index.css` tokens or `styles/primitives.css` may
   need a hard reload (Ctrl+Shift+R); a fresh Playwright load always reflects the latest.
 - **Nav click intercepted** → use viewport width ≥ 768 (below that the nav is a fixed bottom bar).
