@@ -8838,17 +8838,21 @@ the refusal for a title alone, so such a book is refused, and the check counts t
   (`search.check_books`): names, true story or novel, series, copies, low-rated re-reads.
 - **An idea that is itself refused is not looked for** (`phrases.idea_is_refused`: its kind and story elements). The
   Analyst has not read a limit that it dropped, and the web would be asked for the very thing. If all three fall, it is
-  today's search.
+  today's search. It goes by words, so "war" also drops an idea with "Cold War Espionage". The Librarian is told, and
+  `ideas_refused` in the record counts it: the comparison will show how often it happens.
 - **A refusal and a wish for the same thing.** The reader may have changed their mind, or somebody may have misread them.
-  A refusal that the Librarian passed on is given up only when two agree: the Analyst reads the wish, and the reader's
-  OWN message names the thing in a clause without any word that refuses or compares. In every other case it is held to.
-  Either way the answer says so (`unsettled`), and a refusal held in doubt goes when the Librarian, who knows the chat,
-  leaves it out of the next search. *Why so:* a wrong "taken back" breaks a promise, and a wrong "held" costs a second
-  search. So the Analyst's word alone, or a message like "I don't mind romance", gives up nothing.
-- **What is not understood is handed on, not enforced.** "Sequels" says nothing against a first volume. "Anything but
-  horror" is a refusal of horror when the reader says it, and may be the opposite when a model writes it into the list
-  of what they do not want. So it is enforced only when those words stand in the reader's own message. (ADR-122 read it
-  as a refusal always.) From an earlier message it is only handed on.
+  The Librarian knows the chat, so it is told (`unsettled`) and has the last word in its second search: a refusal that
+  it passes on again stands, and one that it leaves out is gone, whatever the Analyst reads. Until then the refusal
+  holds. It is given up at once in one case: the Librarian passed it on, a wish of the Analyst's is that very thing AND
+  NO MORE, and the reader's OWN message has the word in a clause without any word that refuses or compares. *Why so:* a
+  wrong "taken back" breaks a promise, and a wrong "held" costs a second search. "The Dark Ages", "a horror writer" and
+  "a historical fantasy" only contain the word, so they give up nothing. *What is left:* if the Analyst itself shortens
+  "about a horror writer" to "horror", horror is given up, and the Librarian is told.
+- **"Anything but horror" is a refusal of horror,** whoever wrote it, and the models get it as "horror": read in a list
+  of what somebody does not want, the whole phrase can be taken for the opposite. With a wish for horror beside it, it
+  is in doubt like any other.
+- **What is not understood is handed on, not enforced.** "Sequels" says nothing against a first volume, and "nothing but
+  horror" in a list of refusals means a wish.
 - A new book's own names are read as well as the catalog's (`own_names_show_what_is_refused`): it can bring
   "Paranormal Romance" into a catalog that did not know the name.
 
@@ -8860,8 +8864,9 @@ the refusal for a title alone, so such a book is refused, and the check counts t
   exists", what the reader asked for and refuses, and the books offered before. **Not the reader's message:** a model
   that searches puts what it is told into search queries. But the Librarian's `avoid` entries go there word for word,
   so it is told to pass the thing alone, never the reason or a person. Nothing in code checks that.
-- **Nothing is asked with less than three seconds left** of the whole search (`Limits.worth_asking`): neither a model nor
-  the web, nor a second search of the turn.
+- **No request to a model or the web begins with less than three seconds left:** not a first one, by what is left of the
+  whole search (`Limits.worth_asking`), nor the second try after a failure, by what is left of its own limit. No second
+  search of the turn begins then either. The book sources have no such rule: they are asked as long as any time is left.
 - It is a new instruction. Today's Explorer keeps its own.
 
 **Decision: the look-up** (`ideas/finds.py`)
@@ -8884,7 +8889,9 @@ the refusal for a title alone, so such a book is refused, and the check counts t
 - **Within an idea (the owner, 2026-12-28, PR #364):** for a close idea our best good match first and the web's find
   second; for the stretch the web's find first and our best second; then the rest of ours. Until the Critic is a fixed
   step (#360) and can rank both. It is one function, `reply._in_order`.
-- **Every find that was looked up and may be offered is in the answer.** The reserve grows for it. The first version put
+- **The find that is kept for an idea is in the answer,** once, with what its pages say, also when it is a good match of
+  ours for this idea or another. The reserve grows for it. (Not kept: what came too late, and what the first search of
+  the turn gave.) The first version put
   it behind all of ours and cut the list at three in reserve. Lost without a word, of the three finds of a search that
   was asked for three books:
 
@@ -8898,7 +8905,7 @@ the refusal for a title alone, so such a book is refused, and the check counts t
   book. When the reader asks for re-reads they come first, without a limit, from two years on.
 - **Three books in reserve,** and more for the web's finds, because until the Critic is a fixed step the Librarian has
   to take a book out that has what the reader refuses, or that the presenting tool turns down.
-- The two lists stand in the answer word for word, each entry with how much of it our tags could tell, beside the
+- The two lists stand in the answer word for word (but "horror" for "anything but horror"), each entry with how much of it our tags could tell, beside the
   reader's message. An entry's `refused` is not told: it stands on "nothing but romance" as well.
 
 **Decision: time.** One limit for a search, a share for each part, and what is late is left out and said.
@@ -8906,7 +8913,7 @@ the refusal for a title alone, so such a book is refused, and the check counts t
 | Part | Limit (s) | Why |
 |---|---|---|
 | The names of the catalog and the profile | 3 | A cold start waits 2 s for the names |
-| The ideas | 7 | 1.8 s in the trial, 2.3 at most; room for a second try |
+| The ideas | 7 | 1.8 s in the trial, 2.3 at most; room for a second try when the first fails within 3.5 s |
 | The catalog, beside the web | 8 | Under half a second as a rule |
 | The web, for each idea side by side | 8 | 1.9 s for today's Explorer; the design's ten would leave the look-up too little |
 | The look-ups, for each idea side by side | 7 | 3.4 s for one; one in ten over 5.6 |
@@ -8989,9 +8996,14 @@ sources gave a new book; seconds per part; what was late or failed. No title and
   as a book of its own, as everywhere else.
 - **Hardcover allows 60 requests a minute, 10 at once, on one key that the imports share** (its documentation, not
   measured). One search may use up such a burst, and two at the same moment do. A refused request is tried again after
-  0, 2 and 4 seconds, which nearly fills the 7. Now a try that could not begin in time is not made, no try is given
-  longer than the reader waits, and imports are untouched. The refusals show in the record as late look-ups or new books
-  without genres. Nothing paces the look-ups.
+  0, 2 and 4 seconds, which nearly fills the 7. Now a try that could not begin in time is not made, and no try of a
+  look-up by title is given longer than the reader waits. An import, for which nobody waits, still makes every try. But
+  it shares the 60 a minute, so beside a search its requests can be refused more often. The refusals show in the record
+  as late look-ups or new books without genres. Nothing paces the look-ups.
+- **Open Library's pace and pause are one for the whole process.** So look-ups and an import take turns, and a request
+  whose turn is more than two seconds away is skipped. When Open Library fails during a look-up, it is paused for 30
+  seconds for everybody, as for any other caller. A look-up whose time is up no longer pauses it: that is
+  `SourceSkippedError` (`scouts/errors.py`) and no outage. No other source has a pause.
 - **A write that has begun when the time runs out is finished.** That book is in the catalog and is not offered.
 - **Up to five sessions at once for one search** (the catalog, three look-ups, a usage row), of the seven connections an
   instance has. Two or three searches at one moment wait for each other, and a part can be late for it.
@@ -9002,7 +9014,8 @@ sources gave a new book; seconds per part; what was late or failed. No title and
   trace, and a run's measured cost would miss them; `chat_prompt_versions()` does not list the three new texts;
   `tools_expected` looks for a catalog search.
 - **Executed locally:** whole searches over a made-up world, whole turns on ADK with scripted models, the call through
-  Google's library with a fake connection, 92 deliberate faults in two rounds (twelve went unnoticed at first: eleven have a test now, and
-  one changes nothing, because a second check does the same). The statement for the copies ran read-only on the
+  Google's library with a fake connection, 118 deliberate faults in three rounds (eighteen went unnoticed at first: fourteen have a test
+  now, three showed code that nothing needed and that is gone, and one changes nothing, because a second check does the
+  same). The statement for the copies ran read-only on the
   local catalog. **CI only:** the search on Postgres (`test_find_books_db.py`, `test_ideas_search_db.py`). No model, no
   embedding and no web request was made.
