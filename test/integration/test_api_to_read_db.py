@@ -141,6 +141,7 @@ def test_get_splits_reading_and_saved_and_serializes_every_field(client, manager
         "id": pitched_id,
         "work_id": str(pitched),
         "title": "Pitched",
+        "series": [],
         "authors": ["A. Author"],
         "genres": ["Fantasy", "Mystery"],
         "source": "chat",

@@ -219,10 +219,10 @@ _TRUE_KINDS = _word_set("autobiography biography essay journalism memoir nonfict
 _SERIES = frozenset(words("series trilogy"))
 _THINGS = r"(?:\s+(?:other|books?|novels?|kinds?|genres?|stor(?:y|ies)|of))*\s+"
 _BUT = r"(?:but|except(?:ing)?|other than|apart from|besides)\b"
-# "Anything but thrillers". A reader who says so refuses thrillers. A model that writes it into a list of what they do
-# NOT want may mean that they want nothing else.
-_ANY_BUT = re.compile(rf"^\W*(?:any|every|all)\w*{_THINGS}{_BUT}")
-_ALL_BUT = re.compile(rf"^\W*(?:any|every|all|no|none)\w*{_THINGS}(?:{_BUT}|(?:unless|without)\b)")
+# "Anything but thrillers" refuses thrillers.
+_ANY_BUT = re.compile(rf"^\W*(?:any|every|all)\w*{_THINGS}{_BUT}\s*", re.IGNORECASE)
+# "Nothing but thrillers", "no books without a thriller": whoever writes that into a list of refusals means a wish.
+_WISH = re.compile(rf"^\W*(?:no\w*{_THINGS}{_BUT}|(?:any|every|all|no)\w*{_THINGS}(?:unless|without)\b)", re.IGNORECASE)
 
 
 class ToCheck(NamedTuple):
@@ -360,8 +360,8 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
             entry.wish(text, dictionary)
     for said in filter(str.strip, avoid):
         entries.append(_Entry(said, refused=True))
-        if not _ALL_BUT.search(said.lower()):
-            entries[-1].refuse(said.lower(), dictionary)
+        if not _WISH.search(said):
+            entries[-1].refuse(plain_refusal(said).lower(), dictionary)
 
     truth = {entry.true_story for entry in entries} - {None}
     for entry in entries if len(truth) > 1 else ():
@@ -408,24 +408,16 @@ def refusals_missing(limits: Iterable[str], asked_for: Sequence[str], avoid: Seq
 
 def refused_thing(entry: str) -> frozenset[str]:
     """What an entry of a list of refusals refuses, to be compared with others: its words without a "no" before
-    them. The letters of the whole, when no word says anything ("fiction") or it is not read ("anything but")."""
-    text = entry.lower()
-    if _ALL_BUT.search(text):
-        return frozenset({fold(text)})
-    thing = _STARTS_WITH_NO.sub(" ", text)
+    them. The letters of the whole, when no word says anything ("fiction"). "Nothing but horror" keeps its "but", and
+    so is not "horror"."""
+    thing = _STARTS_WITH_NO.sub(" ", entry.lower())
     return frozenset(words(thing)) or frozenset({fold(thing)})
 
 
-def in_the_readers_words(avoid: Iterable[str], message: str) -> list[str]:
-    """The refusals, where "anything but horror" is "horror" if the reader's own message says it so. From a model alone
-    it may mean the opposite, and stays as it is: handed on, and not enforced."""
-
-    def read(entry: str) -> str:
-        found = _ANY_BUT.search(entry.lower())
-        said_so = found and fold(entry) in fold(message)
-        return entry[found.end() :].strip(" .!") or entry if said_so else entry
-
-    return [read(entry) for entry in avoid]
+def plain_refusal(entry: str) -> str:
+    """ "Horror" for "anything but horror", which a model that reads it in a list of refusals can take for the
+    opposite. Every other entry as it is."""
+    return _ANY_BUT.sub("", entry)
 
 
 def plain_refusals(asked_for: Iterable[str]) -> list[str]:
@@ -434,16 +426,16 @@ def plain_refusals(asked_for: Iterable[str]) -> list[str]:
     found = []
     for entry in asked_for:
         _before, _no, rest = _STARTS_WITH_NO.sub("\0", entry.lower()).partition("\0")
-        if rest.strip() and not _ALL_BUT.search(entry.lower()) and not re.search(r"[,;]|\b(?:and|but)\b", rest):
+        if rest.strip() and not _WISH.search(entry) and not re.search(r"[,;]|\b(?:and|but)\b", rest):
             found.append(entry)
     return found
 
 
-def wanted_and_refused(asked_for: Iterable[str], avoid: Iterable[str]) -> list[str]:
-    """The refusals that name what a wish names: the reader has changed their mind, or one of the two lists is wrong.
-    "No explicit romance" beside a wish for romance is neither."""
+def wishes_naming(refusal: str, asked_for: Iterable[str]) -> list[frozenset[str]]:
+    """The wishes, as words, that name the thing a refusal names. One that says more ("a horror writer") may mean
+    something else by it. "No explicit romance" beside a wish for romance is not named."""
     wishes = [frozenset(words(entry)) for entry in asked_for if not _refuses_or_compares(entry)]
-    return [entry for entry in avoid if any(refused_thing(entry) <= wish for wish in wishes)]
+    return [wish for wish in wishes if refused_thing(refusal) <= wish]
 
 
 def plainly_asks_for(message: str, refusal: str) -> bool:

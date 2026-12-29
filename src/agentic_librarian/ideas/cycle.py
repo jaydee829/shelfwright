@@ -59,13 +59,13 @@ from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
 from agentic_librarian.ideas.phrases import (
     ToCheck,
     idea_is_refused,
-    in_the_readers_words,
+    plain_refusal,
     plain_refusals,
     plainly_asks_for,
     read_request,
     refusals_missing,
     refused_thing,
-    wanted_and_refused,
+    wishes_naming,
 )
 from agentic_librarian.ideas.record import Record, publish
 from agentic_librarian.ideas.reply import IN_RESERVE, ForIdea, Pick
@@ -100,7 +100,7 @@ class Limits:
             5.6 s, so a second is tried only after a quick no (a book the reader has read).
         turn: All searches of a turn together, so that a second one after a slow first is a short one.
         worth_asking: No model and no web search is asked with less than this left of the whole: it would be paid
-            for, and its answer would come too late.
+            for, and its answer would come too late. (`gemini_helper` holds a second try to as much.)
     """
 
     whole: float = 25.0
@@ -141,7 +141,7 @@ def find_books(
     """
     user_id = get_required_user_id()  # before try: an unset context must raise, not soft-fail (ADR-048)
     state = turn_context.search_state() or TurnState()
-    limits = _texts(avoid)
+    limits = list(map(plain_refusal, _texts(avoid)))
     begun = state.begin(limits)
     if begun is None:
         return {"books": [], "missing": [f"Nothing was searched: {MAX_CALLS} searches in one reply is the most."]}
@@ -214,12 +214,11 @@ class _Search:
         brainstorm = self._think_up_ideas(names, profile)
         if brainstorm is None:
             message = turn_context.get_reader_message() or ""
-            limits = in_the_readers_words(self.limits, message)
-            for limit in limits:
-                if plainly_asks_for(message, limit):  # with nobody to read the message, code alone gives up nothing
-                    self._hold_in_doubt(limit)
+            for limit in self.limits:
+                if refused_thing(limit) not in self.state.in_doubt() and plainly_asks_for(message, limit):
+                    self._hold_in_doubt(limit)  # with nobody to read the message, code alone gives up nothing
             return self._without_ideas(
-                without_ideas(avoid=limits),
+                without_ideas(avoid=self.limits),
                 names,
                 "No ideas could be thought up: these books come from a plain search of our catalog, and the web was"
                 " not asked.",
@@ -295,28 +294,34 @@ class _Search:
         after it goes by, and it can drop a refusal that was made earlier in the chat.
 
         **When a wish names what a refusal names,** the reader may have changed their mind, or somebody may have
-        misread them. A refusal is a promise, and the reader's newest word counts more. So a refusal that the Librarian
-        passed on, from earlier in the chat as a rule, is given up when the Analyst reads the wish AND the reader's OWN
-        message names the thing plainly, without a word of refusal beside it (`phrases.plainly_asks_for`). The Analyst
-        may list it as refused too: it was told the Librarian's list. In every other case the refusal is held to: also
-        one that the Analyst alone reads, out of this very message. Either way the Librarian is told.
+        misread them. The Librarian, who knows the chat, is told, and has the last word: what it passes on after that
+        stands, and what it leaves out is gone, whatever the Analyst reads. Until then the refusal is held to. Only one
+        that the Librarian passed on, from earlier in the chat as a rule, is given up at once, when a wish names that
+        thing and no more AND the reader's OWN message asks for it plainly (`phrases.plainly_asks_for`).
         """
-        put_back = refusals_missing(self.limits, answer.asked_for, answer.avoid)
-        avoid = list(dict.fromkeys(in_the_readers_words([*answer.avoid, *put_back], message)))
-        passed_on = set(map(refused_thing, self.limits))
-        for limit in wanted_and_refused(answer.asked_for, avoid):
-            if refused_thing(limit) in passed_on and plainly_asks_for(message, limit):
-                avoid.remove(limit)
-                self.state.take_back(limit)
+        passed_on, decided = set(map(refused_thing, self.limits)), self.state.in_doubt()
+        gone = decided - passed_on
+        read = [limit for limit in map(plain_refusal, answer.avoid) if refused_thing(limit) not in gone]
+        asked_for = [said for said in answer.asked_for if refused_thing(said) not in gone or not plain_refusals([said])]
+        put_back = refusals_missing(self.limits, asked_for, read)
+        avoid = []
+        for limit in dict.fromkeys([*read, *put_back]):
+            thing = refused_thing(limit)
+            wishes = [] if thing in decided else wishes_naming(limit, asked_for)
+            if thing in passed_on and thing in wishes and plainly_asks_for(message, limit):
+                self.state.doubt(limit)
                 self.unsettled.append(
                     f'"{limit}" was in avoid, and the reader asks for it in this message: no book was left out for it.'
+                    " If they still refuse it, pass it on again."
                 )
             else:
-                self._hold_in_doubt(limit)
+                avoid.append(limit)
+                if wishes:
+                    self._hold_in_doubt(limit)
         self.record.request["refusals_put_back"] = len(put_back)
         self.record.request["unsettled"] = len(self.unsettled)
-        self.state.hold_to([*avoid, *plain_refusals(answer.asked_for)])
-        return answer.model_copy(update={"avoid": avoid})
+        self.state.hold_to([*avoid, *plain_refusals(asked_for)])
+        return answer.model_copy(update={"asked_for": asked_for, "avoid": avoid})
 
     def _hold_in_doubt(self, limit: str) -> None:
         """Hold to a refusal that the reader may have taken back, and tell the Librarian, who knows the chat. If it

@@ -582,7 +582,7 @@ This file tracks important project configuration, constants, and environment det
   (each entry carries the exact line). Rows with no work are never deleted (only a merge
   deletes a row). A book's label and Hardcover's series for it that differ only by a
   trailing Duet/Duology/Trilogy/Quartet/Saga/Series at an EQUAL position agree
-  (`compare.find_disputes`); nothing else uses that rule.
+  (`compare.find_disputes`). The screen's title uses the same rule (`series/display.py`), and nothing else does.
 
 ### The reader's place, and later volumes refused as picks (ADR-118, 2026-12-28)
 - **Switch**: `CHAT_SERIES_ORDER=on` (`switches.series_order_on()`), read when the agents are built. Off by
@@ -600,6 +600,20 @@ This file tracks important project configuration, constants, and environment det
 - **Rules to keep**: ask `place.py` whether a book is ahead, never work it out again; reads count by work id
   and series link; the rule is on picks and never reads a reason or a reply; every refusal must leave a way on
   that is not another volume; "no book linked at that place" is not "not in the catalog".
+
+### The series line on screen (ADR-125, 2026-12-28)
+- **Payloads**: every answer that names a book on a screen (`/api/history`, `/api/history/unrated`, `/api/to-read`,
+  `recommendations` in a chat) has `series`: at most two of `{name, number}`, in display order, `number` a string or
+  null. `title` is the title AS SHOWN: without its series label when the book is linked to that series at that number.
+- **Code**: `series/display.py`: `read_books_on_screen(session, {work id: stored title})`, one statement for any
+  number of books; `book_on_screen` (pure); `series_says`, `series_at` and `title_numbered` for the History search.
+  Client: `components/SeriesLine`, `lib/seriesWords`.
+- **History search**: "#2" is a place (2, or a set that holds it), not text; other words are substrings of the stored
+  title, an author or a series with its number.
+- **Rules to keep**: a new screen that names a book asks `read_books_on_screen` and draws `SeriesLine`; the client
+  chooses nothing. Agents, search and eval read the STORED title, so never put the shown one into a tool's answer.
+- **The rating card's height** (`views/RateView.css`) is measured: whoever adds a line to the card measures again
+  (`docs/frontend-visual-qc.md`, "Rating past books"). Visual test page: `qc.html?series=1`.
 
 ## Web-search fallback (ADR-084, GH #201 part 3)
 - **Off by default.** Repo Variable `WEB_FALLBACK_MODE` (`on` to enable; deploy.yml
@@ -1231,10 +1245,11 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   books, in what order and words), `turn_state.py` (two searches and three new books a turn, and what the reader
   refuses), `record.py`.
 - **The order within an idea** is the owner's (2026-12-28, PR #364) and stands in `reply._in_order` alone: close, ours
-  first and the web's second; stretch, the web's first. Whatever the web named and was looked up is always in the answer.
+  first and the web's second; stretch, the web's first. The find that is kept for an idea is always in the answer, with
+  what its pages say.
 - **What the reader refuses holds for the whole turn**, whoever read it, also in the search without ideas and for the
-  ideas themselves. It is given up only by the rule in `cycle._Search._settle`; the answer's `unsettled` says what
-  happened. A new check of a book belongs in `search.check_books`, which both searches use.
+  ideas themselves. When a wish names it too, the answer's `unsettled` says so, and what the Librarian passes on in the
+  second search decides (`cycle._Search._settle`, which also names the one case that is given up at once). A new check of a book belongs in `search.check_books`, which both searches use.
 - **The web is searched for every idea**, whatever the catalog holds (the owner, 2026-12-28, PR #359). `met` only
   decides whether the nearest books are named.
 - **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
@@ -1252,7 +1267,9 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   `ideas.analyst.MODELS` and `ideas.web.MODELS`. Its `Run` offers its own web search when `web_search` is set.
 - **Long work in a tool** (`core/background.py`): start it with `background.start`, wait with a `TimeLeft`, and ask
   `is_up()` between steps. It is up when the reader's turn is over too, which is the only way a thread learns of it.
-  Inside `within(time_left)` the book sources keep to it as well: no request without time, no late retry.
+  Inside `within(time_left)` the book sources keep to it as well: no request without time, no late retry. A request that
+  was not sent for that reason raises `SourceSkippedError`: whoever counts a source's failures must not count it, since
+  Open Library's pause is one for the whole process, imports included.
 - **Hardcover's limit** (60 requests a minute, 10 at once, one key for everything) is reached by two searches at a time.
   Look at `look_ups` in the record: late ones, or new books with 0 genres.
 - **To see what a search did**: the log line `find_books` (`jsonPayload.message`), or `shelfwright.find_books` on the

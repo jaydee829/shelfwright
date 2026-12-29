@@ -6,7 +6,9 @@ from __future__ import annotations
 
 import contextlib
 from datetime import UTC, date, datetime
+from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import pytest
@@ -395,6 +397,7 @@ def test_entry_payload_shape():
         "id": str(entry.id),
         "work_id": str(entry.work_id),
         "title": "Piranesi",
+        "series": [],
         "authors": ["Susanna Clarke"],
         "genres": ["Fantasy"],
         "source": "chat",
@@ -549,3 +552,61 @@ def test_add_a_work_that_vanishes_before_the_save_is_404_not_500(client, monkeyp
 
     assert resp.status_code == 404
     assert resp.json() == {"detail": "That book is not in the catalog."}
+
+
+# --- payload: the series, and titles without them (GH #300) ---------------------------------------
+
+
+def _listed(entries, links, hits=None):
+    """The payloads of `entries` over a mocked session, and how many statements about series it took."""
+    session = MagicMock()
+    session.execute.return_value.all.return_value = links
+    payloads = api._payloads(session, entries, {}, hits or {})
+    return payloads, session.execute.call_count
+
+
+def _in_series(work_id, name, position, main_books):
+    """One link as `series.display.links_select` returns it."""
+    return (work_id, uuid4(), name, name.lower().removeprefix("the "), [], main_books, Decimal(position), None, False)
+
+
+def _entry_titled(title, suggestion=None):
+    entry = _fake_entry(suggestion=suggestion)
+    entry.work.title = title
+    return entry
+
+
+def test_an_entry_carries_its_series_and_a_title_without_them():
+    guards, flame = _entry_titled("Guards! Guards!"), _entry_titled("Iron Flame (The Empyrean, #2)")
+    links = [
+        _in_series(guards.work_id, "Discworld", "8.00", 41),
+        _in_series(guards.work_id, "City Watch", "1.00", 8),
+        _in_series(flame.work_id, "The Empyrean", "2.00", 5),
+    ]
+
+    payloads, statements = _listed([guards, flame], links)
+
+    assert [(p["title"], p["series"]) for p in payloads] == [
+        ("Guards! Guards!", [{"name": "City Watch", "number": "1"}, {"name": "Discworld", "number": "8"}]),
+        ("Iron Flame", [{"name": "The Empyrean", "number": "2"}]),
+    ]
+    assert statements == 1
+
+
+def test_the_because_line_names_a_book_as_the_screens_do():
+    """The reader sees "Fourth Wing" in History, so the card says "Because you loved Fourth Wing". Its
+    series comes from the same statement."""
+    stored = "Fourth Wing (The Empyrean, #1)"
+    hits = _hits(title=stored)
+    (hit,) = hits.values()
+    entry = _entry_titled("Iron Flame", _pitch(None, stored))
+
+    (payload,), statements = _listed([entry], [_in_series(hit.work_id, "The Empyrean", "1", 5)], hits)
+
+    assert (payload["because_title"], payload["because_kind"]) == ("Fourth Wing", "loved")
+    assert (payload["title"], payload["series"]) == ("Iron Flame", [])
+    assert statements == 1
+
+
+def test_an_empty_list_asks_nothing_about_series():
+    assert _listed([], []) == ([], 0)

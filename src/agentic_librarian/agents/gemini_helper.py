@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 # One more try, soon: a reader is waiting, and the caller has something to fall back on. (The scouts try five
 # times over half a minute, `llm_retry`.)
 _PAUSE_SECONDS = 0.5
+# With less than this left after the pause no answer would come in time, and it is paid for all the same.
+_WORTH_TRYING_SECONDS = 3.0
 
 # The SDK also sends its limit to Google (`X-Server-Timeout`), which may refuse a request that gives it less than
 # ten seconds. Its documentation does not say so, and nobody has tried it here: this is caution. A shorter limit is
@@ -100,7 +102,8 @@ def _send(request: HelperRequest[Any]) -> types.GenerateContentResponse:
     try:
         return client.models.generate_content(model=request.model, contents=request.text, config=_config(request))
     except Exception as error:
-        if not is_retryable(error) or time.monotonic() + _PAUSE_SECONDS >= over or turn_context.is_turn_over():
+        left = over - time.monotonic() - _PAUSE_SECONDS
+        if not is_retryable(error) or left < _WORTH_TRYING_SECONDS or turn_context.is_turn_over():
             raise
     time.sleep(_PAUSE_SECONDS)
     return client.models.generate_content(model=request.model, contents=request.text, config=_config(request))

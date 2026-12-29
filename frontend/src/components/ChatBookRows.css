@@ -65,6 +65,11 @@
 }
 .book-row__reread svg { color: var(--done-mark); flex-shrink: 0; }
 
+/* The series (#300): a line of its own as well, above the re-read mark, which follows it in the DOM.
+   Nothing of it is clipped: a long name wraps. */
+.book-row .series-line { order: 1; flex: 1 1 100%; margin-top: 1px; }
+.book-row.is-dismissed .series-line { opacity: .55; }
+
 /* Phones: two lines, so the author is always shown. The markup is the same; the one-line
    wrapper dissolves (display: contents) and title, author and actions become children of the
    wrapping row, placed with `order`.
@@ -73,6 +78,7 @@
                     line 2  author
    Undecided rows:  line 1  title
                     line 2  author ............ Not for me   [ Save ]
+   Either:          then the series, then the re-read mark, a line each
 
    The top padding of a decided row is what keeps Undo's 44px tap area inside the row. */
 @media (max-width: 767px) {
@@ -84,6 +90,7 @@
   .book-row__author::before { content: none; }
   .book-row__error { order: 4; }
   .book-row__reread { order: 5; }
+  .book-row .series-line { order: 5; margin-top: 0; }
 
   /* Undecided: the title has line 1 to itself; the author shares line 2 with the two actions,
      which sit together at the right with a clear gap between them. The author keeps at least

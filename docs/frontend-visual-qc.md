@@ -63,6 +63,13 @@ URL switches, for screenshots and for states the nav cannot reach:
 - `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 
+**The series line** (GH #300): `qc.html?series=1` is another made-up reader, whose books show every form of it, on every
+page: `#/history`, `#/to-read`, `#/` (chat), `#/history/rate`, and Edit from a row's menu. The fixtures are in
+`src/test/seriesShelf.ts`: one series, two, the smallest and largest of three, "#2.5", "#1-3", a series without a
+number, long names (*European Travel for the Monstrous Gentlewoman*, *The Lightning Thief*: look at 360px), a book in no
+series (*Project Hail Mary*, *Circe*: no gap), and a title that keeps its label (*Cross Kill (BookShots, #1)*).
+`&rated=2&skipped=1` and `&ratefail=1` (below) work here too. Without the switch no answer holds a series, as from a server older than the client.
+
 **Rating past books** (GH #334) needs `?ratings=many`: a History of 22 made-up reads, most without a
 rating, two books read twice. Routes: `#/history` (the line above the books) and `#/history/rate`.
 
@@ -73,7 +80,10 @@ rating, two books read twice. Routes: `#/history` (the line above the books) and
 - `&empty=1` leaves out the books in progress, so the first row is one with stars.
 
 The stub keeps state and orders the books as the server does (`src/test/ratingShelf.ts`). Check that the
-stars do not move from one book to the next, also when a save fails.
+stars do not move from one book to the next, also when a save fails: go through every book of `?ratings=many` and
+`?series=1` and compare the top of `.quick-panel .rate` (plus `scrollY`), at 360x640, 360x840, 360x841, 390x667, 390x844,
+768x1024, 1280x640, 1280x720 and 1280x800. The heights in `RateView.css` come from that; a card's own need is its height
+with `min-height: 0`.
 
 **Chat** opens on a conversation whose two replies carry book rows in every state a reply can load
 with: undecided (Not for me / Save), On your list, Reading now, Finished and Not for me

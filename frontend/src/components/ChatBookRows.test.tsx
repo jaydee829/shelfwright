@@ -5,6 +5,7 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { deferred } from '../test/deferred'
+import { seriesDrawn } from '../test/seriesDrawn'
 
 // importOriginal below loads the real client, which imports firebase: stub it first.
 vi.mock('../auth/firebase', () => ({ getIdToken: vi.fn() }))
@@ -431,6 +432,32 @@ describe('ChatBookRows', () => {
     expect(screen.getAllByText(/Re-read/)).toHaveLength(1)
   })
 
+  // GH #300
+  it('shows the series, reads it with the book, and keeps it when the reader acts on the row', async () => {
+    vi.mocked(saveToReadByPitch).mockResolvedValueOnce(entry())
+    const user = userEvent.setup()
+    const series = [{ name: 'City Watch', number: '2' }, { name: 'Discworld', number: '15' }]
+    render(
+      <ChatBookRows
+        items={[
+          rec({ series, finished_on: '2019-11-30' }),
+          rec({ pitch_id: 'p2', title: 'Babel', series: [] }),
+          rec({ pitch_id: 'p3', title: 'Emma' }), // a server that sends no field at all
+        ]}
+      />,
+    )
+    expect(Array.from(row().children).map((c) => c.classList[0])).toEqual([
+      'book-row__main', 'series-line', 'book-row__reread', 'book-row__actions',
+    ])
+    expect(seriesDrawn(row())).toBe('City Watch #2 · Discworld #15')
+    expect(seriesDrawn(row('Babel'))).toBeNull()
+    expect(seriesDrawn(row('Emma'))).toBeNull()
+
+    await user.click(saveButton())
+    expect(await within(row()).findByText('Saved')).toBeInTheDocument()
+    expect(seriesDrawn(row())).toBe('City Watch #2 · Discworld #15')
+  })
+
   it('ignores a finished date it cannot read', () => {
     render(<ChatBookRows items={[rec({ finished_on: 'soon' })]} />)
     expect(row().querySelector('.book-row__reread')).toBeNull()
@@ -466,6 +493,10 @@ describe('ChatBookRows', () => {
     // an error message stays next to the actions it is about, above the mark
     expect(rule(phone, '.book-row__error')).toContain('order: 4')
     expect(rule(phone, '.book-row__reread')).toContain('order: 5')
+    // the series, which comes before the mark in the DOM, is drawn just above it
+    expect(rule(desktop, '.book-row .series-line')).toContain('flex: 1 1 100%')
+    expect(rule(desktop, '.book-row .series-line')).toContain('order: 1')
+    expect(rule(phone, '.book-row .series-line')).toContain('order: 5')
   })
 
   it('does not take focus when a row first renders', () => {

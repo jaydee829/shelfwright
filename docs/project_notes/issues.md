@@ -1341,6 +1341,15 @@ This file tracks work history and ticket references.
 - **Notes**: The slice's second half, using the held work for a lookup under another title, was built and taken out
   after review: `parked/300-reuse-under-other-title`. ADR-120 says why, and what it would need first.
 
+### 2026-12-28 - GH #300: a book's series on screen (slice (c), what the reader sees)
+- **Status**: In review (PR #365, branch `feat/300-series-line`). No migration, no switch, no change to stored data.
+- **Description**: "City Watch #1 · Discworld #8" under the author in History, To Read, the rows under a chat reply,
+  the edit form and the rating screen; titles shown without the series they carry; the History search also finds a
+  book by its series (ADR-125).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: In the same PR: `RatingsProvider` left a timer running after it was unmounted, which failed Frontend CI
+  now and then with "window is not defined". Still to do in slice (c): bare titles for new works, the retitle.
+
 ### 2026-12-28 - GH #347: three ideas from the Analyst and a catalog search for each (slice 1 of the agents' design, first PR)
 - **Status**: In review (branch `feat/347-ideas`, PR #359). Nothing in the chat uses it.
 - **Description**: The Analyst's new answer, its instruction and its call through a provider-neutral function; one

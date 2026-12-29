@@ -95,7 +95,11 @@ def test_to_position_reads_numbers_exactly(value, expected):
     assert found == found.quantize(Decimal("0.01"))
 
 
-@pytest.mark.parametrize("value", [None, "", "one", "1-3", -1, 100000, float("nan"), float("inf"), True, [1], {}])
+@pytest.mark.parametrize(
+    "value",
+    # The last two have more digits than a Decimal is rounded to by default, which raises.
+    [None, "", "one", "1-3", -1, 100000, float("nan"), float("inf"), True, [1], {}, "9" * 27, Decimal("1E+500")],
+)
 def test_to_position_refuses_what_is_not_a_storable_position(value):
     assert names.to_position(value) is None
 
