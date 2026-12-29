@@ -187,6 +187,7 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
     monkeypatch.setattr(runner, "clone_reader", fake.clone_reader)
     monkeypatch.setattr(runner, "reader_state", fake.reader_state)
     monkeypatch.setattr(runner, "picks_for_turn", fake.picks_for_turn)
+    fake.real_profile_tropes = runner._profile_tropes
     monkeypatch.setattr(runner, "_profile_tropes", lambda user_id: ("Found Family",))
     monkeypatch.setattr(transcript, "get_or_create_active_conversation", fake.get_or_create_active_conversation)
     monkeypatch.setattr(transcript, "thread_note", lambda conversation_id, today: "")
@@ -205,13 +206,14 @@ def _say(text: str, move: str = "recommend") -> dict:
     return {"say": text, "expect": {"move": move}}
 
 
-def _run(app: FakeApp, case: Case) -> CaseRecord:
+def _run(app: FakeApp, case: Case, **more: Any) -> CaseRecord:
     return runner.run_case(
         case,
         template_users={case.reader: TEMPLATE_USER},
         shift_days=SHIFT,
         today=TODAY,
         open_conversation=app.open_conversation,
+        **more,
     )
 
 
@@ -224,6 +226,43 @@ def _own_source(**settings: str) -> dict[str, str]:
 
 
 # --- run_case ---------------------------------------------------------------------------------
+
+
+def test_a_book_is_from_outside_when_the_catalog_lacked_it_before_the_run(app: FakeApp, monkeypatch) -> None:
+    """A book that another case of the run brought in is in the run's catalog by then, and from outside all the same."""
+    ours, brought_in = _pick(0, uuid4()), _pick(1, uuid4())
+    monkeypatch.setattr(runner, "picks_for_turn", lambda *_args: (ours, brought_in))
+
+    def held(**more: Any) -> list[bool | None]:
+        return [pick.held_before for pick in _run(app, _case(_say("one")), **more).steps[0].picks]
+
+    assert held(catalog=frozenset({ours.work_id})) == [True, False]
+    assert held() == [None, None]  # not known is not "from outside"
+
+
+def test_the_readers_profile_is_noted_with_or_without_the_switch_and_its_loss_costs_no_case(
+    app: FakeApp, monkeypatch
+) -> None:
+    """Both sides of the comparison are held against one profile, read as the reader of the case."""
+    from agentic_librarian.mcp import server
+
+    for name in ("CHAT_READER_PROFILE", "CHAT_IDEAS"):
+        monkeypatch.delenv(name, raising=False)
+    asked: list[UUID | None] = []
+
+    def profile() -> dict[str, Any]:
+        asked.append(current_user_id.get())
+        return {"tropes": [{"trope": "War"}, {"trope": "The Heist"}]}
+
+    monkeypatch.setattr(runner, "_profile_tropes", app.real_profile_tropes)
+    monkeypatch.setattr(server, "get_reader_profile", profile)
+    done = _run(app, _case(_say("one"), _say("two")))
+    assert done.profile_tropes == ("War", "The Heist")
+    assert len(asked) == 1 and asked[0] not in (None, TEMPLATE_USER)  # once, when the case begins, as its own reader
+
+    monkeypatch.setattr(server, "get_reader_profile", lambda: {"error": "no"})
+    lost = _run(app, _case(_say("one")))
+    assert lost.profile_tropes is None and lost.steps[0].error is None
 
 
 def test_each_case_gets_a_fresh_reader(app: FakeApp) -> None:

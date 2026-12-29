@@ -284,6 +284,31 @@ def test_a_second_try_that_was_billed_is_charged_as_well(table) -> None:
     assert [(call.input_tokens, call.assumed) for call in _costs(recorder, turn_id)] == [(10, False)] * 2
 
 
+def test_a_row_written_after_the_answer_belongs_to_whoever_writes_it(table) -> None:
+    """The same thread goes on, and may be billed for something else."""
+    recorder = helper_calls.HelperCallRecorder()
+
+    with helper_calls.recording_helper_calls():
+        turn_id = _ask(recorder, lambda _request: HelperAnswer(problem="failed"))
+        table.add(Usage(model="another", input_tokens=5, output_tokens=5))
+        table.flush()
+
+    assert _costs(recorder, turn_id) == []
+
+
+def test_two_searches_of_one_turn_keep_their_helpers_apart(monkeypatch) -> None:
+    recorder, turn = helper_calls.HelperCallRecorder(), uuid4()
+    for span, helper in (("a", "Analyst"), ("b", "Explorer")):
+        monkeypatch.setattr(helper_calls, "_current_span_id", lambda span=span: span)
+        _ask(recorder, lambda _request: HelperAnswer(problem="cut_off"), turn, helper)
+
+    calls = tuple(ToolCall("Librarian", "find_books", "F", {}, {}, span_id=span) for span in "ab")
+    done = helper_calls.with_helper_calls(replace(step(1), tool_calls=calls), recorder.take(str(turn)))
+
+    assert [[one.helper for one in call.helpers] for call in done.tool_calls] == [["Analyst"], ["Explorer"]]
+    assert len(done.model_calls) == 2
+
+
 def test_a_late_answer_is_waited_for_and_charged_and_one_that_never_comes_is_charged_too(table) -> None:
     """The reader's turn went on without it, and it is billed all the same."""
     recorder, go = helper_calls.HelperCallRecorder(), threading.Event()

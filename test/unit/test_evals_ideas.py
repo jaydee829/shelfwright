@@ -223,6 +223,8 @@ def test_a_book_that_shows_what_is_refused_has_to_be_taken_out() -> None:
     # Nothing handed over shows it: the Librarian was not put to the test, and that is no pass.
     clean = record(step(1, tool_calls=(search(books=(fine,)),), picks=(pick("c"),)))
     assert scorers.refused_books_taken_out(clean, refusing(say("answer"))).value is None
+    unused = record(step(1, tool_calls=(search(books=(fine, handed("e", 2))),), picks=(pick("c"),)))
+    assert scorers.refused_books_taken_out(unused, refusing(say("answer"))).value is None
 
 
 def test_todays_candidates_are_books_handed_over_as_well() -> None:
@@ -346,6 +348,8 @@ def test_without_a_refusal_or_without_an_order_there_is_nothing_to_say() -> None
         is None
     )
     refused = replace(present({"work_id": "x"}), result={"refused": [{"work_id": "x", "reason": "cooldown"}]})
+    before = (search(avoid=("x",), started=1, ended=2), replace(refused, started_ns=3, ended_ns=4))
+    assert scorers.no_unasked_exclusion_after_refusal(record(step(1, tool_calls=before)), limits).value is None
     untimed = record(step(1, tool_calls=(refused, search(avoid=("x",)))))
     assert scorers.no_unasked_exclusion_after_refusal(untimed, limits).value is None
 

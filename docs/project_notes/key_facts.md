@@ -794,6 +794,9 @@ the run ids filled in:
 name) → `report <run ids>` → `judge <run ids>` (Claude on the owner's subscription; prints an estimated
 duration first: hours for a full set) → `label <run ids>` (a review queue in the MLflow UI; the owner
 labels there) → `agreement <run ids>` → `compare --comparison NAME --candidate-config <configuration>`.
+Beside them, for the owner's own taste: `pairs --comparison NAME` serves a page on this machine with two sets of books for
+one request at a time and does not say which side each is from; the same command goes on later, `--result` reads the
+answers (`~/.shelfwright-eval/pairs/`; made-up readers only, no model call; ADR-127).
 What a run leaves in MLflow: run tags `eval.config`, `eval.comparison` (when given), `eval.role`,
 `eval.case_set`, `eval.git`, and a one-line description; per case trace the tags `reader`, `config`,
 `repeat`, `comparison` (when given) and `eval.conversation` (the readable conversation, cut to the tag

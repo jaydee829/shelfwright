@@ -98,6 +98,12 @@ def test_open_requests_come_first() -> None:
     assert {pair.case_id for pair in chosen} == {"case-04", "case-05", "case-06", "case-07"}
 
 
+def test_the_readers_take_turns_so_that_one_with_many_cases_does_not_fill_the_page() -> None:
+    cases = [case if n < 3 else case.model_copy(update={"reader": READERS[3]}) for n, case in enumerate(_cases(12))]
+    chosen = choose_pairs(_side("base", cases), _side("candidate", cases), PERSONAS, n=4)
+    assert {pair.reader for pair in chosen} == set(READERS)
+
+
 def test_a_real_reader_is_never_shown_and_neither_is_a_pair_with_nothing_to_choose() -> None:
     real = Case(id="theirs", reader="reader_a", tags=["open_request"], steps=[say()])
     cases = [*_cases(3), real]
@@ -269,6 +275,7 @@ def served(tmp_path: Path):
     server, address = serve(shown, Answers(tmp_path / "x-answers.json", len(shown)))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
+    assert server.server_address[0] == "127.0.0.1"  # no other machine in the house can open it
     yield address, tmp_path / "x-answers.json"
     server.shutdown()
     server.server_close()

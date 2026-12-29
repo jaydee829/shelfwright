@@ -347,6 +347,8 @@ def test_only_books_of_our_own_show_as_a_level_and_not_as_a_reading() -> None:
     assert _readings(harm)["books_from_outside"] == "within noise"
     assert _levels(harm)["books_from_outside"] == (0.0, 0.0)
     text = comparison_markdown(_against_todays(harm), None)
+    assert text.count("## What the searches for books did") == 1  # the base has none
+    assert "## What the searches for books did: the candidate side" in text.splitlines()
     assert "| Books that only the web found: handed over / shown to a reader | 0 / 0 |" in text
     assert "| Web: ideas it named a book for |" in text
 

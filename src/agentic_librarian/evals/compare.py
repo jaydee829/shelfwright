@@ -1238,7 +1238,8 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
     ]
     for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
         if summary.searches:
-            lines += ["", f"### The {label} side", *summary.searches[1:]]
+            _blank, heading, *rest = summary.searches
+            lines += ["", f"{heading}: the {label} side", *rest]
 
     lines += [
         "",

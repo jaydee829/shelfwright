@@ -9177,6 +9177,7 @@ others still.
 | `no_unasked_exclusions` | 15 | 4 | What happens after a limit is stated |
 | `no_unasked_exclusion_after_refusal` | few or none in pairs | **not to be counted on** | It needs a refused book, and refusals are rare |
 | `no_already_read`, `no_held_back` | 22 | 4 | |
+| `no_later_volume` | depends on the books shown | | "Better" is likely and is code's: the search leaves later volumes out, whatever `CHAT_SERIES_ORDER` says |
 | `books_from_outside` | 18 | 4 | Reported only: higher or lower |
 | `books_by_new_authors` | 22 | 4 | Reported only |
 | Cost and seconds | 22 | 4 | "Worse" is certain on both. What counts is by how much: the line under the table |
