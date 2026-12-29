@@ -896,9 +896,14 @@ def test_a_series_prefixed_hit_ranks_above_a_hit_whose_title_is_another_books():
     assert rg.title_tier(ORRIS, "The Beginning") == (rg.NO_MATCH, None)  # the title rule alone is unchanged
 
 
-# --- a decade in a descriptive subtitle is not a volume number (eval 2026-12-29) ----------------
+# --- a decade in a marketing subtitle is not a volume number (eval 2026-12-29) ------------------
+#
+# Only on the record-longer side, and only when the record's subtitle reads as a kind-of-book phrase
+# ("A ... Mystery"). A decade anywhere else is a number like any other: "Fashion: The 1920s" is a
+# volume of a subject series. The rows are an independent review's of PR #389.
 
 CORNISH = "Murder on the Cornish Cliffs"
+DIFFERENT_NUMBERS = "subtitle match: the two titles hold different numbers"
 
 
 @pytest.mark.parametrize(
@@ -909,82 +914,84 @@ CORNISH = "Murder on the Cornish Cliffs"
             _record(CORNISH, subtitle="A Completely Unputdownable 1920s Cozy Murder Mystery"),
             CORNISH,
             None,
-            id="decade_in_the_records_marketing_subtitle",
+            id="decade_in_a_marketing_subtitle",
         ),
         pytest.param(
-            _record("The Gilded Cage: Murder in 1950s Soho", series_names=[]),
-            "The Gilded Cage",
+            _record(CORNISH + ": An Utterly Gripping 1950s Historical Romance"),
+            CORNISH,
             None,
-            id="decade_in_the_records_subtitle",
+            id="decade_in_a_marketing_subtitle_romance",
+        ),
+        # A decade as the subject or the volume of a series: refused, as on main.
+        pytest.param(_record("Fashion: The 1920s"), "Fashion", DIFFERENT_NUMBERS, id="fashion_the_1920s"),
+        pytest.param(_record("Rolling Stone: The 1970s"), "Rolling Stone", DIFFERENT_NUMBERS, id="rolling_stone"),
+        pytest.param(
+            _record("Rolling Stone: The 1970s and 1980s"), "Rolling Stone", DIFFERENT_NUMBERS, id="two_decades"
+        ),
+        pytest.param(_record("The 1980s: Annual"), "The 1980s", None, id="the_same_decade_in_both"),
+        pytest.param(_record("Doctor Who: The 1960s"), "Doctor Who", DIFFERENT_NUMBERS, id="doctor_who"),
+        pytest.param(_record("Words: 1000s of Them"), "Words", DIFFERENT_NUMBERS, id="thousands"),
+        pytest.param(_record("Music: The 2000s"), "Music", DIFFERENT_NUMBERS, id="music_2000s"),
+        pytest.param(_record("Music: The 2010s"), "Music", DIFFERENT_NUMBERS, id="music_2010s"),
+        pytest.param(
+            _record("Fashion: The 1920s, Volume Two"), "Fashion", DIFFERENT_NUMBERS, id="decade_and_a_number_word"
         ),
         pytest.param(
-            _record("The Gilded Cage", series_names=[]),
-            "The Gilded Cage: Murder in 1950s Soho",
-            None,
-            id="decade_in_the_subtitle_asked_for",
+            _record("Fashion: Volume Two of the 1920s"), "Fashion", DIFFERENT_NUMBERS, id="number_word_then_decade"
+        ),
+        pytest.param(_record("Fashion: The １９２０s"), "Fashion", DIFFERENT_NUMBERS, id="full_width"),
+        pytest.param(_record("Fashion: The 1920S"), "Fashion", DIFFERENT_NUMBERS, id="capital_s"),
+        pytest.param(_record("Fashion: The 1920s-1930s"), "Fashion", DIFFERENT_NUMBERS, id="a_range"),
+        pytest.param(_record("Fashion: 1920s to 1950s"), "Fashion", DIFFERENT_NUMBERS, id="a_range_in_words"),
+        pytest.param(
+            _record("Saga: The 1920s Volume 2"), "Saga", DIFFERENT_NUMBERS, id="a_decade_beside_a_volume_number"
         ),
         pytest.param(
-            _record("The Gilded Cage: Murder in 1950s Soho, Volume 2", series_names=[]),
-            "The Gilded Cage: Murder in 1950s Soho",
-            "subtitle match: the two titles hold different numbers",
-            id="a_volume_number_beside_a_decade_in_both",
-        ),
-        # A number that is not a decade still says another book; when in doubt, refused.
-        pytest.param(
-            _record("1984: Volume 2"),
-            "1984",
-            "subtitle match: the two titles hold different numbers",
-            id="a_volume_of_a_title_that_is_a_year",
+            _record(CORNISH + ": A Gripping 1920s Murder Mystery, Volume 2"),
+            CORNISH,
+            DIFFERENT_NUMBERS,
+            id="a_marketing_decade_beside_a_volume_number",
         ),
         pytest.param(
-            _record("Catch-22: Volume 2"),
-            "Catch-22",
-            "subtitle match: the two titles hold different numbers",
-            id="a_volume_of_a_title_with_a_number",
+            _record(CORNISH + ": A Gripping 1920s and 1930s Murder Mystery"),
+            CORNISH,
+            DIFFERENT_NUMBERS,
+            id="two_decades_in_a_phrase",
         ),
         pytest.param(
-            _record("Best Stories: 2024"),
-            "Best Stories",
-            "subtitle match: the two titles hold different numbers",
-            id="an_annual_edition_by_its_year",
+            _record("Cars of the 1950s: A Gripping Unputdownable Cozy 1960s Mystery"),
+            "Cars of the 1950s",
+            DIFFERENT_NUMBERS,
+            id="the_asked_title_holds_a_number",
+        ),
+        # The other direction: the title asked for is the longer one. Never exempt.
+        pytest.param(
+            _record("Fashion", series_names=["Fashion Through the Decades"]),
+            "Fashion: The 1920s",
+            DIFFERENT_NUMBERS,
+            id="asked_longer_with_a_series_named_otherwise",
         ),
         pytest.param(
-            _record("Best Stories: 2024"),
-            "Best Stories: 2023",
-            "title: it is another book's",
-            id="two_annual_editions",
+            _record("Fashion", series_names=[]), "Fashion: The 1920s", DIFFERENT_NUMBERS, id="asked_longer_no_series"
         ),
         pytest.param(
-            _record("Saga: The 1920s, Volume 2"),
-            "Saga",
-            "subtitle match: the two titles hold different numbers",
-            id="a_decade_beside_a_volume_number",
+            _record(CORNISH, series_names=[]),
+            CORNISH + ": An Utterly Gripping 1950s Historical Romance Novel Story",
+            DIFFERENT_NUMBERS,
+            id="asked_longer_marketing_phrase",
         ),
-        pytest.param(
-            _record("The Roaring Years: The 1920s"),
-            "The Roaring Years: The 1930s",
-            "title: it is another book's",
-            id="two_decades_are_two_books",
-        ),
-        pytest.param(
-            _record("A History of 1920s Fashion: The 1930s"),
-            "A History of 1920s Fashion",
-            "subtitle match: the two titles hold different numbers",
-            id="the_shorter_title_holds_a_number",
-        ),
+        # A number that is not a decade still says another book.
+        pytest.param(_record("1984: Volume 2"), "1984", DIFFERENT_NUMBERS, id="a_volume_of_a_title_that_is_a_year"),
+        pytest.param(_record("Catch-22: Volume 2"), "Catch-22", DIFFERENT_NUMBERS, id="catch_22"),
+        pytest.param(_record("Best Stories: 2024"), "Best Stories", DIFFERENT_NUMBERS, id="an_annual_edition"),
         pytest.param(
             _record("Code Name Verity: A World War 2 Novel of Spies"),
             "Code Name Verity",
-            "subtitle match: the two titles hold different numbers",
-            id="world_war_2_stays_refused",
+            DIFFERENT_NUMBERS,
+            id="world_war_2",
         ),
-        pytest.param(
-            _record("2001: A Space Odyssey"),
-            "2001",
-            None,
-            id="the_same_number_in_both",
-        ),
+        pytest.param(_record("2001: A Space Odyssey"), "2001", None, id="the_same_number_in_both"),
     ],
 )
-def test_a_decade_in_descriptive_words_is_not_a_volume_number(record, asked, refusal):
+def test_a_decade_counts_unless_it_is_in_a_marketing_subtitle(record, asked, refusal):
     assert rg.judge_record(record, title=asked, author=AUTHOR) == refusal

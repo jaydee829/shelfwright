@@ -6,11 +6,14 @@ Kept dependency-free so parsers that must not import the scouts module (which lo
 
 from __future__ import annotations
 
+import logging
 import re
 import unicodedata
 from typing import Any
 
 from pydantic import BaseModel
+
+logger = logging.getLogger(__name__)
 
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 _BLOCK = re.compile(r"(\{.*\}|\[.*\])", re.DOTALL)
@@ -39,15 +42,22 @@ _STRAY_ESCAPE = re.compile(
 )
 
 
+_KEPT_AS_WRITTEN = frozenset({"Cc", "Cf", "Cs", "Co", "Cn", "Zl", "Zp"})
+_COMBINING = frozenset({"Mn", "Mc", "Me"})
+
+
 def _decoded_escape(found: re.Match[str]) -> str:
     if found.group("high"):
         high, low = int(found.group("high"), 16), int(found.group("low"), 16)
         return chr(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
-    point = int(found.group("one"), 16)
-    character = chr(point)
-    # A lone surrogate cannot be stored as UTF-8, and a control character (NUL above all, which
-    # Postgres refuses in text) is no letter a model meant: both stay as written.
-    if 0xD800 <= point <= 0xDFFF or unicodedata.category(character) == "Cc":
+    character = chr(int(found.group("one"), 16))
+    category = unicodedata.category(character)
+    # Stay as written: a lone surrogate (no UTF-8), a control character (NUL above all, which
+    # Postgres refuses in text), and anything a reader would not see or that has no meaning: a
+    # format character (a right-to-left override, a byte order mark), a private or unassigned code
+    # point, a line or paragraph separator. A combining mark with nothing before it has no letter
+    # to sit on (PR #389 review).
+    if category in _KEPT_AS_WRITTEN or (category in _COMBINING and found.start() == 0):
         return found.group(0)
     return character
 
@@ -57,7 +67,8 @@ def decode_stray_escapes(text: str) -> str:
     character: what a model's JSON holds after one decode when it escaped a letter twice (the
     author `P. Djèlé Clark`, typed characters, in an evaluation run of 2026-12-28).
     Everything else is left as it is: real non-ASCII letters, a lone backslash, a short or
-    non-hex sequence, a lone surrogate, a control character, and a `\u` right after another
+    non-hex sequence, a lone surrogate, a control, format, private-use, unassigned or separator
+    character, a combining mark at the very start, and a `\u` right after another
     backslash.
 
     Never `unicode_escape` on the whole string, which mangles real non-ASCII text. The cost, by
@@ -93,5 +104,8 @@ def decode_stray_escapes_in(value: Any) -> Any:
         unchanged = zip(pairs, value.items(), strict=True)
         if all(new_key is key and new is item for (new_key, new), (key, item) in unchanged):
             return value
-        return dict(pairs)
+        decoded = dict(pairs)
+        if len(decoded) < len(pairs):
+            logger.warning("decode_stray_escapes_in: %d dict keys decode to the same text; the last kept", len(pairs))
+        return decoded
     return value

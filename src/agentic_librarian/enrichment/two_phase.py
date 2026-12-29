@@ -481,6 +481,11 @@ def find_work_matches(session: Session, title: str, author: str, *, role: str | 
         author: The author asked for.
         role: Only a contributor credited in this role counts; any role when None.
     """
+    # The one place every catalog lookup passes through (`find_existing_works`/`find_existing_work`:
+    # the fast pass, the chat's history and status tools, persist's fallback, the eval readers), so a
+    # name a model escaped twice matches what `enrich_fast` stores, decoded (PR #389 review).
+    title = decode_stray_escapes(title) if isinstance(title, str) else title
+    author = decode_stray_escapes(author) if isinstance(author, str) else author
     if not (author or "").strip():
         return []
     wanted = _author_key(author)

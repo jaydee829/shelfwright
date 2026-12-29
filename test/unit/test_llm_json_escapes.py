@@ -91,3 +91,35 @@ def test_an_answer_with_nothing_to_decode_is_returned_as_it_is():
     answer = Outer(title="Dune", people=[Inner(author="Frank Herbert")], notes={"a": typed("AC~DC")})
 
     assert decode_stray_escapes_in(answer) is answer
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(typed("~u202eevil"), id="right_to_left_override_Cf"),
+        pytest.param(typed("zero~u200bwidth"), id="zero_width_space_Cf"),
+        pytest.param(typed("~ufeffBOM"), id="byte_order_mark_Cf"),
+        pytest.param(typed("line~u2028sep"), id="line_separator_Zl"),
+        pytest.param(typed("para~u2029sep"), id="paragraph_separator_Zp"),
+        pytest.param(typed("~uffff nonchar"), id="noncharacter_Cn"),
+        pytest.param(typed("~ue000 private"), id="private_use_Co"),
+        pytest.param(typed("~u0301 combining"), id="a_combining_mark_with_nothing_before_it"),
+    ],
+)
+def test_an_invisible_or_unassigned_character_stays_as_written(text):
+    """A reader sees titles and authors: a right-to-left override or a byte order mark must not be
+    made out of typed characters (PR #389 review). A combining mark at the start of the text has no
+    letter to sit on, so it stays as written too."""
+    assert decode_stray_escapes(text) == text
+
+
+def test_a_combining_mark_after_a_letter_is_decoded():
+    assert decode_stray_escapes(typed("Cafe~u0301")) == "Café"
+
+
+def test_two_keys_that_decode_to_one_are_named_in_a_warning(caplog):
+    with caplog.at_level("WARNING"):
+        decoded = decode_stray_escapes_in({typed("k~u00e9y"): "a", "kéy": "b"})
+
+    assert decoded == {"kéy": "b"}
+    assert "decode to the same text" in caplog.text
