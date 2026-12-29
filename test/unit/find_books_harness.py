@@ -8,6 +8,7 @@ thread: a thread that asks a model, the web or a source may hold none.
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections import Counter
@@ -32,7 +33,31 @@ from agentic_librarian.ideas.cycle import Limits
 from agentic_librarian.ideas.turn_state import TurnState
 from agentic_librarian.ideas.web import WebBook, WebFinds
 from agentic_librarian.mcp import server
-from test.unit.ideas_harness import READER, TODAY, Book, Library, _install, _Session, key
+from test.unit.ideas_harness import READER, TODAY, Book, Library, _install, _Session, brainstorm, idea, key
+
+HEIST, CREW, MASK, WAR = "The Heist / Long Con", "Assembling the Crew", "The Masquerade", "War"
+CLOSE = idea(HEIST, CREW, MASK, kind="heist novel")
+OTHER = idea("The Siege", "Last Stand", "Comrades", kind="siege story")
+STRETCH = idea("The Garden", "Old Letters", "A Late Friendship", kind="garden memoir", reach="stretch")
+THREE = brainstorm(CLOSE, OTHER, STRETCH)
+SOURCE = {"genres": ["Thriller"], "original_publication_year": 2025}
+UNRELATED = Book("Unrelated", (WAR,))  # a catalog without any story element has no names for the Analyst
+
+
+def vault(title: str = "Vault", *, best: bool = False, **more) -> Book:
+    """A good match for the first idea; the best one with all three of its elements."""
+    return Book(title, (HEIST, CREW, *([MASK] if best else [])), **more)
+
+
+def siege(title: str = "Siege", **more) -> Book:
+    """A good match for the second."""
+    return Book(title, ("The Siege", "Last Stand"), **more)
+
+
+def garden(title: str = "Garden", **more) -> Book:
+    """A good match for the stretch."""
+    return Book(title, ("The Garden", "Old Letters"), **more)
+
 
 PROFILE = {
     "books_read": 40,
@@ -234,6 +259,15 @@ class FindBooks:
 def titles(books: list[dict]) -> list[str]:
     """The titles in an answer."""
     return [book["title"] for book in books]
+
+
+def log_lines(capsys: pytest.CaptureFixture[str]) -> Callable[[], list[dict]]:
+    """Reads the log lines of the searches so far."""
+
+    def read() -> list[dict]:
+        return [json.loads(row) for row in capsys.readouterr().out.splitlines() if '"find_books"' in row]
+
+    return read
 
 
 def wait_for(condition: Callable[[], bool], seconds: float = 10.0) -> bool:

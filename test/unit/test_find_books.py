@@ -18,31 +18,26 @@ from agentic_librarian.core.user_context import as_user
 from agentic_librarian.ideas.cycle import find_books
 from agentic_librarian.ideas.turn_state import MAX_CALLS, MAX_NEW_BOOKS
 from agentic_librarian.mcp import server
-from test.unit.find_books_harness import FindBooks, World, titles, web_book
-from test.unit.ideas_harness import READER, Book, Library, brainstorm, idea, key
-
-HEIST, CREW, MASK, WAR = "The Heist / Long Con", "Assembling the Crew", "The Masquerade", "War"
-CLOSE = idea(HEIST, CREW, MASK, kind="heist novel")
-OTHER = idea("The Siege", "Last Stand", "Comrades", kind="siege story")
-STRETCH = idea("The Garden", "Old Letters", "A Late Friendship", kind="garden memoir", reach="stretch")
-THREE = brainstorm(CLOSE, OTHER, STRETCH)
-SOURCE = {"genres": ["Thriller"], "original_publication_year": 2025}
-UNRELATED = Book("Unrelated", (WAR,))  # a catalog without any story element has no names for the Analyst
-
-
-def vault(title: str = "Vault", *, best: bool = False, **more) -> Book:
-    """A good match for the first idea; the best one with all three of its elements."""
-    return Book(title, (HEIST, CREW, *([MASK] if best else [])), **more)
-
-
-def siege(title: str = "Siege", **more) -> Book:
-    """A good match for the second."""
-    return Book(title, ("The Siege", "Last Stand"), **more)
-
-
-def garden(title: str = "Garden", **more) -> Book:
-    """A good match for the stretch."""
-    return Book(title, ("The Garden", "Old Letters"), **more)
+from test.unit.find_books_harness import (
+    CLOSE,
+    CREW,
+    HEIST,
+    OTHER,
+    SOURCE,
+    STRETCH,
+    THREE,
+    UNRELATED,
+    WAR,
+    FindBooks,
+    World,
+    garden,
+    log_lines,
+    siege,
+    titles,
+    vault,
+    web_book,
+)
+from test.unit.ideas_harness import READER, Book, Library, brainstorm, key
 
 
 @pytest.fixture
@@ -53,11 +48,7 @@ def look(monkeypatch) -> FindBooks:
 @pytest.fixture
 def lines(capsys):
     """The log lines of the searches so far."""
-
-    def read() -> list[dict]:
-        return [json.loads(row) for row in capsys.readouterr().out.splitlines() if '"find_books"' in row]
-
-    return read
+    return log_lines(capsys)
 
 
 # --- what is asked, and of whom ---------------------------------------------------------------------------------------

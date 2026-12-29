@@ -15,11 +15,32 @@ from agentic_librarian.core import background
 from agentic_librarian.ideas import cycle
 from agentic_librarian.ideas.cycle import LIMITS, find_books
 from agentic_librarian.ideas.turn_state import MAX_CALLS
-from test.unit.find_books_harness import World, titles, wait_for, web_book
+from test.unit.find_books_harness import (
+    SOURCE,
+    THREE,
+    FindBooks,
+    World,
+    log_lines,
+    siege,
+    titles,
+    vault,
+    wait_for,
+    web_book,
+)
 from test.unit.ideas_harness import READER, Library, key
-from test.unit.test_find_books import SOURCE, THREE, lines, look, siege, vault  # noqa: F401 - two are fixtures
 
 NEW = {"heist novel": "New Heist", "siege story": "New Siege", "garden memoir": "New Garden"}
+
+
+@pytest.fixture
+def look(monkeypatch) -> FindBooks:
+    return FindBooks(monkeypatch)
+
+
+@pytest.fixture
+def lines(capsys):
+    """The log lines of the searches so far."""
+    return log_lines(capsys)
 
 
 def _world(**changes) -> World:
@@ -41,7 +62,7 @@ def _candidate(title: str, status: str = "new", **more) -> dict:
 
 
 @pytest.mark.parametrize("problem", [RuntimeError("down"), HelperAnswer(problem="wrong_format", detail="empty")])
-def test_without_ideas_the_reader_gets_todays_search(look, lines, problem) -> None:  # noqa: F811
+def test_without_ideas_the_reader_gets_todays_search(look, lines, problem) -> None:
     plain = [
         _candidate("Old", "reread", last_read="2015-02-01"),
         _candidate("Older", "reread", last_read="2014-02-01"),
@@ -60,7 +81,7 @@ def test_without_ideas_the_reader_gets_todays_search(look, lines, problem) -> No
     assert world.requests_to("Explorer") == [] and lines()[0]["failed"] == ["analyst"]
 
 
-def test_with_neither_ideas_nor_a_catalog_the_answer_says_so(look) -> None:  # noqa: F811
+def test_with_neither_ideas_nor_a_catalog_the_answer_says_so(look) -> None:
     answer = look(_world(brainstorm=RuntimeError("down"), plain=RuntimeError("down as well")))
 
     assert answer["books"] == [] and answer["missing"] == [
@@ -68,7 +89,7 @@ def test_with_neither_ideas_nor_a_catalog_the_answer_says_so(look) -> None:  # n
     ]
 
 
-def test_one_failed_web_request_costs_only_its_own_idea(look, lines) -> None:  # noqa: F811
+def test_one_failed_web_request_costs_only_its_own_idea(look, lines) -> None:
     world = _world()
     world.web["heist novel"] = RuntimeError("down")
 
@@ -81,14 +102,14 @@ def test_one_failed_web_request_costs_only_its_own_idea(look, lines) -> None:  #
     assert line["failed"] == ["web_1"] and [one["web_problem"] for one in line["ideas"]] == ["web failed", None, None]
 
 
-def test_without_the_web_there_are_our_own_books_and_the_ideas_that_found_none(look) -> None:  # noqa: F811
+def test_without_the_web_there_are_our_own_books_and_the_ideas_that_found_none(look) -> None:
     answer = look(_world(web=dict.fromkeys(NEW, HelperAnswer(problem="refused", detail="SAFETY"))))
 
     assert titles(answer["books"]) == ["Vault", "Siege"] and "not_checked" not in answer
     assert [one["idea"] for one in answer["nothing_found"]] == [3] and len(answer["missing"]) == 3
 
 
-def test_without_the_catalogs_search_there_are_the_webs_books(look, monkeypatch) -> None:  # noqa: F811
+def test_without_the_catalogs_search_there_are_the_webs_books(look, monkeypatch) -> None:
     def broken(*_args, **_kwargs):
         raise RuntimeError(f"statement of {READER}")
 
@@ -100,7 +121,7 @@ def test_without_the_catalogs_search_there_are_the_webs_books(look, monkeypatch)
     assert answer["missing"] == ["Our own catalog could not be searched: every book here comes from the web."]
 
 
-def test_a_look_up_that_breaks_off_leaves_the_book_out_and_says_so(look) -> None:  # noqa: F811
+def test_a_look_up_that_breaks_off_leaves_the_book_out_and_says_so(look) -> None:
     world = _world()
     world.sources["New Garden"] = RuntimeError("connection lost")
 
@@ -113,7 +134,7 @@ def test_a_look_up_that_breaks_off_leaves_the_book_out_and_says_so(look) -> None
 
 
 @pytest.mark.parametrize("broken", [{"error": "could not be read"}, RuntimeError("pool")])
-def test_without_the_profile_the_ideas_rest_on_the_message(look, lines, broken) -> None:  # noqa: F811
+def test_without_the_profile_the_ideas_rest_on_the_message(look, lines, broken) -> None:
     world = _world(profile=broken)
 
     answer = look(world)
@@ -123,7 +144,7 @@ def test_without_the_profile_the_ideas_rest_on_the_message(look, lines, broken) 
     assert lines()[0]["failed"] == ["profile"]
 
 
-def test_with_the_whole_database_gone_the_tool_still_answers(look) -> None:  # noqa: F811
+def test_with_the_whole_database_gone_the_tool_still_answers(look) -> None:
     def gone(what: str, _detail: str) -> None:
         if what == "session":
             raise RuntimeError("gone")
@@ -134,9 +155,7 @@ def test_with_the_whole_database_gone_the_tool_still_answers(look) -> None:  # n
     assert [one["idea"] for one in answer["nothing_found"]] == [1, 2, 3]
 
 
-def test_a_fault_in_the_search_itself_is_an_answer_and_stays_out_of_the_log(  # noqa: F811
-    look, monkeypatch, caplog, lines
-) -> None:
+def test_a_fault_in_the_search_itself_is_an_answer_and_stays_out_of_the_log(look, monkeypatch, caplog, lines) -> None:
     def broken(**_kwargs):
         raise ValueError("about my divorce")
 
@@ -167,9 +186,7 @@ def test_a_fault_in_the_search_itself_is_an_answer_and_stays_out_of_the_log(  # 
     ],
     ids=["ideas", "web", "look-up", "catalog"],
 )
-def test_what_is_late_is_left_out_and_the_answer_comes_in_time(  # noqa: F811
-    look, lines, slow, limits, books, late
-) -> None:
+def test_what_is_late_is_left_out_and_the_answer_comes_in_time(look, lines, slow, limits, books, late) -> None:
     released = threading.Event()
     world = _world(before=lambda *what: released.wait(20) if what == slow else None)
     look.limits(**limits)
@@ -183,7 +200,7 @@ def test_what_is_late_is_left_out_and_the_answer_comes_in_time(  # noqa: F811
     assert (titles(answer["books"]), lines()[0]["late"]) == (books, late) and answer["missing"]
 
 
-def test_a_book_that_comes_too_late_is_not_stored(look) -> None:  # noqa: F811
+def test_a_book_that_comes_too_late_is_not_stored(look) -> None:
     """The reader has the answer already: a book nobody hears of must not cost an analysis."""
     released = threading.Event()
     world = _world(before=lambda *what: released.wait(20) if what == ("sources", "New Garden") else None)
@@ -201,7 +218,7 @@ def test_the_shares_add_up_to_the_whole() -> None:
     assert LIMITS.whole < LIMITS.turn < MAX_CALLS * LIMITS.whole
 
 
-def test_no_part_runs_past_the_whole_however_long_its_own_share(look) -> None:  # noqa: F811
+def test_no_part_runs_past_the_whole_however_long_its_own_share(look) -> None:
     released = threading.Event()
     world = _world(before=lambda what, _detail: released.wait(20) if what == "web" else None)
     look.limits(whole=0.5)
@@ -214,7 +231,7 @@ def test_no_part_runs_past_the_whole_however_long_its_own_share(look) -> None:  
     assert took < 5
 
 
-def test_a_second_search_has_only_what_the_turn_has_left(look) -> None:  # noqa: F811
+def test_a_second_search_has_only_what_the_turn_has_left(look) -> None:
     world = _world()
 
     with look.turn(world) as state:
@@ -228,7 +245,7 @@ def test_a_second_search_has_only_what_the_turn_has_left(look) -> None:  # noqa:
 
 
 @pytest.mark.parametrize("at", ["analyst", "web", "sources"])
-def test_when_the_reader_leaves_nothing_new_is_started_and_nothing_is_stored(look, at) -> None:  # noqa: F811
+def test_when_the_reader_leaves_nothing_new_is_started_and_nothing_is_stored(look, at) -> None:
     released = threading.Event()
     waiting: list[str] = []
 
