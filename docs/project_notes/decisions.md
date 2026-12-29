@@ -10269,7 +10269,9 @@ Numbering: ADR-134 is held by PR #385 when written.
   must be the reviewed ones. Any difference refuses and is named; a trope already rejected is drift. The order of the
   locks (decision lock before the table lock) is what keeps the apply from a deadlock pair with every discriminator
   decision; a recording-session test holds the order, the lock timeout and the read-back before the commit. An error
-  at COMMIT is reported as an unknown state (exit 2): a fresh plan tells. The backup id and the fingerprint are printed
+  at COMMIT is reported as an unknown state (exit 2), with how to tell from the decisions log for that operation (a
+  fresh plan tells only for an apply of a `--rule` report; a landed undo makes the tropes selectable again, and a
+  landed `--list` apply makes its re-plan refuse). The backup id and the fingerprint are printed
   before and after the apply. Then `service.remove` per row (its reason names the report's fingerprint), a read-back, and
   `<report>.applied.json` with the backup id.
 - **The backup id is required.** The house tools pin only the report's SHA-256 and leave the backup to the runbook; this

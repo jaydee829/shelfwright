@@ -785,3 +785,22 @@ def test_an_undo_dry_run_refuses_a_transaction_that_is_not_read_only(monkeypatch
     monkeypatch.setattr(_Result, "scalar", lambda self: "off" if "transaction_read_only" in self.statement else True)
     assert tc.main([*_UNDO, "--dry-run"], db_manager=_RecordingManager(events)) == 1
     assert "not READ ONLY" in capsys.readouterr().out and "LOAD" not in events
+
+
+def test_an_unknown_commit_says_how_to_tell_for_each_operation_and_input(monkeypatch, capsys):
+    """Codex review of #390: "0 tropes selected means it landed" is wrong for an undo (a landed undo makes
+    them selectable again) and for a --list report (its re-plan refuses). The decisions log tells in every case."""
+    lost = OperationalError("COMMIT", {}, Exception("server closed the connection unexpectedly"))
+    events: list[str] = []
+    report = _wire_undo(monkeypatch, events)
+    assert tc.main(_UNDO, db_manager=_RecordingManager(events, commit_error=lost)) == 2
+    undo = capsys.readouterr().out
+    assert "state is unknown" in undo and tc.undo_reason(report) in undo and "accept" in undo
+    assert "0 tropes selected means" not in undo
+
+    events.clear()
+    report = _wire_apply(monkeypatch, events)
+    assert tc.main(_APPLY, db_manager=_RecordingManager(events, commit_error=lost)) == 2
+    apply = capsys.readouterr().out
+    assert f"report {report.fingerprint[:16]}:" in apply and "remove" in apply
+    assert "--rule report" in apply and "--list report" in apply

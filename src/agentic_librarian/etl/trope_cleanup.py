@@ -46,8 +46,8 @@ re-approved in one transaction; the "undone" record names both, so it says exact
 With nothing to re-approve the undo refuses. ``undo --dry-run`` prints the same lists from a read-only
 snapshot, takes no lock and writes nothing, so a partial undo is seen before it commits.
 
-An error at COMMIT leaves the state unknown: the tool says so (exit 2) and that a fresh plan tells
-(0 tropes selected: it landed). The backup id and the fingerprint are printed before the apply starts
+An error at COMMIT leaves the state unknown: the tool says so (exit 2) and how to tell from the decisions
+log for that operation (a fresh plan tells only for an apply of a --rule report). The backup id and the fingerprint are printed before the apply starts
 and again after it, so they are on screen if the record cannot be written.
 
 The backup id. Every house runbook takes an on-demand backup before an apply that changes production
@@ -1010,8 +1010,25 @@ class CommitUnknownError(Exception):
     """The database failed at COMMIT: the change may or may not have landed."""
 
 
+def _unknown_how_to_tell(what: str, report: Report) -> str:
+    """How to tell whether a run whose COMMIT failed landed: by the decisions log, which holds for every
+    operation and input (a fresh plan tells only for a landed apply of a --rule report)."""
+    if what == "undo":
+        return (
+            f"It landed if the report's tropes are approved again and their last decision is an `accept` with the "
+            f"reason {undo_reason(report)!r}; `undo --dry-run` then refuses with nothing to re-approve. If their last "
+            f"decision is still the `remove` of this report, it did not."
+        )
+    return (
+        f"It landed if the report's tropes are rejected and their last decision is a `remove` whose reason holds "
+        f"'report {report.fingerprint[:16]}:' (runbook section 4); if they are still approved, it did not. For a "
+        "--rule report a fresh plan also tells: 0 tropes selected means it landed. For a --list report the fresh "
+        "plan refuses once it landed (those tropes are no longer approved): read the decisions."
+    )
+
+
 @contextmanager
-def _committing(db_manager: DatabaseManager, what: str):
+def _committing(db_manager: DatabaseManager, what: str, report: Report):
     """A session that commits on leaving; an error at the COMMIT itself is `CommitUnknownError`."""
     reached = False
     try:
@@ -1021,9 +1038,8 @@ def _committing(db_manager: DatabaseManager, what: str):
     except DBAPIError as error:
         if reached:
             raise CommitUnknownError(
-                f"the database failed at COMMIT, so the state is unknown: {error.orig}. Run `plan` again with the "
-                f"same inputs: 0 tropes selected means the {what} landed; the report's tropes selected again means "
-                "it did not."
+                f"the database failed at COMMIT, so the state is unknown: {error.orig}. "
+                + _unknown_how_to_tell(what, report)
             ) from error
         raise
 
@@ -1036,7 +1052,7 @@ def _apply(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     # Said before anything is written, so the backup is on the operator's screen whatever happens next.
     print(f"Backup id: {backup}")
     print(f"Fingerprint: {report.fingerprint}")
-    with _committing(db_manager, "apply") as session:
+    with _committing(db_manager, "apply", report) as session:
         results = apply_report(session, report)
     print(f"APPLIED, and read back as written: {len(results)} tropes removed, their links kept.")
     print(f"Backup id: {backup}")
@@ -1094,7 +1110,7 @@ def _undo(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     record = _beside(location(args.report), ".undone.json")
     _refuse_taken(record)
     print(f"Fingerprint: {report.fingerprint}")
-    with _committing(db_manager, "undo") as session:
+    with _committing(db_manager, "undo", report) as session:
         plan = apply_undo(session, report)
     print(f"UNDONE: {len(plan.rows)} tropes approved again, with their links.")
     _print_undo(plan)

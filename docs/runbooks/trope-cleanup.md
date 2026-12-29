@@ -159,6 +159,11 @@ $RUN python scripts/trope_cleanup.py undo --report "$R" --expect-report-sha256 <
 
 The undo decides again under its locks, so a change between the two runs can change its lists; compare them.
 
+`UNKNOWN: the database failed at COMMIT` on an undo: it landed if the report's tropes are approved again with a last
+decision `accept` whose reason is `GH #377 trope clean-up undone, report <F16>.` (the dry run then refuses with
+nothing to re-approve); it did not if their last decision is still this report's `remove`. The tool prints which
+reason to look for. Never read a fresh plan as the answer here: a landed undo makes the tropes selectable again.
+
 **The undo is the first way back.** It re-approves the report's tropes (the owner's `decide accept`), in one
 transaction, with every link they hold. Per trope it requires the same id and name, status still rejected with no
 alias, and its last decision this report's removal. Links a later import added to a removed row and a description it
