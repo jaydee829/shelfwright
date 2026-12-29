@@ -29,6 +29,8 @@ SERIES_ORDER_TAG = "series_order"
 # The cases of the comparison of CHAT_IDEAS (GH #347), and two kinds of request: the first message leaves
 # it open what to read ("what next?"), or it asks for books that have just come out.
 IDEAS_TAG = "ideas"
+# The cases of the first look at a new search, whose answers somebody has read (ADR-127).
+IDEAS_LOOK_TAG = "ideas_look"
 OPEN_REQUEST_TAG = "open_request"
 NEW_RELEASE_TAG = "new_release"
 # A request that only the web can answer: a book we may not hold.

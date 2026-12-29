@@ -446,9 +446,19 @@ def cmd_pairs(args: argparse.Namespace) -> int:
     base, candidate = ([compare._read(run_id, None) for run_id in side] for side in run_ids)
     compare.check_like_for_like(base, candidate)
     chosen = pairs.choose_pairs(base, candidate, load_personas(args.personas_dir), n=args.n, seed=args.seed)
-    about = {"comparison": args.comparison, "base": run_ids[0], "candidate": run_ids[1], "seed": args.seed}
-    pairs.write_key(key_path, chosen, about)
-    server, address = pairs.serve(chosen, pairs.Answers(answers_path, len(chosen)), port=args.port)
+    without = {"base": pairs.answers_without_books(base), "candidate": pairs.answers_without_books(candidate)}
+    about = {
+        "comparison": args.comparison,
+        "base": run_ids[0],
+        "candidate": run_ids[1],
+        "seed": args.seed,
+        "answers_without_books": without,
+    }
+    key = pairs.write_key(key_path, chosen, about)
+    server, address = pairs.serve(chosen, pairs.Answers(answers_path, len(chosen), key), port=args.port)
+    none, of = (sum(counts) for counts in zip(*without.values(), strict=True))
+    # Which side they were on is for afterwards: he should not know that one fails more often while he chooses.
+    print(f"{none} of {of} answers had no book and are in no pair; --result says how many on each side.")
     print(f"{len(chosen)} pairs. Open this page on this computer:\n\n  {address}\n")
     print(
         f"Each answer is saved at once in {answers_path}. Press Ctrl-C here when done; the same command goes on later."

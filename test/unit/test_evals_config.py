@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.config import (
     COMPARISON_CAP_USD,
+    HELPER_TOKENS,
     MODEL_SETTINGS,
     MONTH_CAP_USD,
     OTHER_TURN_TOKENS,
@@ -944,6 +945,22 @@ def test_the_comparison_of_the_ideas_fits_under_the_caps_and_costs_what_the_note
     assert look == pytest.approx(0.67, abs=0.005)
     assert sides[0] < base.max_usd and sides[1] < ideas.max_usd == 10.0
     assert look + sum(sides) < COMPARISON_CAP_USD
+
+    # What the plan asks of the first look: three repeats as dear as it was, by the estimate's own measure, have to fit
+    # under the run's cap. One turn in it that searches twice is already too much (review of PR #367).
+    looks_a_repeat = sides[1] / ideas.repeats / look
+    assert looks_a_repeat == pytest.approx(4.84, abs=0.005)
+    assert ideas.max_usd / ideas.repeats / looks_a_repeat == pytest.approx(0.69, abs=0.005)
+    price = prices.price_of("gemini-3.5-flash-lite")
+
+    def asked(helper: str) -> float:
+        given, written = HELPER_TOKENS[helper]
+        return (given * price.input_per_million_usd + written * price.output_per_million_usd) / 1e6
+
+    second_search = asked("Analyst") + 3 * (asked("Explorer") + 2 * prices.search_per_1000_usd / 1000)
+    assert second_search == pytest.approx(0.096, abs=0.001)
+    caps = [ideas.repeats * looks_a_repeat * (look + n * second_search) for n in (1, 2)]
+    assert caps == [pytest.approx(11.09, abs=0.01), pytest.approx(12.48, abs=0.01)]
 
 
 def test_the_one_change_check_catches_zero_and_two_differences() -> None:

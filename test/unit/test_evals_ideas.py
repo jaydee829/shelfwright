@@ -188,6 +188,26 @@ def test_a_refusal_that_the_analyst_wrote_among_the_wishes_is_kept_to_and_counts
         assert kept(not_a_refusal) is False, not_a_refusal
 
 
+def test_a_refusal_among_the_wishes_is_read_as_the_search_reads_it() -> None:
+    from agentic_librarian.evals.idea_searches import _REFUSES_ONE_THING
+    from agentic_librarian.ideas.phrases import plain_refusals
+
+    entries = (
+        "no romance",
+        "without romance",
+        "not a romance",
+        "nothing gory",
+        "romance",
+        "nothing but romance",
+        "no book without a romance",
+        "no gore, and romance",
+        "short",
+        "a novel with no romance",
+    )
+    read = {entry: bool(_REFUSES_ONE_THING.match(entry)) for entry in entries}
+    assert read == {entry: plain_refusals([entry]) == [entry] for entry in entries}
+
+
 def test_the_search_itself_keeps_to_a_refusal_among_the_wishes(searching: Searching) -> None:
     """What the measure rests on, held against the product."""
     hot = vault("Hot Vault", genres=("Romance",))

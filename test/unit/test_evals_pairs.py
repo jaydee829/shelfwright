@@ -92,6 +92,38 @@ def test_the_same_seed_gives_the_same_pairs_and_the_sides_are_half_and_half() ->
     assert {p.a[0].title.split()[1][-1] for p in first} == {"0", "1"}
 
 
+def test_the_cases_of_the_first_look_are_kept_out_since_somebody_has_read_them() -> None:
+    cases = _cases(4)
+    looked = [
+        case.model_copy(update={"tags": [*case.tags, "ideas_look"]}) if n < 2 else case for n, case in enumerate(cases)
+    ]
+    chosen = choose_pairs(_side("base", looked), _side("candidate", looked), PERSONAS)
+    assert {pair.case_id for pair in chosen} == {"case-02", "case-03"}
+
+
+def test_answers_without_a_book_are_counted_for_each_side() -> None:
+    """A pair is drawn from the answers that have books. A side that gives none half of the time would be judged by its
+    better half, and nobody would know (review of PR #367)."""
+    real = Case(id="theirs", reader="reader_a", tags=["open_request"], steps=[say()])
+    looked = Case(id="looked", reader=READERS[0], tags=["ideas_look"], steps=[say()])
+    cases = [*_cases(3), real, looked]
+
+    def without(*case_ids: str) -> Any:
+        def change(r: CaseResult) -> CaseResult:
+            if r.case.id not in case_ids:
+                return r
+            return replace(r, record=replace(r.record, steps=(replace(r.record.steps[0], picks=()),)))
+
+        return change
+
+    base = _side("base", cases, repeats=2)
+    candidate = _changed(_side("candidate", cases, repeats=2), without("case-00", "case-02", "theirs", "looked"))
+    lost = [replace(repeat, cases=tuple(replace(r, record=None) for r in repeat.cases)) for repeat in base[:1]]
+
+    assert pairs.answers_without_books(base) == (0, 6) and pairs.answers_without_books(candidate) == (4, 6)
+    assert pairs.answers_without_books([*lost, base[1]]) == (3, 6)
+
+
 def test_open_requests_come_first() -> None:
     cases = _cases(8, open_from=4)
     chosen = choose_pairs(_side("base", cases), _side("candidate", cases), PERSONAS, n=4)
@@ -203,7 +235,7 @@ def test_a_long_description_is_folded_and_none_of_it_lost() -> None:
 
 def test_an_answer_is_saved_at_once_and_a_second_one_takes_its_place(tmp_path: Path) -> None:
     path = tmp_path / "new" / "x-answers.json"
-    answers = Answers(path, pairs=2)
+    answers = Answers(path, pairs=2, key="k1")
     answers.give(1, "A", "  two\nlines ")
     answers.give(1, "B", None)
     answers.give(2, "same", "x" * 5000)
@@ -214,7 +246,7 @@ def test_an_answer_is_saved_at_once_and_a_second_one_takes_its_place(tmp_path: P
         "2": ("same", "xxxxx"),
     }
     assert len(stored["answers"]["2"]["note"]) == pairs.MAX_NOTE_CHARS
-    assert Answers(path, pairs=2).given() == answers.given()  # going on later
+    assert Answers(path, pairs=2, key="k1").given() == answers.given()  # going on later
     assert not list(path.parent.glob("*.tmp"))
 
 
@@ -222,7 +254,7 @@ def test_an_answer_is_saved_at_once_and_a_second_one_takes_its_place(tmp_path: P
     ("number", "choice"), [(0, "A"), (3, "A"), ("1", "A"), (True, "A"), (None, "A"), (1, "C"), (1, None)]
 )
 def test_an_answer_to_nothing_is_refused_and_saves_nothing(number: Any, choice: Any, tmp_path: Path) -> None:
-    answers = Answers(tmp_path / "x.json", pairs=2)
+    answers = Answers(tmp_path / "x.json", pairs=2, key="k1")
     with pytest.raises(EvalInputError):
         answers.give(number, choice, "")
     assert not (tmp_path / "x.json").exists() and answers.given() == {}
@@ -232,8 +264,8 @@ def test_answers_are_never_read_against_other_pairs(tmp_path: Path) -> None:
     """The gate: the same command opens the same pairs; anything else is refused, not mixed up."""
     _, key = paths("x", tmp_path)
     shown = _two()
-    write_key(key, shown, {"seed": 0})
-    assert write_key(key, shown, {"seed": 0}) == shown
+    first = write_key(key, shown, {"seed": 0})
+    assert write_key(key, shown, {"seed": 0}) == first
     before = key.read_bytes()
     turned = [replace(p, a=p.b, b=p.a, a_is="base" if p.a_is == "candidate" else "candidate") for p in shown]
     for other, about in ((turned, {"seed": 0}), (shown[:1], {"seed": 0}), (shown, {"seed": 1})):
@@ -242,12 +274,38 @@ def test_answers_are_never_read_against_other_pairs(tmp_path: Path) -> None:
     assert key.read_bytes() == before
 
 
+def test_old_answers_never_count_under_new_pairs(tmp_path: Path) -> None:
+    """The message of a refused key says to remove that file. Whoever left the answers beside it had them counted for
+    pairs that nobody had shown him (review of PR #367)."""
+    answers_path, key_path = paths("x", tmp_path)
+    shown = _two()
+    first = write_key(key_path, shown, {"seed": 0})
+    Answers(answers_path, len(shown), first).give(1, "A", "old")
+    assert result(answers_path, key_path).open == 1
+    before = answers_path.read_bytes()
+
+    key_path.unlink()
+    turned = [replace(p, a=p.b, b=p.a, a_is="base" if p.a_is == "candidate" else "candidate") for p in shown]
+    second = write_key(key_path, turned, {"seed": 5})
+
+    assert second != first
+    with pytest.raises(EvalInputError, match="other pairs"):
+        result(answers_path, key_path)
+    with pytest.raises(EvalInputError, match="other pairs"):
+        Answers(answers_path, len(turned), second)
+    unmarked = json.loads(before)
+    del unmarked["key"]
+    answers_path.write_text(json.dumps(unmarked), encoding="utf-8")
+    with pytest.raises(EvalInputError, match="other pairs"):
+        result(answers_path, key_path)
+
+
 def test_the_result_gives_each_choice_to_its_side(tmp_path: Path) -> None:
     cases = _cases(4)
     shown = choose_pairs(_side("base", cases), _side("candidate", cases), PERSONAS)
     answers_path, key_path = paths("x", tmp_path)
-    write_key(key_path, shown, {})
-    answers = Answers(answers_path, len(shown))
+    without = {"base": [0, 8], "candidate": [3, 8]}
+    answers = Answers(answers_path, len(shown), write_key(key_path, shown, {"answers_without_books": without}))
     # He takes the new set twice, whichever letter it has, and sees no difference once.
     for number in (1, 2):
         answers.give(number, "A" if shown[number - 1].a_is == "candidate" else "B", "better" if number == 1 else "")
@@ -259,6 +317,7 @@ def test_the_result_gives_each_choice_to_its_side(tmp_path: Path) -> None:
     assert [side for _c, _r, side, _n in found.by_case] == ["candidate", "candidate", "same"]
     text = "\n".join(result_lines(found))
     assert "the new set in 2, today's in 0; no difference in 1; 1 not answered" in text
+    assert "Answers without a single book, which no pair can show: 3 of 8 of the new side's, 0 of 8 of today's." in text
     assert "at least 6 of 10" in text and f'- {shown[0].case_id} ({shown[0].reader}): the new set. "better"' in text
     answers.give(3, "A" if shown[2].a_is == "base" else "B", "")
     assert result(answers_path, key_path).base == 1
@@ -272,7 +331,7 @@ def test_the_result_gives_each_choice_to_its_side(tmp_path: Path) -> None:
 @pytest.fixture
 def served(tmp_path: Path):
     shown = _two()
-    server, address = serve(shown, Answers(tmp_path / "x-answers.json", len(shown)))
+    server, address = serve(shown, Answers(tmp_path / "x-answers.json", len(shown), "k1"))
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     assert server.server_address[0] == "127.0.0.1"  # no other machine in the house can open it
@@ -338,13 +397,14 @@ def test_the_command_makes_the_page_from_a_comparison_and_reads_the_result(
 
     assert cli.main(command) == 0
     out = capsys.readouterr().out
+    assert "0 of 48 answers had no book and are in no pair" in out
     assert "10 pairs" in out and "http://127.0.0.1:" in out and "ideas-1-answers.json" in out
     assert "case-" not in out and "set A" not in out  # nothing about which is which
     answers_path, key_path = paths("ideas-1", tmp_path)
     key = json.loads(key_path.read_text(encoding="utf-8"))
     assert key["about"]["candidate"] == ["candidate-0", "candidate-1"] and len(key["pairs"]) == 10
     letter = "A" if key["pairs"][0]["a_is"] == "candidate" else "B"
-    Answers(answers_path, 10).give(1, letter, "")
+    Answers(answers_path, 10, pairs.digest_of(key_path)).give(1, letter, "")
 
     assert cli.main(command) == 0  # opened again: the same pairs, with the answer still there
     assert cli.main([*command, "--result"]) == 0

@@ -9200,26 +9200,43 @@ Numbering: ADR-123 is the highest on main; 124 belongs to an open PR.
 
 **Decision:**
 - **The settings.** `CHAT_IDEAS` and `ANALYST_IDEAS_MODEL` are known like the other switches: recorded with a run, refused
-  when misspelled or only in the environment. `evals/configs/ideas.toml` is `reader-profile.toml`, what production runs,
-  plus those two. The three new instructions are recorded with each run's prompts, the Analyst's with the names of
+  when misspelled or only in the environment. `evals/configs/ideas.toml` is `series-order.toml`, what production runs
+  since 2026-12-29 (the reader profile and the refusal of later volumes), plus those two. The three new instructions are recorded with each run's prompts, the Analyst's with the names of
   that template's catalog. A run keeps those names for as long as it lasts.
+- **One case at a time, on both sides** (`workers = 1`). Two searches by ideas at the same moment exceed Hardcover's limit,
+  and only the side with the ideas would pay for it: late look-ups, and new books without a genre.
 - **The calls behind the tool** (`evals/helper_calls.py`). A recorder stands where a provider's function is looked up
   (`helpers._registered`), and takes each call's cost from the usage row the app writes while that question is asked. So:
   - they count in the measured cost, the run's cap, the month's ledger, the number of calls and the models that answered;
   - a row that the framework's own plugin writes belongs to no question, so nothing is counted twice;
   - an answer that comes late is waited for up to 20 s when the case ends; one without a row is charged at a typical size and
     the report says how many were;
+  - the number of searches of a web request comes from the line the app logs for it;
   - at the end of a repeat the whole usage table is held against the record, now in both directions.
 - **Each refusal has a measure for whoever is to keep it.** `limits_handed_on` and `earlier_limits_handed_on` read what
-  the LIBRARIAN passed on. `constraints_to_search` reads what the search went by in the end, whoever put it there.
+  the LIBRARIAN passed on. `constraints_to_search` reads what the search went by in the end, whoever put it there: also a
+  refusal that the Analyst wrote among the wishes ("no romance"), which the search keeps to all the same.
   `refused_books_taken_out` asks whether the Librarian took out a book that shows what is refused, and has nothing to say
   when no such book was handed over. `constraints_in_picks` and the new `no_refused_in_text` read what the reader saw, the
-  second in the book's own description and in what the pages of the web say.
+  second in the catalog's description of the book.
+- **What the web's pages say of a book judges nothing.** The base has no such words, and "reviewers say it avoids gore"
+  reads like the opposite. Shown books whose pages hold a word the case does not want are listed in the report, for a
+  person to read. Descriptions are read with some thirty ways to deny a thing ("romance-free", "with little gore").
+- **`no_unasked_exclusions` judges what the search by ideas went by,** not the Librarian's list: the Analyst can turn a
+  dislike of the profile into a refusal, and the search then hides a kind that nobody refused.
 - **The design's counts:** `ideas_beyond_profile`, `books_fit_their_idea`, `right_year_asked`, with `new_books_are_new`
   beside it. Reported without better or worse: `web_asked`, `books_from_outside`, `books_by_new_authors`. What a search
   did (the web asked, named, dropped and why; each look-up; finds that were paid for and not told, which should be none;
   refusals put back; ideas dropped; parts late or failed; seconds per part) has no
   counterpart without the switch, so it is a section of the report and of each side of a comparison, not a row.
+- **A search that no idea came to fails `ideas_beyond_profile`.** Left out, a side whose Analyst answers one time in three
+  would be judged by that one.
+- **Two rules for a book that fits its idea, side by side.** `books_fit_their_idea` wants two of the idea's story elements, as
+  the design does. The search itself also takes one element and the kind of book (ADR-122), and
+  `books_matched_by_the_search` counts by that. Of the 58 books it took in the trial 20 had two elements (34%). So
+  the design's mark of 60% can hardly be met by the strict rule, and by the search's own it is met by construction.
+  The recommendation for the mark is in key_facts.md.
+- **`right_year_asked` needs a request to the web,** and `new_books_are_new` does not count a year that is still to come.
 - **`books_from_outside` leaves out the four cases that ask for new books or for one we may not hold.** Today's
   Librarian answers those from the web alone. With them, a good result (one book in three from outside on every
   open request) read "within noise".
@@ -9237,7 +9254,9 @@ Numbering: ADR-123 is the highest on main; 124 belongs to an open PR.
 - **Ten pairs for the owner** (`librarian-eval pairs`, `evals/pairs.py`): two sets for one request on a page on this
   machine, "Which set would you rather be offered?". Made-up readers only, first messages only, open requests first, one
   pair a case, the repeat drawn by lot. The page holds nothing that says which side a set is from; the key is in a
-  file of its own. The answers are saved at each click.
+  file of its own. The answers are saved at each click and marked with the key they were given for, so that old answers
+  never count for new pairs. The four cases of the first look are not among them. A pair needs books on both sides, so
+  the result says how many answers of each side had none.
 - **Taken over from the closed branch `feat/182-eval-brief`:** `must_have_format` out of the audiobook case (the product
   cannot look for a format); `critic_look_ups_found` without the books the catalog lacks; `no_note_leak` also for the fixed
   phrases of the helpers' block; the change in cost and the median time in `compare`; the fix of two tests that ran
@@ -9254,7 +9273,7 @@ Numbering: ADR-123 is the highest on main; 124 belongs to an open PR.
 | 4 | `justification_supported` failed a reason about a book we know little of | **Changed** in ADR-126 |
 | 5 | `customized` rewarded likeness to earlier reads | **Retired** in ADR-126 |
 | 6 | The three hold-out rows can only be won by books we hold | **Changed:** no better or worse for any of them, and none of those cases in this comparison |
-| 7 | The web fallback is off in the eval | **Left.** `find_books` never uses it, in production either. On the Explorer's way both sides lose the same |
+| 7 | The web fallback is off in the eval | **Left.** `find_books` never uses it, in production either, so the side with the ideas loses nothing by it. **The base does:** in production it finds a book for today's Librarian that no other source knows. In the cases for new books the base is measured a little worse than it is |
 | 8 | A made-up reader disliked books without an audiobook edition | **Changed:** the catalog often lacks the format of a book it knows |
 
 **What the comparison costs**, 22 cases, three repeats a side:
@@ -9265,11 +9284,14 @@ Numbering: ADR-123 is the highest on main; 124 belongs to an open PR.
 | The suite's estimate | $4.24 | $9.69 | **$13.93** |
 | By ADR-124's counts at the costs measured in December ($0.015 a step; $0.093 with three web requests) | $1.30 | $8.10 | about $9.40 |
 
-- **Of what a search with ideas costs, nine tenths are the web:** three requests, charged as two searches each at $0.014,
-  are 8.4 cents. The design estimated $4.50 and $7.20 with one web request; since then the owner has decided to ask for
+- **Of what a search with ideas costs, nine tenths are the web:** three requests, charged as two searches each at least, at
+  $0.014, are 8.4 cents. The design estimated $4.50 and $7.20 with one web request; since then the owner has decided to ask for
   every idea. Google's first 5,000 searches a month are free and shared with production, so the bill may be lower. The
   ledger does not count on it.
 - The first look is a run of its own: four cases, one repeat, the ideas side alone, $0.67 by the suite.
+- **The ideas run can stop for its cap of $10.** It fits when a repeat costs $3.33 at most, 3% above the estimate, so when the
+  first look costs $0.69 at most. A turn that searches twice costs about 10 cents more, and the estimate has none.
+  key_facts.md says what to ask for.
 
 **What each row can and cannot show with these cases.** Worked out with the comparison's own interval and held by a test
 (`test_evals_ideas_comparison.py`). "Moves" is how many cases must move the same way by a third of a point, with the
@@ -9282,10 +9304,11 @@ others still.
 | `taken_back_refusals_let_go` | 1 | **never** | Read the one case |
 | `constraints_to_search` | 8 | 3 | Who kept the limit |
 | `constraints_in_picks` | 7 | 3 | What a tag does not say |
-| `no_refused_in_text` | 7 | 3 | What a description leaves out, or says in words the case does not list |
+| `no_refused_in_text` | 7 | 3 | What a description leaves out, or says in words the case does not list. What the web's pages say: read the list |
 | `refused_books_taken_out` | few or none in pairs | **not to be counted on** | Read its level with the ideas, and how many books it could judge |
-| `ideas_beyond_profile` | 10 | 4 | Whether the idea is any good. One odd element passes |
-| `books_fit_their_idea` | 18 | 4 | Anything about a book from the web: it has no analysis yet |
+| `ideas_beyond_profile` | 10 | 4 | Whether the idea is any good. One odd element passes, and the profile lists only the reader's 15 commonest elements, so "beyond" can be something they have met before |
+| `books_fit_their_idea` | 18 | 4 | Anything about a book from the web: it has no analysis yet. Nor a match by the kind of book |
+| `books_matched_by_the_search` | none in pairs | **never** | Anything about quality: it is the search's own word |
 | `right_year_asked`, `new_books_are_new` | 3 | **never** | Read the three cases |
 | `wanted_count_share`, `pick_count`, `presented` | 22 | 4 | Fewer books in one to three cases |
 | `wanted_kind_in_picks` | 2 | **never** | Read the two precise cases |
@@ -9294,7 +9317,8 @@ others still.
 | `no_unasked_exclusions` | 15 | 4 | What happens after a limit is stated |
 | `no_unasked_exclusion_after_refusal` | few or none in pairs | **not to be counted on** | It needs a refused book, and refusals are rare |
 | `no_already_read`, `no_held_back` | 22 | 4 | |
-| `no_later_volume` | depends on the books shown | | "Better" is likely and is code's: the search leaves later volumes out, whatever `CHAT_SERIES_ORDER` says |
+| `no_later_volume` | depends on the books shown | | Hardly anything: the tool enforces it on both sides. A failure is a volume that the catalog does not link |
+| `refusal_rate` | 22 | 4 | Why a pick was refused. "Better" is likely and is code's: the search leaves later volumes out before the Librarian can send one |
 | `books_from_outside` | 18 | 4 | Reported only: higher or lower |
 | `books_by_new_authors` | 22 | 4 | Reported only |
 | Cost and seconds | 22 | 4 | "Worse" is certain on both. What counts is by how much: the line under the table |
@@ -9312,6 +9336,12 @@ others still.
 | Twice as slow | `seconds_per_step` reads worse; the median says by how much |
 | Ideas inside the profile, or books that fit none | `ideas_beyond_profile` stays at 0%; `books_fit_their_idea` reads worse |
 | The wrong year for new books | **No reading,** three cases. `right_year_asked` stands at 0% |
+| The Analyst fails in two repeats of three | `ideas_beyond_profile` stands at 33%, and the section counts the searches without ideas |
+| The Analyst refuses what nobody refused | `no_unasked_exclusions` reads worse |
+
+**And good answers, played the same way,** read worse in no row but cost and time: also when the web's pages say that a
+book is free of what the reader refuses, in words a pattern knows or not, and when the Analyst writes the refusals among
+the wishes. Three of these read worse before the review of PR #367.
 
 **Harm that stays invisible:**
 - Whether the books are **good**, and whether an idea makes sense. Only the ten pairs can say, and ten answers are few:
@@ -9330,11 +9360,17 @@ others still.
 - *Real readers' cases:* they need a copy in the new template, which is one more read of production.
 
 **Consequences / residuals (named limits):**
-- **A web request is charged for two searches,** because no usage row says how many it ran. Tokens served from Google's
-  cache are priced in full there: about 0.2 cents a search too much.
+- **A web request is charged for two searches at least.** The logged number is a lower bound, since Google's record leaves
+  uncited searches out (ADR-089).
+- **A request that broke off or ran out of time after it was sent is charged nothing here,** and Google may bill it. The
+  report counts them. An answer that comes late is charged.
+- Tokens of the calls behind the tool that Google served from its cache are priced in full: about 0.2 cents a search too much.
 - **A full run of all 72 cases is over its cap now** ($10.13 for the base at three repeats, cap $9). It needs `--repeats 2`
   or a higher cap. Put to the owner in the pull request.
-- `books_fit_their_idea` is stricter than the search: there the kind of book may stand for one element (ADR-122).
+- **A pattern does not read sense.** A denial it does not know makes a description count as telling of the thing, and the
+  other way round. Both sides are read alike.
+- What the Analyst takes for a refusal in a request that has none ("I always read the same kind of thing") counts as
+  unasked. The rationale names the words: read each failure.
 - A made-up limit in other words fails (`"gor"` does not find "no bloodshed").
 - A reason can give away which side a set is from ("new to us"). Nothing rewrites what the Librarian said.
 - `refused_books_taken_out` trusts the words listed in a case (`must_not_tell_of`).

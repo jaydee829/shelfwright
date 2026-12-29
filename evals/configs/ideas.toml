@@ -7,7 +7,8 @@ backend = "adk"
 repeats = 3
 # One case at a time, on both sides: two searches at once exceed Hardcover's limit (60 requests a minute, ADR-124).
 workers = 1
-# Higher than the other configurations' 9: three web requests a search are charged two searches each.
+# Higher than the other configurations' 9: three web requests a search are charged two searches each at least. It
+# fits when a repeat costs $3.33 at most (key_facts.md, "Measuring the search by ideas").
 max_usd = 10.0
 # A turn still running after this long is cancelled and recorded as timed out.
 turn_timeout_seconds = 300

@@ -13,15 +13,19 @@ either side: nothing here rewrites what the Librarian said.
 **How the pairs are chosen** (``choose_pairs``): made-up readers only; a case's first message, since after that the two
 conversations differ; one pair a case; the readers in turn, open requests first; which of a side's repeats is shown is
 drawn, so nobody picks the best. A case whose two sets hold the same books is left out: there is nothing to choose.
+So are the cases of the first look (``ideas_look``), whose answers have been read. **A pair needs books on both sides,**
+so a side that gives none is judged by the times it did: ``answers_without_books`` counts the others.
 
 **Where things go.** ``<name>-answers.json`` holds what he chose, saved at each click, and ``<name>-key.json`` the pairs
-and which side is A. Both are local, under ``~/.shelfwright-eval/pairs``. ``result`` reads them together.
+and which side is A. Both are local, under ``~/.shelfwright-eval/pairs``. ``result`` reads them together. The answers
+carry a digest of the key they were given for, and are never read against another.
 
 The page itself is ``pairs_page.py``. This module opens no database and calls no model.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
@@ -35,7 +39,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from agentic_librarian.evals.cases import OPEN_REQUEST_TAG
+from agentic_librarian.evals.cases import IDEAS_LOOK_TAG, OPEN_REQUEST_TAG
 from agentic_librarian.evals.constants import REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.personas import Persona
@@ -43,7 +47,7 @@ from agentic_librarian.evals.review import _without_note
 
 if TYPE_CHECKING:
     from agentic_librarian.evals.records import CaseRecord, Pick, StepRecord
-    from agentic_librarian.evals.report import RepeatResult
+    from agentic_librarian.evals.report import CaseResult, RepeatResult
 
 PAIRS_DIR = Path.home() / ".shelfwright-eval" / "pairs"
 PAIRS = 10
@@ -142,14 +146,24 @@ def _shown_first(record: CaseRecord | None) -> StepRecord | None:
     return first if first.kind == "message" and first.error is None and first.picks else None
 
 
+def _may_be_shown(result: CaseResult) -> bool:
+    return result.case.reader not in REAL_READERS and IDEAS_LOOK_TAG not in result.case.tags
+
+
 def _by_case(side: Sequence[RepeatResult]) -> dict[str, list[tuple[Any, StepRecord]]]:
     found: dict[str, list[tuple[Any, StepRecord]]] = {}
     for repeat in side:
         for result in repeat.cases:
             step = _shown_first(result.record)
-            if step is not None and result.case.reader not in REAL_READERS:
+            if step is not None and _may_be_shown(result):
                 found.setdefault(result.case.id, []).append((result.case, step))
     return found
+
+
+def answers_without_books(side: Sequence[RepeatResult]) -> tuple[int, int]:
+    """How many first answers of a side have no book, failed ones among them, of how many that could be shown."""
+    answers = [_shown_first(r.record) is not None for repeat in side for r in repeat.cases if _may_be_shown(r)]
+    return answers.count(False), len(answers)
 
 
 def choose_pairs(
@@ -226,15 +240,25 @@ def _write(path: Path, data: Any) -> None:
 
 
 class Answers:
-    """What the owner chose, saved at each click. Holds nothing that says which set is which."""
+    """What the owner chose, saved at each click. Holds nothing that says which set is which.
 
-    def __init__(self, path: Path, pairs: int) -> None:
+    Args:
+        path: The file of the answers.
+        pairs: How many pairs there are.
+        key: The digest of the key they are given for (``write_key``).
+
+    Raises:
+        EvalInputError: If the file holds answers to other pairs.
+    """
+
+    def __init__(self, path: Path, pairs: int, key: str) -> None:
         self.path = path
         self._pairs = pairs
+        self._key = key
         self._lock = threading.Lock()
         self._given: dict[str, dict[str, str]] = {}
         if path.exists():
-            self._given = json.loads(path.read_text(encoding="utf-8"))["answers"]
+            self._given = _answers_to(path, key)
 
     def given(self) -> dict[str, dict[str, str]]:
         """The answers so far, by the number of the pair from 1."""
@@ -255,11 +279,25 @@ class Answers:
         with self._lock:
             now = datetime.now(UTC).isoformat(timespec="seconds")
             given = {**self._given, str(number): {"choice": choice, "note": text, "at": now}}
-            _write(self.path, {"question": QUESTION, "answers": given})
+            _write(self.path, {"question": QUESTION, "key": self._key, "answers": given})
             self._given = given
 
 
 QUESTION = "Which set would you rather be offered?"
+
+
+def _answers_to(path: Path, key: str) -> dict[str, dict[str, str]]:
+    held = json.loads(path.read_text(encoding="utf-8"))
+    if held.get("key") != key:
+        raise EvalInputError(
+            f"{path.name} holds answers to other pairs than the key beside it now. Use another --name, or remove both files"
+        )
+    return held["answers"]
+
+
+def digest_of(key_path: Path) -> str:
+    """What the answers to a key's pairs are marked with."""
+    return hashlib.sha256(key_path.read_bytes()).hexdigest()
 
 
 def paths(name: str, directory: Path = PAIRS_DIR) -> tuple[Path, Path]:
@@ -267,16 +305,16 @@ def paths(name: str, directory: Path = PAIRS_DIR) -> tuple[Path, Path]:
     return directory / f"{name}-answers.json", directory / f"{name}-key.json"
 
 
-def write_key(path: Path, pairs: Sequence[Pair], about: Mapping[str, Any]) -> list[Pair]:
+def write_key(path: Path, pairs: Sequence[Pair], about: Mapping[str, Any]) -> str:
     """Write the key, or take the one that is there, so that a page opened again shows the same pairs.
 
     Args:
         path: The key's file.
         pairs: The pairs chosen now.
-        about: What they were made from (the runs, the seed).
+        about: What they were made from (the runs, the seed), and what they leave out (``answers_without_books``).
 
     Returns:
-        The pairs to show.
+        The key's digest, for ``Answers``.
 
     Raises:
         EvalInputError: If the file holds pairs made from something else: answers would then be read against
@@ -293,7 +331,7 @@ def write_key(path: Path, pairs: Sequence[Pair], about: Mapping[str, Any]) -> li
             )
     else:
         _write(path, key)
-    return list(pairs)
+    return digest_of(path)
 
 
 @dataclass(frozen=True)
@@ -306,6 +344,7 @@ class Result:
         base: How often the base's.
         same: How often he saw no difference.
         by_case: Per answered pair: the case, the reader and the side he chose (or ``same``), and his note.
+        without_books: Per side, its answers without a book and all its answers, as the key has them.
     """
 
     pairs: int
@@ -313,6 +352,7 @@ class Result:
     base: int
     same: int
     by_case: tuple[tuple[str, str, str, str], ...]
+    without_books: Mapping[str, Sequence[int]] = field(default_factory=dict)
 
     @property
     def open(self) -> int:
@@ -324,13 +364,14 @@ def result(answers_path: Path, key_path: Path) -> Result:
     """Read the answers with the key.
 
     Raises:
-        EvalInputError: If either file is missing.
+        EvalInputError: If either file is missing, or the answers were given to other pairs.
     """
     for path in (key_path, answers_path):
         if not path.exists():
             raise EvalInputError(f"{path} does not exist: make the pairs and answer them first")
-    pairs = json.loads(key_path.read_text(encoding="utf-8"))["pairs"]
-    given = json.loads(answers_path.read_text(encoding="utf-8"))["answers"]
+    key = json.loads(key_path.read_text(encoding="utf-8"))
+    pairs = key["pairs"]
+    given = _answers_to(answers_path, digest_of(key_path))
     rows = []
     for number, pair in enumerate(pairs, start=1):
         answer = given.get(str(number))
@@ -340,7 +381,8 @@ def result(answers_path: Path, key_path: Path) -> Result:
         side = {"A": pair["a_is"], "B": other, "same": "same"}[answer["choice"]]
         rows.append((pair["case_id"], pair["reader"], side, answer.get("note", "")))
     counts = Counter(side for _case, _reader, side, _note in rows)
-    return Result(len(pairs), counts["candidate"], counts["base"], counts["same"], tuple(rows))
+    left_out = key["about"].get("answers_without_books") or {}
+    return Result(len(pairs), counts["candidate"], counts["base"], counts["same"], tuple(rows), left_out)
 
 
 def result_lines(found: Result) -> list[str]:
@@ -350,6 +392,12 @@ def result_lines(found: Result) -> list[str]:
         f" no difference in {found.same}; {found.open} not answered.",
         f"The mark for switching it on is the new set in at least {WANTED} of {PAIRS}.",
     ]
+    if found.without_books:
+        (new, of_new), (old, of_old) = (found.without_books[side] for side in ("candidate", "base"))
+        lines.append(
+            f"Answers without a single book, which no pair can show: {new} of {of_new} of the new side's,"
+            f" {old} of {of_old} of today's."
+        )
     names = {"candidate": "the new set", "base": "today's", "same": "no difference"}
     for case_id, reader, side, note in found.by_case:
         lines.append(f"- {case_id} ({reader}): {names[side]}" + (f'. "{note}"' if note else ""))

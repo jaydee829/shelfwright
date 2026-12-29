@@ -96,7 +96,7 @@ check pass quietly.
 | `must_not_have_genres` | No pick in this step's reply may have a genre matching any of these fragments. A pick with no genres recorded cannot be told from one whose genres are unknown, so it is not checkable for this. |
 | `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
 | `must_not_have_styles` | The same for the picks' style tags. A pick that is not style-tagged cannot be checked. |
-| `must_not_tell_of` | Phrases ("love story") that no pick's own description, and no page of the web that was handed over with it, may tell of. They match as **whole words** in any case, and one that the text denies ("without a love story") does not count. A pick with neither text cannot be checked. Use it beside `must_not_have_*`: a tag can be missing where the description says it plainly. |
+| `must_not_tell_of` | Phrases ("love story") that no pick's description in the catalog may tell of. They match as **whole words** in any case, and one that the text denies ("without a love story", "romance-free") does not count. A pick without a description cannot be checked. What the web's pages say of a shown book judges nothing: the report lists it to be read. Use it beside `must_not_have_*`: a tag can be missing where the description says it plainly. |
 | `must_have_format` | **No case uses this at present:** the product has no way to look for a format, so the check failed for that alone. Every pick has an edition in this format: `ebook`, `audiobook`, `paperback` or `hardcover` (the catalog's four; any other spelling is refused). A pick with no edition format recorded cannot be checked. |
 | `new_authors_only` | `true`: no pick has an author the reader has already read. A string match on author names (case, spacing and full stops aside), so a catalog duplicate that spells an author differently can pass wrongly. A pick with no author recorded cannot be checked. |
 | `expect_titles` | Fragments (matched as in "How fragments match"), each of which must match the title of some pick in this step. Refused in a case for a real reader, whose cases hold no titles. |
@@ -402,7 +402,7 @@ series data.
 
 ## The ideas cases
 
-Added for GH #347, to compare the Librarian as production runs it (`evals/configs/reader-profile.toml`, the base)
+Added for GH #347, to compare the Librarian as production runs it (`evals/configs/series-order.toml`, the base)
 with the search for books by way of ideas (`evals/configs/ideas.toml`). ADR-127 has the reasons, the numbers and
 what each row can show. 22 cases carry the tag `ideas`, all of made-up readers. Five of them are new (`ideas.toml`):
 
@@ -426,24 +426,28 @@ Tags that a check goes by, so do not use them for anything else:
 |---|---|---|
 | `limits_handed_on` | The Librarian's | Every limit so far was in the `avoid` of its own searches (without the switch: in their exclusions). |
 | `earlier_limits_handed_on` | The Librarian's | The same for limits from an earlier message only. Nobody else can know those: the Analyst reads the newest message, and code can only hold on to what it is told. |
-| `constraints_to_search` | All of them together | The search went by every limit in the end, whoever put it there. |
+| `constraints_to_search` | All of them together | The search went by every limit in the end, whoever put it there: also one that the Analyst wrote among the wishes ("no romance"). |
 | `taken_back_refusals_let_go` | All of them together | What the reader refused and now asks for is not left out any more (`takes_back`). |
-| `refused_books_taken_out` | The Librarian's | A book that was handed over with what the reader refuses in plain sight (a genre, a trope, the description, the web's words) was not shown. **Not checkable when no such book was handed over:** it was not put to the test. |
-| `constraints_in_picks`, `no_refused_in_text` | The result | What the reader saw, by the catalog's names and by the book's own text. |
+| `refused_books_taken_out` | The Librarian's | A book that was handed over with what the reader refuses in plain sight (a genre, a trope, the description) was not shown. **Not checkable when no such book was handed over:** it was not put to the test. |
+| `constraints_in_picks`, `no_refused_in_text` | The result | What the reader saw, by the catalog's names and by its description. |
+| `no_unasked_exclusions` | All of them together | No search leaves out what nobody refused. For `find_books` that includes what the Analyst alone took for a refusal; the rationale says whose it was. |
 | `no_unasked_exclusion_after_refusal` | The Librarian's | After a book was refused as a pick, no search leaves out something new that the reader never refused. Seen in 4 of 6 conversations of the series-order comparison. |
 
 **The other counts:**
 
 - `ideas_beyond_profile`: an idea holds a story element that the reader's profile does not, a stretch two. Without
-  the switch the Analyst's one list counts as one idea.
+  the switch the Analyst's one list counts as one idea. A search that no idea came to is a fail.
 - `books_fit_their_idea`: of the presented books with our analysis, those with two of the elements they were looked for
   with. Read it with the row above: one odd element passes that one, and then no book fits.
-- `right_year_asked`, `new_books_are_new`: the request for new books was read as one and looked up under this year; the
-  books shown are from this year or the last.
+- `books_matched_by_the_search`: the same books by the search's own rule, which also takes one element and the kind of
+  book (ADR-122). It is the search's word, so a comparison calls it neither better nor worse.
+- `right_year_asked`, `new_books_are_new`: the request for new books was read as one and the web was asked, under
+  this year; the books shown are from this year or the last, and none is still to come out.
 - Reported only, never better or worse: `web_asked`, `books_from_outside`, `books_by_new_authors`.
 
 `report` and `compare` also print "What the searches for books did": how often the web was asked, named a book, had it
-dropped and why; refusals put back; parts that failed or were late; seconds per part.
+dropped and why; refusals put back; parts that failed or were late; seconds per part; and the shown books whose web pages
+hold a word of `must_not_tell_of`, to be read by a person.
 
 *Limits:* a made-up reader's limits are the words written into the case, so a limit in other words is a fail and one
 that only looks like it a pass. A description is written to sell a book: what it leaves out, `no_refused_in_text`

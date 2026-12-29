@@ -978,7 +978,7 @@ def to_markdown(summary: RunSummary) -> str:
     if calls:
         lines += [
             f"Of that, ${dollars:.2f} is for {calls} model calls that code made behind find_books. They are in the"
-            " app's usage rows and not in the traces. Each web request is charged two searches.",
+            " app's usage rows and not in the traces. Each web request is charged at least two searches.",
             "",
         ]
     per_run = ", ".join(str(n) for n in summary.chained_librarian_turns)
