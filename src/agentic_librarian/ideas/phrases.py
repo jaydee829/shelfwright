@@ -220,9 +220,10 @@ _SERIES = frozenset(words("series sequel trilogy"))
 
 
 class ToCheck(NamedTuple):
-    """One entry of what the reader asked for or refused, for whoever judges the books: the entry, whole and in the
-    reader's words; whether it refuses something; and how much of it the catalog's names can say. Books that a name
-    shows to have what is refused are left out. Not even "all" is proof that the others are free of it."""
+    """One entry of what the reader asked for or refused, for whoever judges the books: the entry, whole, in the
+    Analyst's words for what the reader said; whether a word of refusal stands in it, which is also so in "nothing
+    but romance"; and how much of it the catalog's names can say. Books that a name shows to have what is refused are
+    left out. Not even "all" is proof that the others are free of it."""
 
     said: str
     refused: bool
@@ -232,7 +233,8 @@ class ToCheck(NamedTuple):
 @dataclass
 class _Entry:
     """An entry, read. A book has what it wishes for, or refuses, when it has ``any_of`` what names can say of it.
-    ``notes`` holds, for each thing in the entry, whether names can say it."""
+    ``notes`` holds, for each thing in the entry, whether names can say it. ``unread`` is whether they could say the
+    wish that stands beside a refusal, which is not read."""
 
     said: str
     refused: bool
@@ -240,6 +242,7 @@ class _Entry:
     notes: list[bool] = field(default_factory=list)
     standalone: bool = False
     true_story: bool | None = None
+    unread: bool = False
 
     def in_(self, tags: Tags) -> bool:
         return any(said.in_(tags) for said in self.any_of)
@@ -271,7 +274,11 @@ class _Entry:
             phrase = _phrase(thing)
             if _SERIES >= phrase - _NOT_IN_NAMES > set():
                 self.standalone = True
-            elif phrase:
+            elif not phrase:
+                # "Novels" and "fiction" are no names; "historical fiction" is not all fiction.
+                self.true_story = True if _NOVEL.search(thing) else self.true_story
+            else:
+                self.true_story = False if phrase == {"nonfiction"} else self.true_story
                 # A part alone will not do: "no explicit romance" is not "no romance", nor is "not funny" "funny".
                 said = names.say(phrase)
                 self.notes.append(said is not None and said.needed == phrase)
@@ -313,8 +320,8 @@ class Reading:
 
     def not_known_of(self, tags: Tags) -> tuple[str, ...]:
         """What was asked for and is not known of a book that does not contradict it."""
-        wishes = [entry for entry in self.entries if entry.any_of and not entry.refused]
-        missing = [entry.said for entry in wishes if not entry.in_(tags)]
+        wishes = [entry for entry in self.entries if entry.unread or (entry.any_of and not entry.refused)]
+        missing = [entry.said for entry in wishes if entry.unread or not entry.in_(tags)]
         if self.true_story is not None and true_or_novel(tags.genres) is None:
             missing.append("a true story" if self.true_story else "a novel")
         return tuple(missing)
@@ -324,15 +331,19 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
     """What the Analyst's reading of the request asks of every book.
 
     Args:
-        asked_for: What every book should have. An entry that says "no" to something is a refusal and no wish.
+        asked_for: What every book should have. Of an entry that says "no" to something only the refusal is read.
         avoid: What the reader does not want.
         dictionary: The catalog's names.
     """
     entries = [_Entry(said, refused=False) for said in filter(str.strip, asked_for)]
     for entry in entries:
         text = entry.said.lower()
-        _, *denied = _NO.split(text)
+        before, *denied = _NO.split(text)
         entry.refused = bool(denied)
+        if denied and (words(before) or _NOVEL.search(before)):
+            # "A thriller with no romance", but also "romance is a no-go": not read, so not known of any book.
+            entry.notes.append(False)
+            entry.unread = dictionary.say(_phrase(before)) is not None
         for rest in denied:
             # What a comma or an "and" brings in may be a wish again: "no romance, set in space".
             first, *unread = re.split(r"[,;]|\b(?:and|but)\b", rest, maxsplit=1)
@@ -428,7 +439,7 @@ class Kind:
         """
         true = true_or_novel(genres)
         if self.true_story:
-            return "same" if true else "other" if genres else "unknown"
+            return "unknown" if true is None else "same" if true else "other"
         if true or not self.genres:
             return "other" if true else "unknown"
         if carried := self.genres.intersection(genres):

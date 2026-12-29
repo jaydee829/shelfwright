@@ -145,9 +145,6 @@ def test_a_refusal_is_never_read_as_a_wish(request_books, asked) -> None:
         "tired of romance",
         "any genre but romance",
         "can't stand romance",
-        "romance is a no-go",
-        "romance is not for me",
-        "romance: none",
         "the opposite of romance",
         "enough romance for now",
         "hates romance",
@@ -164,16 +161,29 @@ def test_a_refusal_we_cannot_place_offers_no_romances_and_is_handed_on(request_b
     assert [(check.said, check.names_say) for check in outcome.to_check] == [(asked, "nothing")]
 
 
-@pytest.mark.parametrize(
-    "asked",
-    ["a thriller with no romance", "a thriller, minimal romance", "funny but no romance"],
-)
-def test_of_an_entry_that_refuses_something_only_the_refusal_is_heard(request_books, asked) -> None:
-    """What it wishes for besides is handed on with it."""
+@pytest.mark.parametrize("asked", ["romance is a no-go", "romance is not for me", "romance: none"])
+def test_what_stands_before_a_refusal_may_be_the_thing_refused(request_books, asked) -> None:
+    """So it leaves nothing out, and no book is known to be what was asked for."""
     outcome = request_books(asked_for=[asked])
 
-    assert outcome.left_out == ROMANCES and outcome.offered == ALL - ROMANCES
-    assert outcome.to_check == (ToCheck(asked, True, "all"),)
+    assert (outcome.offered, outcome.left_out) == (set(), set())
+    assert outcome.to_check == (ToCheck(asked, True, "nothing"),)
+
+
+@pytest.mark.parametrize("asked", ["a thriller with no romance", "a thriller, minimal romance", "funny but no romance"])
+def test_a_wish_beside_a_refusal_is_not_read_and_so_not_known_of_any_book(request_books, asked) -> None:
+    """A fantasy was a good match for "a thriller with no romance", and nothing said that nobody had looked."""
+    outcome = request_books(asked_for=[asked])
+
+    assert outcome.left_out == ROMANCES and outcome.offered == set()
+    assert outcome.to_check == (ToCheck(asked, True, "part"),)
+
+
+@pytest.mark.parametrize("asked", ["a novel with no romance", "a quirky book without romance"])
+def test_a_wish_beside_a_refusal_that_no_name_could_say_costs_no_match(request_books, asked) -> None:
+    outcome = request_books(asked_for=[asked])
+
+    assert outcome.offered == ALL - ROMANCES and outcome.to_check == (ToCheck(asked, True, "part"),)
 
 
 def test_what_follows_a_refusal_and_may_be_a_wish_hides_nothing(request_books) -> None:
@@ -394,7 +404,26 @@ def test_a_novel_and_a_true_story_at_once_is_not_for_us_to_settle(request_books,
     assert outcome.to_check == tuple(ToCheck(said, False, "nothing") for said in asked)
 
 
-def test_no_fiction_and_no_nonfiction_are_refused_by_name_alone(request_books) -> None:
-    assert request_books(avoid=["fiction"]).to_check == (ToCheck("fiction", True, "nothing"),)
-    assert request_books(avoid=["non-fiction"]).left_out == {"Popular Science"}
+@pytest.mark.parametrize("request_", [{"avoid": ["fiction"]}, {"avoid": ["novels"]}, {"asked_for": ["no fiction"]}])
+def test_to_refuse_fiction_is_to_ask_for_true_stories(request_books, request_) -> None:
+    outcome = request_books(**request_)
+
+    assert outcome.offered == TRUE_STORIES and outcome.left_out == ALL - TRUE_STORIES - {"Untagged", "War", "Comedy"}
+    assert [check.names_say for check in outcome.to_check] == ["all"]
+
+
+def test_to_refuse_nonfiction_leaves_out_every_true_story_and_what_is_tagged_so(request_books) -> None:
+    """By the tag "Nonfiction" alone, 19 of the 57 known true stories were left out."""
+    shelf = {**SHELF, "Odd": ("Juvenile Nonfiction", "Fantasy")}
+
+    outcome = request_books(shelf, avoid=["non-fiction"])
+
+    assert outcome.left_out == {*TRUE_STORIES, "Odd"} and outcome.offered == ALL - TRUE_STORIES - {
+        "Untagged",
+        "War",
+        "Comedy",
+    }
+
+
+def test_no_historical_fiction_is_not_no_fiction(request_books) -> None:
     assert request_books(avoid=["historical fiction"]).offered == ALL

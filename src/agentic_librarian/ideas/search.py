@@ -76,6 +76,7 @@ CHECKED_NEAREST = 10
 
 # "New" is this year or the last one: a book of last December is still new in January.
 _NEW_FOR_YEARS = 1
+_NEW = "a new book"
 
 WhyNot = Literal["held_back", "already_read", "to_avoid", "not_as_asked", "not_new", "another_kind", "later_volume"]
 
@@ -252,10 +253,11 @@ def search_for_ideas(
         for, or only such as say little, is not met, and nothing is near it.
     """
     reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
+    to_check = (*reading.to_check, *([ToCheck(_NEW, False, "all")] if brainstorm.recent else []))
     wanted = [_Wanted.of(idea, names) for idea in brainstorm.ideas]
     looked_for = {trope_id for want in wanted for trope_id in want.telling}
     if not looked_for:
-        return CatalogAnswer(tuple(_result(want, _Chosen(), {}, {}, {}) for want in wanted), reading.to_check)
+        return CatalogAnswer(tuple(_result(want, _Chosen(), {}, {}, {}) for want in wanted), to_check)
 
     carried: dict[UUID, set[UUID]] = defaultdict(set)
     distances: dict[UUID, dict[UUID, float | None]] = defaultdict(dict)
@@ -280,7 +282,7 @@ def search_for_ideas(
                 distances={trope_id: distances[work_id].get(trope_id) for trope_id in want.tropes},
                 kind=want.kind.of(book.tags.genres),
                 not_known=reading.not_known_of(book.tags)
-                + (("a new book",) if brainstorm.recent and book.year is None else ()),
+                + ((_NEW,) if brainstorm.recent and book.year is None else ()),
             )
             for work_id, book in facts.items()
             if (shared := want.telling.intersection(carried.get(work_id, ())))
@@ -293,7 +295,7 @@ def search_for_ideas(
     chosen = [_choose(likes, checked, why_not, shelf.may_reread, ahead, facts) for likes in compared]
     books = _load(session, {like.work_id for lists in chosen for like in lists.all()})
     results = [_result(want, lists, books, facts, shelf.may_reread) for want, lists in zip(wanted, chosen, strict=True)]
-    return CatalogAnswer(tuple(results), reading.to_check)
+    return CatalogAnswer(tuple(results), to_check)
 
 
 @dataclass(frozen=True)
@@ -331,7 +333,7 @@ class _Facts(NamedTuple):
     """What the rules need to know of a book."""
 
     title: str
-    authors: Sequence[str]
+    authors: frozenset[str]  # as the catalog's own rule compares them
     tags: Tags
     year: int | None
 
@@ -342,7 +344,12 @@ def _read_facts(session: Session, trope_ids: Collection[UUID], reading: Reading)
         for work_id, trope_id in session.execute(asked_tropes_select(trope_ids, reading.tropes())):
             asked[work_id].add(trope_id)
     return {
-        work_id: _Facts(title, by or (), Tags(_tags(genres), _tags(moods), frozenset(asked.get(work_id, ()))), year)
+        work_id: _Facts(
+            title,
+            frozenset(map(_author_key, by or ())),
+            Tags(_tags(genres), _tags(moods), frozenset(asked.get(work_id, ()))),
+            year,
+        )
         for work_id, title, by, genres, moods, year in session.execute(facts_select(trope_ids))
     }
 
@@ -465,46 +472,55 @@ def _choose(
     ahead: Mapping[UUID, SeriesPlace],
     facts: Mapping[UUID, _Facts],
 ) -> _Chosen:
-    # The books left out come first, then those read long ago: their second copies are neither new nor near.
     out = [like for like in likes if like.work_id in why_not]
     looked_at = [like for like in likes if like.work_id in checked and like.work_id not in why_not]
-    rest = [*best_first(like for like in looked_at if like.is_good), *nearest_first(looked_at)]
-    rest.sort(key=lambda like: like.work_id not in may_reread)
-    left = [like for like in _one_of_each([*out, *rest], facts) if like.work_id not in why_not]
+    by_id = {like.work_id: like for like in likes}
+    stands_in = _next_volumes(by_id, why_not, ahead)
+    ranked = [
+        *best_first(like for like in looked_at if like.is_good),
+        *(by_id[work_id] for work_id in stands_in),
+        *(like for like in nearest_first(looked_at) if like.work_id not in stands_in),
+    ]
+    # Those read long ago first: their second copies are neither new nor near.
+    ranked.sort(key=lambda like: like.work_id not in may_reread)
+    left = _one_of_each(ranked, out, facts)
     good = [like for like in left if like.is_good and like.work_id not in may_reread]
     re_reads = [like for like in left if like.is_good and like.work_id in may_reread]
+    near = [like for like in left if not like.is_good and like.work_id not in may_reread]
     left_out = Counter(
         why_not.get(like.work_id, "another_kind")
         for like in likes
         if like.shares_enough and (like.work_id in why_not or like.kind == "other")
     )
-    if len(good) >= MATCHES_NEEDED:
-        return _Chosen(good, re_reads, left_out=left_out)
+    nearest = near[:NEAREST_PER_IDEA] if len(good) < MATCHES_NEEDED else []
+    return _Chosen(good, re_reads, nearest, stands_in, left_out)
 
-    by_id = {like.work_id: like for like in likes}
+
+def _next_volumes(
+    by_id: Mapping[UUID, Likeness], why_not: Mapping[UUID, WhyNot], ahead: Mapping[UUID, SeriesPlace]
+) -> dict[UUID, UUID]:
+    """{the volume to read first: the matching later volume it may be named for}, best match first."""
     stands_in: dict[UUID, UUID] = {}
-    for later in best_first(like for like in likes if like.is_good and why_not.get(like.work_id) == "later_volume"):
+    for later in best_first(
+        like for like in by_id.values() if like.is_good and why_not.get(like.work_id) == "later_volume"
+    ):
         following = ahead[later.work_id].next
         like = by_id.get(following.work_id) if following and not following.held_back else None
         if like and like.kind != "other" and not like.is_good and like.work_id not in why_not:
             stands_in.setdefault(like.work_id, later.work_id)
-    others = [
-        like for like in left if not like.is_good and like.work_id not in may_reread and like.work_id not in stands_in
-    ]
-    nearest = [*(by_id[work_id] for work_id in stands_in), *others][:NEAREST_PER_IDEA]
-    return _Chosen(good, re_reads, nearest, stands_in, left_out)
+    return stands_in
 
 
-def _one_of_each(likes: Iterable[Likeness], facts: Mapping[UUID, _Facts]) -> list[Likeness]:
-    """The first copy of each book. The catalog holds some twice ("Fourth Wing", "Fourth Wing (The Empyrean, #1)"),
-    and they are told by the rule that finds a book asked for by title and author (`two_phase`, GH #285)."""
-    kept, seen = [], []
+def _one_of_each(likes: Iterable[Likeness], out: Sequence[Likeness], facts: Mapping[UUID, _Facts]) -> list[Likeness]:
+    """The first copy of each book, and none of a book that is ``out``. The catalog holds some twice ("Fourth Wing",
+    "Fourth Wing (The Empyrean, #1)"), and they are told by the rule that finds a book asked for by title and author
+    (`two_phase`, GH #285). Those left out can be thousands, so they are not compared with each other."""
+    kept: list[Likeness] = []
     for like in likes:
         book = facts[like.work_id]
-        title, authors = _title_keys(book.title), {_author_key(name) for name in book.authors}
-        if not any(authors & others and _same_title(title, other) for other, others in seen):
+        by_the_same = (facts[other.work_id] for other in (*out, *kept) if book.authors & facts[other.work_id].authors)
+        if not any(_same_title(_title_keys(book.title), _title_keys(other.title)) for other in by_the_same):
             kept.append(like)
-            seen.append((title, authors))
     return kept
 
 

@@ -304,6 +304,16 @@ def test_new_means_this_year_or_the_last_and_an_unknown_year_is_not_known_to_be(
     assert (near.title, near.not_known) == ("When", ("a new book",))
 
 
+def test_that_new_books_were_asked_for_is_handed_on(ask) -> None:
+    """Also when it is all that was asked for, and when no idea could be looked for."""
+    known, unknown = (
+        ask(Library([_two("Now")]), brainstorm(WANTED, recent=True)),
+        ask(Library([]), brainstorm(recent=True)),
+    )
+
+    assert known.to_check == unknown.to_check == (ToCheck("a new book", False, "all"),)
+
+
 def test_a_standalone_is_in_no_series(ask) -> None:
     library = Library([_two("Alone"), _two("Part One", series=("Coast", 1)), _two("Part Two", series=("Coast", 2))])
 
@@ -477,6 +487,46 @@ def test_the_volume_to_read_first_is_not_named_when_another_series_holds_it_back
     library.also_in["Case One"] = ("The Whole Shelf", 7)
 
     assert _first(ask(library, brainstorm(WANTED))).nearest == ()
+
+
+@pytest.mark.parametrize("why", ["held", "refused", "read long ago"])
+def test_the_volume_to_read_first_is_not_named_when_its_other_copy_is_left_out(ask, why) -> None:
+    """Marked "Not for me", it came back under the title with the series label."""
+    copy, first = _one("Case One"), _one("Case One (Cases, #1)", series=("Cases", 1))
+    library = Library([copy, first, _two("Case Nine", series=("Cases", 9))])
+    if why == "held":
+        library.held = {"Case One"}
+    elif why == "refused":
+        copy.genres = ("Romance",)
+    else:
+        library.read = [("Case One", date(2010, 1, 1), 5)]
+
+    result = _first(ask(library, brainstorm(WANTED, avoid=["romance"])))
+
+    assert (result.good, result.re_reads, result.nearest) == ((), (), ())
+
+
+def test_the_volume_to_read_first_is_named_once(ask) -> None:
+    """Not beside the copy of it that is a match, nor beside one that is merely near."""
+    first, later = _one("Case One (Cases, #1)", series=("Cases", 1)), _two("Case Nine", series=("Cases", 9))
+
+    match = _first(ask(Library([_two("Case One"), first, later]), brainstorm(WANTED)))
+    near = _first(ask(Library([_one("Case One"), first, later]), brainstorm(WANTED)))
+
+    assert (titles(match.good), match.nearest) == (["Case One"], ())
+    assert [(book.title, book.stands_in_for) for book in near.nearest] == [("Case One (Cases, #1)", "Case Nine")]
+
+
+def test_the_books_left_out_are_not_compared_with_each_other(ask, monkeypatch) -> None:
+    """There can be thousands, and only a few remain: it took 8.6 seconds for 5,900 books."""
+    compared: list[tuple] = []
+    real = search._same_title
+    monkeypatch.setattr(search, "_same_title", lambda one, other: compared.append((one, other)) or real(one, other))
+    refused = [_two(f"Volume {n}", genres=("Romance",)) for n in range(50)]
+
+    result = _first(ask(Library([*refused, _two("Vault"), _two("Gilt")]), brainstorm(WANTED, avoid=["romance"])))
+
+    assert result.good_count == 2 and len(compared) <= 2 * 50 + 1
 
 
 def test_a_book_that_was_not_looked_at_closely_is_not_offered(ask, monkeypatch) -> None:

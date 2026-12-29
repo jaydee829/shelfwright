@@ -191,6 +191,8 @@ def test_a_true_story_is_told_from_a_novel(genres: tuple[str, ...], true: bool |
         ("narrative history", ("History", "Fantasy", "Adventure"), "other"),
         ("nature essay collection", ("Fiction",), "other"),
         ("memoir", (), "unknown"),
+        ("memoir", ("Humor",), "unknown"),
+        ("memoir", ("Young Adult", "Literary"), "unknown"),
         ("historical fiction", ("Historical", "Biography"), "other"),
         ("heist novel", ("Nonfiction",), "other"),
         ("alternate history", ("History",), "other"),
