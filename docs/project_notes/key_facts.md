@@ -1310,6 +1310,9 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
     `OPEN_LIBRARY_CONTACT` set; and the record's `hardcover` counts (requests by scouts and by look-ups, refused with a 429,
     failed) read on the eval and in prod logs. If the look-ups' refusals show, one limiter for the key with priority for
     look-ups is the planned fix.
+  - **The credit line exists** (GH #360): one muted line naming Hardcover, Google Books and Open Library, with links, at
+    the foot of the Analysis page (`frontend/src/components/DataCredit.tsx`), nowhere else (the owner chose this on
+    2026-12-29 over also showing it on the sign-in screen).
   - **What it does:** `ideas/scouts.py` asks Hardcover (its search by the idea's words; for new releases one list by exact date
     for the whole search) and Open Library (by subjects; not for new releases) for each idea beside the web; `scouts.merge`
     makes one list per idea, which is looked up as the web's alone is: at most three look-ups an idea.

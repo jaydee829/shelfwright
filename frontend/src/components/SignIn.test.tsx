@@ -13,4 +13,9 @@ describe('SignIn branding', () => {
     expect(screen.getByRole('heading', { name: /Shelfwright/ })).toBeInTheDocument()
     expect(screen.getByText('Your personal reading companion.')).toBeInTheDocument()
   })
+
+  it('holds no link: the data credit is on the Analysis page only', () => {
+    render(<SignIn />)
+    expect(screen.queryAllByRole('link')).toHaveLength(0)
+  })
 })

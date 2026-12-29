@@ -1,0 +1,13 @@
+/* The Analysis page's caption (.radar-caption) at the foot of a page: a credit, not a call to act. */
+.data-credit {
+  margin: var(--space-7) 0 0;
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.data-credit a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
