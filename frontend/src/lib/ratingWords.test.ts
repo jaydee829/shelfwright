@@ -41,6 +41,9 @@ describe('rating words', () => {
     expect(readName(book({ read_number: 2, read_count: 2 }))).toBe('second read')
     expect(entryLabel(book())).toBe('The Lantern Road')
     expect(entryLabel(book({ read_number: 1, read_count: 3 }))).toBe('The Lantern Road, first read')
+    const series = [{ name: 'Lanterns', number: '2' }]
+    expect(entryLabel(book({ series, read_number: 1, read_count: 3 }), true)).toBe('The Lantern Road, Lanterns, number 2, first read')
+    expect(entryLabel(book(), true)).toBe('The Lantern Road')
   })
 
   it('reads a stored date as a month, whatever the time zone', () => {

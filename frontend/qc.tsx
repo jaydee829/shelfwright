@@ -373,6 +373,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   if (entryPath) return saved(() => json(shelf.rate(entryPath[1], body.rating ?? null)))
   if (path === '/history') {
     // Like the server: every whitespace-separated term must be in the title, an author name or a series.
+    // (The server also compares a number of a series as a number: its "#1" does not find "#15".)
     const terms = (new URL(url, location.origin).searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean)
     return Promise.resolve(json(shelf.rows.filter((h) =>
       terms.every((t) =>

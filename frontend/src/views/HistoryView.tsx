@@ -23,6 +23,7 @@ import SeriesLine from '../components/SeriesLine'
 import { formatLabel, localDate } from '../lib/bookFormat'
 import { isRatingLineHidden, rememberRatingLineHidden } from '../lib/ratingPrefs'
 import type { RatingStore } from '../lib/ratingStore'
+import { sharedTitles } from '../lib/ratingWords'
 import { useLoad } from '../lib/useLoad'
 import { useRatings } from '../lib/useRatings'
 import '../components/ToReadCard.css'
@@ -341,6 +342,7 @@ export default function HistoryView() {
   if (shelf.data === null) return <p>Loading…</p>
   const searching = query !== ''
   const items = searching ? (results?.items ?? []) : shelf.data.items
+  const shared = sharedTitles(items)
   const hasMore = searching ? (results?.hasMore ?? false) : shelf.data.hasMore
   // In-progress books are not searched, so they step aside while a search is showing.
   const reading = searching ? [] : shelf.data.reading
@@ -387,8 +389,8 @@ export default function HistoryView() {
         <input
           type="search"
           className="history-search-input"
-          aria-label="Search your history by title or author"
-          placeholder="Search by title or author"
+          aria-label="Search your history by title, author or series"
+          placeholder="Search by title, author or series"
           value={input}
           maxLength={SEARCH_MAX_CHARS}
           autoComplete="off"
@@ -451,6 +453,7 @@ export default function HistoryView() {
           <HistoryRow
             key={h.id}
             entry={h}
+            sameTitle={shared.has(h.title)}
             menuOpen={menuFor === h.id}
             onMenu={setMenuFor}
             onEdit={editEntry}
@@ -473,7 +476,9 @@ export default function HistoryView() {
           <div className="confirm-box">
             <p>
               Delete your read of "{confirm.title}"
-              {confirm.date_completed ? ` finished ${confirm.date_completed}` : ''}? This can't be undone.
+              {confirm.date_completed ? ` finished ${confirm.date_completed}` : ''}?
+              {/* two volumes can share the title as it is shown */}
+              <SeriesLine series={confirm.series} /> This can't be undone.
             </p>
             {error && <p className="confirm-error">{error}</p>}
             <div className="confirm-actions">

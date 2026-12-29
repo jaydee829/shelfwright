@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import HistoryView from './HistoryView'
@@ -148,6 +148,43 @@ describe('HistoryView pagination', () => {
     await waitFor(() => expect(screen.queryByText('Jhereg')).not.toBeInTheDocument())
   })
 
+  it('names the series in the delete question, which the title no longer does', async () => {
+    vi.mocked(client.getHistory).mockResolvedValueOnce([
+      { ...item('a0', 'Omnibus'), series: [{ name: 'The Camel Club', number: '1-3' }] },
+      item('a1', 'Circe'),
+    ])
+    renderView()
+    await screen.findByText('Omnibus')
+    const ask = async (title: string) => {
+      await userEvent.click(screen.getByRole('button', { name: `Actions for ${title}` }))
+      await userEvent.click(screen.getByRole('menuitem', { name: 'Delete' }))
+      return screen.getByRole('dialog', { name: 'Confirm delete' })
+    }
+    const question = await ask('Omnibus')
+    expect(question).toHaveTextContent('Delete your read of "Omnibus" finished')
+    expect(seriesDrawn(question)).toBe('The Camel Club #1-3')
+    expect(within(question).getByText('Series: The Camel Club, numbers 1 to 3')).toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(seriesDrawn(await ask('Circe'))).toBeNull()
+  })
+
+  it('names the series in the buttons of two books that share a title, and only there', async () => {
+    const box = (id: string, number: string) => ({ ...item(id, 'Omnibus'), series: [{ name: 'The Camel Club', number }] })
+    vi.mocked(client.getHistory).mockResolvedValueOnce([
+      box('a0', '1-3'), box('a1', '4-6'), { ...item('a2', 'Fourth Wing'), series: [{ name: 'The Empyrean', number: '1' }] },
+    ])
+    renderView()
+    await screen.findByText('Fourth Wing')
+    const names = screen.getAllByRole('button', { name: /^Actions for/ }).map((b) => b.getAttribute('aria-label'))
+    expect(names).toEqual([
+      'Actions for Omnibus, The Camel Club, numbers 1 to 3',
+      'Actions for Omnibus, The Camel Club, numbers 4 to 6',
+      'Actions for Fourth Wing',
+    ])
+    expect(screen.getByRole('radiogroup', { name: /^Rating for Omnibus, The Camel Club, numbers 4 to 6 by/ })).toBeInTheDocument()
+  })
+
   it('shows an error and keeps the row when delete fails', async () => {
     vi.mocked(client.getHistory).mockResolvedValueOnce([item('a0', 'Jhereg')])
     vi.mocked(client.deleteHistory).mockRejectedValueOnce(new Error('boom'))
@@ -228,7 +265,7 @@ describe('HistoryView pagination', () => {
 })
 
 describe('HistoryView search (GH #107)', () => {
-  const searchBox = () => screen.getByRole('searchbox', { name: /search your history/i })
+  const searchBox = () => screen.getByRole('searchbox', { name: 'Search your history by title, author or series' })
   const titles = () => Array.from(document.querySelectorAll('.history-title')).map((n) => n.textContent)
 
   async function loadedWith(rows: client.HistoryItem[]) {

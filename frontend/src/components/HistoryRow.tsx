@@ -13,12 +13,15 @@ import StarRating, { type StarRatingHandle } from './StarRating'
  *  rating only: a long history is a few thousand stars, and a tap must not redraw them all. */
 const HistoryRow = memo(function HistoryRow({
   entry,
+  sameTitle,
   menuOpen,
   onMenu,
   onEdit,
   onDelete,
 }: {
   entry: HistoryItem
+  /** A book of another series in the list has this title: the row's buttons name the series too. */
+  sameTitle: boolean
   menuOpen: boolean
   /** Open this row's menu, or close the open one with null. */
   onMenu: (id: string | null) => void
@@ -34,7 +37,7 @@ const HistoryRow = memo(function HistoryRow({
   const kebab = useRef<HTMLButtonElement>(null)
 
   const value = state ? state.value : entry.rating
-  const label = entryLabel(entry)
+  const label = entryLabel(entry, sameTitle)
   const read = readName(entry)
 
   /** Undo and Try again leave the page as they are pressed, so the focus goes to the stars, on the
