@@ -395,7 +395,7 @@ def test_the_list_to_read_has_one_line_a_book_and_shows_a_space_that_goes():
         ["| Fourth Wing (The Empyrean, #1)", "Fourth Wing"],
         ["| Mistborn", "The Final Empire"],
         ["| Outlander␣", "Outlander"],
-        ["| Archer's Voice \| Draft (Pelion Lake, #1)", "Archer's Voice \| Draft"],
+        [r"| Archer's Voice \| Draft (Pelion Lake, #1)", r"Archer's Voice \| Draft"],
     ]
     assert any("its series' name" in row for row in rows)
 

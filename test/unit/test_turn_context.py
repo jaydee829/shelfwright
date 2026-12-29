@@ -4,6 +4,8 @@ through make_async_tool's asyncio.to_thread, which copies the calling context.""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import contextvars
 from datetime import date, timedelta
 from uuid import uuid4
 
@@ -34,6 +36,19 @@ def test_as_turn_restores_after_an_exception():
     except ValueError:
         pass
     assert get_turn() == (None, None)
+
+
+def test_a_thread_started_in_a_turn_learns_that_it_is_over_however_it_ends():
+    """A reader closes the page: the turn's task ends, and a tool's thread has to find out by itself."""
+    threads = []
+    for ending in (None, RuntimeError("failed"), asyncio.CancelledError()):
+        with contextlib.suppress(RuntimeError, asyncio.CancelledError), as_turn(uuid4(), uuid4()):
+            threads.append(contextvars.copy_context())
+            assert threads[-1].run(turn_context.is_turn_over) is False
+            if ending is not None:
+                raise ending
+    assert [thread.run(turn_context.is_turn_over) for thread in threads] == [True, True, True]
+    assert turn_context.turn_over() is None and turn_context.is_turn_over() is False
 
 
 def test_the_date_of_a_turn_stays_its_own_and_outside_one_it_is_the_clocks(monkeypatch):

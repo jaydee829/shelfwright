@@ -16,10 +16,11 @@ from collections.abc import Iterable
 from datetime import date, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.agents import services
 from agentic_librarian.agents.switches import (
@@ -33,6 +34,8 @@ from agentic_librarian.agents.tool_registry import AGENT_TOOLS, FunctionToolSpec
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.mcp import server
+from agentic_librarian.pitches.volume_match import SeriesVolume
+from agentic_librarian.series.names import series_key
 from agentic_librarian.series.place import SeriesRow, places
 from test.unit.adk_tools import adk_declaration
 from test.unit.test_adk_mesh_declarations import SNAPSHOT, capture_mesh_declarations, mesh_env  # noqa: F401 - a fixture
@@ -74,6 +77,11 @@ def _call(
             id=uuid4(), turn_id=kw["turn_id"], turn_position=kw["turn_position"], because_tropes=[], because_title=None
         ), True
 
+    def _volumes(_session, work_id):
+        named = [(row, (series_key(row.series),)) for row in rows]
+        own = [SeriesVolume(name, int(row.position)) for row, name in named if row.work_id == work_id and row.position]
+        return own, {name for _row, names in named for name in names}
+
     def _title(statement):
         wanted = [value for value in statement.compile().params.values() if value in TITLES]
         return SimpleNamespace(scalar_one_or_none=lambda: TITLES[wanted[0]] if wanted else None)
@@ -99,6 +107,7 @@ def _call(
         patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}),
         patch.object(server, "_reader_texts", return_value=list(reader_texts)) as texts,
         patch.object(server, "_sibling_titles", return_value=list(siblings)) as sibling_titles,
+        patch.object(server, "_series_volumes", side_effect=_volumes) as volumes,
         patch.object(server, "series_names", return_value=[row.series for row in rows]),
     ):
         session = db.get_session.return_value.__enter__.return_value
@@ -115,6 +124,7 @@ def _call(
         record_pitch=record_pitch,
         texts=texts,
         siblings=sibling_titles,
+        volumes=volumes,
     )
 
 
@@ -215,7 +225,13 @@ def test_on_only_the_presenting_tools_description_differs_and_it_is_only_added_t
     assert on == off  # every instruction, tool, parameter and order
 
     told = " ".join(added.split())
-    for fact in ('"later_volume"', "next volume", "work_id", "wrote the book's title", "may mention a later volume"):
+    for fact in (
+        '"later_volume"',
+        "next volume",
+        "work_id",
+        "by its title, or by the series and its number together",
+        "may mention a later volume",
+    ):
         assert fact in told
 
 
@@ -254,9 +270,13 @@ def test_a_later_volume_is_refused_with_the_series_its_place_and_the_readers_nex
     message = refusal["message"]
     assert "volume 3 of 'Brass Cycle'" in message
     assert f"volume 2, 'The Brass Tide' (work_id {SECOND})" in message
-    assert "reader_asked=true" in message and "wrote this book's title" in message
+    assert "Present only a replacement: that volume or a different book." in message
+    lifts = (
+        "Only if the reader asked for this book by title, or by series and number, send it again with reader_asked=true"
+    )
+    assert lifts in message
     # a reader whose earlier reads are not in the app is not told they are wrong
-    assert "what we can place of their reading history" in message and "offer to log those books" in message
+    assert "By the reads we know of, the reader's next is" in message and "offer to log those books" in message
     _wrote_nothing(mocks)
     mocks.validate_because.assert_not_called()
 
@@ -339,9 +359,9 @@ def test_a_next_volume_no_book_is_linked_to_is_to_be_looked_up_and_not_called_mi
     recorded refusals that said "not in the catalog"."""
     out, mocks = _on([_pick(THIRD)], _brass(FIRST, without=[SECOND]))
     message = out["refused"][0]["message"]
-    assert "next is volume 2." in message and "No book is recorded at that place" in message
-    assert "missing from the catalog or here without its series" in message
-    assert "enrich_and_persist_work" in message and "a different book" in message
+    assert "next is volume 2, for which no book is linked here." in message
+    assert "missing" not in message and "not in the catalog" not in message
+    assert "that volume, with its id from enrich_and_persist_work, or a different book" in message
     mocks.unplaced_reads.assert_called_once()
     assert mocks.unplaced_reads.call_args.kwargs == {"user_id": ME, "work_ids": [THIRD]}
 
@@ -353,11 +373,11 @@ def test_a_finished_book_that_may_be_the_next_volume_is_named_and_not_sent_for(a
     out, mocks = _on([_pick(THIRD, reader_asked=asked)], rows, unplaced={THIRD: ("The Brass Tide",)})
     message = out["refused"][0]["message"]
     assert _refused(out) == [(str(THIRD), "later_volume")]
-    assert "They have also finished 'The Brass Tide'" in message and "that may be volume 2" in message
+    assert "volume 2. That may be a book they have finished: 'The Brass Tide'." in message
     assert "If they have read volume 2, do not present it" in message
-    assert "tell the reader which volume comes after it" in message
-    assert "write its title" in message and "a different book" in message
-    for sent in ("enrich_and_persist_work", "Present that volume", "offer to log"):
+    assert "say which volume comes after it" in message
+    assert "see that one by writing its title" in message and "a different book" in message
+    for sent in ("enrich_and_persist_work", "that volume or", "offer to log"):
         assert sent not in message
     _wrote_nothing(mocks)
 
@@ -384,8 +404,8 @@ def test_a_next_volume_finished_in_another_copy_is_not_sent_for() -> None:
     """The tool's own matcher (same title, shared author) finds the read that the links do not."""
     out, mocks = _on([_pick(THIRD)], _brass(FIRST), completions={SECOND: date.today() - timedelta(days=1100)})
     message = out["refused"][0]["message"]
-    assert "They have also finished 'The Brass Tide'" in message and "do not present it" in message
-    assert "Present that volume" not in message and str(SECOND) not in message
+    assert "a book they have finished: 'The Brass Tide'" in message and "do not present it" in message
+    assert "that volume or" not in message and str(SECOND) not in message
     # asked in the one history statement the tool makes anyway, and only for a book it would name
     mocks.latest.assert_called_once()
     assert list(mocks.latest.call_args.args[2]) == [THIRD, SECOND]
@@ -406,8 +426,8 @@ def test_a_next_volume_that_is_held_back_itself_is_not_suggested() -> None:
     rows = [*_brass(), _row(THIRD, "1", WORLD), _row(FIRST, "2", WORLD), _row(SECOND, "3", WORLD)]
     out, _ = _on([_pick(SECOND)], rows)
     message = out["refused"][0]["message"]
-    assert "held back" in message and "Recommend a different book" in message
-    assert "Present that volume" not in message
+    assert "held back" in message and "Present only a replacement: a different book." in message
+    assert "that volume" not in message
 
 
 @pytest.mark.parametrize("asked", [False, True])
@@ -418,16 +438,15 @@ def test_a_next_volume_on_the_readers_list_is_to_be_recalled_and_not_offered_as_
     assert f"volume 2, 'The Brass Tide' (work_id {SECOND}), which is on their To Read list already" in message
     # Asked "which book of this series next?", that volume is the answer: it must not be talked away.
     answer, _, open_request = message.partition("If not, ")
-    assert "If the reader asked what to read next in 'Brass Cycle', present that volume" in answer
-    assert "do not offer it as a new find" in open_request
-    assert "remind the reader of it" in open_request and "recommend a different book" in open_request
-    assert "Present that volume" not in message
+    assert "that volume if the reader asked what comes next in this series" in answer
+    assert "a different book, and remind them of that volume in your reply" in open_request
+    assert "that volume or" not in message
     mocks.on_list.assert_called_once()
     _wrote_nothing(mocks)
 
     # Another book on the list changes nothing, and nothing is asked when no pick is refused.
     out, _ = _on([_pick(THIRD, reader_asked=asked)], _brass(FIRST), listed=[THIRD])
-    assert "To Read list" not in out["refused"][0]["message"] and "Present that volume" in out["refused"][0]["message"]
+    assert "To Read list" not in out["refused"][0]["message"] and "that volume or" in out["refused"][0]["message"]
     _out, mocks = _on([_pick(SECOND)], _brass(FIRST), listed=[SECOND])
     mocks.on_list.assert_not_called()
 
@@ -447,7 +466,50 @@ def test_every_message_has_a_way_out_that_does_not_need_the_next_volume(rows, un
     for asked in (False, True):
         out, _ = _on([_pick(THIRD, reader_asked=asked)], rows, unplaced=unplaced)
         message = out["refused"][0]["message"]
-        assert "a different book" in message and "Nothing was recorded" in message
+        assert "a different book" in message and message.startswith("Not shown: ")
+
+
+# Every shape of the message, by what is known of the next volume.
+_SHAPES = {
+    "linked": ({}, {}),
+    "not_linked": ({"without": [SECOND]}, {}),
+    "may_be_finished": ({"without": [SECOND]}, {"unplaced": {THIRD: ("The Brass Tide",)}}),
+    "on_their_list": ({}, {"listed": [SECOND]}),
+}
+
+
+@pytest.mark.parametrize("asked", [False, True])
+@pytest.mark.parametrize("shape", [*_SHAPES, "held_back"])
+def test_every_message_says_what_is_wrong_and_that_the_other_books_stand(shape, asked) -> None:
+    """After a refusal the model left out the kind of book in 4 of 6 conversations, and once sent a whole new
+    set beside the books that stood (GH #300, the comparison of 2026-12-28)."""
+    if shape == "held_back":
+        rows = [*_brass(FIRST), _row(SECOND, "4", WORLD), _row(THIRD, "1", WORLD), _row(FIRST, "2", WORLD)]
+        more = {}
+    else:
+        shelf, more = _SHAPES[shape]
+        rows = _brass(FIRST, **shelf)
+    out, _ = _on([_pick(THIRD, reader_asked=asked), _pick(ALONE)], rows, **more)
+    assert _presented(out) == [str(ALONE)]
+    (message,) = [item["message"] for item in out["refused"]]
+    assert ("held back" in message) is (shape == "held_back")
+    # Never "exclude nothing": the reader's own "no war books" has to stay in every later search (PR #368).
+    kind = (
+        "Only the volume is wrong, not the kind of book: add no new exclusion to your searches because of it, and"
+        " keep those the reader asked for."
+    )
+    assert message.count(kind) == 1
+    # "Any": when all the books of the call are refused, there are none.
+    assert message.count("Any books already presented stand. Present only a replacement: ") == 1
+    assert len(message.split()) <= 145  # a small model reads it, once for each refused book
+
+
+def test_a_set_of_volumes_is_only_said_to_be_reached_by_its_title() -> None:
+    """What the message offers is what lifts the refusal: a set has no number of its own."""
+    rows = [*_brass(FIRST, without=[THIRD]), _row(THIRD, "4", position_end=Decimal(6), is_compilation=True)]
+    for asked in (False, True):
+        message = _on([_pick(THIRD, reader_asked=asked)], rows)[0]["refused"][0]["message"]
+        assert "title" in message and "number" not in message
 
 
 def test_presenting_the_same_refused_volume_again_changes_nothing() -> None:
@@ -511,8 +573,91 @@ def test_reader_asked_without_the_title_is_refused_and_writes_nothing(text) -> N
     assert _refused(out) == [(str(THIRD), "later_volume")]
     message = out["refused"][0]["message"]
     assert "reader_asked does not apply" in message and "reader_asked=true" not in message
+    assert "we did not find this book's title, or its series and number, in the reader's messages" in message
+    assert "tell them to write its title" in message
     assert "volume 3 of 'Brass Cycle'" in message and str(FIRST) in message
     _wrote_nothing(mocks)
+
+
+@pytest.mark.parametrize(
+    "text", ["Book 3 of the Brass Cycle, please", "Brass Cycle 3", "the third Brass Cycle book", "Brass Cycle #3"]
+)
+def test_reader_asked_lifts_it_when_the_reader_wrote_the_series_and_its_number(text) -> None:
+    """As its title does, an older Not for me included (ADR-128)."""
+    out, mocks = _on([_pick(THIRD, reader_asked=True)], _brass(), reader_texts=[text], block="dismissed")
+    assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
+    mocks.record_pitch.assert_called_once()
+    mocks.clear_dismissal.assert_called_once()
+    mocks.block_reason.assert_not_called()
+
+
+def test_a_number_lifts_exactly_that_volume() -> None:
+    out, mocks = _on(
+        [_pick(SECOND, reader_asked=True), _pick(THIRD, reader_asked=True)],
+        _brass(),
+        reader_texts=["Brass Cycle 3, please"],
+    )
+    assert (_presented(out), _refused(out)) == ([str(THIRD)], [(str(SECOND), "later_volume")])
+    assert [call.kwargs["work_id"] for call in mocks.record_pitch.call_args_list] == [THIRD]
+    assert [call.kwargs["work_id"] for call in mocks.clear_dismissal.call_args_list] == [THIRD]
+
+
+def test_a_number_goes_by_any_series_of_the_book_and_not_only_the_one_that_refuses() -> None:
+    rows = [*_brass(), _row(THIRD, "9", WORLD), _row(ALONE, "1", WORLD)]
+    out, _ = _on([_pick(THIRD, reader_asked=True)], rows, reader_texts=["The Whole Shelf 9"])
+    assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
+
+
+def test_a_number_alone_does_not_lift_it_without_reader_asked() -> None:
+    out, mocks = _on([_pick(THIRD)], _brass(), reader_texts=["Brass Cycle 3"])
+    assert _refused(out) == [(str(THIRD), "later_volume")]
+    mocks.texts.assert_not_called()
+    mocks.volumes.assert_not_called()
+
+
+@pytest.mark.parametrize("tool", [server.present_recommendations, server.present_recommendations_in_order])
+def test_a_number_never_lifts_the_refusal_of_a_book_read_lately(tool) -> None:
+    """Only the title does that (GH #282): asking for the next volume by a number may name one already read."""
+    finished = {THIRD: date.today() - timedelta(days=30)}
+    picks = [_pick(THIRD, reader_asked=True)]
+    out, mocks = _call(tool, picks, _brass(), completions=finished, reader_texts=["Brass Cycle 3"])
+    assert _refused(out) == [(str(THIRD), "already_read")]
+    assert out["refused"][0]["message"] == server._UNNAMED_READ
+    mocks.volumes.assert_not_called()
+    _wrote_nothing(mocks)
+
+
+def test_the_series_names_are_read_only_when_the_title_was_not_written() -> None:
+    _out, mocks = _on([_pick(THIRD, reader_asked=True)], _brass(), reader_texts=["Brass at Dusk"])
+    mocks.volumes.assert_not_called()
+    _out, mocks = _on([_pick(THIRD, reader_asked=True), _pick(ALONE, reader_asked=True)], _brass())
+    assert [call.args[1] for call in mocks.volumes.call_args_list] == [THIRD]
+
+
+def test_a_books_volumes_are_its_whole_places_and_the_names_are_all_its_authors_series() -> None:
+    session = MagicMock()
+    session.execute.return_value = [
+        ("mistborn era 1", ["mistborn saga the original"], Decimal("2.00"), None, True),
+        ("mistborn", [], Decimal("2.00"), None, True),
+        ("cosmere", [], None, None, True),  # in it, place unknown
+        ("side tales", [], Decimal("2.50"), None, True),
+        ("a set", [], Decimal("1.00"), Decimal("3.00"), True),
+        ("mistborn era 2", ["mistborn saga wax and wayne"], Decimal("1.00"), None, False),  # another book of theirs
+    ]
+    volumes, names = server._series_volumes(session, FIRST)
+    assert volumes == [
+        SeriesVolume(("mistborn era 1", "mistborn saga the original"), 2),
+        SeriesVolume(("mistborn",), 2),
+    ]
+    assert {"mistborn era 2", "mistborn saga wax and wayne", "cosmere", "a set"} <= names
+    session.execute.assert_called_once()
+
+
+def test_the_read_of_the_series_names_asks_for_nothing_about_a_reader() -> None:
+    sql = str(server._series_volumes_select(FIRST).compile(dialect=postgresql.dialect()))
+    assert "series.match_key" in sql and "series.alias_keys" in sql and "work_series.position_end" in sql
+    assert "series.not_a_series_at IS NULL" in sql and "work_contributors" in sql
+    assert "reading_history" not in sql and "user_id" not in sql
 
 
 def test_the_title_alone_does_not_lift_it_without_reader_asked() -> None:

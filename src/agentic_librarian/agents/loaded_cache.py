@@ -106,6 +106,8 @@ class LoadedCache(Generic[T]):
         size: How many entries the Analyst's prompt lists from the value, for the log.
         log: Where to log; the owning module's logger, so an operator sees whose load it was.
         ttl: Seconds a loaded value is used before the next ``refresh`` reloads it.
+        retry: Seconds after which a FAILED load is tried again; None for as long as a loaded value is
+            used. For a cache whose seed is no substitute (the names of the catalog, GH #347).
         clock: Monotonic seconds; injectable for tests.
         source: Returns what the loader currently reads from (compared by identity); ``None``
             for a cache whose loader always reads the same place.
@@ -121,11 +123,13 @@ class LoadedCache(Generic[T]):
         size: Callable[[T], int],
         log: logging.Logger,
         ttl: float = TTL_SECONDS,
+        retry: float | None = None,
         clock: Callable[[], float] = time.monotonic,
         source: Callable[[], object] | None = None,
     ) -> None:
         self._loader = loader
         self._ttl = ttl
+        self._retry = ttl if retry is None else retry
         self._clock = clock
         self._seed = seed
         self._check = check
@@ -188,8 +192,10 @@ class LoadedCache(Generic[T]):
             entry = self._usable(source)
             if self._is_fresh(entry):
                 return entry.value
-            value = self._load(entry.value if entry is not None else self._seed, source)
-            self._entry = _Entry(value, self._clock(), _ref(source))
+            value, loaded = self._load(entry.value if entry is not None else self._seed, source)
+            # A failed load counts as one that is older already, so that it runs out sooner.
+            age = 0.0 if loaded else self._ttl - self._retry
+            self._entry = _Entry(value, self._clock() - age, _ref(source))
             return value
         finally:
             self._lock.release()
@@ -228,7 +234,8 @@ class LoadedCache(Generic[T]):
         """Forget the cached value, so the next ``refresh`` loads."""
         self._entry = None
 
-    def _load(self, fallback: T, source: object | None) -> T:
+    def _load(self, fallback: T, source: object | None) -> tuple[T, bool]:
+        """The value to use, and whether the load gave it."""
         failing = self._failing_on is not None and self._failing_on() is source
         try:
             value = self._check(self._loader())
@@ -242,12 +249,12 @@ class LoadedCache(Generic[T]):
                     error,
                     "seed list" if fallback is self._seed else "last loaded list",
                 )
-            return fallback
+            return fallback, False
         if failing:
             self._log.info("chat agents loaded the %s again", self._what)
         self._failing_on = None
         self._log.info("chat agents loaded %d %s for the Analyst's prompt", self._size(value), self._what)
-        return value
+        return value, True
 
 
 def database_manager() -> object:

@@ -19,6 +19,8 @@ IDEAS = 3
 TROPES_PER_IDEA = 3
 # How many of an idea's tropes the reader's profile should not hold, for the idea to go beyond it.
 NEW_TROPES_WANTED: dict[str, int] = {"close": 1, "stretch": 2}
+# "New" is this year or the last one: a book of last December is still new in January.
+NEW_FOR_YEARS = 1
 
 
 class Idea(BaseModel):
@@ -48,6 +50,11 @@ class Brainstorm(BaseModel):
     avoid: list[str] = Field(description="What the request says they do not want. Empty when it says nothing.")
     recent: bool = Field(description="True only when the request asks for new or recent books.")
     ideas: list[Idea] = Field(min_length=IDEAS, max_length=IDEAS, description="Three clearly different ideas.")
+
+
+def without_ideas(asked_for: Iterable[str] = (), avoid: Iterable[str] = (), recent: bool = False) -> Brainstorm:
+    """The reading of a request alone, for a search that has no idea to go by."""
+    return Brainstorm.model_construct(asked_for=list(asked_for), avoid=list(avoid), recent=recent, ideas=[])
 
 
 def new_tropes(idea: Idea, profile_tropes: Iterable[str]) -> tuple[str, ...]:

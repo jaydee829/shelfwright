@@ -18,6 +18,10 @@ tools of the Librarian and the Critic are wrapped, whichever of those they are, 
 Librarian's look-up by title. With ``CHAT_SERIES_ORDER`` on (GH #300) the presenting tool also
 refuses later volumes: another function under the same name.
 
+With ``CHAT_IDEAS`` on (GH #347) the Librarian holds ``find_books`` in the place of the Analyst and
+of the candidate search, and genre search is off. No agent holds the Analyst then: the mesh still
+builds it, and nobody calls it. The other two switches work as before on the tools that are left.
+
 This module imports no ADK, so the evaluation and a Claude backend can load it without it.
 """
 
@@ -30,6 +34,7 @@ from typing import Any
 
 from agentic_librarian.agents import switches
 from agentic_librarian.chat import brief
+from agentic_librarian.ideas.cycle import find_books
 from agentic_librarian.mcp.server import (
     add_book_to_history,
     check_reading_history,
@@ -163,11 +168,18 @@ def _in_order(spec: ToolSpec) -> ToolSpec:
     return FunctionToolSpec(present_recommendations_in_order) if presenting else spec
 
 
+def _with_ideas(specs: tuple[ToolSpec, ...]) -> tuple[ToolSpec, ...]:
+    """With CHAT_IDEAS on: the Librarian's tools with `find_books` first, and without the two it stands for."""
+    replaced = ("Analyst", "get_recommendation_candidates")
+    return (FunctionToolSpec(find_books), *(spec for spec in specs if spec.name not in replaced))
+
+
 def agent_tools(
     reader_profile: bool | None = None,
     genre_search: bool | None = None,
     agent_brief: bool | None = None,
     series_order: bool | None = None,
+    ideas: bool | None = None,
 ) -> Mapping[str, tuple[ToolSpec, ...]]:
     """The tools each agent holds, as the mesh is built.
 
@@ -180,12 +192,17 @@ def agent_tools(
             reads ``CHAT_AGENT_BRIEF`` now.
         series_order: Whether the presenting tool refuses later volumes (GH #300). None reads
             ``CHAT_SERIES_ORDER`` now.
+        ideas: Whether the Librarian finds books with ``find_books`` (GH #347). None reads ``CHAT_IDEAS``
+            now. Genre search counts for nothing then.
 
     Returns:
         ``AGENT_TOOLS`` itself when every switch is off; otherwise the same mapping with the
         switched tools replaced.
     """
-    tools = _variants(reader_profile, genre_search)
+    ideas = switches.ideas_on() if ideas is None else ideas
+    tools = _variants(reader_profile, False if ideas else genre_search)
+    if ideas:
+        tools = {**tools, brief.LIBRARIAN: _with_ideas(tools[brief.LIBRARIAN])}
     if switches.series_order_on() if series_order is None else series_order:
         tools = {agent: tuple(_in_order(spec) for spec in specs) for agent, specs in tools.items()}
     if switches.agent_brief_on() if agent_brief is None else agent_brief:

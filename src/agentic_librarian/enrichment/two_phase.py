@@ -22,7 +22,7 @@ import logging
 import re
 import time
 import unicodedata
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import UTC, datetime
 from typing import NamedTuple
 from uuid import UUID
@@ -624,7 +624,9 @@ def _plan_series(row: dict) -> None:
         row["work_series"] = []
 
 
-def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool] | None:
+def enrich_fast(
+    title: str, author: str, fmt: str = "ebook", *, may_store: Callable[[dict], bool] | None = None
+) -> tuple[UUID, bool] | None:
     """Fast pass: de-dup against the catalog; if new, run the API scouts (no session
     held, #94) and persist in a fresh session that RE-CHECKS the dedup (a concurrent
     import may have inserted the work while the scouts ran — the #95 TOCTOU window is
@@ -634,7 +636,15 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
     GH #300: a NEW work's series links are decided between the scouts and the write session
     (`_plan_series`) and stored by persist. A lookup that finds an existing work stores none:
     existing works get theirs from the backfill. Once the new work is committed, the order
-    question of its series is queued (`_request_series_order`)."""
+    question of its series is queued (`_request_series_order`).
+
+    GH #347: the app's own search for books (`ideas/finds.py`) looks up titles that a model found on
+    the web, while a reader waits. Its ``may_store`` is shown what the sources know of a NEW book and
+    may refuse it; then nothing is written, no analysis is paid for, and the answer is None. It is
+    asked twice, once the sources have answered and again right before the write, since time passes in
+    between; both times with no session open. With it, a title that every source missed is not
+    searched for on the web (`web_fallback`): that is where it came from, and an invented one would
+    cost a second search each time."""
     # GH #81: raises before any session or scout call; nothing is looked up or written.
     fmt = require_format(fmt or "ebook")
 
@@ -645,6 +655,8 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
 
     row = _run_scouts(create_fast_scout_manager(), title=title, author=author, fmt=fmt, write_fallback_tropes=False)
     search_id, search_outcome = None, None
+    if row is None and may_store is not None:
+        return None
     if row is None:
         # GH #201: every catalog source missed. The web search may identify the book (and
         # its real spelling), with NO session held while it runs (#94).
@@ -669,8 +681,12 @@ def enrich_fast(title: str, author: str, fmt: str = "ebook") -> tuple[UUID, bool
         row, title, author = rescued.row, rescued.title, rescued.author
         search_id, search_outcome = rescued.search_id, rescued.outcome
 
+    if may_store is not None and not may_store(row):
+        return None
     _warm_embeddings(row)
     _plan_series(row)
+    if may_store is not None and not may_store(row):
+        return None
 
     with db_manager.get_session() as session:
         if session.get_bind().dialect.name == "postgresql":

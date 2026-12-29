@@ -20,19 +20,27 @@ A book is left out, whatever it shares, when
   named among the nearest, with the volume it stands in for: a heist in the fifteenth volume does not make the
   first one a heist.
 
-One book stored twice is one book: the best copy is returned, and what leaves out one copy leaves out the other.
+One book stored twice is one book: the best copy is returned, and what leaves out one copy leaves out the other. A
+copy that the reader has read or that is held back counts wherever it is in the catalog, not only among the books that
+share something with the idea.
+
+`check_books` holds the books of another search against the same rules: the web's, once they are in the catalog
+(`check_find`, `ideas/finds.py`), where a book the reader has read is out however long ago, and today's search of the
+catalog when there are no ideas (`ideas/cycle.py`).
 
 A **re-read** is a good match that the reader finished at least five years ago and did not rate low. It is
 marked, counts as no match for a new book, and is kept apart: how many of them a set may hold is for the caller,
 who sees the set.
 
 Read-only, and no model or embedding call, so a session may stay open for it. All three ideas are answered in
-one pass of ten statements, or eleven when a story element is asked for or to be avoided, however many books
+one pass of eleven statements, or twelve when a story element is asked for or to be avoided, however many books
 they find. It needs the two series tables, so no tool that can run before migration f2a3b4c5d6e7 may import it.
 
 Residuals:
 - Two ideas can find the same book, and two copies of it. The caller picks.
-- A second copy is known only among the books that share something with the idea.
+- A second copy whose author is spelled in another way is known only when it was read, and by its whole title
+  (`pitches.latest_completions`).
+- A second copy that was neither read nor held back is known only among the books that share something with the idea.
 - The styles that today's search leaves out (`exclude_styles`) are not read: a refused style is handed on.
 - `CHECKED` books of an idea are looked at for a series and a second copy: a match behind them is not seen.
 - A book whose series nobody linked counts as in none.
@@ -42,21 +50,37 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from typing import Literal, NamedTuple
 from uuid import UUID
 
-from sqlalchemy import Select, func, select, true
+from sqlalchemy import Select, func, or_, select, true
 from sqlalchemy.orm import Session, aliased, joinedload, selectinload
 
 from agentic_librarian.core import turn_context
-from agentic_librarian.db.models import TROPE_APPROVED, Trope, Work, WorkContributor, WorkTrope
+from agentic_librarian.db.models import (
+    TROPE_APPROVED,
+    Edition,
+    ReadingHistory,
+    Trope,
+    Work,
+    WorkContributor,
+    WorkTrope,
+)
 from agentic_librarian.enrichment.two_phase import _author_key, _same_title, _title_keys
-from agentic_librarian.ideas.answer import Brainstorm, Idea
+from agentic_librarian.ideas.answer import NEW_FOR_YEARS, Brainstorm, Idea
 from agentic_librarian.ideas.match import MATCHES_NEEDED, Likeness, best_first, nearest_first
 from agentic_librarian.ideas.names import CatalogNames
-from agentic_librarian.ideas.phrases import Kind, Reading, Tags, ToCheck, read_kind, read_request
+from agentic_librarian.ideas.phrases import (
+    Kind,
+    Reading,
+    Tags,
+    ToCheck,
+    own_names_show_what_is_refused,
+    read_kind,
+    read_request,
+)
 from agentic_librarian.mcp.server import tool_trope_names
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.reader_profile.ranking import Book as ReadBook
@@ -74,8 +98,6 @@ NEAREST_PER_IDEA = 3
 CHECKED = 40
 CHECKED_NEAREST = 10
 
-# "New" is this year or the last one: a book of last December is still new in January.
-_NEW_FOR_YEARS = 1
 _NEW = "a new book"
 
 WhyNot = Literal["held_back", "already_read", "to_avoid", "not_as_asked", "not_new", "another_kind", "later_volume"]
@@ -106,6 +128,8 @@ class FoundBook:
         rating: Their rating of it.
         stands_in_for: Of a book named because it is the reader's next volume: the title of the later volume
             that matched the idea.
+        year: The year it was first published.
+        place: Its place in its smallest series, for this reader; None when nobody has linked it to one.
     """
 
     work_id: UUID
@@ -121,6 +145,8 @@ class FoundBook:
     last_read: date | None = None
     rating: int | None = None
     stands_in_for: str | None = None
+    year: int | None = None
+    place: SeriesPlace | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -226,6 +252,28 @@ def asked_tropes_select(trope_ids: Collection[UUID], asked: Collection[UUID]) ->
     )
 
 
+def readers_books_select(user_id: UUID, work_ids: Collection[UUID], held: Collection[UUID]) -> Select:
+    """(work id, title, authors, last finished) of the books this reader has read, or that are held back from them,
+    by an author of any of these works. Among them are the copies that the catalog holds of one of them."""
+    finished = (
+        select(Edition.work_id, func.max(ReadingHistory.date_completed).label("last"))
+        .join(ReadingHistory, ReadingHistory.edition_id == Edition.id)
+        .where(ReadingHistory.user_id == user_id)
+        .group_by(Edition.work_id)
+        .subquery()
+    )
+    theirs, asked = aliased(WorkContributor), aliased(WorkContributor)
+    by_them = select(asked.author_id).where(asked.work_id.in_(sorted(work_ids)), asked.role == AUTHOR_ROLE)
+    return (
+        select(Work.id, Work.title, pitches._author_names(Work), finished.c.last)
+        .outerjoin(finished, finished.c.work_id == Work.id)
+        .where(
+            Work.id.in_(select(theirs.work_id).where(theirs.author_id.in_(by_them))),
+            or_(finished.c.last.is_not(None), Work.id.in_(sorted(held))),
+        )
+    )
+
+
 # --- the search --------------------------------------------------------------------------------------------------
 
 
@@ -257,7 +305,7 @@ def search_for_ideas(
     wanted = [_Wanted.of(idea, names) for idea in brainstorm.ideas]
     looked_for = {trope_id for want in wanted for trope_id in want.telling}
     if not looked_for:
-        return CatalogAnswer(tuple(_result(want, _Chosen(), {}, {}, {}) for want in wanted), to_check)
+        return CatalogAnswer(tuple(_result(want, _Chosen(), {}, {}, {}, {}) for want in wanted), to_check)
 
     carried: dict[UUID, set[UUID]] = defaultdict(set)
     distances: dict[UUID, dict[UUID, float | None]] = defaultdict(dict)
@@ -290,12 +338,157 @@ def search_for_ideas(
         for want in wanted
     ]
     checked = {like.work_id for likes in compared for like in _to_check(likes, why_not)}
-    ahead = _look_closer(session, user_id, checked, facts, shelf, reading, why_not)
+    in_series, twins = _look_closer(session, user_id, checked, facts, shelf, reading, why_not)
 
-    chosen = [_choose(likes, checked, why_not, shelf.may_reread, ahead, facts) for likes in compared]
+    chosen = [_choose(likes, checked, why_not, twins, shelf.may_reread, _ahead(in_series), facts) for likes in compared]
     books = _load(session, {like.work_id for lists in chosen for like in lists.all()})
-    results = [_result(want, lists, books, facts, shelf.may_reread) for want, lists in zip(wanted, chosen, strict=True)]
+    results = [
+        _result(want, lists, books, facts, shelf.may_reread, in_series)
+        for want, lists in zip(wanted, chosen, strict=True)
+    ]
     return CatalogAnswer(tuple(results), to_check)
+
+
+def check_find(
+    session: Session,
+    *,
+    user_id: UUID,
+    work_id: UUID,
+    idea: Idea,
+    brainstorm: Brainstorm,
+    names: CatalogNames,
+    today: date | None = None,
+    year: int | None = None,
+) -> FoundBook | WhyNot | None:
+    """A book that the web found for an idea, held against what leaves a book out of the search (`check_books`).
+
+    Args:
+        session: An open session. Nothing is written.
+        user_id: The reader.
+        work_id: The book, in the catalog.
+        idea: The idea it was found for.
+        brainstorm: The Analyst's answer.
+        names: The catalog's names.
+        today: The reader's date; the running turn's when omitted.
+        year: The year the web gives it, for a book whose year the catalog does not know.
+
+    Returns:
+        The book when it may be offered as new; why not, when it may not. None: it is not there any more. A book
+        that shares nothing with the idea may be offered: the web was asked for the idea, and a new book has no
+        story elements yet.
+    """
+    checked = check_books(
+        session,
+        user_id=user_id,
+        work_ids=[work_id],
+        brainstorm=brainstorm,
+        names=names,
+        today=today,
+        idea=idea,
+        years={work_id: year},
+    )
+    return checked.get(work_id)
+
+
+def check_books(
+    session: Session,
+    *,
+    user_id: UUID,
+    work_ids: Sequence[UUID],
+    brainstorm: Brainstorm,
+    names: CatalogNames,
+    today: date | None = None,
+    idea: Idea | None = None,
+    reread_years: float | None = None,
+    years: Mapping[UUID, int | None] | None = None,
+) -> dict[UUID, FoundBook | WhyNot]:
+    """Books that another search found, held against what leaves a book out of this one. Nine statements for any
+    number of them.
+
+    Args:
+        session: An open session. Nothing is written.
+        user_id: The reader.
+        work_ids: The books.
+        brainstorm: What the reader asked for and refuses (`answer.without_ideas` when there is no idea).
+        names: The catalog's names.
+        today: The reader's date; the running turn's when omitted.
+        idea: The idea they were found for, if any.
+        reread_years: How long ago a book must have been finished to be offered again. None: none is.
+        years: The year of a book, where the catalog may not know it.
+
+    Returns:
+        Each book in the order asked, or why it may not be offered; one that is not there any more is absent.
+    """
+    today = today or turn_context.get_today()
+    works = _load(session, set(work_ids))
+    reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
+    shelf = _Shelf.read_from(session, user_id, today, REREAD_YEARS if reread_years is None else reread_years)
+    if reread_years is None:
+        shelf = shelf.without_re_reads()
+    facts: dict[UUID, _Facts] = {}
+    why_not: dict[UUID, WhyNot] = {}
+    for work_id, work in works.items():
+        links = {link.trope.name: link.trope_id for link in work.tropes if link.justification is not None}
+        book = facts[work_id] = _Facts(
+            work.title,
+            frozenset(_author_key(c.author.name) for c in work.contributors if c.role == AUTHOR_ROLE),
+            Tags(_tags(work.genres), _tags(work.moods), frozenset(links.values())),
+            work.original_publication_year or (years or {}).get(work_id),
+        )
+        if reason := shelf.why_not(work_id) or unsuitable(
+            brainstorm,
+            names,
+            today=today,
+            genres=book.tags.genres,
+            moods=book.tags.moods,
+            tropes=links,
+            year=book.year,
+        ):
+            why_not[work_id] = reason
+    left = facts.keys() - why_not.keys()
+    in_series, _twins = _look_closer(session, user_id, left, facts, shelf, reading, why_not) if left else ({}, ())
+
+    want = _Wanted.of(idea, names) if idea else None
+
+    def found(work_id: UUID) -> FoundBook:
+        tags, year = facts[work_id].tags, facts[work_id].year
+        like = Likeness(
+            work_id=work_id,
+            shared=want.telling.intersection(tags.tropes) if want else frozenset(),
+            distances={},
+            kind=want.kind.of(tags.genres) if want else "unknown",
+            not_known=reading.not_known_of(tags) + ((_NEW,) if brainstorm.recent and year is None else ()),
+        )
+        last = shelf.may_reread.get(work_id)
+        return replace(
+            _as_found(like, works[work_id], want.tropes if want else {}, in_series),
+            year=year,
+            re_read=last is not None,
+            last_read=last.finished if last else None,
+            rating=last.rating if last else None,
+        )
+
+    return {work_id: why_not.get(work_id) or found(work_id) for work_id in dict.fromkeys(work_ids) if work_id in works}
+
+
+def unsuitable(
+    brainstorm: Brainstorm,
+    names: CatalogNames,
+    *,
+    today: date,
+    genres: Iterable[object] | None,
+    moods: Iterable[object] | None,
+    tropes: Mapping[str, UUID] | None = None,
+    year: int | None = None,
+) -> WhyNot | None:
+    """Why the request leaves out a book that the search did not find: also one that is not stored yet, from what
+    the book sources say of it. Its own names count as well as the catalog's (`own_names_show_what_is_refused`)."""
+    tropes = tropes or {}
+    tags = Tags(_tags(genres), _tags(moods), frozenset(tropes.values()))
+    if own_names_show_what_is_refused(brainstorm.asked_for, brainstorm.avoid, tags.genres, tags.moods, tropes):
+        return "to_avoid"
+    reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
+    return _unsuitable(_Facts("", frozenset(), tags, year), reading, brainstorm.recent, today)
 
 
 @dataclass(frozen=True)
@@ -364,7 +557,7 @@ def _unsuitable(book: _Facts, reading: Reading, recent: bool, today: date) -> Wh
         return "to_avoid"
     if reading.contradicts(book.tags):
         return "not_as_asked"
-    if recent and book.year is not None and book.year < today.year - _NEW_FOR_YEARS:
+    if recent and book.year is not None and book.year < today.year - NEW_FOR_YEARS:
         return "not_new"
     return None
 
@@ -398,6 +591,10 @@ class _Shelf:
         }
         return cls(today, years, read, may_reread, pitches.excluded_work_ids(session, user_id=user_id))
 
+    def without_re_reads(self) -> _Shelf:
+        """The same shelf for a search that offers no book twice."""
+        return replace(self, may_reread={})
+
     def why_not(self, work_id: UUID) -> WhyNot | None:
         """Why the reader's side leaves a book out, by its own record alone."""
         if work_id in self.held:
@@ -428,26 +625,68 @@ def _look_closer(
     shelf: _Shelf,
     reading: Reading,
     why_not: dict[UUID, WhyNot],
-) -> dict[UUID, SeriesPlace]:
-    """Add to ``why_not`` what only a closer look shows: a place in a series, another copy read.
+) -> tuple[Mapping[UUID, tuple[SeriesPlace, ...]], Collection[UUID]]:
+    """Add to ``why_not`` what only a closer look shows: a place in a series, another copy read or held back.
 
     Returns:
-        The later volumes among ``checked``, each with the place that holds it back.
+        The places of the ``checked`` books in their series; and those of them that are out only as second copies
+        of a book that may be offered again, which they must not take with them.
     """
     places = read_places(session, user_id=user_id, work_ids=checked)
-    ahead = {work_id: place for work_id, its in places.items() if (place := refusing(its)) is not None}
+    ahead = _ahead(places)
     # The volume to read first is held against the same rules, another copy included.
     following = {place.next.work_id for place in ahead.values() if place.next and place.next.work_id in facts}
     look_at = {*checked, *following} - why_not.keys()
     finished = pitches.latest_completions(session, user_id, sorted(look_at))
+    copies = _other_copies(session, user_id, look_at, facts, shelf)
     for work_id in look_at:
-        if work_id in finished and shelf.rules_out(work_id, finished[work_id]):
+        ends = [last for last in (finished.get(work_id), copies.last_finished.get(work_id)) if last]
+        if work_id in copies.held:
+            why_not[work_id] = "held_back"
+        elif ends and shelf.rules_out(work_id, max(ends)):
             why_not[work_id] = "already_read"
         elif reading.standalone and work_id in places:
             why_not[work_id] = "not_as_asked"
         elif work_id in ahead:
             why_not[work_id] = "later_volume"
-    return ahead
+    return places, copies.may_reread
+
+
+def _ahead(places: Mapping[UUID, tuple[SeriesPlace, ...]]) -> dict[UUID, SeriesPlace]:
+    """The later volumes among these books, each with the place that holds it back."""
+    return {work_id: place for work_id, its in places.items() if (place := refusing(its)) is not None}
+
+
+class _Copies(NamedTuple):
+    """What the reader's side says of the OTHER copies that the catalog holds of some books."""
+
+    held: Collection[UUID] = ()
+    may_reread: Collection[UUID] = ()
+    last_finished: Mapping[UUID, date] = {}
+
+
+def _other_copies(
+    session: Session, user_id: UUID, look_at: Collection[UUID], facts: Mapping[UUID, _Facts], shelf: _Shelf
+) -> _Copies:
+    """Which of these books have another copy that is held back or was read, by the rule that tells two copies."""
+    if not look_at:
+        return _Copies()
+    held: set[UUID] = set()
+    may_reread: set[UUID] = set()
+    last_finished: dict[UUID, date] = {}
+    for copy_id, title, by, last in session.execute(readers_books_select(user_id, look_at, shelf.held)):
+        authors, keys = frozenset(map(_author_key, by or ())), _title_keys(title)
+        for work_id in look_at:
+            book = facts[work_id]
+            if work_id == copy_id or not book.authors & authors or not _same_title(_title_keys(book.title), keys):
+                continue
+            if copy_id in shelf.held:
+                held.add(work_id)
+            if copy_id in shelf.may_reread:
+                may_reread.add(work_id)
+            if last is not None:
+                last_finished[work_id] = max(last, last_finished.get(work_id, last))
+    return _Copies(held, may_reread, last_finished)
 
 
 class _Chosen(NamedTuple):
@@ -468,11 +707,12 @@ def _choose(
     likes: Sequence[Likeness],
     checked: Collection[UUID],
     why_not: Mapping[UUID, WhyNot],
+    twins: Collection[UUID],
     may_reread: Collection[UUID],
     ahead: Mapping[UUID, SeriesPlace],
     facts: Mapping[UUID, _Facts],
 ) -> _Chosen:
-    out = [like for like in likes if like.work_id in why_not]
+    out = [like for like in likes if like.work_id in why_not and like.work_id not in twins]
     looked_at = [like for like in likes if like.work_id in checked and like.work_id not in why_not]
     by_id = {like.work_id: like for like in likes}
     stands_in = _next_volumes(by_id, why_not, ahead)
@@ -545,6 +785,7 @@ def _result(
     books: Mapping[UUID, Work],
     facts: Mapping[UUID, _Facts],
     may_reread: Mapping[UUID, ReadBook],
+    in_series: Mapping[UUID, tuple[SeriesPlace, ...]],
 ) -> IdeaResult:
     def found(likes: Sequence[Likeness]) -> tuple[FoundBook, ...]:
         # A book deleted since it was found is passed over.
@@ -553,16 +794,8 @@ def _result(
     def as_found(like: Likeness, work: Work) -> FoundBook:
         last = may_reread.get(like.work_id)
         later = chosen.stands_in.get(like.work_id)
-        return FoundBook(
-            work_id=work.id,
-            title=work.title,
-            authors=tuple(c.author.name for c in work.contributors if c.role == AUTHOR_ROLE),
-            genres=tuple(work.genres or ()),
-            description=work.description or "",
-            tropes=tuple(tool_trope_names(work)),
-            shares=tuple(name for trope_id, name in want.tropes.items() if trope_id in like.shared),
-            of_kind=True if like.kind == "same" else None,
-            not_known=like.not_known,
+        return replace(
+            _as_found(like, work, want.tropes, in_series),
             re_read=last is not None,
             last_read=last.finished if last else None,
             rating=last.rating if last else None,
@@ -577,4 +810,23 @@ def _result(
         nearest=found(chosen.nearest),
         unknown_tropes=want.unknown,
         left_out=dict(chosen.left_out),
+    )
+
+
+def _as_found(
+    like: Likeness, work: Work, wanted: Mapping[UUID, str], in_series: Mapping[UUID, tuple[SeriesPlace, ...]]
+) -> FoundBook:
+    """A book as it is answered, without the reader's side of it. ``wanted`` names the idea's story elements."""
+    return FoundBook(
+        work_id=work.id,
+        title=work.title,
+        authors=tuple(c.author.name for c in work.contributors if c.role == AUTHOR_ROLE),
+        genres=tuple(work.genres or ()),
+        description=work.description or "",
+        tropes=tuple(tool_trope_names(work)),
+        shares=tuple(name for trope_id, name in wanted.items() if trope_id in like.shared),
+        of_kind=True if like.kind == "same" else None,
+        not_known=like.not_known,
+        year=work.original_publication_year,
+        place=next(iter(in_series.get(like.work_id, ())), None),
     )

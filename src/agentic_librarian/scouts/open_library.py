@@ -259,10 +259,13 @@ class OpenLibraryScout(APIScout):
         return {"User-Agent": self._gate.identity.user_agent, "Accept": "application/json"}
 
     def _fetch_json(self, method: str, url: str, **kwargs) -> dict | None:
+        self._check_time()  # before a turn is taken that others wait for
         self._gate.acquire()
         started = self._gate.now()
         try:
             body = super()._fetch_json(method, url, **kwargs)
+        except SourceSkippedError:
+            raise  # one reader's time ran out: no reason to pause Open Library for everybody
         except SourceUnavailableError as error:
             response = getattr(error, "response", None)
             # 404 is "no record" and never reaches here. A refusal of the client (401, 403: a
