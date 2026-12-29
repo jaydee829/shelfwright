@@ -68,21 +68,21 @@ describe('prepareCloudWords', () => {
         { name: 'Cat and Mouse', count: 3, weight: 0.917 },
         { name: 'Unreliable Narrator', count: 5, weight: 0.833 },
       ])
-      expect(out).toEqual([
+      expect(out.map(({ name, count, weight }) => ({ name, count, weight }))).toEqual([
         { name: 'Rogue Agent', count: 3, weight: 1 },
         { name: 'Cat and Mouse', count: 3, weight: 0.917 },
         { name: 'Unreliable Narrator', count: 5, weight: 0.833 },
       ])
     })
 
-    it('gives both sides of a split name the trope’s weight and books', () => {
+    it('gives both sides of a split name the trope’s weight, books and whole name', () => {
       expect(prepareCloudWords([{ name: 'Spy Infiltration / Wolf in Sheep', count: 3, weight: 0.75 }])).toEqual([
-        { name: 'Spy Infiltration', count: 3, weight: 0.75 },
-        { name: 'Wolf in Sheep', count: 3, weight: 0.75 },
+        { name: 'Spy Infiltration', count: 3, weight: 0.75, trope: 'Spy Infiltration / Wolf in Sheep' },
+        { name: 'Wolf in Sheep', count: 3, weight: 0.75, trope: 'Spy Infiltration / Wolf in Sheep' },
       ])
     })
 
-    it('merges a duplicate by its larger weight and count, not their sums', () => {
+    it('gives a duplicate word to the higher-ranked trope, with its books, never a sum', () => {
       // Two tropes that share a word may share books: summing would claim books it cannot know.
       const out = prepareCloudWords([
         { name: 'Heist / Long Con', count: 3, weight: 0.5 },
@@ -90,9 +90,9 @@ describe('prepareCloudWords', () => {
         { name: 'long con', count: 6, weight: 0.3 },
       ])
       expect(out).toEqual([
-        { name: 'Heist', count: 3, weight: 0.5 },
-        { name: 'Long Con', count: 6, weight: 0.5 },
-        { name: 'Rogue Agent', count: 4, weight: 0.4 },
+        { name: 'Heist', count: 3, weight: 0.5, trope: 'Heist / Long Con' },
+        { name: 'Long Con', count: 3, weight: 0.5, trope: 'Heist / Long Con' },
+        { name: 'Rogue Agent', count: 4, weight: 0.4, trope: 'Rogue Agent' },
       ])
     })
   })

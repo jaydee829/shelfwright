@@ -32,7 +32,17 @@ const SIGNATURE_FLOOR = 3
 
 const onBooks = (n: number) => `on ${n} of your book${n === 1 ? '' : 's'}`
 
-function SignatureTropes({ items, minBooks, booksRead }: { items: Ranked[]; minBooks: number; booksRead: number }) {
+function SignatureTropes({
+  items,
+  minBooks,
+  booksRead,
+  rated,
+}: {
+  items: Ranked[]
+  minBooks: number
+  booksRead: number
+  rated: boolean
+}) {
   if (items.length === 0) {
     return (
       <p className="muted">
@@ -43,10 +53,11 @@ function SignatureTropes({ items, minBooks, booksRead }: { items: Ranked[]; minB
   return (
     <>
       <p className="muted">
-        The tropes that most set your reading apart from the catalog, weighted by your ratings, each on at least{' '}
-        {minBooks} of your books. Larger words rank higher.
+        The tropes that most set your reading apart from the catalog,
+        {rated ? ' weighted by your ratings where you gave them,' : ''} each on at least {minBooks} of your books.
+        Larger words rank higher.
       </p>
-      <WordCloud items={items} ranking="Most distinctive" describeCount={onBooks} />
+      <WordCloud items={items} ranking="Most distinctive" noun="trope" describeCount={onBooks} />
     </>
   )
 }
@@ -89,6 +100,7 @@ export default function AnalysisView() {
           items={data.top_tropes}
           minBooks={data.signature_min_books ?? SIGNATURE_FLOOR}
           booksRead={data.snapshot.total_read}
+          rated={data.snapshot.average_rating !== null}
         />
       </Section>
 

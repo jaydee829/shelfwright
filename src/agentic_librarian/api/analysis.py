@@ -5,10 +5,12 @@ beats four. Aggregation is done in Python over the user's rows (small data); the
 embedding-based trope fingerprint and ratings-over-time are future work. Identity comes
 from the auth context; rows are filtered by user.id (ADR-048).
 
-The signature tropes (GH #257, ADR-132) are not counted here: they are the chat profile's
-trope ranking (``reader_profile.ranking.signature_tropes``) over the profile's own rows
-(``reader_profile.reads.load_trope_inputs``), so the page and the chat cannot disagree on
-what the reader's tropes are. The other lists still count history rows, a re-read twice."""
+The signature tropes (GH #257, ADR-132) are not counted here: they are ranked by the chat
+profile's function (``reader_profile.ranking.signature_tropes`` calls ``rank_tropes``) over the
+profile's own rows (``reader_profile.reads.load_trope_inputs``). The lists themselves differ:
+the page keeps only tropes on ``signature_min_books`` or more of the reader's books, the chat
+keeps tropes on two, so a heavy reader's two lists can share few tropes (one of ten for the
+189-book made-up reader). The other lists still count history rows, a re-read twice."""
 
 from __future__ import annotations
 

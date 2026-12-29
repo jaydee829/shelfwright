@@ -52,13 +52,21 @@ describe('AnalysisView', () => {
     render(<AnalysisView />)
     const cloud = await screen.findByRole('img', { name: /chosen one/i })
     expect(cloud.getAttribute('aria-label')).toBe(
-      'Word cloud of 2 words. Most distinctive: Chosen One (on 3 of your books), Heist (on 5 of your books).',
+      'Word cloud of 2 tropes. Most distinctive: Chosen One, on 3 of your books; Heist, on 5 of your books.',
     )
-    expect(screen.getByText(/set your reading apart from the catalog/i)).toHaveTextContent(
-      /each on at least 10 of your books/i,
-    )
+    const caption = screen.getByText(/set your reading apart from the catalog/i)
+    expect(caption).toHaveTextContent(/each on at least 10 of your books/i)
+    expect(caption).toHaveTextContent(/weighted by your ratings where you gave them/i)
     // The style cloud still counts.
     expect(screen.getByRole('img', { name: /atmospheric/i }).getAttribute('aria-label')).toMatch(/most frequent/i)
+  })
+
+  it('does not speak of ratings to a reader who gave none', async () => {
+    vi.mocked(getAnalysis).mockResolvedValueOnce({ ...base, snapshot: { ...base.snapshot, average_rating: null } })
+    render(<AnalysisView />)
+    const caption = await screen.findByText(/set your reading apart from the catalog/i)
+    expect(caption).not.toHaveTextContent(/rating/i)
+    expect(caption).toHaveTextContent(/each on at least 3 of your books/i)
   })
 
   it('says why there are no signature tropes when none is on enough books', async () => {

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useWordCloud, type Word } from '@isoterik/react-word-cloud'
 import type { Ranked } from '../api/client'
-import { prepareCloudWords } from './wordCloudText'
+import { prepareCloudWords, type CloudWord } from './wordCloudText'
 import { LARGE_PX, MIN_PX, NARROW_PX, colorClass, planCloud, sizeValue, trimmedBand } from './wordCloudLayout'
 import './WordCloud.css'
 
@@ -21,15 +21,19 @@ const RESIZE_SETTLE_MS = 150
  *
  * `ranking` names what the order means in the accessible summary ("Most frequent" unless the
  * caller ranks by something else, as the signature tropes do, GH #257). `describeCount`, when
- * given, says what a word's count is: it follows each of the summary's leading words and is the
- * hover text of every drawn word. */
+ * given, says what a word's count is: it follows each of the summary's leading entries and is the
+ * hover text of every drawn word. When the items carry a weight the summary counts and names the
+ * items themselves (`noun`, e.g. "trope"), not the words their names are split into, and each
+ * word's hover names its whole item. */
 export default function WordCloud({
   items,
   ranking = 'Most frequent',
+  noun = 'word',
   describeCount,
 }: {
   items: Ranked[]
   ranking?: string
+  noun?: string
   describeCount?: (count: number) => string
 }) {
   const words = useMemo(() => prepareCloudWords(items), [items])
@@ -69,12 +73,7 @@ export default function WordCloud({
 
   if (empty) return null
 
-  const top = words
-    .slice(0, 3)
-    .map((w) => (describeCount ? `${w.name} (${describeCount(w.count)})` : w.name))
-    .join(', ')
-  const more = words.length > 3 ? ` and ${words.length - 3} more` : ''
-  const label = `Word cloud of ${words.length} word${words.length === 1 ? '' : 's'}. ${ranking}: ${top}${more}.`
+  const label = summary(items, words, ranking, noun, describeCount)
   // useWordCloud@1.3.0 ignores new inputs while a layout is running (its effect bails on
   // `isLoading`), so a width or word change that lands mid-layout would leave the old layout
   // drawn into the new canvas — the phone cut-off of #255. Keying the layout on its inputs
@@ -88,12 +87,33 @@ export default function WordCloud({
   )
 }
 
+function summary(
+  items: Ranked[],
+  words: CloudWord[],
+  ranking: string,
+  noun: string,
+  describeCount?: (count: number) => string,
+): string {
+  if (items.some((item) => item.weight !== undefined)) {
+    // A name may hold commas or brackets of its own; the count follows a comma, entries a semicolon.
+    const entries = items.slice(0, 3).map((item) => (describeCount ? `${item.name}, ${describeCount(item.count)}` : item.name))
+    const more = items.length > 3 ? `; and ${items.length - 3} more` : ''
+    return `Word cloud of ${items.length} ${noun}${items.length === 1 ? '' : 's'}. ${ranking}: ${entries.join('; ')}${more}.`
+  }
+  const top = words
+    .slice(0, 3)
+    .map((w) => (describeCount ? `${w.name} (${describeCount(w.count)})` : w.name))
+    .join(', ')
+  const more = words.length > 3 ? ` and ${words.length - 3} more` : ''
+  return `Word cloud of ${words.length} word${words.length === 1 ? '' : 's'}. ${ranking}: ${top}${more}.`
+}
+
 function CloudLayout({
   words,
   width,
   describeCount,
 }: {
-  words: Ranked[]
+  words: CloudWord[]
   width: number
   describeCount?: (count: number) => string
 }) {
@@ -143,7 +163,7 @@ function CloudLayout({
   }, [computedWords, width, height])
 
   const colorByText = new Map(words.map((w, i) => [w.name, colorClass(i)]))
-  const countByText = new Map(words.map((w) => [w.name, w.count]))
+  const wordByText = new Map(words.map((w) => [w.name, w]))
   const view = band ?? { y: 0, height }
 
   return (
@@ -158,8 +178,8 @@ function CloudLayout({
             style={{ fontSize: `${w.size}px`, fontFamily: FONT }}
           >
             {w.text}
-            {describeCount && countByText.has(w.text) && (
-              <title>{`${w.text}: ${describeCount(countByText.get(w.text)!)}`}</title>
+            {describeCount && wordByText.has(w.text) && (
+              <title>{`${wordByText.get(w.text)!.trope ?? w.text}: ${describeCount(wordByText.get(w.text)!.count)}`}</title>
             )}
           </text>
         ))}

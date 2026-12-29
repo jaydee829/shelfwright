@@ -356,7 +356,8 @@ def rank_tropes(
     """The reader's tropes, ranked against the catalog: the one trope ranking.
 
     The chat's profile (``build_profile``) and the Analysis page (``signature_tropes``) both rank
-    with it, so the two cannot drift apart.
+    with it, so both order tropes alike. Their lists still differ: the page keeps only tropes on
+    ``signature_min_books`` or more books, the profile tropes on two (single-book ones last).
 
     Args:
         trope_links: ``(book, trope name)`` per approved, justified link. A book not in

@@ -123,12 +123,13 @@ describe('WordCloud', () => {
       <WordCloud
         items={SIGNATURE_TROPES}
         ranking="Most distinctive"
+        noun="trope"
         describeCount={(n) => `on ${n} of your books`}
       />,
     )
     expect(screen.getByRole('img').getAttribute('aria-label')).toBe(
-      'Word cloud of 10 words. Most distinctive: Found Family (on 3 of your books), ' +
-        'Enemies to Lovers (on 3 of your books), Unreliable Narrator Reveals the Truth (on 4 of your books)' +
+      'Word cloud of 10 tropes. Most distinctive: Found Family, on 3 of your books; ' +
+        'Enemies to Lovers, on 3 of your books; Unreliable Narrator Reveals the Truth, on 4 of your books;' +
         ' and 7 more.',
     )
     expect(screen.getByRole('img').getAttribute('aria-label')).not.toMatch(/frequent/i)
@@ -137,6 +138,30 @@ describe('WordCloud', () => {
     expect(titles).toContain('Found Family: on 3 of your books')
     expect(titles).toContain('Outsider Hero: on 12 of your books')
     expect(titles).toHaveLength(10)
+  })
+
+  it('counts and names a ranked cloud’s tropes, not the words their names split into (GH #257)', () => {
+    const items = [
+      { name: 'Generation Ship / Ark', count: 12, weight: 1 },
+      { name: 'Identity and Divergence (The Clone Problem)', count: 11, weight: 0.917 },
+      { name: 'Heist / Long Con', count: 4, weight: 0.833 },
+      { name: 'Rogue Agent', count: 3, weight: 0.75 },
+    ]
+    const { container } = render(
+      <WordCloud items={items} ranking="Most distinctive" noun="trope" describeCount={(n) => `on ${n} of your books`} />,
+    )
+    expect(screen.getByRole('img').getAttribute('aria-label')).toBe(
+      'Word cloud of 4 tropes. Most distinctive: Generation Ship / Ark, on 12 of your books; ' +
+        'Identity and Divergence (The Clone Problem), on 11 of your books; Heist / Long Con, on 4 of your books;' +
+        ' and 1 more.',
+    )
+    // The cloud still draws the split words; each one's hover names its whole trope.
+    const texts = [...container.querySelectorAll('svg text')]
+    const titleOf = (word: string) => texts.find((t) => t.firstChild?.textContent === word)?.querySelector('title')?.textContent
+    expect(texts).toHaveLength(6)
+    expect(titleOf('Ark')).toBe('Generation Ship / Ark: on 12 of your books')
+    expect(titleOf('Long Con')).toBe('Heist / Long Con: on 4 of your books')
+    expect(titleOf('Rogue Agent')).toBe('Rogue Agent: on 3 of your books')
   })
 
   it('draws a ranked cloud’s words largest first in the order given, not by count (GH #257)', () => {

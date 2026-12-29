@@ -9556,7 +9556,10 @@ Numbering: ADR-130 is the highest on main when written; 127 and 131 are held by 
   catalog) is what `build_profile` and the new `ranking.signature_tropes` both call. `reads.load_trope_inputs`
   (history, justified approved links, the two catalog counts) is what `load_inputs` and the page both read with.
   Unit tests fail if either side forks: the page's list must equal the profile's tropes cut at the minimum, and both
-  must pass through the shared function and loader.
+  must pass through the shared function and loader. **The two lists are not the same list.** They are ordered by
+  one function over the same rows, but the page keeps only tropes on N or more books and the chat keeps 2- and
+  3-book ones, so a heavy reader's lists differ: for the 189-book made-up reader, 1 of the page's 10 is among the
+  chat's 15.
 - **The minimum** is `max(3, ceil(5% of the reader's distinct books))` (`signature_min_books`): 3 up to 60 books,
   10 for 189. At most 10 tropes. A reader with few books gets fewer words, never a fallback to count: two meanings
   under one heading would be worse than a short list. With none, the page says that no trope is on N or more of
@@ -9572,10 +9575,13 @@ Numbering: ADR-130 is the highest on main when written; 127 and 131 are held by 
   keeping its arbitrariness, since the score's size depends on catalog smoothing and the ratings' scale. The order
   is what the ranking asserts; the place carries it. The floor matches the smallest share the old cloud drew (a
   fifth of the top count is about 0.2).
-- **The cloud** keeps the server's order when its words carry a weight; a word split from a "/" name takes the
-  larger weight and count of its duplicates, not their sum (two tropes that share a word may share books). The
-  accessible summary says "Most distinctive" and gives each leading word's books; each drawn word has its books
-  as hover text; a caption under the heading says what the words are and the minimum.
+- **The cloud** keeps the server's order when its words carry a weight. Names are still split at "/" (older than
+  this ADR), so ten tropes draw as 14 to 17 words; a word two tropes share goes to the higher-ranked one, with its
+  books, never a sum (the two may share books). The accessible summary counts and names the tropes, not the split
+  words ("Word cloud of 10 tropes. Most distinctive: Generation Ship / Ark, on 12 of your books; ..."; a comma
+  before the count, since names carry brackets of their own); each drawn word's hover names its whole trope and its
+  books. A caption under the heading says what the words are and the minimum, and "weighted by your ratings where
+  you gave them" only when the reader has rated a book (the snapshot's average rating is not null).
 - **Cost:** the page no longer loads `Work.tropes` (one statement less) and reads the profile's four (history,
   links, catalog counts by name, catalog books with a trope): 6 statements a page load before, 9 after, counted on
   the made-up readers. All run in the endpoint's one session; none is added per trope or per book.
