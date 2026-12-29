@@ -239,8 +239,9 @@ def test_at_once_asks_only_the_scouts_the_sequential_path_would():
 # --- the same answer as the sequential path ----------------------------------------------------------------------------
 
 
-def _scenario(name: str, probe: _Probe) -> list[md_scout.BaseScout]:
-    """Three sources that finish in the reverse of their priority when asked at once."""
+def _scenario(name: str, probe: _Probe, barrier: threading.Barrier | None = None) -> list[md_scout.BaseScout]:
+    """Three sources that finish in the reverse of their priority when asked at once. With ``barrier`` each waits
+    until all three are in a request, so the overlap is made rather than hoped for."""
     answers: dict[str, dict | BaseException] = {
         "HardcoverScout": _record(isbn_13=ISBN, genres=["Fantasy"], page_count=800),
         "GoogleBooksScout": _record(isbn_13=ISBN, page_count=782, description="A boy from a village."),
@@ -255,9 +256,9 @@ def _scenario(name: str, probe: _Probe) -> list[md_scout.BaseScout]:
     elif name == "two_isbns":
         answers["GoogleBooksScout"] = _record(isbn_13=OTHER_ISBN, page_count=782)
     return [
-        _Hardcover(answers["HardcoverScout"], probe, delay=0.06),
-        _Source("GoogleBooksScout", answers["GoogleBooksScout"], probe, delay=0.03),
-        _Verifier("OpenLibraryScout", answers["OpenLibraryScout"], probe, by_isbn=_record()),
+        _Hardcover(answers["HardcoverScout"], probe, delay=0.06, barrier=barrier),
+        _Source("GoogleBooksScout", answers["GoogleBooksScout"], probe, delay=0.03, barrier=barrier),
+        _Verifier("OpenLibraryScout", answers["OpenLibraryScout"], probe, by_isbn=_record(), barrier=barrier),
     ]
 
 
@@ -266,7 +267,7 @@ def _scenario(name: str, probe: _Probe) -> list[md_scout.BaseScout]:
 )
 def test_at_once_gives_the_sequential_answer_and_merged_row(scenario):
     in_turn_manager = _manager(*_scenario(scenario, _Probe()))
-    at_once_scouts = _scenario(scenario, probe := _Probe())
+    at_once_scouts = _scenario(scenario, probe := _Probe(), threading.Barrier(3, timeout=3))
     at_once_manager = _manager(*at_once_scouts)
 
     in_turn = in_turn_manager.collect(TITLE, AUTHOR, "ebook")
@@ -764,3 +765,108 @@ def test_two_look_ups_of_one_book_at_once_store_one_work(monkeypatch):
     locks = [statement for statement, _thread in db.statements]
     assert locks and all("pg_advisory_xact_lock" in statement for statement in locks)
     assert {thread for _statement, thread in db.statements} == {"look-up-0", "look-up-1"}
+
+
+# --- Open Library's pause, which every caller in the process shares -----------------------------------------------------
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class _OpenLibraryAnswer:
+    def __init__(self, status: int) -> None:
+        self.status_code = status
+        self.headers: dict[str, str] = {}
+
+    def json(self) -> dict:
+        return {"docs": []}
+
+
+@pytest.fixture
+def open_library(monkeypatch):
+    """The real fast tier with Open Library's process-wide gate on a clock of its own; Hardcover and Google Books
+    find nothing. ``answer(status, seconds)`` sets what each Open Library request gets and how long it takes."""
+    from agentic_librarian.scouts import open_library as ol
+
+    clock = _Clock()
+    gate = ol._Gate(clock=clock, sleep=lambda seconds: None, min_interval=0.0)
+    monkeypatch.setattr(ol, "_GATE", gate)
+    monkeypatch.setattr(md_scout.HardcoverScout, "search", lambda self, title, author, **kw: {})
+    monkeypatch.setattr(md_scout.GoogleBooksScout, "search", lambda self, title, author, **kw: {})
+    monkeypatch.setattr(two_phase, "db_manager", _Sessions())
+    monkeypatch.setattr(two_phase, "find_existing_work", lambda session, title, author: None)
+    monkeypatch.setattr(two_phase.web_fallback, "rescue", lambda *a, **k: None)
+    script = {"status": 200, "seconds": 0.0, "hold": None}
+
+    def send(self, method: str, url: str, **kwargs: Any) -> _OpenLibraryAnswer:
+        if script["hold"] is not None:
+            script["hold"].wait(5)
+        clock.now += script["seconds"]
+        return _OpenLibraryAnswer(script["status"])
+
+    monkeypatch.setattr(ol.OpenLibraryScout, "_send", send)
+
+    def answer(status: int, seconds: float, hold: threading.Event | None = None) -> None:
+        script.update(status=status, seconds=seconds, hold=hold)
+
+    return SimpleNamespace(gate=gate, clock=clock, answer=answer)
+
+
+def _paused(open_library: SimpleNamespace) -> bool:
+    return open_library.gate._paused_until > open_library.clock.now
+
+
+def test_a_slow_open_library_answer_in_the_searchs_look_up_pauses_nobody(open_library):
+    open_library.answer(200, seconds=7.0)
+
+    with background.within(TimeLeft(5)):
+        two_phase.enrich_fast(TITLE, AUTHOR, "ebook", may_store=lambda row: True, sources_at_once=True)
+
+    assert open_library.clock.now == 7.0  # it was asked, and was slow
+    assert not _paused(open_library)
+
+
+def test_a_left_behind_open_library_thread_that_answers_slowly_pauses_nobody(open_library):
+    hold = threading.Event()
+    open_library.answer(200, seconds=7.0, hold=hold)
+
+    with background.within(TimeLeft(0.3)):
+        found = _fast_collect_at_once()
+    hold.set()
+    deadline = time.monotonic() + 5
+    while open_library.clock.now < 7.0 and time.monotonic() < deadline:
+        time.sleep(0.01)
+    time.sleep(0.05)
+
+    assert found == []
+    assert open_library.clock.now == 7.0
+    assert not _paused(open_library)
+
+
+def _fast_collect_at_once() -> list:
+    from agentic_librarian.orchestration.scout_tiers import create_fast_scout_manager
+
+    return create_fast_scout_manager().collect(TITLE, AUTHOR, "ebook", at_once=True)
+
+
+def test_an_open_library_refusal_in_the_searchs_look_up_still_pauses_it(open_library):
+    open_library.answer(503, seconds=0.1)
+
+    with background.within(TimeLeft(5)):
+        two_phase.enrich_fast(TITLE, AUTHOR, "ebook", may_store=lambda row: True, sources_at_once=True)
+
+    assert _paused(open_library)
+
+
+def test_a_slow_open_library_answer_in_the_import_still_pauses_it_for_everybody(open_library):
+    open_library.answer(200, seconds=7.0)
+
+    two_phase.enrich_fast(TITLE, AUTHOR, "ebook")  # imports/worker.py, no time limit
+
+    assert open_library.clock.now >= 7.0
+    assert _paused(open_library)

@@ -1279,7 +1279,8 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 - **A look-up asks its sources at the same time** (*2026-12-29*, #347): `finds._look_up` passes
   `look_up_book(..., sources_at_once=True)` → `enrich_fast` → `ScoutManager.collect(at_once=True)`, which asks Hardcover,
   Google Books and Open Library each in a thread of its own (`background.start`, one copied context per thread) and waits
-  as long as `background.time_left_here()` allows; a source still asking then is left out. The answers keep priority
+  as long as `background.time_left_here()` allows; a source still asking then is left out. Under that time limit Open
+  Library's slow answers and timeouts pause nobody (`OpenLibraryScout._pauses_when_slow`); refusals still do. The answers keep priority
   order, and `corroborate` and the ISBN cross-check run after all of them, as before. **Everybody else asks in turn**
   (import, adding a book, the Explorer's `enrich_and_persist_work`, the edition fill and the sweep that plans it):
   `at_once` is off by default and refused together with `must_answer`. No new switch: only `find_books` passes it.
