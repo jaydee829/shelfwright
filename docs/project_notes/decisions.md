@@ -10111,6 +10111,11 @@ show ("nothing dark or sad").
 - The time mark of the design (14 s) is missed without the Critic: the owner sets another before the run.
 - The estimate takes the Critic at ADR-130's calculated size; its trials answered for less (0.18 cents a call). Neither is a
   turn that searches twice.
+- **`why_grounded` still fails a reason that names a book presented earlier in the chat**, also when the reader took it up
+  ("the same momentum as The River of Doubt", second look of the ideas search, run d5377e5d). It judges `because_title` by
+  the app's own rule (`pitches.service.validate_because`: read, or on the To Read list), and the app drops such a title from
+  the card. Counting it would pass a reason the reader never sees. Widening the app's rule is the owner's call; the scorer
+  would follow it. A test holds the decision.
 - Executed locally: the unit tests of the files touched (one file at a time), whole searches over the made-up world with
   both switches on through the eval's recorder, a whole search with the fake Google API and the app's metering, and
   28 deliberate faults, 27 caught at once and the 28th (a source without `asked` counted as asked) after a test was added. CI only: the full suite and `db_integration`. No model, embedding, web, book source or judge call was
