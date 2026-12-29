@@ -321,7 +321,7 @@ class Reading:
     def not_known_of(self, tags: Tags) -> tuple[str, ...]:
         """What was asked for and is not known of a book that does not contradict it."""
         wishes = [entry for entry in self.entries if entry.unread or (entry.any_of and not entry.refused)]
-        missing = [entry.said for entry in wishes if entry.unread or not entry.in_(tags)]
+        missing = [entry.said for entry in wishes if not entry.in_(tags)]
         if self.true_story is not None and true_or_novel(tags.genres) is None:
             missing.append("a true story" if self.true_story else "a novel")
         return tuple(missing)

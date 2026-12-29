@@ -13,7 +13,7 @@ choice. If it is not, the nearest books are named, apart and as such: an idea is
 the web is searched does not depend on it.
 
 HOW IT WAS CHOSEN. 230 pairs of an idea and a book were judged as a reader would, without seeing what they shared.
-Of the books this rule accepts, 42% fitted and 82% fitted at least partly; of those with two of the three story
+Of the books this rule accepts, 41% fitted and 83% fitted at least partly; of those with two of the three story
 elements and nothing else asked, 33% and 69%. **What it finds is not much more than that simpler rule.** Two of the
 three batches were drawn with nearly this rule, or with it, and favour it. On the one batch that was not, it finds
 11 of 18 fitting books and the simpler rule 10. ADR-122 has the numbers, and what the rule gets wrong.

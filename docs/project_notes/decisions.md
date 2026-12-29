@@ -8571,8 +8571,8 @@ Numbering: ADR-117 is the highest on main when written; open PRs hold 115 and 11
     (23 of the 59 books tagged so are novels), and where both were asked for nothing is decided. A name that holds
     the words meets a wish too: one book is tagged "Political Intrigue", 103 carry "Power Vacuum and Political
     Intrigue".
-  - **`to_check`** hands on every entry, whole and in the reader's words, with whether names can say all of it, a
-    part or nothing. It is for the Critic, whom the owner asked to cover "handing things not asked for" as well.
+  - **`to_check`** hands on every entry, whole, in the Analyst's words for what the reader said, with whether names
+    can say all of it, a part or nothing. That new books were asked for is an entry too. It is for the Critic, whom the owner asked to cover "handing things not asked for" as well.
     So an entry that is not understood costs little: nothing is made of it, and that is said.
 - **Holds:** the pitch-memory rule, books read, later volumes (`series/place.py`). The styles that today's search
   leaves out (`exclude_styles`) are NOT read.
@@ -8594,13 +8594,13 @@ on nearly equal names. They were judged blind, but which books were there to be 
 |---|---|---|---|---|---|---|
 | two story elements (the design) | 51 | 17 / 18 / 16 | 33% | 69% | 46% | 31% |
 | and what was asked for, and nothing to avoid | 35 | 12 / 13 / 10 | 34% | 71% | 32% | 19% |
-| and is not of another kind | 26 | 12 / 9 / 5 | 46% | 81% | 32% | 9% |
-| and "Found Family" does not count (**strict**) | 19 | 10 / 8 / 1 | 53% | 95% | 27% | 6% |
-| **and a kind that says something counts as an element (chosen)** | 57 | 24 / 23 / 10 | 42% | 82% | 65% | 30% |
-| strict, or elements of a nearly equal name (0.16) | 64 | 17 / 21 / 26 | 27% | 59% | 46% | 52% |
-| strict, or one element on ten books or fewer | 63 | 20 / 22 / 21 | 32% | 67% | 54% | 48% |
+| and is not of another kind | 27 | 12 / 10 / 5 | 44% | 81% | 32% | 9% |
+| and "Found Family" does not count (**strict**) | 20 | 10 / 9 / 1 | 50% | 95% | 27% | 6% |
+| **and a kind that says something counts as an element (chosen)** | 58 | 24 / 24 / 10 | 41% | 83% | 65% | 30% |
+| strict, or elements of a nearly equal name (0.16) | 65 | 17 / 22 / 26 | 26% | 60% | 46% | 54% |
+| strict, or one element on ten books or fewer | 64 | 20 / 23 / 21 | 31% | 67% | 54% | 48% |
 
-- **On the first batch alone** the chosen rule accepts 27 (11 / 13 / 3) and finds 11 of the 18 that fit. The design's
+- **On the first batch alone** the chosen rule accepts 28 (11 / 14 / 3) and finds 11 of the 18 that fit. The design's
   accepts 37 (10 / 16 / 11) and finds 10. So it brings fewer wrong books, and hardly more right ones. The 65% above
   against the design's 46% comes from the batches that were drawn with it.
 - **Does the kind help?** Yes, both ways. One element and a kind that says something: 14 of 38 fitted. One element
@@ -8618,7 +8618,9 @@ on nearly equal names. They were judged blind, but which books were there to be 
   met.
 - **A kind of two genres** needing both takes one wrong book from the accepted ones (*One for the Money*, for a
   "science fiction comedy") and none that fits.
-- **What it gets wrong.** 10 of the 57 books do not fit at all, 9 of them through one element and the kind: "The
+- **A book whose genres leave it open** ("Humor", "Young Adult") is not another kind than a true story. That lets one
+  book into the ten ideas of a true kind (*The Revenant*, judged "partly").
+- **What it gets wrong.** 10 of the 58 books do not fit at all, 9 of them through one element and the kind: "The
   Brilliant Commander" and any true story make *Calling Bullshit* a match for a military biography. That idea counts
   as met with a dozen such books, of which a life of Hamilton and a children's book on Washington come nearest. The
   strict rule avoids this, and says "nothing" to 23 ideas for which we do hold a fitting book.
@@ -8652,11 +8654,20 @@ running tests the same statements took 117 to 413 ms. The Python around them tak
   the entry that is handed on is all there is against it. A refusal among the wishes in words the code does not know
   ("romance makes me ill") is read as a wish. After a "no" among the wishes a comma or an "and" may begin a wish
   ("no romance, set in space"), so what follows is not read, only handed on. Nor is the wish in "a thriller with no
-  romance": of an entry that refuses something only the refusal is read.
-- **A second copy is seen only among the books that share something with the idea.** The history's own rule compares
+  romance": of an entry that refuses something only the refusal is read, and the wish is not known of any book.
+- **What the words are taken for, wrongly.** A permission is read as a refusal ("doesn't have to be fantasy" leaves
+  out every fantasy), and an "and" inside one thing makes two of it ("violence against women and children" refuses
+  children). A wish can be met by an odd name: "a history book" by "Ancient Race / Suppressed History".
+- **A refusal that the Analyst drops, or a limit set earlier in the chat, is in none of this.** The search knows
+  only the Analyst's two lists.
+- **Books from the web carry no tags,** so none of these checks reaches them.
+- **`book_like` often holds an invented plot,** though the instruction forbids it. No book will match that.
+- **A second copy is seen only among the books that share something with the idea.** One that was read or refused
+  and shares nothing is not seen, and its twin can be offered as new. The history's own rule compares
   titles in full (`pitches.completions_select`) and recognises none of the 19 pairs. That is so in today's chat too.
 - One model wrote the ideas and another judged the pairs. The rule was picked on those pairs, so its numbers are
   the best case. A trial of the finished parts, and the owner's ten pairs, come next.
+- A second try can end after the time limit. Nobody waits for it, and it is billed and metered.
 - **A helper on `gemini-3.5-flash-lite` uses one of the reader's 300 grounded calls a day,** because the budget
   counts rows by that model's name (`core/budgets.py`). The Librarian's own calls already do.
 - "New" is this year or the last by the first publication year. A book without a year (12) is not known to be new.
@@ -8664,6 +8675,6 @@ running tests the same statements took 117 to 413 ms. The Python around them tak
 - The tags are uneven. A novel tagged "History" alone reads as a true story, and one book holds another's genres.
 - Two ideas can find the same book, or two copies of it. The caller picks.
 - Executed locally: the rules over a made-up library, the call against the SDK with a fake transport, the statements
-  compiled, 104 deliberate faults (103 caught; the last changes nothing, because a second check does the same), and
+  compiled, about 120 deliberate faults (all caught but one, which changes nothing, because a second check does the same), and
   the search's own SQL read-only on the local catalog, with the series rule fed from a snapshot. CI only: the whole
   of it on Postgres (`test_ideas_search_db.py`). No model and no embedding was called.

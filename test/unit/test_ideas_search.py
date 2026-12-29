@@ -515,6 +515,8 @@ def test_the_volume_to_read_first_is_named_once(ask) -> None:
 
     assert (titles(match.good), match.nearest) == (["Case One"], ())
     assert [(book.title, book.stands_in_for) for book in near.nearest] == [("Case One (Cases, #1)", "Case Nine")]
+    first.authors = ()  # then no other row can be told to be the same book, and it is still one
+    assert titles(_first(ask(Library([first, later]), brainstorm(WANTED))).nearest) == ["Case One (Cases, #1)"]
 
 
 def test_the_books_left_out_are_not_compared_with_each_other(ask, monkeypatch) -> None:

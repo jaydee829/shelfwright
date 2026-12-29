@@ -1220,7 +1220,7 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 - **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
 - **What the reader refuses and asks for** (`ideas/phrases.py`): a book that a name shows to have what is refused is
   left out; a book not known to have what was asked for is no good match and may be among the nearest, with
-  `not_known`. **`to_check` holds every refusal and every wish, always**, in the reader's words, with how much of it
+  `not_known`. **`to_check` holds every refusal and every wish, always**, in the Analyst's words, with how much of it
   the names can say. It is for the Critic, and for the Librarian until the Critic is a fixed step (#360). Do not add
   patterns for rare phrasings: what is not understood is handed on.
 - **Refused styles** (`exclude_styles` of today's search) are not read.
@@ -1229,6 +1229,20 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 - **Another provider** supplies one function, a `Run` (`agents/helpers.py`), one line in `_PROVIDERS` and one in
   `ideas.analyst.MODELS`.
 - **Count, do not reject:** `ideas.answer.goes_far_enough` says whether an idea leaves the reader's profile.
+- **For the PR that wires it in:**
+  - Show the Analyst's two lists word for word under "asked for" and "to avoid", with `names_say` as a hint and the
+    reader's own message beside them. Never print `refused=True` as "the reader refuses": it also stands on "nothing
+    but romance" and "can't get enough romance".
+  - The search knows only those two lists. Pass in limits set earlier in the chat, and compare with what the Analyst
+    wrote: it can drop a refusal.
+  - Books from the web carry no tags. The web request must carry `avoid`, and whoever ranks must be told that nobody
+    has checked these books.
+  - Send the web the kind and the story elements, not `book_like` alone: that often holds an invented plot.
+  - A copy that was read or refused and shares nothing with the idea is not seen: its twin can be offered as new. Two
+    ideas can find one book, or two copies of it.
+  - Count whether an open request got a stretch.
+  - Pass on refused styles, give the eval configurations `ANALYST_IDEAS_MODEL`, call `names.prime()` at start-up, and
+    keep to one re-read in a set.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

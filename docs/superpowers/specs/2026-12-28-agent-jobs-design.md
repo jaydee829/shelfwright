@@ -150,7 +150,7 @@ whether the nearest books are named. The columns below on ideas and turns "for t
 - **Not met:** the nearest books are given as well, marked as "the nearest we have". If the web finds nothing
   either, the Librarian says so.
 - What the reader asks to avoid is left out where the catalog's names show it. Every refusal, and every wish, also
-  goes on to the Critic in the reader's words, with whether the names could say anything about it (`to_check`).
+  goes on to the Critic in the Analyst's words for it, with whether the names could say anything about it (`to_check`).
   Until the Critic is a fixed step (slice 2, #360) the Librarian gets that list.
 
 **Calibration [M].** 600 ideas, each made of three tropes of one real catalog book. That book and all others by
