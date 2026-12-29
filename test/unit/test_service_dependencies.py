@@ -139,3 +139,16 @@ def test_the_production_check_refuses_a_lock_that_has_them_only_under_an_extra_o
 def test_uvicorn_finds_its_fast_loop_and_parser(module):
     # The same reason as above, checked in the environment the suite runs in.
     importlib.import_module(module)
+
+
+def test_production_has_the_anthropic_client():
+    """ADK's Claude model class needs the `anthropic` package (GH #190); as an extra it would be missing in production."""
+    assert _production_installs(_lock_text(), "anthropic")
+
+
+def test_adks_claude_model_class_imports():
+    # Import only: no client is built, so no credential is looked for in the environment or on disk.
+    from google.adk.models.anthropic_llm import AnthropicLlm
+    from google.adk.models.base_llm import BaseLlm
+
+    assert issubclass(AnthropicLlm, BaseLlm)
