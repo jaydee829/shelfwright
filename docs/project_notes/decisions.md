@@ -8955,6 +8955,9 @@ the number lifts it too, ADR-128.)
 **Decision: the search of ADR-122 now sees every copy of a book.** A copy that was read or held back leaves the book out
 also when it shares nothing with the idea: one more statement (`readers_books_select`, 2 ms on the local catalog for
 60 books and a reader without books), so eleven a search and twelve with a story element asked for or refused.
+*2026-12-29 (#378):* two works are copies by the lookup's whole rule, series links included: "Hollow Tide (Marrow Coast,
+#2)" is no copy of the bare "Hollow Tide" linked as volume 1 (ADR-129). One statement more (the series links of the bare
+titles), in the same session, and only when a title with a series label has a bare namesake among the books compared.
 
 **What a search costs**
 

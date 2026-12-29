@@ -267,6 +267,33 @@ def _same_title(a: _TitleKeys, b: _TitleKeys) -> bool:
     return _match_kind(a, b) is not None
 
 
+def _label_in_doubt(labelled: _TitleKeys, bare: _TitleKeys) -> bool:
+    """Of two titles that are one to `_same_title`: whether ``labelled`` carries a series label that ``bare`` does not.
+    Then only the series links of the work stored as ``bare`` can say whether the label is another volume (ADR-129)."""
+    return labelled.unlabelled is not None and bare.unlabelled is None
+
+
+def another_volume_by_links(a: _TitleKeys, b: _TitleKeys, links_of_a: Iterable, links_of_b: Iterable) -> bool:
+    """Whether two titles that are one to `_same_title` are two volumes all the same, by the rule the lookup holds a
+    title asked for to (`_without_other_volumes`): one carries a series label, the other none, and the series links of
+    the bare one place it elsewhere in a series the label names (`series.display.label_says_another_volume`).
+
+    Args:
+        a: One title's keys.
+        b: The other's.
+        links_of_a: The `series.display.LinkRow` links of the work stored as ``a``; only read when ``a`` is the bare one.
+        links_of_b: The same of ``b``.
+    """
+    # Imported here: it imports title_match, which imports this module.
+    from agentic_librarian.series.display import label_says_another_volume
+
+    if _label_in_doubt(a, b):
+        return label_says_another_volume(a.title, links_of_b)
+    if _label_in_doubt(b, a):
+        return label_says_another_volume(b.title, links_of_a)
+    return False
+
+
 class TitleMatch(NamedTuple):
     """How two titles are one title under the rule.
 
@@ -411,7 +438,7 @@ def matching_works(rows: Iterable[tuple[UUID, str, str]], title: str, author: st
         other_author = _normalize(name) != asked_author
         rank = (other_author or _normalize(work_title) != asked_title, other_author, keys.full != wanted_title.full)
         ranks[work_id] = min(rank, ranks.get(work_id, rank))
-        if wanted_title.unlabelled is not None and keys.unlabelled is None:
+        if _label_in_doubt(wanted_title, keys):
             bare.add(work_id)
     ordered = sorted(ranks, key=lambda work_id: (ranks[work_id], str(work_id)))
     return [WorkMatch(work_id, not ranks[work_id][0], by_asked_label=work_id in bare) for work_id in ordered]

@@ -591,6 +591,49 @@ def test_a_book_is_not_offered_again_when_another_copy_of_it_was_read_lately(ask
     assert _first(ask(library, brainstorm(WANTED))).re_reads == ()
 
 
+# --- two volumes of one bare title (GH #378) ----------------------------------------------------------------------------------
+# Since stored titles lost their series labels (ADR-129), volume 1 may be the bare "Hollow Tide" while volume 2 keeps its
+# label, because the short title is taken. The lookup tells them apart by volume 1's links; so must the search.
+
+TIDE_TWO = "Hollow Tide (Marrow Coast, #2)"
+
+
+@pytest.mark.parametrize("first_matches", [True, False], ids=["volume 1 matches too", "volume 1 shares nothing"])
+def test_the_next_volume_is_offered_to_a_reader_who_finished_the_first_of_one_bare_title(ask, first_matches) -> None:
+    first = Book("Hollow Tide", (HEIST, CREW) if first_matches else (), series=("Marrow Coast", 1))
+    library = Library([first, _two(TIDE_TWO, series=("Marrow Coast", 2))], read=[("Hollow Tide", date(2026, 3, 1), 5)])
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert titles(result.good) == [TIDE_TWO]
+    assert result.left_out == ({"already_read": 1} if first_matches else {})
+    assert library.asked.count("links") == 1
+
+
+@pytest.mark.parametrize("bare_links", [("Marrow Coast", 1), None], ids=["linked as volume 1", "not linked"])
+def test_a_true_second_copy_of_the_first_volume_is_still_left_out(ask, bare_links) -> None:
+    """Read under its bare title; the copy with the label "#1" is the same book, and so is one the links say nothing of."""
+    library = Library(
+        [_one("Hollow Tide", series=bare_links), _two("Hollow Tide (Marrow Coast, #1)")],
+        read=[("Hollow Tide", date(2026, 3, 1), 5)],
+    )
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert (result.good, result.re_reads, result.nearest) == ((), (), ())
+
+
+def test_the_web_may_bring_the_next_volume_of_one_bare_title(check) -> None:
+    library = Library(
+        [Book("Hollow Tide", (), series=("Marrow Coast", 1)), Book(TIDE_TWO, (), series=("Marrow Coast", 2))],
+        read=[("Hollow Tide", date(2026, 3, 1), 5)],
+    )
+
+    assert check(library, TIDE_TWO, brainstorm(WANTED)).title == TIDE_TWO
+    library.books.append(Book("Hollow Tide (Marrow Coast, #1)", (), series=("Marrow Coast", 1)))
+    assert check(library, "Hollow Tide (Marrow Coast, #1)", brainstorm(WANTED)) == "already_read"
+
+
 # --- what the Librarian can say of a book --------------------------------------------------------------------------------------
 
 
