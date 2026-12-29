@@ -6,8 +6,9 @@ reader asked for and refused, and the books offered before.
 
 - **The idea's sentence is no book.** It often holds a plot that the Analyst made up, and a search for that finds
   nothing. So the kind and the story elements come first, and the sentence is called what it is.
-- **The reader's own message is not sent.** What they ask for is in the Analyst's two lists. A model that searches
-  the web puts what it is told into search queries, and the message can hold more than the wish for a book.
+- **The reader's own message is not sent.** A model that searches the web puts what it is told into search queries, and
+  the message can hold more than the wish for a book. What goes there instead is the Analyst's two lists, and what the
+  Librarian passed on as refused, word for word: it is told to pass the thing alone, never the reason or a person.
 - **What comes back is unproven.** The titles are looked up before anybody hears of them (`ideas/finds.py`), and
   the words the pages have for a book are data, put on one line like everything else that others wrote.
 """
