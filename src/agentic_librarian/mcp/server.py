@@ -2537,7 +2537,12 @@ def get_work_details(work_id: str) -> dict:
 
 
 def look_up_book(
-    title: str, author: str, fmt: str, may_store: Callable[[dict], bool] | None = None
+    title: str,
+    author: str,
+    fmt: str,
+    may_store: Callable[[dict], bool] | None = None,
+    *,
+    sources_at_once: bool = False,
 ) -> tuple[UUID, bool] | None:
     """The catalog's book of this title and author, looked up and stored if it is new: the body of
     `enrich_and_persist_work`, which the search for books (`ideas/finds.py`, GH #347) uses as well.
@@ -2548,6 +2553,8 @@ def look_up_book(
         author: The author.
         fmt: A canonical format.
         may_store: Says whether a new book may be stored (`two_phase.enrich_fast`).
+        sources_at_once: Ask the book sources at the same time (`two_phase.enrich_fast`): the
+            search for books alone, which waits under a time limit (GH #347).
 
     Returns:
         (work id, whether it is new), or None when the title did not resolve or may not be stored.
@@ -2555,7 +2562,10 @@ def look_up_book(
     Raises:
         Exception: Whatever the look-up raised.
     """
-    resolved = two_phase.enrich_fast(title, author, fmt, **({} if may_store is None else {"may_store": may_store}))
+    wishes: dict[str, object] = {} if may_store is None else {"may_store": may_store}
+    if sources_at_once:
+        wishes["sources_at_once"] = True
+    resolved = two_phase.enrich_fast(title, author, fmt, **wishes)
     if resolved is None:
         return None
     work_id, created = resolved

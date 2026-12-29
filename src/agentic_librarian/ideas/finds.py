@@ -165,7 +165,8 @@ def _look_up(find: Find, idea: Idea, reader: Reader, time_left: TimeLeft) -> Kep
     newcomer = _Newcomer(find, reader, time_left)
     try:
         with background.within(time_left):
-            resolved = server.look_up_book(find.title, find.author, "ebook", newcomer.may_store)
+            # The sources at the same time: a reader waits for this, under its time limit (GH #347).
+            resolved = server.look_up_book(find.title, find.author, "ebook", newcomer.may_store, sources_at_once=True)
     except Exception as error:  # noqa: BLE001 - one book that cannot be looked up is not worth the search
         logger.warning("a book from the web could not be looked up (%s)", type(error).__name__)
         newcomer.leaves()

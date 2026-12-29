@@ -520,12 +520,15 @@ def find_existing_work(session: Session, title: str, author: str) -> UUID | None
     return next(iter(find_existing_works(session, title, author)), None)
 
 
-def _run_scouts(manager, *, title: str, author: str, fmt: str, write_fallback_tropes: bool = True) -> dict | None:
+def _run_scouts(
+    manager, *, title: str, author: str, fmt: str, write_fallback_tropes: bool = True, at_once: bool = False
+) -> dict | None:
     """Run a scout tier with NO session held (GH #94 — the external HTTP/LLM calls used
     to pin a pooled connection idle-in-transaction for their whole duration). Returns the
     persist-ready row dict, or None if the scouts found nothing. date_completed=None so
-    persist writes NO reading_history (the read-event is logged separately)."""
-    enriched = manager.enrich(title=title, author=author, format=fmt)
+    persist writes NO reading_history (the read-event is logged separately). `at_once`:
+    the scouts are asked at the same time (`ScoutManager.collect`, GH #347)."""
+    enriched = manager.enrich(title=title, author=author, format=fmt, **({"at_once": True} if at_once else {}))
     if not enriched:
         return None
     return {
@@ -651,7 +654,12 @@ def _plan_series(row: dict) -> None:
 
 
 def enrich_fast(
-    title: str, author: str, fmt: str = "ebook", *, may_store: Callable[[dict], bool] | None = None
+    title: str,
+    author: str,
+    fmt: str = "ebook",
+    *,
+    may_store: Callable[[dict], bool] | None = None,
+    sources_at_once: bool = False,
 ) -> tuple[UUID, bool] | None:
     """Fast pass: de-dup against the catalog; if new, run the API scouts (no session
     held, #94) and persist in a fresh session that RE-CHECKS the dedup (a concurrent
@@ -670,7 +678,11 @@ def enrich_fast(
     asked twice, once the sources have answered and again right before the write, since time passes in
     between; both times with no session open. With it, a title that every source missed is not
     searched for on the web (`web_fallback`): that is where it came from, and an invented one would
-    cost a second search each time."""
+    cost a second search each time.
+
+    GH #347: ``sources_at_once`` asks the fast sources at the same time instead of one after
+    the other (`ScoutManager.collect(at_once=True)`). Only the chat's search asks so, under its
+    time limit; the import, adding a book and the web fallback's second pass ask in turn."""
     # GH #81: raises before any session or scout call; nothing is looked up or written.
     fmt = require_format(fmt or "ebook")
 
@@ -679,7 +691,14 @@ def enrich_fast(
         if existing_id is not None:
             return existing_id, False
 
-    row = _run_scouts(create_fast_scout_manager(), title=title, author=author, fmt=fmt, write_fallback_tropes=False)
+    row = _run_scouts(
+        create_fast_scout_manager(),
+        title=title,
+        author=author,
+        fmt=fmt,
+        write_fallback_tropes=False,
+        **({"at_once": True} if sources_at_once else {}),
+    )
     search_id, search_outcome = None, None
     if row is None and may_store is not None:
         return None
