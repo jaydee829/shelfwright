@@ -10,20 +10,21 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.evals import cli, cli_db, series_data
-from agentic_librarian.evals.series_data import HeldBook, check_lines
+from agentic_librarian.evals.series_data import HeldBook, HeldLink, check_lines
 
 LOCAL_ADMIN = "postgresql://u:p@localhost:5432/postgres"
 
 
-def river(title: str, *links: tuple[str, bool, float | None, float | None]) -> HeldBook:
-    return HeldBook(title, ("Ben Aaronovitch",), links)
+def river(title: str, *links: tuple) -> HeldBook:
+    """A book by the author of Rivers of London, with its links: (series, order matters, place, last place[, row id])."""
+    return HeldBook(title, ("Ben Aaronovitch",), tuple(HeldLink(*link) for link in links))
 
 
 RIGHT = [
     river("Midnight Riot", ("Rivers of London", True, 1.0, None)),
     river("Moon over Soho (Rivers of London, #2)", ("Folly", True, None, None), ("Rivers of London", True, 2.0, None)),
     river("Tales from the Folly", ("Rivers of London", True, 7.5, None)),  # no volume of the list: not judged
-    HeldBook("Unsouled", ("Will Wight",), (("Cradle", True, 1.0, None),)),
+    HeldBook("Unsouled", ("Will Wight",), (HeldLink("Cradle", True, 1.0, None),)),
 ]
 
 
@@ -31,7 +32,7 @@ def test_volumes_linked_at_their_places_are_counted_and_nothing_is_reported() ->
     lines, ok = check_lines(RIGHT)
     assert ok is True
     assert lines == [
-        "Volumes of 2 series listed by hand that the catalog holds: 3, of which 3 are linked at their place in a"
+        "Volumes of 2 series listed by hand that the catalog holds: 3, of which 3 are linked at their place in one"
         " series that is read in order"
     ]
 
@@ -53,6 +54,36 @@ def test_a_volume_the_rule_would_misread_is_a_problem(book: HeldBook, stored: st
     (problem,) = lines[1:]
     assert problem.startswith("PROBLEM: 'Foxglove Summer' is volume 5 of 'Rivers of London'; the catalog: ")
     assert problem.endswith(stored)
+
+
+@pytest.mark.parametrize("elsewhere", [("Somebody Else's Series", "x"), ("Rivers of London", "a second row")])
+def test_a_volume_at_its_number_in_another_series_is_a_problem(elsewhere: tuple[str, str]) -> None:
+    """Found by Codex on PR #362: finishing a volume linked to another row, though at the right number, does not
+    move the reader forward in the series the others are in. Two rows can bear one name."""
+    name, row = elsewhere
+    stray = river("Foxglove Summer", (name, True, 5.0, None, row))
+    lines, ok = check_lines([*RIGHT, stray])
+    assert ok is False and "4, of which 3 are linked" in lines[0]
+    (problem,) = lines[1:]
+    assert "'Foxglove Summer' is volume 5" in problem
+    assert problem.endswith(f"{ascii(name)} 5 (not the row the other volumes are in)")
+
+
+def test_a_series_kept_under_two_names_is_right_where_one_of_them_holds_every_volume() -> None:
+    """Red Rising: the first trilogy has a row of its own beside the whole saga's."""
+    titles = ("Red Rising", "Golden Son", "Morning Star", "Iron Gold")
+    books = [
+        HeldBook(
+            title,
+            ("Pierce Brown",),
+            (
+                HeldLink("Red Rising Saga", True, float(number), None),
+                *([HeldLink("Red Rising", True, float(number), None)] if number < 4 else []),
+            ),
+        )
+        for number, title in enumerate(titles, start=1)
+    ]
+    assert check_lines(books)[1] is True
 
 
 def test_a_catalog_without_any_of_them_is_a_problem_and_not_a_clean_result() -> None:

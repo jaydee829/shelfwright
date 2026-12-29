@@ -533,7 +533,12 @@ def test_series_data_reads_a_template_and_one_from_before_the_tables(database: E
             "Moon Over Soho",
         }
         assert held["Fourth"].authors == ("Ben  Aaronovitch",)
-        assert held["Fourth"].links == (("Glass Tides", True, 4.0, None), ("Tidal World", False, None, None))
+        assert [link[:4] for link in held["Fourth"].links] == [
+            ("Glass Tides", True, 4.0, None),
+            ("Tidal World", False, None, None),
+        ]
+        rows = {link.row for book in held.values() for link in book.links}
+        assert len(rows) == 2 and all(UUID(row) for row in rows)
         lines, ok = series_data.check_lines(held.values())
     assert ok is False and len(lines) == 3
     assert "'Moon Over Soho' is volume 2 of 'Rivers of London'; the catalog: 'Glass Tides' 2.5" in lines[1]

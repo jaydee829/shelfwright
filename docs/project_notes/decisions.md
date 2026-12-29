@@ -8555,7 +8555,8 @@ Numbering: ADR-121 is the highest on main when written; open PR #359 holds ADR-1
   switch is on or when all its cases carry the tag, so the base side is not paid for first. A full run of
   another comparison still starts on an older template.
 - **`librarian-eval db series`** (new, free) holds the list against a template's links and names each volume
-  the catalog has and does not link at its place. That is ADR-118's first condition, as a check.
+  the catalog has and does not link at its place in the one stored series the others are in. That is ADR-118's
+  first condition, as a check. On the snapshot of 2026-12-26 it names the same three volumes and no other.
 - **The run's stand-in for the task queue** now takes the order question of a new series (ADR-119) as well. A
   refusal sends the model to look volume 1 up, and that can store a new series.
 - **The deploy** takes `CHAT_SERIES_ORDER` from a repo Variable, `off` when unset, like `CHAT_READER_PROFILE`.
@@ -8622,6 +8623,6 @@ the refusal for a title alone, so such a book is refused, and the check counts t
 - The first look counts as the first repeat. Stop after it for a fault, never for its result.
 - A refusal is judged by what the reader had finished before the step, and the tool also counts a book logged
   during it.
-- Executed locally: the unit tests of the files touched, the scorers over the recorded cases, and 71 deliberate
-  faults, each caught. CI only: the reads against Postgres (`test_evals_records_db.py`, `test_later_volume_db.py`).
+- Executed locally: the unit tests of the files touched, the scorers over the recorded cases, the check
+  behind `db series` over the snapshot's links, and 74 deliberate faults, each caught. CI only: the reads against Postgres (`test_evals_records_db.py`, `test_later_volume_db.py`).
   Not executed: any run with the switch on, `db series` on a real template.
