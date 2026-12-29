@@ -10177,3 +10177,59 @@ show ("nothing dark or sad").
   both switches on through the eval's recorder, a whole search with the fake Google API and the app's metering, and
   28 deliberate faults, 27 caught at once and the 28th (a source without `asked` counted as asked) after a test was added. CI only: the full suite and `db_integration`. No model, embedding, web, book source or judge call was
   made.
+
+### ADR-134: Dagster is retired; the one-off CSV script runs the three steps itself, and the server keeps uvicorn's `standard` extra (2026-12-29)
+
+**Context:**
+- Every google-adk from 2.15.0 (the releases with the fixes Claude through ADK needs, GH #190) requires `watchdog>=7,<8`;
+  every Dagster release, and Dagster's main branch, requires `watchdog<7`. The lock cannot hold both.
+- Dagster here was four small files: three assets (read a CSV from `data/raw`, enrich its books, store them with their
+  tropes), one job, one sensor watching the folder. The web app never used it: a reader's CSV goes through the app's own
+  import (`imports/`). Yet `dagster` and `dagster-webserver` were base dependencies, so they were in the production image.
+- The owner (2026-12-29): "All my reads are in and the import history works on the web app, so I think we can retire it."
+
+**Decision:**
+- `dagster` and `dagster-webserver` leave `pyproject.toml`; the lock loses 17 packages that only they brought, and
+  nothing moves (table in the PR).
+- The assets become plain functions in `orchestration/assets.py` under the same names, with `run_partition(key,
+  db_manager, scout_manager)` running them; `scripts/run_etl_partition.py <key>` calls it for `data/raw/<key>.csv`.
+  What the Dagster context gave (partition key, `context.log`, resources) is now arguments and the `logging` module.
+- `orchestration/definitions.py`, `jobs.py` and `sensors.py` are deleted; the scout factories are imported from
+  `orchestration/scout_tiers.py`, where they already lived.
+- `uvicorn` becomes `uvicorn[standard]`: Dagster's web server used to bring that extra, and production starts uvicorn
+  with no `--loop`/`--http`, so it runs on uvloop and httptools. The server's loop and HTTP parser are unchanged by design.
+- Guards: `test_etl_partition_steps.py` (every side effect of a run), `test_service_dependencies.py` (every entry
+  point, the web service, the queue's endpoints, the import worker, both command lines, the MCP server and the
+  pipeline, imports with `dagster` blocked; no Dagster in the lock; `uvicorn[standard]` and `tzdata` are base
+  dependencies of the lock's root package without a platform marker, so the production image has them), and
+  `test_readers_own_date.py::test_the_zone_database_is_installed` (with the system's zone database switched off, so
+  only the package can answer).
+- `tzdata` becomes a direct dependency. Dagster had brought it on every platform; without it the first CI run failed on
+  `Asia/Calcutta`, because Debian trixie and Ubuntu 24.04 keep renamed zones in `tzdata-legacy`, which neither the
+  slim image nor the CI runner has. Readers whose browser sends such a name keep their own date (key_facts "The zone
+  database").
+
+**What changes:**
+- A CSV dropped into `data/raw` is no longer picked up by itself, and there is no Dagster page to watch or relaunch a run.
+- The enrichment step's mlflow run is named `enrich_<partition key>` (was `enrich_<Dagster run id>`).
+- The Dagster metadata (row count, a markdown preview of the first rows, enriched count, columns) is replaced by log
+  lines with the counts and columns; the preview is dropped.
+- A failed run raises out of the script (non-zero exit) instead of being a failed Dagster run.
+
+**Alternatives Considered:**
+- Force watchdog 7 for the whole lock (an `override-dependencies` line) -> Dagster on a watchdog major it does not
+  support, for a tool nobody needed any more.
+- Stay on ADK 2.14.1 -> carrying workarounds for faults mended upstream.
+- Dagster in a project of its own -> a large restructure for the same unused tool.
+
+**Consequences:**
+- 17 packages leave the lock and 19 leave production: `docstring-parser` and `requests-toolbelt` stay in the lock only
+  for the dev extra, so `uv sync --no-dev` no longer installs them, and nothing production installs imports either
+  (a first part of GH #383). The ADK upgrade can resolve without an override.
+- Residuals, left as they were for a one-off operator script: the enrichment step holds a database session open across
+  the scout calls, as it did under Dagster, which the house rule forbids on the web service's paths; and re-runs of one
+  file share the mlflow run name `enrich_<key>`.
+- To get Dagster back: re-add the two packages (and check the watchdog constraint against ADK first), wrap the three
+  functions in `@asset`s with a `DynamicPartitionsDefinition`, and restore the job and sensor from git history
+  (`src/agentic_librarian/orchestration/{definitions,jobs,sensors}.py` before this ADR's PR).
+- Executed locally: the touched and re-pointed test files, one at a time. CI only: the full suite and `db_integration`.

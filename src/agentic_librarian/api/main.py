@@ -98,7 +98,7 @@ async def lifespan(app: FastAPI):
     modules that each owned a lazy pool (main, auth, transcript, usage, to_read,
     pitches, analysis) — Lift 2 Stage 4 consolidation. mcp/server, enrichment/two_phase, and
     imports/worker join the fan-out (GH #102); their module-level managers remain as
-    fallbacks for non-API processes (Dagster, CLI). Lazy construction means no DB
+    fallbacks for non-API processes (the CSV ETL script, CLI). Lazy construction means no DB
     connection happens here. Tests that use TestClient WITHOUT a `with` block skip
     lifespan and keep their own monkeypatched managers."""
     _pin_default_executor()

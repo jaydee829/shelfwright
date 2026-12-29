@@ -1,4 +1,4 @@
-from agentic_librarian.orchestration.definitions import (
+from agentic_librarian.orchestration.scout_tiers import (
     create_completion_scout_manager,
     create_deep_scout_manager,
     create_fast_scout_manager,
@@ -43,7 +43,7 @@ def test_completion_manager_composition(monkeypatch):
 def test_every_catalog_manager_asks_open_library_after_hardcover_and_google_books(monkeypatch):
     """GH #201: Open Library is the third catalog source wherever the first two run (the
     fast pass, the format-completion pass and the Flow-1 ETL), never in the deep pass."""
-    from agentic_librarian.orchestration.definitions import create_scout_manager
+    from agentic_librarian.orchestration.scout_tiers import create_scout_manager
 
     monkeypatch.setenv("GEMINI_API_KEY", "dummy-key-for-construction")
     for factory in (create_fast_scout_manager, create_completion_scout_manager, create_scout_manager):
