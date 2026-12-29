@@ -44,6 +44,13 @@ const star = (title: string, n: number) => within(stars(title)).getByRole('radio
 const rated = (title: string) =>
   within(stars(title)).getAllByRole('radio').findIndex((r) => r.getAttribute('aria-checked') === 'true') + 1
 const row = (title: string) => screen.getByText(title).closest('li')!
+/** What a browser does while Enter is held: it clicks the focused button, at each repeat too, unless
+ *  the key press is refused. (A link likewise in Firefox; Chromium clicks a link once.) */
+function holdEnter() {
+  for (const repeat of [false, true, true]) {
+    if (fireEvent.keyDown(document.activeElement!, { key: 'Enter', repeat })) fireEvent.click(document.activeElement!)
+  }
+}
 
 beforeEach(() => {
   localStorage.clear()
@@ -112,10 +119,7 @@ describe('stars in a History row', () => {
     await screen.findByRole('alert')
     await new Promise((r) => setTimeout(r, DOUBLE_TAP_MS)) // past the time in which a tap is a slip
     act(() => screen.getByRole('button', { name: 'Try again: Saltglass' }).focus())
-    for (const repeat of [false, true, true]) {
-      // what a browser does: Enter clicks the focused button, at each repeat too, unless refused
-      if (fireEvent.keyDown(document.activeElement!, { key: 'Enter', repeat })) fireEvent.click(document.activeElement!)
-    }
+    holdEnter()
     expect(await within(row('Saltglass')).findByText('Saved')).toBeInTheDocument()
     expect(rated('Saltglass')).toBe(5)
     expect(vi.mocked(client.updateHistory).mock.calls.map(([, body]) => body.rating)).toEqual([5, 5])
@@ -197,12 +201,24 @@ describe('stars in a History row', () => {
 
 describe('a rating that fails when its row is not on show', () => {
   const NOT_SAVED = /1 rating is not saved yet\./
+  const DELETED = 'Not saved: Ashfall is no longer in your History.'
   /** Rate Ashfall; its save fails only when the returned function is called. */
-  function rateAshfall() {
+  function rateAshfall(failure: Error = new TypeError('Failed to fetch')) {
     const save = deferred<client.HistoryItem>()
     vi.mocked(client.updateHistory).mockReturnValueOnce(save.promise)
     fireEvent.click(star('Ashfall', 4))
-    return () => act(async () => save.reject(new TypeError('Failed to fetch')))
+    return () => act(async () => save.reject(failure))
+  }
+  /** History, and a page to leave it for. */
+  function openWithAWayOut() {
+    vi.mocked(client.getRatingCounts).mockResolvedValue(counts(0))
+    render(
+      <Routes>
+        <Route path="/history" element={<HistoryView />} />
+        <Route path="/import" element={<Link to="/history">Back</Link>} />
+      </Routes>,
+      { wrapper: withRatings() },
+    )
   }
   async function search(text: string, found: client.HistoryItem[]) {
     vi.mocked(client.getHistory).mockResolvedValueOnce(found)
@@ -223,6 +239,8 @@ describe('a rating that fails when its row is not on show', () => {
     await userEvent.click(within(line).getByRole('button', { name: 'Try again' }))
     await waitFor(() => expect(screen.queryByText(NOT_SAVED)).not.toBeInTheDocument())
     expect(vi.mocked(client.updateHistory).mock.calls.map(([id, body]) => [id, body.rating])).toEqual([['b', 4], ['b', 4]])
+    // The button that had the focus is gone; the keyboard goes on from the top of the page.
+    expect(screen.getByRole('heading', { name: 'History' })).toHaveFocus()
   })
 
   it('is said while a search hides the row, and by the row itself when it is back', async () => {
@@ -245,14 +263,7 @@ describe('a rating that fails when its row is not on show', () => {
       .mockResolvedValueOnce(page)
       .mockResolvedValueOnce([book('b', 'Ashfall')])
       .mockResolvedValueOnce(page)
-    vi.mocked(client.getRatingCounts).mockResolvedValue(counts(0))
-    render(
-      <Routes>
-        <Route path="/history" element={<HistoryView />} />
-        <Route path="/import" element={<Link to="/history">Back</Link>} />
-      </Routes>,
-      { wrapper: withRatings() },
-    )
+    openWithAWayOut()
     await screen.findByText('Book 0')
     fireEvent.click(screen.getByText('Load more'))
     await screen.findByText('Ashfall')
@@ -263,6 +274,48 @@ describe('a rating that fails when its row is not on show', () => {
     await screen.findByText('Book 0')
     expect(screen.queryByText('Ashfall')).not.toBeInTheDocument()
     expect(screen.getByText(NOT_SAVED)).toBeInTheDocument()
+  })
+
+  it('names a book deleted elsewhere, with nothing to try again, until something else is rated', async () => {
+    await open([book('a', 'Saltglass')])
+    await search('ash', [book('b', 'Ashfall')])
+    const fail = rateAshfall(refused(404))
+    await userEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+    await screen.findByText('Saltglass')
+    await fail()
+    expect(screen.getByRole('alert').textContent).toBe(DELETED)
+    expect(screen.queryByRole('button', { name: /try again/i })).not.toBeInTheDocument()
+    await userEvent.click(star('Saltglass', 3))
+    expect(await within(row('Saltglass')).findByText('Saved')).toBeInTheDocument()
+    expect(screen.queryByText(DELETED)).not.toBeInTheDocument()
+  })
+
+  it('leaves it to the row to say that the book was deleted, while the row is on show', async () => {
+    await open([book('a', 'Saltglass'), book('b', 'Ashfall')])
+    await rateAshfall(refused(404))()
+    const inRow = 'Not saved. This book is no longer in your History.'
+    expect(screen.getAllByRole('alert').map((a) => a.textContent)).toEqual([inRow])
+    await userEvent.click(star('Saltglass', 3))
+    await within(row('Saltglass')).findByText('Saved')
+    expect(within(row('Ashfall')).getByRole('alert')).toHaveTextContent(inRow)
+  })
+
+  it('names a book deleted elsewhere on the way back to History, and not the time after', async () => {
+    vi.mocked(client.getHistory)
+      .mockResolvedValueOnce([book('a', 'Saltglass'), book('b', 'Ashfall')])
+      .mockResolvedValue([book('a', 'Saltglass')])
+    openWithAWayOut()
+    await screen.findByText('Ashfall')
+    const fail = rateAshfall(refused(404))
+    fireEvent.click(screen.getByText('Import history'))
+    await fail()
+    fireEvent.click(screen.getByText('Back'))
+    await screen.findByText('Saltglass')
+    expect(screen.getByRole('alert').textContent).toBe(DELETED)
+    fireEvent.click(screen.getByText('Import history'))
+    fireEvent.click(screen.getByText('Back'))
+    await screen.findByText('Saltglass')
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 })
 
@@ -389,6 +442,17 @@ describe('the way to the rating screen', () => {
     second.unmount()
     await open([book('a', 'Saltglass')], 0)
     expect(button()).not.toBeInTheDocument()
+  })
+
+  it('Enter held on Hide hides the line, and does not go on to open the rating screen', async () => {
+    await open([book('a', 'Saltglass')], 17)
+    act(() => screen.getByRole('button', { name: 'Hide' }).focus())
+    holdEnter()
+    expect(screen.queryByTestId('landed')).not.toBeInTheDocument()
+    expect(line()).not.toBeInTheDocument()
+    expect(button()).toHaveFocus()
+    holdEnter() // a press of its own
+    expect(screen.getByTestId('landed')).toHaveTextContent('rating screen')
   })
 
   it('steps aside while a search is showing', async () => {

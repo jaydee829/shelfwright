@@ -14,6 +14,12 @@ export function notSavedYet(stuck: { skipped: boolean }[]): string {
   return `${plural(stuck.length, `${what} is`, `${what}s are`)} not saved yet.`
 }
 
+/** What became of an answer about a book that was deleted elsewhere. */
+export function noLongerThere(books: { title: string }[]): string {
+  const which = books.length === 1 ? `${books[0].title} is` : `${books.length} books are`
+  return `Not saved: ${which} no longer in your History.`
+}
+
 const ORDINALS = ['first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth']
 
 export function ordinal(n: number): string {
