@@ -9194,7 +9194,7 @@ with an initial. No phrase lifts another book of the same authors, and no title 
 
 ### ADR-130: The Critic is a fixed step at the end of `find_books`: one call that checks and ranks every set, whose answer code reads by rules; behind CHAT_CYCLE_CRITIC, which is off (2026-12-29)
 
-Numbering: ADR-125 is the highest on main when written; the numbers between are held for open work.
+Numbering: ADR-128 is the highest on main when written; 126, 127 and 129 are held for open work.
 
 **Context:**
 - GH #360, slice 2 of `docs/superpowers/specs/2026-12-28-agent-jobs-design.md` (2.4 to 2.6), without its two rounds.
