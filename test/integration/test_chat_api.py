@@ -783,6 +783,7 @@ def test_a_turn_that_only_saves_a_book_gives_it_a_row_and_a_reason(pitching):
             "pitch_id": str(pitch.id),
             "work_id": str(work_id),
             "title": "Cinder",
+            "series": [],
             "authors": ["Marissa Meyer"],
             "state": "saved",
             "entry_id": str(entry.id),

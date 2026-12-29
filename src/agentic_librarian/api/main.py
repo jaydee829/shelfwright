@@ -57,6 +57,7 @@ from agentic_librarian.enrichment.tasks import enqueue_edition_completion
 from agentic_librarian.imports import worker as imports_worker
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.reader_profile.ranking import valid_rating
+from agentic_librarian.series.display import BookOnScreen, read_books_on_screen, series_says, series_term
 from agentic_librarian.style_vocab import reads as style_reads
 from agentic_librarian.style_vocab import settings as style_settings
 
@@ -172,17 +173,20 @@ def db_health_check(user: AuthenticatedUser = Depends(get_current_user)):  # noq
         return JSONResponse(status_code=503, content={"status": "error", "detail": str(e)})
 
 
-def _history_item(h, read: tuple[int, int] = (1, 1)) -> dict:
+def _history_item(h, read: tuple[int, int] = (1, 1), book: BookOnScreen | None = None) -> dict:
     """Serialize one ReadingHistory row to the /history payload shape (shared by GET + PATCH).
 
     `read` is which read of the book the row is and how many reads the book has
-    (`history_reads.read_numbers`). A stored rating outside 1 to 5 (an import that wrote 0) is sent
+    (`history_reads.read_numbers`). `book` is its title and series as a screen shows them
+    (`series.display`). A stored rating outside 1 to 5 (an import that wrote 0) is sent
     as none, which is what the count of unrated books and the reader profile take it for."""
     work = h.edition.work
     top = _ranked_tropes(work.tropes)[:3]
+    title, series = book or BookOnScreen(work.title, [])
     return {
         "id": str(h.id),
-        "title": work.title,
+        "title": title,
+        "series": series,
         "authors": [c.author.name for c in work.contributors if c.role == "Author"],
         "date_completed": h.date_completed.isoformat() if h.date_completed else None,
         "rating": valid_rating(h.user_rating),
@@ -198,8 +202,9 @@ def _history_item(h, read: tuple[int, int] = (1, 1)) -> dict:
 def _history_items(session, user_id: UUID, entries) -> list[dict]:
     """The payload of several rows, in the order given."""
     reads = history_reads.read_numbers(session, user_id, {h.edition.work_id for h in entries})
-    # A read deleted between the two statements is still shown, unnumbered.
-    return [_history_item(h, reads.get(h.id, (1, 1))) for h in entries]
+    books = read_books_on_screen(session, {h.edition.work_id: h.edition.work.title for h in entries})
+    # A read deleted between the statements is still shown, unnumbered.
+    return [_history_item(h, reads.get(h.id, (1, 1)), books[h.edition.work_id]) for h in entries]
 
 
 def _history_options():
@@ -228,11 +233,13 @@ def _like_contains(term: str) -> str:
 def _history_filtered_query(session, user_id: UUID, q: str | None):
     """The reader's history rows, optionally narrowed to those matching every term of `q`.
 
-    A term matches when it is a case-insensitive substring of the work title or of the name of
-    any author the row displays. The author test is an EXISTS rather than a join so a multi-author work
-    cannot multiply rows (which would break LIMIT/OFFSET). There is no normalized title/name
-    column to search; `uq_authors_name_lower` indexes lower(name) but a substring ILIKE cannot
-    use it, so this is a scan of one reader's rows only (user_id scoping runs first).
+    A term matches when it is a case-insensitive substring of the work title AS STORED, of the name
+    of any author the row displays, or of any series the book is in with its number ("The Empyrean #2").
+    So a title that still carries its series is found as it was imported, and a book whose stored title is
+    bare is found by the series the screen shows. The author and series tests are an EXISTS rather than
+    a join so a work with several cannot multiply rows (which would break LIMIT/OFFSET). There is no
+    normalized title/name column to search; `uq_authors_name_lower` indexes lower(name) but a substring
+    ILIKE cannot use it, so this is a scan of one reader's rows only (user_id scoping runs first).
     """
     query = (
         session.query(ReadingHistory)
@@ -249,7 +256,10 @@ def _history_filtered_query(session, user_id: UUID, q: str | None):
             .where(WorkContributor.role == "Author")  # the same contributors the row displays
             .where(Author.name.ilike(pattern, escape="\\"))
         )
-        query = query.filter(or_(Work.title.ilike(pattern, escape="\\"), author_match))
+        matches = [Work.title.ilike(pattern, escape="\\"), author_match]
+        if in_series := series_term(term):
+            matches.append(series_says(Work.id, _like_contains(in_series)))
+        query = query.filter(or_(*matches))
     return query
 
 
@@ -262,8 +272,8 @@ def get_history(
 ):
     """Paginated reading log, newest first (INF-029 — mirrors /works).
 
-    `q` narrows it to books whose title or author matches every whitespace-separated term
-    (GH #107); `limit`/`offset` then page the filtered set.
+    `q` narrows it to books whose title, author or series matches every whitespace-separated term
+    (GH #107, #300); `limit`/`offset` then page the filtered set.
     """
     if q is not None and len(q) > HISTORY_SEARCH_MAX_CHARS:
         raise HTTPException(
