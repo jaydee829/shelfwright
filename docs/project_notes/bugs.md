@@ -12,6 +12,18 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-29 - A decade in a marketing subtitle refused the right book as "different numbers" (the rule of #145, ADR-075)
+- **Issue**: Evaluation run, made-up readers: Google Books' "Murder on the Cornish Cliffs: A Completely Unputdownable 1920s Cozy Murder Mystery" by the asked author was discarded as "subtitle match: the two titles hold different numbers" for the asked "Murder on the Cornish Cliffs".
+- **Root Cause**: The subtitle tier's numbers check (`record_guard._subtitle_refusal`) compares every run of digits in the two titles, so "1920s" in descriptive words counted as a volume number.
+- **Solution**: `record_guard._same_numbers`: a title whose only numbers are decades or centuries written as "1920s" / "1800s" counts as holding none, but only against a title that holds no number at all. Still refused: "Saga: Volume 2", "1984: Volume 2", "Catch-22: Volume 2", "Best Stories: 2024" for "Best Stories", a decade beside a volume number, "World War 2", and a decade against a title that has any number of its own.
+- **Prevention**: A check meant for one kind of token (volume numbers) should name the tokens it does not mean, with tests on both sides. Residuals: a bare year in a marketing subtitle ("A 1950 Mystery"), "'20s" and number words are not read; such a record stays refused, the safe side. A record that is ": Book 2" of a title asked for is still read as the title (the series label is dropped before the check, an older shape).
+
+### 2026-12-29 - An author written as typed escape sequences ("Djèlé") reached the look-up (eval 2026-12-28)
+- **Issue**: Evaluation run, made-up readers: the look-up for "A Master of Djinn" asked under the author written as six typed characters per letter (a backslash, "u", four hex digits), and Google Books' record of the book, by "P. Djèlí Clark", was refused for its author. (The asked spelling also had é for í: the model's own slip, not mended.) One such line in the December evaluation logs (`\u00` in a logged title or author: 1 of 10 discard lines, one log).
+- **Root Cause**: A model escaped a letter twice in its JSON or tool-call arguments. We decode once, correctly, and the text then holds the escape as characters. Which path carried it in that run (the ADK Librarian's tool call or the Explorer's answer) is not settled from the log; both deliver the model's string after one standard decode.
+- **Solution**: `core/llm_json.decode_stray_escapes`: well-formed `\uXXXX` sequences, surrogate pairs included, become their characters; everything else stays: real non-ASCII text, a lone backslash, short or non-hex sequences, lone surrogates, control characters (NUL), and a `\u` right after another backslash. Applied to every text field of a helper's answer (`agents/helpers.read_answer`, via `decode_stray_escapes_in`) and to the title and author at the start of `two_phase.enrich_fast`, which every look-up goes through (the chat's tools, the search for books, imports, adding a book).
+- **Prevention**: Never `unicode_escape` a whole string (it mangles real non-ASCII text); decode only the well-formed sequence. Residuals: a title that really holds such typed characters is read as the letter; text a model writes elsewhere (the ADK specialists' prose, other tool arguments such as notes) is not decoded.
+
 ### 2026-12-29 - A stale chat Save offered an Undo that removed an earlier save (#309)
 - **Issue**: a reply loaded in one tab, the same book saved in another, then Save tapped on the stale row:
   the row showed "Saved / Undo", and Undo removed the entry the other tab had made.
