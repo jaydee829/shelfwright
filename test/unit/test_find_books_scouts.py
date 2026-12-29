@@ -252,6 +252,38 @@ def test_a_failing_or_slow_source_costs_its_own_finds_is_recorded_and_told(look,
     )
 
 
+def test_a_source_asked_by_a_thread_that_is_still_running_counts_as_late() -> None:
+    """The record is read while a late thread may still be writing: what it has not written yet is late."""
+    from agentic_librarian.ideas.cycle import _OnTheWeb
+
+    one = _OnTheWeb(sent=("hardcover", "open_library"))
+    one.scouts["hardcover"] = {"asked": True, "named": 2, "seconds": 0.4}
+
+    assert one.scouts_so_far() == {
+        "hardcover": {"asked": True, "named": 2, "seconds": 0.4},
+        "open_library": {"asked": True, "problem": "late"},
+    }
+
+
+def test_when_the_web_is_late_the_sources_books_still_come_and_the_lateness_is_recorded(look, lines) -> None:
+    look.limits(web=0.5)
+    world = _world(hardcover={"heist": [hc_doc("Hard Heist")]}, sources={"Hard Heist": SOURCE, **_world().sources})
+    world.before = lambda what, kind: time.sleep(2.0) if (what, kind) == ("web", "heist novel") else None
+
+    answer = look(world)
+
+    (line,) = lines()
+    assert line["ideas"][0]["scouts"]["web"] == {
+        "asked": True,
+        "named": 0,
+        "seconds": pytest.approx(0.5, abs=0.4),
+        "problem": "late",
+    }
+    assert "web_1" in line["late"] and line["ideas"][0]["kept_from"] == ["hardcover"]
+    assert "Hard Heist" in titles(_all(answer)) and "Web Heist" not in titles(_all(answer))
+    assert "For idea 1 the web did not answer in time: what it holds is not among these books." in answer["missing"]
+
+
 def test_when_the_web_fails_the_sources_books_are_looked_up_all_the_same(look, lines) -> None:
     from agentic_librarian.agents.helpers import HelperAnswer
 

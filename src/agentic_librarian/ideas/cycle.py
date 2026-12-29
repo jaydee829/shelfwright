@@ -240,8 +240,16 @@ class _OnTheWeb:
     web_problem: str = ""
     words: str | None = None
     scouts: dict[str, dict[str, Any]] = field(default_factory=dict)
+    sent: tuple[str, ...] = ()
+    asked_web: bool = False
     merged: int = 0
     named_by_two: int = 0
+
+    def scouts_so_far(self) -> dict[str, dict[str, Any]]:
+        """What each source did, in a copy that no thread is still writing to. A source that was asked and has no entry
+        yet belongs to a thread that is late: it is late too."""
+        did = dict(self.scouts)  # one step under the GIL, unlike a walk through the items
+        return {**{source: {"asked": True, "problem": "late"} for source in self.sent}, **did}
 
 
 @dataclass
@@ -466,6 +474,7 @@ class _Search:
             one.problem = "late"
             return
         scouting = self._send_scouts(idea, brainstorm, one) if self.with_scouts else None
+        one.asked_web = True
         answer = ask_the_web(
             WebRequest(
                 idea=idea,
@@ -521,6 +530,7 @@ class _Search:
                 lambda: _timed(lambda: ask_hardcover(idea, words, asked_for=brainstorm.asked_for)), "hardcover"
             )
             asked[OPEN_LIBRARY] = self._start(lambda: _timed(lambda: ask_open_library(idea, words)), "open-library")
+        one.sent = tuple(asked)
         return _Scouting(words, asked, TimeLeft(LIMITS.scouts, within=self.whole))
 
     def _with_the_scouts(
@@ -589,37 +599,41 @@ class _Search:
         self.record.seconds["web"] = max(one.seconds_web for one in on_the_web)
         self.record.seconds["look_up"] = max(one.seconds_look_up for one in on_the_web)
         if self.with_scouts:
-            self._tell_what_the_scouts_missed(on_the_web)
+            self._tell_what_the_scouts_missed([idea["scouts"] for idea in self.record.ideas])
             self.record.scouts = _scouts_in_all([idea["scouts"] for idea in self.record.ideas], looked_up)
         return ideas, looked_up
 
     def _scouted(self, number: int, one: _OnTheWeb, came: LookedUp) -> dict[str, Any]:
         """What the finding scouts did for one idea, for the record: who was asked, what each named, how long it took,
         and which sources had named the book that was kept."""
-        web = {"asked": True, "named": one.named, "seconds": one.seconds_web, **_problem(one.web_problem)}
+        # Without time left for it the web was not asked, and the thread said so in `problem` (`_web_problem` notes it).
+        web = {"asked": one.asked_web, "named": one.named, "seconds": one.seconds_web, **_problem(one.web_problem)}
         if one.web_problem:
             self.record.missed(f"web_{number}", late=one.web_problem == "late")
-        for source, did in one.scouts.items():
+        scouts = one.scouts_so_far()
+        for source, did in scouts.items():
             if did.get("problem") in ("late", "failed"):
                 self.record.missed(f"{source}_{number}", late=did["problem"] == "late")
         kept = came.kept.find if came.kept else None
         return {
             "words": one.words,
-            "scouts": {WEB: web, **one.scouts},
+            "scouts": {WEB: web, **scouts},
             "merged": one.merged,
             "named_by_two": one.named_by_two,
             "not_looked_up": came.not_looked_up,
             "kept_from": list(kept.sources) if isinstance(kept, ScoutBook) else None,
         }
 
-    def _tell_what_the_scouts_missed(self, on_the_web: Sequence[_OnTheWeb]) -> None:
+    def _tell_what_the_scouts_missed(self, ideas: Sequence[Mapping[str, Mapping[str, Any]]]) -> None:
         """One sentence for each source and kind of trouble, with the ideas it hit: the Librarian is told what was not
-        asked, and so is not among the books."""
+        asked, and so is not among the books.
+
+        Args:
+            ideas: For each idea, what each source did (`_scouted`).
+        """
         missed: dict[tuple[str, str], list[int]] = {}
-        for number, one in enumerate(on_the_web, start=1):
-            if one.web_problem:
-                missed.setdefault((WEB, one.web_problem), []).append(number)
-            for source, did in one.scouts.items():
+        for number, scouts in enumerate(ideas, start=1):
+            for source, did in scouts.items():
                 if did.get("problem"):
                     missed.setdefault((source, did["problem"]), []).append(number)
         for (source, problem), numbers in missed.items():
