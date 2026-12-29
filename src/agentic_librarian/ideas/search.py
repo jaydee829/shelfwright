@@ -497,7 +497,10 @@ def unsuitable(
     the book sources say of it. Its own names count as well as the catalog's (`own_names_show_what_is_refused`)."""
     tropes = tropes or {}
     tags = Tags(_tags(genres), _tags(moods), frozenset(tropes.values()))
-    if own_names_show_what_is_refused(brainstorm.asked_for, brainstorm.avoid, tags.genres, tags.moods, tropes):
+    refused = own_names_show_what_is_refused(
+        brainstorm.asked_for, brainstorm.avoid, tags.genres, tags.moods, tropes, catalog=names.dictionary
+    )
+    if refused:
         return "to_avoid"
     reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
     return _unsuitable(_Facts("", frozenset(), tags, year), reading, brainstorm.recent, today)

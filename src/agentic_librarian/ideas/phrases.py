@@ -459,12 +459,17 @@ def own_names_show_what_is_refused(
     genres: Collection[str],
     moods: Collection[str],
     tropes: Mapping[str, UUID],
+    catalog: Dictionary | None = None,
 ) -> bool:
     """Whether a book's own names show something the reader refuses.
 
     `Reading.has_what_is_refused` goes by the names the catalog had when it was read, and a book that has just come
-    from the web can bring one that no other book has.
+    from the web can bring one that no other book has. Which "non-" refuses is read by the catalog's names
+    (``catalog``): "non-war books" against a book's own "Historical War Novel" holds war, which no own name is whole.
     """
+    if catalog is not None:
+        asked_for = [_read_nons(_prepared(entry), catalog)[0] for entry in asked_for]
+        avoid = [_read_nons(_prepared(plain_refusal(entry)), catalog)[0] for entry in avoid]
     own = Dictionary(dict.fromkeys(genres, 1), moods, tropes)
     tags = Tags(frozenset(genres), frozenset(moods), frozenset(tropes.values()))
     return read_request(asked_for, avoid, own).has_what_is_refused(tags)
@@ -554,7 +559,7 @@ def idea_is_refused(refusals: Sequence[str], kind: str, tropes: Iterable[str], d
     """Whether an idea is itself something the reader refuses: its kind or a story element of it names the thing, or
     it is a kind of true story where they want none, or a novel."""
     ids = {name: UUID(int=n) for n, name in enumerate(tropes)}
-    if own_names_show_what_is_refused([], refusals, [kind], [], ids):
+    if own_names_show_what_is_refused([], refusals, [kind], [], ids, catalog=dictionary):
         return True
     reading = read_request([], refusals, dictionary)
     if reading.true_story is None:

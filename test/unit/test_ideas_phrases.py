@@ -660,3 +660,13 @@ def test_a_non_refusal_that_the_turn_holds_to_holds_in_the_next_search() -> None
     assert reading.has_what_is_refused(_book("War")) and not reading.has_what_is_refused(_book("Fantasy"))
     assert idea_is_refused(["non-war books"], "war novel", (), NAMES)
     assert not idea_is_refused(["non-war books"], "heist novel", (), NAMES)
+
+
+def test_a_non_refusal_holds_against_an_ideas_or_a_new_books_own_names() -> None:
+    """Review of PR #388 (Codex): the idea's own "historical war novel" is no whole name of war."""
+    assert idea_is_refused(["non-war books"], "historical war novel", (), NAMES)
+    assert idea_is_refused(["war"], "historical war novel", (), NAMES)
+    assert not idea_is_refused(["non-human narrator"], "historical war novel", (), NAMES)
+    own = {"genres": ["Historical War Novel"], "moods": [], "tropes": {}}
+    assert own_names_show_what_is_refused(["non-war books"], [], **own, catalog=NAMES)
+    assert not own_names_show_what_is_refused(["non-war books"], [], **own)
