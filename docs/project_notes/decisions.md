@@ -9262,3 +9262,8 @@ with an initial. No phrase lifts another book of the same authors, and no title 
 - A label the parser does not read stays ("And So The Storm Screams: Mindbreaker Duet book 2 (An Age of War ...)").
 - An import that names a series Hardcover numbers otherwise, at two different main volumes, makes a second work of a book the chat
   had added bare. Of 279 labels that name a linked series in the local copy, none does.
+- Executed locally, 2026-12-29: the unit tests of the files touched; 57 deliberate faults, each caught by a test (three only after
+  a test was added); the dry run on the local copy, read-only (278 `drop_label`, 22 `trim`, 8 left alone, no two works that
+  compete); on the same copy, in memory, every lookup by the old and by the new title, and the links backfill's plan
+  from production's recorded answers, equal before and after. CI only: every write, and the statements on Postgres
+  (`test_retitle_db.py`). The apply and the undo have not been run by hand.
