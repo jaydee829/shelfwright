@@ -615,8 +615,6 @@ def cmd_label(args: argparse.Namespace) -> int:
         )
     _print_review_views(views)
     _print_where(views)
-    if any(queue.question == labels.PREFERENCE_NAME for queue in labelling.queues):
-        print(f"Set {labels.PREFERENCE_NAME} on the candidate run's traces while reading them beside the base run's.")
     print(f"Next (after labelling in the queues): librarian-eval agreement {runs}")
     return 0
 
@@ -908,7 +906,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument("run_ids", nargs="+", metavar="run_id")
     sub.add_argument("--n", type=_positive, default=40, help="how many traces to queue (default 40)")
     sub.add_argument("--seed", type=int, default=0, help="the sampling seed")
-    sub.add_argument("--comparison", help="a comparison name: also creates owner.preference")
+    sub.add_argument("--comparison", help="a comparison name, for the queues' names")
     sub.add_argument(
         "--refresh-view",
         action="store_true",

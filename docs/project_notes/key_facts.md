@@ -842,23 +842,26 @@ it).
 **Where the owner labels, and the agreement step (ADR-106).** `label` prints each queue's name and
 link. The queues are in the MLflow UI under the runs' experiment, on its review-queue page
 (`<server>/#/experiments/<id>/review-queue?selectedQueueId=<queue>`): one per question, named
-`label-<date>[-<comparison>]-<rubric>`, plus `-tag` queues (above) and, with `--comparison`, a
-`-preference` queue. In a queue, choose the "Judge evidence" view; do not open "View full trace"
+`label-<date>[-<comparison>]-<rubric>`, plus `-tag` queues (above). In a queue, choose the "Judge evidence" view; do not open "View full trace"
 before answering, because it shows the judge's answer. After labelling, `agreement <run ids>` prints
 per question: labels compared, agreed, cannot tell (left out of both), labels without a counting
 verdict, stale labels, the four owner/judge counts, and how many labelled cases are real readers'
 (a count only). It reads the store and writes nothing. A judge's scores are **checked** at 10 or
 more compared labels with 80% or more agreeing (`labels.TRUST_MIN_LABELS`,
-`TRUST_MIN_AGREEMENT`); otherwise `report` and `compare` show them as "unchecked". Status on 2026-12-25: `matches_move` (92% of 38) and `meets_case_note` (85% of 13) are
-checked; `customized` (65% of 17) and `justification_supported` (67% of 21) are under the bar, after the
-owner's second pass over both queues (ADR-106 has both measurements);
-`stays_on_task` has 6 labels, all agreeing, which is under the minimum. A rubric under the bar gets
-a new version file, its own `judge` pass and a fresh labelling pass (`evals/rubrics/README.md`);
-that is not done yet.
+`TRUST_MIN_AGREEMENT`); otherwise `report` and `compare` show them as "unchecked". A question can have a
+minimum of its own by the owner's decision, with his reason in the code (`labels.OWN_MINIMUM`).
 
-**Known limit: the `-preference` queue cannot be used as built.** It holds only the candidate's
-traces and asks for a choice against the base run's trace, which nothing on the screen shows or
-links. No preference has been recorded; no fix is decided.
+**The four questions since 2026-12-28 (ADR-126):**
+
+| Question | Status |
+|---|---|
+| `matches_move` | Checked: 92% of 38 labels |
+| `meets_case_note` | Checked: 85% of 13 labels |
+| `stays_on_task` | Checked on seven answers: six labels, all agreeing, and one ruling of the owner's |
+| `justification_supported`, version 2 | **Unchecked.** New wording, and the judge also sees the book's description. It needs a `judge` pass and about 13 new labels from the owner, after the comparison of slice 1 |
+
+`customized` and the preference queue are retired. Older runs that carry them still open: `report`, `compare` and
+`agreement` say that they are retired (`verdicts.RETIRED`).
 
 `judge` asks the Claude CLI not to save a session transcript (`--no-session-persistence`); the CLI's
 help says the flag works only with `--print`, so that it holds in the SDK's mode is an observed fact:
@@ -1119,8 +1122,8 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
       the seven `rated_low` cases under "Cases that changed"; persona overlap is not comparable
       with the first baseline's; `reader_profile_read` is 0 on the baseline by construction.
 - **After the new personas are on main**, `judge` and `label` on runs made before them need
-  `--allow-changed-personas` whenever a rubric that needs the reader's profile (`customized`)
-  covers a persona's case. The six older persona files did not change, so the flag is safe
+  `--allow-changed-personas` whenever a rubric that needs the reader's profile (none does since
+  `customized` was retired, ADR-126) covers a persona's case. The six older persona files did not change, so the flag is safe
   for those runs today; but it is now always needed for them, so it no longer signals a real
   edit of an older persona file.
 

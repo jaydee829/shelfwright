@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from agentic_librarian.evals.cases import Case, Expect
 from agentic_librarian.evals.config import crlf_to_lf
@@ -43,14 +43,19 @@ DEFAULT_RUBRICS = EVALS_DIR / "rubrics"
 JUDGE_SETTINGS_FILE = "judge.toml"
 REAL_READERS_ENV = "JUDGE_REAL_READERS"
 PROFILE_READS = 30
+# A publisher's text can run to pages. What is cut is said, and the owner sees the same cut.
+DESCRIPTION_CHARS = 2000
+DESCRIPTION_CUT = " (cut short)"
 # How much of the end of a judge's answer parse_verdict reads.
 SCAN_CHARS = 20_000
 # The version of how this module turns a case into a prompt: the fixed texts (_INTRO,
 # _GLOSSARY, _DATA_RULE, _REMINDER, _ANSWER_FORMAT), _case_block's layout and which fields
 # judge_input shows. A verdict records it (``prompt_format``) and counts only at the current
 # value (``verdicts``), so verdicts from two prompt wordings are never pooled. Raise it with
-# any change to the prompt's text; the golden-prompt tests fail until it is raised and their
-# files rewritten.
+# any change to the text a rubric already gets; the golden-prompt tests fail until it is raised and
+# their files rewritten. Something new that only a rubric asking for it is shown (a new ``Need``, as
+# ``description``) is no such change: raising it for that would throw away the verdicts, and with
+# them the owner's labels, of the rubrics whose prompt stayed the same.
 PROMPT_FORMAT_VERSION = 1
 
 _RUBRIC_FILE = re.compile(r"(?P<name>[a-z0-9_]+)\.v(?P<version>[1-9][0-9]*)\.toml")
@@ -62,7 +67,7 @@ _VERDICTS: dict[str, bool | None] = {"yes": True, "no": False, "cannot_tell": No
 _PRESS_LABELS = {"save": "Save", "not_for_me": "Not for me"}
 
 Move = Literal["recommend", "clarify", "answer", "act", "decline", "note"]
-Need = Literal["reader_profile", "picks", "note"]
+Need = Literal["reader_profile", "picks", "description", "note"]
 
 
 class RubricFileError(EvalInputError):
@@ -120,7 +125,7 @@ class Rubric(BaseModel):
         applies_to: The expected moves of the steps judged; ``note`` means steps with a
             ``judge_note``.
         needs: What the judge is shown beyond the conversation: the reader's profile, the
-            presented books, the case note.
+            presented books, their descriptions (with the books, never without), the case note.
         sha256: Digest of the file's bytes with CRLF read as LF (``config.crlf_to_lf``), set
             by the loader: an LF and a CRLF checkout of one file are one version.
     """
@@ -134,6 +139,12 @@ class Rubric(BaseModel):
     applies_to: list[Move] = Field(min_length=1)
     needs: list[Need] = []
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    @model_validator(mode="after")
+    def _descriptions_go_with_the_books(self) -> Rubric:
+        if "description" in self.needs and "picks" not in self.needs:
+            raise EvalInputError("a rubric that needs 'description' needs 'picks' as well")
+        return self
 
 
 def _explain(error: ValidationError, path: Path) -> str:
@@ -265,6 +276,9 @@ class JudgePick:
     reasons: str | None
     because_tropes: tuple[str, ...]
     because_title: str | None
+    # The catalog's description, cut to DESCRIPTION_CHARS: "" when the catalog has none, None when the
+    # rubric is not shown it or the record is older than the field.
+    description: str | None = None
 
 
 @dataclass(frozen=True)
@@ -393,7 +407,14 @@ def applies_to_case(rubric: Rubric, case: Case) -> bool:
     return any(_applies(rubric, step.expect) for step in case.steps)
 
 
-def _judge_pick(pick: Pick) -> JudgePick:
+def _cut_description(text: str | None) -> str | None:
+    line = None if text is None else _one_line(text)
+    if line is None or len(line) <= DESCRIPTION_CHARS:
+        return line
+    return line[:DESCRIPTION_CHARS].rstrip() + DESCRIPTION_CUT
+
+
+def _judge_pick(pick: Pick, *, described: bool) -> JudgePick:
     return JudgePick(
         title=pick.title,
         authors=pick.authors,
@@ -403,6 +424,7 @@ def _judge_pick(pick: Pick) -> JudgePick:
         reasons=_without_note(pick.justification) if pick.justification else None,
         because_tropes=pick.because_tropes,
         because_title=pick.because_title,
+        description=_cut_description(pick.description) if described else None,
     )
 
 
@@ -494,7 +516,9 @@ def judge_input(
                 kind="message",
                 reader_text=_without_note(recorded.text),
                 reply=_without_note(recorded.reply or ""),
-                picks=tuple(_judge_pick(p) for p in recorded.picks) if "picks" in rubric.needs else (),
+                picks=tuple(_judge_pick(p, described="description" in rubric.needs) for p in recorded.picks)
+                if "picks" in rubric.needs
+                else (),
                 expected_move=expect.move,
                 judge_note=expect.judge_note if "note" in rubric.needs else None,
                 judged=_applies(rubric, expect),
@@ -633,7 +657,14 @@ def _styles_text(styles: tuple[tuple[str, tuple[str, ...]], ...] | None) -> str:
     return "; ".join(f"{_one_line(field)}: {_joined(tags, ', ')}" for field, tags in styles)
 
 
-def _pick_lines(position: int, pick: JudgePick) -> list[str]:
+def description_text(pick: JudgePick) -> str:
+    """A book's description as the judge and the owner read it, or what is known of its absence."""
+    if pick.description is None:
+        return "not recorded in this run"
+    return pick.description or "none stored"
+
+
+def _pick_lines(position: int, pick: JudgePick, *, described: bool) -> list[str]:
     head = f"  {position}. {_one_line(pick.title)}"
     if pick.authors:
         head += f", by {_joined(pick.authors, ', ')}"
@@ -642,6 +673,7 @@ def _pick_lines(position: int, pick: JudgePick) -> list[str]:
         f"     Genres stored: {_joined(pick.genres) or 'none stored'}",
         f"     Tropes stored: {_joined(pick.tropes) if pick.tropes else 'none stored yet'}",
         f"     Style stored: {_styles_text(pick.styles)}",
+        *([f"     Description stored: {description_text(pick)}"] if described else []),
         f"     Reason sent: {_flow(pick.reasons) if pick.reasons else '(none)'}",
     ]
     if pick.because_tropes:
@@ -672,7 +704,7 @@ def _case_block(rubric: Rubric, data: JudgeInput) -> str:
             if step.picks:
                 lines.append("Books presented, in the order shown:")
                 for position, pick in enumerate(step.picks, start=1):
-                    lines += _pick_lines(position, pick)
+                    lines += _pick_lines(position, pick, described="description" in rubric.needs)
             else:
                 lines.append("Books presented: none")
         if step.judge_note:
