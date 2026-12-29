@@ -57,7 +57,16 @@ from agentic_librarian.enrichment.tasks import enqueue_edition_completion
 from agentic_librarian.imports import worker as imports_worker
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.reader_profile.ranking import valid_rating
-from agentic_librarian.series.display import BookOnScreen, read_books_on_screen, series_says, series_term
+from agentic_librarian.series.display import (
+    LINE_DOT,
+    BookOnScreen,
+    place_sought,
+    read_books_on_screen,
+    series_at,
+    series_says,
+    series_term,
+    title_numbered,
+)
 from agentic_librarian.style_vocab import reads as style_reads
 from agentic_librarian.style_vocab import settings as style_settings
 
@@ -236,7 +245,8 @@ def _history_filtered_query(session, user_id: UUID, q: str | None):
     A term matches when it is a case-insensitive substring of the work title AS STORED, of the name
     of any author the row displays, or of any series the book is in with its number ("The Empyrean #2").
     So a title that still carries its series is found as it was imported, and a book whose stored title is
-    bare is found by the series the screen shows. The author and series tests are an EXISTS rather than
+    bare is found by the series the screen shows. A term that is "#" and a number is a place in a series and
+    not text: "#1" does not find #10 (`series.display`). The author and series tests are an EXISTS rather than
     a join so a work with several cannot multiply rows (which would break LIMIT/OFFSET). There is no
     normalized title/name column to search; `uq_authors_name_lower` indexes lower(name) but a substring
     ILIKE cannot use it, so this is a scan of one reader's rows only (user_id scoping runs first).
@@ -248,6 +258,8 @@ def _history_filtered_query(session, user_id: UUID, q: str | None):
         .filter(ReadingHistory.user_id == user_id)  # my history, not the commons (ADR-048)
     )
     for term in (q or "").split():
+        if term == LINE_DOT:
+            continue
         pattern = _like_contains(term)
         author_match = (
             exists()
@@ -256,9 +268,13 @@ def _history_filtered_query(session, user_id: UUID, q: str | None):
             .where(WorkContributor.role == "Author")  # the same contributors the row displays
             .where(Author.name.ilike(pattern, escape="\\"))
         )
-        matches = [Work.title.ilike(pattern, escape="\\"), author_match]
-        if in_series := series_term(term):
-            matches.append(series_says(Work.id, _like_contains(in_series)))
+        in_series = series_term(term)
+        if place := place_sought(in_series):
+            matches = [title_numbered(Work.title, place), author_match, series_at(Work.id, place)]
+        else:
+            matches = [Work.title.ilike(pattern, escape="\\"), author_match]
+            if in_series:
+                matches.append(series_says(Work.id, _like_contains(in_series)))
         query = query.filter(or_(*matches))
     return query
 

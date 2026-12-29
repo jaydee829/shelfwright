@@ -169,6 +169,44 @@ def test_the_series_that_was_named_need_not_be_one_of_the_two_on_the_line():
     assert [s["name"] for s in shown.series] == ["Mistborn Era 2", "The Cosmere"]
 
 
+@pytest.mark.parametrize(
+    ("title", "links"),
+    [
+        ("Guards! Guards! (Discworld; City Watch, #1)", [("City Watch", "1")]),
+        ("Guards! Guards! (Discworld, #8, City Watch, #1)", [("Discworld", "8")]),
+        ("Guards! Guards! (Discworld, #8, City Watch, #1)", [("Discworld", "8"), ("City Watch", "1")]),
+        ("X Omnibus (X Files, #1, #2, #3)", [("X Files", "1")]),
+        ("X Omnibus (X Files, #1 & #2)", [("X Files", "1")]),
+        ("Outbound (Star Wars, #1 / Thrawn, #3)", [("Star Wars", "1")]),
+        ("Steel and Snow (A Song of Ice and Fire, #3 Part #1)", [("A Song of Ice and Fire", "3")]),
+        ("A Box (Foo Bar, #3-1)", [("Foo Bar", "3")]),
+    ],
+)
+def test_a_label_that_says_more_than_was_understood_stays(title, links):
+    """The line would show only the part that was: the rest would be lost."""
+    assert _title(title, *(_link(*link) for link in links)) == title
+
+
+@pytest.mark.parametrize(
+    ("title", "link"),
+    [
+        ("Mistborn (Mistborn Trilogy, #2)", ("Mistborn", "2")),
+        ("Mistborn (Mistborn Saga, #1-3)", ("The Mistborn Saga", "1", "3")),
+        ("Red Rising (The Red Rising Saga, #2)", ("Red Rising Saga", "2")),
+        ("Gossip Girl (Gossip Girl Series, #3)", ("Gossip Girl", "3")),
+        ("Naruto (Naruto Books, #5)", ("Naruto", "5")),
+        ("Sinners (Sinners Duet, #2)", ("Sinners", "2")),
+    ],
+)
+def test_a_later_volume_titled_as_its_series_keeps_its_label_also_with_a_kind_word(title, link):
+    """ "Mistborn" alone is the first book, in an undo text as in the delete question."""
+    assert _title(title, _link(*link)) == title
+
+
+def test_the_first_volume_may_be_titled_as_its_series():
+    assert _title("Red Rising (Red Rising Saga, #1)", _link("Red Rising Saga", "1")) == "Red Rising"
+
+
 def test_a_renamed_series_is_known_by_its_old_names():
     """The owner's name for a row keeps the old one as an alias."""
     renamed = _link("Mistborn Era 1", "1", alias_keys=["mistborn saga original", "mistborn"])
@@ -228,6 +266,32 @@ def test_every_book_asked_about_is_answered_by_one_statement():
         wing: ("Fourth Wing", [{"name": "The Empyrean", "number": "1"}]),
     }
     assert session.execute.call_count == 1
+
+
+def test_a_fault_with_one_book_costs_that_book_its_line_and_not_the_page(monkeypatch, caplog):
+    wing, odd = uuid4(), uuid4()
+    session = _session([_link("The Empyrean", "1", work_id=wing), _link("Odd", "1", work_id=odd)])
+    decide = display.book_on_screen
+
+    def faulty(title, links):
+        if title == "Someone's Secret Reading (Odd, #1)":
+            raise ValueError(title)
+        return decide(title, links)
+
+    monkeypatch.setattr(display, "book_on_screen", faulty)
+    found = display.read_books_on_screen(session, {wing: EMPYREAN, odd: "Someone's Secret Reading (Odd, #1)"})
+
+    assert found[wing] == ("Fourth Wing", [{"name": "The Empyrean", "number": "1"}])
+    assert found[odd] == ("Someone's Secret Reading (Odd, #1)", [])
+    # What a reader has read stays out of the log; the book can be found by its id.
+    assert str(odd) in caplog.text and "ValueError" in caplog.text
+    assert "Secret" not in caplog.text
+
+
+def test_a_number_no_column_holds_does_not_break_the_page():
+    title = f"Foo (Bar, #{'9' * 27})"
+    work = uuid4()
+    assert display.read_books_on_screen(_session([]), {work: title}) == {work: (title, [])}
 
 
 def test_no_books_cost_no_statement():

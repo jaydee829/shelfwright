@@ -212,6 +212,21 @@ def series_label_entries(title: object) -> list[LabelEntry]:
     return entries
 
 
+def series_label_is_all_read(title: object) -> bool:
+    """Whether `series_label_entries` can say everything `title`'s label says: each part between
+    semicolons is one series and its place, and nothing else. False for "(Discworld; City Watch, #1)"
+    and "(Discworld, #8, City Watch, #1)", of which it reads one series, for "(X Files, #1, #2)", and for
+    a title with no such label. The readers above take what they can; a caller that would DROP the label
+    asks this first (`series/display.py`)."""
+    if not isinstance(title, str) or len(title) > MAX_TITLE_CHARS:
+        return False
+    label = _SERIES_LABEL.search(_compat(title))
+    if label is None:
+        return False
+    parts = [part.strip() for part in label["entries"].split(";")]
+    return all((entry := _SERIES_ENTRY.match(part)) is not None and entry.end() == len(part) for part in parts)
+
+
 def _forms(title: object, *, colons: bool) -> set[str]:
     """The folded title and its folded short forms: without trailing series parentheticals
     and, with `colons`, cut before each of its first few colons (and both)."""

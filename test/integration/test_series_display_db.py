@@ -78,7 +78,8 @@ class Shelf:
             return row.id
 
     def book(self, title: str, *links: tuple) -> UUID:
-        """A work with an author and its links: (series id, position) or (series id, first, last)."""
+        """A work with an author and its links: (series id, position) or (series id, first, last). A `last` of
+        None is a set of which only the first volume is known."""
         with self.manager.get_session() as s:
             work, author = Work(title=title), Author(name=f"Author of {title}")
             s.add_all([work, author])
@@ -90,7 +91,7 @@ class Shelf:
                         work_id=work.id,
                         series_id=series_id,
                         position=None if position is None else Decimal(position),
-                        position_end=Decimal(last[0]) if last else None,
+                        position_end=Decimal(last[0]) if last and last[0] else None,
                         is_compilation=bool(last),
                         source="hardcover",
                     )
@@ -248,6 +249,7 @@ def test_a_page_holds_no_other_readers_books(client, shelf):
         ("(", {"wing", "alloy", "cross"}),  # in the stored title; not every book in a series
         ("BookShots", {"cross"}),  # in the stored title; the row is no series
         ("bookshots #1", {"cross"}),
+        ("City Watch #1 · Discworld #8", {"guards"}),  # copied from the screen
     ],
 )
 def test_a_book_is_found_by_its_series_and_by_its_title_as_imported(client, shelf, manager, typed, found):
@@ -263,6 +265,64 @@ def test_a_book_is_found_by_its_series_and_by_its_title_as_imported(client, shel
     assert len(rows) == len(found)  # a book in three series is one row
 
 
+@pytest.mark.parametrize(
+    ("typed", "found"),
+    [
+        ("#1", {"one", "set", "open set", "stored 1"}),  # not 10, 12 or 0.1
+        ("#2", {"two", "set"}),  # the set holds volume 2; 2.5 and 20 are other places
+        ("#3", {"set"}),
+        ("#4", set()),
+        ("#2.5", {"novella"}),  # nothing says that a set of 1 to 3 holds it
+        ("#1.0", {"one", "set", "open set"}),
+        ("#10", {"ten"}),
+        ("#12", {"stored 12"}),
+        ("#20", {"twenty"}),
+        ("#1-3", {"set"}),
+        ("#1–3", {"set"}),
+        ("#1-2", set()),
+        ("#2.504", set()),  # not rounded to 2.5
+        (f"#{'9' * 40}", set()),  # more digits than the column holds: no book, and no error
+        ("Places #2", {"two", "set"}),
+    ],
+)
+def test_a_number_finds_the_place_and_not_the_numbers_that_begin_with_it(client, shelf, typed, found):
+    places = shelf.series("Places", 30)
+    books = {
+        "one": shelf.book("Any A", (places, "1")),
+        "two": shelf.book("Any B", (places, "2")),
+        "novella": shelf.book("Any C", (places, "2.5")),
+        "ten": shelf.book("Any D (Places, #10)", (places, "10")),
+        "twenty": shelf.book("Any E", (places, "20")),
+        "tenth": shelf.book("Any F", (places, "0.1")),
+        "set": shelf.book("Any G", (places, "1", "3")),
+        "open set": shelf.book("Any H", (places, "1", None)),
+        # Only the stored title knows of a series; the screen shows that title.
+        "stored 1": shelf.book("Any I (Unlinked, #1)"),
+        "stored 12": shelf.book("Any J (Unlinked, #12)"),
+        "none": shelf.book("Any K"),
+    }
+    entries = {shelf.read(work_id): key for key, work_id in books.items()}
+
+    rows = client.get("/api/history", params={"q": typed}).json()
+
+    assert sorted(entries[row["id"]] for row in rows) == sorted(found)
+
+
+def test_one_odd_title_does_not_take_the_page_away(client, manager, shelf):
+    """A number longer than any column holds, from a reader's own file."""
+    odd = f"Foo (Bar, #{'9' * 27})"
+    shelf.read(shelf.book(WING, (shelf.series("The Empyrean", 5), "1")))
+    entry = shelf.read(shelf.book(odd))
+    with manager.get_session() as s:
+        odd_work = s.scalar(select(Work.id).where(Work.title == odd))
+    _saved(manager, odd_work)
+
+    assert _shown(client.get("/api/history").json()) == [SHOWN["wing"], (odd, [])]
+    assert _shown(client.get("/api/history/unrated").json()["books"]) == [SHOWN["wing"], (odd, [])]
+    assert _shown([client.patch(f"/api/history/{entry}", json={"rating": 4}).json()]) == [(odd, [])]
+    assert _shown(client.get("/api/to-read").json()["saved"]) == [(odd, [])]
+
+
 def test_a_series_that_is_ruled_out_finds_no_book(client, shelf):
     ruled_out = shelf.series("BookShots", 99, not_a_series_at=datetime(2026, 12, 25, tzinfo=UTC))
     shelf.read(shelf.book("Cross Kill", (ruled_out, "1")))
@@ -273,7 +333,8 @@ def test_a_series_that_is_ruled_out_finds_no_book(client, shelf):
     "place", [("1",), ("10",), ("100",), ("2.5",), ("0.1",), ("0",), ("1", "3"), ("0.5", "10"), (None,)]
 )
 def test_search_reads_a_series_and_its_number_as_the_screen_writes_them(manager, shelf, place):
-    """Two pieces of code write "The Empyrean #2.5", one in Python and one in SQL. They must agree."""
+    """Two pieces of code write "The Empyrean #2.5", one in Python and one in SQL. They must agree, with the
+    one exception below."""
     work = shelf.book("Any Book", (shelf.series("Any Series", 5), *place))
     with manager.get_session() as s:
         ((name, number),) = [
@@ -283,6 +344,14 @@ def test_search_reads_a_series_and_its_number_as_the_screen_writes_them(manager,
         written = f"{name} #{number}" if number else name
         # No wildcards: the whole text, and nothing around it.
         assert s.scalar(select(Work.id).where(series_says(Work.id, written))) == work
+
+
+def test_a_set_of_unknown_length_is_found_by_its_first_volume_which_the_screen_does_not_show(manager, shelf):
+    work = shelf.book("Any Set", (shelf.series("Any Series", 5), "1", None))
+    with manager.get_session() as s:
+        shown = book_on_screen("Any Set", [LinkRow(*s.execute(links_select([work])).one())])
+        assert shown.series == [{"name": "Any Series", "number": None}]
+        assert s.scalar(select(Work.id).where(series_says(Work.id, "Any Series #1"))) == work
 
 
 # --- To Read --------------------------------------------------------------------------------------------

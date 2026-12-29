@@ -606,8 +606,10 @@ This file tracks important project configuration, constants, and environment det
   `recommendations` in a chat) has `series`: at most two of `{name, number}`, in display order, `number` a string or
   null. `title` is the title AS SHOWN: without its series label when the book is linked to that series at that number.
 - **Code**: `series/display.py`: `read_books_on_screen(session, {work id: stored title})`, one statement for any
-  number of books; `book_on_screen` (pure); `series_says` for the History search. Client: `components/SeriesLine`,
-  `lib/seriesWords`.
+  number of books; `book_on_screen` (pure); `series_says`, `series_at` and `title_numbered` for the History search.
+  Client: `components/SeriesLine`, `lib/seriesWords`.
+- **History search**: "#2" is a place (2, or a set that holds it), not text; other words are substrings of the stored
+  title, an author or a series with its number.
 - **Rules to keep**: a new screen that names a book asks `read_books_on_screen` and draws `SeriesLine`; the client
   chooses nothing. Agents, search and eval read the STORED title, so never put the shown one into a tool's answer.
 - **The rating card's height** (`views/RateView.css`) is measured: whoever adds a line to the card measures again

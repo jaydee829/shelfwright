@@ -10,12 +10,14 @@ the words together: "City Watch #1 · Discworld #8".
 - **The number** as a person writes it: "8", "2.5", "1-3" for a set. None when the place is not known, and for
   a set of which only the first volume is known, because "#1" would say that it is book 1.
 - **The title** without the series label a Goodreads export writes into it ("Fourth Wing (The Empyrean, #1)"),
-  when the book is linked to every series the label names, at that number. It need not be one of the two
-  shown. Otherwise the title is shown as stored, label and all, and so is "Saga (Saga, #2)", whose first part
-  names another book (`title_match.without_series_label`, the app's one reading of a label).
+  when every part of the label was understood and the book is linked to every series it names, at that
+  number. The series need not be one of the two shown. Otherwise the title is shown as stored, label and all,
+  and so is a later volume titled as its series ("Saga (Saga, #2)", "Mistborn (Mistborn Trilogy, #2)"), whose
+  first part names another book.
+- **A fault with one book costs that book its line, never the page** (`read_books_on_screen`).
 
-Shown, never stored: `works.title` is not touched, and search reads the stored title (`series_says`). What
-the agents and the eval read is the stored title too: this is applied where an answer goes to the client.
+Shown, never stored: `works.title` is not touched, and search reads the stored title. What the agents and the
+eval read is the stored title too: this is applied where an answer goes to the client.
 
 Reads only, and about books alone: nothing here knows a reader, so the caller passes the books of rows it
 has already narrowed to one (ADR-048).
@@ -23,17 +25,26 @@ has already narrowed to one (ADR-048).
 
 from __future__ import annotations
 
+import logging
+import re
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import NamedTuple, TypedDict
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, Select, Text, cast, exists, func, select
+from sqlalchemy import ColumnElement, Exists, Select, Text, and_, cast, exists, func, literal, or_, select
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from agentic_librarian.db.models import Series, WorkSeries
-from agentic_librarian.pitches.title_match import fold_title, series_label_positions, without_series_label
-from agentic_librarian.series.names import SeriesLink, label_links, without_kind_word
+from agentic_librarian.pitches.title_match import (
+    fold_title,
+    series_label_is_all_read,
+    series_label_positions,
+    without_series_label,
+)
+from agentic_librarian.series.names import SeriesLink, label_links, series_key, without_kind_word
+
+logger = logging.getLogger(__name__)
 
 
 class SeriesOnScreen(TypedDict):
@@ -104,13 +115,33 @@ def _is_there(entry: SeriesLink, link: LinkRow) -> bool:
     )
 
 
+def _understood(title: str) -> list[SeriesLink] | None:
+    """The entries of the title's label; None when they do not hold all that it says."""
+    entries = label_links(title)
+    # `label_links` leaves out an entry it cannot compare, such as a second one for the same series, and the
+    # end of a range that runs backwards ("#3-1").
+    if not series_label_is_all_read(title) or len(entries) != len(series_label_positions(title)):
+        return None
+    if any("-" in entry.position_text and entry.position_end is None for entry in entries):
+        return None
+    return entries
+
+
+def _is_titled_as_its_series(bare: str, entry: SeriesLink) -> bool:
+    """Whether the title without its label is the series' own name, give or take a kind word, on a book that
+    is not the first volume: "Mistborn" of "Mistborn (Mistborn Trilogy, #2)". `without_series_label` knows
+    the case with the very same name; the book lookup shares it, so the kind word is seen through here."""
+    if entry.position == 1 and entry.position_end is None:
+        return False
+    return without_kind_word(series_key(bare)) == without_kind_word(entry.key)
+
+
 def _title(title: str, links: Sequence[LinkRow]) -> str:
     bare = without_series_label(title)
     if bare is None:
         return title
-    entries = label_links(title)
-    # `label_links` leaves out an entry it cannot compare, such as a second one for the same series.
-    if len(entries) != len(series_label_positions(title)):
+    entries = _understood(title)
+    if entries is None or any(_is_titled_as_its_series(bare, entry) for entry in entries):
         return title
     if not all(any(_is_there(entry, link) for link in links) for entry in entries):
         return title
@@ -155,6 +186,9 @@ def links_select(work_ids: Collection[UUID]) -> Select:
 def read_books_on_screen(session: Session, titles: Mapping[UUID, str]) -> dict[UUID, BookOnScreen]:
     """`book_on_screen` for any number of books with one statement; none for no books.
 
+    A book whose series cannot be worked out is shown as it is stored, with no series: titles come from
+    readers' files and the web, and one odd title must not take a reader's whole page away.
+
     Args:
         session: An open session. Nothing is written.
         titles: `{work id: title as stored}` of the books on the page.
@@ -168,21 +202,83 @@ def read_books_on_screen(session: Session, titles: Mapping[UUID, str]) -> dict[U
     for row in session.execute(links_select(titles)).all():
         link = LinkRow(*row)
         links[link.work_id].append(link)
-    return {work_id: book_on_screen(title, links[work_id]) for work_id, title in titles.items()}
+    shown = {}
+    for work_id, title in titles.items():
+        try:
+            shown[work_id] = book_on_screen(title, links[work_id])
+        except Exception as error:  # noqa: BLE001 - see the docstring
+            # Neither the title nor the error's text, which may hold it: what somebody reads is not for the log.
+            logger.error("the series of work %s could not be shown: %s", work_id, type(error).__name__)
+            shown[work_id] = BookOnScreen(title, [])
+    return shown
 
 
+# --- searching for a book by its series ---------------------------------------------------------------
+
+# What stands between two series of a line. In a search, pasted from the screen, it is no word.
+LINE_DOT = "·"
 # What a reader may write around a series and its number: "Iron Flame (The Empyrean, #2)".
 _LABEL_MARKS = "()[],;"
+_A_NUMBER = r"[0-9]+(?:\.[0-9]+)?"
+_PLACE = re.compile(rf"#({_A_NUMBER})(?:[-–]({_A_NUMBER}))?")
 
 
 def series_term(term: str) -> str:
-    """A word of a search as `series_says` compares it: without the punctuation of a series label."""
+    """A word of a search as a series is compared with it: without the punctuation of a series label."""
     return term.strip(_LABEL_MARKS)
 
 
+class PlaceSought(NamedTuple):
+    """A number of a series as a reader wrote it: "#2", "#2.5", or both ends of "#1-3"."""
+
+    first: str
+    last: str | None
+
+
+def place_sought(word: str) -> PlaceSought | None:
+    """`word` as a place in a series; None when it is not "#" and a number."""
+    found = _PLACE.fullmatch(word)
+    return PlaceSought(*found.groups()) if found else None
+
+
+def _series_of(work_id: InstrumentedAttribute[UUID]) -> Exists:
+    """The book is in a series; `.where()` says more about which. Any it is in, not only the two shown."""
+    return (
+        exists()
+        .where(WorkSeries.work_id == work_id)
+        .where(WorkSeries.series_id == Series.id)
+        .where(Series.not_a_series_at.is_(None))
+    )
+
+
+def series_at(work_id: InstrumentedAttribute[UUID], place: PlaceSought) -> ColumnElement[bool]:
+    """Whether the book is at this place of a series.
+
+    "#2" is volume 2, never 2.5 or 20, and also a set that holds volume 2 ("#1-3"): that is where the reader has
+    it. Of a place between two volumes ("#2.5") nothing says that a set holds it, unless the set begins or ends
+    there. "#1-3" is a set of just that range. A set whose last volume is not known is found by its first."""
+    # As written: `to_position` would round 2.504 to 2.5, which is another place.
+    first = Decimal(place.first)
+    if place.last is not None:
+        here = and_(WorkSeries.position == first, WorkSeries.position_end == Decimal(place.last))
+    elif first == first.to_integral_value():
+        held = literal(first).between(WorkSeries.position, WorkSeries.position_end)
+        here = or_(WorkSeries.position == first, held)
+    else:
+        here = or_(WorkSeries.position == first, WorkSeries.position_end == first)
+    return _series_of(work_id).where(here)
+
+
+def title_numbered(title: InstrumentedAttribute[str], place: PlaceSought) -> ColumnElement[bool]:
+    """Whether a stored title carries this number, whole: "#2" is not in "(Discworld, #20)"."""
+    number = re.escape(place.first) + (rf"\s*[-–]\s*{re.escape(place.last)}" if place.last else "")
+    return title.regexp_match(rf"#\s*{number}(?!\.?[0-9])")
+
+
 def series_says(work_id: InstrumentedAttribute[UUID], pattern: str) -> ColumnElement[bool]:
-    """Whether a series of the book, written as on the screen ("The Empyrean #2"), is LIKE `pattern`, ignoring
-    case. Any series it is in, not only the two shown.
+    """Whether a series of the book, written with its number ("The Empyrean #2"), is LIKE `pattern`, ignoring
+    case. That is how the screen writes it, with one exception: a set whose last volume is not known has the
+    number of its first here ("The Camel Club #1") and none on the screen.
 
     Args:
         work_id: The book, as a column of the statement this becomes a part of.
@@ -193,10 +289,4 @@ def series_says(work_id: InstrumentedAttribute[UUID], pattern: str) -> ColumnEle
         return cast(func.trim_scale(position), Text)
 
     volumes = " #" + number(WorkSeries.position) + func.coalesce("-" + number(WorkSeries.position_end), "")
-    return (
-        exists()
-        .where(WorkSeries.work_id == work_id)
-        .where(WorkSeries.series_id == Series.id)
-        .where(Series.not_a_series_at.is_(None))
-        .where((Series.name + func.coalesce(volumes, "")).ilike(pattern, escape="\\"))
-    )
+    return _series_of(work_id).where((Series.name + func.coalesce(volumes, "")).ilike(pattern, escape="\\"))

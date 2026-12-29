@@ -82,7 +82,7 @@ rating, two books read twice. Routes: `#/history` (the line above the books) and
 The stub keeps state and orders the books as the server does (`src/test/ratingShelf.ts`). Check that the
 stars do not move from one book to the next, also when a save fails: go through every book of `?ratings=many` and
 `?series=1` and compare the top of `.quick-panel .rate` (plus `scrollY`), at 360x640, 360x840, 360x841, 390x667, 390x844,
-768x1024, 1280x640 and 1280x800. The heights in `RateView.css` come from that; a card's own need is its height
+768x1024, 1280x640, 1280x720 and 1280x800. The heights in `RateView.css` come from that; a card's own need is its height
 with `min-height: 0`.
 
 **Chat** opens on a conversation whose two replies carry book rows in every state a reply can load
