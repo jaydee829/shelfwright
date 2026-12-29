@@ -9155,8 +9155,8 @@ Amends ADR-118 (what lifts the refusal, and its wording) and settles the open qu
 - **The refusal** is rewritten: "Only the volume is wrong, not the kind of book: add no new exclusion to your
   searches because of it, and keep those the reader asked for. Any books already presented stand. Present only a
   replacement: ...". Not "exclude nothing": the reader's own "no war books" has to stay in every later search. Other
-  sentences were cut for it: the usual one has 107 words, where it had 94. When the model says the reader asked and
-  the code finds neither title nor number, it is told to have the reader write the title; that one has 119, where it
+  sentences were cut for it: the usual one has 106 words, where it had 94. When the model says the reader asked and
+  the code finds neither title nor number, it is told to have the reader write the title; that one has 118, where it
   had 91.
 - **The tool's description** with the switch on says what lifts the refusal. With it off nothing changes. The
   `reader_asked` field and the Librarian's instruction are shared by both and speak of a book read lately, where
