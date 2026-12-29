@@ -12,6 +12,13 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-28 - GH #193: judge and label clean-up
+- **Status**: In review (branch `feat/193-judge-clean-up`). Nothing for readers changes, and no judge call was made.
+- **Description**: The preference queue and the judge question `customized` are gone; `stays_on_task` counts as checked
+  on seven answers; `justification_supported` has a second version that also sees the book's description (ADR-126).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/193
+- **Notes**: The owner labels about 13 conversations for the new version, after the comparison of slice 1 (#347).
+
 ### 2026-12-28 - GH #300: the refusal of later volumes can be measured (the eval's side of ADR-118)
 - **Status**: In review (branch `feat/300-measure-series-order`). The switch stays off in production. No run has
   been made or paid for; it needs a new catalog snapshot first, and the owner's go-ahead for both.
@@ -1333,6 +1340,15 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/300
 - **Notes**: In the same PR: `RatingsProvider` left a timer running after it was unmounted, which failed Frontend CI
   now and then with "window is not defined". Still to do in slice (c): bare titles for new works, the retitle.
+
+### 2026-12-29 - GH #300: stored titles without their series (slice (c), the last step)
+- **Status**: In review (branch `feat/300-bare-titles`). No migration, no switch. Production's titles are not changed
+  yet: that is the tool's apply, after the owner has read the list.
+- **Description**: New books are stored without the series label their links carry; `scripts/retitle_works.py` does it
+  for the books that are there, with a report, an apply and an undo; every reader of a label works without it (ADR-129).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/300
+- **Notes**: Local copy, 2026-12-29: 278 labels go, 22 titles lose a space, 8 labels stay for the owner, no two works
+  compete. `CHAT_SERIES_ORDER` is on in production since 2026-12-29. "Mistborn" stays (see issue 373).
 
 ### 2026-12-28 - GH #347: three ideas from the Analyst and a catalog search for each (slice 1 of the agents' design, first PR)
 - **Status**: In review (branch `feat/347-ideas`, PR #359). Nothing in the chat uses it.

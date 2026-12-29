@@ -291,6 +291,26 @@ def test_names_title_still_finds_a_named_book(texts, catalog, siblings):
     assert names_title(texts, catalog, siblings) is True
 
 
+@pytest.mark.parametrize(
+    ("text", "catalog", "series", "expected"),
+    [
+        # The catalog's title is bare; that "Mistborn" is a series is known from its links (ADR-129).
+        ("the next mistborn please", "Mistborn: The Final Empire", ["Mistborn"], False),
+        ("the next mistborn please", "Mistborn: The Final Empire", ["The Mistborn Saga"], False),
+        ("the next mistborn please", "Mistborn: The Final Empire", ["Mistborn Era 1", "mistborn"], False),
+        ("Mistborn: The Final Empire again", "Mistborn: The Final Empire", ["Mistborn"], True),
+        # Another series says nothing of the part before the colon, and a series is no reason to refuse a title.
+        ("can I have Wayfarers again", "Wayfarers: A Long Way Out", ["Galactic Commons"], True),
+        ("I'd like to re-read Red Rising", "Red Rising", ["Red Rising Saga"], True),
+        ("I loved Project Hail Mary", "Project Hail Mary: A Novel", ["Project Hail Mary"], True),
+        # Without the series, the part before the colon counts as a title: why they are asked for.
+        ("the next mistborn please", "Mistborn: The Final Empire", [], True),
+    ],
+)
+def test_names_title_knows_a_series_name_from_the_books_links(text, catalog, series, expected):
+    assert names_title([text], catalog, (), series) is expected
+
+
 def test_names_title_residual_the_article_and_word_in_ordinary_prose():
     """A named limit (ADR-100): the article rule needs "the road" written, and ordinary
     prose can contain exactly that ("on the road trip"). Words alone cannot tell them apart."""

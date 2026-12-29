@@ -508,3 +508,16 @@ def test_only_the_calling_readers_reads_count_on_every_matching_work(db, tools):
         1,
     )
     assert nobody == UNREAD
+
+
+def test_a_title_with_a_zero_width_space_inside_a_word_asked_twice_is_one_work(db, engine, catalog):
+    """The book is stored without the character (ADR-129); the second request must find it."""
+    first_id, created = two_phase.enrich_fast("Glass​house Nights", AUTHOR, "ebook")
+    after_first = _state(engine)
+
+    assert created is True
+    assert [title for _id, title, *_rest in after_first["works"]] == ["Glasshouse Nights"]
+    assert two_phase.enrich_fast("Glass​house Nights", AUTHOR, "ebook") == (first_id, False)
+    assert two_phase.enrich_fast("Glasshouse Nights", AUTHOR, "ebook") == (first_id, False)
+    assert len(catalog.asked) == 1
+    assert _state(engine) == after_first

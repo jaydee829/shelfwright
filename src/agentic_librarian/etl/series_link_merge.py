@@ -53,6 +53,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from agentic_librarian.series import service
@@ -256,6 +257,20 @@ def catalog_series(session: Session) -> dict[UUID, dict[UUID, tuple[str, LinkPla
         work_id: {series_id: (names.get(series_id, "?"), place) for series_id, place in held.items()}
         for work_id, held in links.items()
     }
+
+
+def series_keys(session: Session, series_ids: Iterable[UUID]) -> dict[UUID, tuple[str, ...]]:
+    """READ ONLY. Every folded name of each series, its key first; empty before the series tables exist. The columns
+    are those of migration e1f2a3b4c5d6, so a schema from before the owner's rulings is read too."""
+    ids = sorted(set(series_ids), key=str)
+    if not ids or not has_series_tables(session):
+        return {}
+    rows = session.execute(
+        select(service.SERIES.c.id, service.SERIES.c.match_key, service.SERIES.c.alias_keys).where(
+            service.SERIES.c.id.in_(ids)
+        )
+    ).all()
+    return {series_id: (key, *(aliases or ())) for series_id, key, aliases in rows}
 
 
 def position_conflicts(series_by_work: SeriesByWork, work_ids: Sequence[UUID]) -> list[str]:

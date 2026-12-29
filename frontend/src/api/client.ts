@@ -384,15 +384,22 @@ async function postToRead<T>(path: string, what: string, body?: unknown): Promis
   return res.json() as Promise<T>
 }
 
+/** What adding or saving a book answers: the entry, and whether this request put it on the
+ *  list. `created` is false when the book was already there, saved perhaps in another tab, so
+ *  an Undo of this save must not remove it (#309). */
+export interface SavedToReadEntry extends ToReadEntry {
+  created: boolean
+}
+
 /** Add a book the reader chose. Saving one that is already on the list returns that entry. */
-export function addToRead(book: { work_id: string } | { title: string; author: string }): Promise<ToReadEntry> {
-  return postToRead<ToReadEntry>('/to-read', 'add to read', book)
+export function addToRead(book: { work_id: string } | { title: string; author: string }): Promise<SavedToReadEntry> {
+  return postToRead<SavedToReadEntry>('/to-read', 'add to read', book)
 }
 
 /** Save a book from its chat row (GH #163). The entry is linked to the pitch; saving a book
  *  that is already on the list returns that entry. Costs no chat turn. */
-export function saveToReadByPitch(pitchId: string): Promise<ToReadEntry> {
-  return postToRead<ToReadEntry>('/to-read', 'save', { pitch_id: pitchId })
+export function saveToReadByPitch(pitchId: string): Promise<SavedToReadEntry> {
+  return postToRead<SavedToReadEntry>('/to-read', 'save', { pitch_id: pitchId })
 }
 
 export interface PitchVerdict {

@@ -56,6 +56,7 @@ from agentic_librarian.db.models import (
     edition_narrators,
 )
 from agentic_librarian.db.session import DatabaseManager
+from agentic_librarian.series.stored_title import series_names
 from agentic_librarian.style_vocab import pipeline, service, settings
 from agentic_librarian.style_vocab.pipeline import (
     Deadline,
@@ -151,10 +152,13 @@ def unscouted_subjects(session, work_id: UUID) -> list[Subject]:
         ):
             narrators_by_edition[edition_id].append((narrator_id, name))
 
-    subjects = [Subject(Entity.WORK, work_id, title=title, authors=author_names)]
+    series = tuple(series_names(session, work_id))
+    subjects = [Subject(Entity.WORK, work_id, title=title, authors=author_names, series=series)]
     for edition_id, narrators in narrators_by_edition.items():
         names = tuple(name for _id, name in narrators)
-        subjects.append(Subject(Entity.EDITION, edition_id, title=title, authors=author_names, narrators=names))
+        subjects.append(
+            Subject(Entity.EDITION, edition_id, title=title, authors=author_names, narrators=names, series=series)
+        )
     subjects.extend(Subject(Entity.AUTHOR, row.id, name=row.name) for row in authors)
     seen: set[UUID] = set()
     for narrators in narrators_by_edition.values():

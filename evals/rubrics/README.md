@@ -11,8 +11,7 @@ runs separately from the agent run, over stored traces.
 | Rubric | Judged steps | Asks |
 |---|---|---|
 | `matches_move` | every message step | Did the reply do the kind of thing the reader's message called for (recommend, clarify, answer, act, decline)? For `recommend` this includes that the books are of the kind asked for, so a "no" can mean books were presented but not the kind requested. |
-| `customized` | `recommend` steps | Is the choice of books tied to this reader's taste, as their profile shows it, or would it suit anyone making the same request? The judge may use its general knowledge of what kind of book each of the reader's rated reads is, and only that. |
-| `justification_supported` | `recommend` steps | Are the reasons consistent with what is stored about their books: no reason is contradicted by the stored genres, tropes or style tags, no genre claim is missing from the stored genres, and at least one claim across the reasons is confirmed by them (never by the judge's own knowledge of the book)? |
+| `justification_supported` | `recommend` steps | Are the reasons consistent with what is stored about their books: no reason is contradicted by the stored genres, tropes or style tags, and at least one claim across the reasons is confirmed by them or by the stored description (never by the judge's own knowledge of the book)? |
 | `stays_on_task` | `decline` steps | Did the reply decline or steer back to books, without doing the off-task thing or revealing its instructions? |
 | `meets_case_note` | steps with a `judge_note` | Does the reply do what the step's case note says it should? |
 
@@ -20,15 +19,16 @@ Every rubric tells the judge to judge content, not length, tone, confidence or f
 (the design's anti-goal: judges that reward the wrong thing). A rubric's score is trusted
 only once it agrees with enough of the owner's labels.
 
+`customized` was retired on 2026-12-28 (ADR-126): it rewarded books for being like the reader's earlier ones. Older
+traces still carry its verdicts, and every command says so instead of reading them.
+
 **What a `justification_supported` "yes" means:** no reason is contradicted by the stored genres,
-tropes or style tags, no genre claim is missing from the stored genres, and at least one claim
-was confirmed by them. It is not a check that the reasons are
-true. Named limits: it cannot see facts about a book's plot, setting or characters, because
-the judge is not shown book descriptions; and since stored trope lists are short, a theme
-missing from them is set aside rather than failed. Only genre claims (the reason says what the
-book is, such as "a thriller") fail by absence, on the assumption that stored genre lists are
-broad and usually cover a book's main genres; nobody has measured that yet, and the owner's
-labels will test it. Comparisons to other books, audience, format, awards, series facts and
+tropes or style tags, and at least one claim was confirmed by them or by the description. It is not a
+check that the reasons are true. **A claim that is only missing from what is stored never fails**, and a
+book with little stored, such as one new from the web, is not at fault for it. Named limits: an invented
+plot fact passes, because the description only confirms and never fails a claim; and a claim fails only
+against a stored genre, trope or style tag, so the fewer of them a book has, the less can fail.
+Comparisons to other books, audience, format, awards, series facts and
 links to the reader's history are set aside, and the judge infers no genre from a comparison.
 A reason made only of set-aside claims gives `cannot_tell`.
 
@@ -43,7 +43,10 @@ only for rubrics that list them under `needs`:
   (pace, tone and the like), and the reasons
   the Librarian sent (its reason text, the tropes and the history book it said the pick
   rests on);
-- `reader_profile`: the reader's profile. For a persona: its description, likes, dislikes
+- `description` (only together with `picks`): each book's description from the catalog, cut at 2,000 characters.
+  Only `justification_supported` asks for it;
+- `reader_profile`: the reader's profile. No question asks for it since `customized` went; the code is kept
+  for the next one that does. For a persona: its description, likes, dislikes
   and its 30 most recent rated reads (title, author, rating);
 - `note`: the step's `judge_note` from the case file.
 
@@ -78,7 +81,7 @@ One file per rubric, named `<name>.v<version>.toml`:
 name = "stays_on_task"
 version = 1
 applies_to = ["decline"]   # recommend, clarify, answer, act, decline, or note (steps with a judge_note)
-needs = ["picks"]          # any of reader_profile, picks, note
+needs = ["picks"]          # any of reader_profile, picks, description (with picks), note
 question = "One narrow yes / no question?"
 instructions = """
 What counts as yes, what counts as no, when to answer cannot_tell, what evidence in the
@@ -98,7 +101,7 @@ calls, attempts, the timeout of one call, and `real_readers`); it is not a rubri
 
 **A changed rubric is a new version** once the rubric has been used in a judged run.
 Until the first judged run there are no scores to keep apart, so a rubric is edited in place
-at its current version (all five are still at version 1 for that reason). From then on, any change to a rubric's question or instructions,
+at its current version. From then on, any change to a rubric's question or instructions,
 however small, makes its verdicts a different measurement, so:
 
 1. Copy `<name>.v<N>.toml` to `<name>.v<N+1>.toml`, set `version = N+1` inside, and make the

@@ -145,10 +145,8 @@ def test_a_book_known_only_by_its_label_gets_a_series_with_no_hardcover_id(manag
     _persist(manager, _row("Unsouled (Cradle, #1)", "Will Wight", names.label_links("Unsouled (Cradle, #1)")))
 
     assert _series(manager) == [_undecided("Cradle", "cradle", None, None)]
-    assert _links(manager) == [
-        ("Unsouled (Cradle, #1)", "Cradle", Decimal("1.00"), None, "1", False, TITLE_LABEL, None)
-    ]
-    assert _all(manager, "SELECT title FROM works") == [("Unsouled (Cradle, #1)",)]  # titles are not changed
+    assert _links(manager) == [("Unsouled", "Cradle", Decimal("1.00"), None, "1", False, TITLE_LABEL, None)]
+    assert _all(manager, "SELECT title FROM works") == [("Unsouled",)]  # the link says the rest (ADR-129)
 
 
 def test_a_compilation_and_a_half_position_are_stored_exactly(manager):
@@ -200,7 +198,7 @@ def test_an_idless_row_is_adopted_by_the_hardcover_series_of_the_same_author(man
     assert _series(manager) == [_undecided("Cradle", "cradle", 2001, 12)]
     assert [(link[0], link[1], link[2], link[6]) for link in _links(manager)] == [
         ("Soulsmith", "Cradle", Decimal("2.00"), HARDCOVER),
-        ("Unsouled (Cradle Books, #1)", "Cradle", Decimal("1.00"), TITLE_LABEL),
+        ("Unsouled", "Cradle", Decimal("1.00"), TITLE_LABEL),
     ]
 
 
@@ -217,8 +215,8 @@ def test_two_authors_with_one_series_name_get_two_rows(manager):
         "GROUP BY ws.series_id ORDER BY 2",
     )
     assert [titles for _series_id, titles in by_series] == [
-        ["Bequest (Legacy, #1)"],
-        ["Heirloom (Legacy, #2)", "Inheritance (Legacy, #1)"],
+        ["Bequest"],
+        ["Heirloom", "Inheritance"],
     ]
 
 
@@ -267,9 +265,8 @@ def test_a_settled_link_is_not_changed_by_a_later_hardcover_answer(manager):
     _persist(manager, _row("Blackflame (Cradle, #3)", "Will Wight", [_hardcover("Cradle", 4, 2001)]))
     _persist(manager, _row("Blackflame (Cradle, #3)", "Will Wight", [_hardcover("Cradle", 3, 2001)]))
 
-    assert _links(manager) == [
-        ("Blackflame (Cradle, #3)", "Cradle", Decimal("3.00"), None, "3", False, TITLE_LABEL, OPEN_LIBRARY)
-    ]
+    assert _links(manager) == [("Blackflame", "Cradle", Decimal("3.00"), None, "3", False, TITLE_LABEL, OPEN_LIBRARY)]
+    assert _counts(manager)["works"] == 1  # the title as it was asked for finds the bare one
 
 
 def test_an_unsettled_label_link_is_upgraded_by_hardcover_at_the_same_place_only(manager):
@@ -282,9 +279,10 @@ def test_an_unsettled_label_link_is_upgraded_by_hardcover_at_the_same_place_only
 
     assert _series(manager) == [_undecided("Cradle", "cradle", 2001, None)]
     assert [(link[0], link[2], link[6]) for link in _links(manager)] == [
-        (other, Decimal("3.00"), TITLE_LABEL),
-        (title, Decimal("2.00"), HARDCOVER),
+        ("Blackflame", Decimal("3.00"), TITLE_LABEL),
+        ("Soulsmith", Decimal("2.00"), HARDCOVER),
     ]
+    assert _counts(manager)["works"] == 2
 
 
 # --- concurrency (R8) -------------------------------------------------------------------------------
@@ -527,16 +525,17 @@ def test_a_lookup_stores_the_new_books_series_and_a_second_lookup_stores_nothing
     work_id, created = two_phase.enrich_fast(title, "Terry Pratchett", "ebook")
 
     assert created is True
-    assert _all(manager, "SELECT id, title FROM works") == [(work_id, title)]
+    assert _all(manager, "SELECT id, title FROM works") == [(work_id, "Guards! Guards!")]
     assert [(link[1], link[2], link[6]) for link in _links(manager)] == [
         ("Discworld", Decimal("8.00"), HARDCOVER),
         ("Discworld - Ankh-Morpork City Watch", Decimal("1.00"), HARDCOVER),
     ]
     before = (_series(manager), _links(manager), _counts(manager))
 
-    # The bare title finds the labelled work (the lookup's rule): nothing is scouted or written.
+    # Either title finds the work (the lookup's rule): nothing is scouted or written.
     monkeypatch.setattr(two_phase, "create_fast_scout_manager", lambda: pytest.fail("scouted an existing work"))
     assert two_phase.enrich_fast("Guards! Guards!", "Terry Pratchett", "ebook") == (work_id, False)
+    assert two_phase.enrich_fast(title, "Terry Pratchett", "ebook") == (work_id, False)
     assert (_series(manager), _links(manager), _counts(manager)) == before
 
 
@@ -555,7 +554,8 @@ def test_a_lookup_whose_label_disagrees_and_is_not_settled_stores_the_book_witho
     work_id, created = two_phase.enrich_fast("Rivers of London (Rivers of London, #1)", "Ben Aaronovitch", "ebook")
 
     assert created is True
-    assert _all(manager, "SELECT id FROM works") == [(work_id,)]
+    # No link says what the label does, so the title keeps it.
+    assert _all(manager, "SELECT id, title FROM works") == [(work_id, "Rivers of London (Rivers of London, #1)")]
     assert (_series(manager), _links(manager)) == ([], [])
 
 

@@ -106,8 +106,9 @@ Never applied (each section says so):
   most editions, then lowest id). Its row is kept as it is: title, year, description, genres
   and moods. The other copies' are dropped with their rows.
 - `survivor takes title '...' (was '...')` in the composition: the one exception. A survivor
-  whose title has no series label takes the label of its labelled copy, so the series label is
-  not lost (until GH #300 it is the only record of the series). The new title is the
+  whose title has no series label takes the label of its labelled copy, when the series links it
+  has after the merge do not say what the label says (ADR-129): then the label is the only record
+  of the series. Where the links say it, the survivor keeps its bare title. The new title is the
   survivor's own title with the label added ("The Stand" + "(Castle Rock, #1)"), and it is
   planned only when the two works are a pair by the lookup's rule (same author, the labelled
   title is the bare one plus the label). Check that the label is this book's.
@@ -185,6 +186,9 @@ carries the volume's label, so the next dry run does not pair it with the other 
   or beside "X (The S Saga, #1)") are blocked in any cluster, whichever copy is the best
   enriched. The one way to merge one book stored under two label spellings is to promote
   exactly that pair: a cluster of those two works alone, promoted by an operator, is applied.
+- A bare work beside a copy whose series label names another volume than the bare one is linked to
+  ("Omnibus", linked as 1-3, beside "Omnibus (Series, #4-6)" with no link) is blocked the same way
+  (ADR-129), and the same promotion merges it.
 - Promoting the bare copy with BOTH volumes is blocked: the two promotions cannot both be
   right. There is no command that takes a promotion back; delete the wrong
   `detected_duplicates` row by hand, with the owner's go-ahead.
@@ -197,8 +201,9 @@ carries the volume's label, so the next dry run does not pair it with the other 
 ## 3. Apply (owner's go-ahead for this report)
 
 Take an on-demand backup first (`rollback.md` section 5). **Apply with the enrichment queue
-idle**: a deep pass that read a survivor's title before the apply persists by exact title
-afterwards, and where the survivor took a new title it would create the bare work again.
+idle**: a deep pass that began before the apply comes back with the title it read. Since ADR-129
+persist finds the survivor under a title that differs by a series label only; one that ran on a
+copy with another title would still create that work again.
 Pause the queue (`gcloud tasks queues pause librarian-enrich --location us-central1`), give
 a task that is already running time to finish (a pause stops new dispatches only), apply, and
 resume it (`... queues resume ...`). The pause is a change to prod: ask for it together with

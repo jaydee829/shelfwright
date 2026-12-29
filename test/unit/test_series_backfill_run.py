@@ -946,7 +946,7 @@ def test_a_kept_answer_is_used_only_for_the_question_it_answered(tmp_path):
     checkpoint.add_hardcover(uid(1), work, answer)
     checkpoint.add_open_library(uid(1), work, sb.OpenLibraryAnswer(sb.NO_RECORD, asked_author="Will Wight"))
 
-    retitled = sb.WorkRow("Unsouled", work.authors)
+    retitled = sb.WorkRow("Soulsmith", work.authors)
     recredited = sb.WorkRow(work.title, ("Will Wight", "A New Credit"))
     assert checkpoint.hardcover(uid(1), retitled) is None
     assert checkpoint.hardcover(uid(1), recredited) is None
@@ -955,6 +955,31 @@ def test_a_kept_answer_is_used_only_for_the_question_it_answered(tmp_path):
     assert checkpoint.open_library(uid(1), work, other_credit) is None
     assert checkpoint.open_library_as_kept(uid(1), work, other_credit) is None
     assert checkpoint.open_library(uid(1), retitled, answer) is None
+
+
+def test_a_kept_answer_outlives_the_series_label_of_the_title_it_was_asked_for(tmp_path):
+    """The retitle (ADR-129) changes a quarter of the catalog's titles. Every source is searched without the
+    label, so each answer is still the answer: asked again, they would cost 40 minutes of requests."""
+    checkpoint = sb.Checkpoint.open(str(tmp_path / "answers.jsonl"), DATABASE)
+    authors = ("Will Wight",)
+    answer = _found(_link(2001, "Cradle", 1), author="Will Wight")
+    second = sb.OpenLibraryAnswer(sb.NO_RECORD, asked_author="Will Wight")
+
+    def kept(asked: str, now: str) -> bool:
+        checkpoint.add_hardcover(uid(1), sb.WorkRow(asked, authors), answer)
+        checkpoint.add_open_library(uid(1), sb.WorkRow(asked, authors), second)
+        work = sb.WorkRow(now, authors)
+        found = checkpoint.hardcover(uid(1), work)
+        assert (found is None) == (checkpoint.open_library(uid(1), work, answer) is None)
+        return found == answer
+
+    assert kept("Unsouled  (Cradle, #1)", "Unsouled")
+    assert kept("Un\u2122souled (Cradle, #1)", "Un\u2122souled")  # the label is read from a form with "TM"
+    assert kept("Unsouled ", "Unsouled")
+    assert not kept("Unsouled", "Unsouled (Cradle, #1)")  # a label nobody has asked about
+    assert not kept("Unsouled (Cradle, #1)", "Unsouled (Cradle, #2)")
+    assert not kept("Mistborn (Mistborn, #1)", "The Final Empire")  # another title is another question
+    assert not kept("Saga (Saga, #2)", "Saga")
 
 
 def test_a_failure_is_kept_for_the_record_and_never_as_the_answer(tmp_path):
@@ -1065,7 +1090,7 @@ def test_a_rehearsals_answers_are_used_for_another_database_only_when_the_operat
     assert carried.database == "localhost:5432/rehearsal"
     assert carried.hardcover(uid(1), WORKS[uid(1)]) == answer
     # Still only for the same work under the same title and credits.
-    assert carried.hardcover(uid(1), sb.WorkRow("Unsouled", ("Will Wight",))) is None
+    assert carried.hardcover(uid(1), sb.WorkRow("Soulsmith", ("Will Wight",))) is None
     assert carried.hardcover(uid(2), WORKS[uid(1)]) is None
 
 

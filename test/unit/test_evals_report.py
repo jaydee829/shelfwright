@@ -771,6 +771,7 @@ def test_one_trace_through_case_result_keeps_each_source_in_its_own_place() -> N
     assert result.scores == {"pick_count": True, "judge.cur": False, "judge.err": None}
     assert result.errors == {"judge.err"}  # the earlier error on judge.cur is not an error: a verdict counts
     assert result.uncounted_judges == {"judge.old"}
+    assert result.judge_versions == {"judge.cur": 2}  # of the verdicts that count, and of no error
     assert result.labels == {"judge.cur": True, "pick_count": False}
     assert result.rationales == {"pick_count": "code says", "judge.cur": "judge says", "judge.err": ""}
     assert result.trace_id == "tr-1"

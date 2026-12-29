@@ -22,7 +22,8 @@ from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.etl import series_backfill as sb
 from agentic_librarian.etl.merge_repair import PlanError, ReportError
-from agentic_librarian.series import compare, service
+from agentic_librarian.series import compare, names, service, stored_title
+from agentic_librarian.series.display import LinkRow
 from agentic_librarian.series.names import HARDCOVER, OPEN_LIBRARY, OPERATOR, TITLE_LABEL
 from agentic_librarian.series.service import SeriesRow
 
@@ -1247,12 +1248,156 @@ def test_subjects_the_vote_wants_and_did_not_get_leave_the_dispute_open():
 
 
 def test_open_library_is_wanted_only_for_a_work_whose_label_disagrees():
-    assert sb.is_disputed(UNSOULED_AS_3, found(raw(*CRADLE, 4))) is True
-    assert sb.is_disputed("Unsouled (Cradle, #1)", found(raw(*CRADLE, 1))) is False
-    assert sb.is_disputed("Unsouled", found(raw(*CRADLE, 4))) is False
+    as_3 = names.label_links(UNSOULED_AS_3)
+    assert sb.is_disputed(as_3, found(raw(*CRADLE, 4))) is True
+    assert sb.is_disputed(names.label_links("Unsouled (Cradle, #1)"), found(raw(*CRADLE, 1))) is False
+    assert sb.is_disputed(names.label_links("Unsouled"), found(raw(*CRADLE, 4))) is False
     # No Hardcover links: nothing to disagree with (the label is used alone).
-    assert sb.is_disputed(UNSOULED_AS_3, found()) is False
-    assert sb.is_disputed(UNSOULED_AS_3, not_found()) is False
+    assert sb.is_disputed(as_3, found()) is False
+    assert sb.is_disputed(as_3, not_found()) is False
+
+
+# --- a title that has lost its label since (ADR-129) ------------------------------------------------------
+
+
+def _bare(result: sb.Catalog) -> tuple[sb.Catalog, set[str]]:
+    """The catalog as the retitle leaves it, and the works it changed: by the rule every title is changed by."""
+    works, changed = dict(result.works), set()
+    for work_id, work in result.works.items():
+        links = [
+            LinkRow(UUID(work_id), row.id, row.name, row.match_key, row.alias_keys, None, *link.place)
+            for link in result.links.get(work_id, ())
+            for row in [result.rows[link.series_id]]
+            if not row.not_a_series
+        ]
+        if (bare := stored_title.bare_title(work.title, links)) is not None:
+            works[work_id] = replace(work, title=bare)
+            changed.add(work_id)
+    return sb.Catalog(works, result.series, result.links), changed
+
+
+def _asked_now(inputs: sb.PlanInputs, now: sb.Catalog) -> sb.PlanInputs:
+    return replace(inputs, answers=tuple(replace(a, title=now.works[a.work_id].title) for a in inputs.answers))
+
+
+def _says(plan: sb.Plan) -> dict:
+    """All that a plan decides and lists, less the wording of titles and series names."""
+    lists = ("no_two_agree", "label_outvoted", "not_settled", "stored_link_differs", "hardcover_not_found",
+             "label_between_series", "suppressed_by_correction", "held_back_not_a_series")  # fmt: skip
+    return {
+        "operations": plan.operations(),
+        "classes": plan.by_class,
+        "measures": plan.measures,
+        "id_less_links": plan.id_less_links,
+        "disputes": sorted((d["work_id"], d["kind"], d["outcome"]) for d in plan.sections["disputes"]),
+        "lists": {name: sorted(str(entry["work_id"]) for entry in plan.report_only[name]) for name in lists},
+        "before_a_full_run": sb.before_a_full_run(plan),
+    }
+
+
+def _rule_on_open_disputes(plan: sb.Plan) -> tuple[sb.Ruling, ...]:
+    """The owner takes the label's word wherever no two sources agreed, as he did in December 2026."""
+    rulings = []
+    for dispute in plan.report_only["no_two_agree"] + plan.report_only["not_settled"]:
+        label = dispute["label"]
+        place = label["position"] + (f"-{label['position_end']}" if label["position_end"] else "")
+        rulings.append(sb.Ruling(sb.LINK_RULING, "-", dispute["work_id"], place, label["series"]))
+    return tuple({(r.work_id, names.series_key(r.name)): r for r in rulings}.values())
+
+
+@pytest.mark.parametrize("seed", range(80))
+def test_a_dry_run_plans_the_same_before_and_after_the_retitle(seed):
+    works, inputs = _random_catalog(seed)
+    first = sb.plan_backfill(catalog(works), inputs)
+    ruled = sb.plan_backfill(first.after, replace(inputs, rulings=_rule_on_open_disputes(first)))
+    stored_now = ruled.after
+
+    before = sb.plan_backfill(stored_now, inputs)
+    bare, _changed = _bare(stored_now)
+    after = sb.plan_backfill(bare, _asked_now(inputs, bare))
+
+    assert before.operations() == []
+    assert _says(after) == _says(before)
+    assert after.after.links == stored_now.links
+
+
+def test_the_random_catalogs_retitle_every_kind_of_link():
+    """The test above is about nothing unless labels go that the owner, a vote and the label alone decided."""
+    sources = set()
+    for seed in range(80):
+        works, inputs = _random_catalog(seed)
+        first = sb.plan_backfill(catalog(works), inputs)
+        now = sb.plan_backfill(first.after, replace(inputs, rulings=_rule_on_open_disputes(first))).after
+        for work_id in _bare(now)[1]:
+            sources |= {(link.source, link.agreed_with) for link in now.links[work_id]}
+    assert {(HARDCOVER, None), (TITLE_LABEL, None), (TITLE_LABEL, OPEN_LIBRARY), (OPERATOR, None)} <= sources
+
+
+def test_a_book_the_owner_ruled_on_gets_no_link_of_hardcovers_because_its_label_is_gone():
+    """The label said The Fallen #4, Hardcover another series, and no two agreed: nothing of Hardcover's was
+    stored, and the owner took the label's word. Bare, the book looked undisputed."""
+    fallen = uid(60)
+    series, links = [row(fallen, "The Fallen", "fallen", 10765)], {uid(1): (stored(fallen, 4, source=OPERATOR),)}
+    hardcover = found(raw(7001, "Mafia Queens", 2), raw(7002, "Mafia Universe", 9), author=WIGHT)
+    second = open_library(editions=[], subjects=())
+
+    plans = [
+        plan_for({uid(1): sb.WorkRow(title, (WIGHT,))}, {uid(1): (hardcover, second)}, series=series, links=links)
+        for title in ("When She Loves (The Fallen, #4)", "When She Loves")
+    ]
+
+    for plan in plans:
+        assert plan.operations() == []
+        assert plan.after.links == links
+        assert [entry["work_id"] for entry in plan.report_only["no_two_agree"]] == [uid(1)]
+    assert _says(plans[0]) == _says(plans[1])
+
+
+def test_a_series_the_owner_named_is_known_by_its_old_name_when_the_label_is_read_back():
+    """The row's key is the owner's name; Hardcover's is an alias since. That is no dispute."""
+    era = uid(60)
+    series = [row(era, "Mistborn Era 2", "mistborn era 2", 5001, ["wax and wayne"])]
+    hardcover = found(raw(5001, "Wax & Wayne", 1), raw(5002, "The Cosmere", 8))
+    works = {uid(1): sb.WorkRow("The Alloy of Law", (WIGHT,))}
+    links = {uid(1): (stored(era, 1, source=OPERATOR),)}
+
+    plan = plan_for(works, {uid(1): hardcover}, series=series, links=links)
+
+    assert plan.sections["disputes"] == []
+    assert [token[0] for token in plan.operations()] == ["create_series", "link"]  # The Cosmere
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        pytest.param(stored(uid(60), 3), id="Hardcover's own word"),
+        pytest.param(stored(uid(60), None, source=OPERATOR), id="in the series, place unknown"),
+    ],
+)
+def test_a_link_that_never_was_a_labels_word_is_not_read_as_one(link):
+    now = catalog(
+        {uid(1): sb.WorkRow("Blackflame", (WIGHT,))}, [row(uid(60), "Cradle", "cradle", 2001)], {uid(1): (link,)}
+    )
+    assert sb.label_of(now, uid(1), None) == []
+
+
+def test_a_label_the_title_still_has_goes_before_what_the_links_say():
+    now = catalog(
+        {uid(1): sb.WorkRow("Beneath (Conform, #0)", (WIGHT,))},
+        [row(uid(60), "Conform", "conform", 226055)],
+        {uid(1): (stored(uid(60), "0.5", source=OPERATOR),)},
+    )
+    assert [entry.position for entry in sb.label_of(now, uid(1), None)] == [Decimal(0)]
+
+
+def test_a_ruling_of_the_same_run_is_not_yet_the_labels_word():
+    """A book that never had a label, ruled into a series and linked by Hardcover to another in one run: the
+    ruling adds a link and takes none away, as before."""
+    works = {uid(1): sb.WorkRow("Oath of Ash", (WIGHT,))}
+    ruling = sb.Ruling(sb.LINK_RULING, "-", uid(1), "1", "Ember Vow")
+    recorded = (answer(uid(1), works[uid(1)], found(raw(7001, "Ash Cycle", 4))),)
+    plan = sb.plan_backfill(catalog(works), sb.PlanInputs(recorded, rulings=(ruling,)))
+    assert len(plan.after.links[uid(1)]) == 2
 
 
 # --- what is already stored -----------------------------------------------------------------------------

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
 from agentic_librarian.core.publication_dates import plausible_edition_date, plausible_publication_year
+from agentic_librarian.core.titles import without_invisible
 from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create, insert_or_requery
 from agentic_librarian.db.models import (
@@ -445,11 +446,66 @@ def _store_series_links(session: Session, work: Work, row: dict) -> None:
         logger.exception("series links not stored for work %s; the rest of the book is kept", work.id)
 
 
+def stored_form(title: str) -> str:
+    """The title a new work is stored under: as written, less what cannot be seen (`core.titles`, ADR-129)."""
+    return without_invisible(title)
+
+
+def _store_bare_title(session: Session, work: Work, row: dict) -> None:
+    """Drop the series label from a new work's title when the links just stored carry it (GH #300, ADR-129;
+    `series.stored_title.shorten_new_title`). In a SAVEPOINT of its own, like the links, and nothing it raises
+    fails the add: the book then keeps its title as written, which every reader of a title understands, and the
+    retitle tool finds it (etl/retitle.py). An `SAWarning` is raised, as in `_store_series_links`."""
+    links = row.get("work_series")
+    if not isinstance(links, list | tuple) or not links:
+        return
+    # Imported here: it imports title_match, which imports two_phase, which imports this module.
+    from agentic_librarian.series.stored_title import shorten_new_title
+
+    try:
+        with session.begin_nested():
+            shorten_new_title(session, work)
+    except SAWarning:
+        raise
+    except Exception:  # noqa: BLE001 - see the docstring
+        logger.exception("work %s is stored with its title as written; the book is kept", work.id)
+
+
+def _find_work(session: Session, row: dict) -> Work | None:
+    """The stored work a row is about: the one with exactly its title and its first author, else the one the
+    catalog lookup takes for it (`two_phase.find_existing_work`).
+
+    The exact match alone is not enough since a stored title can lose its series label (ADR-129): a history
+    file that is loaded again still has "Fourth Wing (The Empyrean, #1)", and a deep pass that was reading while
+    the title was changed comes back with the old one. Each would make the book a second time. For a new book
+    of the fast pass the lookup answers what it answered a moment ago, under the book's lock."""
+    author = row.get("Author_1") or row.get("Author")
+    # no_autoflush guards this query against autoflushing other pending session state (e.g. an Author added
+    # earlier in this same call for a prior row in a batch import) mid-lookup.
+    with session.no_autoflush:
+        work = (
+            session.query(Work)
+            .join(WorkContributor)
+            .join(Author)
+            .filter(Work.title == row["Title"])
+            .filter(Author.name == author)
+            .first()
+        )
+        if work is not None or not isinstance(author, str):
+            return work
+        # Imported here: two_phase imports this module.
+        from agentic_librarian.enrichment import two_phase
+
+        work_id = two_phase.find_existing_work(session, row["Title"], author)
+        return None if work_id is None else session.get(Work, work_id)
+
+
 def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManager) -> Work | None:
     """Create/Update the Work graph for one enriched row. Returns the Work, or None if the
     row has no contributors. Does NOT commit — the caller controls the transaction.
 
-    A row that carries `work_series` also gets its series links stored (`_store_series_links`).
+    A row that carries `work_series` also gets its series links stored (`_store_series_links`), and
+    a work it creates then loses the series label those links carry (`_store_bare_title`).
 
     Style keys a row may still carry from before GH #72 (``author_style``, ``work_style``,
     ``narrator_styles``) are ignored: the legacy style tables are archived, and style now
@@ -477,18 +533,8 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
 
     # 2. Work lookup. Moved above contributor materialization (#96) so the existing-work branch
     # can merge desired contributors instead of relying on WorkContributor objects built before we
-    # know whether this is a new or existing work. no_autoflush guards this query against
-    # autoflushing other pending session state (e.g. an Author added earlier in this same call for
-    # a prior row in a batch import) mid-lookup.
-    with session.no_autoflush:
-        work = (
-            session.query(Work)
-            .join(WorkContributor)
-            .join(Author)
-            .filter(Work.title == row["Title"])
-            .filter(Author.name == (row.get("Author_1") or row.get("Author")))
-            .first()
-        )
+    # know whether this is a new or existing work.
+    work = _find_work(session, row)
 
     # Resolve/Create Authors and collect (author, role) pairs to link below. Author creation
     # happens only for entries that will actually be linked to the work (both the new-work and
@@ -549,9 +595,10 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
     audio_minutes = _nan_to_none(row.get("audio_minutes"))
     publication_date = _nan_to_none(row.get("publication_date"))
 
-    if not work:
+    created = not work
+    if created:
         work = Work(
-            title=row["Title"],
+            title=stored_form(row["Title"]),
             contributors=[WorkContributor(author=a, role=r) for a, r in desired],
             original_publication_year=original_publication_year,
             description=description,
@@ -674,7 +721,10 @@ def persist_enriched_work(session: Session, row: dict, trope_manager: TropeManag
                     if not existing_link:
                         session.add(WorkTrope(work=work, trope=standardized_trope))
 
-    # 6. Series links (GH #300). Last: the savepoint flushes everything above first.
+    # 6. Series links (GH #300). Last: the savepoint flushes everything above first. Then the title, which
+    # may go without its label only once the links that carry it are stored.
     _store_series_links(session, work, row)
+    if created:
+        _store_bare_title(session, work, row)
 
     return work

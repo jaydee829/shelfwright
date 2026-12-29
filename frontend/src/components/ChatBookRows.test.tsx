@@ -29,14 +29,16 @@ import {
   streamChat,
   undismissPitch,
   type ChatRec,
-  type ToReadEntry,
+  type SavedToReadEntry,
 } from '../api/client'
 import ChatBookRows from './ChatBookRows'
 
 const rec = (over: Partial<ChatRec> = {}): ChatRec => ({
   pitch_id: 'p1', work_id: 'w1', title: 'Piranesi', authors: ['Susanna Clarke'], state: 'none', entry_id: null, ...over,
 })
-const entry = (over: Partial<ToReadEntry> = {}) => ({ id: 'e1', work_id: 'w1', state: 'saved', ...over }) as ToReadEntry
+// `created` is what a Save answers: true when that request put the book on the list (#309).
+const entry = (over: Partial<SavedToReadEntry> = {}) =>
+  ({ id: 'e1', work_id: 'w1', state: 'saved', created: true, ...over }) as SavedToReadEntry
 
 const LONG = 'The Long Way to a Small, Angry Planet: A Wayfarers Novel, Tenth Anniversary Illustrated Edition'
 
@@ -92,7 +94,7 @@ describe('ChatBookRows', () => {
   })
 
   it('Save: shows Saving…, holds both actions, sends one request for a double tap, then Saved with Undo', async () => {
-    const saving = deferred<ToReadEntry>()
+    const saving = deferred<SavedToReadEntry>()
     vi.mocked(saveToReadByPitch).mockReturnValueOnce(saving.promise)
     const user = userEvent.setup()
     render(<ChatBookRows items={[rec()]} />)
@@ -159,12 +161,32 @@ describe('ChatBookRows', () => {
   })
 
   it('saving a book the reader is already reading shows Reading now, with no Undo', async () => {
-    vi.mocked(saveToReadByPitch).mockResolvedValueOnce(entry({ state: 'reading' }))
+    vi.mocked(saveToReadByPitch).mockResolvedValueOnce(entry({ state: 'reading', created: false }))
     const user = userEvent.setup()
     render(<ChatBookRows items={[rec()]} />)
     await user.click(saveButton())
     expect(await within(row()).findByText('Reading now')).toBeInTheDocument()
     expect(buttonsIn(row())).toEqual([])
+  })
+
+  it('a stale Save of a book saved meanwhile elsewhere shows On your list, with no Undo (#309)', async () => {
+    // The reply loaded before another tab saved the book: the save finds that entry, made by
+    // no tap on this row, and this row must not offer to remove it.
+    vi.mocked(saveToReadByPitch).mockResolvedValueOnce(entry({ id: 'e7', created: false }))
+    const user = userEvent.setup()
+    render(<ChatBookRows items={[rec()]} />)
+
+    await user.click(saveButton())
+
+    expect(await within(row()).findByText('On your list')).toBeInTheDocument()
+    expect(saveToReadByPitch).toHaveBeenCalledExactlyOnceWith('p1')
+    expect(buttonsIn(row())).toEqual([])
+    expect(within(row()).queryByText('Saved')).not.toBeInTheDocument()
+    expect(within(row()).queryByRole('alert')).not.toBeInTheDocument()
+    expect(row()).not.toHaveClass('is-undecided')
+    expect(removeToRead).not.toHaveBeenCalled()
+    expect(dismissPitch).not.toHaveBeenCalled()
+    expect(streamChat).not.toHaveBeenCalled()
   })
 
   it('Not for me: dims the row with Undo; Undo calls undismiss and restores the choice', async () => {

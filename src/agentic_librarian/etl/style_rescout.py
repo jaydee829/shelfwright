@@ -133,6 +133,7 @@ from agentic_librarian.db.models import (
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.etl import report_store
 from agentic_librarian.scouts.grounded_llm import RECORD_ABSENT, RECORD_EMPTY
+from agentic_librarian.series.stored_title import series_names
 from agentic_librarian.style_vocab import merge, pipeline, prompt_store, research, service, settings
 from agentic_librarian.style_vocab.pipeline import (
     CLASSIFY,
@@ -919,7 +920,8 @@ def load_subject(session: Session, entity: Entity, entity_id: UUID) -> Subject |
     )
     if title is None or not authors:
         return None
-    return Subject(entity, entity_id, title=title, authors=authors, narrators=narrators)
+    series = tuple(series_names(session, work_id))
+    return Subject(entity, entity_id, title=title, authors=authors, narrators=narrators, series=series)
 
 
 def _authors_touched(session: Session, entity: Entity, entity_id: UUID) -> tuple[UUID, ...]:

@@ -303,7 +303,11 @@ def add_to_read(req: AddToReadRequest, user: AuthenticatedUser = Depends(get_cur
     """Put a book on the reader's list: one they chose themselves (source 'reader'), or
     one the Librarian pitched, saved from its chat row (source 'chat', linked to the pitch).
     Saving a book that is already on the list returns that entry — a double tap is a 200,
-    not an error. Never calls a model or adds a message."""
+    not an error. Never calls a model or adds a message.
+
+    The entry carries one more field, `created`: true only when this request put it on the
+    list. A chat row offers Undo on that alone (GH #309): an entry found already there may
+    have been saved in another tab, and this row's Undo must not remove it."""
     shape, ref = _book_reference(req)
     work_created = False
     source = "reader"
@@ -332,11 +336,11 @@ def add_to_read(req: AddToReadRequest, user: AuthenticatedUser = Depends(get_cur
 
     try:
         with db_manager.get_session() as session:
-            entry, _created = service.save(
+            entry, created = service.save(
                 session, user_id=user.id, work_id=work_id, source=source, suggestion_id=suggestion_id
             )
             session.flush()
-            payload = _load_payload(session, user.id, entry.id)
+            payload = {**_load_payload(session, user.id, entry.id), "created": created}
     except IntegrityError as e:
         # The work vanished between the lookup and the save (a works-merge folded it into
         # its twin): the foreign key refuses the row. Not a server fault.

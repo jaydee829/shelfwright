@@ -43,6 +43,7 @@ from agentic_librarian.evals.rubrics import applies_to_case
 from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 from agentic_librarian.evals.verdicts import (
     FEEDBACK_PREFIX,
+    RETIRED,
     JudgeContext,
     label_is_stale,
     label_value,
@@ -99,6 +100,7 @@ class CaseResult:
         judge_applicable: Judge feedback names (``judge.<rubric>``) of the current rubrics
             that apply to this case (``rubrics.applies_to_case``); empty without the rubric
             files.
+        judge_versions: The rubric version that each counting verdict answered, by feedback name.
         evidence: The outputs of the trace's ``review_evidence`` span (``evidence``), written
             when the case ran; None for a trace without one or one read without its spans.
     """
@@ -115,6 +117,7 @@ class CaseResult:
     trace_id: str = ""
     stale_labels: frozenset[str] = frozenset()
     judge_applicable: frozenset[str] = frozenset()
+    judge_versions: Mapping[str, int] = field(default_factory=dict)
     evidence: Mapping[str, Any] | None = field(default=None, repr=False)
 
     def has_verdict(self, name: str) -> bool:
@@ -556,7 +559,13 @@ def _judge_warnings(repeats: Sequence[RepeatResult]) -> list[str]:
             f"run(s) {', '.join(unread)} carry judge verdicts, but the rubric files could not be loaded, so their"
             " version cannot be checked; the judge columns are left out"
         )
-    counted = sum(len(result.uncounted_judges) for r in repeats if not r.judges_unavailable for result in r.cases)
+    uncounted = [name for r in repeats if not r.judges_unavailable for c in r.cases for name in c.uncounted_judges]
+    retired = Counter(name for name in uncounted if name in RETIRED)
+    warnings += [
+        f"{count} verdicts of {name} are on these traces and are not shown: {RETIRED[name]}"
+        for name, count in sorted(retired.items())
+    ]
+    counted = len(uncounted) - retired.total()
     if counted:
         warnings.append(
             f"{counted} judge feedbacks were not counted: written under another rubric version, rubric file or"
@@ -713,6 +722,9 @@ def _case_result(trace: Any, judge: JudgeContext | None = None) -> CaseResult:
         rationales=rationales,
         labels=labels,
         uncounted_judges=reading.uncounted | misnamed,
+        judge_versions={name: judge.rubrics[name.removeprefix(FEEDBACK_PREFIX)].version for name in reading.verdicts}
+        if judge is not None
+        else {},
         trace_id=trace.info.trace_id,
         stale_labels=frozenset(stale),
         judge_applicable=applicable,

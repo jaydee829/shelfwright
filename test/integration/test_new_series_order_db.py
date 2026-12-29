@@ -294,7 +294,7 @@ def test_a_label_row_with_no_hardcover_id_is_decided_by_the_scout_on_one_book(
     matters, decided_by, decided, _reason, evidence = _flag(manager, series_id)
     assert (matters, decided_by, decided) == (True, SCOUT, True)
     assert evidence["data"]["hardcover_series_id"] is None
-    assert hardcover.asked == [] and "- #1 Unsouled (Cradle, #1)" in model.prompts[0]
+    assert hardcover.asked == [] and "- #1 Unsouled" in model.prompts[0].splitlines()
 
 
 # --- failures ---------------------------------------------------------------------------------------------
