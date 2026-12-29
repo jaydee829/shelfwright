@@ -30,6 +30,7 @@ from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import edition_fill, two_phase
 from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.pitches import service as pitches
+from agentic_librarian.series.display import BookOnScreen, read_books_on_screen
 from agentic_librarian.toread import service
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,7 @@ def _entry_payload(
     entry: ToRead,
     last_read: ReadingHistory | None,
     read_titles: dict[str, pitches.HistoryTitle] | None = None,
+    book: BookOnScreen | None = None,
 ) -> dict:
     """One entry as the frontend's `Entry`. `entry` must come from service.get_entry /
     list_entries (work, contributors, tropes and suggestion eager-loaded). `tropes` is in
@@ -104,15 +106,19 @@ def _entry_payload(
     `read_titles` (from `_read_titles`) decides the "because" line NOW, not at pitch time:
     `because_kind` is "loved" or "read" by the reader's current rating of that book, and
     both it and `because_title` are null once they rate it 1 or 2 or it leaves their
-    history. Nothing about the line is stored beyond the title."""
+    history. Nothing about the line is stored beyond the title.
+
+    `book` is the entry's title and series as a screen shows them (`series.display`)."""
     work = entry.work
+    title, series = book or BookOnScreen(work.title, [])
     pitch = entry.suggestion
     tropes, highlighted = _display_tropes(work.tropes, pitch.because_tropes if pitch else None)
     because_title, because_kind = pitches.because_line(read_titles or {}, pitch.because_title if pitch else None)
     return {
         "id": str(entry.id),
         "work_id": str(entry.work_id),
-        "title": work.title,
+        "title": title,
+        "series": series,
         "authors": [c.author.name for c in work.contributors if c.role == "Author"],
         "genres": work.genres or [],
         "source": entry.source,
@@ -131,10 +137,25 @@ def _entry_payload(
     }
 
 
+def _payloads(
+    session,
+    entries: list[ToRead],
+    reads: dict[UUID, ReadingHistory],
+    read_titles: dict[str, pitches.HistoryTitle],
+) -> list[dict]:
+    """The entries as `_entry_payload`, in the order given. One statement reads the series of all their
+    books and of the books their "because" lines name, whose titles are shown as every other title is."""
+    titles = {e.work_id: e.work.title for e in entries} | {hit.work_id: hit.title for hit in read_titles.values()}
+    books = read_books_on_screen(session, titles)
+    named = {key: hit._replace(title=books[hit.work_id].title) for key, hit in read_titles.items()}
+    return [_entry_payload(e, reads.get(e.work_id), named, books[e.work_id]) for e in entries]
+
+
 def _load_payload(session, user_id: UUID, entry_id: UUID) -> dict:
     entry = service.get_entry(session, user_id=user_id, entry_id=entry_id)
-    last_read = _latest_reads(session, user_id, [entry.work_id]).get(entry.work_id)
-    return _entry_payload(entry, last_read, _read_titles(session, user_id, [entry]))
+    reads = _latest_reads(session, user_id, [entry.work_id])
+    (payload,) = _payloads(session, [entry], reads, _read_titles(session, user_id, [entry]))
+    return payload
 
 
 def _http(exc: Exception) -> HTTPException:
@@ -270,8 +291,7 @@ def get_to_read(user: AuthenticatedUser = Depends(get_current_user)):  # noqa: B
     with db_manager.get_session() as session:
         entries = service.list_entries(session, user_id=user.id)
         reads = _latest_reads(session, user.id, [e.work_id for e in entries])
-        read_titles = _read_titles(session, user.id, entries)
-        payloads = [_entry_payload(e, reads.get(e.work_id), read_titles) for e in entries]
+        payloads = _payloads(session, entries, reads, _read_titles(session, user.id, entries))
     return {
         "reading": [p for p in payloads if p["state"] == "reading"],
         "saved": [p for p in payloads if p["state"] == "saved"],

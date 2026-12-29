@@ -8,6 +8,7 @@ import {
   type ChatRec,
 } from '../api/client'
 import LineIcon from './LineIcon'
+import SeriesLine from './SeriesLine'
 import './steps.css'
 import './ChatBookRows.css'
 
@@ -158,8 +159,10 @@ function BookRow({ item }: { item: ChatRec }) {
         <span className="book-row__title book-row__clip" title={item.title}>{item.title}</span>
         {authors && <span className="book-row__author book-row__clip" title={authors}>{authors}</span>}
       </div>
-      {/* Before the actions in the DOM, so it is read with the book; CSS draws it on its own
-          line below them. Stated from the reader's history, not from the reply (#282). */}
+      {/* These two come before the actions in the DOM, so they are read with the book; CSS draws each
+          on a line of its own below them. The re-read is stated from the reader's history, not from
+          the reply (#282). */}
+      <SeriesLine series={item.series} />
       {rereadYear && (
         <span className="book-row__reread"><LineIcon name="retry" size={14} />Re-read · finished {rereadYear}</span>
       )}

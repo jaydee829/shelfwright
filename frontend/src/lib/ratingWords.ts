@@ -1,4 +1,5 @@
 import type { HistoryItem } from '../api/client'
+import { seriesInWords } from './seriesWords'
 
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`
@@ -38,10 +39,24 @@ export function capitalised(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-/** The entry's name for a screen reader: two reads of one book share a title. */
-export function entryLabel(entry: HistoryItem): string {
-  const read = readName(entry)
-  return read ? `${entry.title}, ${read}` : entry.title
+/** The entry's name for a screen reader: two reads of one book share a title. `withSeries` is for a
+ *  title that two books share. */
+export function entryLabel(entry: HistoryItem, withSeries = false): string {
+  const series = withSeries && seriesInWords(entry.series ?? [])
+  return [entry.title, series, readName(entry)].filter(Boolean).join(', ')
+}
+
+/** The titles that books of different series share ("Omnibus"), now that a title is shown without its
+ *  series. Saying the series on every button would be long for the many that need none. */
+export function sharedTitles(entries: HistoryItem[]): ReadonlySet<string> {
+  const seriesOf = new Map<string, string>()
+  const shared = new Set<string>()
+  for (const { title, series } of entries) {
+    const words = seriesInWords(series ?? [])
+    if ((seriesOf.get(title) ?? words) !== words) shared.add(title)
+    seriesOf.set(title, words)
+  }
+  return shared
 }
 
 const MONTHS = [

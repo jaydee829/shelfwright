@@ -82,7 +82,10 @@ describe('chat row client (#163)', () => {
   })
 
   it('streamChat delivers the recommendations event between text and done', async () => {
-    const items = [rec(), rec({ pitch_id: 'p2', title: 'The Tainted Cup', state: 'saved', entry_id: 'e9' })]
+    const items = [
+      rec(), // from a server that sends no series
+      rec({ pitch_id: 'p2', title: 'The Tainted Cup', state: 'saved', entry_id: 'e9', series: [{ name: 'Shadow of the Leviathan', number: '1' }] }),
+    ]
     // the frame is split mid-JSON across two network chunks
     const frame = `event: recommendations\ndata: ${JSON.stringify({ items })}\n\n`
     vi.mocked(fetch).mockResolvedValueOnce(

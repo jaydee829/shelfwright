@@ -1,5 +1,7 @@
 """GET /api/history?q= — search clause shape and request validation (GH #107)."""
 
+import re
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
 from uuid import UUID
 
@@ -33,18 +35,78 @@ def test_blank_q_is_identical_to_no_q(blank):
     assert _sql(blank)[0] == _sql(None)[0]
 
 
-def test_each_term_is_anded_and_each_term_ors_title_with_author():
+def test_each_term_is_anded_and_each_term_ors_title_with_author_and_series():
     sql, params = _sql("butcher storm")
     upper = sql.upper()
-    assert upper.count("ILIKE") == 4  # two terms x (title, author)
-    assert upper.count("EXISTS") == 2
-    assert "reading_history.user_id" in sql  # scoping survives the search
-    assert sql.count("ESCAPE") == 4
+    assert upper.count("ILIKE") == 6  # two terms x (title, author, series)
+    assert upper.count("EXISTS") == 4
+    # Scoping survives the search: it is ANDed with the terms, not one of their alternatives.
+    assert "reading_history.user_id = %(user_id_1)s::UUID AND (works.title ILIKE" in sql
+    assert sql.count("ESCAPE") == 6
     assert {"%butcher%", "%storm%"} <= set(params.values())
-    # Per term: (title ILIKE OR EXISTS(author ILIKE)); the two groups are ANDed.
-    assert upper.count(" OR ") == 2
+    # Per term: (title ILIKE OR EXISTS(author ILIKE) OR EXISTS(series ILIKE)); the two groups are ANDed.
+    assert upper.count(" OR ") == 4
     assert "works.title ILIKE" in sql
     assert "authors.name ILIKE" in sql
+    assert "series.name ||" in sql
+
+
+def test_a_title_typed_with_its_series_label_is_compared_with_the_series_without_the_brackets():
+    """The title is compared as typed: a stored one may hold the label. A series holds no brackets."""
+    _, params = _sql("Flame (The Empyrean, #2)")
+    values = list(params.values())
+    for typed, in_series in (("%(The%", "%The%"), ("%Empyrean,%", "%Empyrean%")):
+        assert typed in values
+        assert in_series in values
+
+
+@pytest.mark.parametrize("typed", ["#2", "(#2)", "#2),", "#2;"])
+def test_a_number_is_compared_as_a_place_and_not_as_text(typed):
+    sql, params = _sql(typed)
+    assert "ILIKE" not in sql  # neither the title, nor a series' name, nor an author's
+    assert Decimal("2") in params.values()
+    assert "work_series.position" in sql
+    # In a stored title "#2" must be the whole number: not #20 and not #2.5.
+    (pattern,) = (v for v in params.values() if isinstance(v, str) and v.startswith("#"))
+    assert re.search(pattern, "Iron Flame (The Empyrean, #2)")
+    assert re.search(pattern, "A Box (Foo, #2-4)")
+    assert re.search(pattern, "Cinder (Foo, # 2)")
+    assert not re.search(pattern, "Mort (Discworld, #20)")
+    assert not re.search(pattern, "Slow Regard (Kingkiller, #2.5)")
+
+
+def test_a_range_is_compared_with_both_its_ends():
+    _, params = _sql("#1-3")
+    assert {Decimal("1"), Decimal("3")} <= {v for v in params.values() if isinstance(v, Decimal)}
+
+
+def test_a_volume_is_also_looked_for_in_the_sets_that_hold_it_and_a_place_between_volumes_is_not():
+    assert "BETWEEN work_series.position AND work_series.position_end" in _sql("#2")[0]
+    assert "BETWEEN" not in _sql("#2.5")[0]
+
+
+def test_a_number_is_neither_rounded_nor_refused_for_its_length():
+    _, params = _sql(f"#2.504 #{'9' * 40}")
+    assert {Decimal("2.504"), Decimal("9" * 40)} <= {v for v in params.values() if isinstance(v, Decimal)}
+
+
+@pytest.mark.parametrize("typed", ["#", "#one", "#1st", "#1.2.3", "2"])
+def test_what_is_no_number_of_a_series_is_compared_as_text_as_before(typed):
+    _, params = _sql(typed)
+    assert list(params.values()).count(f"%{typed}%") == 3  # title, author, series
+
+
+def test_a_line_copied_from_the_screen_can_be_searched_for():
+    """The dot between two series, and the spaces that may not break."""
+    assert _sql("City Watch\u00a0#1\u00a0· Discworld\u00a0#8") == _sql("City Watch #1 Discworld #8")
+    assert _sql("·")[0] == _sql(None)[0]
+
+
+@pytest.mark.parametrize("marks", ["(", "()", ",", ";"])
+def test_punctuation_alone_does_not_find_every_book_in_a_series(marks):
+    sql, params = _sql(marks)
+    assert "work_series" not in sql
+    assert "%%" not in params.values()
 
 
 def test_like_wildcards_in_user_text_are_literal():

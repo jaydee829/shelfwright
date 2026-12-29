@@ -14,6 +14,7 @@ vi.mock('../api/client', async (importOriginal) => ({
 
 import { ApiError, finishToRead, getHistory, getToRead, type HistoryItem, type ToReadEntry } from '../api/client'
 import { localDate, todayLocal } from '../lib/bookFormat'
+import { seriesDrawn } from '../test/seriesDrawn'
 import { toReadEntry } from '../test/toReadFixtures'
 import { withRatings } from '../test/withRatings'
 import HistoryView from './HistoryView'
@@ -59,6 +60,23 @@ describe('HistoryView — in-progress books', () => {
     // an in-progress book is not a history entry: no edit/delete menu
     expect(inProgress.queryByRole('button', { name: /actions for/i })).not.toBeInTheDocument()
     expect(within(row('Piranesi')).queryByText('In progress')).not.toBeInTheDocument()
+  })
+
+  it('shows the series of a book being read, and still does once it is finished', async () => {
+    const inSeries = { ...fifth, series: [{ name: 'The Broken Earth', number: '1' }] }
+    load([read('h1', 'Piranesi', '2026-11-28')], [inSeries])
+    vi.mocked(finishToRead).mockResolvedValueOnce({
+      entry: { ...inSeries, state: 'finished' }, history_id: 'h9', read_number: 1, already_logged: false,
+    })
+    renderView()
+    await screen.findByText('Piranesi')
+    expect(seriesDrawn(row('The Fifth Season'))).toBe('The Broken Earth #1')
+    expect(seriesDrawn(row('Piranesi'))).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: 'Finished The Fifth Season' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Save to History' }))
+    await waitFor(() => expect(screen.queryByText('In progress')).not.toBeInTheDocument())
+    expect(seriesDrawn(row('The Fifth Season'))).toBe('The Broken Earth #1')
   })
 
   it('shows the list, not the empty-shelf panel, when the only thing on it is being read', async () => {

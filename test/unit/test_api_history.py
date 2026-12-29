@@ -1,5 +1,8 @@
+from contextlib import contextmanager
 from datetime import date
+from decimal import Decimal
 from unittest.mock import MagicMock, patch
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -210,6 +213,82 @@ def test_a_stored_rating_outside_the_scale_is_sent_as_no_rating(stored, sent):
     row.edition.work.contributors = []
     row.edition.work.tropes = []
     assert api_main._history_item(row)["rating"] == sent
+
+
+# --- the series line and the title beside it (GH #300) ----------------------------------------------
+
+
+def _read_of(title):
+    row = MagicMock()
+    row.id = uuid4()
+    row.date_completed = date(2024, 1, 1)
+    row.user_rating = None
+    row.edition.work_id = uuid4()
+    row.edition.format = "ebook"
+    row.edition.work.title = title
+    row.edition.work.contributors = []
+    row.edition.work.tropes = []
+    return row
+
+
+def _in_series(row, name, position, main_books):
+    """One link of the row's book, as `series.display.links_select` returns it."""
+    key = name.lower().removeprefix("the ")
+    return (row.edition.work_id, uuid4(), name, key, [], main_books, Decimal(position), None, False)
+
+
+@contextmanager
+def _history_page(rows, links):
+    """GET /api/history over a mocked session; yields the statements about series it was asked."""
+    with patch("agentic_librarian.api.main.db_manager") as mock_db:
+        session = MagicMock()
+        mock_db.get_session.return_value.__enter__.return_value = session
+        _history_chain(session, rows)
+        asked = []
+
+        def execute(statement, *_args, **_kwargs):
+            result = MagicMock()
+            if "work_series" in str(statement):
+                asked.append(statement)
+                result.all.return_value = links
+            return result
+
+        session.execute.side_effect = execute
+        yield asked
+
+
+def test_a_history_row_carries_its_series_and_a_title_without_them():
+    guards, wing, hail = (
+        _read_of("Guards! Guards!"), _read_of("Fourth Wing (The Empyrean, #1)"), _read_of("Project Hail Mary"),
+    )  # fmt: skip
+    links = [
+        _in_series(guards, "Discworld", "8.00", 41),
+        _in_series(wing, "The Empyrean", "1.00", 5),
+        _in_series(guards, "City Watch", "1.00", 8),
+    ]
+    with _history_page([guards, wing, hail], links) as asked:
+        data = client.get("/api/history").json()
+
+    assert [(h["title"], h["series"]) for h in data] == [
+        ("Guards! Guards!", [{"name": "City Watch", "number": "1"}, {"name": "Discworld", "number": "8"}]),
+        ("Fourth Wing", [{"name": "The Empyrean", "number": "1"}]),
+        ("Project Hail Mary", []),
+    ]
+    assert len(asked) == 1  # one statement for the page, not one a row
+
+
+def test_two_reads_of_one_book_carry_the_same_series():
+    first, second = _read_of("Fourth Wing"), _read_of("Fourth Wing")
+    second.edition.work_id = first.edition.work_id
+    with _history_page([first, second], [_in_series(first, "The Empyrean", "1", 5)]):
+        data = client.get("/api/history").json()
+    assert [h["series"] for h in data] == [[{"name": "The Empyrean", "number": "1"}]] * 2
+
+
+def test_an_empty_history_asks_nothing_about_series():
+    with _history_page([], []) as asked:
+        assert client.get("/api/history").json() == []
+    assert asked == []
 
 
 def _patch_with_mock_row(json_body):
