@@ -19,6 +19,7 @@ import HistoryRow from '../components/HistoryRow'
 import LineIcon from '../components/LineIcon'
 import LoadError from '../components/LoadError'
 import { RatingButton, RatingLines, UnsavedLine } from '../components/RatingLine'
+import SeriesLine from '../components/SeriesLine'
 import { formatLabel, localDate } from '../lib/bookFormat'
 import { isRatingLineHidden, rememberRatingLineHidden } from '../lib/ratingPrefs'
 import type { RatingStore } from '../lib/ratingStore'
@@ -87,6 +88,7 @@ function finishedRow(entry: ToReadEntry, historyId: string, readNumber: number, 
   return {
     id: historyId,
     title: entry.title,
+    series: entry.series,
     authors: entry.authors,
     date_completed: input.date_completed ?? null,
     rating: input.rating ?? null,
@@ -135,6 +137,7 @@ function InProgressRow({
       <div className="history-main">
         <span className="history-title">{entry.title}</span>
         <span className="history-authors">{entry.authors.join(', ')}</span>
+        <SeriesLine series={entry.series} />
       </div>
       <div className="history-meta">
         <span className="rate-facts">

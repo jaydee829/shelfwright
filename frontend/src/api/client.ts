@@ -20,9 +20,19 @@ export class ApiError extends Error {
   }
 }
 
+/** One series a book is in, as the server chose to show it (GH #300). */
+export interface SeriesOnScreen {
+  name: string
+  /** "8", "2.5", or "1-3" for a set; null when the book's place in the series is not known. */
+  number: string | null
+}
+
 export interface HistoryItem {
   id: string
+  /** As a screen shows it: without the series a stored title may carry (GH #300). */
   title: string
+  /** At most two, in display order: render as given. Absent from older servers. */
+  series?: SeriesOnScreen[]
   authors: string[]
   date_completed: string | null
   rating: number | null
@@ -57,6 +67,8 @@ export interface ToReadEntry {
   id: string
   work_id: string
   title: string
+  /** As `HistoryItem.series`. */
+  series?: SeriesOnScreen[]
   authors: string[]
   genres: string[]
   source: 'chat' | 'reader' | 'import'
@@ -159,6 +171,8 @@ export interface ChatRec {
   pitch_id: string
   work_id: string
   title: string
+  /** As `HistoryItem.series`. */
+  series?: SeriesOnScreen[]
   authors: string[]
   /** What the reader has done with the book, as of when the reply was loaded. */
   state: 'none' | 'saved' | 'reading' | 'finished' | 'dismissed'
@@ -298,7 +312,7 @@ export async function submitAccessRequest(firstName: string, lastName: string): 
   return readAccessRequest(res, 'request access')
 }
 
-/** `q` narrows the log to books whose title or author matches every word (GH #107). */
+/** `q` narrows the log to books whose title, author or series matches every word (GH #107, #300). */
 export function getHistory(limit = 50, offset = 0, q?: string): Promise<HistoryItem[]> {
   const search = q ? `&q=${encodeURIComponent(q)}` : ''
   return getJson<HistoryItem[]>(`/history?limit=${limit}&offset=${offset}${search}`)

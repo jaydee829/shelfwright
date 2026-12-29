@@ -20,6 +20,7 @@ import RateView from './src/views/RateView'
 import ToReadView from './src/views/ToReadView'
 import { CLOUD_SHAPES, EVEN_SHAPE, HEAVY_SHAPE, type CloudShape } from './src/test/cloudShapes'
 import { RatingShelf } from './src/test/ratingShelf'
+import { SERIES_CHAT, SERIES_READS, SERIES_TO_READ } from './src/test/seriesShelf'
 // Last, as in src/main.tsx: where two rules weigh the same the later one wins, and a page that loads
 // them in another order shows a look the app does not have.
 import './src/index.css'
@@ -92,7 +93,10 @@ const seedToRead = [
   }),
 ]
 const params = new URLSearchParams(location.search)
-let toRead: Record<string, unknown>[] = params.has('empty') ? [] : seedToRead
+// GH #300. `?series=1`: another made-up reader, whose books show every form of the series line, on every
+// page. Without it no answer holds a series, as from a server older than the client.
+const inSeries = params.has('series')
+let toRead: Record<string, unknown>[] = params.has('empty') ? [] : inSeries ? SERIES_TO_READ.map((e) => ({ ...e })) : seedToRead
 
 const availability = {
   w6: { links: [{ kind: 'libby', label: 'Libby', url: '#' }, { kind: 'bookshop', label: 'Bookshop.org', url: '#' }, { kind: 'amazon', label: 'Amazon', url: '#' }],
@@ -118,7 +122,7 @@ const history = [
 // answers every save that late, `&rategone=1` answers the first as if the entry had been deleted.
 const shelf = params.get('ratings') === 'many'
   ? new RatingShelf(undefined, Number(params.get('rated') ?? 0), Number(params.get('skipped') ?? 0))
-  : new RatingShelf(history)
+  : new RatingShelf(inSeries ? SERIES_READS : history)
 if (params.has('rated')) localStorage.setItem('rating-screen-used', '1')
 let failSaves = Number(params.get('ratefail') ?? 0)
 let goneSaves = Number(params.get('rategone') ?? 0)
@@ -278,7 +282,9 @@ const conversation = {
           ? []
           : chatMode === 'reread'
             ? rereadMessages
-            : baseConversation.messages,
+            : inSeries
+              ? SERIES_CHAT
+              : baseConversation.messages,
 }
 // #264: `?chat=dormant` opens a blank chat offering to continue the conversation above (last
 // active yesterday); `?chat=expired` opens a blank chat with nothing to continue.
@@ -318,6 +324,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
     if (!book) return Promise.resolve(json({ detail: 'That recommendation could not be found.' }, 404))
     const saved = entry({
       id: `t-${body.pitch_id}`, work_id: book.work_id, title: book.title, authors: book.authors, genres: [],
+      series: 'series' in book ? book.series : undefined,
       created_at: new Date().toISOString(),
     })
     toRead = [saved, ...toRead.filter((e) => e.id !== saved.id)]
@@ -366,10 +373,13 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
   if (entryPath?.[2]) return saved(() => json({ id: entryPath[1], skipped: shelf.skip(entryPath[1]) }))
   if (entryPath) return saved(() => json(shelf.rate(entryPath[1], body.rating ?? null)))
   if (path === '/history') {
-    // Like the server: every whitespace-separated term must be in the title or an author name.
+    // Like the server: every whitespace-separated term must be in the title, an author name or a series.
     const terms = (new URL(url, location.origin).searchParams.get('q') ?? '').toLowerCase().split(/\s+/).filter(Boolean)
     return Promise.resolve(json(shelf.rows.filter((h) =>
-      terms.every((t) => h.title.toLowerCase().includes(t) || h.authors.some((a) => a.toLowerCase().includes(t))))))
+      terms.every((t) =>
+        [h.title, ...h.authors, ...(h.series ?? []).map((s) => (s.number === null ? s.name : `${s.name} #${s.number}`))].some(
+          (text) => text.toLowerCase().includes(t),
+        )))))
   }
   if (path === '/analysis') {
     const answer = json(analysisFor(params.get('reader')))

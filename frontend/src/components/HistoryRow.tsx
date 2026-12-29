@@ -6,6 +6,7 @@ import { capitalised, entryLabel, readName } from '../lib/ratingWords'
 import { useIsLastRated, useRating, useRatings } from '../lib/useRatings'
 import BookChips from './BookChips'
 import LineIcon from './LineIcon'
+import SeriesLine from './SeriesLine'
 import StarRating, { type StarRatingHandle } from './StarRating'
 
 /** One read in the History list, with its stars. Memoised, and each row listens for its own
@@ -55,6 +56,7 @@ const HistoryRow = memo(function HistoryRow({
         <div className="history-main">
           <span className="history-title">{entry.title}</span>
           <span className="history-authors">{entry.authors.join(', ')}</span>
+          <SeriesLine series={entry.series} />
         </div>
         <div className="history-meta">
           <StarRating

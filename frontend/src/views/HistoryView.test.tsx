@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import HistoryView from './HistoryView'
 import * as client from '../api/client'
 import { deferred } from '../test/deferred'
+import { seriesDrawn } from '../test/seriesDrawn'
 import { withRatings } from '../test/withRatings'
 
 // The auto-mock of '../api/client' imports the real module to derive its shape,
@@ -95,6 +96,23 @@ describe('HistoryView pagination', () => {
     expect(screen.getByText('Fantasy')).toBeInTheDocument()
     expect(screen.getByText('Found Family')).toBeInTheDocument()
     expect(screen.queryByText(/Enriching/)).not.toBeInTheDocument()
+  })
+
+  it('shows each book its series under the author, and leaves no gap where there is none', async () => {
+    vi.mocked(client.getHistory).mockResolvedValueOnce([
+      { ...item('x', 'Guards! Guards!'), series: [{ name: 'City Watch', number: '1' }, { name: 'Discworld', number: '8' }] },
+      { ...item('y', 'Circe'), series: [] },
+      item('z', 'Emma'), // an older server says nothing of series
+    ])
+    renderView()
+    const row = (title: string) => screen.getByText(title).closest('.history-main') as HTMLElement
+    await screen.findByText('Guards! Guards!')
+    expect(Array.from(row('Guards! Guards!').children).map((c) => c.classList[0])).toEqual([
+      'history-title', 'history-authors', 'series-line',
+    ])
+    expect(seriesDrawn(row('Guards! Guards!'))).toBe('City Watch #1 · Discworld #8')
+    expect(seriesDrawn(row('Circe'))).toBeNull()
+    expect(seriesDrawn(row('Emma'))).toBeNull()
   })
 
   it('renders an Enriching… chip when a row has no tropes', async () => {
