@@ -1,5 +1,4 @@
 import { useAuth } from '../auth/AuthContext'
-import DataCredit from './DataCredit'
 import './SignIn.css'
 
 export default function SignIn() {
@@ -14,7 +13,6 @@ export default function SignIn() {
         <button className="btn" onClick={() => void signIn()}>
           Sign in with Google
         </button>
-        <DataCredit />
       </div>
     </div>
   )
