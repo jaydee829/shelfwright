@@ -1952,6 +1952,17 @@ def _personas_dir(tmp_path: Path) -> Path:
     return directory
 
 
+def _rubrics_dir(tmp_path: Path) -> Path:
+    """The shipped judge questions, their settings, and a stand-in for one that is given the reader's profile."""
+    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS
+    from test.unit import profile_rubric
+
+    directory = tmp_path / "rubrics"
+    profile_rubric.shipped_and_profile_rubrics(directory)
+    (directory / "judge.toml").write_bytes((DEFAULT_RUBRICS / "judge.toml").read_bytes())
+    return directory
+
+
 def _evidence_cases() -> list[Case]:
     def rich(case_id: str, reader: str, holdout: bool = False) -> Case:
         return Case.model_validate(
@@ -2045,16 +2056,17 @@ def test_each_case_trace_carries_exactly_what_the_judge_pass_then_asks(
     import mlflow
 
     from agentic_librarian.evals import evidence, judging
-    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS, JudgeSettings, build_prompt, load_rubrics
+    from agentic_librarian.evals.rubrics import JudgeSettings, build_prompt, load_rubrics
 
     monkeypatch.delenv("JUDGE_REAL_READERS", raising=False)
+    rubrics_dir = _rubrics_dir(tmp_path)
     cases = _evidence_cases()
     faked.records = {case.id: _evidence_record(case) for case in cases}
     personas = _personas_dir(tmp_path)
 
-    run_ids = faked.run(cases, personas_dir=personas)
+    run_ids = faked.run(cases, personas_dir=personas, rubrics_dir=rubrics_dir)
 
-    rubrics = load_rubrics(DEFAULT_RUBRICS)
+    rubrics = load_rubrics(rubrics_dir)
     client = _Capture()
     judging.judge_runs(
         run_ids,
@@ -2082,7 +2094,7 @@ def test_each_case_trace_carries_exactly_what_the_judge_pass_then_asks(
     assert sorted(p.encode("utf-8") for p in from_spans) == sorted(p.encode("utf-8") for p in client.prompts)
     # Two repeats; the hold-out case is not asked the profile question, every other pair is.
     assert len(client.prompts) == 2 * (5 + 5 + 4)
-    assert ("held-case", "customized") not in asked_names and ("persona-case", "customized") in asked_names
+    assert ("held-case", "suits_reader") not in asked_names and ("persona-case", "suits_reader") in asked_names
     # The real reader's profile was read once, from the run's template, before any case ran.
     assert faked.profile_reads == [("eval_base_20261215", "reader_a")]
 
@@ -2097,7 +2109,7 @@ def test_a_case_trace_has_readable_previews_and_one_evidence_span_under_the_case
     case = _evidence_cases()[0]
     faked.records = {case.id: _evidence_record(case)}
 
-    (run_id, _) = faked.run([case], personas_dir=_personas_dir(tmp_path))
+    (run_id, _) = faked.run([case], personas_dir=_personas_dir(tmp_path), rubrics_dir=_rubrics_dir(tmp_path))
 
     (listed,) = mlflow.search_traces(run_id=run_id, return_type="list")
     trace = mlflow.get_trace(listed.info.trace_id)

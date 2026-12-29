@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import logging
 import os
+import tempfile
 from collections import Counter
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -24,6 +26,7 @@ from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.report import CaseResult
 from agentic_librarian.evals.rubrics import PROMPT_FORMAT_VERSION, Rubric
 from agentic_librarian.evals.verdicts import JudgeContext
+from test.unit import profile_rubric
 
 MODEL = "claude-test-model"
 SOURCE = f"claude:{MODEL}"
@@ -374,8 +377,9 @@ def test_a_second_call_reuses_the_rubric_queues(experiment: str) -> None:
     assert two.queue_id == one.queue_id and len(list_review_queue_items(one.queue_id)) == 2
 
 
-def test_comparison_puts_the_preference_in_a_queue_of_its_own(experiment: str) -> None:
-    from mlflow.genai.review_queues import get_review_queue, list_review_queue_items
+def test_a_comparison_only_names_the_queues_and_asks_no_preference(experiment: str) -> None:
+    """The preference queue showed one of the two answers it asked about (GH #193): it is gone."""
+    from mlflow.genai.review_queues import list_review_queues
 
     run_id, trace = _log_run(experiment, [_case("one")])
     _log_judge(trace["one"], RUBRICS["fits"], True)
@@ -384,16 +388,9 @@ def test_comparison_puts_the_preference_in_a_queue_of_its_own(experiment: str) -
         [run_id], RUBRICS, model=MODEL, comparison="trial", today=date(2026, 12, 16), questions=QUESTIONS
     )
 
-    schemas = _schemas(experiment)
-    assert set(schemas) == {"judge.fits", "judge.reasons", "owner.preference"}
-    assert schemas["owner.preference"].input.options == ["candidate better", "same", "base better"]
-    assert "trial" in schemas["owner.preference"].instruction
-    queues = _queues_by_question(labelling)
-    assert queues["judge.fits"].name == "label-2026-12-16-trial-fits"
-    preference = queues["owner.preference"]
-    assert preference.name == "label-2026-12-16-trial-preference"
-    assert get_review_queue(preference.queue_id).schema_ids == [schemas["owner.preference"].schema_id]
-    assert {i.item_id for i in list_review_queue_items(preference.queue_id)} == {trace["one"]}
+    assert set(_schemas(experiment)) == {"judge.fits", "judge.reasons"}
+    assert [queue.question for queue in labelling.queues] == ["judge.fits"]
+    assert [q.name for q in list_review_queues(experiment_id=experiment)] == ["label-2026-12-16-trial-fits"]
 
 
 def test_the_days_earlier_all_question_queue_is_left_as_it_was(experiment: str) -> None:
@@ -509,6 +506,82 @@ def test_a_rubric_is_trusted_at_ten_comparable_labels_and_eighty_percent() -> No
     assert labels.agreement_from_results(disagreeing, RUBRICS)[0]["fits"].trusted is False
 
 
+def _agreeing(rubric: str, count: int, *, disagreeing: int = 0) -> labels.Agreement:
+    results = [_result(f"y{i}", verdict=True, label=True, rubric=rubric) for i in range(count)]
+    results += [_result(f"n{i}", verdict=True, label=False, rubric=rubric) for i in range(disagreeing)]
+    return labels.agreement_from_results(results, {rubric: _rubric(rubric)})[0][rubric]
+
+
+def test_stays_on_task_is_checked_on_seven_answers_by_the_owners_ruling() -> None:
+    """Six labels in the queue and one ruling on issue #193, which no label holds. Every other question needs ten."""
+    six = _agreeing("stays_on_task", 6)
+
+    assert six.trusted is True
+    assert six.describe() == (
+        "agreement 100% on 6 labels and 1 ruling of the owner's (checked); 7 answers are enough for this question"
+    )
+    five = _agreeing("stays_on_task", 5)
+    assert five.trusted is False and five.describe().startswith("unchecked: 5 labels and 1 ruling of the owner's; 7")
+    # The bar for agreement is the same as for any question.
+    assert _agreeing("stays_on_task", 4, disagreeing=2).trusted is False
+    assert "below 80%" in _agreeing("stays_on_task", 4, disagreeing=2).describe()
+    for other in ("matches_move", "meets_case_note", "justification_supported", "fits"):
+        assert _agreeing(other, 9).trusted is False and _agreeing(other, 10).trusted is True, other
+    # Read from a report, the name has the feedback prefix, and the version comes with the verdicts.
+    read = [_result(f"y{i}", verdict=True, label=True, rubric="stays_on_task") for i in range(6)]
+    assert labels.agreement_by_name([replace(r, judge_versions={"judge.stays_on_task": 1}) for r in read])[
+        "judge.stays_on_task"
+    ].trusted
+    assert not labels.agreement_by_name(read)["judge.stays_on_task"].trusted  # a version nobody knows is not his
+
+
+def test_another_version_of_the_question_starts_at_ten_labels_again() -> None:
+    """The ruling was about the first wording. Asked in other words, seven answers would be trusted for a question that
+    nobody decided about (review of PR #366)."""
+    second = _rubric("stays_on_task").model_copy(update={"version": 2})
+    nine = [_result(f"y{i}", verdict=True, label=True, rubric="stays_on_task") for i in range(9)]
+
+    (found,) = labels.agreement_from_results(nine, {"stays_on_task": second})[0].values()
+
+    assert found.trusted is False and found.describe() == "unchecked: 9 labels"
+    assert "7 answers are enough" not in labels.format_table({"stays_on_task": found}, [])
+    ten = [*nine, _result("y9", verdict=True, label=True, rubric="stays_on_task")]
+    assert labels.agreement_from_results(ten, {"stays_on_task": second})[0]["stays_on_task"].trusted is True
+    for version, trusted in ((1, True), (2, False)):
+        read = [replace(r, judge_versions={"judge.stays_on_task": version}) for r in nine]
+        assert labels.agreement_by_name(read)["judge.stays_on_task"].trusted is trusted, version
+    # Verdicts of two versions in one table are nobody's decision either.
+    both = [replace(r, judge_versions={"judge.stays_on_task": 1 + n % 2}) for n, r in enumerate(nine)]
+    assert labels.agreement_by_name(both)["judge.stays_on_task"].trusted is False
+
+
+def test_an_own_minimum_is_for_the_rubric_version_the_owner_decided_about() -> None:
+    """A new wording is a new question: raise the version in the file and the old ruling must go or be renewed."""
+    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS, load_rubrics
+
+    shipped = load_rubrics(DEFAULT_RUBRICS)
+
+    assert set(labels.OWN_MINIMUM) == {"stays_on_task"}
+    for name, own in labels.OWN_MINIMUM.items():
+        assert shipped[name].version == own.version, name
+        assert own.answers < labels.TRUST_MIN_LABELS and "GH #193" in own.reason and "2026-12-28" in own.reason
+
+
+def test_the_agreement_table_gives_the_reason_for_an_own_minimum_and_names_retired_questions_apart() -> None:
+    results = [_result(f"y{i}", verdict=True, label=True, rubric="stays_on_task") for i in range(6)]
+    results[0] = _result("y0", extra_labels={"judge.customized": True, "owner.preference": "same", "judge.typo": True})
+    found, unmatched = labels.agreement_from_results(results, {"stays_on_task": _rubric("stays_on_task")})
+
+    table = labels.format_table(found, unmatched)
+
+    assert unmatched == ["judge.customized", "judge.typo", "owner.preference"]
+    assert "For judge.stays_on_task 7 answers are enough, 1 of them a ruling: the owner, 2026-12-28" in table
+    retired, unknown = table.split("Labels of questions that are no longer asked")[1].split("matches no rubric:")
+    assert "- judge.customized: retired on 2026-12-28" in retired and "- owner.preference: retired" in retired
+    assert unknown.strip() == "- judge.typo"
+    assert "no longer asked" not in labels.format_table(*labels.agreement_from_results([_result("a")], RUBRICS))
+
+
 def test_an_unreadable_label_value_is_counted_not_guessed() -> None:
     results = [_result("a", verdict=True, label="maybe")]
 
@@ -520,7 +593,6 @@ def test_an_unreadable_label_value_is_counted_not_guessed() -> None:
 def test_unmatched_label_names_are_listed() -> None:
     results = [
         _result("a", verdict=True, label=True, extra_labels={"judge.customised": True, "pick_count": False}),
-        _result("b", extra_labels={"owner.preference": "same"}),
     ]
 
     _, unmatched = labels.agreement_from_results(results, RUBRICS)
@@ -563,15 +635,6 @@ def test_a_later_label_replaces_an_earlier_one(experiment: str) -> None:
     found, _ = labels.agreement([run_id], RUBRICS, model=MODEL)
 
     assert found["fits"].confusion == {(True, True): 1}
-
-
-def test_preferences_count_the_owners_choices(experiment: str) -> None:
-    run_id, t = _log_run(experiment, [_case("c0"), _case("c1"), _case("c2")])
-    _log_human(t["c0"], "owner.preference", "candidate better")
-    _log_human(t["c1"], "owner.preference", "candidate better", rationale=MARKER)
-    _log_human(t["c2"], "owner.preference", "same")
-
-    assert labels.preferences([run_id]) == Counter({"candidate better": 2, "same": 1})
 
 
 # --- privacy and the commands -----------------------------------------------------------------
@@ -681,7 +744,7 @@ def test_the_commands_parse() -> None:
 def test_the_queue_is_named_for_the_day() -> None:
     assert labels.queue_name(date(2026, 1, 2)) == "label-2026-01-02"
     assert labels.queue_name(date(2026, 1, 2), question="judge.fits") == "label-2026-01-02-fits"
-    assert labels.queue_name(date(2026, 1, 2), "trial", "owner.preference") == "label-2026-01-02-trial-preference"
+    assert labels.queue_name(date(2026, 1, 2), "trial", "judge.fits") == "label-2026-01-02-trial-fits"
 
 
 # --- fix round 1: labels answer the verdict they were made against ----------------------------
@@ -802,23 +865,6 @@ def test_a_rubric_queue_asking_other_questions_is_refused_before_anything_is_add
     # Refused before any queue was made or added to: the fits queue does not exist.
     assert [q.name for q in list_review_queues(experiment_id=experiment)] == ["label-2026-12-16-reasons"]
     assert len(list_review_queue_items(clash.queue_id)) == 1
-
-
-def test_the_label_command_names_the_preference_only_when_the_queue_carries_it(
-    experiment: str, store: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    from agentic_librarian.evals.rubrics import load_rubrics
-
-    run_id, t = _log_run(experiment, [_case("one")])
-    rubrics_dir = _rubrics_dir(tmp_path)
-    _log_judge(t["one"], load_rubrics(rubrics_dir)["fits"], True)
-    monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
-    monkeypatch.setitem(labels.OWNER_QUESTIONS, "fits", QUESTIONS["fits"])
-
-    assert cli.main(["label", run_id, "--rubrics-dir", str(rubrics_dir)]) == 0
-    assert "owner.preference" not in capsys.readouterr().out
-    assert cli.main(["label", run_id, "--rubrics-dir", str(rubrics_dir), "--comparison", "trial"]) == 0
-    assert "owner.preference" in capsys.readouterr().out
 
 
 # --- judge trust is per rubric across the experiment ------------------------------------------
@@ -973,9 +1019,9 @@ days_ago = 3
 
 
 def _real_rubrics() -> dict[str, Rubric]:
-    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS, load_rubrics
-
-    return load_rubrics(DEFAULT_RUBRICS)
+    """The shipped questions, and a stand-in for one that is given the reader's profile."""
+    with tempfile.TemporaryDirectory() as directory:
+        return profile_rubric.shipped_and_profile_rubrics(Path(directory))
 
 
 def _record_pick(title: str, **over: Any) -> Any:
@@ -989,6 +1035,7 @@ def _record_pick(title: str, **over: Any) -> Any:
         "styles": {"pace": ("slow",), "tone": ("warm",)},
         "genres": ("Fantasy",),
         "authors": ("Ann Writer", "Bo Writer"),
+        "description": "Two orphans inherit\n a glasshouse.",
     }
     fields.update(over)
     return Pick("p", "w", title, 0, "pitched", **fields)
@@ -1024,7 +1071,9 @@ def _rich_record(case_id: str = "rich", reader: str = "reader_a", marker: str = 
     leaky = f"Here are two{marker}.\nBoth are gentle.\n{NOTE_HEADER}\nsecret note body\n{NOTE_FOOTER}"
     picks = (
         _record_pick(f"The Glass Orchard{marker}"),
-        _record_pick("Second Book", justification=None, tropes=None, styles=None, genres=(), because_tropes=()),
+        _record_pick(
+            "Second Book", justification=None, tropes=None, styles=None, genres=(), because_tropes=(), description=""
+        ),
     )
     return CaseRecord(
         case_id,
@@ -1047,10 +1096,10 @@ def _view(rubric_name: str, profiles: dict[str, str] | None = None, limit: int |
 
 
 def test_the_review_view_shows_the_conversation_numbered_with_the_steps_the_question_is_about() -> None:
-    view = _view("customized")
+    view = _view("suits_reader")
 
-    assert view.startswith("# Customised to this reader: what the judge was shown\n") and "Case: rich" in view
-    assert "judge." not in view and "customized" not in view
+    assert view.startswith("# Suits reader: what the judge was shown\n") and "Case: rich" in view
+    assert "judge." not in view and "suits_reader" not in view
     assert "the steps where the reader asked for book recommendations" in view
     assert "### Step 1: this question is about this step" in view
     assert "### Step 2: a button press (context only)" in view
@@ -1082,12 +1131,22 @@ def test_the_review_view_shows_each_pick_as_the_judge_saw_it() -> None:
     assert "profile" not in view.lower() and "Offer a cosy fantasy." not in view
 
 
-def test_the_review_view_shows_the_profile_and_the_case_note_only_where_the_judge_had_them() -> None:
-    customized, note = _view("customized"), _view("meets_case_note")
+def test_the_review_view_shows_the_description_to_the_question_that_is_given_it() -> None:
+    """The reasons are checked against it, and a new book has little else stored (GH #193)."""
+    view = _view("justification_supported")
 
-    assert "## The reader's profile, as the judge was shown it" in customized
-    assert "> - Old Favourite by Some Author: 5/5" in customized
-    assert "Offer a cosy fantasy." not in customized
+    assert "   - Description stored: Two orphans inherit a glasshouse." in view
+    assert "   - Description stored: none stored" in view  # the second book has none
+    for other in ("matches_move", "meets_case_note", "stays_on_task", "suits_reader"):
+        assert "Description" not in _view(other), other
+
+
+def test_the_review_view_shows_the_profile_and_the_case_note_only_where_the_judge_had_them() -> None:
+    suited, note = _view("suits_reader"), _view("meets_case_note")
+
+    assert "## The reader's profile, as the judge was shown it" in suited
+    assert "> - Old Favourite by Some Author: 5/5" in suited
+    assert "Offer a cosy fantasy." not in suited
     assert "**Case note for this step:**\n> Offer a cosy fantasy." in note
     assert "profile" not in note.lower()
 
@@ -1121,10 +1180,10 @@ def test_the_review_view_names_the_steps_left_out() -> None:
 def test_a_long_review_view_is_cut_to_the_tag_limit_and_says_so() -> None:
     from agentic_librarian.evals import review
 
-    view = _view("customized", limit=600)
+    view = _view("suits_reader", limit=600)
 
     assert len(view) <= 600 and view.endswith(labels.VIEW_CUT_NOTE)
-    assert len(_view("customized")) <= review.conversation_tag_limit()
+    assert len(_view("suits_reader")) <= review.conversation_tag_limit()
 
 
 # --- writing the review views onto stored traces ------------------------------------------------
@@ -1202,20 +1261,20 @@ def test_refresh_writes_each_applicable_rubrics_view_onto_a_finished_trace(exper
         [run_id], _real_rubrics(), personas_dir=_personas(tmp_path), real_profile=real_profile
     )
 
-    every = {"customized", "justification_supported", "matches_move", "meets_case_note", "stays_on_task"}
+    every = {"suits_reader", "justification_supported", "matches_move", "meets_case_note", "stays_on_task"}
     assert set(_view_tags(t["rich"])) == {f"eval.review.{name}" for name in every}
     assert set(_view_tags(t["plain"])) == {
-        f"eval.review.{name}" for name in ("customized", "justification_supported", "matches_move")
+        f"eval.review.{name}" for name in ("suits_reader", "justification_supported", "matches_move")
     }
     # A hold-out case is not judged on the profile rubric, so it has no view for it.
-    assert "eval.review.customized" not in _view_tags(t["held"])
+    assert "eval.review.suits_reader" not in _view_tags(t["held"])
     assert asked == [("eval_base_test", "reader_a")]
     rich = _view_tags(t["rich"])
-    assert "> - Old Favourite by Some Author: 5/5" in rich["eval.review.customized"]
+    assert "> - Old Favourite by Some Author: 5/5" in rich["eval.review.suits_reader"]
     assert "Offer a cosy fantasy." in rich["eval.review.meets_case_note"]
-    assert "Likes: found family" in _view_tags(t["plain"])["eval.review.customized"]
+    assert "Likes: found family" in _view_tags(t["plain"])["eval.review.suits_reader"]
     assert written.written == {
-        "customized": 2,
+        "suits_reader": 2,
         "justification_supported": 3,
         "matches_move": 3,
         "meets_case_note": 2,
@@ -1241,12 +1300,12 @@ def test_refresh_can_be_limited_to_the_queued_traces_of_each_rubric(experiment: 
         _real_rubrics(),
         personas_dir=_personas(tmp_path),
         real_profile=lambda template, key: PROFILE,
-        only={"matches_move": {t["rich"]}, "customized": {t["plain"]}},
+        only={"matches_move": {t["rich"]}, "suits_reader": {t["plain"]}},
     )
 
     assert set(_view_tags(t["rich"])) == {"eval.review.matches_move"}
-    assert set(_view_tags(t["plain"])) == {"eval.review.customized"}
-    assert written.written == {"customized": 1, "matches_move": 1} and written.traces == 2
+    assert set(_view_tags(t["plain"])) == {"eval.review.suits_reader"}
+    assert written.written == {"suits_reader": 1, "matches_move": 1} and written.traces == 2
 
 
 def test_refresh_writes_no_view_of_a_real_reader_when_real_readers_are_not_sent(experiment: str) -> None:
@@ -1288,7 +1347,12 @@ def test_the_label_command_refreshes_the_views_of_runs_and_prints_counts_only(
     monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
 
     with caplog.at_level(logging.DEBUG):
-        code = cli.main(["label", "--refresh-view", run_id, "--personas-dir", str(_personas(tmp_path))])
+        code = cli.main(
+            [
+                *("label", "--refresh-view", run_id, "--personas-dir", str(_personas(tmp_path))),
+                *("--rubrics-dir", str(_real_rubrics_dir(tmp_path))),
+            ]
+        )
 
     shown = capsys.readouterr()
     text = shown.out + shown.err + caplog.text
@@ -1296,7 +1360,7 @@ def test_the_label_command_refreshes_the_views_of_runs_and_prints_counts_only(
     assert set(_view_tags(t["secret_case_id"])) == {
         f"eval.review.{name}" for name in _real_rubrics()
     }  # every rubric applies to this case
-    assert "Review views written on 1 trace" in text and "judge.customized: 1" in text
+    assert "Review views written on 1 trace" in text and "judge.suits_reader: 1" in text
     for secret in (MARKER, "secret_case_id", t["secret_case_id"], "Glass Orchard", "cosy fantasy"):
         assert secret not in text
 
@@ -1360,7 +1424,7 @@ def test_a_trace_whose_evidence_span_is_what_the_judge_is_given_gets_no_tag(expe
     assert written.evidence_differs == 0
     # A trace run before the span existed keeps the tag fallback.
     assert set(_view_tags(t["plain"])) == {
-        f"eval.review.{name}" for name in ("customized", "justification_supported", "matches_move")
+        f"eval.review.{name}" for name in ("suits_reader", "justification_supported", "matches_move")
     }
     assert written.traces == 1
 
@@ -1408,7 +1472,7 @@ def test_the_persona_guard_leaves_real_readers_alone(experiment: str, tmp_path: 
         [run_id], _real_rubrics(), personas_dir=_personas(tmp_path), real_profile=lambda template, key: PROFILE
     )
 
-    assert written.written["customized"] == 1 and "eval.review.customized" in _view_tags(t["rich"])
+    assert written.written["suits_reader"] == 1 and "eval.review.suits_reader" in _view_tags(t["rich"])
 
 
 def test_with_changed_personas_allowed_a_differing_span_gets_the_tag_and_is_routed_apart(
@@ -1419,13 +1483,13 @@ def test_with_changed_personas_allowed_a_differing_span_gets_the_tag_and_is_rout
 
     written = labels.write_review_views([run_id], _real_rubrics(), personas_dir=personas, allow_changed_personas=True)
 
-    assert set(_view_tags(t["rich"])) == {"eval.review.customized"}
-    assert "Likes: found family" in _view_tags(t["rich"])["eval.review.customized"]
+    assert set(_view_tags(t["rich"])) == {"eval.review.suits_reader"}
+    assert "Likes: found family" in _view_tags(t["rich"])["eval.review.suits_reader"]
     assert written.evidence_differs == 1
-    assert "customized" not in written.in_evidence and written.in_evidence["matches_move"] == 1
+    assert "suits_reader" not in written.in_evidence and written.in_evidence["matches_move"] == 1
     # Which queue each pair goes to: the custom view's only where the span is the judge's input.
-    assert written.tag_traces == {"customized": frozenset({t["rich"]})}
-    assert written.span_traces == {name: frozenset({t["rich"]}) for name in _real_rubrics() if name != "customized"}
+    assert written.tag_traces == {"suits_reader": frozenset({t["rich"]})}
+    assert written.span_traces == {name: frozenset({t["rich"]}) for name in _real_rubrics() if name != "suits_reader"}
 
 
 def test_a_span_that_differs_from_a_real_readers_template_now_is_routed_apart_with_no_flag(
@@ -1444,8 +1508,8 @@ def test_a_span_that_differs_from_a_real_readers_template_now_is_routed_apart_wi
         real_profile=lambda template, key: PROFILE + "\n- Newer Book by Some Writer: 4/5",
     )
 
-    assert written.evidence_differs == 1 and written.tag_traces == {"customized": frozenset({t["rich"]})}
-    assert t["rich"] in written.span_traces["matches_move"] and "customized" not in written.span_traces
+    assert written.evidence_differs == 1 and written.tag_traces == {"suits_reader": frozenset({t["rich"]})}
+    assert t["rich"] in written.span_traces["matches_move"] and "suits_reader" not in written.span_traces
 
 
 def test_queues_split_each_rubric_by_where_its_evidence_is(experiment: str) -> None:
@@ -1490,7 +1554,6 @@ def test_the_label_command_installs_the_custom_view_and_points_to_it(
     from mlflow import MlflowClient
 
     from agentic_librarian.evals import evidence
-    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS
 
     personas = _personas(tmp_path)
     case = _rich_case("secret_case_id", reader="cosy")
@@ -1501,12 +1564,8 @@ def test_the_label_command_installs_the_custom_view_and_points_to_it(
         _log_judge(t["secret_case_id"], rubric, True)
     monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
     caplog.set_level(logging.DEBUG)
-    # The real rubric files, judged by the test's model.
-    rubrics_dir = tmp_path / "rubrics"
-    rubrics_dir.mkdir()
-    for path in DEFAULT_RUBRICS.glob("*.v*.toml"):
-        (rubrics_dir / path.name).write_bytes(path.read_bytes())
-    (rubrics_dir / "judge.toml").write_text(f'model = "{MODEL}"\n', encoding="utf-8")
+    monkeypatch.setitem(labels.OWNER_QUESTIONS, profile_rubric.NAME, profile_rubric.OWNER_QUESTION)
+    rubrics_dir = _real_rubrics_dir(tmp_path)
 
     code = cli.main(["label", run_id, "--personas-dir", str(personas), "--rubrics-dir", str(rubrics_dir)])
 
@@ -1527,12 +1586,8 @@ def test_the_label_command_installs_the_custom_view_and_points_to_it(
 
 
 def _real_rubrics_dir(tmp_path: Path) -> Path:
-    from agentic_librarian.evals.rubrics import DEFAULT_RUBRICS
-
     rubrics_dir = tmp_path / "rubrics"
-    rubrics_dir.mkdir()
-    for path in DEFAULT_RUBRICS.glob("*.v*.toml"):
-        (rubrics_dir / path.name).write_bytes(path.read_bytes())
+    profile_rubric.shipped_and_profile_rubrics(rubrics_dir)
     (rubrics_dir / "judge.toml").write_text(f'model = "{MODEL}"\n', encoding="utf-8")
     return rubrics_dir
 
@@ -1555,6 +1610,7 @@ def test_the_label_command_refuses_changed_personas_and_with_the_flag_queues_sta
         _log_judge(t["secret_case_id"], rubric, True)
     monkeypatch.setenv("MLFLOW_TRACKING_URI", store)
     caplog.set_level(logging.DEBUG)
+    monkeypatch.setitem(labels.OWNER_QUESTIONS, profile_rubric.NAME, profile_rubric.OWNER_QUESTION)
     rubrics_dir = _real_rubrics_dir(tmp_path)
     command = ["label", run_id, "--personas-dir", str(personas), "--rubrics-dir", str(rubrics_dir)]
     day = datetime.now(UTC).date()
@@ -1569,13 +1625,13 @@ def test_the_label_command_refuses_changed_personas_and_with_the_flag_queues_sta
 
     shown = capsys.readouterr()
     text = shown.out + shown.err + caplog.text
-    stale = labels._existing_queue(labels.queue_name(day, None, "judge.customized", tag=True), experiment)
+    stale = labels._existing_queue(labels.queue_name(day, None, "judge.suits_reader", tag=True), experiment)
     fresh = labels._existing_queue(labels.queue_name(day, None, "judge.matches_move"), experiment)
     assert {i.item_id for i in list_review_queue_items(stale.queue_id)} == {t["secret_case_id"]}
     assert {i.item_id for i in list_review_queue_items(fresh.queue_id)} == {t["secret_case_id"]}
-    assert labels._existing_queue(labels.queue_name(day, None, "judge.customized"), experiment) is None
-    assert set(_view_tags(t["secret_case_id"])) == {"eval.review.customized"}
-    assert f"{labels.queue_name(day, None, 'judge.customized', tag=True)} (judge.customized, 1 trace" in text
+    assert labels._existing_queue(labels.queue_name(day, None, "judge.suits_reader"), experiment) is None
+    assert set(_view_tags(t["secret_case_id"])) == {"eval.review.suits_reader"}
+    assert f"{labels.queue_name(day, None, 'judge.suits_reader', tag=True)} (judge.suits_reader, 1 trace" in text
     assert "which of the two the judge had cannot be told from here" in text
     for secret in ("secret_case_id", t["secret_case_id"], "Glass Orchard", "space opera", "found family"):
         assert secret not in text
