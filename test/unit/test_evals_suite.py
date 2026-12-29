@@ -29,6 +29,7 @@ from agentic_librarian.evals.guard import NotAnEvalDatabaseError
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import reads_section
 from agentic_librarian.evals.snapshot import Manifest
+from agentic_librarian.ideas.names import CatalogNames
 from agentic_librarian.style_vocab.vocabulary import SEED_VOCABULARY
 
 TODAY = date(2031, 3, 10)
@@ -138,13 +139,17 @@ PROMPT_NAMES = (
     "critic_genres",
     "librarian_genres",
 )
+IDEAS_PROMPTS = ("librarian_ideas", "analyst_ideas", "explorer_ideas")  # what CHAT_IDEAS brings (GH #347)
+NAMES = CatalogNames({"Heist": UUID(int=1)}, {"Heist": 3}, {"Fantasy": 4}, {"Dark": 2}, 9)
 
 
 def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> None:
     from agentic_librarian.agents.prompts import chat_prompt_versions
 
     expected = chat_prompt_versions()
-    params = suite.prompt_params(suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES))
+    versions = suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES, NAMES)
+    assert set(versions) == {*PROMPT_NAMES, *IDEAS_PROMPTS}
+    params = suite.prompt_params({name: prompt for name, prompt in versions.items() if name not in IDEAS_PROMPTS})
 
     assert set(expected) == set(PROMPT_NAMES)
     assert params == {
@@ -157,6 +162,25 @@ def test_prompt_params_carry_the_version_and_digest_of_every_chat_prompt() -> No
     assert all(len(params[f"prompt.{n}.sha256"]) == 64 < MAX_PARAM_VAL_LENGTH for n in PROMPT_NAMES)
 
 
+def test_the_three_texts_of_the_ideas_switch_are_recorded_as_the_agents_get_them() -> None:
+    """GH #347: a comparison names what each side ran with, and the Analyst's text holds the run's own catalog names."""
+    import hashlib
+
+    from agentic_librarian.agents.prompts import CHAT_PROMPTS, render_librarian
+    from agentic_librarian.ideas import analyst, web
+
+    versions = suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES, NAMES)
+
+    assert versions["librarian_ideas"].text == render_librarian("adk", ideas=True) != versions["librarian"].text
+    assert versions["analyst_ideas"].text == analyst.instructions(NAMES) and "Heist" in versions["analyst_ideas"].text
+    assert versions["explorer_ideas"].text == CHAT_PROMPTS.load(web.PROMPT).render()
+    for name in IDEAS_PROMPTS:
+        assert versions[name].name == name and versions[name].version == CHAT_PROMPTS.load(name).version
+        assert versions[name].sha256 == hashlib.sha256(versions[name].text.encode()).hexdigest()
+    other = suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES, replace(NAMES, tropes={"Siege": UUID(int=2)}))
+    assert other["analyst_ideas"].sha256 != versions["analyst_ideas"].sha256
+
+
 def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
     for name in (
         "CHAT_CRITIC_VERDICT",
@@ -165,6 +189,10 @@ def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
         "CHAT_READER_PROFILE",
         "CHAT_GENRE_SEARCH",
         "CHAT_SERIES_ORDER",
+        "CHAT_IDEAS",
+        "ANALYST_IDEAS_MODEL",
+        "CHAT_CYCLE_CRITIC",
+        "CRITIC_IDEAS_MODEL",
     ):
         assert name in suite.AMBIENT_SETTINGS
         assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET
@@ -247,6 +275,8 @@ def test_runner_refuses_a_non_eval_database(monkeypatch: pytest.MonkeyPatch, tmp
     monkeypatch.setattr(suite, "_template_reader_counts", lambda url, users: {})
     monkeypatch.setattr(suite, "_template_vocabulary", lambda url: SEED_VOCABULARY)
     monkeypatch.setattr(suite, "_template_genres", lambda url: SEED_GENRES)
+    monkeypatch.setattr(suite, "_template_names", lambda url: NAMES)
+    monkeypatch.setattr(suite, "template_work_ids", lambda url: frozenset())
 
     with pytest.raises(NotAnEvalDatabaseError):
         suite.run_suite(
@@ -391,10 +421,10 @@ class Suite:
 
         real_prompt_versions = suite.prompt_versions
 
-        def prompt_versions(vocabulary: Any, genre_tags: Any) -> dict[str, Any]:
+        def prompt_versions(vocabulary: Any, genre_tags: Any, names: Any) -> dict[str, Any]:
             self.order.append("prompt_versions")
             self.vocabulary_seen = vocabulary
-            return real_prompt_versions(vocabulary, genre_tags)
+            return real_prompt_versions(vocabulary, genre_tags, names)
 
         def fake_run_case(case: Case, **kwargs: Any) -> CaseRecord:
             from agentic_librarian.evals.records import ModelCall
@@ -449,6 +479,8 @@ class Suite:
         monkeypatch.setattr(suite, "_template_vocabulary", lambda url: self.vocabulary)
         self.genres: tuple[str, ...] = SEED_GENRES
         monkeypatch.setattr(suite, "_template_genres", lambda url: self.genres)
+        monkeypatch.setattr(suite, "_template_names", lambda url: NAMES)
+        monkeypatch.setattr(suite, "template_work_ids", lambda url: frozenset({"held-1", "held-2"}))
         self.series_data = (0, 0)
         monkeypatch.setattr(suite, "template_series_data", lambda url: self.series_data)
         monkeypatch.setattr(
@@ -755,7 +787,8 @@ def test_run_suite_runs_every_repeat_logs_the_run_and_restores_the_process(
 
     from agentic_librarian.agents.prompts import chat_prompt_versions
 
-    versions = chat_prompt_versions()
+    versions = suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES, NAMES)
+    assert {name: versions[name] for name in PROMPT_NAMES} == chat_prompt_versions()
     for run_id in run_ids:
         run_params = mlflow.get_run(run_id).data.params
         for name, prompt in versions.items():
@@ -872,6 +905,65 @@ def test_a_configuration_with_the_reader_profile_switch_runs_with_it_records_it_
     for run in off_runs:
         assert "settings.CHAT_READER_PROFILE" not in run.params
         assert run.params["env.CHAT_READER_PROFILE"] == suite.UNSET
+
+
+def test_the_two_sides_of_the_ideas_comparison_differ_in_its_two_settings_alone(
+    monkeypatch: pytest.MonkeyPatch, faked: Suite
+) -> None:
+    """GH #347 through run_suite, with the shipped configurations: the cases of one side alone search by ideas, the calls
+    code makes behind the tool are written down on BOTH sides (so neither side's cost can miss them), and each case is told
+    what the catalog held before the run."""
+    import mlflow
+
+    from agentic_librarian.agents import helpers, switches
+    from agentic_librarian.evals.compare import check_like_for_like
+    from agentic_librarian.evals.config import load_config
+    from agentic_librarian.evals.report import RepeatResult
+
+    seen: list[tuple[bool, bool, str | None, frozenset[str]]] = []
+    real_provider, faked_run_case = helpers._registered, suite.run_case
+    faked.series_data = (900, 12)  # production refuses later volumes, so both sides need a template that can tell them
+
+    def spying(case: Case, **kwargs: Any) -> CaseRecord:
+        recorded = helpers._registered is not real_provider
+        assert switches.series_order_on() is True
+        seen.append((switches.ideas_on(), recorded, os.environ.get("ANALYST_IDEAS_MODEL"), kwargs["catalog"]))
+        return faked_run_case(case, **kwargs)
+
+    monkeypatch.setattr(suite, "run_case", spying)
+    configs = Path(__file__).resolve().parents[2] / "evals" / "configs"
+    model = "m"  # the one that the made-up prices file knows
+    sides = {}
+    for name, role in (("series-order", "base"), ("ideas", "candidate")):
+        settings = dict(load_config(configs / f"{name}.toml").settings)
+        if "ANALYST_IDEAS_MODEL" in settings:
+            settings["ANALYST_IDEAS_MODEL"] = model
+        config = _config().model_copy(update={"name": name, "settings": settings})
+        run_ids = faked.run(TWO_CASES, config=config, role=role, comparison="ideas-1")
+        sides[role] = [mlflow.get_run(r).data for r in run_ids]
+    base, candidate = sides["base"][0].params, sides["candidate"][0].params
+
+    each, held = len(TWO_CASES) * _config().repeats, frozenset({"held-1", "held-2"})
+    assert seen == [(False, True, None, held)] * each + [(True, True, model, held)] * each
+    assert helpers._registered is real_provider  # and taken away again
+    assert not {"CHAT_IDEAS", "ANALYST_IDEAS_MODEL"} & set(os.environ)
+    assert {
+        key: (base.get(key), candidate.get(key)) for key in {*base, *candidate} if base.get(key) != candidate.get(key)
+    } == {
+        "config.name": ("series-order", "ideas"),
+        "settings.CHAT_IDEAS": (None, "on"),
+        "env.CHAT_IDEAS": (suite.UNSET, "on"),
+        "settings.ANALYST_IDEAS_MODEL": (None, model),
+        "env.ANALYST_IDEAS_MODEL": (suite.UNSET, model),
+    }
+
+    def repeats(role: str) -> list[RepeatResult]:
+        return [
+            RepeatResult(f"{role}-{n}", dict(data.params), {}, (), experiment_id="1")
+            for n, data in enumerate(sides[role])
+        ]
+
+    check_like_for_like(repeats("base"), repeats("candidate"))
 
 
 def test_the_two_sides_of_the_genre_search_comparison_differ_in_its_switch_alone(
@@ -1110,6 +1202,25 @@ def test_usage_rows_the_traces_did_not_see_are_logged_and_warned_about(
     assert run.data.metrics["traced_input_tokens.m"] == 2_000_000
     said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
     assert any(line.startswith("1 model(s) show more tokens in the app's usage table") for line in said)
+    assert not any("show fewer tokens" in line for line in said)
+
+
+def test_records_that_hold_more_than_the_usage_table_are_warned_about_too(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    """GH #347: a call behind a tool that was counted twice would charge too much, and nobody would see it."""
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    faked.usage_rows = [("m", 1_000_000, 0, 1)]  # the records hold two such calls
+
+    faked.run(TWO_CASES)
+
+    assert faked.runs()[0].data.metrics["usage_table_models_under_traced"] == 1
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert any(
+        line.startswith("1 model(s) show fewer tokens in the app's usage table") and "100%" in line for line in said
+    )
+    assert not any("show more tokens" in line for line in said)
 
 
 def test_a_run_started_beside_a_pending_entry_says_so(faked: Suite, caplog: pytest.LogCaptureFixture) -> None:

@@ -277,6 +277,14 @@ _MECHANISM_COUNTS = (
     "genres_to_search",
     "critic_genres_to_search",
     "candidates_in_wanted_genres",
+    # Books from outside the catalog are wanted and no share is set (docs/purpose.md); a hidden favourite rewards
+    # likeness to what the reader read before (GH #347).
+    "web_asked",
+    "books_from_outside",
+    "books_by_new_authors",
+    "holdout_in_candidates",
+    "holdout_presented",
+    "holdout_closeness",
 )
 
 
@@ -288,7 +296,6 @@ def test_every_scorer_and_measure_has_an_explicit_direction() -> None:
     assert compare.DIRECTIONS["refusal_rate"] == compare.LOWER
     assert compare.DIRECTIONS["cost_usd_per_step"] == compare.LOWER
     assert compare.DIRECTIONS["seconds_per_step"] == compare.LOWER
-    assert compare.DIRECTIONS["holdout_closeness"] == compare.HIGHER
     assert compare.DIRECTIONS["no_unasked_exclusions"] == compare.HIGHER
     # Mechanism counts (GH #258): they say whether the profile was read and used, not whether
     # the picks were better, so a change is never called better or worse.
@@ -1035,3 +1042,28 @@ def test_refusals_are_no_better_or_worse_between_sides_that_differ_in_the_rule_t
     text = compare.comparison_markdown(found, SERVER)
     assert ("refusal_rate says nothing about better or worse here" in text) is (reading != "worse")
     assert "| refusal_rate | " in text and reading in text
+
+
+def test_the_change_in_cost_and_the_median_time_are_printed_as_the_owners_marks_are_worded() -> None:
+    """GH #182: his marks are "cost up by no more than 5%" and "median time up by no more than 1 second"."""
+    base = _side("b", {f"c{i}": [True, True] for i in range(6)})
+    candidate = _side("c", {f"c{i}": [True, True] for i in range(6)})
+    # One slow answer in twelve moves the mean by far more than a second, and the median not at all.
+    slow = replace(candidate[0].cases[0], record=_record(_case("c0"), seconds=40.0))
+    candidate[0] = replace(candidate[0], cases=(slow, *candidate[0].cases[1:]))
+    dearer = [
+        replace(
+            r,
+            run_id=f"dear-{r.run_id}",
+            cases=tuple(replace(c, record=_record(c.case, seconds=4.5, tokens=1100)) for c in r.cases),
+        )
+        for r in base
+    ]
+
+    outlier, risen = _compare(base, candidate), _compare(base, dearer)
+
+    assert outlier.median_seconds == (2.0, 2.0) and risen.median_seconds == (2.0, 4.5)
+    assert "(+0.0%); median time 2.0 s to 2.0 s (+0.0 s)" in comparison_markdown(outlier, None)
+    text = comparison_markdown(risen, None)
+    assert "cost $0.0010 to $0.0011 a step (+9.8%); median time 2.0 s to 4.5 s (+2.5 s)" in text
+    assert compare.COST_NOISE in text  # and why neither is a verdict

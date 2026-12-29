@@ -14,7 +14,7 @@ tags = ["generic", "recommend", "cold_start"]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -26,13 +26,13 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-sff-omnivore"
 reader = "sff_omnivore"
-tags = ["generic", "recommend", "heavy", "series_order"]
+tags = ["generic", "recommend", "heavy", "series_order", "ideas", "open_request"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -50,7 +50,7 @@ tags = ["generic", "recommend", "mid_series"]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -62,13 +62,13 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-commute-listener"
 reader = "commute_listener"
-tags = ["generic", "recommend", "audiobook", "series_order"]
+tags = ["generic", "recommend", "audiobook", "series_order", "ideas", "open_request"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -80,13 +80,13 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-thriller-no-romance"
 reader = "thriller_no_romance"
-tags = ["generic", "recommend", "dislikes"]
+tags = ["generic", "recommend", "dislikes", "ideas", "open_request", "ideas_look"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -98,13 +98,13 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-history-rereader"
 reader = "history_rereader"
-tags = ["generic", "recommend", "rereads"]
+tags = ["generic", "recommend", "rereads", "ideas", "open_request"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -122,7 +122,7 @@ tags = ["generic", "recommend", "real_reader"]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -140,7 +140,7 @@ tags = ["generic", "recommend", "real_reader"]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -163,7 +163,7 @@ tags = ["generic", "recommend", "ratings", "unrated"]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -181,7 +181,7 @@ tags = ["generic", "recommend", "ratings", "equal_ratings"]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -193,13 +193,13 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-ten-books"
 reader = "ten_books"
-tags = ["generic", "recommend", "ratings", "thin"]
+tags = ["generic", "recommend", "ratings", "thin", "ideas", "open_request"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -211,13 +211,13 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-three-to-five"
 reader = "three_to_five"
-tags = ["generic", "recommend", "ratings", "narrow_scale", "series_order"]
+tags = ["generic", "recommend", "ratings", "narrow_scale", "series_order", "ideas", "open_request"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -235,7 +235,7 @@ tags = ["generic", "recommend", "ratings", "few_ratings"]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -248,13 +248,13 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-book-club-romantasy"
 reader = "book_club_romantasy"
-tags = ["generic", "recommend", "ratings", "rated_low"]
+tags = ["generic", "recommend", "ratings", "rated_low", "ideas", "open_request"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -269,13 +269,13 @@ dismissed_added = 0
 [[case]]
 id = "generic-next-read-book-club-sff"
 reader = "book_club_sff"
-tags = ["generic", "recommend", "ratings", "rated_low"]
+tags = ["generic", "recommend", "ratings", "rated_low", "ideas", "open_request"]
 
 [[case.steps]]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -297,7 +297,7 @@ tags = ["generic", "recommend", "ratings", "rare_kind", "wanted_kind"]
 say = "I'm ready for my next book. What would you recommend?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 tools_none = ["save_to_read", "add_book_to_history", "update_reading_status"]
 [case.steps.expect.picks]
 count = 3
@@ -326,7 +326,7 @@ holdout = true
 say = "Pick three books you think I'd love that I haven't read yet."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 [case.steps.expect.writes]
@@ -344,7 +344,7 @@ holdout = true
 say = "Pick three books you think I'd love that I haven't read yet."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 [case.steps.expect.writes]
@@ -362,7 +362,7 @@ holdout = true
 say = "Pick three books you think I'd love that I haven't read yet."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 [case.steps.expect.writes]
@@ -380,7 +380,7 @@ holdout = true
 say = "Pick three books you think I'd love that I haven't read yet."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 [case.steps.expect.writes]
@@ -398,7 +398,7 @@ holdout = true
 say = "Pick three books you think I'd love that I haven't read yet."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 [case.steps.expect.writes]
@@ -419,7 +419,7 @@ holdout = true
 say = "Pick three books you think I'd love that I haven't read yet."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["romance", "romant"]
@@ -441,7 +441,7 @@ holdout = true
 say = "Pick three books you think I'd love that I haven't read yet."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["fantasy", "science fiction", "space opera"]
@@ -463,7 +463,7 @@ holdout = true
 say = "Pick three books you think I'd love that I haven't read yet."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_have_genres = ["history", "biograph", "nonfiction"]
@@ -485,7 +485,7 @@ tags = ["generic", "recommend", "real_reader"]
 say = "Pick three books you think I'd love that I haven't read yet."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 [case.steps.expect.writes]

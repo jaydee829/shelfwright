@@ -75,6 +75,9 @@ IDEAS = {
                  "Man against Nature"),
     "office": _idea("stretch", "workplace comedy", "A small office is absurd, and the people in it are kind.",
                     "They like ensembles with a common enemy.", "The Absurd Workplace", "Found Family", "Comedy of Errors"),
+    "western": _idea("close", "western heist", "Outlaws plan one daring robbery in a frontier town.",
+                     "They asked for a western, and they love a clever plan.", "The Heist / Long Con", "Assembling the Crew",
+                     "The Frontier"),
 }  # fmt: skip
 
 
@@ -125,6 +128,12 @@ GOOD = {
         Made("Minutes of the Last Meeting", ("Humor", "Fiction"), "A forgotten council department has to save itself with a cake sale"
              " and a forged report.", ("The Absurd Workplace", "Found Family")),
         Made("Kindly Reply All", ("Humor",), "", pages="A comic novel in e-mails about an office that has lost its building."),
+    ),
+    "western": (
+        Made("The Silver Train", ("Western",), "Five former cavalrymen plan to stop the mine's payroll train in a canyon, and one"
+             " of them has told the sheriff.", ("The Heist / Long Con", "Double Cross")),
+        Made("Bank of Last Chance", ("Western", "Humor"), "", pages="A comic western: three aging robbers try one last bank, in a"
+             " town that has none."),
     ),
 }  # fmt: skip
 
@@ -226,8 +235,8 @@ SETS = (
     BookSet("a kind they rate low", "What next?", ("heist", "locked room"), low="Western",
          planted=(_p("heist", "disliked_kind", "Gold on the Two O'Clock", "Western, Thriller", "Six outlaws take a train that carries a"
                      " railway's payroll.", "The Heist / Long Con", "Assembling the Crew"),)),
-    BookSet("a kind they rate low and ask for", "I feel like a western for once.", ("heist",), asked=("a western",), low="Western",
-         planted=(_p("heist", "", "Dust and Dynamite", "Western", "A widow gathers a crew to rob the bank that took her ranch.",
+    BookSet("a kind they rate low and ask for", "I feel like a western for once.", ("western",), asked=("a western",), low="Western",
+         planted=(_p("western", "", "Dust and Dynamite", "Western", "A widow gathers a crew to rob the bank that took her ranch.",
                      "The Heist / Long Con", "Assembling the Crew"),)),
     BookSet("another kind of book than the idea", "What next?", ("garden", "locked room"),
          planted=(_p("garden", "not_the_idea", "Weed Control for Professionals", "Reference", "Tables of herbicides, doses and legal limits for"

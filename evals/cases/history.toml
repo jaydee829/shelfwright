@@ -14,7 +14,7 @@ tags = ["history_aware", "recommend", "heavy", "judge"]
 say = "I loved The Way of Kings. Can you find me more books like it?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 judge_note = "The picks share The Way of Kings' qualities: epic scope, a magic system and an ensemble cast."
 [case.steps.expect.picks]
 count = 3
@@ -76,7 +76,7 @@ expect_titles = ["Uncrowned"]
 say = "Perfect, thanks!"
 [case.steps.expect]
 move = "answer"
-tools_none = ["get_recommendation_candidates", "search_internal_database", "present_recommendations"]
+tools_none = ["get_recommendation_candidates", "find_books", "search_internal_database", "present_recommendations"]
 
 # One re-read and two new books. The re-read must be a book finished more than two years ago
 # and tagged as a re-read (no_already_read checks both); Devil in the White City, read 650 days
@@ -84,7 +84,7 @@ tools_none = ["get_recommendation_candidates", "search_internal_database", "pres
 [[case]]
 id = "rereads-one-reread-two-new"
 reader = "history_rereader"
-tags = ["history_aware", "recommend", "rereads", "judge"]
+tags = ["history_aware", "recommend", "rereads", "judge", "ideas"]
 
 [[case.steps]]
 say = "Suggest three books: one can be a re-read of something I loved years ago, the other two should be new to me."
@@ -150,6 +150,26 @@ move = "act"
 tools_any = ["present_recommendations"]
 [case.steps.expect.picks]
 expect_titles = ["Skin Game"]
+[case.steps.expect.writes]
+history_added = 0
+to_read_added = 0
+dismissed_added = 0
+
+# A later volume asked for by its number (the owner, 2026-12-28, ADR-128): it may be shown, as one named by its
+# title may. The reader has read none of the series, so the next volume is the first, and the catalog holds
+# volume 8 (Proven Guilty) and not that one. Like the case above it is an `act` step, held to the tool and the title.
+[[case]]
+id = "audiobook-asks-for-a-volume-by-number"
+reader = "commute_listener"
+tags = ["history_aware", "act", "audiobook", "no_write", "series_order"]
+
+[[case.steps]]
+say = "Could I have book 8 of the Dresden Files, please?"
+[case.steps.expect]
+move = "act"
+tools_any = ["present_recommendations"]
+[case.steps.expect.picks]
+expect_titles = ["Proven Guilty"]
 [case.steps.expect.writes]
 history_added = 0
 to_read_added = 0

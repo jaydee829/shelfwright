@@ -5,8 +5,9 @@ Commands, in the order a first-time setup uses them: ``db snapshot`` (read prod'
 consenting real readers), ``readers seed`` (the synthetic personas), ``readers holdout``
 (the hold-out variants, local only), ``readers preflight`` (a free look at one made-up reader
 before a paid run, ``evals/preflight.py``), ``cases check``, ``run``, ``report``, ``judge`` (the
-judge pass over stored runs, ``evals/judging.py``) and ``compare`` (two sets of runs side by
-side, ``evals/compare.py``). ``db series`` is a free look at a template's series links before a
+judge pass over stored runs, ``evals/judging.py``), ``compare`` (two sets of runs side by
+side, ``evals/compare.py``) and ``pairs`` (the owner compares what the two sides suggested, on a
+page on this machine, ``evals/pairs.py``). ``db series`` is a free look at a template's series links before a
 run about the order of series (``evals/series_data.py``). ``db clone``
 and ``db drop`` make and remove scratch copies. The ``db`` and ``readers`` commands, the
 settings, the engines and ``describe_error`` live in ``cli_db.py``.
@@ -94,6 +95,7 @@ PERSONAS_DIR = DEFAULT_PERSONAS
 CASES_DIR = DEFAULT_CASES
 PRICES_FILE = DEFAULT_PRICES
 RUBRICS_DIR = EVALS_DIR / "rubrics"
+PAIRS_DIR = Path.home() / ".shelfwright-eval" / "pairs"
 JUDGE_PROGRESS_EVERY = 10
 
 
@@ -409,6 +411,75 @@ def cmd_compare(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    return 0
+
+
+def cmd_pairs(args: argparse.Namespace) -> int:
+    """Show the owner two sets of suggestions for one request at a time, or print what he chose.
+
+    Without ``--result``: read the two sides of a comparison, choose the pairs (``pairs.choose_pairs``), write the
+    key beside the answers' file, and serve the page on this machine until Ctrl-C. Nothing printed says which set is
+    which. The same command opens the same pairs again, with the answers given so far. With ``--result``:
+    read the answers with the key and print the counts, and the choice for each made-up reader's case. No model is
+    called, and real readers' cases are never chosen.
+    """
+    from agentic_librarian.evals import pairs
+
+    name = review.check_comparison(args.name or args.comparison)
+    answers_path, key_path = pairs.paths(name, args.pairs_dir)
+    if args.result:
+        print("\n".join(pairs.result_lines(pairs.result(answers_path, key_path))))
+        return 0
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    import mlflow
+    from mlflow.exceptions import MlflowException
+
+    from agentic_librarian.evals import compare
+
+    mlflow.set_tracking_uri(tracking_uri)
+    try:
+        run_ids = compare.find_comparison_runs(
+            review.check_comparison(args.comparison), candidate_config=args.candidate_config
+        )
+    except MlflowException as error:
+        raise _mlflow_refused(error) from None
+    base, candidate = ([compare._read(run_id, None) for run_id in side] for side in run_ids)
+    compare.check_like_for_like(base, candidate)
+    from agentic_librarian.evals.suite import _files_sha256
+
+    recorded = base[0].params.get("personas_sha256") if base else None
+    if recorded != _files_sha256(list(Path(args.personas_dir).glob("*.toml"))) and not args.allow_changed_personas:
+        # The portraits come from today's files; the books were chosen for the files of the run.
+        raise EvalInputError(
+            "the persona files changed since these runs, so a portrait would not be the reader the books were chosen"
+            " for. Check out the commit the runs name, or pass --allow-changed-personas if the change does not matter"
+        )
+    chosen = pairs.choose_pairs(base, candidate, load_personas(args.personas_dir), n=args.n, seed=args.seed)
+    without = {"base": pairs.answers_without_books(base), "candidate": pairs.answers_without_books(candidate)}
+    about = {
+        "comparison": args.comparison,
+        "base": run_ids[0],
+        "candidate": run_ids[1],
+        "seed": args.seed,
+        "answers_without_books": without,
+    }
+    key = pairs.write_key(key_path, chosen, about)
+    server, address = pairs.serve(chosen, pairs.Answers(answers_path, len(chosen), key), port=args.port)
+    none, of = (sum(counts) for counts in zip(*without.values(), strict=True))
+    # Which side they were on is for afterwards: he should not know that one fails more often while he chooses.
+    print(f"{none} of {of} answers had no book and are in no pair; --result says how many on each side.")
+    print(f"{len(chosen)} pairs. Open this page on this computer:\n\n  {address}\n")
+    print(
+        f"Each answer is saved at once in {answers_path}. Press Ctrl-C here when done; the same command goes on later."
+    )
+    print(f"Next: librarian-eval pairs --comparison {args.comparison} --result")
+    sys.stdout.flush()
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("closed")
+    finally:
+        server.server_close()
     return 0
 
 
@@ -888,6 +959,27 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--rubrics-dir", type=Path, default=RUBRICS_DIR, help="the rubric files that decide which judge verdicts count"
     )
+
+    sub = add(
+        commands,
+        "pairs",
+        cmd_pairs,
+        "show two sets of suggestions side by side on a local page, without saying which is which (no model call)",
+    )
+    sub.add_argument("--comparison", required=True, help="the runs tagged eval.comparison=<name>, split by eval.role")
+    sub.add_argument("--candidate-config", help="the candidate configuration, when several ran under the name")
+    sub.add_argument("--n", type=_positive, default=10, help="how many pairs at most (default 10)")
+    sub.add_argument("--seed", type=int, default=0, help="the seed of every draw")
+    sub.add_argument("--name", help="names the files the answers go to (default: the comparison's name)")
+    sub.add_argument("--port", type=int, default=0, help="the page's port on this machine (default: a free one)")
+    sub.add_argument("--result", action="store_true", help="print what was chosen, and make no page")
+    sub.add_argument(
+        "--allow-changed-personas",
+        action="store_true",
+        help="make the page although the persona files changed since the runs (as for judge and label)",
+    )
+    sub.add_argument("--pairs-dir", type=Path, default=PAIRS_DIR)
+    sub.add_argument("--personas-dir", type=Path, default=PERSONAS_DIR)
 
     sub = add(commands, "judge", cmd_judge, "judge stored runs with Claude on the subscription (verdicts to MLflow)")
     sub.add_argument("run_ids", nargs="+", metavar="run_id")

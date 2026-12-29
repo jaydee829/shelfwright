@@ -12,6 +12,15 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-28 - GH #347: the search by ideas can be measured (the eval's side of ADR-124)
+- **Status**: In review (branch `feat/347-eval`, on top of `feat/347-cycle`). The switch stays off. No run has been made
+  or paid for; it needs the owner's go-ahead.
+- **Description**: The eval knows `CHAT_IDEAS`, charges and counts the calls behind `find_books`, has a measure for each
+  part of keeping a refusal, the design's counts, 22 tagged cases (five new) and ten side-by-side pairs for the owner.
+  All eight places where "not in our catalog" counted against a book are settled (ADR-127).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/347
+- **Notes**: Steps and cost in key_facts.md, "Measuring the search by ideas": $14.60 with the first look.
+
 ### 2026-12-28 - GH #193: judge and label clean-up
 - **Status**: In review (branch `feat/193-judge-clean-up`). Nothing for readers changes, and no judge call was made.
 - **Description**: The preference queue and the judge question `customized` are gone; `stays_on_task` counts as checked

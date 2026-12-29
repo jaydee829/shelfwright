@@ -19,7 +19,7 @@ import logging
 import os
 import subprocess
 import threading
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import date
 from pathlib import Path
@@ -31,7 +31,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import NullPool
 
-from agentic_librarian.db.models import User
+from agentic_librarian.db.models import User, Work
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.evals import evidence, review, series_data, terminal
 from agentic_librarian.evals.cases import SERIES_ORDER_TAG, Case, case_set_hash
@@ -59,6 +59,7 @@ from agentic_librarian.evals.constants import AMBIENT_SETTINGS as _AMBIENT_SETTI
 from agentic_librarian.evals.constants import DEFAULT_PERSONAS, DEFAULT_PRICES, REPO_ROOT
 from agentic_librarian.evals.errors import CasesStillRunningError, EvalInputError
 from agentic_librarian.evals.guard import assert_eval_database
+from agentic_librarian.evals.helper_calls import recording_helper_calls
 from agentic_librarian.evals.holdout import HOLDOUT_COMMAND, HOLDOUT_SUFFIX, template_key
 from agentic_librarian.evals.personas import template_email
 from agentic_librarian.evals.readers import read_seeded_on
@@ -288,8 +289,9 @@ def _environment_restored(names: Sequence[str], held: Callable[[], bool] = _noth
 PROMPT_ARTIFACT_DIR = "prompts"
 
 
-def prompt_versions(vocabulary: Any, genre_tags: Sequence[str]) -> dict[str, Any]:
-    """The chat prompts as the web chat renders them (``agents.prompts.chat_prompt_versions``).
+def prompt_versions(vocabulary: Any, genre_tags: Sequence[str], names: Any) -> dict[str, Any]:
+    """The chat prompts as the web chat renders them (``agents.prompts.chat_prompt_versions``), and the three
+    that ``CHAT_IDEAS`` brings: ``librarian_ideas``, ``analyst_ideas`` and ``explorer_ideas``.
 
     Imported here, not at module load, so it runs after ``configure_tracing``.
 
@@ -300,10 +302,26 @@ def prompt_versions(vocabulary: Any, genre_tags: Sequence[str]) -> dict[str, Any
         genre_tags: The genres the Analyst may name in that database (GH #334), listed in the
             text an Analyst has with genre search on. Recorded whether the switch is on or off,
             so the two sides of a comparison do not differ in a prompt neither changed.
+        names: The names of the catalog in that database (``ideas.names.CatalogNames``), which are
+            part of the instruction of the Analyst that thinks up ideas (GH #347).
     """
-    from agentic_librarian.agents.prompts import chat_prompt_versions
+    from agentic_librarian.agents.prompts import CHAT_PROMPTS, PromptVersion, chat_prompt_versions, render_librarian
+    from agentic_librarian.ideas import analyst, web
 
-    return chat_prompt_versions(vocabulary, genre_tags)
+    versions = chat_prompt_versions(vocabulary, genre_tags)
+    texts = {
+        "librarian_ideas": render_librarian("adk", ideas=True),
+        analyst.PROMPT: analyst.instructions(names),
+        web.PROMPT: CHAT_PROMPTS.load(web.PROMPT).render(),
+    }
+    for name, text in texts.items():
+        versions[name] = PromptVersion(
+            name=name,
+            version=CHAT_PROMPTS.load(name).version,
+            sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            text=text,
+        )
+    return versions
 
 
 def _template_vocabulary(url: str) -> Any:
@@ -338,6 +356,32 @@ def _template_genres(url: str) -> tuple[str, ...]:
     try:
         with Session(engine) as session:
             return require_genres(read_genres(session))
+    finally:
+        engine.dispose()
+
+
+def _template_names(url: str) -> Any:
+    """The names of the catalog, as the template database gives them (``ideas.names``).
+
+    Raises when it holds no approved trope, for the reason ``_template_vocabulary`` does. The runner's
+    opener loads those of each run database, a copy of this one, the same way.
+    """
+    from agentic_librarian.ideas.names import read_names, require_tropes
+
+    engine = _engine(url)
+    try:
+        with Session(engine) as session:
+            return require_tropes(read_names(session))
+    finally:
+        engine.dispose()
+
+
+def template_work_ids(url: str) -> frozenset[str]:
+    """The ids of every work the template holds: what is "in our catalog" for a run (``Pick.held_before``)."""
+    engine = _engine(url)
+    try:
+        with Session(engine) as session:
+            return frozenset(str(work_id) for work_id in session.execute(select(Work.id)).scalars())
     finally:
         engine.dispose()
 
@@ -695,6 +739,7 @@ def _predict_fn(
     repeat: int = 1,
     comparison: str | None = None,
     evidence_context: EvidenceContext | None = None,
+    catalog: Collection[str] | None = None,
 ) -> tuple[Callable[[str], dict], list[CaseRecord]]:
     """evaluate's ``predict_fn`` (one ``case`` trace per call) and the list it fills.
 
@@ -728,6 +773,7 @@ def _predict_fn(
                 template_users=template_users,
                 shift_days=shift_days,
                 today=today,
+                catalog=catalog,
                 stop=control,
                 turn_timeout=config.turn_timeout_seconds,
             )
@@ -813,7 +859,7 @@ def run_suite(
     ``template_readers_sha256`` (each case reader's template row counts), ``prices_sha256``
     (the prices file's bytes; both file digests read CRLF as LF, ``config.crlf_to_lf``), ``env.<NAME>`` for each ``AMBIENT_SETTINGS`` entry,
     ``gemini_key.source`` and ``gemini_key.sha256_8`` (never the key), and for
-    each chat prompt (every one ``agents.prompts.chat_prompt_versions`` lists, whichever the
+    each chat prompt (every one ``prompt_versions`` lists, whichever the
     switches give the agents) ``prompt.<name>.version`` and ``prompt.<name>.sha256``. Each prompt's
     rendered text is attached as the artifact ``prompts/<name>.v<version>.md`` before any
     case runs; a failure to attach stops the repeat there. Metrics: ``measured_usd``,
@@ -889,7 +935,10 @@ def run_suite(
     import mlflow
 
     revision, dirty = _git_state()
-    versions = prompt_versions(_template_vocabulary(template_url), _template_genres(template_url))
+    versions = prompt_versions(
+        _template_vocabulary(template_url), _template_genres(template_url), _template_names(template_url)
+    )
+    catalog = template_work_ids(template_url)
     params = {
         "config.name": config.name,
         "config.backend": config.backend,
@@ -930,7 +979,7 @@ def run_suite(
     cap = min(config.max_usd, COMPARISON_CAP_USD)
     repeat_estimate = estimate / config.repeats
     hold = in_flight if in_flight is not None else InFlight()
-    with _environment_restored(touched, hold), recording_enrichment(hold):
+    with _environment_restored(touched, hold), recording_enrichment(hold), recording_helper_calls(hold):
         apply_config(config)
         os.environ["MLFLOW_GENAI_EVAL_MAX_WORKERS"] = str(config.workers)
         # Read once the configuration is applied: what the cases will actually run with.
@@ -964,6 +1013,7 @@ def run_suite(
                     repeat,
                     comparison,
                     evidence_context,
+                    catalog,
                 )
                 with (
                     run_database(run_url, config.workers, hold) as manager,
@@ -1099,7 +1149,8 @@ def _check_usage(manager: DatabaseManager, records: list[CaseRecord]) -> None:
 
     Never raises: a failed check is logged, and the run goes on. Warns through the terminal
     logger, with counts and a percentage only, when any model's usage-table tokens exceed
-    its traced tokens by more than ``usage_check.TOLERANCE``: a paid call the traces missed.
+    its recorded tokens by more than ``usage_check.TOLERANCE``: a paid call the record missed; and when
+    the record exceeds the table by as much: a call counted twice, or one whose row was not written.
     """
     import mlflow
 
@@ -1115,6 +1166,10 @@ def _check_usage(manager: DatabaseManager, records: list[CaseRecord]) -> None:
         largest = max(comparison.over_traced.values())
         logger.warning("usage table above the traced tokens: %s", comparison.over_traced)
         terminal.usage_over_traced(len(comparison.over_traced), largest * 100 if largest != float("inf") else -1.0)
+    if comparison.under_traced:
+        logger.warning("usage table below the recorded tokens: %s", comparison.under_traced)
+        most = max(comparison.under_traced.values())
+        terminal.usage_under_traced(len(comparison.under_traced), most * 100 if most != float("inf") else -1.0)
 
 
 def _best_effort_discard(ledger: SpendLedger, entry_id: str) -> None:
