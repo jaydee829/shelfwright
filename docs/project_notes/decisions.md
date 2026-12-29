@@ -9563,8 +9563,11 @@ Numbering: ADR-130 is the highest on main when written; 126, 127 and 129 are hel
     never as "nothing found".
 - **For new releases** (`recent`): one request for the whole search to Hardcover's documented `books` table: released in the
   last 62 days up to today, by exact date, at least 3 readers, not a compilation, not a later volume, most-saved first, 25
-  books. **Each idea takes from that list only the books whose title, blurb or labels show its kind** (the first group of
-  its words; for the fixed rule without a kind, any of its words); more of its words first, then those that show no other
+  books. **Each idea takes from that list only the books of its kind:** whose title, blurb or labels show it (the first
+  group of its words; for the fixed rule without a kind, any of its words), or one of whose genres is that kind in the
+  genre's own words by the catalog's own cleaning of genres (`etl.tag_cleaning.clean_genres`: "literary fiction" is
+  "Literary", "suspense" is "Thriller"), or whose title and blurb show at least two of the idea's other groups of words
+  (the last two after the recheck of the review, for recall); more of its words first, then those that show no other
   idea's words, then by readers. A new release that shows nothing of the idea is not its find at all (changed after the
   independent review: a most-saved romance was looked up, before the web's book, for a science fiction idea). A missing
   genre alone drops nothing, since the blurb and title count; a book with neither blurb nor genre cannot match. When no new
@@ -9691,6 +9694,9 @@ Numbering: ADR-130 is the highest on main when written; 126, 127 and 129 are hel
   instruction says words about the book only, never about the reader; nothing enforces it. A GraphQL error message that
   Hardcover sends back is logged by the existing client and could quote the filter.
 - **One request for new releases is shared by the ideas,** so its failure is recorded once per idea.
+- **For new releases, a book whose blurb names its kind in other words is no idea's find** ("a gripping psychological
+  tale" for a thriller), unless a genre or two of the idea's other words carry it. The price of keeping unrelated books
+  out; the record counts the ideas for which Hardcover added nothing (`named: 0`, `why: none_matched`).
 - **New releases are chosen among the most-saved,** so those finds lean towards popular books, while the idea searches leave
   out bestsellers.
 - **`chat_prompt_versions(trope_names=...)` lists `analyst_ideas_words` also with the switch off.** Bookkeeping only: what a

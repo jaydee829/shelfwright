@@ -324,7 +324,8 @@ class APIScout(BaseScout):
         if left is not None and left <= 0:
             return {}
         response = None
-        self._count()  # before the answer: a slow request has used the key's capacity already
+        with suppress(Exception):  # a count must never cost the request
+            self._count()  # before the answer: a slow request has used the key's capacity already
         try:
             if light:
                 response = self._single_try_session().request(method, url, timeout=LIGHT_TIMEOUT, **kwargs)

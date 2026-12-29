@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 from datetime import date, timedelta
 from typing import Any, Literal
 
+from agentic_librarian.etl.tag_cleaning import clean_genres
 from agentic_librarian.ideas.answer import Idea
 from agentic_librarian.ideas.phrases import _STARTS_WITH_NO
 from agentic_librarian.ideas.turn_state import BookName
@@ -357,9 +358,15 @@ def rank_new(
     others: Sequence[Words | None] = (),
     most: int = FINDS_PER_SOURCE,
 ) -> list[ScoutBook]:
-    """The new releases that are this idea's finds: those whose title, blurb or labels show its kind (the first group of its
-    words; for the fixed rule's words without a kind, any of them). A book that shows nothing of it is no find of this
-    idea at all: it would be looked up before the web's, and offered, for an idea it has nothing to do with.
+    """The new releases that are this idea's finds. A book is one when
+    - its title, blurb or labels show the idea's kind (the first group of its words; for the fixed rule's words without a
+      kind, any of them);
+    - or one of its genres is that kind in the genre's own words, by the catalog's own cleaning of genres
+      (`etl.tag_cleaning.clean_genres`: "literary fiction" is the genre "Literary", "suspense" is "Thriller");
+    - or its title and blurb show at least two of the idea's other groups of words.
+    Any other book is no find of this idea at all: it would be looked up before the web's, and offered, for an idea it
+    has nothing to do with. A blurb that names its kind in other words ("a gripping psychological tale") and shows too
+    few of the other words does not count: the price of keeping the unrelated out.
 
     New books have few labels, so the title and the blurb count as much as the genres. A book with neither a blurb nor a
     genre cannot be said to match. Among the finds, those that show more of the idea's words come first; then those that
@@ -375,6 +382,8 @@ def rank_new(
     if words is None:
         return []
     kind = words.required[:1] or words.any_of
+    besides = [group for group in words.groups() if group not in kind]
+    kind_genres = {genre.casefold() for genre in clean_genres([word for group in kind for word in group])}
     scored = []
     for position, raw in enumerate(books):
         if raw.get("compilation") or _later_volume((raw.get("featured_book_series") or {}).get("position")):
@@ -382,7 +391,14 @@ def rank_new(
         tags = [*(raw.get("genres") or ()), *(raw.get("moods") or ())]
         labels = [tag.get("tag") for tag in tags if isinstance(tag, dict)]
         text = " ".join(str(part) for part in (raw.get("title"), raw.get("description"), *labels) if part).lower()
-        if not any(_shows(text, word) for group in kind for word in group):
+        told = " ".join(str(part) for part in (raw.get("title"), raw.get("description")) if part).lower()
+        genres = [tag.get("tag") for tag in raw.get("genres") or () if isinstance(tag, dict) and tag.get("tag")]
+        is_its_kind = (
+            any(_shows(text, word) for group in kind for word in group)
+            or bool(kind_genres & {genre.casefold() for genre in clean_genres(genres)})
+            or sum(any(_shows(told, word) for word in group) for group in besides) >= 2
+        )
+        if not is_its_kind:
             continue
         elsewhere = any(_shown(text, other) for other in others)
         author = next((c["author"]["name"] for c in raw.get("contributions") or () if _is_author(c)), None)

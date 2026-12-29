@@ -84,3 +84,16 @@ def test_outside_a_search_or_from_another_source_nothing_is_counted(monkeypatch)
         "look_ups": {"sent": 0, "refused": 0, "failed": 0},
         "scouts": {"sent": 0, "refused": 0, "failed": 0},
     }
+
+
+def test_a_count_that_breaks_never_stops_the_request(monkeypatch) -> None:
+    scout = _scout_answering(monkeypatch, HardcoverScout(api_key="k"), 200, 429)
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the count broke")
+
+    monkeypatch.setattr(request_tally, "sent", broken)
+    monkeypatch.setattr(request_tally, "went_wrong", broken)
+    with request_tally.counting(Tally()):
+        assert scout._make_request("POST", "x") == {"data": {}}
+        assert scout._make_request("POST", "x") == {}

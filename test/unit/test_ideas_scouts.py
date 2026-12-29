@@ -245,6 +245,44 @@ def test_a_new_release_that_shows_nothing_of_the_ideas_kind_is_not_its_find() ->
     assert [book.title for book in merged] == ["Real SF"]
 
 
+def _new(title: str, says: str, *genres: str) -> dict:
+    return {
+        "title": title,
+        "description": says,
+        "genres": [{"tag": genre} for genre in genres],
+        "contributions": [{"author": {"name": "N"}}],
+    }
+
+
+@pytest.mark.parametrize(
+    ("kind", "genre"),
+    [("literary fiction", "Literary"), ("historical fiction", "Historical"), ("thriller", "Suspense")],
+)
+def test_a_genre_that_names_the_kind_in_its_own_words_counts(kind: str, genre: str) -> None:
+    """The reviewer's probe: a blurb names its kind in other words ("a gripping psychological tale"). The catalog's own
+    cleaning of genres (`etl.tag_cleaning.clean_genres`) says which genre is that kind."""
+    book = _new("Quiet Hours", "A gripping tale of a family over one summer.", genre)
+
+    assert [found.title for found in scouts.rank_new([book], scouts.words_for(_idea([kind, "summer"])))] == [
+        "Quiet Hours"
+    ]
+
+
+def test_a_book_whose_blurb_shows_two_of_the_ideas_other_words_counts_without_its_kind() -> None:
+    book = _new("The Keeper", "A keeper is found dead in a lonely lighthouse, and the island holds its breath.")
+    one_only = _new("The Island", "An island summer of first love.")
+
+    ranked = scouts.rank_new([book, one_only], scouts.words_for(_idea(["mystery", "lighthouse", "island", "dead"])))
+
+    assert [found.title for found in ranked] == ["The Keeper"]
+
+
+def test_romances_still_are_no_finds_for_a_science_fiction_idea_by_any_of_the_rules() -> None:
+    romances = [_new(f"Love {n}", "A romance in a small town.", "Romance", "Contemporary") for n in range(5)]
+
+    assert scouts.rank_new(romances, scouts.words_for(_idea(["science fiction / sci-fi", "alien", "starship"]))) == []
+
+
 def test_a_new_book_without_labels_counts_by_its_blurb_or_title_and_without_either_it_cannot_match() -> None:
     """77 of a month's 100 most-saved books had no genre (the trial of 2026-12-28): their blurb and title are read."""
     books = [
