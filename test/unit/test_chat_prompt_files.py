@@ -436,6 +436,31 @@ def test_the_librarian_whose_books_are_checked_has_a_shorter_text_that_differs_o
     assert _UNFILLED.search(with_critic) is None and "{" not in with_critic
 
 
+# The first trial of the Critic (GH #360, 29 Dec): it took a book marked Not for me for a refusal, and a wish that no fact
+# can show (when a book is set) for one that every book missed. Version 2 changes these sentences and nothing else.
+CRITIC_IDEAS_CHANGES = [
+    (
+        "it has what an entry under REFUSED names.",
+        "it has what an entry under REFUSED names. Only those entries count.",
+    ),
+    (
+        "it is plainly not what an entry under ASKED FOR says. That something is not known of a book is no reason.",
+        "its facts plainly show the opposite of what an entry under ASKED FOR says. When they do not say, it stays, and"
+        " check says that it cannot be told.",
+    ),
+    ("It is never left out for that.", 'It is never left out for that, not even as "refused".'),
+]
+
+
+def test_the_critics_version_2_differs_from_version_1_only_in_three_sentences():
+    store = PromptStore(CHAT_PACKAGE)
+    old, new = (_words(store.load("critic_ideas", version).body) for version in (1, 2))
+    for before, after in CRITIC_IDEAS_CHANGES:
+        assert old.count(before) == 1, before
+        old = old.replace(before, after)
+    assert new == old and store.load("critic_ideas").version == 2
+
+
 # --- one Librarian file, two renderings ---------------------------------------------------------------
 
 
