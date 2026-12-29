@@ -15,8 +15,16 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from agentic_librarian.series import place
-from agentic_librarian.series.place import NextVolume, SeriesRow, places, refusing, volumes_held
+from agentic_librarian.series import place, service
+from agentic_librarian.series.names import SeriesLink, series_key
+from agentic_librarian.series.place import (
+    NextVolume,
+    SeriesRow,
+    places,
+    places_of_new_book,
+    refusing,
+    volumes_held,
+)
 
 BRASS = UUID("00000000-0000-4000-8000-0000000000a1")
 COAST = UUID("00000000-0000-4000-8000-0000000000a2")
@@ -380,3 +388,94 @@ def test_the_unplaced_reads_sql() -> None:
     assert "max(reading_history.date_completed) DESC" in sql  # the last one read is the likeliest
     assert compiled.params["user_id_1"] == reader and compiled.params["work_id_1"] == [book]
     assert [value for name, value in compiled.params.items() if name.startswith("role")] == ["Author", "Author"]
+
+
+# --- a book that is not in the catalog yet (GH #347) -----------------------------------------------------------------
+
+
+def _link(series: UUID | str, position: str | None, *, hardcover_id: int | None = None) -> SeriesLink:
+    name = NAMES.get(series, series)
+    return SeriesLink(
+        name=name,
+        key=series_key(name),
+        position=_d(position),
+        position_end=None,
+        position_text=position or "",
+        is_compilation=False,
+        source="hardcover" if hardcover_id else "title_label",
+        hardcover_series_id=hardcover_id,
+    )
+
+
+def _stored(series: UUID, author: str = "Ada Vane", **more) -> service.SeriesRow:
+    values = {"hardcover_series_id": None, "author_keys": service.author_keys([author]), "alias_keys": ()}
+    return service.SeriesRow(id=series, name=NAMES[series], match_key=series_key(NAMES[series]), **{**values, **more})
+
+
+@pytest.fixture
+def new_book(monkeypatch):
+    """``new_book(links, stored, rows)``: its places, where the catalog holds these series and these books of them."""
+
+    def run(links, stored=(), rows=(), author: str = "Ada Vane") -> tuple[place.SeriesPlace, ...]:
+        monkeypatch.setattr(service, "load_catalog", lambda *_args: service.Catalog(frozenset(), tuple(stored)))
+        session = MagicMock()
+        session.scalars.return_value.all.return_value = [row.work_id for row in rows]
+        session.execute.return_value.all.return_value = list(rows)
+        return places_of_new_book(session, user_id=uuid4(), links=links, author=author)
+
+    return run
+
+
+def test_a_first_volume_of_a_series_nobody_knows_may_come_in_and_a_later_one_is_ahead(new_book) -> None:
+    (first,) = new_book([_link("Quiet Tides", "1")])
+    (second,) = new_book([_link("Quiet Tides", "2")])
+
+    assert (first.series, first.is_next, first.ahead) == ("Quiet Tides", True, False)
+    assert second.ahead and second.next == NextVolume(1, None, None, held_back=False)
+    assert refusing((first,)) is None and refusing((second,)) is second
+
+
+def test_a_new_volume_is_placed_by_what_the_reader_has_read_of_the_series(new_book) -> None:
+    rows = [_read(BRASS, "1"), _read(BRASS, "2"), _row(BRASS, "4")]
+
+    (third,) = new_book([_link(BRASS, "3")], [_stored(BRASS)], rows)
+    (fifth,) = new_book([_link(BRASS, "5")], [_stored(BRASS)], rows)
+
+    assert (third.is_next, third.ahead) == (True, False) and (fifth.is_next, fifth.ahead) == (False, True)
+
+
+def test_a_new_volume_is_never_ahead_where_the_order_does_not_matter(new_book) -> None:
+    rows = [_row(BRASS, "1", order_matters=False)]
+
+    (seventh,) = new_book([_link(BRASS, "7")], [_stored(BRASS)], rows)
+
+    assert not seventh.ahead and refusing((seventh,)) is None
+
+
+def test_a_series_the_owner_ruled_out_places_nothing(new_book) -> None:
+    dismissed = _stored(BRASS, hardcover_series_id=7, not_a_series=True)
+
+    assert new_book([_link(BRASS, "9", hardcover_id=7)], [dismissed]) == ()
+
+
+def test_a_series_of_the_same_name_by_somebody_else_is_another_one(new_book) -> None:
+    rows = [_read(BRASS, "1"), _read(BRASS, "2")]
+
+    (third,) = new_book([_link(BRASS, "3")], [_stored(BRASS)], rows, author="Bo Reed")
+
+    assert third.ahead and third.highest_read is None
+
+
+def test_one_series_in_which_it_is_ahead_is_enough_and_an_unknown_place_is_none(new_book) -> None:
+    both = new_book([_link(BRASS, "1"), _link(WORLD, "30")])
+    unknown = new_book([_link(BRASS, None)])
+
+    assert refusing(both).series == NAMES[WORLD]
+    assert len(unknown) == 1 and refusing(unknown) is None
+
+
+def test_a_book_without_links_costs_no_statement() -> None:
+    session = MagicMock()
+
+    assert places_of_new_book(session, user_id=uuid4(), links=[], author="Ada Vane") == ()
+    assert session.mock_calls == []

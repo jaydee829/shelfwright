@@ -4,7 +4,8 @@
 says what the reader means; everything after that is fixed:
 
 1. **Ideas.** The Analyst thinks up three (`analyst`), from the reader's message, the Librarian's reading, the
-   profile and the books offered before. A limit of the reader's that it dropped is put back.
+   profile and the books offered before. A limit of the reader's that it dropped is put back, and an idea that is
+   itself something they refuse is dropped.
 2. **Side by side:** the catalog is searched for all three (`search`), and the web is asked for each of them
    (`web`), always: the owner's decision of 2026-12-28.
 3. **What the web named is looked up** as soon as its idea's answer is there (`finds`), until one book may be offered.
@@ -14,10 +15,15 @@ says what the reader means; everything after that is fixed:
 the next one needs. What is late is left out, and the answer says so.
 
 **Failure.** Every part can fail by itself, and the others go on. Without ideas it is today's search of the
-catalog with the Librarian's words. `find_books` never raises, but for a missing reader (ADR-048).
+catalog with the Librarian's words, its books held against the same rules. `find_books` never raises, but for a
+missing reader (ADR-048).
 
-**The end of the turn.** When the reader goes away nothing new is started, and nothing is stored any more
-(`core/background.py`). A request that has been sent is not taken back: it ends at its own limit, and is metered.
+**What the reader refuses** holds for the whole turn, whoever read it (`TurnState`). When the same thing is asked for as
+well, see `_settle`.
+
+**The end of the turn.** When the reader goes away no step begins any more, no further book source is asked, and
+nothing is stored (`core/background.py`). A request that has been sent is not taken back: it ends at its own limit, and
+is metered if the instance lets its thread finish (Cloud Run may stall one that is left behind after the response).
 
 **Sessions.** None is open in a thread that asks a model, the web or a book source. The catalog's search has its own
 thread and session, for a tenth of a second or so, while the web is asked in others.
@@ -30,11 +36,11 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable, Sequence
+from collections import Counter
+from collections.abc import Callable, Iterable, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import date
-from itertools import islice
 from typing import Any, TypeVar
 from uuid import UUID
 
@@ -47,17 +53,25 @@ from agentic_librarian.core.user_context import get_required_user_id
 from agentic_librarian.ideas import names as catalog_names
 from agentic_librarian.ideas import reply
 from agentic_librarian.ideas.analyst import IdeasRequest, think_up_ideas
-from agentic_librarian.ideas.answer import Brainstorm, goes_far_enough
+from agentic_librarian.ideas.answer import Brainstorm, goes_far_enough, without_ideas
 from agentic_librarian.ideas.finds import LookedUp, Reader, look_up_the_first
 from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
-from agentic_librarian.ideas.phrases import ToCheck, own_names_show_what_is_refused, read_request, refusals_missing
+from agentic_librarian.ideas.phrases import (
+    ToCheck,
+    idea_is_refused,
+    plain_refusals,
+    plainly_asks_for,
+    read_request,
+    refusals_missing,
+    refused_thing,
+    wanted_and_refused,
+)
 from agentic_librarian.ideas.record import Record, publish
 from agentic_librarian.ideas.reply import IN_RESERVE, ForIdea, Pick
-from agentic_librarian.ideas.search import REREAD_YEARS, CatalogAnswer, FoundBook, search_for_ideas
+from agentic_librarian.ideas.search import REREAD_YEARS, CatalogAnswer, FoundBook, WhyNot, check_books, search_for_ideas
 from agentic_librarian.ideas.turn_state import MAX_CALLS, TurnState
 from agentic_librarian.ideas.web import WebRequest, ask_the_web
 from agentic_librarian.mcp import server
-from agentic_librarian.pitches.service import reread_eligibility
 
 logger = logging.getLogger(__name__)
 
@@ -84,6 +98,8 @@ class Limits:
         look_up: Looking up what the web named for one idea. One look-up takes 3.4 s, and one in ten more than
             5.6 s, so a second is tried only after a quick no (a book the reader has read).
         turn: All searches of a turn together, so that a second one after a slow first is a short one.
+        worth_asking: No model and no web search is asked with less than this left of the whole: it would be paid
+            for, and its answer would come too late.
     """
 
     whole: float = 25.0
@@ -93,6 +109,7 @@ class Limits:
     web: float = 8.0
     look_up: float = 7.0
     turn: float = 37.0
+    worth_asking: float = 3.0
 
 
 LIMITS = Limits()
@@ -109,15 +126,17 @@ def find_books(
         request: What the reader means, in a sentence or two, with what matters from earlier in the
             conversation. The app adds their own message, their reading and the books offered before.
         count: How many books they want; 3 unless they name another number.
-        avoid: Everything they have said in this whole conversation that they do not want, one thing each
-            ("romance", "gore").
+        avoid: Everything they have said in this whole conversation that they do not want, unless they have
+            taken it back since. One thing each ("romance", "gore"): the thing alone, never the reason or a
+            person, because a web search is given these words.
         rereads: True only when they ask for books they have read before.
 
     Returns:
         books: present these, in this order. in_reserve: for a book that has to go. ideas: what each book was
         found for, with why it suits this reader. nothing_found: ideas without a book, with the nearest ones, which
         are no matches. asked_for and to_avoid: what the reader asked for and refused, and how much of it our tags
-        can tell. left_out: how many books were left out, and why. missing: what did not work this time.
+        can tell. unsettled: what is both asked for and refused, and what was done. left_out: how many books were
+        left out, and why. missing: what did not work this time.
     """
     user_id = get_required_user_id()  # before try: an unset context must raise, not soft-fail (ADR-048)
     state = turn_context.search_state() or TurnState()
@@ -127,6 +146,11 @@ def find_books(
         return {"books": [], "missing": [f"Nothing was searched: {MAX_CALLS} searches in one reply is the most."]}
     number, limits = begun
     record = Record(number)
+    seconds = min(LIMITS.whole, LIMITS.turn - state.spent)
+    if seconds < LIMITS.worth_asking:
+        record.late.append("search")
+        publish(record)
+        return {"books": [], "missing": ["Nothing was searched: this reply has no time left for another search."]}
     try:
         step = _Search(
             user_id=user_id,
@@ -136,7 +160,7 @@ def find_books(
             limits=limits,
             rereads=rereads is True,
             record=record,
-            whole=TimeLeft(min(LIMITS.whole, LIMITS.turn - state.spent)),
+            whole=TimeLeft(seconds),
         )
         return step.run()
     except Exception as error:  # noqa: BLE001 - the Librarian can still talk with the reader
@@ -179,6 +203,7 @@ class _Search:
     record: Record
     whole: TimeLeft
     missing: list[str] = field(default_factory=list)
+    unsettled: list[str] = field(default_factory=list)
     today: date = field(default_factory=turn_context.get_today)
 
     def run(self) -> dict[str, Any]:
@@ -187,14 +212,31 @@ class _Search:
         names, profile = self._prepare()
         brainstorm = self._think_up_ideas(names, profile)
         if brainstorm is None:
-            return self._without_ideas(names)
+            message = turn_context.get_reader_message() or ""
+            for limit in self.limits:
+                if plainly_asks_for(message, limit):  # with nobody to read the message, code alone gives up nothing
+                    self._hold_in_doubt(limit)
+            return self._without_ideas(
+                without_ideas(avoid=self.limits),
+                names,
+                "No ideas could be thought up: these books come from a plain search of our catalog, and the web was"
+                " not asked.",
+                nobody_read_it=True,
+            )
+        brainstorm = self._leave_out_refused_ideas(brainstorm, names)
+        if not brainstorm.ideas:
+            return self._without_ideas(
+                brainstorm,
+                names,
+                "So these books come from a plain search of our catalog, and the web was not asked.",
+            )
         self._note_ideas(brainstorm, profile)
 
         self.state.at_step("get_recommendation_candidates")
         self.state.at_step("Explorer")
         started = time.monotonic()
         catalog = self._start(lambda: self._search_catalog(brainstorm, names), "catalog")
-        reader = Reader(self.user_id, self.today, brainstorm, names, self.state)
+        reader = Reader(self.user_id, self.today, brainstorm, names, self.state, self.record.call)
         on_the_web = [_OnTheWeb() for _ in brainstorm.ideas]
         asked = [
             self._start(lambda n=n, one=one: self._ask_the_web(n, one, reader), "web")
@@ -231,8 +273,11 @@ class _Search:
         parts = [f"They do not want: {', '.join(self.limits)}."] if self.limits else []
         reading = " ".join([*parts, self.request])
         started = time.monotonic()
+        if self.whole.seconds() < LIMITS.worth_asking:
+            self.record.missed("analyst", late=True)
+            return None
         answer = think_up_ideas(
-            IdeasRequest(message or self.request, reading, profile, self.state.offered),
+            IdeasRequest(message or self.request, reading, profile, self.state.offered_so_far()),
             names,
             seconds=TimeLeft(LIMITS.analyst, within=self.whole).seconds(),
             provider=self.state.provider,
@@ -241,11 +286,60 @@ class _Search:
         if answer.data is None:
             self.record.missed("analyst", late=answer.detail == "TimeoutError")
             return None
-        # A refusal is a promise. The Analyst writes the two lists that everything after it goes by, and it can
-        # drop one that was made earlier in the chat.
-        dropped = refusals_missing(self.limits, answer.data.asked_for, answer.data.avoid)
-        self.record.request["refusals_put_back"] = len(dropped)
-        return answer.data.model_copy(update={"avoid": [*answer.data.avoid, *dropped]})
+        return self._settle(answer.data, message)
+
+    def _settle(self, answer: Brainstorm, message: str) -> Brainstorm:
+        """The Analyst's reading with every refusal of the turn in it. The Analyst writes the two lists that everything
+        after it goes by, and it can drop a refusal that was made earlier in the chat.
+
+        **When a wish names what a refusal names,** the reader may have changed their mind, or somebody may have
+        misread them. A refusal is a promise, and the reader's newest word counts more. So a refusal that the Librarian
+        passed on, from earlier in the chat as a rule, is given up when the Analyst reads the wish AND the reader's OWN
+        message names the thing plainly, without a word of refusal beside it (`phrases.plainly_asks_for`). The Analyst
+        may list it as refused too: it was told the Librarian's list. In every other case the refusal is held to: also
+        one that the Analyst alone reads, out of this very message. Either way the Librarian is told.
+        """
+        put_back = refusals_missing(self.limits, answer.asked_for, answer.avoid)
+        avoid = [*answer.avoid, *put_back]
+        passed_on = set(map(refused_thing, self.limits))
+        for limit in wanted_and_refused(answer.asked_for, avoid):
+            if refused_thing(limit) in passed_on and plainly_asks_for(message, limit):
+                avoid.remove(limit)
+                self.state.take_back(limit)
+                self.unsettled.append(
+                    f'"{limit}" was in avoid, and the reader asks for it in this message: no book was left out for it.'
+                )
+            else:
+                self._hold_in_doubt(limit)
+        self.record.request["refusals_put_back"] = len(put_back)
+        self.record.request["unsettled"] = len(self.unsettled)
+        self.state.hold_to([*avoid, *plain_refusals(answer.asked_for)])
+        return answer.model_copy(update={"avoid": avoid})
+
+    def _hold_in_doubt(self, limit: str) -> None:
+        """Hold to a refusal that the reader may have taken back, and tell the Librarian, who knows the chat. If it
+        does not pass it on again, the next search of the turn gives it up."""
+        self.state.doubt(limit)
+        self.unsettled.append(
+            f'"{limit}" is both asked for and refused: every book that shows it was left out. If the reader has'
+            " taken the refusal back, search again without it in avoid."
+        )
+
+    def _leave_out_refused_ideas(self, brainstorm: Brainstorm, names: CatalogNames) -> Brainstorm:
+        """The Analyst's answer without the ideas that are themselves what the reader refuses. It has not read a limit
+        that it dropped, and the web would be asked for the very thing."""
+        refusals = [*brainstorm.avoid, *plain_refusals(brainstorm.asked_for)]
+        kept = [
+            idea for idea in brainstorm.ideas if not idea_is_refused(refusals, idea.kind, idea.tropes, names.dictionary)
+        ]
+        fell = len(brainstorm.ideas) - len(kept)
+        self.record.request["ideas_refused"] = fell
+        if fell:
+            self.missing.append(
+                f"{fell} of the {len(brainstorm.ideas)} ideas had something in it that the reader refuses, and"
+                " nothing was looked for."
+            )
+        return brainstorm.model_copy(update={"ideas": kept})
 
     def _note_ideas(self, brainstorm: Brainstorm, profile: dict | None) -> None:
         in_profile = None if profile is None else [entry["trope"] for entry in profile.get("tropes", ())]
@@ -286,13 +380,16 @@ class _Search:
         brainstorm = reader.brainstorm
         idea = brainstorm.ideas[number]
         started = time.monotonic()
+        if self.whole.seconds() < LIMITS.worth_asking:
+            one.problem = "late"
+            return
         answer = ask_the_web(
             WebRequest(
                 idea=idea,
                 asked_for=brainstorm.asked_for,
                 avoid=brainstorm.avoid,
                 recent=brainstorm.recent,
-                offered=self.state.offered,
+                offered=self.state.offered_so_far(),
                 today=self.today,
             ),
             seconds=TimeLeft(LIMITS.web, within=self.whole).seconds(),
@@ -342,6 +439,7 @@ class _Search:
                 "web_named": one.named,
                 "web_problem": problem,
                 "looked_up": came.looked_up,
+                "look_ups": came.each,
                 "dropped": dict(came.dropped),
                 "kept": None if kept is None else "new" if kept.new else "known",
             }
@@ -377,12 +475,21 @@ class _Search:
     def _hand_over(
         self, brainstorm: Brainstorm, names: CatalogNames, ideas: list[ForIdea], looked_up: list[LookedUp]
     ) -> dict[str, Any]:
-        picks = self._choose(lambda given: reply.choose(ideas, rereads=self.rereads, given=given))
-        books, reserve = picks[: self.count], picks[self.count :]
+        books, reserve = self._choose(lambda given: reply.choose(ideas, rereads=self.rereads, given=given))
+        dropped = [came.dropped for came in looked_up]
+        if not books:
+            found_before = any(reply.found_something(one) for one in ideas) or any(
+                fell["given_before"] for fell in dropped
+            )
+            self.missing.append(
+                "Every book that was found this time was given to you by the search before this one."
+                if found_before
+                else "No book was found that may be offered."
+            )
         asked_for, to_avoid = _two_lists(brainstorm, names)
         nearest = [near for one in ideas for near in (one.catalog.nearest if one.catalog else ())]
         self._tell_the_others(
-            picks,
+            [*books, *reserve],
             nearest=nearest,
             tropes=[trope for idea in brainstorm.ideas for trope in idea.tropes],
             kinds=[idea.kind for idea in brainstorm.ideas],
@@ -395,27 +502,31 @@ class _Search:
             asked_for=asked_for,
             to_avoid=to_avoid,
             message=turn_context.get_reader_message() or "",
-            left_out=reply.totals(ideas, [came.dropped for came in looked_up]),
+            left_out=reply.totals(ideas, dropped),
             missing=self.missing,
+            unsettled=self.unsettled,
         )
 
-    def _choose(self, among: Callable[[Sequence[reply.Given]], Any]) -> list[Pick]:
-        picks: list[Pick] = []
+    def _choose(self, among: Callable[[Sequence[reply.Given]], Iterable[Pick]]) -> tuple[list[Pick], list[Pick]]:
+        """The books to present and those in reserve, noted as given."""
+        chosen: list[list[Pick]] = []
 
         def choose(given: Sequence[reply.Given]) -> list[reply.Given]:
-            picks.extend(islice(among(given), self.count + IN_RESERVE))
-            return [pick.given for pick in picks]
+            chosen.extend(reply.shown(among(given), self.count))
+            return [pick.given for some in chosen for pick in some]
 
         self.state.hand_over(choose)
+        books, reserve = chosen
+        picks = [*books, *reserve]
         self.record.books = {
-            "presented": min(len(picks), self.count),
-            "in_reserve": max(len(picks) - self.count, 0),
+            "presented": len(books),
+            "in_reserve": len(reserve),
             "from_web_alone": sum(pick.find is not None and not pick.in_catalog_search for pick in picks),
             "new_to_us": sum(pick.new for pick in picks),
             "re_reads": sum(pick.book.re_read for pick in picks),
             "new_this_turn": self.state.new_books,
         }
-        return picks
+        return books, reserve
 
     def _tell_the_others(
         self,
@@ -438,59 +549,82 @@ class _Search:
 
     # --- without ideas
 
-    def _without_ideas(self, names: CatalogNames) -> dict[str, Any]:
+    def _without_ideas(
+        self, reading: Brainstorm, names: CatalogNames, why: str, *, nobody_read_it: bool = False
+    ) -> dict[str, Any]:
         """Today's search of the catalog, with the Librarian's words for what the reader wants. It needs no model of
-        the provider that has just failed but the one for the vectors."""
-        self.missing.append(
-            "No ideas could be thought up: these books come from a plain search of our catalog, and the web was not"
-            " asked."
-        )
+        the provider but the one for the vectors. Its books are held against the rules of the search for ideas
+        (`search.check_books`): what is refused, the series, the copies, and which book may be read again.
+
+        Args:
+            reading: What is known of the request without an idea: the refusals, and the wishes if they were read.
+            names: The catalog's names.
+            why: What to tell the Librarian about it.
+            nobody_read_it: Whether the Analyst did not answer, so that no wish of this message is known.
+        """
+        self.missing.append(why)
         self.state.at_step("get_recommendation_candidates")
-        wanted = self.request or turn_context.get_reader_message() or ""
-        limit = 2 * (self.count + IN_RESERVE)
-        came = self._start(
-            lambda: curate_candidates([wanted], limit=limit, exclude_tropes=list(self.limits) or None), "plain"
-        )
+        came = self._start(lambda: self._search_plainly(reading, names), "plain", asks_a_model=True)
         TimeLeft(LIMITS.web + LIMITS.look_up, within=self.whole).wait(came)
         found = self._came(came, "catalog")
         if found is None:
             self.missing[-1] = "Neither ideas nor a search of our catalog came through. Nothing was found."
-        picks = self._choose(lambda given: self._from_today(found or {}, given))
-        self._tell_the_others(picks, nearest=[], tropes=[], kinds=[], avoid=self.limits)
+        checked = list((found or {}).values())
+        books, reserve = self._choose(lambda given: self._from_today(checked, given))
+        if found is not None and not books:
+            self.missing.append("No book was found that may be offered.")
+        self._tell_the_others([*books, *reserve], nearest=[], tropes=[], kinds=[], avoid=reading.avoid)
+        asked_for, to_avoid = _two_lists(reading, names)
+        if books and nobody_read_it:
+            self.missing.append(
+                "Nobody has read what the reader asks for in this message: hold these books against it yourself."
+            )
         return reply.answer(
-            books=picks[: self.count],
-            reserve=picks[self.count :],
+            books=books,
+            reserve=reserve,
             ideas=[],
-            asked_for=[],
-            to_avoid=read_request([], self.limits, names.dictionary).to_check,
+            asked_for=asked_for,
+            to_avoid=to_avoid,
             message=turn_context.get_reader_message() or "",
-            left_out={},
+            left_out=Counter(why_not for why_not in checked if isinstance(why_not, str)),
             missing=self.missing,
+            unsettled=self.unsettled,
         )
 
-    def _from_today(self, found: dict, given: Sequence[reply.Given]) -> list[Pick]:
-        """The books of today's search that keep to this one's rules: what a name shows to be refused is out, and one
-        book at most is a re-read, finished five years ago, behind the new ones."""
-        new: list[Pick] = []
-        again: list[Pick] = []
-        for row in found.get("candidates") or ():
-            book = _as_found(row)
-            pick = Pick(book)
-            own = {name: UUID(int=n) for n, name in enumerate(book.tropes)}
-            if any(pick.given.same_as(other) for other in given) or own_names_show_what_is_refused(
-                [], self.limits, book.genres, [], own
-            ):
-                continue
-            if not book.re_read:
-                new.append(pick)
-            elif book.last_read and (self.rereads or reread_eligibility(book.last_read, self.today)[1] >= REREAD_YEARS):
-                again.append(pick)
+    def _search_plainly(self, reading: Brainstorm, names: CatalogNames) -> dict[UUID, FoundBook | WhyNot]:
+        """Today's candidates in their order, each a book that may be offered or why it may not."""
+        wanted = self.request or turn_context.get_reader_message() or ""
+        found = curate_candidates(
+            [wanted], limit=2 * (self.count + IN_RESERVE), exclude_tropes=list(reading.avoid) or None
+        )
+        with server.db_manager.get_session() as session:
+            bound_load(session)
+            return check_books(
+                session,
+                user_id=self.user_id,
+                work_ids=[UUID(str(row["id"])) for row in found.get("candidates") or ()],
+                brainstorm=reading,
+                names=names,
+                today=self.today,
+                reread_years=REREAD_YEARS_WHEN_ASKED if self.rereads else REREAD_YEARS,
+            )
+
+    def _from_today(self, checked: Sequence[FoundBook | WhyNot], given: Sequence[reply.Given]) -> list[Pick]:
+        """The new books of today's search, then one at most to read again; those first when the reader asked for it."""
+        taken = list(given)
+        picks: list[Pick] = []
+        for book in checked:
+            if isinstance(book, FoundBook) and not any(Pick(book).given.same_as(other) for other in taken):
+                taken.append(Pick(book).given)
+                picks.append(Pick(book))
+        new = [pick for pick in picks if not pick.book.re_read]
+        again = [pick for pick in picks if pick.book.re_read]
         return [*again, *new] if self.rereads else [*new, *again[:1]]
 
-    def _start(self, work: Callable[[], T], part: str) -> Future[T]:
+    def _start(self, work: Callable[[], T], part: str, *, asks_a_model: bool = False) -> Future[T]:
         """Run a part beside this thread, or say at once that it is late when no time is left for it: also when
         the reader has gone."""
-        if self.whole.is_up():
+        if self.whole.is_up() or (asks_a_model and self.whole.seconds() < LIMITS.worth_asking):
             late: Future[T] = Future()
             late.set_exception(TimeoutError())
             return late
@@ -525,21 +659,3 @@ def _texts(value: Any) -> list[str]:
     """The texts of a model-supplied list, each once. A text alone is a list of one."""
     entries = [value] if isinstance(value, str) else value if isinstance(value, (list, tuple)) else ()
     return list(dict.fromkeys(entry.strip() for entry in entries if isinstance(entry, str) and entry.strip()))
-
-
-def _as_found(row: dict) -> FoundBook:
-    """A candidate of today's search in this one's terms."""
-    last_read = row.get("last_read")
-    return FoundBook(
-        work_id=UUID(str(row["id"])),
-        title=row.get("title") or "",
-        authors=tuple(row.get("authors") or ()),
-        genres=tuple(row.get("genres") or ()),
-        description=row.get("description") or "",
-        tropes=tuple(row.get("tropes") or ()),
-        shares=(),
-        of_kind=None,
-        re_read=row.get("read_status") == "reread",
-        last_read=date.fromisoformat(str(last_read)[:10]) if last_read else None,
-        rating=row.get("rating"),
-    )

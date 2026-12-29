@@ -18,7 +18,7 @@ from agentic_librarian.agents import prompts
 from agentic_librarian.core import background, turn_context
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.ideas.cycle import find_books
-from agentic_librarian.ideas.turn_state import MAX_CALLS, MAX_NEW_BOOKS
+from agentic_librarian.ideas.turn_state import MAX_CALLS
 from agentic_librarian.mcp import server
 from test.unit.find_books_harness import (
     CLOSE,
@@ -218,9 +218,11 @@ def test_each_book_comes_with_what_the_librarian_needs_to_present_it(look) -> No
 
 def test_the_librarian_is_told_of_what_the_answer_really_holds(look) -> None:
     """Its instruction and the tool's description name the parts of the answer by their keys."""
+    later = garden("Case Nine", series=("Cases", 9))  # its first volume is the one that may be named
+    near = Book("Case One", ("The Garden",), series=("Cases", 1))
     world = World(
-        Library([vault(), vault("Second"), vault("Old"), Book("Nearly", ("The Garden", WAR))]),
-        brainstorm(CLOSE, OTHER, STRETCH, avoid=["gore"]),
+        Library([vault(), vault("Second"), vault("Old"), near, later]),
+        brainstorm(CLOSE, OTHER, STRETCH, asked_for=["gore"], avoid=["gore"]),
         web={"siege story": [web_book("Walls")], "garden memoir": RuntimeError("down")},
         sources={"Walls": SOURCE},
     )
@@ -240,10 +242,14 @@ def test_the_librarian_is_told_of_what_the_answer_really_holds(look) -> None:
         "why",
         "nearest",
         "nothing_found",
+        "unsettled",
+        "shares_with_idea",
+        "not_known_to_be",
+        "stands_in_for",
     }
     described = {"left_out", "missing", "ideas", *re.findall(r"([a-z_]+): ", find_books.__doc__.split("Returns:")[1])}
     for name in keys | described:
-        assert f'"{name}": ' in text or name == "left_out", name
+        assert f'"{name}": ' in text or name in ("left_out", "not_known_to_be"), name
     for words in ("analysis still running", "stretch", "last read"):
         assert words in text.lower() and words in finding.lower(), words
 
@@ -291,7 +297,7 @@ def test_a_book_of_ours_that_the_web_named_says_what_is_not_known_of_it(look) ->
 
     told = {book["title"]: book.get("not_known_to_be") for book in look(world)["books"]}
 
-    assert told == {"Vault": None, "Known": ["with a heist"], "Brand New": None}
+    assert told == {"Vault": None, "Known": ["with a heist"], "Brand New": ["with a heist"]}
 
 
 def test_a_book_that_both_name_is_given_once_with_what_the_pages_say(look) -> None:
@@ -382,29 +388,6 @@ def test_the_next_find_is_tried_only_when_one_falls(look, lines) -> None:
     }
     dropped = [one["dropped"] for one in lines()[0]["ideas"]]
     assert dropped == [{"held_back": 1, "already_read": 1}, {}, {"not_found": 1}]
-
-
-def test_a_turn_brings_in_three_new_books_at_most_whatever_falls(look) -> None:
-    """Each starts a paid analysis. Those of the first idea turn out to be later volumes, once they are stored."""
-    volumes = {f"Saga {n}": SOURCE | {"series": ("Saga", n)} for n in (2, 3, 4)}
-    world = World(
-        Library([UNRELATED, Book("Saga 1", (), series=("Saga", 1), authors=("Wil Webb",))]),
-        THREE,
-        web={
-            "heist novel": [web_book(name) for name in volumes],
-            "siege story": [web_book("Siege A")],
-            "garden memoir": [web_book("Garden A")],
-        },
-        sources=volumes | {"Siege A": SOURCE, "Garden A": SOURCE},
-    )
-
-    with look.turn(world):
-        first = find_books("One.")
-        second = find_books("Another.")
-
-    assert len(world.stored) == len(world.queued) == MAX_NEW_BOOKS == 3
-    assert not {*volumes} & {*titles(first["books"]), *titles(second["books"])}
-    assert len(world.requests_to("Explorer")) == 6
 
 
 def test_a_book_that_is_not_stored_after_all_gives_its_place_back(look, monkeypatch) -> None:
@@ -550,6 +533,8 @@ def test_the_log_and_the_trace_hold_counts_and_no_word_of_anybody(look, lines) -
         assert private not in text, private
     assert line["request"] == {
         "refusals_put_back": 1,
+        "unsettled": 0,
+        "ideas_refused": 0,
         "open": True,
         "recent": False,
         "asked_for": 0,
@@ -566,6 +551,7 @@ def test_the_log_and_the_trace_hold_counts_and_no_word_of_anybody(look, lines) -
         "web_named": 1,
         "web_problem": None,
         "looked_up": 1,
+        "look_ups": [{"seconds": line["ideas"][0]["look_ups"][0]["seconds"], "came_to": "new", "genres": 1}],
         "dropped": {},
         "kept": "new",
     }

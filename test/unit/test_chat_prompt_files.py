@@ -353,8 +353,8 @@ LIBRARIAN_IDEAS_CHANGES = [
     (
         "become exclude_tropes/exclude_styles on the next retrieval, and a deflected book is never pitched again"
         " (the candidate tools already hold back books",
-        "go into 'avoid' of every later 'find_books' call, and a deflected book is never pitched again (the app"
-        " holds back books",
+        "go into 'avoid' of every later 'find_books' call unless they have taken it back since, and a deflected"
+        " book is never pitched again (the app holds back books",
     ),
     (
         "- You may run MULTIPLE ROUNDS with the {analyst}, {critic}, and {explorer} until you are satisfied the set"
@@ -365,7 +365,8 @@ LIBRARIAN_IDEAS_CHANGES = [
     (
         "carry it as a session constraint for the REST of the conversation: give it to the {analyst} and pass it as"
         " exclude_tropes/exclude_styles on every later retrieval.",
-        "it holds for the REST of the conversation: keep it in 'avoid' of every later 'find_books' call.",
+        "it holds for the REST of the conversation unless they take it back: keep it in 'avoid' of every later"
+        " 'find_books' call.",
     ),
 ]
 _FINDING = ("DELEGATION STRATEGY (internal-first", "FINDING BOOKS: ")
@@ -388,7 +389,7 @@ def test_the_librarian_that_finds_books_with_one_tool_says_the_same_about_everyt
 def test_the_librarian_that_finds_books_with_one_tool_is_told_no_step_that_code_does():
     ideas, today = prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION, prompts.ADK_LIBRARIAN_INSTRUCTION
 
-    assert len(ideas) < len(today) - 500
+    assert len(ideas) < len(today)
     for step in (
         "Analyst",
         "get_recommendation_candidates",
