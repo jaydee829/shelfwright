@@ -143,7 +143,7 @@ class Rubric(BaseModel):
     @model_validator(mode="after")
     def _descriptions_go_with_the_books(self) -> Rubric:
         if "description" in self.needs and "picks" not in self.needs:
-            raise ValueError("a rubric that needs 'description' needs 'picks' as well")
+            raise EvalInputError("a rubric that needs 'description' needs 'picks' as well")
         return self
 
 
