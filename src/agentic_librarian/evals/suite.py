@@ -1168,7 +1168,8 @@ def _check_usage(manager: DatabaseManager, records: list[CaseRecord]) -> None:
         terminal.usage_over_traced(len(comparison.over_traced), largest * 100 if largest != float("inf") else -1.0)
     if comparison.under_traced:
         logger.warning("usage table below the recorded tokens: %s", comparison.under_traced)
-        terminal.usage_under_traced(len(comparison.under_traced), max(comparison.under_traced.values()) * 100)
+        most = max(comparison.under_traced.values())
+        terminal.usage_under_traced(len(comparison.under_traced), most * 100 if most != float("inf") else -1.0)
 
 
 def _best_effort_discard(ledger: SpendLedger, entry_id: str) -> None:

@@ -45,8 +45,8 @@ USAGE_OVER_TRACED = (
     " none were traced): paid calls the traces missed; see the run's usage_table_* metrics"
 )
 USAGE_UNDER_TRACED = (
-    "%d model(s) show fewer tokens in the app's usage table than in the records (largest gap %.0f%%): a call was"
-    " counted twice, or its row was not written; see the run's usage_table_* metrics"
+    "%d model(s) show fewer tokens in the app's usage table than in the records (largest gap %.0f%%; -1 when"
+    " the table has none): a call was counted twice, or its row was not written; see the run's usage_table_* metrics"
 )
 PENDING_ENTRIES = (
     "the ledger holds %d pending entries from today ($%.2f at their estimates): another run is under way, or"

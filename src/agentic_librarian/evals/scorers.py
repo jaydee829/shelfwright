@@ -2046,6 +2046,8 @@ def right_year_asked(record: CaseRecord, case: Case) -> Score:
     this_year = int(step.today[:4])
     items: list[_Item] = []
     for search in idea_searches(step):
+        if not search.call.helpers:
+            continue  # one call too many for the turn: nobody was asked
         if search.recent is None:
             items.append((False, f"step {step.index}: no ideas came, so the web was not asked"))
         elif search.recent:

@@ -389,6 +389,9 @@ def test_new_books_are_looked_up_under_the_readers_year() -> None:
     unread = year(_new(search(recent=False)), NEW)
     assert unread.value is False and "did not read it" in unread.rationale
     assert year(_new(search(ideas=())), NEW).value is False
+    # A third search is refused and asks nobody. It does not undo the first.
+    nothing = replace(search(), result={"books": [], "missing": ["Nothing was searched."]}, helpers=())
+    assert year(_new(search(recent=True), nothing), NEW).value is True and year(_new(nothing), NEW).value is False
     assert year(_new(explorer("New science fiction of December 2026")), NEW).value is True
     # The fault of all 15 recorded runs of December.
     wrong = year(_new(explorer("best new science fiction 2025, 2024")), NEW)

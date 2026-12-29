@@ -1198,6 +1198,25 @@ def test_usage_rows_the_traces_did_not_see_are_logged_and_warned_about(
     assert run.data.metrics["traced_input_tokens.m"] == 2_000_000
     said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
     assert any(line.startswith("1 model(s) show more tokens in the app's usage table") for line in said)
+    assert not any("show fewer tokens" in line for line in said)
+
+
+def test_records_that_hold_more_than_the_usage_table_are_warned_about_too(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    """GH #347: a call behind a tool that was counted twice would charge too much, and nobody would see it."""
+    from agentic_librarian.evals.terminal import TERMINAL_LOGGER
+
+    faked.usage_rows = [("m", 1_000_000, 0, 1)]  # the records hold two such calls
+
+    faked.run(TWO_CASES)
+
+    assert faked.runs()[0].data.metrics["usage_table_models_under_traced"] == 1
+    said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
+    assert any(
+        line.startswith("1 model(s) show fewer tokens in the app's usage table") and "100%" in line for line in said
+    )
+    assert not any("show more tokens" in line for line in said)
 
 
 def test_a_run_started_beside_a_pending_entry_says_so(faked: Suite, caplog: pytest.LogCaptureFixture) -> None:

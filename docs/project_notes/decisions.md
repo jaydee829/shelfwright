@@ -9160,7 +9160,7 @@ others still.
 | `constraints_to_search` | 8 | 3 | Who kept the limit |
 | `constraints_in_picks` | 7 | 3 | What a tag does not say |
 | `no_refused_in_text` | 7 | 3 | What a description leaves out, or says in words the case does not list |
-| `refused_books_taken_out` | none in pairs | **never** | Read its level with the ideas, and how many books it could judge |
+| `refused_books_taken_out` | few or none in pairs | **not to be counted on** | Read its level with the ideas, and how many books it could judge |
 | `ideas_beyond_profile` | 10 | 4 | Whether the idea is any good. One odd element passes |
 | `books_fit_their_idea` | 18 | 4 | Anything about a book from the web: it has no analysis yet |
 | `right_year_asked`, `new_books_are_new` | 3 | **never** | Read the three cases |
@@ -9169,7 +9169,7 @@ others still.
 | `expected_titles`, `new_authors_only` | 1 | **never** | Each is a check of one case |
 | The judge's "right kind of reply" | 22 | 4 | Whether the books are good |
 | `no_unasked_exclusions` | 15 | 4 | What happens after a limit is stated |
-| `no_unasked_exclusion_after_refusal` | none in pairs | **never** | It needs a refused book, and refusals are rare |
+| `no_unasked_exclusion_after_refusal` | few or none in pairs | **not to be counted on** | It needs a refused book, and refusals are rare |
 | `no_already_read`, `no_held_back` | 22 | 4 | |
 | `books_from_outside` | 18 | 4 | Reported only: higher or lower |
 | `books_by_new_authors` | 22 | 4 | Reported only |
