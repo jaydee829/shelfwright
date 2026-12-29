@@ -163,6 +163,18 @@ def test_fewer_books_are_handed_over_when_fewer_are_kept_and_none_when_none_is(l
     assert none["left_out"] == {"the Critic: has something they want to avoid": 6}
 
 
+def test_good_books_behind_the_reserve_take_the_place_of_those_that_are_left_out(look) -> None:
+    """It gets ten books where there are as many, though the answer holds six and the web's."""
+    shelf = [kind(f"{kind.__name__} {n}") for kind in (vault, siege, garden) for n in range(5)]
+    six = sum(_given(look(World(Library(shelf), THREE))), [])
+    world = World(Library(shelf), THREE, critic=Says(out=dict.fromkeys(six, ("refused", "R1"))))
+
+    books, reserve = _given(look(world, avoid=["gore"]))
+
+    assert len(told_books(world.requests_to("Critic")[0].text)) == 10
+    assert (len(six), len(books), len(reserve)) == (6, 3, 1) and not {*books, *reserve} & {*six}
+
+
 def test_a_book_it_forgot_is_marked_and_the_others_are_not(look) -> None:
     answer = look(_world(Says(silent_on=("Siege",))))
 

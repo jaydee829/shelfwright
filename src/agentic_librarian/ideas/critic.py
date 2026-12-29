@@ -71,6 +71,9 @@ WHY_LEFT_OUT: Mapping[Reason, str] = {
     "not_the_idea": "the Critic: does not show to be the book its idea describes",
 }
 
+# How many books it is given at least, where there are so many: more than the answer holds, so that a good one can take
+# the place of one that is left out. The web's finds are always among them (`reply.shown`).
+BOOKS_CHECKED = 10
 NOT_FOR_ME_LISTED = 10
 _MAX_ENTRY_CHARS = 200
 _MAX_SENTENCE_CHARS = 300

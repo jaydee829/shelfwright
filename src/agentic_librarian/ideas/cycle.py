@@ -563,8 +563,8 @@ class _Search:
     def _as_the_critic_has_it(self, among: Among, reading: Brainstorm, ideas: Sequence[ForIdea]) -> Among:
         """The books that ``among`` would hand over, checked and ranked. No lock is held while the Critic is asked: a
         second search at the same moment may hand over one of them meanwhile, and it is then passed over."""
-        books, reserve = reply.shown(among(self.state.given()), self.count)
-        picks = [*books, *reserve]
+        first, others = reply.shown(among(self.state.given()), max(self.count, critic.BOOKS_CHECKED - IN_RESERVE))
+        picks = [*first, *others]
         if not picks:
             return among
         new_books = [f"a new book, first published in {_years(self.today)}"] if reading.recent else []
