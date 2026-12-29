@@ -1,8 +1,7 @@
 """The scout managers of each pass, built when asked for (GH #300, ADR-129).
 
-Apart from `definitions.py`, which builds the Dagster definitions, and with them a full manager, when it is imported:
-that needs a Gemini key. The enrichment passes and every tool that imports them take their factories from here, so
-importing them builds no scout.
+The enrichment passes and every tool that imports them take their factories from here; importing this module builds no
+scout (until GH #190 retired Dagster, `definitions.py` built a full manager, which needs a Gemini key, when imported).
 """
 
 from agentic_librarian.scouts.metadata_scout import (

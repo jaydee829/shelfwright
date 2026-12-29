@@ -10,7 +10,7 @@ This file tracks important project configuration, constants, and environment det
 - **OS**: Windows host + WSL2; the dev container is Debian (`python:3.11`).
 - **Primary Workflow**: VS Code **Dev Container** (compose-integrated) on a WSL2 clone of the repo. "Reopen in Container" builds the `app` image and starts `db` (pgvector) and `mlflow` together on one Docker network (see `docker-compose.yml` / `.devcontainer/devcontainer.json`, PR #15).
   - **Setup**: `cp .env.example .env` and fill in the DB password + API keys *before* opening the container.
-  - **Execution Rule**: Run commands (`pytest`, `ruff`, `dagster dev`) **directly** inside the container. Dependencies are installed `--system` via `uv` from the committed `uv.lock` (extras `dev` + `claude`), with the project itself editable; there is **no conda env** in the container. Rebuild the image after a relock.
+  - **Execution Rule**: Run commands (`pytest`, `ruff`, `python scripts/run_etl_partition.py`) **directly** inside the container. Dependencies are installed `--system` via `uv` from the committed `uv.lock` (extras `dev` + `claude`), with the project itself editable; there is **no conda env** in the container. Rebuild the image after a relock.
   - **DB host**: inside the container the app reaches Postgres at host `db`; from the Windows/WSL host use `localhost` against the published port.
 - **Dev MLflow server** (compose `mlflow`): image pinned to `ghcr.io/mlflow/mlflow:v3.18.1-full`,
   matching the `mlflow` client in `uv.lock`; bump both together (the plain `vX.Y.Z` image has
@@ -41,15 +41,14 @@ This file tracks important project configuration, constants, and environment det
 
 ## Technology Stack
 - **Database**: PostgreSQL with `pgvector` (1536 dims for tropes)
-- **MLOps**: DVC (Data Versioning), MLFlow (Experiment Tracking), Dagster (Orchestration)
-  - **Dagster Assets**:
+- **MLOps**: DVC (Data Versioning), MLFlow (Experiment Tracking). Dagster was retired on 2026-12-29 (ADR-134, GH #190):
+  17 packages left the lock and 19 left production (`docstring-parser` and `requests-toolbelt` are now dev-only).
+  - **The one-off CSV pipeline** (`orchestration/assets.py`, run by `scripts/run_etl_partition.py <name>` for
+    `data/raw/<name>.csv`; nothing watches the folder):
     - `raw_history`: CSV loading and cleaning via `HistoryIngestor`.
-    - `enriched_metadata`: Metadata enrichment via `ScoutManager`.
-    - `vectorized_tropes`: Trope standardization and vectorization via `TropeManager`.
-  - **Dagster Resources**:
-    - `db_manager`: Provides SQLAlchemy sessions to assets.
-  - **Dagster Partitions**:
-    - `csv_files`: Dynamic partitions based on raw CSV filenames.
+    - `enriched_metadata`: Metadata enrichment via `ScoutManager` (mlflow run `enrich_<name>`).
+    - `vectorized_tropes`: Trope standardization and storage via `TropeManager` and `persist_enriched_work`,
+      as `INGEST_USER_ID` (default: the operator).
 - **Interface**: Web UI (Vite/React/Next.js), FastAPI (Backend)
 - **AI/LLM**: `google-genai` (Gemini), Google AI Agent SDK, LangChain
 - **Protocols**: MCP (Data Access), A2A (Agent Mesh)
@@ -78,8 +77,9 @@ This file tracks important project configuration, constants, and environment det
 - **Reference Date**: If no contextual year is found, the system defaults to the current year.
 - **History source of truth (2026-06-05)**: the DATABASE. Single-title adds happen via
   `add_book_to_history` (conversationally or `librarian add`) and do NOT update the
-  DVC-tracked CSVs — accepted drift; `pg_dump` snapshots are the backup. Bulk imports
-  still go through the CSV/Dagster path. Reading history is a log of READ EVENTS: a
+  DVC-tracked CSVs — accepted drift; `pg_dump` snapshots are the backup. A reader's bulk import
+  is the app's own CSV import (`imports/`); `scripts/run_etl_partition.py` is the operator's one-off path
+  (ADR-134). Reading history is a log of READ EVENTS: a
   re-read inserts a new row (re-read count = rows per work).
 
 ## Production (GCP — Lift 0 live 2026-06-06; Lift 1 multi-user live 2026-06-07)
@@ -1183,9 +1183,13 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   the name is not kept, stored or logged, because it says roughly where the reader is.
 - **Otherwise it is the server's** (UTC in production): no zone sent, an unknown one, the command line, the
   eval, the one-shot backends.
-- **The zone database** comes with the Debian base image and with the `tzdata` package, which only `dagster`
-  brings in. Without either, every zone would be unknown and every reader back on the server's date, with
-  no error.
+- **The zone database** is the `tzdata` package, a direct dependency since 2026-12-29 (Dagster, which had
+  brought it, was retired; ADR-134). The system's database is not enough: Debian trixie and Ubuntu 24.04 moved
+  the renamed zones that browsers still send (Asia/Calcutta) to `tzdata-legacy`, which neither the
+  `python:3.11-slim` image nor the CI runner has; `zoneinfo` looks in the system first and then in the package.
+  Windows has no system database at all. Without the package those readers, or on Windows all of them, would be
+  back on the server's date with no error. CI caught it on the first run without the package;
+  `test_readers_own_date.py::test_the_zone_database_is_installed` is the guard.
 - **Still on the server's or the UTC date**: the two-year re-read rule; the times `recall_pitches` and
   `get_to_read_list` return (they carry their offset); the "re-read" mark of a chat card, which a book
   misses when it is pitched on the morning it was logged, east of UTC; and adding a book by hand, whose form
