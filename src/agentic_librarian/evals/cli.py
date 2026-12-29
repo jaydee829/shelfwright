@@ -70,6 +70,7 @@ from agentic_librarian.evals.config import (
     load_config,
     load_prices,
     refuse_stray_switches,
+    require_scout_access,
     text_sha256,
 )
 from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS, DEFAULT_PRICES, EVALS_DIR, REAL_READERS
@@ -125,10 +126,11 @@ def cmd_cases_check(args: argparse.Namespace) -> int:
 
 
 def select_cases(cases: list[Case], selector: str | None, personas_dir: Path) -> list[Case]:
-    """The cases ``--cases`` names: every case, those carrying a tag, or those in one file.
+    """The cases ``--cases`` names: every case, those carrying a tag, those carrying any of several tags written with
+    commas between them ("new_release,precise,scouts"), each once and in the order of the files, or those in one file.
 
     Raises:
-        RefusedError: If nothing matches.
+        RefusedError: If nothing matches, or one of several tags matches no case (a typo would leave its cases out).
     """
     if selector is None:
         selected = cases
@@ -138,7 +140,11 @@ def select_cases(cases: list[Case], selector: str | None, personas_dir: Path) ->
         ids = {str(raw.get("id")) for raw in read_case_file(path)}
         selected = [case for case in _load_cases(personas_dir, path.parent) if case.id in ids]
     else:
-        selected = [case for case in cases if selector in case.tags]
+        tags = [tag.strip() for tag in selector.split(",")]
+        unmatched = [tag for tag in tags if not any(tag in case.tags for case in cases)]
+        if len(tags) > 1 and unmatched:
+            raise RefusedError(f"no case carries the tag {', '.join(map(repr, unmatched))} of --cases {selector!r}")
+        selected = [case for case in cases if set(tags) & set(case.tags)]
     if not selected:
         raise RefusedError(f"no case matches --cases {selector!r} (a tag, or a case file)")
     return selected
@@ -148,7 +154,8 @@ def cmd_run(args: argparse.Namespace) -> int:
     """Print the plan and its cost, then run the cases with every code scorer.
 
     Refuses first, before any estimate or charge, a chat switch set in the environment that the
-    configuration does not set (``config.refuse_stray_switches``).
+    configuration does not set (``config.refuse_stray_switches``), and a run of the finding scouts without
+    Hardcover's key or Open Library's contact (``config.require_scout_access``).
 
     The model-call count is a planning figure: every message step at ``MODEL_CALLS_PER_STEP``
     (12) calls, the heaviest turn seen in the spike. It is not the limit: a turn is bounded by
@@ -161,6 +168,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         review.check_comparison(args.comparison)
     config = load_config(args.config)
     refuse_stray_switches(config)
+    require_scout_access(config)
     role = args.role or ("base" if config.name == "baseline" else "candidate")
     repeats = 1 if args.smoke else args.repeats
     if repeats is not None:
@@ -924,7 +932,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub = add(commands, "run", cmd_run, "run the suite (calls models; prints the cost first)")
     sub.add_argument("--config", type=Path, required=True)
     which = sub.add_mutually_exclusive_group()
-    which.add_argument("--cases", help="a tag, or one case file (default: every case)")
+    which.add_argument("--cases", help="a tag, tags joined by commas, or one case file (default: every case)")
     which.add_argument("--smoke", action="store_true", help="the cases tagged smoke, one repeat")
     sub.add_argument("--repeats", type=_positive, help="overrides the configuration's repeats")
     sub.add_argument("--keep-database", action="store_true")

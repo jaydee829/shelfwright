@@ -235,8 +235,38 @@ def test_only_kept_books_come_back_ranked_within_their_idea_each_with_its_senten
         "overruled": 0,
         "threw_out_all": False,
         "moved": 2,
+        "not_judged": 0,
+        "finds_left_out": 0,
     }
     assert line["seconds"]["critic"] >= 0 and line["books"]["presented"] == 3
+
+
+def test_the_record_says_which_unchecked_books_it_never_judged_and_how_many_finds_it_left_out(look, lines) -> None:
+    """For the eval (GH #360, ADR-133): a book it was silent on and one whose refusal named no entry both come back
+    unchecked, for different reasons; and a find it left out is no find that was paid for and never told."""
+    says = Says(out={"New Heist": ("refused", "R1"), "Siege": ("refused", "")}, silent_on=("Garden",))
+
+    answer = look(_world(says), avoid=["gore"])
+
+    critic = lines()[0]["critic"]
+    assert critic["left_out"] == {"refused": 1} and critic["overruled"] == 1
+    assert (critic["unchecked"], critic["not_judged"]) == (2, 1)
+    assert critic["web_left_out"] == critic["finds_left_out"] == 1
+    assert {book["title"] for book in (*answer["books"], *answer["in_reserve"]) if book.get("unchecked")} == {
+        "Siege",
+        "Garden",
+    }
+
+
+def test_a_find_that_our_catalog_search_found_too_is_counted_among_the_finds_it_left_out(look, lines) -> None:
+    """The web named a book of ours. Left out, it is no outside book, and it was still the idea's kept find."""
+    world = _world(Says(out={"Best": ("refused", "R1")}))
+    world.web = {"heist novel": [web_book("Best", author="Ada Vane")], "garden memoir": [web_book("New Garden")]}
+
+    look(world, avoid=["gore"])
+
+    critic = lines()[0]["critic"]
+    assert (critic["web_left_out"], critic["finds_left_out"]) == (0, 1)
 
 
 def test_fewer_books_are_handed_over_when_fewer_are_kept_and_none_when_none_is(look) -> None:
@@ -273,6 +303,7 @@ def test_when_it_throws_out_everything_the_refused_stay_out_and_the_rest_come_ba
         {"refused": 1},
         True,
     )
+    assert critic["not_judged"] == 0  # it judged every book, and wanted every one out
 
 
 def test_an_idea_that_lost_every_book_to_the_critic_is_named(look) -> None:

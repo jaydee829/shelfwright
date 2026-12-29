@@ -139,7 +139,15 @@ PROMPT_NAMES = (
     "critic_genres",
     "librarian_genres",
 )
-IDEAS_PROMPTS = ("librarian_ideas", "analyst_ideas", "explorer_ideas")  # what CHAT_IDEAS brings (GH #347)
+IDEAS_PROMPTS = (
+    "librarian_ideas",
+    "analyst_ideas",
+    "explorer_ideas",
+    # What CHAT_CYCLE_CRITIC and CHAT_FINDING_SCOUTS bring (GH #360): recorded on both sides, whichever is on.
+    "librarian_ideas_critic",
+    "critic_ideas",
+    "analyst_ideas_words",
+)  # what CHAT_IDEAS brings (GH #347)
 NAMES = CatalogNames({"Heist": UUID(int=1)}, {"Heist": 3}, {"Fantasy": 4}, {"Dark": 2}, 9)
 
 
@@ -181,6 +189,30 @@ def test_the_three_texts_of_the_ideas_switch_are_recorded_as_the_agents_get_them
     assert other["analyst_ideas"].sha256 != versions["analyst_ideas"].sha256
 
 
+def test_the_texts_of_the_critics_step_and_of_the_scouts_are_recorded_as_the_agents_get_them() -> None:
+    """GH #360: the Critic's instruction, the Librarian's without a Critic of its own, and the Analyst's with search
+    words. Each is the text the app sends, with the run's own catalog names where it has them."""
+    from agentic_librarian.agents.prompts import CHAT_PROMPTS, render_librarian
+    from agentic_librarian.ideas import analyst, critic
+
+    versions = suite.prompt_versions(SEED_VOCABULARY, SEED_GENRES, NAMES)
+
+    assert versions["librarian_ideas_critic"].text == render_librarian("adk", ideas=True, cycle_critic=True)
+    assert versions["librarian_ideas_critic"].text != versions["librarian_ideas"].text
+    assert versions[critic.PROMPT].text == CHAT_PROMPTS.load(critic.PROMPT).render()
+    words = versions["analyst_ideas_words"].text
+    assert words == analyst.instructions(NAMES, with_words=True) and "Heist" in words and "search_words" in words
+    assert words != versions["analyst_ideas"].text
+
+
+def test_presence_of_what_the_scouts_need_is_recorded_and_never_its_value() -> None:
+    params = suite.ambient_params({"HARDCOVER_API_KEY": "key-value-4411", "OPEN_LIBRARY_CONTACT": " "})
+    assert params["scout_access.HARDCOVER_API_KEY"] == "set"
+    assert params["scout_access.OPEN_LIBRARY_CONTACT"] == "(unset)"
+    assert "key-value-4411" not in " ".join(map(str, params.values()))
+    assert suite.ambient_params({})["scout_access.HARDCOVER_API_KEY"] == "(unset)"
+
+
 def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
     for name in (
         "CHAT_CRITIC_VERDICT",
@@ -193,6 +225,7 @@ def test_ambient_params_name_each_chat_switch_and_unset_reads_unset() -> None:
         "ANALYST_IDEAS_MODEL",
         "CHAT_CYCLE_CRITIC",
         "CRITIC_IDEAS_MODEL",
+        "CHAT_FINDING_SCOUTS",
     ):
         assert name in suite.AMBIENT_SETTINGS
         assert suite.ambient_params({})[f"env.{name}"] == suite.UNSET

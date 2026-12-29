@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Analysis } from '../api/client'
@@ -45,6 +45,28 @@ describe('AnalysisView', () => {
     expect(screen.getByRole('img', { name: /atmospheric/i })).toBeInTheDocument()
     expect(screen.getByText('Vance')).toBeInTheDocument()
     expect(screen.getByRole('img', { name: /shape of your reading/i })).toBeInTheDocument()
+  })
+
+  it('ends the page with one line naming the sources of the book data, after every section', async () => {
+    const { container } = render(<AnalysisView />)
+    expect(await screen.findByText('12')).toBeInTheDocument()
+    // Hardcover's API terms allow its aggregate data on a public site only "if it's mentioned to be
+    // Hardcover data" (ADR-131); the other two are the catalog's other sources a reader sees.
+    const sources = [
+      { name: 'Hardcover', href: 'https://hardcover.app' },
+      { name: 'Google Books', href: 'https://books.google.com' },
+      { name: 'Open Library', href: 'https://openlibrary.org' },
+    ]
+    const line = screen.getByText(/book details, genres and moods come in part from/i)
+    expect(container.querySelector('.analysis')?.lastElementChild).toBe(line)
+    for (const { name, href } of sources) {
+      const link = within(line).getByRole('link', { name })
+      expect(link).toHaveAttribute('href', href)
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link.getAttribute('rel')?.split(' ').sort()).toEqual(['noopener', 'noreferrer'])
+    }
+    // the page's own links are the line's alone: nothing else on it became a link
+    expect(screen.getAllByRole('link')).toHaveLength(sources.length)
   })
 
   it('says the signature tropes are the most distinctive, on at least the minimum of books (GH #257)', async () => {

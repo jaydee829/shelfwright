@@ -59,9 +59,10 @@ READER_PROFILE_SWITCH = "CHAT_READER_PROFILE"
 GENRE_SEARCH_SWITCH = "CHAT_GENRE_SEARCH"
 SERIES_ORDER_SWITCH = "CHAT_SERIES_ORDER"
 IDEAS_SWITCH = "CHAT_IDEAS"
-# The Critic as a fixed step of the search (agents/switches.CYCLE_CRITIC_SETTING, GH #360, ADR-130). Known so that a
-# run with it set around it is refused or recorded; the eval does not measure that step yet.
+# The Critic as a fixed step of the search (agents/switches.CYCLE_CRITIC_SETTING, GH #360, ADR-130) and the finding
+# scouts (FINDING_SCOUTS_SETTING, ADR-131). Each counts only with CHAT_IDEAS on (ADR-133).
 CYCLE_CRITIC_SWITCH = "CHAT_CYCLE_CRITIC"
+FINDING_SCOUTS_SWITCH = "CHAT_FINDING_SCOUTS"
 CHAT_SWITCHES: tuple[str, ...] = (
     "CHAT_CRITIC_VERDICT",
     "CHAT_EXPLORER_LIST",
@@ -71,12 +72,17 @@ CHAT_SWITCHES: tuple[str, ...] = (
     SERIES_ORDER_SWITCH,
     IDEAS_SWITCH,
     CYCLE_CRITIC_SWITCH,
+    FINDING_SCOUTS_SWITCH,
 )
 # The model that thinks up the ideas (ideas/analyst.MODELS). ``models.analyst`` names the Analyst of
 # today's chat, which nobody calls with CHAT_IDEAS on.
 IDEAS_MODEL_SETTING = "ANALYST_IDEAS_MODEL"
 # The Critic's model (ideas/critic.MODELS), refused when set around a run like the switches.
 CRITIC_MODEL_SETTING = "CRITIC_IDEAS_MODEL"
+# What the finding scouts need from the environment, as production has it (ADR-131): Hardcover's key, or every Hardcover
+# scout is `not_asked`; Open Library's contact, or its queries take a second each of the imports' pace. Checked for
+# presence only. Never a known setting: `env.<NAME>` records a setting's value.
+SCOUT_ACCESS: tuple[str, ...] = ("HARDCOVER_API_KEY", "OPEN_LIBRARY_CONTACT")
 
 # Per-turn token defaults (input, output) from the tracing spike (design spec, "Spike
 # results"): one recommendation turn was about 57k input tokens over 12 model calls.
@@ -89,12 +95,21 @@ RECOMMEND_LIBRARIAN_SHARE = 41 / 57
 SEARCHES_PER_GROUNDED_REQUEST = 2
 EXPLORER_AGENT_NAME = "Explorer"
 ANALYST_AGENT_NAME = "Analyst"
+CRITIC_AGENT_NAME = "Critic"
 # With CHAT_IDEAS on, one search for books makes these calls behind the tool (ADR-124): the Analyst's, and
 # one web request for each idea. (input, output) tokens a call: the Analyst's instruction and trope names
 # are about 8,000 of its 8,500 tokens and it answered for $0.003 in the trial of 2026-12-28; a web
 # request's are not measured, and are taken generously. What is charged is what the usage rows say.
+# With CHAT_CYCLE_CRITIC on, one call of the Critic a search: ADR-130's calculation for a usual set of ten books (its
+# trials of 2026-12-29 answered for 0.18 cents a call, below this). With CHAT_FINDING_SCOUTS on, the Analyst's
+# instruction with search words is about 935 characters longer and its answer a few words an idea (ANALYST_WORDS_TOKENS).
 WEB_REQUESTS_PER_SEARCH = 3
-HELPER_TOKENS: dict[str, tuple[int, int]] = {ANALYST_AGENT_NAME: (9_000, 700), EXPLORER_AGENT_NAME: (3_000, 700)}
+HELPER_TOKENS: dict[str, tuple[int, int]] = {
+    ANALYST_AGENT_NAME: (9_000, 700),
+    EXPLORER_AGENT_NAME: (3_000, 700),
+    CRITIC_AGENT_NAME: (3_400, 670),
+}
+ANALYST_WORDS_TOKENS = (250, 60)
 
 COMPARISON_CAP_USD = 15.0
 MONTH_CAP_USD = 60.0
@@ -188,6 +203,30 @@ class EvalConfig(_Strict):
                 f'{IDEAS_MODEL_SETTING} needs {IDEAS_SWITCH} = "on" in the same configuration: nobody asks that model'
                 " without it"
             )
+        critic = switched_on(self.settings, CYCLE_CRITIC_SWITCH)
+        scouts = switched_on(self.settings, FINDING_SCOUTS_SWITCH)
+        for switch in (CYCLE_CRITIC_SWITCH, FINDING_SCOUTS_SWITCH):
+            if switched_on(self.settings, switch) and not ideas:
+                raise EvalInputError(
+                    f"{switch} has no effect without {IDEAS_SWITCH} on: the run would name a change that the chat did"
+                    " not make"
+                )
+        if critic and not self.settings.get(CRITIC_MODEL_SETTING, "").strip():
+            raise EvalInputError(
+                f"{CYCLE_CRITIC_SWITCH} needs {CRITIC_MODEL_SETTING} in the same configuration: the run has to say"
+                " which model checked the books, and models.critic is not it"
+            )
+        if CRITIC_MODEL_SETTING in self.settings and not critic:
+            raise EvalInputError(
+                f'{CRITIC_MODEL_SETTING} needs {CYCLE_CRITIC_SWITCH} = "on" in the same configuration: nobody asks that'
+                " model without it"
+            )
+        if scouts and not critic:
+            # ADR-131: the sources' requests carry no refusals; it goes on only with the Critic.
+            raise EvalInputError(
+                f'{FINDING_SCOUTS_SWITCH} needs {CYCLE_CRITIC_SWITCH} = "on" in the same configuration: production may'
+                " not switch the scouts on without the Critic, so a run without it measures nothing it could run"
+            )
         return self
 
 
@@ -214,6 +253,31 @@ def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None 
             f"{', '.join(stray)} {'is' if len(stray) == 1 else 'are'} set in the environment but not in configuration"
             f" {config.name!r}: the run would use it unrecorded by the configuration. Unset it (and remove it from"
             " .env), or set it in the configuration's [settings]"
+        )
+
+
+def require_scout_access(config: EvalConfig, environ: Mapping[str, str] | None = None) -> None:
+    """Refuse a run of the finding scouts without Hardcover's key or Open Library's contact (``SCOUT_ACCESS``).
+
+    Without them the run would measure scouts that production does not have: every Hardcover scout ``not_asked``, and
+    Open Library paced at one query a second.
+
+    Args:
+        config: The configuration about to run.
+        environ: The environment; ``os.environ`` when None. Only whether a name holds more than spaces is read.
+
+    Raises:
+        EvalInputError: Naming each one that is missing, never a value.
+    """
+    if not switched_on(config.settings, FINDING_SCOUTS_SWITCH):
+        return
+    environ = os.environ if environ is None else environ
+    missing = [name for name in SCOUT_ACCESS if not environ.get(name, "").strip()]
+    if missing:
+        raise EvalInputError(
+            f"configuration {config.name!r} switches the finding scouts on, and {' and '.join(missing)}"
+            f" {'is' if len(missing) == 1 else 'are'} not set: set {'it' if len(missing) == 1 else 'them'} as"
+            " production does (in .env or the shell), or the run measures scouts that cannot ask"
         )
 
 
@@ -347,9 +411,9 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
         MissingPriceError: If a configured model has no price.
     """
     configured = [prices.price_of(config.models[agent]) for agent in AGENTS]
-    ideas_model = config.settings.get(IDEAS_MODEL_SETTING)
-    if ideas_model:
-        configured.append(prices.price_of(ideas_model))
+    for setting in (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING):
+        if config.settings.get(setting):
+            configured.append(prices.price_of(config.settings[setting]))
     if step.expect is None:
         return 0.0
     librarian = prices.price_of(config.models["librarian"])
@@ -370,7 +434,12 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
     search_usd = SEARCHES_PER_GROUNDED_REQUEST * prices.search_per_1000_usd / 1000
     if switched_on(config.settings, IDEAS_SWITCH):
         analyst, web = HELPER_TOKENS[ANALYST_AGENT_NAME], HELPER_TOKENS[EXPLORER_AGENT_NAME]
-        return usd + at_dearest(*analyst) + WEB_REQUESTS_PER_SEARCH * (at_dearest(*web) + search_usd)
+        usd += at_dearest(*analyst) + WEB_REQUESTS_PER_SEARCH * (at_dearest(*web) + search_usd)
+        if switched_on(config.settings, CYCLE_CRITIC_SWITCH):
+            usd += at_dearest(*HELPER_TOKENS[CRITIC_AGENT_NAME])
+        if switched_on(config.settings, FINDING_SCOUTS_SWITCH):
+            usd += at_dearest(*ANALYST_WORDS_TOKENS)  # Hardcover and Open Library charge nothing
+        return usd
     usd += at_dearest(rest * RECOMMEND_TURN_TOKENS[0], rest * RECOMMEND_TURN_TOKENS[1])
     if EXPLORER_AGENT_NAME not in step.expect.tools_none:
         usd += search_usd
@@ -397,7 +466,9 @@ def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float
       ``tools_none``. The monthly free search allowance is ignored: prod's scouts share it.
     - With ``CHAT_IDEAS`` on, each ``recommend`` step searches for books once: the Librarian's share as
       above, and in the place of the rest the calls behind the tool (``HELPER_TOKENS``), the web asked for
-      each of the three ideas. A turn may search twice; that is not in the estimate.
+      each of the three ideas. A turn may search twice; that is not in the estimate. ``CHAT_CYCLE_CRITIC`` adds the
+      Critic's call, ``CHAT_FINDING_SCOUTS`` the Analyst's search words (``ANALYST_WORDS_TOKENS``); the book sources
+      charge nothing.
 
     Residual: these are one spike's averages. A Librarian that loops through several rounds
     of the specialists, or an Explorer called more than once, costs more than estimated; the

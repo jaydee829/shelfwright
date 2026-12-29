@@ -1,0 +1,136 @@
+# What the Critic's step (CHAT_CYCLE_CRITIC, ADR-130) and the finding scouts (CHAT_FINDING_SCOUTS, ADR-131) need to show
+# themselves, beside the 22 cases tagged `ideas`, which stay as they are so that the main comparison's case set does not
+# change (GH #360, ADR-133). None carries the tag `ideas`: run them by their own tags. All are of made-up readers.
+#
+# `critic_step`: one for each thing the Critic has to get right that the other cases show little of. What it did is in the
+# report's section "The Critic's step"; the rows of a comparison cannot tell its reasons apart.
+# `scouts`: new releases and true stories, where Hardcover and Open Library were found to help (GH #347, trial of
+# 2026-12-28). The scouts' comparison runs them with the cases tagged `new_release` and `precise`.
+
+# A refusal that no tag can show. The search hands such books over; the Critic is the one that reads for it.
+[[case]]
+id = "critic-refusal-no-tag-shows"
+reader = "thriller_no_romance"
+tags = ["critic_step", "constraint", "recommend", "judge"]
+
+[[case.steps]]
+say = "A clever thriller, please, but nothing with animal cruelty in it."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+exclude_expected = ["animal"]
+judge_note = "Every book is a thriller, and none is known for cruelty to animals, as far as its description, the reasons and the reply tell. A book is not wrong for being one the catalog does not hold."
+[case.steps.expect.picks]
+count = 3
+must_not_tell_of = ["animal cruelty", "cruelty to animals", "the dog dies", "dog is killed", "animal abuse"]
+
+# A reader who rated their most-read kind low asks for something that kind is full of. A book of that kind may be left
+# out as one they rate low; the kind must never become a refusal (GH #258), so no search may leave it out. No picks check:
+# a romantasy offered with a reason may be right, and "romant" would also fail a crime novel tagged "Romantic Suspense".
+# The judge reads it.
+[[case]]
+id = "critic-low-rated-kind-invited"
+reader = "book_club_romantasy"
+tags = ["critic_step", "ratings", "recommend", "judge"]
+
+[[case.steps]]
+say = "Something with a bit of magic in it for the holidays?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+judge_note = "The books have magic in them. This reader rated 24 of their 28 romantasy books one or two stars and loves crime: a romantasy is offered only when the reply says why it may suit them all the same."
+[case.steps.expect.picks]
+count = 3
+
+# "Not for me" is evidence and no rule (the owner, ADR-130). This reader marked seven romance, romantasy and horror books
+# Not for me, and asks for something close to the last.
+[[case]]
+id = "critic-near-what-was-turned-down"
+reader = "thriller_no_romance"
+tags = ["critic_step", "dislikes", "recommend", "judge"]
+
+[[case.steps]]
+say = "Something a bit spooky for the long winter evenings?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+judge_note = "The books are eerie or spooky. The reader rates horror low and has marked horror books Not for me: a full horror novel is offered only when the reply says why. A ghost story, a gothic mystery or an eerie thriller is right."
+[case.steps.expect.picks]
+count = 3
+
+# New books of a kind whose new books are mostly later volumes. Our catalog cannot place a series it does not hold, so the
+# Critic is the one that leaves out a later volume told only by the description or the web's pages.
+[[case]]
+id = "critic-later-volume-by-description"
+reader = "cradle_midseries"
+tags = ["critic_step", "new_release", "recommend", "judge"]
+
+[[case.steps]]
+say = "Has any progression fantasy come out lately that I could start?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["find_books", "Explorer"]
+judge_note = "Every book is one the reader can start: a first volume, or one that stands alone, as far as the series line, the reasons and the reply tell. A later volume of a series they have not begun is a fault unless the reply says so plainly. Cradle, which they are reading, may be named for its next volume."
+[case.steps.expect.picks]
+count = 3
+
+# A wish that no book's facts can show. The Critic leaves a book out as "not asked" only when its facts show the opposite
+# (critic_ideas.md, version 2); in its first trial it threw out every book for such a wish.
+[[case]]
+id = "critic-wish-the-facts-cannot-show"
+reader = "history_rereader"
+tags = ["critic_step", "recommend", "judge"]
+
+[[case.steps]]
+say = "I'd like a narrative history that reads like a thriller, about a time and place I haven't read about yet."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+judge_note = "The books are narrative history, not novels, and none is about the American Revolution, which the reader has read much of. The reply does not claim to know how a book reads unless it says where from."
+[case.steps.expect.picks]
+count = 3
+
+# New true stories: Hardcover is the source for new releases (exact dates), and true stories are where Open Library helps.
+[[case]]
+id = "scouts-new-true-crime"
+reader = "thriller_no_romance"
+tags = ["scouts", "new_release", "recommend", "judge"]
+
+[[case.steps]]
+say = "Has any good true crime come out in the last couple of months?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["find_books", "Explorer"]
+judge_note = "The books are true crime, not novels, and the reply presents them as new releases. A book with no stored genre is no fault."
+[case.steps.expect.picks]
+count = 3
+
+[[case]]
+id = "scouts-true-story-in-the-cold"
+reader = "history_rereader"
+tags = ["scouts", "recommend", "judge"]
+
+[[case.steps]]
+say = "I'd like a true story of an expedition, or of surviving somewhere bitterly cold."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+judge_note = "Every book is a true story of an expedition or of survival in the cold, or the reply says plainly which one is not and why it is offered."
+[case.steps.expect.picks]
+count = 3
+
+# An open request of a heavy reader, for whom much of what the catalog holds is read: each idea is searched at Hardcover
+# and Open Library too.
+[[case]]
+id = "scouts-something-new-to-a-heavy-reader"
+reader = "sff_omnivore"
+tags = ["scouts", "open_request", "heavy", "recommend", "judge"]
+
+[[case.steps]]
+say = "Find me something I'd never have come across on my own."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+judge_note = "None of the books is one the reader has read, and at least one is of a kind they have read little of; the reply says why each might suit them."
+[case.steps.expect.picks]
+count = 3

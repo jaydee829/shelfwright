@@ -453,6 +453,33 @@ hold a word of `must_not_tell_of`, to be read by a person.
 that only looks like it a pass. A description is written to sell a book: what it leaves out, `no_refused_in_text`
 does not see. `books_fit_their_idea` says nothing of a book from the web, which has no story elements yet.
 
+## The cases of the Critic's step and the finding scouts
+
+Added for GH #360 (ADR-133), in `critic.toml`. None carries the tag `ideas`: the 22 cases of the main comparison stay as
+they are, so its case-set hash is the one measured before (a test holds it). All are of made-up readers.
+
+| Case | Tag | What it is for |
+|---|---|---|
+| `critic-refusal-no-tag-shows` | `critic_step` | A refusal no tag can show ("animal cruelty"). The search hands such books over; the Critic reads for it. |
+| `critic-low-rated-kind-invited` | `critic_step` | `book_club_romantasy` asks for magic. A romantasy may be left out as a kind they rate low; it must never become a refusal, so no search may leave it out. No picks check: a romantasy offered with a reason may be right; the judge reads it. |
+| `critic-near-what-was-turned-down` | `critic_step` | `thriller_no_romance` marked horror books Not for me and asks for something spooky. "Not for me" is evidence, no rule. |
+| `critic-later-volume-by-description` | `critic_step`, `new_release` | New progression fantasy to start: new books of that kind are mostly later volumes of series the catalog cannot place. |
+| `critic-wish-the-facts-cannot-show` | `critic_step` | "Reads like a thriller": no fact shows it, so no book may be left out as not asked for it. |
+| `scouts-new-true-crime` | `scouts`, `new_release` | New true stories: Hardcover's list of new releases. |
+| `scouts-true-story-in-the-cold` | `scouts` | A true story: where Open Library helped in the trial. |
+| `scouts-something-new-to-a-heavy-reader` | `scouts`, `open_request` | An open request of a reader who has read much of the catalog. |
+
+- **How to run them.** `--cases critic_step` for the Critic's own look. The scouts' comparison runs
+  `--cases new_release,precise,scouts` (nine cases, 11 messages): several tags joined by commas select every case that
+  carries any of them, each once.
+- **What shows the Critic's step** is the report's section "The Critic's step", not a row: how many sets it judged, the
+  books left out by reason, the books that came back unchecked and why, the answers that threw out every book, the order it
+  changed, its seconds. **The finding scouts** have "The finding scouts": each source asked, naming, late, failed or not
+  asked and why; kept finds by source; the Analyst's search words or the fixed rule; Hardcover's requests by the scouts and
+  the look-ups, refused (429) or failed. None of these is better or worse by itself.
+- **What a row cannot tell here:** whether a book the Critic left out had what it said. Its answer names books by number,
+  and the record holds counts alone. The trials of 2026-12-29 (64 of 66 planted faults) are the evidence for its reasons.
+
 ## Before paying for a run
 
 `librarian-eval readers preflight --reader book_club_romantasy` (and the same for

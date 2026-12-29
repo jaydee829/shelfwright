@@ -10004,3 +10004,169 @@ shape and the size rule; the cloud's, the layout's and the page's tests; the ran
 of `eval_base_20261229` (read-only), which matches the measuring of #257 (the 189-book reader's minimum is 10; the
 thriller reader's list leads with Rogue Agent, Badass Normal, Cat and Mouse, Spy Infiltration, Cabal of
 Conspirators). **CI only:** the endpoint against Postgres (`test_analysis_api.py`).
+
+### ADR-133: The eval can measure the Critic's step and the finding scouts: both switches are settings it knows, the Critic's call is charged at its measured size, what each step did is a section of the report and not a row, two measures that misread are mended, and eight cases stand apart from the comparison's (2026-12-29)
+
+Numbering: ADR-132 is held by PR #379 when written.
+
+**Context:**
+- GH #360. The Critic's step (ADR-130, `CHAT_CYCLE_CRITIC`) and the finding scouts (ADR-131, `CHAT_FINDING_SCOUTS`) are on
+  main and off. The owner will pay for ONE comparison of the whole cycle against what production runs, and later a smaller
+  one for the scouts. ADR-127 is the pattern: what code asks behind the tool is charged, what a search did is a section of
+  the report, and every measure that could misread has a played harm.
+- What stood in the way: the eval refused `CHAT_FINDING_SCOUTS` nowhere and recorded it nowhere; a Critic's call without a
+  usage row was charged at the Analyst's size; a web find that the Critic left out counted as "paid for and never told";
+  a book named by Hardcover alone counted as handed over and never shown; and nothing in the report said what either step
+  did.
+- Nothing in this change calls a model, the web or a book source. The runs are separate steps that the owner approves.
+
+**Decision:**
+- **The settings.** `CHAT_FINDING_SCOUTS` is known like the other switches: recorded as `env.CHAT_FINDING_SCOUTS`, refused
+  when set only around a run. A configuration may set `CHAT_CYCLE_CRITIC` only with `CHAT_IDEAS` and with
+  `CRITIC_IDEAS_MODEL` named (the run has to say which model checked the books), `CRITIC_IDEAS_MODEL` only with the step on,
+  and `CHAT_FINDING_SCOUTS` only with both on (ADR-131: the scouts go on only with the Critic). Off may be written down.
+- **Two configurations, one case at a time:** `ideas-critic.toml` (`ideas.toml` plus the Critic's two settings), the
+  candidate of the main comparison against `series-order.toml`; and `ideas-critic-scouts.toml` (that plus the scouts), the
+  candidate of the scouts' comparison, whose base is `ideas-critic.toml`.
+- **What the scouts need.** A run with the scouts refuses to start, before any estimate, when `HARDCOVER_API_KEY` or
+  `OPEN_LIBRARY_CONTACT` holds nothing, naming which (`config.require_scout_access`; presence only, never a value).
+  Without them every Hardcover scout is `not_asked` and Open Library is paced at one query a second: the run would measure
+  scouts that production does not have. The run records `scout_access.<NAME>` as `set` or `(unset)`. Neither name may be
+  a known setting, since `env.<NAME>` records values (a test holds it).
+- **The texts.** Each run records `librarian_ideas_critic`, `critic_ideas` and `analyst_ideas_words` beside the three of
+  ADR-127, whichever switch is on, so that two sides differ only in a text one of them changed.
+- **Cost.** The recorder of ADR-127 stands where every helper's provider is looked up, so the Critic's call was noted and
+  charged from its usage row already; a test now holds it (`Critic`, behind `find_books`, never assumed when the row is
+  there, in the run's cost and the usage check). **What was wrong:** an answer without a row was charged at the largest
+  size known, the Analyst's 9,000 and 700 tokens. It is charged at the Critic's own, 3,400 and 670 (ADR-130's calculation
+  for ten books). The Analyst with search words is charged by its row like any other answer. The estimate adds the
+  Critic's call to every recommending step with the step on, and the Analyst's search words with the scouts
+  (`ANALYST_WORDS_TOKENS`, 250 in and 60 out: the instruction is 935 characters longer, the answer a few words an idea).
+  Hardcover and Open Library cost nothing; their requests are counted from the record.
+- **What the Critic did** is a section of the report, "The Critic's step", for each side of a comparison, from
+  `record.critic`: searches it was asked about and gave a judgement for, late or failed; books it was given, kept, sent
+  back unchecked; books left out by each of the five reasons, and of those the ones found outside the catalog and of the
+  stretch; books that came back unchecked by why (no answer, it threw out every book, its answer did not judge them, a
+  reason that names no entry); reasons that did not count; answers that wanted every book out; answers whose order within
+  an idea differed from code's; its seconds (median, longest); searches in which the reader's ratings or unlinked series
+  could not be read. **None is better or worse by itself**, as in ADR-127: more books left out is a sharper Critic or a
+  cautious one.
+- **Two counts the record lacked**, added to `critic.counts` (the only change in `src/agentic_librarian/ideas/`; nothing
+  is in the line with the switch off): `not_judged`, the books its answer did not judge, which tells them from those whose
+  reason named no entry; and `finds_left_out`, the finds it left out whether or not our catalog search found them too.
+  `web_left_out` counts only the first kind, so a web find of a book we hold, left out by the Critic, would have read as
+  never told.
+- **What the scouts did** is a section, "The finding scouts": for the web, Hardcover and Open Library the ideas each was
+  asked for, named a book for, was late, failed or was not asked for (by design: no words, new releases; or for want of its
+  share of its limit); books each named; the merged lists, books named by two, books not looked up; kept finds by the
+  source that had named them and by two; books handed over by source; search words by the Analyst, by the fixed rule, or
+  none; ideas of a request for new books, and those for which Hardcover had no new release of the kind; Hardcover's
+  requests by the scouts and by the look-ups with those refused (429) and failed; Open Library's requests; each source's
+  seconds. Again without direction.
+- **`--cases a,b,c`** selects every case carrying any of the tags, each once, and refuses a tag that matches nothing. The
+  scouts' comparison runs `new_release,precise,scouts` without retagging the cases of the main one.
+
+**The measures of ADR-127, held against the two steps:**
+
+| Measure | What the Critic's step or the scouts change | Settled |
+|---|---|---|
+| "Finds that the answer does not name" (report) | A find the Critic left out is in no answer; a find of Hardcover's stands as "Hardcover" | **Changed:** less what the Critic left out (`finds_left_out`, else `web_left_out` for an older record), and every source's name counts as told |
+| "Books found only outside: handed over / shown" (report) | The record's "handed over" counts the scouts' finds; "shown" counted the web's alone | **Changed:** shown by any outside source |
+| Labels of the report's web rows | "Kept", "fell", "without a genre" are of every source with the scouts | **Changed:** "Outside our catalog" |
+| `books_from_outside` | Three sources | None: it reads `held_before`, whoever found the book. The report has them by source |
+| `web_asked`, `right_year_asked` | The Critic is a helper too | None: they count the web's requests by its helper's name (held) |
+| `ideas_beyond_profile`, `books_fit_their_idea` | The Analyst's ideas carry `search_words` | None: matched by kind and sentence, read by elements (held) |
+| `constraints_in_picks`, `no_refused_in_text` | The Critic leaves out refused books before the Librarian sees them | None: they read what the reader saw, so they credit whoever kept the refusal, code, Critic or Librarian |
+| `refused_books_taken_out` | A refused book the Critic left out never reaches the Librarian | None: it stays the Librarian's, and has nothing to judge more often. The Critic's part is its section's "it has what the reader refuses", which no record can check book by book |
+| `no_unasked_exclusions` | The Critic may leave out a kind the reader rates low | None: that is one of its five reasons (the owner), not a search's exclusion. Its count is in the section |
+| `new_books_are_new` | Hardcover gives exact dates | None: it reads the catalog's year of first publication; a reissue in Hardcover's list reads as old, which it is |
+| `wanted_count_share`, `presented` | Fewer books when the Critic leaves books out | None: that is what the reader got. A Critic that throws everything out reads worse (played) |
+| `refusal_rate` | The Critic may leave out a later volume before the presenting tool refuses it | None: "better" there is code's or the Critic's, as ADR-127 already says of the search |
+| The ten pairs | `why_it_suits` and `unchecked` | None: they reach the owner only in the Librarian's own words, which the page shows as they are. A reason like "I could not check this one" can give a side away, as "new to us" can |
+
+**Harm played through** (`test_evals_critic_scouts.py`, `test_evals_ideas_comparison.py`):
+
+| Harm or good answer | What says so |
+|---|---|
+| The Critic left a find out (a web find, or a book we hold that the web named) | Good: "finds that the answer does not name" stays 0 (it read 1 before) |
+| A find named by Hardcover alone, or by two sources | Good: stays 0, and "shown" counts it (it read 1 never told, and handed over but not shown) |
+| A find paid for and never told, with a Critic on | Bad: still 1 |
+| The Critic left one out and another was never told | Bad: 1, not 0 |
+| The Critic judged every set, left out a find, sent a book back unchecked; finds from Hardcover and Open Library | Good: no row reads worse but cost and time, and no level falls below 100% |
+| The Critic threw out every book | Bad: `presented` and `wanted_count_share` read worse |
+| No answer, late, failed, threw out all, silent, no entry | Each unchecked book is counted under its own why |
+
+**What it costs**, by the suite's estimate (dearest model $0.30 in and $2.50 out a million tokens):
+- A recommending step: ideas $0.11122; the Critic (3,400 × 0.30 + 670 × 2.50) / 10^6 = $0.00269 more, so $0.11391; the
+  scouts (250 × 0.30 + 60 × 2.50) / 10^6 = $0.000225 more, so $0.11414. The base's is $0.0486; a talking step $0.00345.
+- **Main comparison:** base 3 × (29 × 0.0486 + 0.00345) = $4.24; candidate 3 × (29 × 0.11391 + 0.00345) = $9.92; first look
+  6 × 0.11391 = $0.68. **$14.84 in all**, of $15. The Critic's own five cases, $0.57, are a run of their own: with them
+  it would be $15.41.
+- **Scouts' comparison:** first look 3 × 0.11414 = $0.34; base 3 × 11 × 0.11391 = $3.76; candidate 3 × 11 × 0.11414 =
+  $3.77; **$7.87 in all**.
+- Cap of the candidate $10: a repeat is estimated at $3.31 and may cost $3.33, so the first look may cost $0.69 (a repeat
+  is 4.84 looks). The first look of #347 cost $0.57 for $0.67 estimated. Cap of the scouts' candidate $5: 1.3 times its
+  estimate.
+
+**Cases.** The 22 tagged `ideas` are as they were: their case-set hash is held by a test. Eight new ones in
+`evals/cases/critic.toml`, made-up readers only. `critic_step`: a refusal no tag shows; a reader who rated their most-read
+kind low asking for what it is full of (no picks check: a romantasy offered with a reason may be right, and "romant" would
+also fail a crime novel tagged "Romantic Suspense"; the judge reads it); a request close
+to books marked Not for me; new books of a kind whose new books are mostly later volumes; a wish no fact shows. `scouts`:
+new true crime, a true story of the cold, an open request of a heavy reader. The other things the Critic needs were there
+already: low-rated kinds in two open requests, "Not for me" in five cases of `thriller_no_romance`, a refusal tags cannot
+show ("nothing dark or sad").
+
+**Alternatives considered:**
+- *Rows for the Critic's counts:* the base has no Critic, so every row would read "too few cases"; ADR-127 chose a section
+  for the same reason.
+- *Recording the Critic's request text, to judge each book it left out:* the eval would hold a second copy of what a reader
+  wrote and of every book's facts for each search; and its answer names books by number only.
+- *New cases under `ideas`:* the comparison's case set would change, and a result of the base could no longer be compared
+  with a later run of its candidate.
+- *A second scouts configuration without the Critic:* production may not switch the scouts on without it (ADR-131).
+
+**Consequences / residuals (named limits):**
+- **Whether a book the Critic left out had what it said is not measured.** Only its trials say so (64 of 66 planted faults
+  on 2026-12-29). Read its `check` in the record of the first look.
+- **The rows cannot tell the Critic's work from the Librarian's** on what the reader saw: a gain on `constraints_in_picks`
+  is everybody's.
+- The correction of "never told" trusts the Critic's count: a find it left out and a find never told in the same search
+  cancel only as far as the counts go. A search whose Critic left out more finds than were kept and not named is said in a
+  line of its own, never counted as none (review of PR #382).
+- **One rare false alarm:** two searches of one turn at the same moment, where the second loses a find to the first
+  (given before), read as a find never told.
+- In the scouts' section a book two sources named counts under both in "books handed over found outside".
+- A fall in `wanted_count_share`, `pick_count` or `presented` may be the Critic leaving books out as designed: read it beside
+  "Books left out, by reason" and the conversations; it is not a harm by itself.
+- Repeat 1 of the candidate may cost $3.39 at most ($3.307 estimated); above that the run stops after one paid repeat. The
+  look's "$0.69 at most" covers the average repeat, not repeat 1.
+- A look's cap of $1.20 is checked between cases; the case under way finishes, so the worst is about $1.45.
+- A second search in a turn costs about $0.114 more and is not in the estimate; one turn in three searching twice would
+  make the candidate about $13, and it would stop at its cap.
+- The main comparison changes two things at once against production (the ideas and the Critic): a bad reading cannot say
+  which did it.
+- December: $34.20 spent; the main comparison, the Critic's own cases and the scouts' comparison would come to about
+  $57.50 of $60, so the scouts' runs may be refused by the month's cap until January.
+- Embedding calls for newly stored books are not charged by the eval (as before); the scouts bring more new books. Cents.
+- The plan runs from a main that holds PR #380 (look-ups 12 s, a search 30 s, a turn 42 s). No estimate or test here
+  depends on those limits.
+- A record of the step without `not_judged` (none exists: the eval did not know the step before) puts every unchecked book
+  under "no entry".
+- **Open Library's requests are counted as the ideas it was asked for**: one request each, which is the code today
+  (ADR-131). Hardcover's are the record's own counts, which do not see the retries inside its client.
+- The scouts' comparison has five cases for new books: `right_year_asked` and `new_books_are_new` give levels, never a
+  reading.
+- The Critic's own cases are a run of their own, outside the main comparison's $15: they need their own approval.
+- The time mark of the design (14 s) is missed without the Critic: the owner sets another before the run.
+- The estimate takes the Critic at ADR-130's calculated size; its trials answered for less (0.18 cents a call). Neither is a
+  turn that searches twice.
+- **`why_grounded` still fails a reason that names a book presented earlier in the chat**, also when the reader took it up
+  ("the same momentum as The River of Doubt", second look of the ideas search, run d5377e5d). It judges `because_title` by
+  the app's own rule (`pitches.service.validate_because`: read, or on the To Read list), and the app drops such a title from
+  the card. Counting it would pass a reason the reader never sees. Widening the app's rule is the owner's call; the scorer
+  would follow it. A test holds the decision.
+- Executed locally: the unit tests of the files touched (one file at a time), whole searches over the made-up world with
+  both switches on through the eval's recorder, a whole search with the fake Google API and the app's metering, and
+  28 deliberate faults, 27 caught at once and the 28th (a source without `asked` counted as asked) after a test was added. CI only: the full suite and `db_integration`. No model, embedding, web, book source or judge call was
+  made.
