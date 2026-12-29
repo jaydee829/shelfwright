@@ -2055,9 +2055,9 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                 if reader_asked and (recently_read or held_by is not None):
                     if reader_texts is None:
                         reader_texts = _reader_texts(session, user_id, conversation_id)
-                    named = names_title(
-                        reader_texts, title, _sibling_titles(session, work_id), series_names(session, work_id)
-                    )
+                    # Only the part of a title in front of a colon can be the name of a series.
+                    in_series = series_names(session, work_id) if ":" in title or "\uff1a" in title else ()
+                    named = names_title(reader_texts, title, _sibling_titles(session, work_id), in_series)
                     if not named and held_by is not None:
                         named = names_volume(reader_texts, *_series_volumes(session, work_id))
                     if not named:

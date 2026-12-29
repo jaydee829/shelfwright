@@ -17,6 +17,7 @@ from agentic_librarian.mcp.server import (
     update_reading_status,
     update_suggestion_status,
 )
+from agentic_librarian.series import service as series_service
 
 LABELLED = "Emberwing (The Cindermarch, #1)"
 STORED_AUTHOR = "Jamie S. A. Carrow"
@@ -112,10 +113,16 @@ def test_search_internal_database_mock(mock_db_manager, mock_trope_manager, stan
         assert row["description"] == work.description
 
 
+@pytest.fixture(autouse=True)
+def _series_links_can_be_read(monkeypatch):
+    monkeypatch.setattr(series_service, "links_can_be_read", lambda _session: True)
+
+
 def _mock_history(session, works, reads):
     """What check_reading_history reads: the catalog's authors, their works (`works`:
-    (work id, title, author name)) and the reader's reads on the works that matched (`reads`:
-    (date completed, rating, work id)). The history statement is kept for inspection."""
+    (work id, title, author name)), the reader's reads on the works that matched (`reads`:
+    (date completed, rating, work id)), and series links, of which no work has any. The history
+    statement is kept for inspection."""
     asked = {"history": []}
     titles = {work_id: title for work_id, title, _name in works}
 
@@ -125,6 +132,8 @@ def _mock_history(session, works, reads):
             asked["history"].append(statement)
             wanted = set(statement.compile(dialect=postgresql.dialect()).params["work_id_1"])
             rows = [(day, rating, work_id, titles[work_id]) for day, rating, work_id in reads if work_id in wanted]
+        elif "work_series" in sql:
+            rows = []
         elif "work_contributors" in sql:
             rows = list(works)
         else:

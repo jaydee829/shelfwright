@@ -658,6 +658,13 @@ def test_reader_asked_on_a_book_read_long_ago_needs_no_naming():
     mocks.texts.assert_not_called()
 
 
+def test_the_series_of_a_book_are_read_only_for_a_title_with_a_colon():
+    work = uuid4()
+    _out, mocks = _present([_book(work, reader_asked=True)], {work: _days_ago(_RECENT)}, reader_texts=_ASKED)
+    mocks.siblings.assert_called_once()
+    mocks.series.assert_not_called()
+
+
 def test_the_conversation_is_read_once_however_many_picks_need_it():
     first, second, third = uuid4(), uuid4(), uuid4()
     recent = _days_ago(_RECENT)
@@ -744,6 +751,7 @@ def test_a_series_name_in_front_of_a_colon_does_not_name_a_book_whose_title_is_b
         series=["The Mistborn Saga", "The Cosmere"],
     )
     named = "Final Empire" in wrote
+    mocks.series.assert_called_once()
     assert [r["reason"] for r in out["refused"]] == ([] if named else ["already_read"])
     assert len(_recorded(mocks.record_pitch)) == (1 if named else 0)
     assert mocks.series.call_args.args[1] == work

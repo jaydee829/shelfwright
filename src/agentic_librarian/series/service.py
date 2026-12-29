@@ -791,6 +791,12 @@ def ruling_columns_exist(session: Session) -> bool:
     return set(RULING_COLUMNS) <= columns
 
 
+def links_can_be_read(session: Session) -> bool:
+    """Whether the series tables are there with the owner's rulings on them, as every reader of a book's links needs
+    them (`display.links_select`). An eval template and an operator tool can meet a database from before either."""
+    return tables_exist(session) and ruling_columns_exist(session)
+
+
 def _author_keys(names: Iterable[str]) -> frozenset[str]:
     # Imported here: two_phase imports etl.persist, which imports this module.
     from agentic_librarian.enrichment.two_phase import _author_key

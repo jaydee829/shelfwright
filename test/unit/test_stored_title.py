@@ -91,7 +91,7 @@ class _Session:
 @pytest.fixture(autouse=True)
 def tables(monkeypatch):
     there = SimpleNamespace(exist=True)
-    monkeypatch.setattr(two_phase.series_service, "tables_exist", lambda session: there.exist)
+    monkeypatch.setattr(two_phase.series_service, "links_can_be_read", lambda session: there.exist)
     return there
 
 

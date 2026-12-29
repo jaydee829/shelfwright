@@ -90,7 +90,7 @@ def _after(monkeypatch, survivor: dict, loser: dict, *, tables=True, shown=(MARR
     """`_links_after_merge` for one loser, the operations planned by the merge's own rule. `shown` are the
     series that are not ruled out."""
     held = {FIRST: survivor, SECOND: loser}
-    monkeypatch.setattr(db_.series_link_merge, "has_series_tables", lambda _session: tables)
+    monkeypatch.setattr(db_, "links_can_be_read", lambda _session: tables)
     monkeypatch.setattr(
         db_,
         "read_links",

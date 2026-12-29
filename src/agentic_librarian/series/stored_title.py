@@ -40,9 +40,9 @@ def bare_title(title: str, links: Sequence[LinkRow]) -> str | None:
 
 
 def series_names(session: Session, work_id: UUID) -> list[str]:
-    """Every name of every series the book is in: as shown, and the folded ones it goes by. None before the
-    series tables exist (an eval template can be older)."""
-    if not service.tables_exist(session):
+    """Every name of every series the book is in: as shown, and the folded ones it goes by. None where the links
+    cannot be read (`service.links_can_be_read`)."""
+    if not service.links_can_be_read(session):
         return []
     links = read_links(session, [work_id])[work_id]
     return [name for link in links for name in (link.name, link.match_key, *link.alias_keys)]
@@ -58,8 +58,8 @@ def shorten_new_title(session: Session, work: Work) -> bool:
     """
     from agentic_librarian.enrichment import two_phase  # it imports etl.persist, which imports this package
 
-    # The writer has said so in the log when there are no tables.
-    if without_series_label(work.title) is None or not service.tables_exist(session):
+    # The writer has said so in the log when it could not store the links.
+    if without_series_label(work.title) is None or not service.links_can_be_read(session):
         return False
     bare = bare_title(work.title, read_links(session, [work.id])[work.id])
     if bare is None:

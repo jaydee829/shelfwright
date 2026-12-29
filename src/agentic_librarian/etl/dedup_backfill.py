@@ -121,7 +121,7 @@ from agentic_librarian.etl.style_tag_merge import StyleMergeOp
 from agentic_librarian.pitches.title_match import series_label_positions
 from agentic_librarian.series.display import LinkRow, label_says_another_volume, read_links
 from agentic_librarian.series.names import series_key
-from agentic_librarian.series.service import LinkPlace
+from agentic_librarian.series.service import LinkPlace, links_can_be_read
 from agentic_librarian.series.stored_title import bare_title
 from agentic_librarian.style_vocab.vocabulary import Entity
 
@@ -1186,8 +1186,9 @@ def _links_after_merge(
     session: Session, survivor_id: UUID, loser_ids: Sequence[UUID], operations: Iterable[SeriesLinkOp]
 ) -> list[LinkRow]:
     """READ ONLY. The survivor's series links as the merge's own operations leave them. A drop can keep a link
-    that has no place over one that has it, so what the losers were linked to is not enough."""
-    if not series_link_merge.has_series_tables(session):
+    that has no place over one that has it, so what the losers were linked to is not enough. None on a
+    schema from before the owner's rulings, which this tool must run on: the survivor then takes the label."""
+    if not links_can_be_read(session):
         return []
     rows = {
         work_id: {link.series_id: link for link in links}

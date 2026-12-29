@@ -123,8 +123,8 @@ def _normalized_col(col):
 # authors whose name matched, where the title rule is applied, again in Python. No title or
 # name is compared in SQL, so nothing the rule accepts is narrowed out. The folds are the ones
 # the scouts and the Librarian's tools already use; no further spelling rule exists. A title
-# asked for WITH a series label that finds a work stored without one costs two more: whether
-# the series tables exist, and the links of the works found.
+# asked for WITH a series label that finds a work stored without one costs a few more: whether
+# the series links can be read, and those of the works found.
 #
 # RESIDUALS:
 # - Every lookup reads (id, name) of the whole `authors` table (709 rows in prod, 2026-12-23).
@@ -431,8 +431,7 @@ def _without_other_volumes(session: Session, title: str, matches: list[WorkMatch
     """`matches` less those that are another volume than the label of `title` says, by their series links
     (`series.display.label_says_another_volume`). A work whose own title carries a label was compared by it."""
     in_doubt = [match.work_id for match in matches if match.by_asked_label]
-    # An eval template can be from before the series tables.
-    if not in_doubt or not series_service.tables_exist(session):
+    if not in_doubt or not series_service.links_can_be_read(session):
         return matches
     # Imported here: it imports title_match, which imports this module.
     from agentic_librarian.series.display import label_says_another_volume, read_links
@@ -445,8 +444,8 @@ def _without_other_volumes(session: Session, title: str, matches: list[WorkMatch
 def find_work_matches(session: Session, title: str, author: str, *, role: str | None = None) -> list[WorkMatch]:
     """The catalog works that are `title` by `author`, best first; usually one.
 
-    Two queries (see above); one when no author's name matches, none for a blank author; four
-    for a title with a series label that matches a work stored without one.
+    Two queries (see above); one when no author's name matches, none for a blank author. More only
+    for a title with a series label that matches a work stored without one (`_without_other_volumes`).
 
     Args:
         session: An open session.
