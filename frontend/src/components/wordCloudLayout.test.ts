@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest'
-import { CLOUD_SHAPES, DESKTOP_CLOUD_WIDTH, PHONE_CLOUD_WIDTHS, RUNAWAY_TROPE_COUNTS } from '../test/cloudShapes'
+import {
+  CLOUD_SHAPES,
+  DESKTOP_CLOUD_WIDTH,
+  PHONE_CLOUD_WIDTHS,
+  RUNAWAY_TROPE_COUNTS,
+  SIGNATURE_TROPES,
+} from '../test/cloudShapes'
 import { packCloud } from '../test/cloudPacker'
 import type { Ranked } from '../api/client'
 import {
@@ -66,6 +72,49 @@ describe('sizeFor (proportional to count)', () => {
     expect(sizeFor(100, 20, 1280)).toBeCloseTo(60)
     expect(sizeFor(-3, 20, 1280)).toBeCloseTo(MIN_PX)
     expect(sizeFor(0, 0, 1280)).toBeCloseTo(MIN_PX)
+  })
+})
+
+describe('planCloud sizes words that carry a weight by it (GH #257)', () => {
+  const words = prepareCloudWords(SIGNATURE_TROPES)
+
+  it.each([DESKTOP_CLOUD_WIDTH, ...PHONE_CLOUD_WIDTHS])('steps down by weight, not by count, at %i px', (width) => {
+    // Short names, so that no word is shrunk to fit its row: what is left is the size rule.
+    const short = SIGNATURE_TROPES.map((t, i) => ({ ...t, name: `Trope ${i}` }))
+    const shortPlan = planCloud(short, width)
+    const sizes = short.map((w) => shortPlan.placements.get(w.name)!.size)
+    for (let i = 1; i < sizes.length; i++) expect(sizes[i], short[i].name).toBeLessThan(sizes[i - 1])
+    // The real labels: the first is drawn largest, and the trope on the most books, ninth, is
+    // drawn smaller than by count, which would have made it the largest.
+    const plan = planCloud(words, width)
+    const top = plan.placements.get(words[0].name)!.size
+    for (const w of words) expect(plan.placements.get(w.name)!.size, w.name).toBeLessThanOrEqual(top)
+    const mostBooks = words.reduce((a, b) => (b.count > a.count ? b : a))
+    expect(words.indexOf(mostBooks)).toBe(8)
+    expect(plan.placements.get(mostBooks.name)!.size).toBeLessThan(top)
+    const counted = prepareCloudWords(SIGNATURE_TROPES.map(({ name, count }) => ({ name, count })))
+    expect(counted[0].name).toBe(mostBooks.name)
+  })
+
+  it('sizes the words in proportion to their weights on a wide cloud', () => {
+    const short = prepareCloudWords([
+      { name: 'Heist', count: 3, weight: 1 },
+      { name: 'Spies', count: 9, weight: 0.5 },
+      { name: 'Ruse', count: 4, weight: 0.25 },
+    ])
+    const plan = planCloud(short, 1280)
+    expect(plan.placements.get('Heist')!.size).toBeCloseTo(sizeFor(1, 1, 1280))
+    expect(plan.placements.get('Spies')!.size).toBeCloseTo(sizeFor(0.5, 1, 1280))
+    expect(plan.placements.get('Ruse')!.size).toBeCloseTo(sizeFor(0.25, 1, 1280))
+  })
+
+  it('keeps sizing a word with no weight by its count (the style cloud)', () => {
+    const styles = prepareCloudWords([
+      { name: 'Dark', count: 10 },
+      { name: 'Lyrical', count: 5 },
+    ])
+    const plan = planCloud(styles, DESKTOP_CLOUD_WIDTH)
+    expect(plan.placements.get('Lyrical')!.size).toBeCloseTo(sizeFor(5, 10, DESKTOP_CLOUD_WIDTH))
   })
 })
 

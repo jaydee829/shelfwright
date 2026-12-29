@@ -60,4 +60,40 @@ describe('prepareCloudWords', () => {
     prepareCloudWords(input)
     expect(input).toEqual([{ name: 'Found Family', count: 3 }])
   })
+
+  describe('words with a weight (the signature tropes, GH #257)', () => {
+    it("keeps the server's order, not the count's", () => {
+      const out = prepareCloudWords([
+        { name: 'Rogue Agent', count: 3, weight: 1 },
+        { name: 'Cat and Mouse', count: 3, weight: 0.917 },
+        { name: 'Unreliable Narrator', count: 5, weight: 0.833 },
+      ])
+      expect(out).toEqual([
+        { name: 'Rogue Agent', count: 3, weight: 1 },
+        { name: 'Cat and Mouse', count: 3, weight: 0.917 },
+        { name: 'Unreliable Narrator', count: 5, weight: 0.833 },
+      ])
+    })
+
+    it('gives both sides of a split name the trope’s weight and books', () => {
+      expect(prepareCloudWords([{ name: 'Spy Infiltration / Wolf in Sheep', count: 3, weight: 0.75 }])).toEqual([
+        { name: 'Spy Infiltration', count: 3, weight: 0.75 },
+        { name: 'Wolf in Sheep', count: 3, weight: 0.75 },
+      ])
+    })
+
+    it('merges a duplicate by its larger weight and count, not their sums', () => {
+      // Two tropes that share a word may share books: summing would claim books it cannot know.
+      const out = prepareCloudWords([
+        { name: 'Heist / Long Con', count: 3, weight: 0.5 },
+        { name: 'Rogue Agent', count: 4, weight: 0.4 },
+        { name: 'long con', count: 6, weight: 0.3 },
+      ])
+      expect(out).toEqual([
+        { name: 'Heist', count: 3, weight: 0.5 },
+        { name: 'Long Con', count: 6, weight: 0.5 },
+        { name: 'Rogue Agent', count: 4, weight: 0.4 },
+      ])
+    })
+  })
 })

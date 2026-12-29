@@ -2,7 +2,7 @@ import { act, render, screen } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { Ranked } from '../api/client'
-import { CLOUD_SHAPES } from '../test/cloudShapes'
+import { CLOUD_SHAPES, SIGNATURE_TROPES } from '../test/cloudShapes'
 import { LARGE_PX, maxPx, planCloud } from './wordCloudLayout'
 
 // d3-cloud needs a real <canvas>; jsdom can't lay out. The fake keeps the one behaviour of
@@ -109,6 +109,52 @@ describe('WordCloud', () => {
     )
     // 'Alpha' (5) and 'Beta' (5+2=7) -> 2 distinct words
     expect(screen.getByRole('img').getAttribute('aria-label')).toContain('Word cloud of 2 words')
+  })
+
+  it('says the style cloud’s words are the most frequent, by default', () => {
+    render(<WordCloud items={[{ name: 'Dark', count: 9 }, { name: 'Lyrical', count: 3 }]} />)
+    expect(screen.getByRole('img').getAttribute('aria-label')).toBe(
+      'Word cloud of 2 words. Most frequent: Dark, Lyrical.',
+    )
+  })
+
+  it('says what a ranked cloud’s words are, in its order, with the books each is on (GH #257)', () => {
+    const { container } = render(
+      <WordCloud
+        items={SIGNATURE_TROPES}
+        ranking="Most distinctive"
+        describeCount={(n) => `on ${n} of your books`}
+      />,
+    )
+    expect(screen.getByRole('img').getAttribute('aria-label')).toBe(
+      'Word cloud of 10 words. Most distinctive: Found Family (on 3 of your books), ' +
+        'Enemies to Lovers (on 3 of your books), Unreliable Narrator Reveals the Truth (on 4 of your books)' +
+        ' and 7 more.',
+    )
+    expect(screen.getByRole('img').getAttribute('aria-label')).not.toMatch(/frequent/i)
+    // Each drawn word names its books on hover.
+    const titles = [...container.querySelectorAll('svg text title')].map((t) => t.textContent)
+    expect(titles).toContain('Found Family: on 3 of your books')
+    expect(titles).toContain('Outsider Hero: on 12 of your books')
+    expect(titles).toHaveLength(10)
+  })
+
+  it('draws a ranked cloud’s words largest first in the order given, not by count (GH #257)', () => {
+    // Short names, so that no word is shrunk to fit its row; the counts run against the order.
+    const items = SIGNATURE_TROPES.map((t, i) => ({ ...t, name: `Trope ${i}` }))
+    const { container } = render(<WordCloud items={items} ranking="Most distinctive" />)
+    const sizeOf = (name: string) =>
+      parseFloat(
+        [...container.querySelectorAll<SVGTextElement>('svg text')].find((t) => t.textContent === name)!.style.fontSize,
+      )
+    const sizes = items.map((t) => sizeOf(t.name))
+    for (let i = 1; i < sizes.length; i++) expect(sizes[i]).toBeLessThan(sizes[i - 1])
+    expect(items[8].count).toBe(Math.max(...items.map((t) => t.count)))
+  })
+
+  it('adds no hover text to a cloud that does not ask for it', () => {
+    const { container } = render(<WordCloud items={[{ name: 'Dark', count: 9 }]} />)
+    expect(container.querySelectorAll('svg text title')).toHaveLength(0)
   })
 
   it('renders nothing when empty', () => {
