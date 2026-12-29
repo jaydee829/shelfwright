@@ -1361,3 +1361,13 @@ This file tracks work history and ticket references.
 - **Notes**: No model has run with it. A trial with planted faults is ready (`scripts/critic_trial.py`, about 5 cents a run) and
   waits for the owner. An independent review found eleven points, settled in the same PR. The counted dislike comes from the closed PR #343; its branch can go once this is merged. Next:
   the eval learns the switch, the comparison, then the two rounds (Rethink, Substitute), which this does not build.
+
+### 2026-12-29 - GH #360: Hardcover and Open Library find books for the ideas, behind CHAT_FINDING_SCOUTS (slice 3 of the agents' design)
+- **Status**: In review (branch `feat/360-finding-scouts`). The switch is off, not deployed, counts only with `CHAT_IDEAS`,
+  and must not go on before the app shows a credit line for Hardcover.
+- **Description**: each idea is also looked for at Hardcover (by the Analyst's search words, or for new releases by exact
+  date) and Open Library (by subjects); the finds of the three sources become one list per idea, looked up as the web's
+  were (ADR-131).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/360
+- **Notes**: No model has run with the new instruction; whether the Analyst's words are good is for the eval to measure. The
+  credit line is a visual change of its own, for the owner to place.
