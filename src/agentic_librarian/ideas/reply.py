@@ -2,8 +2,13 @@
 
 **The order.** The best book of each idea in turn, then the second best of each, so that three safe books cannot
 crowd out a stretch. The first idea that lies close comes first and the stretch second, so that a reader who wants
-two books gets one of each. For an idea our own good matches come before what the web named, because the names of the
-catalog have been held against the request and nobody has checked the web's.
+two books gets one of each. **Within an idea** (`_in_order`, the one place that says so): for a close idea our best
+good match leads and what the web named comes second; for the stretch the web's leads and our best comes second. A
+stretch is where a book the reader would never have met counts most; and a close idea begins with a book whose tags
+were held against the request, which nobody has done for the web's.
+
+**What the web named and was looked up is always in the answer**, however many books of ours there are: the reserve
+grows for it (`shown`). It was paid for, and the Librarian cannot weigh what it never hears of.
 
 **A re-read** is at most one in the whole answer, stands for an idea that lies close, and comes after every idea has
 had the chance of a new book: so never in the place of the stretch. When the reader asked for re-reads they come
@@ -25,7 +30,7 @@ from agentic_librarian.ideas.answer import Idea
 from agentic_librarian.ideas.finds import Dropped, Kept
 from agentic_librarian.ideas.phrases import ToCheck
 from agentic_librarian.ideas.search import FoundBook, IdeaResult
-from agentic_librarian.ideas.turn_state import BookName, Given
+from agentic_librarian.ideas.turn_state import Given
 from agentic_librarian.ideas.web import WebBook
 
 # Beside the books that were asked for, for one that cannot be presented or has what the reader refuses.
@@ -46,6 +51,7 @@ _WHY_LEFT_OUT: Mapping[Dropped, str] = {
     "later_volume": "is a later volume than their next",
     "not_found": "was named by the web, and no such book was found",
     "no_room": "is new to us, and three new books at a time is the most",
+    "given_before": "was given to you by the search before this one",
 }
 
 
@@ -78,7 +84,7 @@ class Pick:
         idea: The number of the idea it was found for; None when there were no ideas.
         find: What the web said of it; None when only the catalog has it.
         in_catalog_search: Whether the catalog's own search found it.
-        new: Whether it came into the catalog just now.
+        new: Whether it came into the catalog in this turn.
     """
 
     book: FoundBook
@@ -90,7 +96,7 @@ class Pick:
     @property
     def given(self) -> Given:
         """The book as the turn remembers it."""
-        return Given(self.book.work_id, BookName.of(self.book.title, self.book.authors))
+        return Given(self.book.work_id, self.book.title, self.book.authors)
 
 
 def choose(ideas: Sequence[ForIdea], *, rereads: bool, given: Sequence[Given]) -> Iterator[Pick]:
@@ -111,7 +117,7 @@ def choose(ideas: Sequence[ForIdea], *, rereads: bool, given: Sequence[Given]) -
         return None
 
     in_turn = _close_then_stretch(ideas)
-    new = {one.number: _new_books(one) for one in in_turn}
+    new = {one.number: _in_order(one) for one in in_turn}
     again = {one.number: _re_reads(one) for one in in_turn}
     if rereads:
         new = {number: [*again[number], *books] for number, books in new.items()}
@@ -143,15 +149,43 @@ def _close_then_stretch(ideas: Sequence[ForIdea]) -> list[ForIdea]:
     return [*close[:1], *stretch, *close[1:]]
 
 
-def _new_books(one: ForIdea) -> list[Pick]:
+def _in_order(one: ForIdea) -> list[Pick]:
+    """The new books for one idea, in the order they are given. The owner's decision of 2026-12-28 (PR #364), for as
+    long as no Critic ranks both (GH #360). It stands here alone."""
     ours = [Pick(book, one.number) for book in (one.catalog.good if one.catalog else ())]
     if one.web is None:
         return ours
-    from_web = Pick(one.web.book, one.number, one.web.find, in_catalog_search=False, new=one.web.new)
-    same = next((pick for pick in ours if pick.given.same_as(from_web.given)), None)
-    if same is None:
-        return [*ours, from_web]
-    return [replace(pick, find=from_web.find) if pick is same else pick for pick in ours]
+    webs = Pick(one.web.book, one.number, one.web.find, in_catalog_search=False, new=one.web.new)
+    twin = next((pick for pick in ours if pick.given.same_as(webs.given)), None)
+    if (
+        twin is not None
+    ):  # both found it: it is ours, with what the pages say, and stands where the better of the two would
+        webs = replace(twin, find=webs.find)
+        best_of_both = twin is ours[0]
+        ours.remove(twin)
+        if best_of_both:
+            return [webs, *ours]
+    return [webs, *ours] if one.idea.reach == "stretch" else [*ours[:1], webs, *ours[1:]]
+
+
+def shown(picks: Iterable[Pick], count: int) -> tuple[list[Pick], list[Pick]]:
+    """The books to present and those in reserve.
+
+    Args:
+        picks: All that may be offered, in order (`choose`).
+        count: How many the reader wants.
+
+    Returns:
+        The first ``count``; then `IN_RESERVE` more, and every later one that the web named.
+    """
+    picks = list(picks)
+    enough = count + IN_RESERVE
+    return picks[:count], [*picks[count:enough], *(pick for pick in picks[enough:] if pick.find is not None)]
+
+
+def found_something(one: ForIdea) -> bool:
+    """Whether there is a new book for an idea, given already or not."""
+    return bool(_in_order(one))
 
 
 def _re_reads(one: ForIdea) -> list[Pick]:
@@ -171,6 +205,7 @@ def answer(
     message: str,
     left_out: Mapping[Dropped, int],
     missing: Sequence[str],
+    unsettled: Sequence[str] = (),
 ) -> dict[str, Any]:
     """What the Librarian is told.
 
@@ -183,11 +218,12 @@ def answer(
         message: The reader's own message.
         left_out: How many books were left out, by reason.
         missing: What did not work this time, in sentences.
+        unsettled: What stands both among the wishes and among the refusals, and what was done about it.
     """
-    shown = [*books, *reserve]
-    used = {pick.idea for pick in shown}
+    all_told = [*books, *reserve]
+    used = {pick.idea for pick in all_told}
     # An idea whose books were given for another one, or earlier in the turn, did find something.
-    empty = [one for one in ideas if one.number not in used and not _new_books(one)]
+    empty = [one for one in ideas if one.number not in used and not found_something(one)]
     said = clean_field(message, _MAX_MESSAGE_CHARS + 1)
     told = {
         "books": [_told(pick) for pick in books],
@@ -197,10 +233,11 @@ def answer(
         "the_reader_wrote": said if len(said) <= _MAX_MESSAGE_CHARS else f"{said[:_MAX_MESSAGE_CHARS]} (cut short)",
         "asked_for": [_entry(entry) for entry in asked_for],
         "to_avoid": [_entry(entry) for entry in to_avoid],
+        "unsettled": list(unsettled),
         "not_checked": (
-            "Nobody has checked the books from the web against to_avoid, beyond the genres shown: read what their"
-            " pages say."
-            if any(pick.find is not None and not pick.in_catalog_search for pick in shown)
+            "Nobody has checked the books from the web against asked_for or to_avoid, beyond the genres shown: read"
+            " what their pages say."
+            if any(pick.find is not None and not pick.in_catalog_search for pick in all_told)
             else ""
         ),
         "left_out": {_WHY_LEFT_OUT[why]: number for why, number in left_out.items() if why in _WHY_LEFT_OUT},
@@ -227,8 +264,7 @@ def _told(pick: Pick) -> dict[str, Any]:
         else "",
         "tropes": list(book.tropes),
         "shares_with_idea": list(book.shares),
-        # Of a book without our analysis nothing is known, which `analysis` says already.
-        "not_known_to_be": list(book.not_known) if book.tropes else [],
+        "not_known_to_be": list(book.not_known),
         "series": _series(book),
         "re_read": _read_before(book),
         "analysis": "" if book.tropes else "new to us, analysis still running" if pick.new else "none yet",

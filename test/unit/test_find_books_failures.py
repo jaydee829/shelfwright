@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
+from datetime import date
 
 import pytest
 
@@ -27,7 +28,7 @@ from test.unit.find_books_harness import (
     wait_for,
     web_book,
 )
-from test.unit.ideas_harness import READER, Library, key
+from test.unit.ideas_harness import READER, Book, Library, key
 
 NEW = {"heist novel": "New Heist", "siege story": "New Siege", "garden memoir": "New Garden"}
 
@@ -57,20 +58,13 @@ def _threads() -> list[str]:
 # --- a part fails -----------------------------------------------------------------------------------------------------
 
 
-def _candidate(title: str, status: str = "new", **more) -> dict:
-    return {"id": str(key(title)), "title": title, "authors": [f"{title} Author"], "read_status": status, **more}
-
-
 @pytest.mark.parametrize("problem", [RuntimeError("down"), HelperAnswer(problem="wrong_format", detail="empty")])
 def test_without_ideas_the_reader_gets_todays_search(look, lines, problem) -> None:
-    plain = [
-        _candidate("Old", "reread", last_read="2015-02-01"),
-        _candidate("Older", "reread", last_read="2014-02-01"),
-        _candidate("Lately", "reread", last_read="2023-02-01"),
-        _candidate("Plain", genres=["Thriller"]),
-        _candidate("Hearts", genres=["Romance"]),
-    ]
-    world = _world(brainstorm=problem, plain={"candidates": plain})
+    world = _world(brainstorm=problem)
+    names = ("Old", "Older", "Lately", "Plain", "Hearts")
+    world.library.books += [Book(title, (), ("Romance",) if title == "Hearts" else ("Thriller",)) for title in names]
+    world.library.read = [("Old", date(2015, 2, 1), 5), ("Older", date(2014, 2, 1), 5), ("Lately", date(2023, 2, 1), 5)]
+    world.plain = {"candidates": [{"id": str(key(title))} for title in names]}
 
     answer = look(world, "A tense heist.", avoid=["romance"])
 
@@ -166,7 +160,7 @@ def test_with_the_whole_database_gone_the_tool_still_answers(look) -> None:
 
     answer = look(_world(profile=RuntimeError("gone"), before=gone))
 
-    assert answer["books"] == [] and len(answer["missing"]) == 5
+    assert answer["books"] == [] and len(answer["missing"]) == 6
     assert [one["idea"] for one in answer["nothing_found"]] == [1, 2, 3]
 
 
@@ -244,7 +238,7 @@ def test_the_shares_add_up_to_the_whole() -> None:
 def test_no_part_runs_past_the_whole_however_long_its_own_share(look) -> None:
     released = threading.Event()
     world = _world(before=lambda what, _detail: released.wait(20) if what == "web" else None)
-    look.limits(whole=0.5)
+    look.limits(whole=0.5, worth_asking=0.1)
     started = time.monotonic()
 
     look(world)

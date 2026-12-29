@@ -52,6 +52,11 @@ class Brainstorm(BaseModel):
     ideas: list[Idea] = Field(min_length=IDEAS, max_length=IDEAS, description="Three clearly different ideas.")
 
 
+def without_ideas(asked_for: Iterable[str] = (), avoid: Iterable[str] = (), recent: bool = False) -> Brainstorm:
+    """The reading of a request alone, for a search that has no idea to go by."""
+    return Brainstorm.model_construct(asked_for=list(asked_for), avoid=list(avoid), recent=recent, ideas=[])
+
+
 def new_tropes(idea: Idea, profile_tropes: Iterable[str]) -> tuple[str, ...]:
     """The idea's tropes that the reader's profile does not hold, each once."""
     known = {fold(name) for name in profile_tropes}

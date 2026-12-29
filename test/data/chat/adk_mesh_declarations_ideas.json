@@ -2,7 +2,7 @@
   "Librarian": {
     "after_model_callbacks": [],
     "description": "The entry point for users. Orchestrates the recommendation process.",
-    "instruction_sha256": "8c71b3f68b0f5ded2eea45a3c4eef16fece1f363d6511603f33279f579841bb7",
+    "instruction_sha256": "3ea95790c53eb09f60ec7b48b8dfe8de2ad1da1ee3c55e15aa2aafd4acc7161c",
     "model": "gemini-3.1-flash-lite",
     "name": "Librarian",
     "output_key": null,
@@ -11,7 +11,7 @@
       {
         "class": "FunctionTool",
         "declaration": {
-          "description": "Look for books to suggest to the reader. It thinks up three ideas for them, looks for each in the\ncatalog and on the web, leaves out what may not be offered (read, on their list, marked Not for me, offered\nlately, a later volume), and returns books in the order to present them. At most twice in one reply.\n\nArgs:\n    request: What the reader means, in a sentence or two, with what matters from earlier in the\n        conversation. The app adds their own message, their reading and the books offered before.\n    count: How many books they want; 3 unless they name another number.\n    avoid: Everything they have said in this whole conversation that they do not want, one thing each\n        (\"romance\", \"gore\").\n    rereads: True only when they ask for books they have read before.\n\nReturns:\n    books: present these, in this order. in_reserve: for a book that has to go. ideas: what each book was\n    found for, with why it suits this reader. nothing_found: ideas without a book, with the nearest ones, which\n    are no matches. asked_for and to_avoid: what the reader asked for and refused, and how much of it our tags\n    can tell. left_out: how many books were left out, and why. missing: what did not work this time.",
+          "description": "Look for books to suggest to the reader. It thinks up three ideas for them, looks for each in the\ncatalog and on the web, leaves out what may not be offered (read, on their list, marked Not for me, offered\nlately, a later volume), and returns books in the order to present them. At most twice in one reply.\n\nArgs:\n    request: What the reader means, in a sentence or two, with what matters from earlier in the\n        conversation. The app adds their own message, their reading and the books offered before.\n    count: How many books they want; 3 unless they name another number.\n    avoid: Everything they have said in this whole conversation that they do not want, unless they have\n        taken it back since. One thing each (\"romance\", \"gore\"): the thing alone, never the reason or a\n        person, because a web search is given these words.\n    rereads: True only when they ask for books they have read before.\n\nReturns:\n    books: present these, in this order. in_reserve: for a book that has to go. ideas: what each book was\n    found for, with why it suits this reader. nothing_found: ideas without a book, with the nearest ones, which\n    are no matches. asked_for and to_avoid: what the reader asked for and refused, and how much of it our tags\n    can tell. unsettled: what is both asked for and refused, and what was done. left_out: how many books were\n    left out, and why. missing: what did not work this time.",
           "name": "find_books",
           "parameters_json_schema": {
             "properties": {

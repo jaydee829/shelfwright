@@ -7,6 +7,9 @@ counted here is counted under one lock.
 
 The limits of a TURN are kept here, since one call knows nothing of the other: how often books are looked for, how
 many new books enter the catalog, and which books have been handed over or tried already.
+
+So are the reader's own limits, what they do not want. Every one that a search held to counts in the next as well,
+whoever read it, the Librarian or the Analyst: the reader has said nothing in between.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ from uuid import UUID
 
 from agentic_librarian.core import turn_context
 from agentic_librarian.enrichment.two_phase import _author_key, _same_title, _title_keys, _TitleKeys
+from agentic_librarian.ideas.phrases import refused_thing
 
 logger = logging.getLogger(__name__)
 
@@ -52,7 +56,13 @@ class Given(NamedTuple):
     """A book that the Librarian has been given."""
 
     work_id: UUID
-    name: BookName
+    title: str
+    authors: tuple[str, ...]
+
+    @property
+    def name(self) -> BookName:
+        """The book by name."""
+        return BookName.of(self.title, self.authors)
 
     def same_as(self, other: Given) -> bool:
         """Whether both are one book, stored once or twice."""
@@ -77,7 +87,11 @@ class TurnState:
     _calls: int = 0
     _new_books: int = 0
     _limits: dict[str, None] = field(default_factory=dict)
-    _tried: list[BookName] = field(default_factory=list)
+    _taken_back: set[frozenset[str]] = field(default_factory=set)
+    _in_doubt: set[frozenset[str]] = field(default_factory=set)
+    _brought_in: set[UUID] = field(default_factory=set)
+    _tried: list[tuple[int, BookName]] = field(default_factory=list)
+    _fell: list[tuple[BookName, str]] = field(default_factory=list)
     _given: list[Given] = field(default_factory=list)
     _lock: threading.RLock = field(default_factory=threading.RLock)
 
@@ -89,14 +103,45 @@ class TurnState:
 
         Returns:
             The number of this search, and every limit of the turn: what an earlier call of it held to counts
-            still, since the reader has said nothing in between.
+            still. Not one that the reader has taken back, nor one that was left in doubt (`doubt`) when the
+            Librarian, who was told so, does not pass it on again.
         """
+        limits = list(limits)
+        passed = set(map(refused_thing, limits))
         with self._lock:
             if self._calls >= MAX_CALLS:
                 return None
             self._calls += 1
-            self._limits.update(dict.fromkeys(limits))
+            gone = self._taken_back | (self._in_doubt - passed)
+            self._limits = {limit: None for limit in (*self._limits, *limits) if refused_thing(limit) not in gone}
             return self._calls, list(self._limits)
+
+    def hold_to(self, limits: Iterable[str]) -> None:
+        """Hold the rest of the turn to these as well: what the Analyst read out of the reader's message."""
+        with self._lock:
+            self._limits.update(dict.fromkeys(limits))
+
+    def take_back(self, limit: str) -> None:
+        """The reader's newest message asks for what this limit refuses: it is none any more."""
+        with self._lock:
+            thing = refused_thing(limit)
+            self._taken_back.add(thing)
+            self._limits = {kept: None for kept in self._limits if refused_thing(kept) != thing}
+
+    def doubt(self, limit: str) -> None:
+        """The limit is held to, and the Librarian is told that the reader may have taken it back."""
+        with self._lock:
+            self._in_doubt.add(refused_thing(limit))
+
+    def offered_so_far(self) -> list[Mapping[str, Any]]:
+        """The books that the helpers must not come up with again: those that an earlier search of this turn gave
+        the Librarian, whom the reader has not heard yet, then those offered in this chat."""
+        with self._lock:
+            given = [
+                {"title": book.title, "authors": list(book.authors), "outcome": "found just now, for this message"}
+                for book in self._given
+            ]
+        return [*given, *self.offered]
 
     def add_time(self, seconds: float) -> None:
         """Count what a search took."""
@@ -121,13 +166,42 @@ class TurnState:
         """How many new books the turn has brought into the catalog, or is bringing in."""
         return self._new_books
 
-    def first_to_try(self, name: BookName) -> bool:
-        """Claim a title that the web named, so that two ideas do not both look it up, nor a later search again."""
+    def why_not_try(self, search: int, name: BookName) -> str | None:
+        """Claim a title that the web named, or say why it is not looked up (again).
+
+        Args:
+            search: The search it was named in.
+            name: The title.
+
+        Returns:
+            None when it may be looked up now: also when an earlier search kept it and never handed it over. Else
+            ``given_before``, ``same_book`` (another idea of this search has it), or why it fell before (`fell`).
+        """
         with self._lock:
-            if any(name.same_as(other) for other in self._tried):
-                return False
-            self._tried.append(name)
-            return True
+            if any(name.same_as(book.name) for book in self._given):
+                return "given_before"
+            for other, reason in self._fell:
+                if name.same_as(other):
+                    return reason
+            if any(search == another and name.same_as(other) for another, other in self._tried):
+                return "same_book"
+            self._tried.append((search, name))
+            return None
+
+    def fell(self, name: BookName, reason: str) -> None:
+        """Remember why a title fell, when it would fall again in this turn: it is not looked up a second time."""
+        with self._lock:
+            self._fell.append((name, reason))
+
+    def note_new(self, work_id: UUID) -> None:
+        """This turn brought the book into the catalog."""
+        with self._lock:
+            self._brought_in.add(work_id)
+
+    def is_new(self, work_id: UUID) -> bool:
+        """Whether this turn brought the book into the catalog, in this search or in an earlier one."""
+        with self._lock:
+            return work_id in self._brought_in
 
     def hand_over(self, choose: Callable[[Sequence[Given]], Sequence[Given]]) -> None:
         """Let ``choose`` pick books among those the turn has not given yet, and remember its choice.

@@ -40,12 +40,14 @@ from collections import defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from decimal import Decimal
 from typing import NamedTuple
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import Select, func, select
 from sqlalchemy.orm import Session, aliased
 
 from agentic_librarian.db.models import Edition, ReadingHistory, Series, Work, WorkContributor, WorkSeries
+from agentic_librarian.series import service
+from agentic_librarian.series.names import SeriesLink
 from agentic_librarian.series.service import AUTHOR_ROLE
 
 
@@ -293,6 +295,54 @@ def read_places(
         return {}
     rows = session.execute(series_rows_select(user_id, wanted)).all()
     return places((SeriesRow(*row) for row in rows), wanted)
+
+
+def places_of_new_book(
+    session: Session, *, user_id: UUID, links: Sequence[SeriesLink], author: str
+) -> tuple[SeriesPlace, ...]:
+    """Where a book that is NOT in the catalog yet would stand in each of its series, by the links that are about to
+    be stored for it (`two_phase._plan_series`, GH #347). A series the catalog does not know has no volume that the
+    reader has read, and its order matters until somebody rules on it, as it will be stored.
+
+    Which row a link belongs to is the writer's own rule (`service.row_of`, `ruled_out_row`). Two to six statements;
+    none for a book without links.
+    """
+    if not links:
+        return ()
+    authors = service.author_keys([author])
+    new = uuid4()  # what the book would be; no row has it
+    stored = service.load_catalog(session, new, links).series
+    held_by = {
+        link: service.row_of(stored, link, authors)
+        for link in links
+        if service.ruled_out_row(stored, link, authors) is None
+    }
+    known = {row.id for row in held_by.values() if row is not None}
+    volumes = (
+        session.scalars(select(WorkSeries.work_id).where(WorkSeries.series_id.in_(sorted(known)))).all()
+        if known
+        else []
+    )
+    rows = [SeriesRow(*row) for row in session.execute(series_rows_select(user_id, volumes)).all()] if volumes else []
+    about = {row.series_id: row for row in rows}
+    for link, row in held_by.items():
+        series_id = row.id if row is not None else uuid4()
+        same = about.get(series_id)
+        rows.append(
+            SeriesRow(
+                series_id=series_id,
+                series=same.series if same else link.name,
+                main_books=same.main_books if same else link.main_books_count,
+                order_matters=same.order_matters if same else True,
+                work_id=new,
+                title="",
+                position=link.position,
+                position_end=link.position_end,
+                is_compilation=link.is_compilation,
+                finished=False,
+            )
+        )
+    return places(rows, [new]).get(new, ())
 
 
 def unplaced_reads_select(user_id: UUID, work_ids: Collection[UUID]) -> Select:

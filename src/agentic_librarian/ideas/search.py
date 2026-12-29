@@ -24,8 +24,9 @@ One book stored twice is one book: the best copy is returned, and what leaves ou
 copy that the reader has read or that is held back counts wherever it is in the catalog, not only among the books that
 share something with the idea.
 
-`check_find` holds a book that the web found for an idea against the same rules, once it is in the catalog
-(`ideas/finds.py`). There a book the reader has read is out, however long ago.
+`check_books` holds the books of another search against the same rules: the web's, once they are in the catalog
+(`check_find`, `ideas/finds.py`), where a book the reader has read is out however long ago, and today's search of the
+catalog when there are no ideas (`ideas/cycle.py`).
 
 A **re-read** is a good match that the reader finished at least five years ago and did not rate low. It is
 marked, counts as no match for a new book, and is kept apart: how many of them a set may hold is for the caller,
@@ -359,8 +360,7 @@ def check_find(
     today: date | None = None,
     year: int | None = None,
 ) -> FoundBook | WhyNot | None:
-    """A book that the web found for an idea, held against what leaves a book out of the search. Nine
-    statements.
+    """A book that the web found for an idea, held against what leaves a book out of the search (`check_books`).
 
     Args:
         session: An open session. Nothing is written.
@@ -377,34 +377,98 @@ def check_find(
         that shares nothing with the idea may be offered: the web was asked for the idea, and a new book has no
         story elements yet.
     """
-    work = _load(session, {work_id}).get(work_id)
-    if work is None:
-        return None
-    today = today or turn_context.get_today()
-    reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
-    links = {link.trope.name: link.trope_id for link in work.tropes if link.justification is not None}
-    tags = Tags(_tags(work.genres), _tags(work.moods), frozenset(links.values()))
-    authors = frozenset(_author_key(c.author.name) for c in work.contributors if c.role == AUTHOR_ROLE)
-    book = _Facts(work.title, authors, tags, work.original_publication_year or year)
-    shelf = _Shelf.read_from(session, user_id, today, REREAD_YEARS).without_re_reads()
-
-    if reason := shelf.why_not(work_id) or unsuitable(
-        brainstorm, names, today=today, genres=tags.genres, moods=tags.moods, tropes=links, year=book.year
-    ):
-        return reason
-    why_not: dict[UUID, WhyNot] = {}
-    in_series, _twins = _look_closer(session, user_id, {work_id}, {work_id: book}, shelf, reading, why_not)
-    if work_id in why_not:
-        return why_not[work_id]
-    want = _Wanted.of(idea, names)
-    like = Likeness(
-        work_id=work_id,
-        shared=want.telling.intersection(tags.tropes),
-        distances={},
-        kind=want.kind.of(tags.genres),
-        not_known=reading.not_known_of(tags) + ((_NEW,) if brainstorm.recent and book.year is None else ()),
+    checked = check_books(
+        session,
+        user_id=user_id,
+        work_ids=[work_id],
+        brainstorm=brainstorm,
+        names=names,
+        today=today,
+        idea=idea,
+        years={work_id: year},
     )
-    return replace(_as_found(like, work, want, in_series), year=book.year)
+    return checked.get(work_id)
+
+
+def check_books(
+    session: Session,
+    *,
+    user_id: UUID,
+    work_ids: Sequence[UUID],
+    brainstorm: Brainstorm,
+    names: CatalogNames,
+    today: date | None = None,
+    idea: Idea | None = None,
+    reread_years: float | None = None,
+    years: Mapping[UUID, int | None] | None = None,
+) -> dict[UUID, FoundBook | WhyNot]:
+    """Books that another search found, held against what leaves a book out of this one. Nine statements for any
+    number of them.
+
+    Args:
+        session: An open session. Nothing is written.
+        user_id: The reader.
+        work_ids: The books.
+        brainstorm: What the reader asked for and refuses (`answer.without_ideas` when there is no idea).
+        names: The catalog's names.
+        today: The reader's date; the running turn's when omitted.
+        idea: The idea they were found for, if any.
+        reread_years: How long ago a book must have been finished to be offered again. None: none is.
+        years: The year of a book, where the catalog may not know it.
+
+    Returns:
+        Each book in the order asked, or why it may not be offered; one that is not there any more is absent.
+    """
+    today = today or turn_context.get_today()
+    works = _load(session, set(work_ids))
+    reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
+    shelf = _Shelf.read_from(session, user_id, today, REREAD_YEARS if reread_years is None else reread_years)
+    if reread_years is None:
+        shelf = shelf.without_re_reads()
+    facts: dict[UUID, _Facts] = {}
+    why_not: dict[UUID, WhyNot] = {}
+    for work_id, work in works.items():
+        links = {link.trope.name: link.trope_id for link in work.tropes if link.justification is not None}
+        book = facts[work_id] = _Facts(
+            work.title,
+            frozenset(_author_key(c.author.name) for c in work.contributors if c.role == AUTHOR_ROLE),
+            Tags(_tags(work.genres), _tags(work.moods), frozenset(links.values())),
+            work.original_publication_year or (years or {}).get(work_id),
+        )
+        if reason := shelf.why_not(work_id) or unsuitable(
+            brainstorm,
+            names,
+            today=today,
+            genres=book.tags.genres,
+            moods=book.tags.moods,
+            tropes=links,
+            year=book.year,
+        ):
+            why_not[work_id] = reason
+    left = facts.keys() - why_not.keys()
+    in_series, _twins = _look_closer(session, user_id, left, facts, shelf, reading, why_not) if left else ({}, ())
+
+    want = _Wanted.of(idea, names) if idea else None
+
+    def found(work_id: UUID) -> FoundBook:
+        tags, year = facts[work_id].tags, facts[work_id].year
+        like = Likeness(
+            work_id=work_id,
+            shared=want.telling.intersection(tags.tropes) if want else frozenset(),
+            distances={},
+            kind=want.kind.of(tags.genres) if want else "unknown",
+            not_known=reading.not_known_of(tags) + ((_NEW,) if brainstorm.recent and year is None else ()),
+        )
+        last = shelf.may_reread.get(work_id)
+        return replace(
+            _as_found(like, works[work_id], want.tropes if want else {}, in_series),
+            year=year,
+            re_read=last is not None,
+            last_read=last.finished if last else None,
+            rating=last.rating if last else None,
+        )
+
+    return {work_id: why_not.get(work_id) or found(work_id) for work_id in dict.fromkeys(work_ids) if work_id in works}
 
 
 def unsuitable(
@@ -731,7 +795,7 @@ def _result(
         last = may_reread.get(like.work_id)
         later = chosen.stands_in.get(like.work_id)
         return replace(
-            _as_found(like, work, want, in_series),
+            _as_found(like, work, want.tropes, in_series),
             re_read=last is not None,
             last_read=last.finished if last else None,
             rating=last.rating if last else None,
@@ -750,9 +814,9 @@ def _result(
 
 
 def _as_found(
-    like: Likeness, work: Work, want: _Wanted, in_series: Mapping[UUID, tuple[SeriesPlace, ...]]
+    like: Likeness, work: Work, wanted: Mapping[UUID, str], in_series: Mapping[UUID, tuple[SeriesPlace, ...]]
 ) -> FoundBook:
-    """A book as it is answered, without the reader's side of it."""
+    """A book as it is answered, without the reader's side of it. ``wanted`` names the idea's story elements."""
     return FoundBook(
         work_id=work.id,
         title=work.title,
@@ -760,7 +824,7 @@ def _as_found(
         genres=tuple(work.genres or ()),
         description=work.description or "",
         tropes=tuple(tool_trope_names(work)),
-        shares=tuple(name for trope_id, name in want.tropes.items() if trope_id in like.shared),
+        shares=tuple(name for trope_id, name in wanted.items() if trope_id in like.shared),
         of_kind=True if like.kind == "same" else None,
         not_known=like.not_known,
         year=work.original_publication_year,

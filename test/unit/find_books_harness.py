@@ -26,7 +26,7 @@ from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import as_user, get_required_user_id
 from agentic_librarian.enrichment import two_phase
-from agentic_librarian.ideas import cycle
+from agentic_librarian.ideas import cycle, finds
 from agentic_librarian.ideas import names as catalog_names
 from agentic_librarian.ideas.answer import Brainstorm
 from agentic_librarian.ideas.cycle import Limits
@@ -87,7 +87,8 @@ class World:
         sources: What the book sources know of titles the catalog lacks: a row, or an exception.
         profile: What the profile's tool returns.
         plain: What today's search of the catalog returns.
-        before: Called with ("analyst" | "web" | "sources" | "session", detail) before that is answered; it may wait.
+        before: Called with ("analyst" | "web" | "sources" | "session" | "stored", detail) before that is answered;
+            it may wait. "stored" is while a book is being written: too late to stop it.
         asked: Every request to a helper, in order.
         looked_up: The titles the sources were asked for.
         stored: The titles that came into the catalog.
@@ -163,8 +164,21 @@ class World:
             raise row
         return None if row is None else {"Title": title, "Author_1": author, **row}
 
+    def plan_series(self, row: dict) -> None:
+        """The series links of a new book, as `two_phase._plan_series` puts them on its row."""
+        row["work_series"] = [row["series"]] if row.get("series") else []
+
+    def places_of_new(self, _session: object, *, user_id: UUID, links: list, author: str) -> tuple:
+        """Its place in them, by the real rule over the library's own rows."""
+        assert user_id == READER
+        ((series, position),) = links
+        new = Book("(a new book)", (), series=(series, position), authors=(author,))
+        with_it = Library([*self.library.books, new], read=self.library.read)
+        return with_it.places(_session, user_id=user_id, work_ids=[key(new.title)]).get(key(new.title), ())
+
     def persist(self, _session: object, row: dict) -> SimpleNamespace:
         """Store a new book."""
+        self.before("stored", row["Title"])
         book = Book(
             row["Title"],
             (),
@@ -229,7 +243,8 @@ class FindBooks:
         patch(two_phase, "_run_scouts", world.scout)
         patch(two_phase, "_persist_row", world.persist)
         patch(two_phase, "_warm_embeddings", lambda _row: None)
-        patch(two_phase, "_plan_series", lambda _row: None)
+        patch(two_phase, "_plan_series", world.plan_series)
+        patch(finds, "places_of_new_book", world.places_of_new)
 
     @staticmethod
     def _raised(value: Any) -> Any:

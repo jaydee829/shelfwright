@@ -13,12 +13,17 @@ from agentic_librarian.ideas.phrases import (
     Dictionary,
     Tags,
     fold,
+    idea_is_refused,
+    in_the_readers_words,
     own_names_show_what_is_refused,
+    plain_refusals,
+    plainly_asks_for,
     read_kind,
     read_request,
     refusals_missing,
     says_little,
     true_or_novel,
+    wanted_and_refused,
     words,
 )
 
@@ -277,3 +282,129 @@ def test_a_book_brings_names_of_its_own() -> None:
         and refused(asked_for=("no romance",))
     )
     assert not refused("horror") and not refused() and not refused(asked_for=("romance",))
+
+
+# --- phrasings that must not be enforced the wrong way round ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "anything but thrillers",
+        "everything except thrillers",
+        "any book other than thrillers",
+        "all genres apart from thrillers",
+        "nothing but thrillers",
+        "no books without a thriller",
+    ],
+)
+def test_all_but_one_thing_among_the_refusals_refuses_nothing_that_we_enforce(said) -> None:
+    """Who does not want "anything but thrillers" wants thrillers. It is handed on, and nobody is left out for it."""
+    thriller, other = Tags(frozenset({"Thriller"})), Tags(frozenset({"Mystery"}))
+    reading = read_request([], [said], NAMES)
+
+    assert not reading.has_what_is_refused(thriller) and not reading.has_what_is_refused(other)
+    assert [(entry.said, entry.names_say) for entry in reading.to_check] == [(said, "nothing")]
+
+
+@pytest.mark.parametrize(
+    "said", ["thrillers", "any thriller", "anything gory or a thriller", "no thrillers, whatever else"]
+)
+def test_a_refusal_that_begins_in_the_same_way_still_counts(said) -> None:
+    assert read_request([], [said], NAMES).has_what_is_refused(Tags(frozenset({"Thriller"})))
+
+
+def test_anything_but_among_the_wishes_is_still_a_refusal() -> None:
+    assert read_request(["anything but thrillers"], [], NAMES).has_what_is_refused(Tags(frozenset({"Thriller"})))
+
+
+@pytest.mark.parametrize(("said", "standalone"), [("sequels", False), ("series", True), ("trilogies", True)])
+def test_no_sequels_does_not_mean_no_first_volumes(said, standalone) -> None:
+    reading = read_request([], [said], NAMES)
+
+    assert reading.standalone is standalone
+    assert reading.to_check[0].names_say == ("part" if standalone else "nothing")
+
+
+# --- wishes and refusals that name one thing -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("asked_for", "avoid", "both"),
+    [
+        (["romance"], ["romance"], ["romance"]),
+        (["a slow romance", "short"], ["no love stories", "gore"], ["no love stories"]),
+        (["romance"], ["explicit romance"], []),  # a narrower refusal stands beside the wish
+        (["no romance"], ["romance"], []),
+        (["like Pride and Prejudice"], ["prejudice"], []),  # a title, not a wish
+        (["thrillers"], ["anything but thrillers"], []),
+        ([], ["romance"], []),
+    ],
+)
+def test_what_is_both_wanted_and_refused_is_found(asked_for, avoid, both) -> None:
+    assert wanted_and_refused(asked_for, avoid) == both
+
+
+@pytest.mark.parametrize(
+    ("message", "plain"),
+    [
+        ("Actually, a romance would be nice now", True),
+        ("A love story!", True),
+        ("no romance", False),
+        ("I'm tired of romance", False),
+        ("I don't mind romance", False),
+        ("Something tense", False),
+        ("No romance. A romance with dragons then?", False),
+        ("Not horror, a romance", True),  # what is refused stands in a clause of its own
+        ("", False),
+    ],
+)
+def test_only_a_plain_wish_in_the_readers_own_words_counts(message, plain) -> None:
+    assert plainly_asks_for(message, "no romance") is plain
+
+
+def test_plain_refusals_among_the_wishes() -> None:
+    wishes = [
+        "no romance",
+        "short",
+        "nothing but romance",
+        "no romance, set in space",
+        "without gore",
+        "a novel without war",
+    ]
+    assert plain_refusals(wishes) == ["no romance", "without gore"]
+
+
+@pytest.mark.parametrize(
+    ("refusals", "kind", "tropes", "refused"),
+    [
+        (["horror"], "cosmic horror novel", (), True),
+        (["heists"], "family saga", ("The Heist / Long Con",), True),
+        (["romance"], "family saga", ("The Heist / Long Con",), False),
+        (["nonfiction"], "narrative history", (), True),
+        (["true stories"], "travel memoir", (), True),
+        (["nonfiction"], "heist novel", (), False),
+        (["novels"], "cosy mystery", (), True),
+        (["novels"], "narrative history", (), False),
+        (["explicit romance"], "historical romance", (), False),
+        ([], "horror novel", (), False),
+    ],
+)
+def test_an_idea_can_be_what_the_reader_refuses(refusals, kind, tropes, refused) -> None:
+    assert idea_is_refused(refusals, kind, tropes, NAMES) is refused
+
+
+@pytest.mark.parametrize(
+    ("entry", "message", "read"),
+    [
+        ("anything but horror", "I'd take anything but horror.", "horror"),
+        ("Any genre except war books", "any genre, except war books please", "war books"),
+        ("anything but horror", "Only horror!", "anything but horror"),
+        ("nothing but horror", "Nothing but horror!", "nothing but horror"),  # they want it
+        ("no books without romance", "no books without romance", "no books without romance"),
+        ("horror", "anything but horror", "horror"),
+        ("anything but", "anything but", "anything but"),
+    ],
+)
+def test_all_but_one_thing_is_a_refusal_when_the_reader_says_it(entry, message, read) -> None:
+    assert in_the_readers_words([entry], message) == [read]

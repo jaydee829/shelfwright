@@ -2,7 +2,8 @@
 
 A tool that asks several slow sources at once starts each with `start` and waits with a `TimeLeft`. Nothing can
 stop a thread from outside, so whatever takes long asks `TimeLeft.is_up` between its steps and stops by itself: when
-its time is up, or when the reader has gone and the turn is over.
+its time is up, or when the reader has gone and the turn is over. Code far below that knows nothing of the search
+(a book source, its retries) asks `seconds_left_here`, inside a `within`.
 """
 
 from __future__ import annotations
@@ -10,9 +11,10 @@ from __future__ import annotations
 import contextvars
 import threading
 import time
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from concurrent.futures import FIRST_COMPLETED, Future
 from concurrent.futures import wait as wait_for_any
+from contextlib import contextmanager
 from typing import TypeVar
 
 from agentic_librarian.core import turn_context
@@ -66,3 +68,23 @@ class TimeLeft:
             wait_for_any(watched, timeout=self.seconds(), return_when=FIRST_COMPLETED)
             missing = {result for result in missing if not result.done()}
         return not missing
+
+
+_here: contextvars.ContextVar[TimeLeft | None] = contextvars.ContextVar("time_left_here", default=None)
+
+
+@contextmanager
+def within(time_left: TimeLeft) -> Iterator[None]:
+    """Run a block, and whatever it calls in this context, under a time limit that it may ask for."""
+    token = _here.set(time_left)
+    try:
+        yield
+    finally:
+        _here.reset(token)
+
+
+def seconds_left_here() -> float | None:
+    """What is left of the time limit this code runs under; None without one, which is so everywhere but in a search
+    that a reader waits for."""
+    time_left = _here.get()
+    return None if time_left is None else time_left.seconds()

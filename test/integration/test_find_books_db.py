@@ -151,3 +151,50 @@ def test_no_connection_is_left_behind_and_no_thread(world) -> None:
 
     assert world.catalog.manager.engine.pool.checkedout() == 0
     assert not [thread for thread in threading.enumerate() if thread.name.startswith("find-books")]
+
+
+def test_a_later_volume_is_known_before_it_is_stored(world) -> None:
+    """By the label in the title, as `two_phase._plan_series` reads it: the reader has read the first of "Tides"."""
+    world.catalog.book("Tides One", author="Wil Webb", series=("Tides", 1), read=[(ME, date(2026, 1, 1), 5)])
+    titles_named = ("Third (Tides, #3)", "Unknown (Reefs, #2)", "Next (Tides, #2)")
+    world.web = {"war memoir": [web_book(title) for title in titles_named]}
+    world.sources = {title: {"genres": ["Fiction"], "moods": []} for title in titles_named}
+
+    answer = _find(world)
+
+    (book,) = answer["books"]
+    assert book["title"] == "Next (Tides, #2)" and book["series"] == "volume 2 of 'Tides', the reader's next volume"
+    assert answer["left_out"] == {"is a later volume than their next": 2} and len(world.queued) == 1
+    with world.catalog.manager.get_session() as session:
+        stored = session.execute(select(Work.title).where(Work.title.in_(titles_named))).scalars().all()
+    assert stored == ["Next (Tides, #2)"]
+
+
+def test_the_search_without_ideas_holds_its_books_against_the_same_rules(world, monkeypatch) -> None:
+    """Today's search is replaced, since it needs a vector; the check of its books is real."""
+    world.catalog.book("Free", author="A")
+    world.catalog.book("Sad", moods=["Sad"], author="B")
+    world.catalog.book("Life", genres=["Biography"], author="C")
+    world.catalog.book("Part Two", series=("Parts", 2), author="D")
+    world.catalog.book("Hated", author="E", read=[(ME, date(2010, 1, 1), 1)])
+    world.catalog.book("Loved", author="F", read=[(ME, date(2010, 1, 1), 5)])
+    named = ("Hated", "Loved", "Sad", "Life", "Part Two", "Free")
+    monkeypatch.setattr(
+        "agentic_librarian.ideas.cycle.curate_candidates",
+        lambda *_args, **_options: {"candidates": [{"id": str(world.catalog.ids[title])} for title in named]},
+    )
+    names.for_turn()
+
+    def no_ideas(_request: HelperRequest) -> HelperAnswer:
+        return HelperAnswer(problem="failed", detail="down")
+
+    monkeypatch.setattr(helpers, "_registered", lambda _provider: no_ideas)
+    answer = _find(world, avoid=["sad books", "nonfiction"])
+
+    assert titles(answer["books"]) == ["Free", "Loved"]
+    assert answer["left_out"] == {
+        "read already": 1,
+        "has something they want to avoid": 1,
+        "is not what they asked for": 1,
+        "is a later volume than their next": 1,
+    }

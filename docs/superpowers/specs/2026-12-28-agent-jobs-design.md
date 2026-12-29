@@ -239,7 +239,8 @@ asked for, the reader gets fewer.
 ### 2.5 Who runs the cycle: a mix
 
 *Changed when it was built (ADR-124): `find_books` also takes `avoid` (every limit the reader has set in the chat, so
-that code can hold the helpers to it) and `rereads`; the web has eight seconds, not ten.*
+that code can hold the helpers to it) and `rereads`; the web has eight seconds, not ten. Until the Critic ranks, the
+owner decided the order within an idea: close, our best first and the web's second; stretch, the web's first.*
 
 | Option | Judgement |
 |---|---|

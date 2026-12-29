@@ -1347,5 +1347,6 @@ This file tracks work history and ticket references.
 - **Description**: One tool for the Librarian, `find_books`, whose steps code runs: three ideas, the catalog and the web
   for each, the look-up of what the web named, one answer (ADR-124).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/347
-- **Notes**: No model has run with it. Next: the eval's pull request (ADR-124 lists what it has to learn), the
-  comparison, and the owner's ten pairs. The Critic as a fixed step and the rounds are #360.
+- **Notes**: No model has run with it. An independent review found thirteen faults, most in how refusals hold and in
+  finds that were paid for and never told; ADR-124 says how it is since. Next: the eval's pull request (ADR-124 lists
+  what it has to learn), the comparison, and the owner's ten pairs. The Critic as a fixed step and the rounds are #360.

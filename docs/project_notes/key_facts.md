@@ -1223,7 +1223,13 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
 - **The order of the steps, the limits in seconds and what happens when a part fails** are in `ideas/cycle.py`
   (`Limits`) and ADR-124. The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
   catalog), `web.py` (one web request for each idea), `finds.py` (looking up what the web named), `reply.py` (which
-  books, in what order and words), `turn_state.py` (two searches and three new books a turn), `record.py`.
+  books, in what order and words), `turn_state.py` (two searches and three new books a turn, and what the reader
+  refuses), `record.py`.
+- **The order within an idea** is the owner's (2026-12-28, PR #364) and stands in `reply._in_order` alone: close, ours
+  first and the web's second; stretch, the web's first. Whatever the web named and was looked up is always in the answer.
+- **What the reader refuses holds for the whole turn**, whoever read it, also in the search without ideas and for the
+  ideas themselves. It is given up only by the rule in `cycle._Search._settle`; the answer's `unsettled` says what
+  happened. A new check of a book belongs in `search.check_books`, which both searches use.
 - **The web is searched for every idea**, whatever the catalog holds (the owner, 2026-12-28, PR #359). `met` only
   decides whether the nearest books are named.
 - **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
@@ -1241,11 +1247,15 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `ideas.analyst.MODELS` and `ideas.web.MODELS`. Its `Run` offers its own web search when `web_search` is set.
 - **Long work in a tool** (`core/background.py`): start it with `background.start`, wait with a `TimeLeft`, and ask
   `is_up()` between steps. It is up when the reader's turn is over too, which is the only way a thread learns of it.
+  Inside `within(time_left)` the book sources keep to it as well: no request without time, no late retry.
+- **Hardcover's limit** (60 requests a minute, 10 at once, one key for everything) is reached by two searches at a time.
+  Look at `look_ups` in the record: late ones, or new books with 0 genres.
 - **To see what a search did**: the log line `find_books` (`jsonPayload.message`), or `shelfwright.find_books` on the
   trace of the tool's span. Counts and seconds, no text.
 - **Count, do not reject:** `ideas.answer.goes_far_enough` says whether an idea leaves the reader's profile.
 - **The names of the catalog** (`ideas/names.py`) are kept for five minutes; `prime()` loads them at start-up when the
-  switch is on. Without them nothing can be thought up, and the search falls back on today's.
+  switch is on. Without them nothing can be thought up, and the search falls back on today's. A failed load is tried
+  again after ten seconds.
 
 ## Measuring the refusal of later volumes (ADR-123, GH #300)
 - **What there is**: `evals/configs/series-order.toml` (`reader-profile.toml` plus `CHAT_SERIES_ORDER`); eight

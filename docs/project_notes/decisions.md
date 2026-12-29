@@ -8805,7 +8805,10 @@ the refusal for a title alone, so such a book is refused, and the check counts t
 **Context:**
 - GH #347, slice 1 of `docs/superpowers/specs/2026-12-28-agent-jobs-design.md`, the second of two PRs. The first
   (ADR-122) built the parts. This one runs them in the web chat.
-- The owner, 2026-12-28: code runs the steps; the web is searched for every idea of every turn that suggests books.
+- The owner, 2026-12-28: code runs the steps; the web is searched for every idea of every turn that suggests books; and
+  the order of books within an idea (below).
+- An independent review of the first version found thirteen faults, most in how refusals hold and in finds that were
+  paid for and never told. This text says how it is since.
 
 **Decision: one tool, `find_books`** (`ideas/cycle.py`)
 - With `CHAT_IDEAS=on` the Librarian holds `find_books` in the place of the Analyst and of
@@ -8814,23 +8817,38 @@ the refusal for a title alone, so such a book is refused, and the check counts t
      offered earlier in the chat with the reaction.
   2. **Side by side:** `search_for_ideas`, and one web request for each of the three ideas, always.
   3. **The web's finds are looked up** idea by idea with today's fast look-up, until one may be offered.
-  4. **One answer:** the books in order, up to three in reserve, the ideas, those that found nothing with their nearest
+  4. **One answer:** the books in order, a few in reserve, the ideas, those that found nothing with their nearest
      books, the two lists, what was left out in counts, and what did not work.
 - **Its arguments are `request`, `count`, `avoid` and `rereads`.** The design had the first two. Code can only hold the
   Analyst to a limit that it gets as a list, and nothing else tells it that the reader wants books to read again.
-- **The Librarian's text** for the switch is `librarian_ideas.md`: today's without the steps that code took over, 830
-  characters shorter. `test_chat_prompt_files.py` holds that it differs nowhere else.
+- **The Librarian's text** for the switch is `librarian_ideas.md`: today's without the steps that code took over, and
+  about 300 characters shorter. `test_chat_prompt_files.py` holds that it differs nowhere else.
 - **Off, nothing changes:** the declarations, prompt hashes and golden turns of every agent are the pinned ones.
 - **With the other switches:** `CHAT_SERIES_ORDER` and `CHAT_AGENT_BRIEF` work as before; for the brief `find_books`
   notes itself what it looked for, left out and found. `CHAT_READER_PROFILE` changes only today's Analyst, whom
   nobody calls then: the new one always reads the profile. `CHAT_GENRE_SEARCH` has no effect. The Critic stays a
   tool the Librarian may use, with today's search, and the Explorer stays for a question about one named book.
 
-**Decision: a refusal made earlier in the chat holds**
+**Decision: a refusal is a promise, for the whole turn**
 - The Librarian passes every limit in `avoid`. Code compares them with what the Analyst wrote and puts back what is
   missing (`phrases.refusals_missing`). A limit counts as there only when an entry says the same and no more:
   "explicit romance" is not "romance". One that comes back in other words is a second refusal, which costs nothing.
-- The limits of the first search of a turn hold in the second, and in the fallback without ideas.
+- **Whoever read it, it holds for the rest of the turn** (`TurnState`): what the Librarian passed and what the Analyst
+  read, in the second search and in the search without ideas, which holds its books against the same rules
+  (`search.check_books`): names, true story or novel, series, copies, low-rated re-reads.
+- **An idea that is itself refused is not looked for** (`phrases.idea_is_refused`: its kind and story elements). The
+  Analyst has not read a limit that it dropped, and the web would be asked for the very thing. If all three fall, it is
+  today's search.
+- **A refusal and a wish for the same thing.** The reader may have changed their mind, or somebody may have misread them.
+  A refusal that the Librarian passed on is given up only when two agree: the Analyst reads the wish, and the reader's
+  OWN message names the thing in a clause without any word that refuses or compares. In every other case it is held to.
+  Either way the answer says so (`unsettled`), and a refusal held in doubt goes when the Librarian, who knows the chat,
+  leaves it out of the next search. *Why so:* a wrong "taken back" breaks a promise, and a wrong "held" costs a second
+  search. So the Analyst's word alone, or a message like "I don't mind romance", gives up nothing.
+- **What is not understood is handed on, not enforced.** "Sequels" says nothing against a first volume. "Anything but
+  horror" is a refusal of horror when the reader says it, and may be the opposite when a model writes it into the list
+  of what they do not want. So it is enforced only when those words stand in the reader's own message. (ADR-122 read it
+  as a refusal always.) From an earlier message it is only handed on.
 - A new book's own names are read as well as the catalog's (`own_names_show_what_is_refused`): it can bring
   "Paranormal Romance" into a catalog that did not know the name.
 
@@ -8840,28 +8858,46 @@ the refusal for a title alone, so such a book is refused, and the check counts t
   which Gemini 3 and later take together (documented as a preview; the scouts use the pair).
 - It carries today's date, the kind, the story elements, the idea's sentence marked as "an idea, not a book that
   exists", what the reader asked for and refuses, and the books offered before. **Not the reader's message:** a model
-  that searches puts what it is told into search queries.
+  that searches puts what it is told into search queries. But the Librarian's `avoid` entries go there word for word,
+  so it is told to pass the thing alone, never the reason or a person. Nothing in code checks that.
+- **Nothing is asked with less than three seconds left** of the whole search (`Limits.worth_asking`): neither a model nor
+  the web, nor a second search of the turn.
 - It is a new instruction. Today's Explorer keeps its own.
 
 **Decision: the look-up** (`ideas/finds.py`)
 - The first find of an idea that resolves and may be offered is kept. The next is tried only when one falls: not
   found, read (however long ago), held back, refused by a tag, not what was asked for, not new, a later volume.
-- **At most three new books enter the catalog in a TURN,** not in a search, counted right before each is stored. A
-  book that is stored and then falls (a later volume) keeps its place.
-- **`two_phase.enrich_fast` takes `may_store`,** asked twice: when the sources have answered, and right before the write. So a
-  new book that the reader refuses, or that comes too late, is not stored, and no analysis is paid for.
+- **At most three new books enter the catalog in a TURN,** not in a search, counted right before each is stored.
+- **`two_phase.enrich_fast` takes `may_store`,** asked twice: when the sources have answered, and right before the write,
+  when the links of the book's series are known too. So a new book that the reader refuses, a later volume
+  (`series.place.places_of_new_book`), any volume for a reader who wants a single book, and one that comes too late are
+  not stored, and no analysis is paid for.
+- **A second search of the turn** tells the Analyst and the web what the first one gave. A title that fell for good (no
+  such book, read, held back, a later volume) is not looked up again; one that was stored too late for the first
+  answer competes again.
 - **A title that every source misses is dropped without a web search of its own** (`WEB_FALLBACK_MODE`, on in
   production). It came from the web, and an invented title would cost one or two more searches each time.
 
 **Decision: which books, in what order** (`ideas/reply.py`)
 - The best book of each idea in turn, then the second of each. The first close idea leads and the stretch comes
   second, so a reader who wants two books gets one of each.
-- For one idea our own good matches come before the web's find: the names of the catalog have been held against the
-  request, and nobody has checked the web's.
+- **Within an idea (the owner, 2026-12-28, PR #364):** for a close idea our best good match first and the web's find
+  second; for the stretch the web's find first and our best second; then the rest of ours. Until the Critic is a fixed
+  step (#360) and can rank both. It is one function, `reply._in_order`.
+- **Every find that was looked up and may be offered is in the answer.** The reserve grows for it. The first version put
+  it behind all of ours and cut the list at three in reserve. Lost without a word, of the three finds of a search that
+  was asked for three books:
+
+  | Good matches of ours per idea | Finds stored, analysed and never told |
+  |---|---|
+  | 1, 1, 1 | 0 |
+  | 2 (first idea), 1, 1 | 1 |
+  | 2, 2 (stretch), 1 | 2 |
+  | 2, 2, 2 or more | 3 |
 - **A re-read:** one at most in the whole answer, for a close idea, and only after every idea has had the chance of a new
   book. When the reader asks for re-reads they come first, without a limit, from two years on.
-- **Up to three books in reserve,** because until the Critic is a fixed step the Librarian has to take a book out
-  that has what the reader refuses, or that the presenting tool turns down.
+- **Three books in reserve,** and more for the web's finds, because until the Critic is a fixed step the Librarian has
+  to take a book out that has what the reader refuses, or that the presenting tool turns down.
 - The two lists stand in the answer word for word, each entry with how much of it our tags could tell, beside the
   reader's message. An entry's `refused` is not told: it stands on "nothing but romance" as well.
 
@@ -8886,17 +8922,21 @@ the refusal for a title alone, so such a book is refused, and the check counts t
 
 | What fails or is late | What the Librarian gets |
 |---|---|
-| The ideas | Today's search with the Librarian's words, with the refusals and the re-read rule held; no web |
+| The ideas, or all three are refused | Today's search with the Librarian's words, held against the same rules; no web |
 | The profile | Ideas from the message alone |
 | The web, for one idea or all | Our own books; an idea without one is named, with its nearest books |
 | A look-up | The answer without that book |
 | The catalog's search | The web's books |
 | Everything | No book, and a sentence that says so |
+| A second search finds only what the first gave | A sentence that says so |
 | A third search in one turn | A sentence that says so, at no cost |
 
 - **When the reader leaves,** `turn_context.turn_over` is done, and every thread looks at it between its steps: no
-  request, no look-up and no write begins any more. Python cannot stop a thread, so a request that has been sent
-  ends by its own limit (10 seconds a read) and is metered.
+  request to a model, no look-up and no write begins any more, and a look-up that is running asks no further source
+  (`core.background.within`). Python cannot stop a thread. What has been sent ends by its own limit (10 seconds a try),
+  and is metered if its thread gets to finish: Cloud Run may stall one that is left behind after the response.
+- **A failed load of the catalog's names is tried again after ten seconds,** not after five minutes like the lists that
+  have a seed. Without names an instance has neither ideas nor the web.
 - **Google may refuse a request that gives it less than ten seconds.** Its documentation does not say so and nobody has
   tried it here, so ten is sent at least (`gemini_helper._SHORTEST_LIMIT_SENT`) and the shorter limit is kept by us.
 
@@ -8915,22 +8955,25 @@ also when it shares nothing with the idea: one more statement (`readers_books_se
 | Statements: the catalog's search | 11 or 12 | 24 |
 | Statements: for a find that we hold | 2 to know it and 9 to check it | |
 | Statements: the profile | 1 without a history, 7 or so with one | |
+| Statements: a new book with a series, before it is stored | 2 to 6 | |
+| Hardcover requests | 2 or 3 a look-up of a book we lack, so 6 to 9 as a rule | |
 
 Each session of the search begins with two more that limit how long a statement may take.
 
 **Measuring.** One log line a search, `find_books` (`core/search_log.py`), and the same JSON on the trace of the tool's
 span as `shelfwright.find_books`: per idea the reach, whether it leaves the profile, good matches, what the web named,
-what was looked up, kept and dropped and why; seconds per part; what was late or failed. No title and no word of
-anybody's.
+what was looked up, kept and dropped and why; each look-up with its seconds, what came of it and how many genres the
+sources gave a new book; seconds per part; what was late or failed. No title and no word of anybody's.
 
 **Alternatives considered:**
 - *Google's agent tool for the web request:* ties the step to one framework (GH #189) and raises on a wrong format.
 - *The catalog first, then the web:* a fifth of a second slower or more, and it would keep the house rule on sessions to
   the letter. The rule is kept for each thread: none that asks a model, the web or a source holds a session.
 - *Only `request` and `count`, and limits found in the text:* reading refusals out of prose is what ADR-122 warns of.
-- *The web's find first:* more discovery, but it is the one nobody has checked. It leads wherever we hold no good match,
-  which was so for 33 of the 54 trial ideas. Where we do, the web's find stands in reserve: it was looked up, stored
-  and is being analysed, and the reader hears of it only when another book has to go. For the owner to judge.
+- *All of ours before the web's find:* the first version. It lost finds that were paid for (the table above).
+- *The web's find first for every idea:* more discovery, but it is the one nobody has checked. It leads wherever we hold
+  no good match anyway, which was so for 33 of the 54 trial ideas, and for the stretch.
+- *Giving up a refusal on the Analyst's word alone,* or holding to it whatever the reader writes: see above.
 
 **Consequences / residuals (named limits):**
 - **Nothing changes for readers** until the owner switches it on. The recommendation on #360 stands: not before the
@@ -8941,21 +8984,27 @@ anybody's.
   nothing holds the Librarian. #268 (standing preferences) would.
 - **The words of a page about a book are not checked against a refusal,** only the names the book sources give it. The
   answer says so.
-- **A later volume is known only once the book is stored,** so such a find costs an analysis and a place of the three.
-  The instruction asks the web for first volumes.
+- **Nor against what was asked for.** The answer says that too, and each book names what is not known of it.
+- **A later volume is known before it is stored only when a source or the title names its series.** Otherwise it comes in
+  as a book of its own, as everywhere else.
+- **Hardcover allows 60 requests a minute, 10 at once, on one key that the imports share** (its documentation, not
+  measured). One search may use up such a burst, and two at the same moment do. A refused request is tried again after
+  0, 2 and 4 seconds, which nearly fills the 7. Now a try that could not begin in time is not made, no try is given
+  longer than the reader waits, and imports are untouched. The refusals show in the record as late look-ups or new books
+  without genres. Nothing paces the look-ups.
 - **A write that has begun when the time runs out is finished.** That book is in the catalog and is not offered.
 - **Up to five sessions at once for one search** (the catalog, three look-ups, a usage row), of the seven connections an
   instance has. Two or three searches at one moment wait for each other, and a part can be late for it.
 - **Four more usage rows a search on `gemini-3.5-flash-lite`** count towards the reader's 300 grounded calls a day.
 - The command line has no turn, so there the limits of a turn count for one search only.
-- In the fallback a later volume can be offered, as today.
 - **For the eval's pull request:** `CHAT_IDEAS` and `ANALYST_IDEAS_MODEL` are not among its known settings; the
   calls behind the tool are no spans of the agent framework, so their tokens are in the usage rows and not in the
   trace, and a run's measured cost would miss them; `chat_prompt_versions()` does not list the three new texts;
   `tools_expected` looks for a catalog search.
 - **Executed locally:** whole searches over a made-up world, whole turns on ADK with scripted models, the call through
-  Google's library with a fake connection, 59 deliberate faults (eight went unnoticed at first; each has a test now). The new statement ran read-only on the local
-  catalog. **CI only:** the search on Postgres (`test_find_books_db.py`, `test_ideas_search_db.py`). No model, no
+  Google's library with a fake connection, 92 deliberate faults in two rounds (twelve went unnoticed at first: eleven have a test now, and
+  one changes nothing, because a second check does the same). The statement for the copies ran read-only on the
+  local catalog. **CI only:** the search on Postgres (`test_find_books_db.py`, `test_ideas_search_db.py`). No model, no
   embedding and no web request was made.
 
 ### ADR-126: The judge clean-up: the preference queue goes, `customized` is retired, `stays_on_task` is checked on seven answers, and `justification_supported` gets a second version that also sees the book's description (2026-12-28)
