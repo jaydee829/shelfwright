@@ -22,7 +22,8 @@ A book is left out, whatever it shares, when
 
 One book stored twice is one book: the best copy is returned, and what leaves out one copy leaves out the other. A
 copy that the reader has read or that is held back counts wherever it is in the catalog, not only among the books that
-share something with the idea.
+share something with the idea. Two copies are told by the lookup's rule, series links included (GH #378): "Hollow Tide
+(Marrow Coast, #2)" is no copy of the bare "Hollow Tide" that is linked as volume 1 (`_Volumes`).
 
 `check_books` holds the books of another search against the same rules: the web's, once they are in the catalog
 (`check_find`, `ideas/finds.py`), where a book the reader has read is out however long ago, and today's search of the
@@ -34,7 +35,8 @@ who sees the set.
 
 Read-only, and no model or embedding call, so a session may stay open for it. All three ideas are answered in
 one pass of eleven statements, or twelve when a story element is asked for or to be avoided, however many books
-they find. It needs the two series tables, so no tool that can run before migration f2a3b4c5d6e7 may import it.
+they find; one more short statement, for series links, whenever a title with a series label has a bare namesake among
+them. It needs the two series tables, so no tool that can run before migration f2a3b4c5d6e7 may import it.
 
 Residuals:
 - Two ideas can find the same book, and two copies of it. The caller picks.
@@ -68,7 +70,13 @@ from agentic_librarian.db.models import (
     WorkContributor,
     WorkTrope,
 )
-from agentic_librarian.enrichment.two_phase import _author_key, _same_title, _title_keys
+from agentic_librarian.enrichment.two_phase import (
+    _author_key,
+    _same_title,
+    _title_keys,
+    _TitleKeys,
+    another_volume_by_links,
+)
 from agentic_librarian.ideas.answer import NEW_FOR_YEARS, Brainstorm, Idea
 from agentic_librarian.ideas.match import MATCHES_NEEDED, Likeness, best_first, nearest_first
 from agentic_librarian.ideas.names import CatalogNames
@@ -86,6 +94,7 @@ from agentic_librarian.pitches import service as pitches
 from agentic_librarian.reader_profile.ranking import Book as ReadBook
 from agentic_librarian.reader_profile.ranking import baseline, collapse_reads, is_rated_low
 from agentic_librarian.reader_profile.reads import history_select
+from agentic_librarian.series.display import LinkRow, read_links
 from agentic_librarian.series.place import SeriesPlace, read_places, refusing
 from agentic_librarian.series.service import AUTHOR_ROLE
 
@@ -338,9 +347,12 @@ def search_for_ideas(
         for want in wanted
     ]
     checked = {like.work_id for likes in compared for like in _to_check(likes, why_not)}
-    in_series, twins = _look_closer(session, user_id, checked, facts, shelf, reading, why_not)
+    in_series, twins, volumes = _look_closer(session, user_id, checked, facts, shelf, reading, why_not)
 
-    chosen = [_choose(likes, checked, why_not, twins, shelf.may_reread, _ahead(in_series), facts) for likes in compared]
+    chosen = [
+        _choose(likes, checked, why_not, twins, shelf.may_reread, _ahead(in_series), facts, volumes)
+        for likes in compared
+    ]
     books = _load(session, {like.work_id for lists in chosen for like in lists.all()})
     results = [
         _result(want, lists, books, facts, shelf.may_reread, in_series)
@@ -403,7 +415,7 @@ def check_books(
     years: Mapping[UUID, int | None] | None = None,
 ) -> dict[UUID, FoundBook | WhyNot]:
     """Books that another search found, held against what leaves a book out of this one. Nine statements for any
-    number of them.
+    number of them, and one more when a title with a series label has a bare namesake among them and the reader's.
 
     Args:
         session: An open session. Nothing is written.
@@ -446,7 +458,7 @@ def check_books(
         ):
             why_not[work_id] = reason
     left = facts.keys() - why_not.keys()
-    in_series, _twins = _look_closer(session, user_id, left, facts, shelf, reading, why_not) if left else ({}, ())
+    in_series = _look_closer(session, user_id, left, facts, shelf, reading, why_not)[0] if left else {}
 
     want = _Wanted.of(idea, names) if idea else None
 
@@ -625,12 +637,13 @@ def _look_closer(
     shelf: _Shelf,
     reading: Reading,
     why_not: dict[UUID, WhyNot],
-) -> tuple[Mapping[UUID, tuple[SeriesPlace, ...]], Collection[UUID]]:
+) -> tuple[Mapping[UUID, tuple[SeriesPlace, ...]], Collection[UUID], _Volumes]:
     """Add to ``why_not`` what only a closer look shows: a place in a series, another copy read or held back.
 
     Returns:
-        The places of the ``checked`` books in their series; and those of them that are out only as second copies
-        of a book that may be offered again, which they must not take with them.
+        The places of the ``checked`` books in their series; those of them that are out only as second copies of a
+        book that may be offered again, which they must not take with them; and what tells two volumes of one title
+        apart, for whatever compares these books after.
     """
     places = read_places(session, user_id=user_id, work_ids=checked)
     ahead = _ahead(places)
@@ -638,7 +651,10 @@ def _look_closer(
     following = {place.next.work_id for place in ahead.values() if place.next and place.next.work_id in facts}
     look_at = {*checked, *following} - why_not.keys()
     finished = pitches.latest_completions(session, user_id, sorted(look_at))
-    copies = _other_copies(session, user_id, look_at, facts, shelf)
+    theirs = list(session.execute(readers_books_select(user_id, look_at, shelf.held))) if look_at else []
+    titles = {work_id: book.title for work_id, book in facts.items()} | {row[0]: row[1] for row in theirs}
+    volumes = _Volumes.read(session, titles)
+    copies = _other_copies(theirs, look_at, facts, shelf, volumes)
     for work_id in look_at:
         ends = [last for last in (finished.get(work_id), copies.last_finished.get(work_id)) if last]
         if work_id in copies.held:
@@ -649,7 +665,7 @@ def _look_closer(
             why_not[work_id] = "not_as_asked"
         elif work_id in ahead:
             why_not[work_id] = "later_volume"
-    return places, copies.may_reread
+    return places, copies.may_reread, volumes
 
 
 def _ahead(places: Mapping[UUID, tuple[SeriesPlace, ...]]) -> dict[UUID, SeriesPlace]:
@@ -665,20 +681,71 @@ class _Copies(NamedTuple):
     last_finished: Mapping[UUID, date] = {}
 
 
+class _Volumes:
+    """What tells two works of one title apart that the title rule takes for copies: "Hollow Tide (Marrow Coast, #2)"
+    beside the bare "Hollow Tide" that is linked as volume 1 (GH #378). The lookup's own rule, by the bare one's series
+    links (`two_phase.another_volume_by_links`, ADR-129); a book whose links say nothing stays a copy, as there.
+    """
+
+    def __init__(self, keys: Mapping[UUID, _TitleKeys], links: Mapping[UUID, Sequence[LinkRow]]) -> None:
+        self._keys = keys
+        self._links = links
+
+    @classmethod
+    def read(cls, session: Session, titles: Mapping[UUID, str]) -> _Volumes:
+        """The links of every bare title among these that a title with a series label could be another volume of: one
+        short statement whenever there is such a title, none when there is not."""
+        keys = {work_id: _title_keys(title) for work_id, title in titles.items()}
+        bare: dict[str, set[UUID]] = defaultdict(set)
+        for work_id, its in keys.items():
+            if its.unlabelled is None:
+                bare[its.full].add(work_id)
+        in_doubt = {
+            work_id
+            for its in keys.values()
+            if its.unlabelled is not None
+            for form in (its.unlabelled, its.plain_unlabelled)
+            for work_id in bare.get(form or "", ())
+        }
+        return cls(keys, read_links(session, in_doubt) if in_doubt else {})
+
+    def keys(self, work_id: UUID) -> _TitleKeys:
+        """What the title of one of these books is compared on."""
+        return self._keys[work_id]
+
+    def apart(self, one: UUID, other: UUID) -> bool:
+        """Whether two books of one title are two volumes all the same."""
+        return another_volume_by_links(
+            self._keys[one], self._keys[other], self._links.get(one, ()), self._links.get(other, ())
+        )
+
+
 def _other_copies(
-    session: Session, user_id: UUID, look_at: Collection[UUID], facts: Mapping[UUID, _Facts], shelf: _Shelf
+    theirs: Iterable[Sequence],
+    look_at: Collection[UUID],
+    facts: Mapping[UUID, _Facts],
+    shelf: _Shelf,
+    volumes: _Volumes,
 ) -> _Copies:
-    """Which of these books have another copy that is held back or was read, by the rule that tells two copies."""
-    if not look_at:
-        return _Copies()
+    """Which of these books have another copy that is held back or was read, by the rule that tells two copies.
+
+    Args:
+        theirs: The rows of `readers_books_select` for these books.
+        look_at: The books.
+        facts: What is known of them.
+        shelf: The reader's side.
+        volumes: What tells two volumes of one title apart.
+    """
     held: set[UUID] = set()
     may_reread: set[UUID] = set()
     last_finished: dict[UUID, date] = {}
-    for copy_id, title, by, last in session.execute(readers_books_select(user_id, look_at, shelf.held)):
-        authors, keys = frozenset(map(_author_key, by or ())), _title_keys(title)
+    for copy_id, _title, by, last in theirs:
+        authors, keys = frozenset(map(_author_key, by or ())), volumes.keys(copy_id)
         for work_id in look_at:
             book = facts[work_id]
-            if work_id == copy_id or not book.authors & authors or not _same_title(_title_keys(book.title), keys):
+            if work_id == copy_id or not book.authors & authors or not _same_title(volumes.keys(work_id), keys):
+                continue
+            if volumes.apart(work_id, copy_id):
                 continue
             if copy_id in shelf.held:
                 held.add(work_id)
@@ -711,6 +778,7 @@ def _choose(
     may_reread: Collection[UUID],
     ahead: Mapping[UUID, SeriesPlace],
     facts: Mapping[UUID, _Facts],
+    volumes: _Volumes,
 ) -> _Chosen:
     out = [like for like in likes if like.work_id in why_not and like.work_id not in twins]
     looked_at = [like for like in likes if like.work_id in checked and like.work_id not in why_not]
@@ -723,7 +791,7 @@ def _choose(
     ]
     # Those read long ago first: their second copies are neither new nor near.
     ranked.sort(key=lambda like: like.work_id not in may_reread)
-    left = _one_of_each(ranked, out, facts)
+    left = _one_of_each(ranked, out, facts, volumes)
     good = [like for like in left if like.is_good and like.work_id not in may_reread]
     re_reads = [like for like in left if like.is_good and like.work_id in may_reread]
     near = [like for like in left if not like.is_good and like.work_id not in may_reread]
@@ -751,15 +819,22 @@ def _next_volumes(
     return stands_in
 
 
-def _one_of_each(likes: Iterable[Likeness], out: Sequence[Likeness], facts: Mapping[UUID, _Facts]) -> list[Likeness]:
+def _one_of_each(
+    likes: Iterable[Likeness], out: Sequence[Likeness], facts: Mapping[UUID, _Facts], volumes: _Volumes
+) -> list[Likeness]:
     """The first copy of each book, and none of a book that is ``out``. The catalog holds some twice ("Fourth Wing",
     "Fourth Wing (The Empyrean, #1)"), and they are told by the rule that finds a book asked for by title and author
-    (`two_phase`, GH #285). Those left out can be thousands, so they are not compared with each other."""
+    (`two_phase`, GH #285), series links included (GH #378). Those left out can be thousands, so they are not compared
+    with each other."""
     kept: list[Likeness] = []
     for like in likes:
         book = facts[like.work_id]
-        by_the_same = (facts[other.work_id] for other in (*out, *kept) if book.authors & facts[other.work_id].authors)
-        if not any(_same_title(_title_keys(book.title), _title_keys(other.title)) for other in by_the_same):
+        by_the_same = (other for other in (*out, *kept) if book.authors & facts[other.work_id].authors)
+        if not any(
+            _same_title(volumes.keys(like.work_id), volumes.keys(other.work_id))
+            and not volumes.apart(like.work_id, other.work_id)
+            for other in by_the_same
+        ):
             kept.append(like)
     return kept
 

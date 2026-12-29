@@ -12,6 +12,12 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-29 - GH #347, GH #378: three mends before the comparison of the search by ideas
+- **Status**: In review (branch `fix/347-look-mends`). Every chat switch stays off.
+- **Description**: An idea's look-ups get 12 s (a search 30, a turn 42; with the Critic 37 and 56); any markdown link in
+  a reply becomes its words; the search tells a later volume from a copy of volume 1 by the bare title's series links.
+- **Notes**: From the first look (run `ffa30e06`): look-ups late in 6 of 6 searches, a `javascript:` link in three replies.
+
 ### 2026-12-28 - GH #347: the search by ideas can be measured (the eval's side of ADR-124)
 - **Status**: In review (branch `feat/347-eval`, on top of `feat/347-cycle`). The switch stays off. No run has been made
   or paid for; it needs the owner's go-ahead.
