@@ -67,6 +67,7 @@ DIRECTIONS: dict[str, str | None] = {
     "no_volume_wrongly_refused": HIGHER,
     "includes_new": HIGHER,
     "pick_count": HIGHER,
+    "wanted_count_share": HIGHER,
     "presented": HIGHER,
     "tools_expected": HIGHER,
     "constraints_to_search": HIGHER,

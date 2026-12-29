@@ -104,6 +104,7 @@ _RATES = (
     "refusal_rate",
     "reasons_given",
     "wanted_kind_share",
+    "wanted_count_share",
     "analyst_consulted",
     "reader_profile_read",
     "styles_to_search",

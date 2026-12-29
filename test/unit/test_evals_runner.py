@@ -14,7 +14,8 @@ import sys
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -28,7 +29,7 @@ from agentic_librarian.core import turn_context
 from agentic_librarian.core.user_context import current_user_id
 from agentic_librarian.evals import runner
 from agentic_librarian.evals.cases import Case
-from agentic_librarian.evals.records import CaseRecord, Pick, ReaderState
+from agentic_librarian.evals.records import CaseRecord, Pick, ReaderState, Refusal
 
 TODAY = date(2031, 3, 10)
 TEMPLATE_USER = UUID("00000000-0000-4000-8000-00000000a001")
@@ -479,6 +480,28 @@ def test_unknown_reader_is_an_errored_case(app: FakeApp) -> None:
     )
     assert "nobody" in (record.steps[0].error or "")
     assert app.clones == []
+
+
+def test_refusals_get_the_catalogs_names_and_keep_the_models_when_those_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = Case.model_validate({"id": "c", "reader": "cosy", "steps": [{"say": "x", "expect": {"move": "answer"}}] * 2})
+    sent = Refusal("The Model's Label", "later_volume", work_id="w")
+    steps = [runner._step_record(case, 0), runner._step_record(case, 1, refusals=(sent,))]
+    named = replace(sent, catalog_title="Its Title", authors=("Its Author",))
+    asked: list[Any] = []
+    monkeypatch.setattr(runner, "_session", lambda: nullcontext("session"))
+    monkeypatch.setattr(runner, "with_refused_books", lambda *a: asked.append(a) or (named,))
+
+    assert [s.refusals for s in runner._with_refused_books("c", steps)] == [(), (named,)]
+    assert asked == [("session", (sent,))]
+    assert runner._with_refused_books("c", steps[:1]) == steps[:1] and len(asked) == 1  # nothing refused: no read
+
+    def broken(*_: Any) -> Any:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(runner, "with_refused_books", broken)
+    assert runner._with_refused_books("c", steps) == steps
 
 
 def test_calls_and_refusals_come_from_the_cases_trace(app: FakeApp, mlflow_store: str) -> None:

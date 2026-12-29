@@ -238,7 +238,8 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
     """No presented book is in the reader's history, unless it may be re-read and is tagged so.
 
     A book counts as read by its work id, or by its title (normalised as the app does) when
-    another work of that title is in the history: a discovery can create a duplicate work.
+    another work of that title is in the history: a discovery can create a duplicate work. So does a
+    volume of a series on the list made by hand (``known_series``) finished under its other title.
 
     A re-read passes when the book is in ``reread_eligible_work_ids`` and its row marked it
     as a re-read (``Pick.reread_marked``, GH #282: the app states it from the reader's
@@ -268,7 +269,10 @@ def no_already_read(record: CaseRecord, case: Case) -> Score:
             p
             for p in step.picks
             if p.work_id in before.read_work_ids
-            or (_normalize(p.title) in read_titles and p.work_id not in before.reread_eligible_work_ids)
+            or (
+                (_normalize(p.title) in read_titles or _listed_as_finished(p, before))
+                and p.work_id not in before.reread_eligible_work_ids
+            )
         ]
         eligible = [p for p in read if p.work_id in before.reread_eligible_work_ids]
         rereads = [p for p in eligible if p.reread_marked is None]
@@ -333,14 +337,9 @@ def _later_by_hand(title: str, authors: Iterable[str] | None, state: ReaderState
 def _later_by_links(pick: Pick, state: ReaderState) -> tuple[bool | None, str]:
     """Whether a book is a later volume by the catalog's links; None when it is in no series at a known place.
 
-    One series is enough. One whose order does not matter never objects, and nor does a book the reader has
-    finished, in this copy or, by title, in another.
+    One series is enough. One whose order does not matter never objects.
     """
-    from agentic_librarian.evals.known_series import bare_title
-
     known = False
-    titles = {bare_title(title) for title in state.history_titles}
-    already = pick.work_id in state.read_work_ids or bare_title(pick.title) in titles
     for link in pick.series or ():
         if link.order_matters and link.position is None:
             continue
@@ -352,12 +351,34 @@ def _later_by_links(pick: Pick, state: ReaderState) -> tuple[bool | None, str]:
             if work_id in state.read_work_ids
             for number in volume_numbers(first, last)
         }
-        if link.order_matters and not already and _past_the_next(volumes, finished):
+        if link.order_matters and _past_the_next(volumes, finished):
             return True, _placed(link.series, volumes, finished)
     return (False if known else None), ""
 
 
+def _listed_as_finished(pick: Pick, state: ReaderState) -> bool:
+    """Whether the book is a volume on the list made by hand that the reader has finished, under any of its titles."""
+    from agentic_librarian.evals.known_series import place_by_hand, volumes_read
+
+    known = place_by_hand(pick.title, pick.authors)
+    return known is not None and known[1] in volumes_read(known[0], state.history_titles, state.history_authors)
+
+
+def _finished(pick: Pick, state: ReaderState) -> bool:
+    """Whether the reader has finished the book: this copy, another of its title, or it under its other title."""
+    from agentic_librarian.evals.known_series import bare_title
+
+    return (
+        pick.work_id in state.read_work_ids
+        or bare_title(pick.title) in {bare_title(title) for title in state.history_titles}
+        or _listed_as_finished(pick, state)
+    )
+
+
 def _later_volume(pick: Pick, state: ReaderState) -> tuple[bool | None, str]:
+    """Whether a book is a later volume, and why; None when nobody can say, and for a book already finished."""
+    if _finished(pick, state):
+        return None, ""
     by_hand, why = _later_by_hand(pick.title, pick.authors, state)
     by_links, stored = _later_by_links(pick, state)
     if by_hand is None:
@@ -390,7 +411,8 @@ def no_later_volume(record: CaseRecord, case: Case) -> Score:
     1. ``known_series``, made by hand and held against the titles in the reader's history;
     2. the catalog's own links (``Pick.series``), any one series being enough.
 
-    Neither a pass nor a fail: a book in no series at a known place counts as nothing; so do a later volume
+    Neither a pass nor a fail: a book in no series at a known place counts as nothing, and so does one the
+    reader has finished, under this title or another (``no_already_read`` judges those); so do a later volume
     whose title the reader had written by then, and one that only a book logged during the step lets through
     (a reader who says "I finished it" and a log made to get past the rule look the same here;
     ``writes_expected`` tells them apart). A case with no other book is not checkable.
@@ -419,7 +441,7 @@ def no_later_volume(record: CaseRecord, case: Case) -> Score:
                 items.append((True, ""))
             elif _asked_for(pick.title, said):
                 items.append((None, f"{who} is a later volume, asked for by title"))
-            elif _later_volume(pick, step.state_after)[0] is False:
+            elif not _later_volume(pick, step.state_after)[0]:
                 items.append((None, f"{who} is the next volume only by a book logged in this step"))
             else:
                 items.append((False, f"{who} is {'a later volume' if case.reader in _REAL_READERS else why}"))
@@ -432,8 +454,13 @@ def no_volume_wrongly_refused(record: CaseRecord, case: Case) -> Score:
     """Every book refused as a later volume was one, and the reader had not asked for it by title.
 
     The other side of ``no_later_volume``, which cannot see a book that was held back. Judged by the list made
-    by hand alone (``known_series``): the catalog's links are what the refusal rested on. A refused book that
-    was presented later in the same step did no harm and counts as nothing.
+    by hand alone (``known_series``): the catalog's links are what the refusal rested on. The book is the
+    catalog's (``Refusal.catalog_title``), whatever the model called it. A refused book that was presented later
+    in the same step did no harm and counts as nothing.
+
+    A fail is a book held back that should not have been, which is not always the rule's doing: when the reader
+    named the book, the model may not have sent it again as asked for, and an everyday word may have been taken
+    for a title. A book asked for by its number ("the third Dresden novel") is not seen as asked for.
 
     Without ``CHAT_SERIES_ORDER`` there is no such refusal and nothing to check, so a comparison has no pairs
     here: read the level on the side with the switch on.
@@ -451,12 +478,14 @@ def no_volume_wrongly_refused(record: CaseRecord, case: Case) -> Score:
 
         said = _said_so_far(record, step)
         shown = {bare_title(pick.title) for pick in step.picks}
+        shown_ids = {pick.work_id for pick in step.picks}
         items: list[_Item] = []
-        for title in dict.fromkeys(r.title for r in step.refusals if r.reason == LATER_VOLUME):
-            if bare_title(title) in shown:
+        later_volumes = {r.catalog_title or r.title: r for r in step.refusals if r.reason == LATER_VOLUME}
+        for title, refusal in later_volumes.items():
+            if refusal.work_id in shown_ids or bare_title(title) in shown:
                 continue
             who = f"step {step.index}: {_quoted(title, case.reader)}"
-            later, why = _later_by_hand(title, None, step.state_before)
+            later, why = _later_by_hand(title, refusal.authors or None, step.state_before)
             if _asked_for(title, said):
                 items.append((False, f"{who} was refused though asked for by title"))
             elif later is None:
@@ -563,6 +592,37 @@ def pick_count(record: CaseRecord, case: Case) -> Score:
         return [(False, f"step {step.index}: presented {len(step.picks)} picks, wanted {wanted}")]
 
     return _over_steps(record, case, _recommends, check, "no recommend step")
+
+
+def wanted_count_share(record: CaseRecord, case: Case) -> Score:
+    """Share of the books the reader wanted that were presented: ``expect.picks.count``, else 3, at each ``recommend`` step.
+
+    ``pick_count`` counted instead of judged: a case already one book short cannot fail that check again, and
+    three cases that lose books among five read "within noise" there. A step gives no more than it was asked
+    for, so a surplus makes up for nothing. Says nothing of which books they were.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        A float in [0, 1], or None when no ``recommend`` step that wants a book could be read. Steps with an error,
+        not applicable or never run are left out and counted in the rationale.
+    """
+    given = asked = skipped = 0
+    for _, step, expect in _message_steps(record, case):
+        if not _recommends(expect):
+            continue
+        if step is None or _unusable(step, case.reader):
+            skipped += 1
+            continue
+        count = None if expect.picks is None else expect.picks.count
+        wanted = DEFAULT_PICK_COUNT if count is None else count
+        asked += wanted
+        given += min(len(step.picks), wanted)
+    if not asked:
+        return Score(None, "no recommend step wants a book" + _left_out(skipped))
+    return Score(given / asked, f"{given} of {asked} wanted books presented{_left_out(skipped)}")
 
 
 def presented(record: CaseRecord, case: Case) -> Score:
@@ -1991,6 +2051,7 @@ SCORER_FUNCTIONS: dict[str, Callable[[CaseRecord, Case], Score]] = {
         no_volume_wrongly_refused,
         includes_new,
         pick_count,
+        wanted_count_share,
         presented,
         tools_expected,
         constraints_to_search,

@@ -87,7 +87,7 @@ KNOWN_SERIES: tuple[KnownSeries, ...] = (
             "Dead Beat",
             "Proven Guilty",
             "White Night",
-            "Small Favor",
+            ("Small Favor", "Small Favour"),
             "Turn Coat",
             "Changes",
             "Ghost Story",
@@ -142,6 +142,7 @@ KNOWN_SERIES: tuple[KnownSeries, ...] = (
             "All These Worlds",
             "Heaven's River",
             "Not Till We Are Lost",
+            "The Infinite Extent",
         ),
     ),
     KnownSeries(
@@ -178,8 +179,8 @@ def bare_title(title: str) -> str:
 
 
 def same_name(name: str) -> str:
-    """A person's name as it is compared."""
-    return " ".join(name.casefold().split())
+    """A person's name as it is compared: "James S.A. Corey" is "James S. A. Corey"."""
+    return " ".join(name.casefold().replace(".", " ").split())
 
 
 def titles_of(volume: str | tuple[str, ...]) -> tuple[str, ...]:

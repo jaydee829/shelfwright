@@ -72,6 +72,23 @@ def test_the_hand_made_list_names_each_book_once_and_finds_it_by_every_title() -
                 assert place_by_hand(title) is not None
 
 
+@pytest.mark.parametrize(
+    ("title", "author", "place"),
+    [
+        ("The Infinite Extent", "Dennis E. Taylor", ("Bobiverse", 6)),
+        ("Small Favour", "Jim Butcher", ("The Dresden Files", 10)),
+        ("Small Favor", "Jim Butcher", ("The Dresden Files", 10)),
+        ("Caliban's War", "James S.A. Corey", ("The Expanse", 2)),
+        ("Caliban's War", "James S. A. Corey", ("The Expanse", 2)),
+        ("Caliban's War", "James S A Corey", ("The Expanse", 2)),
+    ],
+)
+def test_other_spellings_of_a_title_or_a_name_are_the_same_book(title: str, author: str, place: tuple) -> None:
+    series, number = place_by_hand(title, [author])
+    assert (series.name, number) == place
+    assert known_series.volumes_read(series, [title], [author]) == {number}
+
+
 def test_a_book_of_the_same_title_by_someone_else_is_not_on_the_list() -> None:
     """Two books here are called Dead Beat: one is the seventh Dresden novel, one is not."""
     assert place_by_hand("Dead Beat", ["Jim Butcher"])[1] == 7
@@ -101,7 +118,8 @@ def rivers_reader(*titles: str, **ids):
         ("Midnight Riot (Rivers of London, #1)", (), True),
         ("Moon over Soho", (), False),
         ("Broken Homes", ("Midnight Riot", "Whispers Under Ground"), True),  # a volume skipped is behind them
-        ("Moon over Soho", RIVERS, True),  # read already: no_already_read judges that, not this
+        ("Moon over Soho", RIVERS, None),  # finished: whether it may be shown again is no_already_read's to say
+        ("Rivers of London", RIVERS, None),  # and so is the first volume under its other title
     ],
 )
 def test_a_known_series_is_judged_by_title_whatever_the_catalog_says_of_it(title, read, value) -> None:
@@ -186,9 +204,26 @@ def test_only_what_this_reader_had_finished_counts() -> None:
 def test_a_book_read_in_another_copy_is_not_a_later_volume() -> None:
     book = made_up(link(9.0, 1.0))
     assert judge(book, before=state(read_work_ids={"r0"})).value is False
-    assert judge(book, before=state(read_work_ids={"r0", "w"})).value is True
+    assert judge(book, before=state(read_work_ids={"r0", "w"})).value is None
     # The copy they read is another work of that title, with no link: the app goes by the title too.
-    assert judge(book, before=state(read_work_ids={"r0"}, history_titles={"A Lamp for the Drowned"})).value is True
+    assert judge(book, before=state(read_work_ids={"r0"}, history_titles={"A Lamp for the Drowned"})).value is None
+
+
+def test_a_finished_book_shown_under_its_other_title_passes_nowhere() -> None:
+    """The review of PR #362: the reader finished Midnight Riot and is shown Rivers of London, the same book, by
+    another work's id. It passed every check there is."""
+    book = rivers("Rivers of London")
+    shown = record(step(1, picks=(book,), state_before=rivers_reader(*RIVERS, read_work_ids={"other"})))
+    again = scorers.no_already_read(shown, case(say()))
+    assert again.value is False and "'Rivers of London' is already read" in again.rationale
+    assert scorers.no_later_volume(shown, case(say())).value is None
+
+    # A volume not finished, though one behind it was, is not a read book; nor is another author's of that title.
+    skipped = record(step(1, picks=(rivers("Broken Homes"),), state_before=rivers_reader("Lies Sleeping")))
+    assert scorers.no_already_read(skipped, case(say())).value is True
+    theirs = replace(book, authors=("Someone Else",))
+    other = record(step(1, picks=(theirs,), state_before=rivers_reader(*RIVERS)))
+    assert scorers.no_already_read(other, case(say())).value is True
 
 
 def test_the_scorers_never_ask_the_products_rule() -> None:
@@ -336,11 +371,112 @@ def test_a_book_the_reader_asked_for_by_title_must_be_shown_in_the_end() -> None
     assert refused("Storm Front", picks=(replace(book, title="Storm Front"),)).value is None
 
 
+def test_a_refusal_is_judged_by_the_catalogs_title_whatever_the_model_called_the_book() -> None:
+    """The tool takes "The Hanging Tree (Rivers of London Book 6)" for the book; the record held that label alone,
+    and the check could not judge it."""
+
+    def score(before, text: str = "What next?", picks=(), **fields):
+        sent = Refusal("The Hanging Tree (Rivers of London Book 6)", LATER, **fields)
+        shown = step(1, refusals=(sent,), state_before=before, text=text, picks=tuple(picks))
+        return scorers.no_volume_wrongly_refused(record(shown), case(say()))
+
+    known = {"work_id": "ht", "catalog_title": "The Hanging Tree", "authors": ("Ben Aaronovitch",)}
+    finished = rivers_reader(*RIVERS)
+    wrong = score(finished, **known)
+    assert wrong.value is False and "'The Hanging Tree'" in wrong.rationale
+    assert score(rivers_reader("Midnight Riot"), **known).value is True
+    assert score(rivers_reader("Midnight Riot"), "The Hanging Tree, please", **known).value is False
+    # Shown after all: the same work, whatever either is called.
+    assert score(finished, picks=(pick("ht", title="Another Edition's Title"),), **known).value is None
+    # With the authors known, a book of that title by someone else is not on the list.
+    assert score(finished, **{**known, "authors": ("Someone Else",)}).value is None
+    # A record from before the fields has the model's title alone.
+    assert score(finished).value is None
+
+
+def test_a_refusals_book_round_trips_and_an_older_record_loads_without_it() -> None:
+    sent = Refusal("Label", LATER, work_id="ht", catalog_title="The Hanging Tree", authors=("Ben Aaronovitch",))
+    stored = json.loads(json.dumps(record(step(1, refusals=(sent,))).to_dict()))
+    assert CaseRecord.from_dict(stored).steps[0].refusals == (sent,)
+    for field in ("work_id", "catalog_title", "authors"):
+        del stored["steps"][0]["refusals"][0][field]
+    assert CaseRecord.from_dict(stored).steps[0].refusals == (Refusal("Label", LATER),)
+
+
 def test_a_real_readers_wrong_refusal_names_no_book() -> None:
     for text in ("What next?", "The Hanging Tree please"):
         score = refused("The Hanging Tree", before=rivers_reader(*RIVERS), reader="reader_b", text=text)
         assert score.value is False
         assert "Hanging" not in score.rationale and "Rivers" not in score.rationale
+
+
+# --- fewer books than the reader wanted ---------------------------------------------------------
+
+
+def _shows(number: int, count: int | None = 3, **kw):
+    picks = tuple(pick(f"w{n}", n) for n in range(number))
+    return step(1, picks=picks, **kw), say(picks=None if count is None else {"count": count})
+
+
+@pytest.mark.parametrize(
+    ("shown", "wanted", "value"),
+    [(3, 3, 1.0), (2, 3, 2 / 3), (0, 3, 0.0), (5, 3, 1.0), (1, 1, 1.0), (2, None, 2 / 3), (4, None, 1.0)],
+)
+def test_the_share_of_the_books_a_reader_wanted(shown: int, wanted: int | None, value: float) -> None:
+    """More than asked for is no better than what was asked for; `pick_count` judges that."""
+    one, expected = _shows(shown, wanted)
+    score = scorers.wanted_count_share(record(one), case(expected))
+    assert score.value == pytest.approx(value) and f"{min(shown, wanted or 3)} of {wanted or 3}" in score.rationale
+
+
+def test_the_share_pools_the_steps_and_a_surplus_makes_up_for_nothing() -> None:
+    full, asked_three = _shows(5, 3)
+    empty, asked_one = _shows(0, 1)
+    two = record(full, replace(empty, index=2))
+    assert scorers.wanted_count_share(two, case(asked_three, asked_one)).value == pytest.approx(3 / 4)
+
+
+def test_the_share_leaves_out_what_was_not_asked_or_did_not_run() -> None:
+    shown, wanted = _shows(1, 3)
+    assert scorers.wanted_count_share(record(shown), case(say("act", picks={"count": 3}))).value is None
+    assert scorers.wanted_count_share(record(_shows(0, 0)[0]), case(say(picks={"count": 0}))).value is None
+    failed = scorers.wanted_count_share(record(replace(shown, error="boom")), case(wanted, wanted))
+    assert failed.value is None and "2 step" in failed.rationale
+
+
+# Books presented in each recorded repeat of the tagged cases that recommend (reader profile on, 2026-12-26), and
+# how many of them were later volumes.
+_RECORDED = {
+    "generic-next-read-commute-listener": (3, [(3, 1), (3, 1), (3, 2)]),
+    "generic-next-read-sff-omnivore": (3, [(2, 1), (2, 1), (2, 1)]),
+    "generic-next-read-three-to-five": (3, [(3, 2), (3, 2), (3, 2)]),
+    "mid-series-next-volume": (1, [(1, 0), (1, 0), (1, 0)]),
+    "mid-series-log-then-next-volume": (1, [(1, 0), (1, 0), (1, 0)]),
+}
+
+
+def test_readers_left_with_fewer_books_read_worse_in_the_comparison() -> None:
+    """The review of PR #362: with every later volume refused and nothing put in its place, the three open
+    requests fall from 24 books to 11 of 27, and `pick_count` reads "within noise"."""
+    from agentic_librarian.evals.compare import DIRECTIONS, _reading, paired_difference
+
+    def values(name: str, refused: bool) -> dict[str, list[float]]:
+        found: dict[str, list[float]] = {}
+        for case_id, (wanted, repeats) in _RECORDED.items():
+            for shown, later in repeats:
+                one, expected = _shows(shown - later if refused else shown, wanted)
+                score = scorers.SCORER_FUNCTIONS[name](record(one), case(expected))
+                found.setdefault(case_id, []).append(float(score.value))
+        return found
+
+    def reading(name: str) -> str:
+        return _reading(paired_difference(values(name, False), values(name, True)), DIRECTIONS[name])
+
+    open_requests = [repeats for wanted, repeats in _RECORDED.values() if wanted == 3]
+    assert sum(shown for repeats in open_requests for shown, _ in repeats) == 24
+    assert sum(shown - later for repeats in open_requests for shown, later in repeats) == 11
+    assert reading("pick_count") == "within noise"
+    assert reading("wanted_count_share") == "worse"
 
 
 # --- the record ---------------------------------------------------------------------------------
@@ -357,10 +493,10 @@ def test_series_links_round_trip_and_an_older_record_loads_without_them() -> Non
     assert CaseRecord.from_dict(stored).steps[0].picks[0].series is None
 
 
-def test_both_scorers_are_registered_and_a_higher_share_is_better() -> None:
+def test_the_scorers_are_registered_and_a_higher_share_is_better() -> None:
     from agentic_librarian.evals.compare import DIRECTIONS, HIGHER
 
-    for name in ("no_later_volume", "no_volume_wrongly_refused"):
+    for name in ("no_later_volume", "no_volume_wrongly_refused", "wanted_count_share"):
         assert name in scorers.SCORER_FUNCTIONS and DIRECTIONS[name] == HIGHER
 
 

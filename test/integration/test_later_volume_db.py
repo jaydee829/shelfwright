@@ -440,6 +440,23 @@ def test_a_next_volume_finished_in_an_unlinked_copy_is_not_sent_for(manager, she
     assert str(first) not in message and "Present that volume" not in message
 
 
+@pytest.mark.parametrize("state", ["saved", "reading", "removed"])
+def test_a_next_volume_on_this_readers_list_is_said_to_be_there(manager, shelf, state) -> None:
+    brass = shelf.series("Brass Cycle")
+    first = shelf.book("Brass Rising", (brass, "1"))
+    third = shelf.book("Brass at Dusk", (brass, "3"))
+    with manager.get_session() as s:
+        taken_off = datetime.now(UTC) if state == "removed" else None
+        s.add(ToRead(user_id=ME, work_id=first, source="reader", state=state, resolved_at=taken_off))
+    before = _rows(manager)
+    mine = _present(_pick(third, "Brass at Dusk"))["refused"][0]["message"]
+    theirs = _present(_pick(third, "Brass at Dusk"), reader=FRIEND)["refused"][0]["message"]
+    assert str(first) in mine and str(first) in theirs
+    assert ("on their To Read list already" in mine) is (state != "removed")
+    assert "To Read list" not in theirs
+    assert _rows(manager) == before
+
+
 def test_a_refusal_with_no_book_at_the_next_place_costs_one_statement_more(manager, shelf) -> None:
     picks = []
     for n in range(4):

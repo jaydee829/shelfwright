@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import MISSING, dataclass, fields
+from dataclasses import MISSING, dataclass, fields, replace
 from datetime import date, datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -171,10 +171,18 @@ class Pick:
 
 @dataclass(frozen=True)
 class Refusal:
-    """A book ``present_recommendations`` refused, and why."""
+    """A book ``present_recommendations`` refused, and why.
+
+    ``title`` is what the model called it, which the tool accepts with a label of the model's own;
+    ``catalog_title`` and ``authors`` are the catalog's (``with_refused_books``). The last three are
+    defaulted because records stored before they existed do not carry them.
+    """
 
     title: str
     reason: str
+    work_id: str | None = None
+    catalog_title: str | None = None
+    authors: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -363,7 +371,7 @@ def _step(data: Mapping[str, Any]) -> StepRecord:
             "tool_calls": tuple(ToolCall(**c) for c in data["tool_calls"]),
             "model_calls": tuple(ModelCall(**c) for c in data["model_calls"]),
             "picks": tuple(_pick(p) for p in data["picks"]),
-            "refusals": tuple(Refusal(**r) for r in data["refusals"]),
+            "refusals": tuple(Refusal(**{**r, "authors": tuple(r.get("authors", ()))}) for r in data["refusals"]),
             "state_before": _state(data["state_before"]),
             "state_after": _state(data["state_after"]),
         }
@@ -555,7 +563,11 @@ def refusals_from_calls(tool_calls: Iterable[ToolCall]) -> tuple[Refusal, ...]:
                 continue
             work_id = str(refused.get("work_id"))
             reason = refused.get("reason")
-            refusals.append(Refusal(title=titles.get(work_id) or work_id, reason="" if reason is None else str(reason)))
+            refusals.append(
+                Refusal(
+                    title=titles.get(work_id) or work_id, reason="" if reason is None else str(reason), work_id=work_id
+                )
+            )
     return tuple(refusals)
 
 
@@ -700,6 +712,38 @@ def series_links(session: Session, user_id: UUID, work_ids: Iterable[UUID]) -> d
         )
         found[row.work_id] = (*found.get(row.work_id, ()), one)
     return found
+
+
+def with_refused_books(session: Session, refusals: Sequence[Refusal]) -> tuple[Refusal, ...]:
+    """The refusals with the catalog's title and authors of each book; one the catalog lacks is left as it was.
+
+    Args:
+        session: An open session on the eval database.
+        refusals: The refusals of a step (``refusals_from_calls``).
+    """
+    ids: dict[str, UUID] = {}
+    for refusal in refusals:
+        try:
+            ids[refusal.work_id or ""] = UUID(refusal.work_id or "")
+        except ValueError:
+            continue  # refused for its id
+    if not ids:
+        return tuple(refusals)
+    titles = dict(session.execute(select(Work.id, Work.title).where(Work.id.in_(ids.values()))).all())
+    authors: dict[UUID, list[str]] = {}
+    for work_id, name in session.execute(
+        select(WorkContributor.work_id, Author.name)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id.in_(ids.values()), WorkContributor.role == AUTHOR_ROLE)
+        .order_by(WorkContributor.work_id, Author.name)
+    ):
+        authors.setdefault(work_id, []).append(name)
+    return tuple(
+        replace(r, catalog_title=titles[key], authors=tuple(authors.get(key, ())))
+        if (key := ids.get(r.work_id or "")) in titles
+        else r
+        for r in refusals
+    )
 
 
 def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick, ...]:

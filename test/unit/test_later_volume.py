@@ -64,7 +64,9 @@ def _pick(work: UUID, **extra) -> dict:
     return {"work_id": str(work), "title": TITLES[work], "justification": "why", **extra}
 
 
-def _call(tool, picks, rows=(), *, completions=None, block=None, reader_texts=(), siblings=(), unplaced=None):
+def _call(
+    tool, picks, rows=(), *, completions=None, block=None, reader_texts=(), siblings=(), unplaced=None, listed=()
+):
     """Run a presenting tool against a mocked session; returns (result, mocks)."""
 
     def _record(_session, **kw):
@@ -89,6 +91,7 @@ def _call(tool, picks, rows=(), *, completions=None, block=None, reader_texts=()
             side_effect=lambda _session, *, user_id, work_ids: places(list(rows), work_ids),
         ) as read_places,
         patch.object(server.series_place, "unplaced_reads", return_value=unplaced or {}) as unplaced_reads,
+        patch.object(server.toread, "active_work_ids", return_value=set(listed)) as on_list,
         patch.object(server.pitches, "block_reason", return_value=block) as block_reason,
         patch.object(server.pitches, "clear_dismissal") as clear_dismissal,
         patch.object(server.pitches, "validate_because", return_value=([], None)) as validate_because,
@@ -103,6 +106,7 @@ def _call(tool, picks, rows=(), *, completions=None, block=None, reader_texts=()
     return out, SimpleNamespace(
         read_places=read_places,
         unplaced_reads=unplaced_reads,
+        on_list=on_list,
         latest=latest,
         block_reason=block_reason,
         clear_dismissal=clear_dismissal,
@@ -403,6 +407,33 @@ def test_a_next_volume_that_is_held_back_itself_is_not_suggested() -> None:
     message = out["refused"][0]["message"]
     assert "held back" in message and "Recommend a different book" in message
     assert "Present that volume" not in message
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_next_volume_on_the_readers_list_is_to_be_recalled_and_not_offered_as_new(asked) -> None:
+    """Told to present it, the model would pitch a book the reader has saved as if it were a find (PR #362)."""
+    out, mocks = _on([_pick(THIRD, reader_asked=asked)], _brass(FIRST), listed=[SECOND])
+    message = out["refused"][0]["message"]
+    assert f"volume 2, 'The Brass Tide' (work_id {SECOND}), which is on their To Read list already" in message
+    assert "remind the reader of it" in message and "recommend a different book" in message
+    assert "Present that volume" not in message
+    mocks.on_list.assert_called_once()
+    _wrote_nothing(mocks)
+
+    # Another book on the list changes nothing, and nothing is asked when no pick is refused.
+    out, _ = _on([_pick(THIRD, reader_asked=asked)], _brass(FIRST), listed=[THIRD])
+    assert "To Read list" not in out["refused"][0]["message"] and "Present that volume" in out["refused"][0]["message"]
+    _out, mocks = _on([_pick(SECOND)], _brass(FIRST), listed=[SECOND])
+    mocks.on_list.assert_not_called()
+
+
+def test_what_code_knows_against_the_next_volume_comes_before_the_list() -> None:
+    """A copy of it finished, or another series holding it back: the list is no reason to recall it then."""
+    out, _ = _on([_pick(THIRD)], _brass(FIRST), listed=[SECOND], completions={SECOND: date.today()})
+    assert "To Read list" not in out["refused"][0]["message"]
+    rows = [*_brass(), _row(THIRD, "1", WORLD), _row(FIRST, "2", WORLD), _row(SECOND, "3", WORLD)]
+    out, _ = _on([_pick(SECOND)], rows, listed=[FIRST])
+    assert "held back" in out["refused"][0]["message"] and "To Read list" not in out["refused"][0]["message"]
 
 
 @pytest.mark.parametrize("unplaced", [None, {THIRD: ("The Brass Tide",)}], ids=["none_finished", "one_finished"])
