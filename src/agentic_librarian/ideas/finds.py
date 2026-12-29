@@ -36,9 +36,9 @@ from agentic_librarian.core.background import TimeLeft
 from agentic_librarian.ideas.answer import Brainstorm, Idea
 from agentic_librarian.ideas.names import CatalogNames
 from agentic_librarian.ideas.phrases import read_request
+from agentic_librarian.ideas.scouts import Find, ScoutBook
 from agentic_librarian.ideas.search import FoundBook, WhyNot, check_find, unsuitable
 from agentic_librarian.ideas.turn_state import BookName, TurnState
-from agentic_librarian.ideas.web import WebBook
 from agentic_librarian.mcp import server
 from agentic_librarian.series.names import SeriesLink
 from agentic_librarian.series.place import places_of_new_book, refusing
@@ -81,12 +81,12 @@ class Kept:
 
     Attributes:
         book: The book in the catalog.
-        find: What the web said of it.
+        find: What the web, or a book source, said of it.
         new: Whether it came into the catalog in this turn.
     """
 
     book: FoundBook
-    find: WebBook = field(repr=False)
+    find: Find = field(repr=False)
     new: bool
 
 
@@ -97,31 +97,44 @@ class LookedUp:
 
     ``each`` has an entry for every look-up that ended: its seconds, what came of it, and how many genres the sources
     gave a book that was stored. A rate limit of a source shows there, as a late look-up or a new book without any.
+    With the finding scouts, it also says which sources had named the book (``from``), and ``not_looked_up`` counts
+    the finds left when the most an idea may look up was reached.
     """
 
     kept: Kept | None = None
     looked_up: int = 0
     dropped: Counter[Dropped] = field(default_factory=Counter)
     each: list[dict[str, Any]] = field(default_factory=list)
+    not_looked_up: int = 0
 
     def so_far(self) -> LookedUp:
         """A copy that no thread is still writing to."""
-        return LookedUp(self.kept, self.looked_up, Counter(dict(self.dropped)), list(self.each))
+        return LookedUp(self.kept, self.looked_up, Counter(dict(self.dropped)), list(self.each), self.not_looked_up)
 
 
 def look_up_the_first(
-    finds: Sequence[WebBook], idea: Idea, reader: Reader, time_left: TimeLeft, result: LookedUp
+    finds: Sequence[Find],
+    idea: Idea,
+    reader: Reader,
+    time_left: TimeLeft,
+    result: LookedUp,
+    *,
+    most: int | None = None,
 ) -> None:
     """Look up an idea's finds until one may be offered. Never raises.
 
     Args:
-        finds: What the web named, best first.
+        finds: What the web, and with the finding scouts the book sources, named: best first.
         idea: The idea they were found for.
         reader: Who they are for.
         time_left: How long this may take. No look-up starts once it is up, and none that is running stores a book.
         result: Filled in as it goes.
+        most: How many may be looked up; None: all of them (the web names three at most).
     """
-    for find in finds:
+    for place, find in enumerate(finds):
+        if most is not None and result.looked_up >= most:
+            result.not_looked_up = len(finds) - place
+            return
         if time_left.is_up():
             result.dropped["late"] += 1
             return
@@ -134,18 +147,19 @@ def look_up_the_first(
         started = time.monotonic()
         came = _look_up(find, idea, reader, time_left)
         seconds = round(time.monotonic() - started, 2)
+        named_by = {"from": list(find.sources)} if isinstance(find, ScoutBook) else {}
         if isinstance(came, Kept):
             what = {"came_to": "new", "genres": len(came.book.genres)} if came.new else {"came_to": "known"}
-            result.each.append({"seconds": seconds, **what})
+            result.each.append({"seconds": seconds, **what, **named_by})
             result.kept = came
             return
-        result.each.append({"seconds": seconds, "came_to": came})
+        result.each.append({"seconds": seconds, "came_to": came, **named_by})
         result.dropped[came] += 1
         if came in _FALLS_AGAIN:
             reader.state.fell(name, came)
 
 
-def _look_up(find: WebBook, idea: Idea, reader: Reader, time_left: TimeLeft) -> Kept | Dropped:
+def _look_up(find: Find, idea: Idea, reader: Reader, time_left: TimeLeft) -> Kept | Dropped:
     if not server._valid_name(find.title) or not server._valid_name(find.author):
         return "not_found"
     newcomer = _Newcomer(find, reader, time_left)
@@ -190,7 +204,7 @@ class _Newcomer:
     """Decides whether a new book may come into the catalog (`enrich_fast`'s ``may_store``). It is asked twice for
     one book, and takes one place."""
 
-    def __init__(self, find: WebBook, reader: Reader, time_left: TimeLeft) -> None:
+    def __init__(self, find: Find, reader: Reader, time_left: TimeLeft) -> None:
         self.why_not: Dropped | None = None
         self._find = find
         self._reader = reader

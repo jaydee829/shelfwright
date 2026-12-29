@@ -160,14 +160,19 @@ def analyst_instruction(
     return render_chat_prompt("analyst_profile" if reader_profile else "analyst", vocabulary=vocabulary)
 
 
-def analyst_ideas_instruction(trope_names: Sequence[str], version: int | None = None) -> str:
+def analyst_ideas_instruction(
+    trope_names: Sequence[str], version: int | None = None, *, with_words: bool = False
+) -> str:
     """The instruction of the Analyst that thinks up ideas (``CHAT_IDEAS``, GH #347).
 
     Args:
         trope_names: The catalog's trope names it may copy (``ideas.names.CatalogNames.listed``).
         version: A specific version of the prompt file; None is the current one.
+        with_words: ``analyst_ideas_words``, which also asks for search words for the book sources
+            (``CHAT_FINDING_SCOUTS``, GH #360).
     """
-    return CHAT_PROMPTS.load("analyst_ideas", version).render(trope_names="\n".join(trope_names))
+    name = "analyst_ideas_words" if with_words else "analyst_ideas"
+    return CHAT_PROMPTS.load(name, version).render(trope_names="\n".join(trope_names))
 
 
 def render_librarian(
@@ -233,14 +238,14 @@ def chat_prompt_versions(
         genre_tags: The genres the text of an Analyst that names genres lists. The same holds:
             the web chat renders the database's (agents/genre_list).
         trope_names: The catalog's trope names, which the text of the Analyst that thinks up ideas lists
-            (``ideas.names.CatalogNames.listed``). Given, the five texts of the search by way of ideas are listed as well
+            (``ideas.names.CatalogNames.listed``). Given, the six texts of the search by way of ideas are listed as well
             (GH #347, GH #360). None: they are not, since that Analyst has no text without the names.
 
     Keys: ``analyst``, ``analyst_profile``, ``explorer``, ``critic``, ``critic_verdict`` and
     ``librarian`` (the ADK rendering); then ``analyst_profile_genres``, ``critic_genres`` and
     ``librarian_genres``, which take the places of ``analyst_profile``, ``critic`` and
     ``librarian`` when ``CHAT_GENRE_SEARCH`` is on as well. With ``trope_names`` also ``librarian_ideas``,
-    ``librarian_ideas_critic``, ``analyst_ideas``, ``explorer_ideas`` and ``critic_ideas``. The one-shot pipeline's Critic sends ``critic`` followed
+    ``librarian_ideas_critic``, ``analyst_ideas``, ``analyst_ideas_words``, ``explorer_ideas`` and ``critic_ideas``. The one-shot pipeline's Critic sends ``critic`` followed
     by ``critic_verdict``. Both Analyst texts are always listed, whichever the Analyst is
     given: ``analyst_profile`` when ``CHAT_READER_PROFILE`` is on, ``analyst`` otherwise. This
     record does not say which. An eval run records the switch only when its configuration's
@@ -263,6 +268,7 @@ def chat_prompt_versions(
             "librarian_ideas": render_librarian("adk", ideas=True),
             "librarian_ideas_critic": render_librarian("adk", ideas=True, cycle_critic=True),
             "analyst_ideas": analyst_ideas_instruction(trope_names),
+            "analyst_ideas_words": analyst_ideas_instruction(trope_names, with_words=True),
             "explorer_ideas": CHAT_PROMPTS.load("explorer_ideas").render(),
             "critic_ideas": CHAT_PROMPTS.load("critic_ideas").render(),
         }

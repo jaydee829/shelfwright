@@ -778,6 +778,9 @@ This file tracks important project configuration, constants, and environment det
 - **`librarian_ideas_critic.md`, `critic_ideas.md`** (ADR-130, GH #360) are used when `CHAT_CYCLE_CRITIC` is on as well.
   The first is `librarian_ideas.md` without the checking of books, so a change to that one goes into it too (the same
   test file holds them together). The second is rendered by `ideas/critic.py`.
+- **`analyst_ideas_words.md`** (ADR-131, GH #360) is used when `CHAT_FINDING_SCOUTS` is on as well: `analyst_ideas.md` with
+  one bullet more (`search_words`) and the words in its examples. `test_ideas_analyst.py` fails if the two drift apart
+  anywhere else, so a change to `analyst_ideas.md` goes into it too. `chat_prompt_versions(trope_names=...)` lists it.
 - **`chat_prompt_versions(trope_names=...)`** lists these five as well; without the catalog's trope names it lists the nine of
   before, since the text of `analyst_ideas` holds the names.
 - **Scout prompts (ADR-096 part 2)**: `src/agentic_librarian/scouts/prompt_files/`
@@ -1289,6 +1292,40 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   - **To see what it did**: `critic` in the `find_books` line. `overruled` are its reasons that did not hold.
   - **Before it is switched on for a comparison**: `python scripts/critic_trial.py` prints the plan of a trial with planted
     faults; `--run` makes 24 paid calls (about 5 cents, never more than `--cap`) and needs the owner's go-ahead.
+- **The finding scouts** (ADR-131, GH #360 slice 3): `CHAT_FINDING_SCOUTS=on`, which counts only with `CHAT_IDEAS` on
+  (`switches.finding_scouts_on()`). Off by default and **not in `deploy.yml`, like `CHAT_CYCLE_CRITIC`: it is set nowhere in
+  production. It must not go on before the app shows a credit line for Hardcover where its data is shown** (Hardcover's
+  terms for aggregate data on a public site; the line is a visual change of its own).
+  - **Conditions before it goes on** (ADR-131): the credit line, and whether aggregated moods may be used cleared with
+    Hardcover or covered by it; `CHAT_CYCLE_CRITIC` on as well (the sources' requests carry no refusals);
+    `OPEN_LIBRARY_CONTACT` set; and the record's `hardcover` counts (requests by scouts and by look-ups, refused with a 429,
+    failed) read on the eval and in prod logs. If the look-ups' refusals show, one limiter for the key with priority for
+    look-ups is the planned fix.
+  - **What it does:** `ideas/scouts.py` asks Hardcover (its search by the idea's words; for new releases one list by exact date
+    for the whole search) and Open Library (by subjects; not for new releases) for each idea beside the web; `scouts.merge`
+    makes one list per idea, which is looked up as the web's alone is: at most three look-ups an idea.
+  - **The words** are the Analyst's own (`search_words`, `analyst_ideas_words.md`), else a fixed rule (`scouts.words_for`).
+    Whether the Analyst's are good is **not measured**.
+  - **Limits:** 4 s for a source (`Limits.scouts`), beside the web; the search's 25 s and the turn's 37 s are unchanged. At
+    most 20 Hardcover requests from the scouts in any minute per process (`scouts.HARDCOVER_PER_MINUTE`), 3 a search; Open
+    Library through its own process-wide pace. Clients: `HardcoverScout._graphql(light=True)`, `OpenLibraryScout._fetch_json`.
+  - **Hardcover's search filter is undocumented**; a filter it cannot read shows as `failed` scouts in the record. Its date
+    field does not filter, so new releases come from the documented `books` table.
+  - **To see what it did:** each idea's `words`, `scouts` (per source `asked`, `named`, `seconds`, `problem`/`why`), `merged`,
+    `named_by_two`, `not_looked_up`, `kept_from` and each look-up's `from`; the search's `scouts` and `books.from_outside`;
+    and `hardcover_N` / `open_library_N` in `late` / `failed`; per search `hardcover` (`core.request_tally`). None of these is
+    in the line with the switch off.
+  - **Open Library:** the finding queries' own timeouts and slow answers do not pause it for the imports
+    (`OpenLibraryScout(pause_when_slow=False)`); their refusals and 429s do.
+  - **For the eval** (after PR #367; the eval does not know the switch): the setting `CHAT_FINDING_SCOUTS` among its known
+    settings, with `CHAT_IDEAS` (and `CHAT_CYCLE_CRITIC` for the whole cycle); `HARDCOVER_API_KEY` present and
+    `OPEN_LIBRARY_CONTACT` set, as in production, or the scouts are `not_asked` / paced at one a second; a configuration of
+    the slice-1 ideas configuration with `CHAT_FINDING_SCOUTS=on`; cases for new releases ("new fantasy this month") and for
+    true stories; counts from the record above: the share of ideas whose kept find came from each source (`kept_from`), the
+    share of new-release turns whose outside books are of the right year (the design's "finds of the right year that fit"),
+    how often the Analyst gave words (`words`), each source's `late`/`failed`/`not_asked`, Hardcover's refused requests
+    by scouts and look-ups (`hardcover`), and seconds per turn. Hardcover and
+    Open Library cost nothing per request; the requests are counted in the record, not metered.
 - **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
 - **What the reader refuses and asks for** (`ideas/phrases.py`): a book that a name shows to have what is refused is
   left out; a book not known to have what was asked for is no good match and may be among the nearest, with
