@@ -134,6 +134,7 @@ class World:
         plain: What today's search of the catalog returns.
         critic: What the Critic answers; an exception or a `HelperAnswer` for one that fails.
         taste: What the reader's own record says to the Critic, or an exception.
+        unplaced: {work id: titles} of finished books by a book's author that are linked to no series, or an exception.
         before: Called with ("analyst" | "critic" | "web" | "sources" | "session" | "stored", detail) before that is answered;
             it may wait. "stored" is while a book is being written: too late to stop it.
         asked: Every request to a helper, in order.
@@ -153,6 +154,7 @@ class World:
     plain: Any = field(default_factory=lambda: {"candidates": []})
     critic: Says | BaseException | HelperAnswer = field(default_factory=Says)
     taste: Taste | BaseException = NO_TASTE
+    unplaced: Any = field(default_factory=dict)
     before: Callable[[str, str], None] = lambda what, detail: None
     asked: list[HelperRequest] = field(default_factory=list)
     looked_up: list[str] = field(default_factory=list)
@@ -290,6 +292,7 @@ class FindBooks:
         patch(server, "enqueue_enrichment", lambda work_id, user_id: world.queued.append(work_id))
         patch(cycle, "curate_candidates", world.plain_search)
         patch(cycle.critic, "read_taste", lambda _session, _user_id: self._raised(world.taste))
+        patch(cycle, "unplaced_reads", lambda _session, **_asked: self._raised(world.unplaced), raising=False)
         patch(two_phase, "db_manager", world)
         patch(two_phase, "create_fast_scout_manager", lambda: None)
         patch(two_phase, "find_existing_work", world.find_existing)

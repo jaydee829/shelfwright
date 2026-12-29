@@ -266,7 +266,7 @@ def answer(
         "books": [_told(pick) for pick in books],
         "in_reserve": [_told(pick) for pick in reserve],
         "ideas": [_idea(one) for one in ideas],
-        "nothing_found": [_nothing_found(one) for one in empty],
+        "nothing_found": [_nothing_found(one, mark=critic_left_out is not None) for one in empty],
         "the_reader_wrote": said if len(said) <= _MAX_MESSAGE_CHARS else f"{said[:_MAX_MESSAGE_CHARS]} (cut short)",
         "asked_for": [_entry(entry) for entry in asked_for],
         "to_avoid": [_entry(entry) for entry in to_avoid],
@@ -323,7 +323,8 @@ def _idea(one: ForIdea) -> dict[str, Any]:
     }
 
 
-def _nothing_found(one: ForIdea) -> dict[str, Any]:
+def _nothing_found(one: ForIdea, *, mark: bool) -> dict[str, Any]:
+    # The Critic is not asked about the nearest: they are no matches. So where it checks the others, they say so.
     nearest = [
         {
             "work_id": str(book.work_id),
@@ -332,6 +333,7 @@ def _nothing_found(one: ForIdea) -> dict[str, Any]:
             "shares_with_idea": list(book.shares),
             "not_known_to_be": list(book.not_known),
             "stands_in_for": book.stands_in_for or "",
+            "unchecked": mark,
         }
         for book in (one.catalog.nearest if one.catalog else ())
     ]

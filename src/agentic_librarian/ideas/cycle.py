@@ -43,7 +43,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 from datetime import date
@@ -69,6 +69,7 @@ from agentic_librarian.ideas.phrases import (
     idea_is_refused,
     plain_refusal,
     plain_refusals,
+    plain_wish,
     plainly_asks_for,
     read_request,
     refusals_missing,
@@ -81,6 +82,7 @@ from agentic_librarian.ideas.search import REREAD_YEARS, CatalogAnswer, FoundBoo
 from agentic_librarian.ideas.turn_state import MAX_CALLS, TurnState
 from agentic_librarian.ideas.web import WebRequest, _years, ask_the_web
 from agentic_librarian.mcp import server
+from agentic_librarian.series.place import unplaced_reads
 
 logger = logging.getLogger(__name__)
 
@@ -109,8 +111,8 @@ class Limits:
         look_up: Looking up what the web named for one idea. One look-up takes 3.4 s, and one in ten more than
             5.6 s, so a second is tried only after a quick no (a book the reader has read).
         critic: The Critic, beside the whole: about 700 tokens of answer, three seconds at the Analyst's pace, and room
-            for a second try. Not measured. With it a search takes 32 seconds at most, and the searches of a turn 44: far
-            below the 300 after which Cloud Run ends a request.
+            for a second try. Not measured. With it a search takes 32 seconds at most, and the two searches of a turn 51:
+            far below the 300 after which Cloud Run ends a request.
         turn: All searches of a turn together, so that a second one after a slow first is a short one.
         worth_asking: No model and no web search is asked with less than this left of the whole: it would be paid
             for, and its answer would come too late. (`gemini_helper` holds a second try to as much.)
@@ -187,7 +189,8 @@ def find_books(
     finally:
         record.reader_left = turn_context.is_turn_over()
         record.seconds["whole"] = record.elapsed()
-        state.add_time(record.seconds["whole"])
+        # Not the Critic's: its share is there for every search, and a second one is not to be shorter for it.
+        state.add_time(record.seconds["whole"] - record.seconds.get("critic", 0.0))
         publish(record)
 
 
@@ -503,7 +506,7 @@ class _Search:
         self, brainstorm: Brainstorm, names: CatalogNames, ideas: list[ForIdea], looked_up: list[LookedUp]
     ) -> dict[str, Any]:
         books, reserve = self._choose(
-            lambda given: reply.choose(ideas, rereads=self.rereads, given=given), brainstorm, ideas
+            lambda given: reply.choose(ideas, rereads=self.rereads, given=given), brainstorm, names, ideas
         )
         dropped = [came.dropped for came in looked_up]
         if not books and not self.critic_left_out:
@@ -537,10 +540,12 @@ class _Search:
             critic_left_out=self.critic_left_out if self.with_critic else None,
         )
 
-    def _choose(self, among: Among, reading: Brainstorm, ideas: Sequence[ForIdea]) -> tuple[list[Pick], list[Pick]]:
+    def _choose(
+        self, among: Among, reading: Brainstorm, names: CatalogNames, ideas: Sequence[ForIdea]
+    ) -> tuple[list[Pick], list[Pick]]:
         """The books to present and those in reserve, noted as given."""
         if self.with_critic:
-            among = self._as_the_critic_has_it(among, reading, ideas)
+            among = self._as_the_critic_has_it(among, reading, names, ideas)
         chosen: list[list[Pick]] = []
 
         def choose(given: Sequence[reply.Given]) -> list[reply.Given]:
@@ -560,42 +565,76 @@ class _Search:
         }
         return books, reserve
 
-    def _as_the_critic_has_it(self, among: Among, reading: Brainstorm, ideas: Sequence[ForIdea]) -> Among:
+    def _as_the_critic_has_it(
+        self, among: Among, reading: Brainstorm, names: CatalogNames, ideas: Sequence[ForIdea]
+    ) -> Among:
         """The books that ``among`` would hand over, checked and ranked. No lock is held while the Critic is asked: a
         second search at the same moment may hand over one of them meanwhile, and it is then passed over."""
         first, others = reply.shown(among(self.state.given()), max(self.count, critic.BOOKS_CHECKED - IN_RESERVE))
         picks = [*first, *others]
         if not picks:
             return among
-        new_books = [f"a new book, first published in {_years(self.today)}"] if reading.recent else []
-        request = CriticRequest(
-            message=turn_context.get_reader_message() or self.request,
-            reading=self.request,
-            asked_for=[*filter(str.strip, reading.asked_for), *new_books],
-            refused=[*filter(str.strip, reading.avoid)],
-            ideas=ideas,
-            books=picks,
-            taste=self._taste_in_time(),
-        )
-        judgement = self._ask_the_critic(request)
+        judgement = self._ask_the_critic(self._for_the_critic(picks, reading, names, ideas))
         self.record.critic = critic.counts(picks, judgement, ideas)
         if judgement is None:
             return lambda given: critic.unchecked(among(given))
         self.critic_left_out = Counter(critic.WHY_LEFT_OUT[why] for why in judgement.left_out.values())
-        if judgement.none_fitted:
+        left = {pick.idea for pick in picks if pick.book.work_id not in judgement.left_out}
+        if not left:
             self.missing.append(
-                "The Critic found none of these books to be clearly what its idea describes. They are here all the same:"
-                " say so when you offer one."
+                "Nothing is left: by the Critic's reading every book it was given has something the reader refuses."
+                " Tell them so."
             )
-        if len(judgement.left_out) == len(picks):
-            self.missing.append("The Critic left out every book that was found. left_out says why.")
+        elif judgement.threw_out_all:
+            self.missing.append(
+                "The Critic wanted every book out. What it says the reader refuses stays out; the others are here,"
+                " unchecked and in doubt: say so when you offer one."
+            )
+        for number in sorted({pick.idea for pick in picks if pick.idea} - left) if left else ():
+            self.missing.append(f"The Critic left out every book it was given for idea {number}.")
         return lambda given: critic.in_order(picks, judgement, ideas, rereads=self.rereads, given=given)
+
+    def _for_the_critic(
+        self, picks: Sequence[Pick], reading: Brainstorm, names: CatalogNames, ideas: Sequence[ForIdea]
+    ) -> CriticRequest:
+        """What the Critic is told. Of a thing that is asked for AND refused it hears the refusal alone: that is held to
+        until the Librarian, who is told of both, has decided (`_settle`)."""
+        wishes, refusals = _two_lists(reading, names)
+        meant = [entry.said for entry in refusals if plain_wish(entry.said) != entry.said]
+        refused = [entry.said for entry in refusals if entry.said not in meant]
+        kept = [entry for entry in wishes if not any(wishes_naming(limit, [entry.said]) for limit in refused)]
+        may_be_next = self._start(lambda: self._read_unplaced(picks), "unplaced")
+        TimeLeft(LIMITS.prepare, within=self.whole).wait(self._taste, may_be_next)
+        taste = self._came(self._taste, "taste")
+        if taste is None:
+            self.missing.append(
+                "What the reader rated low and marked Not for me could not be read: no book was held against it."
+            )
+        return CriticRequest(
+            message=turn_context.get_reader_message() or self.request,
+            reading=self.request,
+            asked_for=[*(entry.said for entry in kept), *meant],
+            refused=refused,
+            ideas=ideas,
+            books=picks,
+            taste=taste,
+            new_years=_years(self.today) if reading.recent else "",
+            tags_tell={entry.said for entry in kept if entry.names_say == "all"},
+            may_be_next=self._came(may_be_next, "unplaced") or (),
+        )
+
+    def _read_unplaced(self, picks: Sequence[Pick]) -> Collection[UUID]:
+        """The books that may be the reader's next volume for all we know (`CriticRequest.may_be_next`)."""
+        with server.db_manager.get_session() as session:
+            bound_load(session)
+            books = [pick.book.work_id for pick in picks]
+            return frozenset(unplaced_reads(session, user_id=self.user_id, work_ids=books))
 
     def _ask_the_critic(self, request: CriticRequest) -> critic.Judgement | None:
         """What counts of the Critic's answer; None, and a sentence for the Librarian, when there is none."""
         time_left = TimeLeft(LIMITS.critic)
         started = time.monotonic()
-        late = time_left.seconds() < LIMITS.worth_asking  # so when the reader has gone
+        late = time_left.seconds() < LIMITS.worth_asking  # nothing is left once the reader has gone (`TimeLeft`)
         if not late:
             self.state.at_step(critic.HELPER)
             try:
@@ -618,10 +657,6 @@ class _Search:
         with server.db_manager.get_session() as session:
             bound_load(session)
             return critic.read_taste(session, self.user_id)
-
-    def _taste_in_time(self) -> critic.Taste | None:
-        TimeLeft(LIMITS.prepare, within=self.whole).wait(self._taste)
-        return self._came(self._taste, "taste")
 
     def _tell_the_others(
         self,
@@ -665,7 +700,7 @@ class _Search:
         if found is None:
             self.missing[-1] = "Neither ideas nor a search of our catalog came through. Nothing was found."
         checked = list((found or {}).values())
-        books, reserve = self._choose(lambda given: self._from_today(checked, given), reading, [])
+        books, reserve = self._choose(lambda given: self._from_today(checked, given), reading, names, [])
         if found is not None and not books and not self.critic_left_out:
             self.missing.append("No book was found that may be offered.")
         self._tell_the_others([*books, *reserve], nearest=[], tropes=[], kinds=[], avoid=reading.avoid)

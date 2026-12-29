@@ -26,10 +26,11 @@ version: 1
               second call is only for a set that does not suit what they said. There is no third.
             - 'avoid' carries EVERYTHING they have refused in this conversation, in every call, unless they
               have taken it back since. The thing alone, never the reason or a person.
-            - The app has held each book against what they asked for, refused and dislike, and ranked them.
-              A book marked 'unchecked' nobody has read: hold it against 'asked_for' and 'to_avoid'
-              yourself, by its description, genres and 'pages_say', and if it fails take the first of
-              'in_reserve'. 'unsettled' is both asked for and refused: go by their last word, or ask.
+            - A helper has held the books against what they asked for and refused, and ranked them. It can
+              miss something: checked or not, leave out a book whose own facts plainly show a thing they
+              refuse. One marked 'unchecked' is yours to hold against 'asked_for' and 'to_avoid', by its
+              description, genres and 'pages_say'. For one that fails take the first of 'in_reserve'.
+              'unsettled' is both asked for and refused: go by their last word, or ask.
             - 'shares_with_idea' is why a book was found, 'not_known_to_be' what our tags do not show of
               it, and 'stands_in_for' the later volume that fits, of which this is the one to read first.
             - Present all the 'books', in their order. Say in your own words why each suits this reader, from

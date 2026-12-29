@@ -20,6 +20,7 @@ from agentic_librarian.core import background
 from agentic_librarian.ideas import cycle
 from agentic_librarian.ideas.critic import Taste
 from agentic_librarian.ideas.cycle import LIMITS, find_books
+from agentic_librarian.ideas.turn_state import MAX_CALLS
 from agentic_librarian.reader_profile.record import ReaderRecord
 from test.reader_profile_fakes import dana, inputs
 from test.unit.find_books_harness import (
@@ -28,6 +29,7 @@ from test.unit.find_books_harness import (
     SOURCE,
     STRETCH,
     THREE,
+    WAR,
     FindBooks,
     Says,
     World,
@@ -40,7 +42,7 @@ from test.unit.find_books_harness import (
     wait_for,
     web_book,
 )
-from test.unit.ideas_harness import Library, brainstorm, key
+from test.unit.ideas_harness import Book, Library, brainstorm, key
 
 
 @pytest.fixture
@@ -90,13 +92,63 @@ def test_it_gets_every_book_of_the_set_and_everything_that_was_asked_for_and_ref
     (request,) = world.requests_to("Critic")
     assert sorted(told_books(request.text)) == sorted(ALL)
     assert 'READER\'S MESSAGE\n"What is new?"' in request.text and '"New ones, nothing long."' in request.text
-    assert "ASKED FOR\nA1. not too long\nA2. a new book, first published in 2025 or 2026\n" in request.text
+    assert "ASKED FOR\nA1. not too long\nA2. a new book\n" in request.text
     # What the Librarian passed on and the Analyst dropped is there too.
+    assert "(A new book: first published in 2025 or 2026.)" in request.text
     assert "REFUSED\nR1. sad endings\nR2. gore\n" in request.text
     assert (
         "Read and did not enjoy: Enemies to Lovers" in request.text and '- "Dragons of Ash" (Fantasy)' in request.text
     )
     assert not request.web_search
+
+
+def test_a_wish_for_what_is_held_to_as_refused_is_not_told(look) -> None:
+    """The Librarian is asked which of the two holds. The Critic cannot know, and "A1. romance, R1. romance" would cost
+    every book: some are not what was asked for, the others have what is refused."""
+    asked = ["romance", "a tense book"]
+    world = _world(brainstorm=brainstorm(CLOSE, OTHER, STRETCH, asked_for=asked, avoid=["romance"]))
+
+    answer = look(world, message="I said no romance, but a romance is fine now", avoid=["romance"])
+
+    assert "ASKED FOR\nA1. a tense book\n\nREFUSED\nR1. romance\n" in world.requests_to("Critic")[0].text
+    assert "both asked for and refused" in answer["unsettled"][0]
+    assert [entry["words"] for entry in answer["asked_for"]] == asked  # the Librarian hears of both
+
+
+def test_nothing_but_thrillers_among_the_refusals_is_told_as_a_wish(look) -> None:
+    world = _world()
+
+    look(world, avoid=["nothing but thrillers", "gore"])
+
+    assert "ASKED FOR\nA1. nothing but thrillers\n\nREFUSED\nR1. gore\n" in world.requests_to("Critic")[0].text
+
+
+def test_a_wish_that_our_tags_show_is_not_missing(look) -> None:
+    world = _world(Says(out={"Best": ("not_asked", "A1"), "Garden": ("not_asked", "A1")}))
+    world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["a thriller"])
+    for book in world.library.books:
+        book.genres = ("Thriller",) if book.title != "Garden" else ("Memoir",)
+
+    answer = look(world)
+
+    told = {book["title"]: book.get("unchecked", False) for book in (*answer["books"], *answer["in_reserve"])}
+    assert told["Best"] is True and "Garden" not in told
+
+
+def test_a_later_volume_that_may_be_their_next_stays(look, lines) -> None:
+    """They have finished a book by that author that we have linked to no series: how far they are is not known."""
+    world = _world(Says(out={"Second": ("later_volume", ""), "New Heist": ("later_volume", "")}))
+    world.unplaced = {key("Second"): ("The First Vault",)}
+
+    answer = look(world)
+
+    told = [*answer["books"], *answer["in_reserve"]]
+    assert "Second" in titles(told) and "New Heist" not in titles(told)
+    assert answer["left_out"] == {"the Critic: is a later volume, and we do not know how far they are": 1}
+
+    world = _world(Says(out={"Second": ("later_volume", "")}), unplaced=RuntimeError("pool"))
+    assert "Second" not in titles([*(answer := look(world))["books"], *answer["in_reserve"]])
+    assert lines()[-1]["failed"] == ["unplaced"]
 
 
 def test_the_critic_checks_every_set_also_one_that_was_found_without_ideas(look) -> None:
@@ -133,7 +185,8 @@ def test_only_kept_books_come_back_ranked_within_their_idea_each_with_its_senten
         f"{title} is one for you." for title in titles(answer["books"])
     ]
     text = json.dumps(answer)
-    assert "unchecked" not in text and "not_checked" not in answer and '"Best"' not in text and "missing" not in answer
+    assert "unchecked" not in text and "not_checked" not in answer and '"Best"' not in text
+    assert answer["missing"] == ["The Critic left out every book it was given for idea 2."]
     assert answer["left_out"] == {
         "the Critic: does not show to be the book its idea describes": 1,
         "the Critic: has something they want to avoid": 1,
@@ -148,6 +201,7 @@ def test_only_kept_books_come_back_ranked_within_their_idea_each_with_its_senten
         "web_left_out": 0,
         "stretch_left_out": 0,
         "overruled": 0,
+        "threw_out_all": False,
         "moved": 2,
     }
     assert line["seconds"]["critic"] >= 0 and line["books"]["presented"] == 3
@@ -155,25 +209,47 @@ def test_only_kept_books_come_back_ranked_within_their_idea_each_with_its_senten
 
 def test_fewer_books_are_handed_over_when_fewer_are_kept_and_none_when_none_is(look) -> None:
     two = Says(out={title: ("refused", "R1") for title in ALL if title not in ("Best", "Garden")})
-    assert _given(look(_world(two), avoid=["gore"])) == (["Best", "Garden"], [])
+    answer = look(_world(two), avoid=["gore"])
+    assert _given(answer) == (["Best", "Garden"], [])
+    assert answer["missing"] == ["The Critic left out every book it was given for idea 2."]
 
     none = look(_world(Says(out=dict.fromkeys(ALL, ("refused", "R1")))), avoid=["gore"])
     assert _given(none) == ([], [])
-    assert none["missing"] == ["The Critic left out every book that was found. left_out says why."]
+    assert none["missing"] == [
+        "Nothing is left: by the Critic's reading every book it was given has something the reader refuses. Tell them so."
+    ]
     assert none["left_out"] == {"the Critic: has something they want to avoid": 6}
 
 
-def test_books_that_it_all_threw_out_for_their_ideas_come_back_with_a_word_that_it_doubts_them(look, lines) -> None:
-    answer = look(_world(Says(out=dict.fromkeys(ALL, ("not_the_idea", "")))))
+def test_when_it_throws_out_everything_the_refused_stay_out_and_the_rest_come_back_with_its_doubt(look, lines) -> None:
+    out = {**dict.fromkeys(ALL, ("not_the_idea", "")), "Best": ("refused", "R1"), "Siege": ("not_asked", "A1")}
 
-    assert _given(answer) == BY_CODE and all(book["unchecked"] for book in answer["books"])
+    answer = look(_world(Says(out=out)), avoid=["gore"])
+
+    assert _given(answer) == (["New Heist", "New Garden", "Siege"], ["Second", "Garden"])
+    assert all(book["unchecked"] for book in (*answer["books"], *answer["in_reserve"]))
     assert answer["missing"] == [
-        "The Critic found none of these books to be clearly what its idea describes. They are here all the same: say so"
-        " when you offer one."
+        "The Critic wanted every book out. What it says the reader refuses stays out; the others are here, unchecked and"
+        " in doubt: say so when you offer one."
     ]
-    assert "left_out" not in answer
+    assert answer["left_out"] == {"the Critic: has something they want to avoid": 1}
     critic = lines()[0]["critic"]
-    assert (critic["kept"], critic["unchecked"], critic["overruled"], critic["left_out"]) == (0, 6, 6, {})
+    assert (critic["kept"], critic["unchecked"], critic["overruled"], critic["left_out"], critic["threw_out_all"]) == (
+        0,
+        5,
+        5,
+        {"refused": 1},
+        True,
+    )
+
+
+def test_an_idea_that_lost_every_book_to_the_critic_is_named(look) -> None:
+    out = {"Garden": ("not_the_idea", ""), "New Garden": ("not_the_idea", ""), "Best": ("not_the_idea", "")}
+
+    answer = look(_world(Says(out=out)))
+
+    assert _given(answer)[0] == ["New Heist", "Siege", "Second"]
+    assert answer["missing"] == ["The Critic left out every book it was given for idea 3."]
 
 
 def test_good_books_behind_the_reserve_take_the_place_of_those_that_are_left_out(look) -> None:
@@ -199,6 +275,27 @@ def test_the_brief_and_the_found_books_hold_no_book_that_was_left_out(look) -> N
     with look.turn(_world(Says(out={"Best": ("refused", "R1")}))) as state:
         find_books("One.", avoid=["gore"])
         assert "Best" not in [book.title for book in state.given()] and len(state.given()) == 5
+
+
+def test_the_nearest_books_are_marked_since_nobody_has_checked_them(look) -> None:
+    near = Book("Nearly", ("The Siege", WAR))
+
+    answer = look(World(Library([vault(), near]), THREE))
+
+    (nearest,) = [book for one in answer["nothing_found"] for book in one["nearest"]]
+    assert (nearest["title"], nearest["unchecked"]) == ("Nearly", True)
+
+
+def test_the_critics_time_is_not_taken_from_the_second_search(look) -> None:
+    world = _world()
+    world.before = lambda what, _detail: time.sleep(0.4) if what == "critic" else None
+
+    with look.turn(world) as state:
+        find_books("One.")
+        assert state.spent < 0.35
+
+    # So the searches of a turn take this at most, beside the 300 seconds after which Cloud Run ends a request.
+    assert LIMITS.turn + MAX_CALLS * LIMITS.critic == 51
 
 
 def test_two_searches_at_the_same_moment_still_give_no_book_twice(look) -> None:
@@ -275,7 +372,6 @@ def test_its_share_is_there_however_slow_the_others_were(look) -> None:
 
     assert len(world.requests_to("Critic")) == 1 and "unchecked" not in json.dumps(answer["books"])
     assert LIMITS.critic > LIMITS.worth_asking
-    assert LIMITS.turn + LIMITS.critic < 300 / 2  # Cloud Run ends a request after 300 seconds
 
 
 def test_nothing_is_asked_when_there_is_no_time_for_an_answer(look, lines) -> None:
@@ -321,7 +417,10 @@ def test_without_the_readers_record_it_judges_the_rest(look, lines) -> None:
     answer = look(world)
 
     assert "They could not be read this time." in world.requests_to("Critic")[0].text
-    assert len(answer["books"]) + len(answer["in_reserve"]) == 6 and "missing" not in answer
+    assert len(answer["books"]) + len(answer["in_reserve"]) == 6
+    assert answer["missing"] == [
+        "What the reader rated low and marked Not for me could not be read: no book was held against it."
+    ]
     assert lines()[0]["failed"] == ["taste"]
 
 

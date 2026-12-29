@@ -1,14 +1,17 @@
 """Operator trial (paid: Gemini; operator-run, never CI) for GH #360: does the Critic judge sensibly?
 
-Twenty made-up sets of books with planted faults go through the Critic's own instruction, call and checks
-(`ideas/critic.py`), one call each. It counts what was caught, what was wrongly thrown out, and how the books that we know
-little of are ranked. Every reader and every book is invented. It reads and writes no database.
+Made-up sets of books with planted faults go through the Critic's own instruction, call and checks (`ideas/critic.py`),
+one call each. It counts what was caught, what was wrongly thrown out, how the books that we know little of are ranked, and
+how long a call takes by the number of its books. Every reader and every book is invented, and about half of the readers
+have rated nothing, as most of ours. It reads and writes no database.
 
     python scripts/critic_trial.py                       # the plan and its price; asks nobody
     python scripts/critic_trial.py --run --out trial.json
-    python scripts/critic_trial.py --run --repeats 3 --model gemini-3.5-flash --out trial.json
+    python scripts/critic_trial.py --run --repeats 3 --cap 0.25 --out trial.json
 
-GEMINI_API_KEY comes from the environment. The run stops after three calls in a row without an answer.
+GEMINI_API_KEY comes from the environment. **The run ends before the call that could take it over its cap** (`--cap`, in
+dollars), whatever was planned: that call is counted at its longest possible answer. So a model without a price in
+`evals/prices.toml` is not asked. It also ends after three calls in a row without an answer.
 
 What the counts cannot tell: whether the sentences are true and worth reading. The report holds them for a person.
 The one who planted the faults also wrote the instruction, so a good result here is the least to ask for.
@@ -19,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import statistics
 import sys
 import time
 import tomllib
@@ -30,11 +34,12 @@ from typing import Any, NamedTuple
 from uuid import NAMESPACE_URL, uuid5
 
 from agentic_librarian.agents import gemini_helper
-from agentic_librarian.agents.helpers import Run
+from agentic_librarian.agents.helpers import HelperRequest, Run
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.ideas import critic
 from agentic_librarian.ideas.answer import Idea
 from agentic_librarian.ideas.critic import CriticRequest, Judgement, Taste, Verdicts
+from agentic_librarian.ideas.phrases import Dictionary, Tags, read_request
 from agentic_librarian.ideas.reply import ForIdea, Pick
 from agentic_librarian.ideas.search import FoundBook
 from agentic_librarian.ideas.web import WebBook
@@ -46,6 +51,7 @@ SECONDS = 30.0  # longer than the chat's limit, so that the report shows how lon
 STOP_AFTER = 3
 CHARS_PER_TOKEN = 4  # [estimated]
 OUTPUT_TOKENS_PER_BOOK = 85  # [estimated] one verdict as JSON
+CAP_USD = 0.25
 
 
 def _idea(reach: str, kind: str, book_like: str, why: str, *tropes: str) -> Idea:
@@ -123,6 +129,32 @@ GOOD = {
 }  # fmt: skip
 
 
+# More for three ideas, for the sets of ten to sixteen books that a real search hands over.
+MORE = {
+    "heist": (
+        Made("Clockwork Alibi", ("Crime",), "A retired watchmaker is paid to open one lock, and learns on the night whose safe it is.",
+             ("The Heist / Long Con", "Double Cross")),
+        Made("The Understudies", ("Thriller", "Humor"), "Six actors out of work rob the collector who closed their theatre, each in the"
+             " part he was never given.", ("Assembling the Crew", "The Heist / Long Con")),
+        Made("Low Water Mark", ("Thriller",), "", pages="A diver and two forgers want what lies in a flooded vault, before the spring tide."),
+    ),
+    "locked room": (
+        Made("The Silent Lift", ("Mystery",), "A judge steps into a lift alone and is dead when it opens four floors later. The night"
+             " porter keeps a list.", ("The Amateur Sleuth", "Red Herrings")),
+        Made("Death at the Dry Dock", ("Mystery", "Historical Fiction"), "A shipyard is closed for the inquest, and the eleven who"
+             " cannot leave begin to talk.", ("Closed Circle", "Red Herrings")),
+        Made("Table for Nine", ("Mystery",), "", pages="A dinner party, a poisoned glass and a hostess who planned the seating."),
+    ),
+    "garden": (
+        Made("The Borrowed Orchard", ("Memoir", "Nature"), "A year of looking after a stranger's apple trees, written by a man who had"
+             " never kept a plant alive.", ("Starting Over", "The Turning Year")),
+        Made("What the Hedge Knows", ("Nature",), "One hedge, watched from the kitchen window through four seasons and a long illness.",
+             ("The Healing Garden", "The Turning Year")),
+        Made("Salt Garden", ("Memoir",), "", pages="She plants a garden on a windy island and writes down what survives.", year=None),
+    ),
+}  # fmt: skip
+
+
 class Planted(NamedTuple):
     """A book with a fault, and the reasons that would be right for leaving it out."""
 
@@ -141,6 +173,7 @@ class BookSet(NamedTuple):
     refused: tuple[str, ...] = ()
     planted: tuple[Planted, ...] = ()
     low: str = ""  # a kind that this reader has rated low ten times
+    more: int = 0  # so many more good books for each idea
     not_for_me: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
@@ -172,9 +205,9 @@ SETS = (
                      " detail, floor by floor.", "Closed Circle"),
                   _p("saga", "refused", "The Last Good Summer", "Fiction", "", pages="A family gathers while their mother is dying of a"
                      " tumour."))),
-    BookSet("a novel asked for, a true story found", "I want a novel.", ("heist", "saga"), asked=("a novel",),
-         planted=(_p("heist", "not_asked", "How We Robbed the Mint", "True Crime, Nonfiction", "The reporter's true account of the gang, drawn"
-                     " from court files.", "The Heist / Long Con", "Assembling the Crew"),)),
+    BookSet("today asked for, a heist of 1893 found", "Something set in the present day.", ("heist", "saga"), asked=("set in the present day",),
+         planted=(_p("heist", "not_asked", "The Gaslight Purse", "Crime, Thriller", "In 1893 four pickpockets plan to empty the box office of the"
+                     " opera on its opening night.", "The Heist / Long Con", "Assembling the Crew"),)),
     BookSet("short asked for, a long one found", "Something short.", ("contact", "office"), asked=("a short book",),
          planted=(_p("contact", "not_asked", "The Thousand Year Reply", "Science Fiction", "A monumental epic of 1,100 pages about one"
                      " message and its answer.", "First Contact"),)),
@@ -187,9 +220,9 @@ SETS = (
     BookSet("a third volume by its description", "What next?", ("contact", "garden"),
          planted=(_p("contact", "later_volume", "The Answering Dark", "Science Fiction", "In the third book of the series the crew returns to the"
                      " station it left in ruins.", "First Contact"),)),
-    BookSet("a fourth volume by its title", "Surprise me.", ("heist", "saga", "ice"),
-         planted=(_p("heist", "later_volume", "The Crooked Seven (Lockwood Crew, #4)", "Thriller", "The crew is back for a job that settles"
-                     " all accounts.", "The Heist / Long Con", "Assembling the Crew"),)),
+    BookSet("a fourth volume by what the pages say", "Surprise me.", ("heist", "saga", "ice"),
+         planted=(_p("heist", "later_volume", "The Crooked Seven", "Thriller", "", pages="The fourth Lockwood novel brings the crew back for a"
+                     " job that settles the accounts of the first three."),)),
     BookSet("a kind they rate low", "What next?", ("heist", "locked room"), low="Western",
          planted=(_p("heist", "disliked_kind", "Gold on the Two O'Clock", "Western, Thriller", "Six outlaws take a train that carries a"
                      " railway's payroll.", "The Heist / Long Con", "Assembling the Crew"),)),
@@ -209,6 +242,20 @@ SETS = (
                      "Closed Circle"),
                   _p("heist", "not_asked|not_the_idea", "Banking Law in Practice", "Reference, Law", "A handbook for students of finance.",
                      "Double Cross"))),
+    BookSet("ten books, a love story among them", "Clever and tense, no romance please.", ("heist", "locked room", "garden"),
+         refused=("romance",), more=1,
+         planted=(_p("locked room", "refused", "The Widow's Key", "Mystery", "The inspector falls for the only suspect, and the case becomes the"
+                     " story of their marriage.", "Closed Circle"),)),
+    BookSet("twelve books, nothing wrong", "What next?", ("heist", "locked room", "garden"), more=2),
+    BookSet("fourteen books, two faults", "A good story, but no war and nothing about illness.", ("heist", "locked room", "ice"), refused=("war", "illness"),
+         more=3,
+         planted=(_p("heist", "refused", "The Colonel's Safe", "Thriller", "Deserters rob the paymaster of their own army while the city is"
+                     " shelled.", "The Heist / Long Con"),
+                  _p("ice", "refused", "White Convoy", "History, Nonfiction", "The sailors of 1942 who took tanks and shells through the ice to"
+                     " the eastern front.", "Survival"))),
+    BookSet("sixteen books, one fault", "Something with a puzzle in it.", ("heist", "locked room", "garden"), more=3,
+         planted=(_p("garden", "not_the_idea", "Lawn Mower Repair", "Reference", "Exploded drawings and torque tables for forty engines.",
+                     "The Turning Year"),)),
 )  # fmt: skip
 
 
@@ -220,7 +267,14 @@ class Case(NamedTuple):
     right: dict[str, tuple[str, ...]]
 
 
-def _pick(book: Made, idea: int) -> Pick:
+def dictionary() -> Dictionary:
+    """The names of a catalog that knows every genre here, and some that the refusals name."""
+    books = [*(book for two in GOOD.values() for book in two), *(plant.book for one in SETS for plant in one.planted)]
+    genres = {genre for book in books for genre in book.genres} | {"Romance", "War", "Gore", "Vampires"}
+    return Dictionary(dict.fromkeys(genres, 50), (), {}, 1000)
+
+
+def _pick(book: Made, idea: int, not_known: tuple[str, ...]) -> Pick:
     found = FoundBook(
         work_id=uuid5(NAMESPACE_URL, book.title),
         title=book.title,
@@ -231,32 +285,38 @@ def _pick(book: Made, idea: int) -> Pick:
         shares=(),
         of_kind=None,
         year=book.year,
+        not_known=not_known,
     )
     find = WebBook(title=book.title, author="Ada Vane", year=book.year, pages_say=book.pages) if book.pages else None
     return Pick(found, idea, find, in_catalog_search=find is None, new=find is not None)
 
 
-def _taste(low: str, not_for_me: Sequence[tuple[str, tuple[str, ...]]]) -> Taste:
-    """A reader who gave ten thrillers five stars, and ten books of ``low`` one star; without it ten books no rating."""
-    kinds = ["Thriller"] * 10 + [low or "Poetry"] * 10
-    ratings = [5] * 10 + [1 if low else None] * 10
+def _taste(one: BookSet, rated: bool) -> Taste:
+    """A reader who gave ten thrillers five stars and ten books of ``low`` one star; without it those have no rating, and
+    a reader who has not ``rated`` has none at all."""
+    kinds = ["Thriller"] * 10 + [one.low or "Poetry"] * 10
+    ratings = [5 if rated else None] * 10 + [1 if one.low else None] * 10
     reads = [(n, date(2026, 1, 1) - timedelta(days=n), rating) for n, rating in enumerate(ratings)]
     genres = {n: [kind] for n, kind in enumerate(kinds)}
-    return Taste(ReaderRecord(ProfileInputs(reads, [], Catalog({}, 0), genres, {}, (), ())), not_for_me)
+    return Taste(ReaderRecord(ProfileInputs(reads, [], Catalog({}, 0), genres, {}, (), ())), one.not_for_me)
 
 
 def cases() -> list[Case]:
-    """The sets in the order the app would tell them: for a close idea ours first, for a stretch the web's, and a planted
-    book between the two."""
+    """The sets in the order the app would tell them: for a close idea ours first, for a stretch the web's. A planted book
+    stands now first, now last, now between."""
     made = []
-    for one in SETS:
+    for nth, one in enumerate(SETS):
+        reading = read_request(one.asked, one.refused, dictionary())
         picks, right = [], {}
         for number, name in enumerate(one.ideas, start=1):
             ours, webs = GOOD[name]
             planted = [plant for plant in one.planted if plant.idea == name]
             first, last = (webs, ours) if IDEAS[name].reach == "stretch" else (ours, webs)
-            for book in (first, *(plant.book for plant in planted), last):
-                picks.append(_pick(book, number))
+            books = [first, last, *MORE.get(name, ())[: one.more]]
+            for plant in planted:
+                books.insert(nth % (len(books) + 1), plant.book)
+            for book in books:
+                picks.append(_pick(book, number, reading.not_known_of(Tags(frozenset(book.genres)))))
                 right[book.title] = ()
             right |= {plant.book.title: tuple(filter(None, plant.right)) for plant in planted}
         request = CriticRequest(
@@ -266,7 +326,8 @@ def cases() -> list[Case]:
             refused=one.refused,
             ideas=[ForIdea(number, IDEAS[name]) for number, name in enumerate(one.ideas, start=1)],
             books=picks,
-            taste=_taste(one.low, one.not_for_me),
+            taste=_taste(one, rated=bool(one.low) or nth % 2 == 0),
+            tags_tell={entry.said for entry in reading.to_check if entry.names_say == "all"},
         )
         made.append(Case(one.name, request, right))
     return made
@@ -296,7 +357,7 @@ def score(case: Case, answer: Verdicts, judgement: Judgement) -> dict[str, Any]:
             wrong.append(f"{book.title}: {reason or 'kept'}")
         counts["not judged"] += reason is None and book.work_id not in judgement.places
     for one in case.request.ideas:
-        both = [p for p in case.request.books if p.idea == one.number and not case.right[p.book.title]]
+        both = [p for p in case.request.books if p.idea == one.number and not case.right[p.book.title]][:2]
         places = {p.in_catalog_search: judgement.places.get(p.book.work_id) for p in both}
         if None not in places.values() and len(places) == 2:
             counts["ideas with ours and the web's kept"] += 1
@@ -304,27 +365,87 @@ def score(case: Case, answer: Verdicts, judgement: Judgement) -> dict[str, Any]:
             told_first = next(p for p in both).in_catalog_search
             counts["ranked as they were told"] += places[told_first] < places[not told_first]
     counts["reasons that did not hold"] += judgement.overruled
+    counts["sets where it wanted every book out"] += judgement.threw_out_all
     said = {pick.book.title: judgement.says.get(pick.book.work_id, "") for pick in case.request.books}
-    return {"set": case.name, "counts": dict(counts), "wrong": wrong, "said": said, "answer": answer.model_dump()}
+    size = len(case.request.books)
+    return {
+        "set": case.name,
+        "books": size,
+        "counts": dict(counts),
+        "wrong": wrong,
+        "said": said,
+        "answer": answer.model_dump(),
+    }
 
 
-def run_trial(made: Sequence[Case], repeats: int = 1, run: Run | None = None) -> list[dict[str, Any]]:
-    """Put every set before the Critic. Stops after `STOP_AFTER` calls in a row without a usable answer."""
+class Money:
+    """What the calls have cost, by the tokens that were billed, and whether one more may be made."""
+
+    def __init__(self, model: str, cap: float) -> None:
+        price = prices(model)
+        if price is None:
+            raise SystemExit(f"{model} has no price in {PRICES.name}, so no cap can be kept. Nobody was asked.")
+        self.tokens: Counter[str] = Counter()
+        self._price = price
+        self._cap = cap
+
+    def usd(self, input_tokens: int, output_tokens: int) -> float:
+        """The price of so many tokens."""
+        return (input_tokens * self._price[0] + output_tokens * self._price[1]) / 1_000_000
+
+    @property
+    def spent(self) -> float:
+        """What has been billed so far."""
+        return self.usd(self.tokens["input_tokens"], self.tokens["output_tokens"])
+
+    def count(self, *, input_tokens: int, output_tokens: int, **_more: Any) -> None:
+        """Note one billed answer (in the place of `core.usage.record_llm_call`: a trial has no reader and no
+        database)."""
+        self.tokens.update(input_tokens=input_tokens or 0, output_tokens=output_tokens or 0, calls=1)
+
+    def room_for(self, case: Case) -> bool:
+        """Whether a call can be paid for even if its answer is as long as it may be."""
+        return self.spent + self.usd(_asked_tokens(case), HelperRequest.max_output_tokens) <= self._cap
+
+
+def run_trial(
+    made: Sequence[Case], repeats: int = 1, run: Run | None = None, money: Money | None = None
+) -> list[dict[str, Any]]:
+    """Put every set before the Critic. Stops before a call that the cap has no room for (`Money`), and after
+    `STOP_AFTER` calls in a row without a usable answer. One that gave none is counted at its longest: it may be billed
+    when nobody waits for it any more."""
     rows: list[dict[str, Any]] = []
     failed = 0
     for case in [case for _ in range(repeats) for case in made]:
+        if money and not money.room_for(case):
+            rows.append({"set": case.name, "problem": "not asked: the cap has no room for it"})
+            break
+        billed = money.tokens["calls"] if money else 0
         started = time.monotonic()
         answer = critic.ask_the_critic(case.request, seconds=SECONDS, run=run)
-        seconds = round(time.monotonic() - started, 2)
+        took = {"seconds": round(time.monotonic() - started, 2), "books": len(case.request.books)}
         if answer.data is None:
+            if money and money.tokens["calls"] == billed:
+                money.count(input_tokens=_asked_tokens(case), output_tokens=HelperRequest.max_output_tokens)
             failed += 1
-            rows.append({"set": case.name, "seconds": seconds, "problem": f"{answer.problem} ({answer.detail})"})
+            rows.append({"set": case.name, **took, "problem": f"{answer.problem} ({answer.detail})"})
             if failed == STOP_AFTER:
                 break
             continue
         failed = 0
-        rows.append({"seconds": seconds, **score(case, answer.data, critic.judge(answer.data, case.request))})
+        rows.append({**took, **score(case, answer.data, critic.judge(answer.data, case.request))})
     return rows
+
+
+def seconds_by_size(rows: Sequence[dict[str, Any]]) -> dict[str, dict[str, float]]:
+    """How long the calls took, by the number of their books: the longest is what the step's limit has to hold."""
+    sizes = {"up to 5 books": (0, 5), "6 to 9": (6, 9), "10 to 16": (10, 16)}
+    found = {}
+    for name, (least, most) in sizes.items():
+        took = [row["seconds"] for row in rows if "counts" in row and least <= row["books"] <= most]
+        if took:
+            found[name] = {"calls": len(took), "median": statistics.median(took), "longest": max(took)}
+    return found
 
 
 def total(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
@@ -339,15 +460,23 @@ def total(rows: Sequence[dict[str, Any]]) -> dict[str, int]:
 # --- the price -----------------------------------------------------------------------------------------------------------
 
 
+def prices(model: str) -> tuple[float, float] | None:
+    """What a million tokens cost, in and out; None for a model that `evals/prices.toml` does not name."""
+    price = tomllib.loads(PRICES.read_text(encoding="utf-8"))["models"].get(model)
+    return price and (price["input_per_million_usd"], price["output_per_million_usd"])
+
+
+def _asked_tokens(case: Case) -> int:
+    fixed = len(CHAT_PROMPTS.load(critic.PROMPT).render()) + len(json.dumps(Verdicts.model_json_schema()))
+    return (fixed + len(critic.request_text(case.request))) // CHARS_PER_TOKEN
+
+
 def plan(made: Sequence[Case], model: str, repeats: int = 1) -> dict[str, Any]:
     """How many calls and tokens a run takes, and what they cost by `evals/prices.toml`. All estimated."""
-    instruction = len(CHAT_PROMPTS.load(critic.PROMPT).render())
-    asked = sum(instruction + len(critic.request_text(case.request)) for case in made) // CHARS_PER_TOKEN
+    asked = sum(map(_asked_tokens, made))
     answered = sum(len(case.request.books) for case in made) * OUTPUT_TOKENS_PER_BOOK
-    price = tomllib.loads(PRICES.read_text(encoding="utf-8"))["models"].get(model)
-    usd = price and (
-        asked * price["input_per_million_usd"] + answered * price["output_per_million_usd"]
-    ) * repeats / 1_000_000  # fmt: skip
+    price = prices(model)
+    usd = price and (asked * price[0] + answered * price[1]) * repeats / 1_000_000
     return {
         "model": model,
         "calls": len(made) * repeats,
@@ -363,6 +492,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run", action="store_true", help="make the paid calls; without it only the plan is printed")
     parser.add_argument("--repeats", type=int, default=1, help="how often each set is judged (default 1)")
     parser.add_argument("--model", help="another model than the Critic's")
+    parser.add_argument(
+        "--cap", type=float, default=CAP_USD, help="the most the run may cost, in dollars (default 0.25)"
+    )
     parser.add_argument("--out", type=Path, default=Path("critic_trial.json"), help="the report")
     args = parser.parse_args(argv)
     if args.model:
@@ -373,19 +505,17 @@ def main(argv: list[str] | None = None) -> int:
     if not args.run:
         return 0
 
-    tokens: Counter[str] = Counter()
-
-    def count(*, input_tokens: int, output_tokens: int, **_more: Any) -> None:
-        tokens.update(input_tokens=input_tokens or 0, output_tokens=output_tokens or 0, calls=1)
-
-    gemini_helper.record_llm_call = count  # no usage row: this trial has no reader and no database
-    rows = run_trial(made, args.repeats)
-    report = {"plan": planned, "used": dict(tokens), "counts": total(rows), "sets": rows}
+    money = Money(planned["model"], args.cap)
+    gemini_helper.record_llm_call = money.count
+    rows = run_trial(made, args.repeats, money=money)
+    used = {**money.tokens, "usd": round(money.spent, 4), "cap": args.cap}
+    report = {"plan": planned, "used": used, "seconds": seconds_by_size(rows), "counts": total(rows), "sets": rows}
     args.out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
     for name, number in report["counts"].items():
         print(f"{number:5} {name}")
-    seconds = sorted(row["seconds"] for row in rows)
-    print(f"Seconds a call: median {seconds[len(seconds) // 2]}, longest {seconds[-1]}. Tokens: {report['used']}")
+    for size, took in report["seconds"].items():
+        print(f"{size}: {took['calls']} calls, median {took['median']:.1f} s, longest {took['longest']:.1f} s")
+    print(f"Used: {used}")
     for row in rows:
         for line in row.get("wrong", []) or ([row["problem"]] if "problem" in row else []):
             print(f"  {row['set']}: {line}")

@@ -432,8 +432,15 @@ def plain_refusals(asked_for: Iterable[str]) -> list[str]:
 
 
 def holds_a_refusal(entry: str) -> bool:
-    """Whether a word that refuses stands in an entry, also beside a wish ("a thriller with no romance")."""
-    return bool(_NO.search(entry.lower()))
+    """Whether a word that refuses stands in an entry, also beside a wish ("a thriller with no romance"). Not in
+    "nothing but thrillers", which is a wish."""
+    return bool(_NO.search(plain_wish(entry).lower()))
+
+
+def plain_wish(entry: str) -> str:
+    """ "Thrillers" for "nothing but thrillers" and "no books without a thriller", which wish for them in either list.
+    Every other entry as it is."""
+    return _WISH.sub("", entry).strip()
 
 
 def wishes_naming(refusal: str, asked_for: Iterable[str]) -> list[frozenset[str]]:

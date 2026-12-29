@@ -422,7 +422,7 @@ def test_the_librarian_whose_books_are_checked_has_a_shorter_text_that_differs_o
 
     parts = ("- CHECK 'asked_for' AND", "- 'shares_with_idea' is why", "- Present all the", 'Never drop a "stretch"')
     head, rest = before.split(parts[0])
-    new_head, new_rest = after.split("- The app has held each book")
+    new_head, new_rest = after.split("- A helper has held the books")
     assert new_head == head
     assert (
         new_rest[new_rest.index(parts[1]) : new_rest.index(parts[2])]

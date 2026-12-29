@@ -262,8 +262,9 @@ def test_what_the_critic_adds_to_the_statements_of_a_search(world, critic_on, mo
     with world.catalog.statements() as without:
         _find(world)
 
-    # Two that limit the session, the reader's history (there is none, so no more of it) and the books turned down.
-    assert len(with_it) - len(without) == 2 + 1 + 1
+    # Two that limit the session, the reader's history (there is none, so no more of it) and the books turned down. Then
+    # two and one for the books by the same authors that they have finished.
+    assert len(with_it) - len(without) == 2 + 1 + 1 + 2 + 1
     assert not [text for text in with_it if text.lstrip().startswith(("INSERT", "UPDATE", "DELETE"))]
 
 
@@ -279,3 +280,16 @@ def test_the_critics_read_does_not_grow_with_what_the_reader_turned_down(world) 
         assert [title for title, _genres in critic.read_taste(session, ME).not_for_me] == ["Newer No", "Older No"]
 
     assert len(with_none) == len(with_two) == len(profile) + 1
+
+
+def test_a_later_volume_stays_when_the_reader_finished_an_unlinked_book_of_that_author(world, critic_on) -> None:
+    world.catalog.book("Read One", author="A", read=[(ME, date(2020, 1, 1), 4)])
+    world.catalog.book("Maybe Next", [HEIST, CREW], author="A")
+    world.catalog.book("Third of Another", [HEIST, CREW], author="B")
+    world.critic = Says(out={"Maybe Next": ("later_volume", ""), "Third of Another": ("later_volume", "")})
+    world.catalog.book("Plain", [HEIST, CREW], author="C")
+
+    answer = _find(world)
+
+    assert sorted(titles(answer["books"])) == ["Maybe Next", "Plain"]
+    assert answer["left_out"] == {"the Critic: is a later volume, and we do not know how far they are": 1}
