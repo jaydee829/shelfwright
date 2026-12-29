@@ -1231,6 +1231,23 @@ def test_why_grounded_fails_a_title_the_reader_never_read() -> None:
     assert score.value is False and "Emma" in score.rationale
 
 
+def test_why_grounded_still_fails_a_title_presented_earlier_that_the_reader_took_up() -> None:
+    """Second look of the ideas search (run d5377e5d, GH #360): "the same momentum as The River of Doubt", a pick of the
+    step before, after "Those look good. Anything else along those lines?". The scorer judges `because_title` by the
+    app's own rule (`pitches.service.validate_because`: read, or on the To Read list), and the app drops this title from
+    the card. Counting it here would pass a reason the reader never sees; widening the app's rule is the owner's call."""
+    first = pick("earlier", title="The River of Doubt", tropes=("expedition",))
+    second = pick("next", tropes=("expedition",))
+    s1 = step(1, picks=(first,), tool_calls=(present({"work_id": "earlier"}),))
+    s2 = replace(
+        grounded_step({"work_id": "next", "because_title": "The River of Doubt"}, picks=(second,), history={"Dune"}),
+        index=2,
+        text="Those look good. Anything else along those lines?",
+    )
+    score = scorers.why_grounded(record(s1, s2), case(say(), say()))
+    assert score.value is False and "The River of Doubt" in score.rationale
+
+
 def test_a_title_on_the_to_read_list_is_a_grounded_reason() -> None:
     # Owner, 2026-12-16: "more like the one I saved" is a true reason; the app keeps it too.
     p = pick("a", tropes=("heist",))

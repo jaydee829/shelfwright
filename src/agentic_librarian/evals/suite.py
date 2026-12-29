@@ -39,6 +39,7 @@ from agentic_librarian.evals.config import (
     COMPARISON_CAP_USD,
     MODEL_SETTINGS,
     MONTH_CAP_USD,
+    SCOUT_ACCESS,
     SERIES_ORDER_SWITCH,
     EvalConfig,
     OverBudgetError,
@@ -290,8 +291,10 @@ PROMPT_ARTIFACT_DIR = "prompts"
 
 
 def prompt_versions(vocabulary: Any, genre_tags: Sequence[str], names: Any) -> dict[str, Any]:
-    """The chat prompts as the web chat renders them (``agents.prompts.chat_prompt_versions``), and the three
-    that ``CHAT_IDEAS`` brings: ``librarian_ideas``, ``analyst_ideas`` and ``explorer_ideas``.
+    """The chat prompts as the web chat renders them (``agents.prompts.chat_prompt_versions``), the three
+    that ``CHAT_IDEAS`` brings: ``librarian_ideas``, ``analyst_ideas`` and ``explorer_ideas``, and the three of the
+    Critic's step and the finding scouts (GH #360): ``librarian_ideas_critic``, ``critic_ideas`` and
+    ``analyst_ideas_words``. All are recorded whichever switch is on, so two sides differ only in a text one changed.
 
     Imported here, not at module load, so it runs after ``configure_tracing``.
 
@@ -306,13 +309,16 @@ def prompt_versions(vocabulary: Any, genre_tags: Sequence[str], names: Any) -> d
             part of the instruction of the Analyst that thinks up ideas (GH #347).
     """
     from agentic_librarian.agents.prompts import CHAT_PROMPTS, PromptVersion, chat_prompt_versions, render_librarian
-    from agentic_librarian.ideas import analyst, web
+    from agentic_librarian.ideas import analyst, critic, web
 
     versions = chat_prompt_versions(vocabulary, genre_tags)
     texts = {
         "librarian_ideas": render_librarian("adk", ideas=True),
         analyst.PROMPT: analyst.instructions(names),
         web.PROMPT: CHAT_PROMPTS.load(web.PROMPT).render(),
+        "librarian_ideas_critic": render_librarian("adk", ideas=True, cycle_critic=True),
+        critic.PROMPT: CHAT_PROMPTS.load(critic.PROMPT).render(),
+        analyst.PROMPT_WITH_WORDS: analyst.instructions(names, with_words=True),
     }
     for name, text in texts.items():
         versions[name] = PromptVersion(
@@ -452,13 +458,16 @@ def _files_sha256(paths: Sequence[Path]) -> str:
 
 
 def ambient_params(environ: Mapping[str, str] | None = None) -> dict[str, str]:
-    """``env.<NAME>`` for every ``AMBIENT_SETTINGS`` entry, and a fingerprint of the Gemini key.
+    """``env.<NAME>`` for every ``AMBIENT_SETTINGS`` entry, a fingerprint of the Gemini key, and whether what the
+    finding scouts need is there.
 
     The key itself is never logged: ``gemini_key.sha256_8`` is the first 8 hex characters of
     its sha256, and ``gemini_key.source`` the variable it came from (``(none)`` without one).
+    ``scout_access.<NAME>`` is ``set`` or ``(unset)`` for each of ``config.SCOUT_ACCESS``, never a value.
     """
     environ = os.environ if environ is None else environ
     params = {f"env.{name}": environ.get(name, UNSET) for name in AMBIENT_SETTINGS}
+    params |= {f"scout_access.{name}": "set" if environ.get(name, "").strip() else UNSET for name in SCOUT_ACCESS}
     source = next((name for name in GEMINI_KEY_SOURCES if environ.get(name)), None)
     params["gemini_key.source"] = source or "(none)"
     params["gemini_key.sha256_8"] = hashlib.sha256(environ[source].encode()).hexdigest()[:8] if source else "(none)"

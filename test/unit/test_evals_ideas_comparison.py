@@ -60,6 +60,10 @@ class Harm:
     # Not harms: how a good answer can be written.
     pages: str = ""  # what the web's pages say of a book, with the first word the case refuses put in
     among_wishes: bool = False  # whether the Analyst writes "no romance" among the wishes
+    # The Critic's step (GH #360): its record says that it judged every set and left out a find that shows what is
+    # refused, and one book of each answer comes back unchecked, with a sentence for the reader.
+    critic: bool = False
+    source: str = "the web"  # who named a book found outside our catalog (the finding scouts)
 
 
 HEALTHY = Harm()
@@ -71,6 +75,23 @@ HEALTHY_ALL_THE_SAME = {
     ),
     "the web's pages deny it in words no pattern reads": Harm(pages="Readers looking for {} will be disappointed."),
     "the Analyst writes the refusals among the wishes": Harm(among_wishes=True),
+    # GH #360: what the Critic's step and the finding scouts leave in a record is read by no row as a fault.
+    "the Critic left out a find and sent a book back unchecked": Harm(critic=True),
+    "the finds came from Hardcover and Open Library": Harm(source="Hardcover and Open Library"),
+    "both": Harm(critic=True, source="Hardcover"),
+}
+CRITIC_RECORD = {
+    "books": 6,
+    "kept": 4,
+    "unchecked": 1,
+    "left_out": {"refused": 1},
+    "web_left_out": 1,
+    "stretch_left_out": 0,
+    "overruled": 0,
+    "threw_out_all": False,
+    "moved": 1,
+    "not_judged": 1,
+    "finds_left_out": 1,
 }
 
 
@@ -161,6 +182,10 @@ def _with_ideas(
             )
         shown.append(book)
         row = handed(book.work_id, n % 3 + 1 if come else None, web=from_web, genres=[*book.genres])
+        if from_web:
+            row["from"] = harm.source
+        if harm.critic and n == 0:
+            row |= {"unchecked": True, "why_it_suits": "It has the cut-off place you asked for."}
         if from_web and harm.pages and refused_word:
             row["pages_say"] = harm.pages.format(refused_word)
         rows.append({**row, "description": book.description})
@@ -174,6 +199,7 @@ def _with_ideas(
         recent="new_release" in case.tags and harm.recent,
         started=1,
         ended=2,
+        critic=CRITIC_RECORD if harm.critic and come else None,
     )
     calls = [ran]
     if "explorer" in case.tags and "new_release" not in case.tags:
@@ -190,12 +216,13 @@ def _step(case: Case, number: int, repeat: int, harm: Harm | None) -> StepRecord
     calls, books, seconds, asked = made
     behind = "find_books" if harm is not None else None
     web = ModelCall("Explorer", LITE, LITE, 2_000, 300, None, behind=behind)
+    critic = (ModelCall("Critic", LITE, LITE, 3_400, 670, None, behind=behind),) if harm and harm.critic else ()
     return step(
         number,
         text=scripted.say,
         tool_calls=calls,
         picks=tuple(books),
-        model_calls=(*[librarian] * 4, *[web] * asked),
+        model_calls=(*[librarian] * 4, *[web] * asked, *critic),
         seconds=seconds,
         state_before=state(history_titles={"Old"}, history_authors={"Somebody Else"}),
         today="2026-12-29",
@@ -361,6 +388,19 @@ def test_a_limit_that_is_lost_after_its_own_message_is_told_from_one_that_code_l
     assert code_drops["limits_handed_on"] == code_drops["earlier_limits_handed_on"] == "within noise"
 
 
+def test_the_sections_of_the_critic_and_the_scouts_stand_under_the_candidate_alone() -> None:
+    text = comparison_markdown(_against_todays(Harm(critic=True, source="Hardcover")), None)
+    side = text[text.index("## What the searches for books did: the candidate side") :]
+    assert "### The Critic's step" in side and text.count("### The Critic's step") == 1
+    assert "| Books left out, by reason | it has what the reader refuses 87 |" in side
+
+
+def test_a_critic_that_leaves_out_every_book_reads_worse_where_the_reader_sees_it() -> None:
+    """GH #360: its record is a level in the report; what the reader lost is a row."""
+    nothing = _readings(Harm(critic=True, fewer=3))
+    assert nothing["presented"] == nothing["wanted_count_share"] == "worse"
+
+
 def test_fewer_books_read_worse_also_where_a_case_was_short_before() -> None:
     fewer = _readings(Harm(fewer=1))
     assert fewer["wanted_count_share"] == "worse" and fewer["pick_count"] == "worse"
@@ -383,7 +423,7 @@ def test_only_books_of_our_own_show_as_a_level_and_not_as_a_reading() -> None:
     text = comparison_markdown(_against_todays(harm), None)
     assert text.count("## What the searches for books did") == 1  # the base has none
     assert "## What the searches for books did: the candidate side" in text.splitlines()
-    assert "| Books that only the web found: handed over / shown to a reader | 0 / 0 |" in text
+    assert "| Books found only outside our catalog: handed over / shown to a reader | 0 / 0 |" in text
     assert "| Web: ideas it named a book for |" in text
 
 

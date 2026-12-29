@@ -1402,3 +1402,13 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/360
 - **Notes**: No model has run with the new instruction; whether the Analyst's words are good is for the eval to measure. The
   credit line is a visual change of its own, for the owner to place.
+
+### 2026-12-29 - GH #360: the eval measures the Critic's step and the finding scouts
+- **Status**: In review (branch `feat/360-eval-critic-scouts`). Nothing is paid for; every run needs the owner's go-ahead.
+- **Description**: `CHAT_FINDING_SCOUTS` is a setting the eval knows; two configurations (`ideas-critic.toml`, the candidate
+  of the main comparison against `series-order.toml`, and `ideas-critic-scouts.toml`); the Critic's call charged at its
+  own size; sections "The Critic's step" and "The finding scouts" in the report; two report lines that misread mended;
+  eight cases tagged `critic_step` and `scouts` beside the unchanged `ideas` set (ADR-133).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/360
+- **Notes**: The plan, its prices ($14.84 for the main comparison, $7.87 for the scouts') and the marks the owner still
+  has to set are in key_facts.md, "Measuring the Critic's step and the finding scouts".

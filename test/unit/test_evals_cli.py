@@ -927,3 +927,54 @@ def test_run_with_a_case_file_of_the_wrong_shape_names_the_file(
 
     err = capsys.readouterr().err
     assert "CaseFileError: odd.toml: 'case' must be [[case]] tables" in err and "withheld" not in err
+
+
+def test_run_cases_may_name_several_tags_and_takes_each_case_once(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The scouts' comparison runs the cases for new books, the precise ones and its own, without retagging the cases
+    of the main comparison (that would change its case-set hash; GH #360)."""
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///t.db")
+    calls: list[list[Any]] = []
+    monkeypatch.setattr(suite, "run_suite", lambda cfg, cases, **k: calls.append(cases) or ["r"])
+
+    assert cli.main(_run_argv(files, "--cases", "chat,smoke,recommend")) == 0
+    assert [c.id for c in calls[0]] == ["chat-dark", "smoke-one"]  # in the order of the files, smoke-one once
+
+    assert cli.main(_run_argv(files, "--cases", "chat,no-such-tag")) == 1
+    assert "no-such-tag" in capsys.readouterr().err
+
+
+_SCOUTS_CONFIG = (
+    '[settings]\nCHAT_IDEAS = "on"\nANALYST_IDEAS_MODEL = "m"\nCHAT_CYCLE_CRITIC = "on"\nCRITIC_IDEAS_MODEL = "m"\n'
+    'CHAT_FINDING_SCOUTS = "on"\n'
+)
+
+
+def test_run_of_the_scouts_refuses_before_any_estimate_without_their_key_and_contact(
+    files: dict[str, Path], suite_probe: list[str], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("HARDCOVER_API_KEY", "key-value-4411")
+    monkeypatch.delenv("OPEN_LIBRARY_CONTACT", raising=False)
+    files["config"].write_text(CONFIG.format(max_usd=5.0) + _SCOUTS_CONFIG, encoding="utf-8")
+
+    assert cli.main(_run_argv(files)) == 1
+
+    out = capsys.readouterr()
+    assert suite_probe == [] and "Plan:" not in out.out and "Estimate:" not in out.out
+    assert "OPEN_LIBRARY_CONTACT is not set" in out.err and "HARDCOVER_API_KEY" not in out.err
+    assert "key-value-4411" not in out.err + out.out
+
+
+def test_run_of_the_scouts_with_their_key_and_contact_goes_on(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("HARDCOVER_API_KEY", "key-value-4411")
+    monkeypatch.setenv("OPEN_LIBRARY_CONTACT", "someone@example.invalid")
+    files["config"].write_text(CONFIG.format(max_usd=5.0) + _SCOUTS_CONFIG, encoding="utf-8")
+
+    call = _captured_run(files, monkeypatch)
+
+    assert call is not None
