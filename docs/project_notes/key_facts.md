@@ -54,6 +54,23 @@ This file tracks important project configuration, constants, and environment det
   - **2026-12-29 (GH #190):** `google-adk` 2.17.1 (was 2.14.1) and `anthropic` 2.25.0 as a base dependency, the
     ground for Claude models through ADK (`google.adk.models.anthropic_llm.AnthropicLlm`). No agent uses Claude
     yet. ADK 2.15+ needs watchdog 7, which is why Dagster went first (ADR-134).
+  - **Nested agent state is not isolated (checked 2026-12-29 in 2.17.1).** The 2.15.0 changelog line "isolate nested
+    AgentTool state" is scoped to the BigQuery analytics plugin. `tools/agent_tool.py` still forwards a nested run's
+    `state_delta` to the parent (now inside a `try/finally` that always closes the child runner), so the Analyst's
+    `output_key="targets"` and the Explorer's `output_key="discoveries"` reach the parent's state as before.
+  - **Sessions are deep-copied (from ADK 2.15.0, noted 2026-12-29).** `InMemorySessionService` deep-copies every
+    appended event and state delta (`_copy_event`, `append_event`, `_copy_state`). Every session we run is in memory
+    (`agents/runtime.py` ~56, `agents/backends/adk.py` ~25, and every nested AgentTool run), so each turn costs some
+    extra CPU and memory; not measured. ADK's opt-out is the work-in-progress feature flag
+    `IN_MEMORY_SESSION_SERVICE_LIGHT_COPY` (off by default). Watch instance memory after the deploy.
+  - **Private ADK couplings to re-check at every ADK upgrade** (both intact in 2.17.1, 2026-12-29):
+    `agents/services.py` ~290 `_raised_by_schema_check` reads the traceback for a frame named `validate_schema` in
+    `google.adk.utils._schema_utils` with a local `schema`; `agents/metering.py` ~67 reads
+    `callback_context._invocation_context`.
+  - **The wire is pinned** by `test/unit/test_gemini_wire_requests.py` (snapshot `test/data/chat/gemini_wire_requests.json`,
+    taken on ADK 2.14.1 and unchanged on 2.17.1): each agent's first request as ADK's real `Gemini` class hands it to
+    google-genai. On Cloud Run (`K_SERVICE` set) ADK 2.17.1 adds `+cloud_run` to the `user-agent` and
+    `x-goog-api-client` headers; the snapshot is taken without it.
 - **Protocols**: MCP (Data Access), A2A (Agent Mesh)
   - **Data Access Strategy**: Hybrid (Direct ORM for Flow 1 Ingest; Coarse-Grained MCP for Flow 2 Agents).
   - **Agent Mesh**: 4-Agent Specialist Model (Librarian, Analyst, Explorer, Critic).

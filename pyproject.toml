@@ -30,8 +30,9 @@ dependencies = [
     # The official Anthropic client, which ADK's AnthropicLlm uses. A base dependency, not ADK's `extensions` extra
     # (that one also brings LiteLLM and more). ADK asks only >=0.78, but it changes what it sends by the client's
     # major version (from 2 it leaves out the sampling settings the newer API refuses); the floor is the version
-    # this was tested with, so a resolve cannot fall back to 1.x behaviour.
-    "anthropic>=2.25",
+    # this was tested with, so a resolve cannot fall back to 1.x behaviour. The cap: ADK treats any major from 2 up as
+    # 2.x (models/anthropic_llm.py), so a 3.x break would otherwise arrive silently with the next lock upgrade.
+    "anthropic>=2.25,<3",
     "a2a-sdk>=0.3.22",
     # Testing
     "pytest>=9.0.2",

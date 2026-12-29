@@ -87,7 +87,7 @@ dev = [
 requires-dist = [
     { name = "a2a-sdk", specifier = ">=0.3.22" },
     { name = "alembic", specifier = ">=1.13" },
-    { name = "anthropic", specifier = ">=2.25" },
+    { name = "anthropic", specifier = ">=2.25,<3" },
     { name = "claude-agent-sdk", marker = "extra == 'claude'", specifier = ">=0.2.87" },
     { name = "dvc", specifier = ">=3.66.1" },
     { name = "fastapi", specifier = ">=0.115" },
