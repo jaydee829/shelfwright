@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import Session, joinedload
 
 from agentic_librarian.api import analysis_style
 from agentic_librarian.api.auth import AuthenticatedUser, get_current_user
@@ -69,7 +69,7 @@ def cloud_weights(scores: Sequence[float]) -> list[float]:
     return weights
 
 
-def signature_tropes(session, user_id: UUID) -> tuple[int, list[dict]]:
+def signature_tropes(session: Session, user_id: UUID) -> tuple[int, list[dict]]:
     """The reader's signature tropes, as the page shows them.
 
     Args:

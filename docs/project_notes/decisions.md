@@ -9533,3 +9533,58 @@ and ends before the call that could take it over its cap (25 cents unless `--cap
 - **Executed locally:** whole searches and a whole turn with scripted models, the trial's counts with made-up Critics, and 98
   deliberate faults: 63 before the review (60 caught at once; one has a test since, one had been tried against the wrong
   test file, one changes nothing) and 35 in what the review changed, all caught. **CI only:** the statements (`test_find_books_db.py`). No model, embedding or web request was made.
+
+### ADR-132: The Analysis page's signature tropes are the chat profile's trope ranking, on at least 3 of the reader's books or 5% of them, sized in the cloud by place (2026-12-29)
+
+Numbering: ADR-130 is the highest on main when written; 127 and 131 are held by open PRs.
+
+**Context:**
+- GH #257. The page showed the reader's ten most frequent tropes: every approved link, also those with no
+  justification, a re-read counted twice, ordered and sized by raw count. The chat (the reader profile, ADR-103, on
+  in production) ranks justified links on distinct books by how much more often a trope is on the reader's books
+  than on the catalog's, weighted by their ratings (`ranking.rank_items`). On the made-up readers of
+  `eval_base_20261229` the two top-10s shared a median of one trope; the page's top trope was one of the catalog's
+  20 broadest for 8 of 11 readers, and its count 2 to 5 times the tenth's (one big word and a row of small ones).
+- Distinctiveness alone is too thin: its top 10 had a median of 7 tropes on a single book.
+- The owner, 2026-12-29 ("257: yes to all"): signature means the most distinctive tropes on at least 3 of the
+  reader's books or 5% of them, whichever is more; the broad tropes are left alone (#377 cleans the vocabulary);
+  the page and the chat use the same ranking function, the page with the stricter minimum, and the chat's
+  minimum does not change without an eval run.
+
+**Decision:**
+- **One ranking.** `ranking.rank_tropes` (links of the reader's books, `_usable` names, `rank_items` against the
+  catalog) is what `build_profile` and the new `ranking.signature_tropes` both call. `reads.load_trope_inputs`
+  (history, justified approved links, the two catalog counts) is what `load_inputs` and the page both read with.
+  Unit tests fail if either side forks: the page's list must equal the profile's tropes cut at the minimum, and both
+  must pass through the shared function and loader.
+- **The minimum** is `max(3, ceil(5% of the reader's distinct books))` (`signature_min_books`): 3 up to 60 books,
+  10 for 189. At most 10 tropes. A reader with few books gets fewer words, never a fallback to count: two meanings
+  under one heading would be worse than a short list. With none, the page says that no trope is on N or more of
+  their books yet (and "No data yet." with no books). The profile's "thin" (under 15 books) is not used: the
+  minimum already rises and falls with the books.
+- **The response** keeps `top_tropes` as a list of `{name, count, weight}`: `count` is the reader's books with the
+  trope (a re-read once), `weight` the cloud size. A new field `signature_min_books` names the minimum. `Ranked.weight`
+  is optional in the client: the style cloud sends none and still orders and sizes by count.
+- **The size rule is by place, not by score:** 1 for the first, down in equal steps to 0.25 for the tenth; tied
+  scores share a size, and a short list keeps a full list's steps (three words are 1, 0.917, 0.833). From first to
+  tenth the score spans 1.5x for one made-up reader and 11x for another; in proportion to it, the 11x reader would
+  get the one-big-word cloud back, and a compressed scale (square root, logarithm) only narrows that spread while
+  keeping its arbitrariness, since the score's size depends on catalog smoothing and the ratings' scale. The order
+  is what the ranking asserts; the place carries it. The floor matches the smallest share the old cloud drew (a
+  fifth of the top count is about 0.2).
+- **The cloud** keeps the server's order when its words carry a weight; a word split from a "/" name takes the
+  larger weight and count of its duplicates, not their sum (two tropes that share a word may share books). The
+  accessible summary says "Most distinctive" and gives each leading word's books; each drawn word has its books
+  as hover text; a caption under the heading says what the words are and the minimum.
+- **Cost:** the page no longer loads `Work.tropes` (one statement less) and reads the profile's four (history,
+  links, catalog counts by name, catalog books with a trope): 6 statements a page load before, 9 after, counted on
+  the made-up readers. All run in the endpoint's one session; none is added per trope or per book.
+
+**Not changed:** genres, moods, formats, authors and narrators still count history rows (a re-read twice), and the
+style cloud still counts. The chat's minimum (2 books, single-book tropes last, 15 tropes).
+
+**Executed locally:** the unit tests of the ranking, the minimum, the shared function and loader, the response
+shape and the size rule; the cloud's, the layout's and the page's tests; the ranking against the made-up readers
+of `eval_base_20261229` (read-only), which matches the measuring of #257 (the 189-book reader's minimum is 10; the
+thriller reader's list leads with Rogue Agent, Badass Normal, Cat and Mouse, Spy Infiltration, Cabal of
+Conspirators). **CI only:** the endpoint against Postgres (`test_analysis_api.py`).

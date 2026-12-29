@@ -1041,6 +1041,13 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   `analyst_profile.md`. The command-line Claude backend ignores the switch.
 - **Code**: `reader_profile/ranking.py` (pure arithmetic; the thresholds are constants at its
   top), `reader_profile/reads.py` (the statements), `mcp.server.get_reader_profile` (the tool).
+- **The Analysis page ranks with it too** (ADR-132, GH #257). Its "signature tropes" are
+  `ranking.signature_tropes` over `reads.load_trope_inputs`, the same function (`rank_tropes`) and the same
+  rows as the profile's tropes, whether or not `CHAT_READER_PROFILE` is on. The page keeps only tropes on
+  at least 3 of the reader's books or 5% of them, whichever is more (`signature_min_books`), at most 10,
+  each with its book count and a cloud `weight` stepped by place (1 down to 0.25 at tenth,
+  `api/analysis.py` `cloud_weights`). The profile's own rule (two books, 15 tropes) is unchanged.
+  A change to the trope ranking moves both; one page load is 9 statements (6 before).
 - **A dislike** (ADR-117, GH #344) is decided in one place, `ranking.is_disliked`, and shown as
   `"disliked": true` on the entry. The prompt reads the mark and does no arithmetic. A new reader of
   the profile uses that function; it does not write the rule again.
