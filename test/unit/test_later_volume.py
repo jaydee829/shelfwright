@@ -99,6 +99,7 @@ def _call(
         patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}),
         patch.object(server, "_reader_texts", return_value=list(reader_texts)) as texts,
         patch.object(server, "_sibling_titles", return_value=list(siblings)) as sibling_titles,
+        patch.object(server, "series_names", return_value=[row.series for row in rows]),
     ):
         session = db.get_session.return_value.__enter__.return_value
         session.execute.side_effect = _title

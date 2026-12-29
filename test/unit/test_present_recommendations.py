@@ -321,11 +321,12 @@ def _days_ago(days: int) -> date:
 _ASKED = ["Can I have Book again? I loved it."]  # the reader wrote the catalog title, "Book"
 
 
-def _present(picks, completions, *, block=None, reader_texts=(), siblings=()):
+def _present(picks, completions, *, block=None, reader_texts=(), siblings=(), title="Book", series=()):
     """Run present_recommendations against a mocked session; returns (result, mocks).
 
     `completions` is what the batch history query finds: {work_id: date_completed}.
-    `reader_texts` is what the reader wrote in the conversation (`_reader_texts`)."""
+    `reader_texts` is what the reader wrote in the conversation (`_reader_texts`).
+    `title` is the catalog's title of every pick, `series` the names of the series it is in."""
 
     def _record(_session, **kw):
         row = SimpleNamespace(
@@ -351,9 +352,10 @@ def _present(picks, completions, *, block=None, reader_texts=(), siblings=()):
         patch.object(server.pitches, "rec_item", return_value={"authors": ["An Author"], "state": "none"}) as rec_item,
         patch.object(server, "_reader_texts", return_value=list(reader_texts)) as texts,
         patch.object(server, "_sibling_titles", return_value=list(siblings)) as sibling_titles,
+        patch.object(server, "series_names", return_value=list(series)) as series_names,
     ):
         session = db.get_session.return_value.__enter__.return_value
-        session.execute.return_value.scalar_one_or_none.return_value = "Book"
+        session.execute.return_value.scalar_one_or_none.return_value = title
         out = server.present_recommendations(picks)
     mocks = SimpleNamespace(
         latest=latest,
@@ -363,6 +365,7 @@ def _present(picks, completions, *, block=None, reader_texts=(), siblings=()):
         rec_item=rec_item,
         texts=texts,
         siblings=sibling_titles,
+        series=series_names,
     )
     return out, mocks
 
@@ -726,6 +729,24 @@ def test_sibling_titles_are_not_looked_up_unless_a_pick_needs_the_check():
     work = uuid4()
     _out, mocks = _present([_book(work, reader_asked=True)], {}, block="dismissed")
     mocks.siblings.assert_not_called()
+    mocks.series.assert_not_called()
+
+
+@pytest.mark.parametrize("wrote", ["More Mistborn, please", "Can I have Mistborn: The Final Empire again?"])
+def test_a_series_name_in_front_of_a_colon_does_not_name_a_book_whose_title_is_bare(wrote):
+    """The title used to say "(Mistborn, #1)" itself; the catalog's links now say it (ADR-129)."""
+    work, title = uuid4(), "Mistborn: The Final Empire"
+    out, mocks = _present(
+        [_book(work, reader_asked=True, title=title)],
+        {work: _days_ago(_RECENT)},
+        reader_texts=[wrote],
+        title=title,
+        series=["The Mistborn Saga", "The Cosmere"],
+    )
+    named = "Final Empire" in wrote
+    assert [r["reason"] for r in out["refused"]] == ([] if named else ["already_read"])
+    assert len(_recorded(mocks.record_pitch)) == (1 if named else 0)
+    assert mocks.series.call_args.args[1] == work
 
 
 def test_sibling_titles_query_is_other_works_sharing_an_author_with_the_pick():

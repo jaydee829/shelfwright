@@ -296,9 +296,15 @@ def _title_variants(form: str) -> set[str]:
     return {without}
 
 
-def _numbered_series_name(title: str, head: str) -> bool:
-    """Whether `head` (the part before a colon) is the series name in the title's own
-    numbered series parenthetical: "Mistborn" in "Mistborn: The Final Empire (Mistborn, #1)"."""
+def _is_series_name(title: str, head: str, series_keys: set[str]) -> bool:
+    """Whether `head` (the part before a colon) is a series the book is in and not its title: "Mistborn" in
+    "Mistborn: The Final Empire". The series are given (`series_keys`, a trailing "saga" and the like aside);
+    a title that still carries its own numbered series parenthetical also says it, "(Mistborn, #1)"."""
+    # Imported here: `series.names` reads titles with this module.
+    from agentic_librarian.series.names import series_key, without_kind_word
+
+    if without_kind_word(series_key(head)) in series_keys:
+        return True
     folded_head = fold_title(head)
     for content in _BRACKETS.findall(title):
         if re.search(r"\d", content) and fold_title(_VOLUME_NUMBER.sub(" ", content)) == folded_head:
@@ -306,12 +312,12 @@ def _numbered_series_name(title: str, head: str) -> bool:
     return False
 
 
-def _named_forms(catalog: str, sibling_titles: set[str], sibling_heads: set[str]) -> set[str]:
+def _named_forms(catalog: str, sibling_titles: set[str], sibling_heads: set[str], series_keys: set[str]) -> set[str]:
     """The folded strings that name the work titled `catalog`: the title in full and without
     trailing series parentheticals, and the part before its first colon when what follows is
     a generic subtitle ("Project Hail Mary: A Novel") or when that part is neither another
-    same-author work's title (`sibling_titles`, folded) nor the series name of a numbered
-    volume. A head that is also the part before a sibling's colon is the series and does not
+    same-author work's title (`sibling_titles`, folded) nor the name of a series the book is
+    in (`_is_series_name`). A head that is also the part before a sibling's colon is the series and does not
     count ("Cradle" in "Cradle: Volume 2" beside "Cradle: Volume 1"), unless this title's own
     subtitle is plain-generic ("Project Hail Mary: A Novel" beside "...: The Graphic Novel")."""
     full = _compat(catalog)
@@ -328,7 +334,7 @@ def _named_forms(catalog: str, sibling_titles: set[str], sibling_heads: set[str]
         # is plain-generic ("a novel"): editions such as "X: The Graphic Novel" share it too.
         if folded_head in sibling_heads and (not generic or _VOLUME_SUBTITLE.match(folded_tail)):
             continue
-        if generic or (folded_head not in sibling_titles and not _numbered_series_name(full, head)):
+        if generic or (folded_head not in sibling_titles and not _is_series_name(full, head, series_keys)):
             heads.append(head)
     return {variant for form in (*raw, *heads) for variant in _title_variants(form)}
 
@@ -338,7 +344,9 @@ def _positions(tokens: list[str], needle: list[str]) -> list[int]:
     return [i for i in range(len(tokens) - width + 1) if tokens[i : i + width] == needle]
 
 
-def names_title(texts: Iterable[object], catalog: object, siblings: Iterable[object] = ()) -> bool:
+def names_title(
+    texts: Iterable[object], catalog: object, siblings: Iterable[object] = (), series: Iterable[str] = ()
+) -> bool:
     """Whether any of `texts` (what the reader wrote) names the book titled `catalog`.
 
     The title, in one of its `_named_forms`, must appear as whole words in the folded text,
@@ -352,16 +360,21 @@ def names_title(texts: Iterable[object], catalog: object, siblings: Iterable[obj
         texts: The reader's messages. Non-strings are skipped.
         catalog: The work's title in the catalog.
         siblings: Titles of other catalog works that share an author with this one.
+        series: The names of the series this work is in (`series.stored_title.series_names`), so that
+            "Mistborn" does not name "Mistborn: The Final Empire", whose title no longer says that it is one.
 
     Returns:
         False for a title that folds to nothing or is over-long.
     """
+    from agentic_librarian.series.names import series_key, without_kind_word
+
     if not isinstance(catalog, str) or len(catalog) > MAX_TITLE_CHARS:
         return False
     sibling_list = [t for t in siblings if isinstance(t, str) and len(t) <= MAX_TITLE_CHARS]
     sibling_forms = {fold_title(f) for t in sibling_list for f in (t, *_without_brackets(_compat(t)))} - {""}
     sibling_heads = {fold_title(t.split(":", 1)[0]) for t in sibling_list if ":" in t} - {""}
-    forms = [form.split() for form in _named_forms(catalog, sibling_forms, sibling_heads)]
+    series_keys = {without_kind_word(series_key(name)) for name in series} - {""}
+    forms = [form.split() for form in _named_forms(catalog, sibling_forms, sibling_heads, series_keys)]
     longer = [form.split() for form in sibling_forms]
     for text in texts:
         if not isinstance(text, str):

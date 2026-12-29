@@ -61,6 +61,7 @@ from agentic_librarian.scouts.trope_manager import TropeManager
 from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
 from agentic_librarian.series import compare as series_compare
 from agentic_librarian.series import names as series_names
+from agentic_librarian.series import service as series_service
 from agentic_librarian.style_vocab import settings as style_settings
 from agentic_librarian.toread import service as toread
 
@@ -94,7 +95,9 @@ def _normalized_col(col):
 #   or one of them, in full, is the other without its trailing Goodreads-style series label
 #   (`title_match.without_series_label`): "Fourth Wing" is "Fourth Wing (The Empyrean, #1)".
 #   One side always counts in full, so two titles that only share what is in front of their
-#   labels are different books.
+#   labels are different books. A stored title no longer has the label its series links carry
+#   (ADR-129), so there the links stand in for it: "Omnibus (Series, #4-6)" is not the stored
+#   "Omnibus" that is linked to Series as 1-3 (`_without_other_volumes`).
 #   Or one of them, in full and carrying no such label itself, is the other without its
 #   trailing kind-of-book label (`_without_kind_label`): "First Lie Wins" is "First Lie Wins: A
 #   Novel". The label is the WHOLE of what follows the title's last colon or spaced dash, and
@@ -119,7 +122,9 @@ def _normalized_col(col):
 # author's (id, name), folded here in Python; then (work id, title, name) for the works of the
 # authors whose name matched, where the title rule is applied, again in Python. No title or
 # name is compared in SQL, so nothing the rule accepts is narrowed out. The folds are the ones
-# the scouts and the Librarian's tools already use; no further spelling rule exists.
+# the scouts and the Librarian's tools already use; no further spelling rule exists. A title
+# asked for WITH a series label that finds a work stored without one costs two more: whether
+# the series tables exist, and the links of the works found.
 #
 # RESIDUALS:
 # - Every lookup reads (id, name) of the whole `authors` table (709 rows in prod, 2026-12-23).
@@ -369,10 +374,12 @@ class WorkMatch(NamedTuple):
         work_id: The work.
         spelled_as_asked: Its title and one of its credits equal the title and author asked
             for, ignoring case and whitespace only: the match the lookup made before #285.
+        by_asked_label: The title asked for carries a series label and the work's does not.
     """
 
     work_id: UUID
     spelled_as_asked: bool
+    by_asked_label: bool = False
 
 
 def matching_works(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> list[WorkMatch]:
@@ -396,6 +403,7 @@ def matching_works(rows: Iterable[tuple[UUID, str, str]], title: str, author: st
     wanted_title, wanted_author = _title_keys(title), _author_key(author)
     asked_title, asked_author = _normalize(title), _normalize(author)
     ranks: dict[UUID, tuple[bool, bool, bool]] = {}
+    bare: set[UUID] = set()
     for work_id, work_title, name in rows:
         keys = _title_keys(work_title)
         if _author_key(name) != wanted_author or not _same_title(keys, wanted_title):
@@ -403,8 +411,10 @@ def matching_works(rows: Iterable[tuple[UUID, str, str]], title: str, author: st
         other_author = _normalize(name) != asked_author
         rank = (other_author or _normalize(work_title) != asked_title, other_author, keys.full != wanted_title.full)
         ranks[work_id] = min(rank, ranks.get(work_id, rank))
+        if wanted_title.unlabelled is not None and keys.unlabelled is None:
+            bare.add(work_id)
     ordered = sorted(ranks, key=lambda work_id: (ranks[work_id], str(work_id)))
-    return [WorkMatch(work_id, spelled_as_asked=not ranks[work_id][0]) for work_id in ordered]
+    return [WorkMatch(work_id, not ranks[work_id][0], by_asked_label=work_id in bare) for work_id in ordered]
 
 
 def matching_work_ids(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> list[UUID]:
@@ -417,10 +427,26 @@ def matching_work_id(rows: Iterable[tuple[UUID, str, str]], title: str, author: 
     return next(iter(matching_work_ids(rows, title, author)), None)
 
 
+def _without_other_volumes(session: Session, title: str, matches: list[WorkMatch]) -> list[WorkMatch]:
+    """`matches` less those that are another volume than the label of `title` says, by their series links
+    (`series.display.label_says_another_volume`). A work whose own title carries a label was compared by it."""
+    in_doubt = [match.work_id for match in matches if match.by_asked_label]
+    # An eval template can be from before the series tables.
+    if not in_doubt or not series_service.tables_exist(session):
+        return matches
+    # Imported here: it imports title_match, which imports this module.
+    from agentic_librarian.series.display import label_says_another_volume, read_links
+
+    links = read_links(session, in_doubt)
+    others = {work_id for work_id in in_doubt if label_says_another_volume(title, links[work_id])}
+    return [match for match in matches if match.work_id not in others]
+
+
 def find_work_matches(session: Session, title: str, author: str, *, role: str | None = None) -> list[WorkMatch]:
     """The catalog works that are `title` by `author`, best first; usually one.
 
-    Two queries (see above); one when no author's name matches, none for a blank author.
+    Two queries (see above); one when no author's name matches, none for a blank author; four
+    for a title with a series label that matches a work stored without one.
 
     Args:
         session: An open session.
@@ -436,7 +462,26 @@ def find_work_matches(session: Session, title: str, author: str, *, role: str | 
     ]
     if not author_ids:
         return []
-    return matching_works(session.execute(works_by_authors_select(author_ids, role)).all(), title, author)
+    matches = matching_works(session.execute(works_by_authors_select(author_ids, role)).all(), title, author)
+    return _without_other_volumes(session, title, matches)
+
+
+def other_works_titled(session: Session, work_id: UUID, title: str) -> list[UUID]:
+    """The other works that `title` would make one book with `work_id` to the lookup: they share a contributor by
+    the author rule, in any role, and their stored title and `title` are one title by the title rule. Their
+    series links are not asked: two titles that only the links tell apart must not both be stored."""
+    credited = session.execute(
+        select(Author.name)
+        .join(WorkContributor, WorkContributor.author_id == Author.id)
+        .where(WorkContributor.work_id == work_id)
+    ).scalars()
+    wanted, keys = _title_keys(title), {_author_key(name) for name in credited}
+    author_ids = [author_id for author_id, name in session.execute(author_names_select()) if _author_key(name) in keys]
+    if not author_ids:
+        return []
+    rows = session.execute(works_by_authors_select(author_ids)).all()
+    found = {other for other, other_title, _name in rows if _same_title(_title_keys(other_title), wanted)}
+    return sorted(found - {work_id}, key=str)
 
 
 def find_existing_works(session: Session, title: str, author: str, *, role: str | None = None) -> list[UUID]:
