@@ -412,6 +412,24 @@ def test_a_later_volume_gives_way_to_the_readers_next_one(catalog) -> None:
     assert theirs.good == () and theirs.left_out == {"later_volume": 3}
 
 
+def test_the_next_volume_of_one_bare_title_is_no_copy_of_the_first(catalog) -> None:
+    """GH #378: volume 1 is stored bare and linked (ADR-129), volume 2 keeps its label because the short title is taken.
+    A true second copy is still one book. One statement more, for the links of the bare titles, and only then."""
+    _fill(catalog)
+    catalog.book("Hollow Tide", [HEIST, CREW], series=("Marrow Coast", 1), read=[(ME, date(2026, 1, 1), 5)])
+    catalog.book("Hollow Tide (Marrow Coast, #2)", [HEIST, CREW], series=("Marrow Coast", 2))
+    catalog.book("Old Vault", [HEIST], series=("Vaults", 1), read=[(ME, date(2026, 1, 1), 5)])
+    catalog.book("Old Vault (Vaults, #1)", [HEIST, CREW])
+    names.for_turn()
+
+    with catalog.statements() as seen:
+        result = _first(catalog)
+
+    assert titles(result.good) == ["Hollow Tide (Marrow Coast, #2)"]
+    assert result.re_reads == () and result.nearest == ()
+    assert len(seen) == 12 and all(statement.lstrip().startswith(("SELECT", "WITH")) for statement in seen)
+
+
 # --- a book the web found ------------------------------------------------------------------------------------------------------
 
 

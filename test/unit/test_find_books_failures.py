@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import threading
 import time
+import tomllib
 from datetime import date
+from pathlib import Path
 
 import pytest
 
@@ -230,9 +232,52 @@ def test_a_book_that_comes_too_late_is_not_stored(look) -> None:
     assert "New Garden" in world.looked_up and "New Garden" not in world.stored
 
 
+class _Clock:
+    """The clock of `TimeLeft` alone, which a made-up source moves on: the real limits, without waiting for them."""
+
+    def __init__(self) -> None:
+        self.ahead = 0.0
+
+    def monotonic(self) -> float:
+        return time.monotonic() + self.ahead
+
+
+def test_an_idea_whose_first_look_up_fails_slowly_still_gets_its_second(look, monkeypatch, lines) -> None:
+    """The first look (#347): a new book took 5 s to look up, 7.2 at most, and an idea had 7 s for all of its look-ups,
+    so a first find that fell left no time for the second. 17 of 18 ideas had a find, 13 kept one."""
+    clock = _Clock()
+    monkeypatch.setattr(background, "time", clock)
+    takes = {"Nowhere": 6.0, "New Garden": 5.0}
+
+    def sources_take_their_time(what: str, detail: str) -> None:
+        if what == "sources" and detail in takes:
+            clock.ahead += takes[detail]
+
+    world = _world(web={"garden memoir": [web_book("Nowhere"), web_book("New Garden")]}, before=sources_take_their_time)
+
+    answer = look(world)
+
+    assert world.looked_up == ["Nowhere", "New Garden"] and world.stored == ["New Garden"]
+    assert "New Garden" in titles(answer["books"])
+    (record,) = lines()
+    assert [each["came_to"] for each in record["ideas"][2]["look_ups"]] == ["not_found", "new"]
+    assert "look_up_3" not in record["late"]
+
+
 def test_the_shares_add_up_to_the_whole() -> None:
-    assert LIMITS.prepare + LIMITS.analyst + LIMITS.web + LIMITS.look_up == LIMITS.whole
+    per_idea = max(LIMITS.web, LIMITS.scouts) + LIMITS.look_up
+    assert LIMITS.prepare + LIMITS.analyst + max(LIMITS.catalog, per_idea) == LIMITS.whole == 30
     assert LIMITS.whole < LIMITS.turn < MAX_CALLS * LIMITS.whole
+    # A second search after a first that used all of its time still has as long as one idea's look-ups.
+    assert LIMITS.turn - LIMITS.whole == LIMITS.look_up == 12 and LIMITS.turn == 42
+
+
+def test_the_evals_turn_outlasts_the_searches_of_a_turn() -> None:
+    """A turn cut off by the eval would be measured as a failure of the search, not of its time."""
+    configs = Path(__file__).parents[2] / "evals" / "configs"
+    timeouts = {path.name: tomllib.loads(path.read_text())["turn_timeout_seconds"] for path in configs.glob("*.toml")}
+    longest_searches = LIMITS.turn + MAX_CALLS * LIMITS.critic
+    assert timeouts and all(seconds > longest_searches for seconds in timeouts.values()), timeouts
 
 
 def test_no_part_runs_past_the_whole_however_long_its_own_share(look) -> None:
