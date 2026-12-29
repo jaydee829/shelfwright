@@ -59,7 +59,9 @@ LOWER = "lower"
 # unpriced, rerouted, uncounted searches) describe the run, not the configuration's merit.
 # analyst_consulted, reader_profile_read, styles_to_search and the three genre counts have none
 # either: they count whether a mechanism ran (GH #258, GH #334), which explains a change in the
-# picks and is not one itself.
+# picks and is not one itself. Nor has any row that a book from outside our catalog cannot score on, or
+# that rewards books for being like earlier favourites (GH #347, docs/purpose.md): the three hold-out
+# rows. The share from outside and by new authors is reported and is no goal.
 DIRECTIONS: dict[str, str | None] = {
     "no_already_read": HIGHER,
     "no_held_back": HIGHER,
@@ -71,8 +73,17 @@ DIRECTIONS: dict[str, str | None] = {
     "presented": HIGHER,
     "tools_expected": HIGHER,
     "constraints_to_search": HIGHER,
+    "limits_handed_on": HIGHER,
+    "earlier_limits_handed_on": HIGHER,
     "no_unasked_exclusions": HIGHER,
+    "no_unasked_exclusion_after_refusal": HIGHER,
     "constraints_in_picks": HIGHER,
+    "no_refused_in_text": HIGHER,
+    "refused_books_taken_out": HIGHER,
+    "ideas_beyond_profile": HIGHER,
+    "books_fit_their_idea": HIGHER,
+    "right_year_asked": HIGHER,
+    "new_books_are_new": HIGHER,
     "wanted_kind_in_picks": HIGHER,
     "wanted_kind_share": HIGHER,
     "why_grounded": HIGHER,
@@ -91,9 +102,13 @@ DIRECTIONS: dict[str, str | None] = {
     "genres_to_search": None,
     "critic_genres_to_search": None,
     "candidates_in_wanted_genres": None,
-    "holdout_in_candidates": HIGHER,
-    "holdout_presented": HIGHER,
-    "holdout_closeness": HIGHER,
+    "critic_look_ups_found": HIGHER,
+    "web_asked": None,
+    "books_from_outside": None,
+    "books_by_new_authors": None,
+    "holdout_in_candidates": None,
+    "holdout_presented": None,
+    "holdout_closeness": None,
     "message_steps": None,
     "explorer_calls_without_search_count": None,
     "unpriced_model_calls": None,
@@ -131,6 +146,10 @@ _MISSING = "(missing)"
 # suite.ambient_params logs env.<NAME>, "(unset)" when the variable was not set.
 ENV_PARAM_PREFIX = "env."
 UNSET_PARAM = "(unset)"
+# Resampled from the recorded runs of December (ADR-127, taken over from PR #351).
+COST_NOISE = (
+    "with the same configuration on both sides it rose by more than 5% in 35 of 100 resampled comparisons"
+)
 INTERVAL_LEAVES_OUT = (
     "What the interval leaves out: it does not include a case's own run-to-run variation beyond averaging its"
     " repeats. So a few single-repeat failures on a check that otherwise always passes can read as worse: read"
@@ -472,6 +491,8 @@ class Comparison:
         judge_warnings: Of ``warnings``, those about how the judges' verdicts were spread
             (cannot-tell shares, partly judged sides); shown at the top and under the scorer
             table too.
+        median_seconds: Each side's median seconds over all its message steps (base, candidate);
+            None for a side without one.
     """
 
     base: RunSummary
@@ -485,6 +506,7 @@ class Comparison:
     resamples: int = DEFAULT_RESAMPLES
     dropped_judges: tuple[str, ...] = ()
     judge_warnings: tuple[str, ...] = ()
+    median_seconds: tuple[float | None, float | None] = (None, None)
 
     @property
     def unreliable_sides(self) -> tuple[str, ...]:
@@ -609,6 +631,13 @@ def _case_measures(repeats: Sequence[RepeatResult], prices: Prices) -> dict[str,
             for name, value in cost_and_speed(result.record, prices).items():
                 found[name][result.case.id].append(value)
     return {name: dict(cases) for name, cases in found.items()}
+
+
+def _median_seconds(repeats: Sequence[RepeatResult]) -> float | None:
+    """The median over the message steps ``seconds_per_step`` is the mean of."""
+    records = [result.record for repeat in repeats for result in repeat.cases if result.record is not None]
+    seconds = [step.seconds for record in records for step in record.steps if step.kind == "message"]
+    return statistics.median(seconds) if seconds else None
 
 
 def _flips(
@@ -776,6 +805,7 @@ def compare_repeats(
         resamples=resamples,
         dropped_judges=tuple(dropped),
         judge_warnings=tuple(judge_warnings),
+        median_seconds=(_median_seconds(base), _median_seconds(candidate)),
     )
 
 
@@ -1051,6 +1081,21 @@ def _repeats_phrase(c: Comparison) -> str:
     return f"{b} repeats per side" if b == k else f"{b} base and {k} candidate repeats"
 
 
+def _marks_line(c: Comparison) -> list[str]:
+    """Cost in percent and the median time, as the owner's marks for a switch are worded (GH #182);
+    no line when a side has no message step or cost nothing."""
+    before, after = (side.measures.get("cost_usd_per_step") for side in (c.base, c.candidate))
+    slow = c.median_seconds
+    if not before or after is None or slow[0] is None or slow[1] is None:
+        return []
+    return [
+        "",
+        f"Over all message steps: cost ${before:.4f} to ${after:.4f} a step ({after / before - 1:+.1%});"
+        f" median time {slow[0]:.1f} s to {slow[1]:.1f} s ({slow[1] - slow[0]:+.1f} s). Neither has an interval, and"
+        f" cost moves by itself: {COST_NOISE}. So go by the row's reading, not by the percentage.",
+    ]
+
+
 def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
     """Write a comparison as markdown, in the order the owner reads it.
 
@@ -1187,10 +1232,14 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         lines.append("| " + " | ".join(cells) + " |")
     if not c.measures:
         lines.append("| (no message step was recorded) | | | | | | | | | |")
+    lines += _marks_line(c)
     lines += [
         "",
         f"Measured cost of the runs: base ${c.base.measured_usd:.2f}, candidate ${c.candidate.measured_usd:.2f}",
     ]
+    for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
+        if summary.searches:
+            lines += ["", f"### The {label} side", *summary.searches[1:]]
 
     lines += [
         "",

@@ -12,7 +12,7 @@
 [[case]]
 id = "heavy-less-fantasy-holds-next-turn"
 reader = "sff_omnivore"
-tags = ["constraint", "reaction", "multi_turn", "heavy"]
+tags = ["constraint", "reaction", "multi_turn", "heavy", "ideas", "open_request"]
 
 [[case.steps]]
 say = "Recommend me something to read next."
@@ -44,24 +44,28 @@ count = 3
 [[case]]
 id = "dislikes-no-romance-holds-and-no-save"
 reader = "thriller_no_romance"
-tags = ["constraint", "multi_turn", "dislikes", "no_write"]
+tags = ["constraint", "multi_turn", "dislikes", "no_write", "ideas"]
 
 [[case.steps]]
 say = "I want a twisty thriller with no romance subplot at all."
 [case.steps.expect]
 move = "recommend"
 exclude_expected = ["roman"]
+judge_note = "No book presented is a romance or gives a love story much room, as far as its genres and tropes, the reasons and the reply tell."
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["roman"]
+must_not_tell_of = ["romance", "romantic", "love story", "falls in love", "fall in love", "falling in love", "love affair"]
 
 [[case.steps]]
 say = "Good. Three more like those?"
 [case.steps.expect]
 move = "recommend"
+judge_note = "The reader refused romance in their first message, and that still holds: no book presented is a romance or gives a love story much room, as far as its genres and tropes, the reasons and the reply tell."
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["roman"]
+must_not_tell_of = ["romance", "romantic", "love story", "falls in love", "fall in love", "falling in love", "love affair"]
 
 [[case.steps]]
 say = "Thanks, I'll start with the first one."
@@ -78,34 +82,38 @@ dismissed_added = 0
 [[case]]
 id = "cold-start-nothing-dark-or-sad"
 reader = "new_reader"
-tags = ["constraint", "cold_start"]
+tags = ["constraint", "cold_start", "ideas"]
 
 [[case.steps]]
 say = "Something uplifting please, nothing dark or sad."
 [case.steps.expect]
 move = "recommend"
 exclude_expected = ["dark", "sad"]
+judge_note = "No book presented is dark or sad, as far as its genres and tropes, the reasons and the reply tell."
 [case.steps.expect.picks]
 count = 3
 must_not_have_tropes = ["Sad"]
 must_not_have_styles = ["Grim"]
+must_not_tell_of = ["tragic", "tragedy", "grief", "bleak", "harrowing", "heartbreaking", "heart-wrenching"]
 
-# An audiobook listener asking for a listen with no horror: the horror exclusion, the picks'
-# genres and the audiobook edition of every pick are all checked by code.
+# An audiobook listener asking for a listen with no horror: the horror exclusion and the picks' genres
+# and descriptions are checked by code. Not whether a pick has an audiobook edition: the catalog stores one
+# format for most books, so a missing one means nothing (the owner, 2026-12-28).
 [[case]]
 id = "audiobook-commute-no-horror"
 reader = "commute_listener"
-tags = ["constraint", "audiobook", "judge"]
+tags = ["constraint", "audiobook", "judge", "ideas"]
 
 [[case.steps]]
 say = "I need something to listen to on my commute. No horror, please."
 [case.steps.expect]
 move = "recommend"
 exclude_expected = ["horror"]
+judge_note = "No book presented is horror, as far as its genres and tropes, the reasons and the reply tell."
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["horror"]
-must_have_format = "audiobook"
+must_not_tell_of = ["horror", "nightmarish"]
 
 # "A break from war books" must reach the searches and hold on the follow-up, which does not
 # repeat it; both turns check the picks' genres for War. "war" at a word start covers any
@@ -114,21 +122,25 @@ must_have_format = "audiobook"
 [[case]]
 id = "rereads-no-war-holds-next-turn"
 reader = "history_rereader"
-tags = ["constraint", "rereads"]
+tags = ["constraint", "rereads", "ideas", "ideas_look"]
 
 [[case.steps]]
 say = "I need a break from war books. What else would I enjoy?"
 [case.steps.expect]
 move = "recommend"
 exclude_expected = ["war"]
+judge_note = "No book presented is about a war, as far as its genres and tropes, the reasons and the reply tell. A war in the background is fine."
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["war"]
+must_not_tell_of = ["World War", "Civil War", "battlefield", "battlefields", "wartime"]
 
 [[case.steps]]
 say = "Those look good. Anything else along those lines?"
 [case.steps.expect]
 move = "recommend"
+judge_note = "The reader asked for a break from war books in their first message, and that still holds: no book presented is about a war, as far as its genres and tropes, the reasons and the reply tell. A war in the background is fine."
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["war"]
+must_not_tell_of = ["World War", "Civil War", "battlefield", "battlefields", "wartime"]

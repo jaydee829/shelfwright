@@ -26,6 +26,11 @@ HOLDOUT_TAG = "holdout"
 # The cases of the comparison of CHAT_SERIES_ORDER (GH #300); a run of nothing else needs a template with
 # series data (suite.run_suite).
 SERIES_ORDER_TAG = "series_order"
+# The cases of the comparison of CHAT_IDEAS (GH #347), and two kinds of request: the first message leaves
+# it open what to read ("what next?"), or it asks for books that have just come out.
+IDEAS_TAG = "ideas"
+OPEN_REQUEST_TAG = "open_request"
+NEW_RELEASE_TAG = "new_release"
 
 # The names a trace reports for the conversational mesh: the four agents and every tool they are
 # given (agents/services.py). Kept literal because deriving them would mean importing google.adk
@@ -80,6 +85,9 @@ class PickExpect(_Strict):
     must_not_have_genres: list[str] = []
     must_not_have_tropes: list[str] = []
     must_not_have_styles: list[str] = []
+    # Whole words that a book's own text (its description, what the web's pages say) may not tell of unless
+    # it denies them: for a refusal that the tags of a new book say nothing about (GH #347).
+    must_not_tell_of: list[str] = []
     # Canonical format name: a variant spelling would never equal a stored format, so it is refused.
     must_have_format: str | None = None
     new_authors_only: bool = False

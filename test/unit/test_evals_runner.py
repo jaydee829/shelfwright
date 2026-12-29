@@ -187,6 +187,7 @@ def app(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
     monkeypatch.setattr(runner, "clone_reader", fake.clone_reader)
     monkeypatch.setattr(runner, "reader_state", fake.reader_state)
     monkeypatch.setattr(runner, "picks_for_turn", fake.picks_for_turn)
+    monkeypatch.setattr(runner, "_profile_tropes", lambda user_id: ("Found Family",))
     monkeypatch.setattr(transcript, "get_or_create_active_conversation", fake.get_or_create_active_conversation)
     monkeypatch.setattr(transcript, "thread_note", lambda conversation_id, today: "")
     monkeypatch.setattr(transcript, "append_message", fake.append_message)
@@ -212,6 +213,14 @@ def _run(app: FakeApp, case: Case) -> CaseRecord:
         today=TODAY,
         open_conversation=app.open_conversation,
     )
+
+
+def _own_source(**settings: str) -> dict[str, str]:
+    """The environment of a new Python process that imports the ``src`` beside this test, and the test package.
+    pytest's own path setting does not reach one: in a git worktree it would import the source of the checkout
+    the venv was installed from."""
+    root = Path(__file__).resolve().parents[2]
+    return {**os.environ, **settings, "PYTHONPATH": os.pathsep.join([str(root / "src"), str(root)])}
 
 
 # --- run_case ---------------------------------------------------------------------------------
@@ -593,9 +602,9 @@ def test_a_trace_that_raises_on_read_is_unreadable(
     assert step.error_kind == TRACE_UNREADABLE and step.reply == "reply 1"
 
 
-def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps(tmp_path: Path) -> None:
-    """The premise of measured cost, without a model: real tracing setup, real opener and mesh,
-    real ADK runner and AgentTool, fake models (test/data/evals/adk_trace_probe.py)."""
+def _probe(tmp_path: Path, **settings: str) -> dict[str, Any]:
+    """One message step through the real tracing setup, the real opener and mesh and the real ADK runner, with fake
+    models, in a process of its own (test/data/evals/adk_trace_probe.py)."""
     import json
 
     probe = Path(__file__).resolve().parents[1] / "data" / "evals" / "adk_trace_probe.py"
@@ -606,10 +615,46 @@ def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps
         # Measured 56-105 s on the dev host (most of it importing the app and MLflow's store
         # set-up, and it varies with load); three times the slowest, rounded up.
         timeout=360,
-        env={**os.environ, "MLFLOW_DISABLE_AGENT_HINT": "1"},
+        env=_own_source(MLFLOW_DISABLE_AGENT_HINT="1", **settings),
     )
     assert done.returncode == 0, done.stdout[-3000:] + done.stderr[-3000:]
-    result = json.loads(done.stdout.strip().splitlines()[-1])
+    return json.loads(done.stdout.strip().splitlines()[-1])
+
+
+def test_a_search_for_books_reaches_the_case_with_its_record_its_helpers_and_what_they_cost(tmp_path: Path) -> None:
+    """``find_books`` asks its helpers outside the framework. The calls, their answers and the search's own record have to
+    be found under the tool's span of a trace that is still open: only real spans can show that."""
+    result = _probe(tmp_path, CHAT_IDEAS="on")
+
+    (step,) = CaseRecord.from_dict(result["record"]).steps
+    assert step.error is None and step.reply == "fake-librarian answers"
+    (search,) = step.tool_calls
+    assert (search.agent, search.name, search.args["avoid"]) == ("Librarian", "find_books", ["romance"])
+    assert [book["title"] for book in search.result["books"]] == ["Vault", "Walls"]
+    # The record in counts and seconds, from the span.
+    assert [idea["web_named"] for idea in search.did["ideas"]] == [0, 1, 0]
+    assert search.did["books"]["from_web_alone"] == 1 and search.did["seconds"]["whole"] > 0
+    # The four questions behind it, each under this search.
+    assert [helper.helper for helper in search.helpers] == ["Analyst", "Explorer", "Explorer", "Explorer"]
+    assert len(search.helpers[0].answer["ideas"]) == 3
+    # The Librarian's calls come from the trace and the others from the usage rows, each once.
+    lite = "gemini-3.5-flash-lite"
+    librarian = ("Librarian", None, "fake-librarian-001", 1000, 10)
+    assert [(c.agent, c.behind, c.model_version, c.input_tokens, c.output_tokens) for c in step.model_calls] == [
+        librarian,
+        librarian,
+        ("Analyst", "find_books", lite, 8500, 600),
+        *[("Explorer", "find_books", lite, 2000, 300)] * 3,
+    ]
+    assert sorted(result["metered"]) == sorted(
+        [c.model_version, c.input_tokens, c.output_tokens] for c in step.model_calls
+    )
+    assert step.today is not None
+
+
+def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps(tmp_path: Path) -> None:
+    """The premise of measured cost, without a model."""
+    result = _probe(tmp_path, CHAT_IDEAS="off")
 
     # Every agent was built on the fake, so nothing could reach a real model.
     assert sorted(result["built"]) == ["fake-analyst", "fake-critic", "fake-explorer", "fake-librarian"]
@@ -689,7 +734,7 @@ def test_importing_runner_suite_and_config_loads_no_adk() -> None:
         "print(loaded)\n"
         "sys.exit(1 if loaded else 0)\n"
     )
-    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120, env=_own_source())
     assert done.returncode == 0, done.stdout + done.stderr
 
 

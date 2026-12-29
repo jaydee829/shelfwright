@@ -34,9 +34,10 @@ from typing import Any
 from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals import constants
 from agentic_librarian.evals.cases import Case
-from agentic_librarian.evals.config import Prices, errored_message_steps, load_prices, text_sha256
+from agentic_librarian.evals.config import Prices, calls_usd, errored_message_steps, load_prices, text_sha256
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.evidence import EVIDENCE_SPAN
+from agentic_librarian.evals.ideas_report import ideas_markdown
 from agentic_librarian.evals.labels import Agreement, agreement_by_name
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import applies_to_case
@@ -239,6 +240,9 @@ class RunSummary:
             runs' experiment (trust is a property of the rubric, not of one run), else ``"runs"``.
         judge_coverage: Per judge feedback name, (case traces with a counting verdict, case
             traces it applies to), over the traces it applies to (``judge_coverage``).
+        searches: The section on what the searches for books did (``ideas_report``), as lines; empty
+            for a run without ``CHAT_IDEAS``.
+        behind_tools: Model calls that code made behind a tool: how many, and their dollars.
     """
 
     run_ids: tuple[str, ...]
@@ -264,6 +268,8 @@ class RunSummary:
     agreement: dict[str, Agreement] = field(default_factory=dict)
     agreement_scope: str = "runs"
     judge_coverage: dict[str, tuple[int, int]] = field(default_factory=dict)
+    searches: tuple[str, ...] = ()
+    behind_tools: tuple[int, float] = (0, 0.0)
 
     @property
     def too_many_errors(self) -> bool:
@@ -454,7 +460,10 @@ def _answering_models(records: Iterable[CaseRecord]) -> tuple[dict[str, tuple[st
     for record in records:
         for step in record.steps:
             for call in step.model_calls:
-                models[call.agent or "(unknown agent)"].add(call.model_version or call.model or "(unnamed)")
+                agent = call.agent or "(unknown agent)"
+                if call.behind is not None:
+                    agent += f", behind {call.behind}"
+                models[agent].add(call.model_version or call.model or "(unnamed)")
                 rerouted += bool(call.model and call.model_version and is_rerouted(call.model, call.model_version))
     return {agent: tuple(sorted(names)) for agent, names in sorted(models.items())}, rerouted
 
@@ -523,6 +532,12 @@ def _token_totals(records: Iterable[CaseRecord], agent: str | None = None) -> tu
                     summed += call.input_tokens + call.output_tokens
                     total += call.total_tokens
     return calls, summed, total
+
+
+def _behind_tools(records: Iterable[CaseRecord], prices: Prices) -> tuple[int, float]:
+    """The model calls that code made behind a tool (``ModelCall.behind``): how many, and what they cost."""
+    calls = [call for r in records for step in r.steps for call in step.model_calls if call.behind is not None]
+    return len(calls), calls_usd(calls, prices)
 
 
 def _measured_warnings(
@@ -657,6 +672,8 @@ def summarise_repeats(
         else agreement_by_name([r for repeat in cases for r in repeat]),
         agreement_scope="runs" if experiment_agreement is None else "experiment",
         judge_coverage=judge_coverage(r for repeat in cases for r in repeat),
+        searches=tuple(ideas_markdown(records)),
+        behind_tools=_behind_tools(records, prices),
     )
 
 
@@ -952,6 +969,13 @@ def to_markdown(summary: RunSummary) -> str:
         lines.append(f"- {summary.rerouted_calls} calls were rerouted to another model than the one requested")
     lines += [""]
     lines += [f"Measured cost of the runs: ${summary.measured_usd:.2f}", ""]
+    calls, dollars = summary.behind_tools
+    if calls:
+        lines += [
+            f"Of that, ${dollars:.2f} is for {calls} model calls that code made behind find_books. They are in the"
+            " app's usage rows and not in the traces. Each web request is charged two searches.",
+            "",
+        ]
     per_run = ", ".join(str(n) for n in summary.chained_librarian_turns)
     lines += [
         "Chained Librarian turns (Interactions API; turns whose first Librarian request continued the"
@@ -1001,6 +1025,7 @@ def to_markdown(summary: RunSummary) -> str:
             f"- Message steps that failed before their first model call: {summary.steps_failed_before_model_call}",
         ]
 
+    lines += summary.searches
     lines += ["", "## Persona overlap", ""]
     if summary.persona_overlap is None:
         lines.append("Persona overlap: n/a (no generic request was sent to two different personas)")

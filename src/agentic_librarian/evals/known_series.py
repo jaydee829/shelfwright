@@ -16,6 +16,7 @@ known here, so a reader who read volumes in one is taken to be behind.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from typing import NamedTuple
 
@@ -29,11 +30,13 @@ class KnownSeries(NamedTuple):
         name: Its name, for messages.
         author: Its author, as the catalog credits them.
         volumes: The titles in order, volume 1 first; a tuple where editions differ in title.
+        short: What readers also call it ("the third Dresden book").
     """
 
     name: str
     author: str
     volumes: tuple[str | tuple[str, ...], ...]
+    short: tuple[str, ...] = ()
 
 
 KNOWN_SERIES: tuple[KnownSeries, ...] = (
@@ -97,6 +100,7 @@ KNOWN_SERIES: tuple[KnownSeries, ...] = (
             "Battle Ground",
             "Twelve Months",
         ),
+        short=("Dresden",),
     ),
     KnownSeries(
         "The Murderbot Diaries",
@@ -111,6 +115,7 @@ KNOWN_SERIES: tuple[KnownSeries, ...] = (
             "System Collapse",
             "Platform Decay",
         ),
+        short=("Murderbot",),
     ),
     KnownSeries("Skyward", "Brandon Sanderson", ("Skyward", "Starsight", "Cytonic", "Defiant")),
     KnownSeries("The Empyrean", "Rebecca Yarros", ("Fourth Wing", "Iron Flame", "Onyx Storm")),
@@ -210,6 +215,55 @@ def place_by_hand(title: str, authors: Iterable[str] | None = None) -> tuple[Kno
         if names is None or same_name(series.author) in names:
             return series, number
     return None
+
+
+# --- asked for by number ("book 3 of the Dresden Files, please") ----------------------------------------------------
+
+_ONES = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen"
+_FIRSTS = "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth thirteenth fourteenth"
+_NUMBERS = {word: n for n, word in enumerate([*_ONES.split(), "eighteen", "nineteen", "twenty"], start=1)}
+_ORDINALS = {
+    word: n
+    for n, word in enumerate([*_FIRSTS.split(), "fifteenth", "sixteenth", "seventeenth", "eighteenth"], start=1)
+}
+_NUMBER = rf"(\d{{1,2}}|{'|'.join(_NUMBERS)})(?!\w)"
+_ORDINAL = rf"(\d{{1,2}}(?:st|nd|rd|th)|{'|'.join(_ORDINALS)})(?!\w)"
+_VOLUME = r"(?:book|volume|vol|number|no|novel|part|instalment|installment)"
+
+
+def _as_number(word: str) -> int:
+    return _NUMBERS.get(word) or _ORDINALS.get(word) or int(re.sub(r"\D", "", word))
+
+
+def asked_by_number(series: KnownSeries, said: Iterable[str]) -> set[int]:
+    """The volumes of a series that these messages name by the series and a number.
+
+    Read: "book 3 of the Dresden Files", "the third Dresden Files book", "volume three in the Dresden Files
+    series", "Dresden Files #3", "Dresden Files 3". One message has to hold both: "and book 4?" after a message
+    about the series is not read. Nor is a range, or a count ("I've read three Dresden Files books").
+
+    Residual, as for a title: a volume named to refuse it, or to say that it is finished, counts as asked for.
+
+    Args:
+        series: The series.
+        said: The reader's messages.
+    """
+    names = "|".join(
+        re.escape(re.sub(r"^(?:the|a) ", "", re.sub(r"[\W_]+", " ", name.casefold()).strip()))
+        for name in (series.name, *series.short)
+    )
+    name = rf"(?:the )?(?:{names})(?: series)?(?!\w)"
+    patterns = (
+        rf"(?<!\w){_VOLUME} {_NUMBER}(?: (?:of|in|from))? {name}",
+        rf"(?<!\w){_ORDINAL} (?:{_VOLUME} (?:of|in|from) )?{name}",
+        rf"(?<!\w){name} (?:{_VOLUME} )?{_NUMBER}(?! (?:{_VOLUME}s|times|stars?))",
+    )
+    found: set[int] = set()
+    for text in said:
+        line = re.sub(r"[\W_]+", " ", text.casefold())
+        for pattern in patterns:
+            found |= {_as_number(match.group(1)) for match in re.finditer(pattern, line)}
+    return {number for number in found if 1 <= number <= len(series.volumes)}
 
 
 def volumes_read(series: KnownSeries, titles: Iterable[str], authors: Iterable[str]) -> set[int]:

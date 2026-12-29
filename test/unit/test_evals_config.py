@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from agentic_librarian.evals.cases import Case
+from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.config import (
     COMPARISON_CAP_USD,
     MODEL_SETTINGS,
@@ -38,6 +38,7 @@ from agentic_librarian.evals.config import (
     load_prices,
     measured_usd,
     run_cost,
+    step_estimate_usd,
 )
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import CaseRecord, ModelCall, ReaderState, StepRecord
@@ -142,6 +143,7 @@ def test_known_settings_are_the_ambient_ones_and_the_chat_switches() -> None:
         "CHAT_READER_PROFILE",
         "CHAT_GENRE_SEARCH",
         "CHAT_SERIES_ORDER",
+        "CHAT_IDEAS",
     }
     # A switch a run refuses when stray must also be one a configuration may set and a run records.
     assert set(CHAT_SWITCHES) <= set(suite.AMBIENT_SETTINGS)
@@ -174,7 +176,10 @@ def test_a_configuration_that_sets_the_reader_profile_switch_turns_it_on_for_the
 
 
 # The agents ignore genre search without the reader profile, so a configuration carries both.
-_BESIDE = {"CHAT_GENRE_SEARCH": {"CHAT_READER_PROFILE": "on"}}
+_BESIDE = {
+    "CHAT_GENRE_SEARCH": {"CHAT_READER_PROFILE": "on"},
+    "CHAT_IDEAS": {"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite"},
+}
 
 
 @pytest.mark.parametrize(
@@ -252,6 +257,86 @@ def test_the_series_order_switch_is_the_setting_the_agents_read(monkeypatch: pyt
         assert tool in [getattr(spec, "fn", None) for spec in agent_tools()["Librarian"]]
 
 
+def test_the_ideas_switch_and_its_model_are_the_settings_the_app_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The candidate configuration must give the Librarian find_books and its base today's search, and the model the
+    run records has to be the one that is asked."""
+    from agentic_librarian.agents import switches
+    from agentic_librarian.agents.tool_registry import agent_tools
+    from agentic_librarian.evals.config import CHAT_SWITCHES, IDEAS_MODEL_SETTING, IDEAS_SWITCH, KNOWN_SETTINGS
+    from agentic_librarian.ideas import analyst
+    from agentic_librarian.ideas.cycle import find_books
+
+    assert switches.IDEAS_SETTING == IDEAS_SWITCH == "CHAT_IDEAS"
+    assert analyst.MODELS["gemini"][0] == IDEAS_MODEL_SETTING
+    assert {IDEAS_SWITCH, IDEAS_MODEL_SETTING} <= KNOWN_SETTINGS and IDEAS_SWITCH in CHAT_SWITCHES
+    for setting in (*MODEL_SETTINGS.values(), "CHAT_READER_PROFILE", IDEAS_SWITCH, "ADK_MAX_LLM_CALLS"):
+        monkeypatch.setenv(setting, "")  # monkeypatch restores what was there
+    monkeypatch.setenv(IDEAS_MODEL_SETTING, "")
+    monkeypatch.setenv("WEB_FALLBACK_MODE", "")
+
+    for name, on in (("reader-profile", False), ("ideas", True)):
+        apply_config(load_config(REPO_ROOT / "evals" / "configs" / f"{name}.toml"))
+        assert switches.reader_profile_on() is True and switches.ideas_on() is on
+        assert (find_books in [getattr(spec, "fn", None) for spec in agent_tools()["Librarian"]]) is on
+    # The trial's model, which is also what the app takes when nothing is set: the run only says so.
+    assert analyst.model_name("gemini") == analyst.MODELS["gemini"][1]
+
+
+def test_a_run_of_the_ideas_says_which_model_thinks_them_up_and_names_nothing_that_has_no_effect() -> None:
+    model = {"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite"}
+    with pytest.raises(EvalInputError, match="ANALYST_IDEAS_MODEL in the same configuration"):
+        _config(settings={"CHAT_IDEAS": "on"})
+    with pytest.raises(EvalInputError, match="nobody asks that model"):
+        _config(settings=model)
+    with pytest.raises(EvalInputError, match="nobody asks that model"):
+        _config(settings={"CHAT_IDEAS": "off", **model})
+    with pytest.raises(EvalInputError, match="CHAT_GENRE_SEARCH has no effect"):
+        _config(settings={"CHAT_IDEAS": "on", **model, "CHAT_READER_PROFILE": "on", "CHAT_GENRE_SEARCH": "on"})
+    assert _config(settings={"CHAT_IDEAS": "on", **model}).settings["CHAT_IDEAS"] == "on"
+
+
+def test_a_model_of_the_ideas_set_around_the_run_is_refused_like_a_switch() -> None:
+    from agentic_librarian.evals.config import refuse_stray_switches
+
+    with pytest.raises(EvalInputError, match="ANALYST_IDEAS_MODEL is set in the environment") as raised:
+        refuse_stray_switches(_config(), {"ANALYST_IDEAS_MODEL": "stray-value-913"})
+    assert "stray-value-913" not in str(raised.value)
+
+
+def test_a_search_by_ideas_is_estimated_with_the_calls_behind_it_and_two_searches_for_each_web_request() -> None:
+    """By ADR-124's count: the Analyst and three web requests a search. The web is most of it."""
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    base, ideas = (load_config(CONFIGS_DIR / f"{name}.toml") for name in ("reader-profile", "ideas"))
+    asking = Step.model_validate({"say": "What next?", "expect": {"move": "recommend"}})
+    talking = Step.model_validate({"say": "Thanks!", "expect": {"move": "answer"}})
+
+    a_search = 14.0 / 1000
+    assert step_estimate_usd(asking, base, prices) == pytest.approx(0.0486, abs=0.0005)
+    with_ideas = step_estimate_usd(asking, ideas, prices)
+    assert with_ideas == pytest.approx(0.1113, abs=0.0005)
+    assert 6 * a_search == pytest.approx(0.084) and with_ideas > 6 * a_search
+    assert step_estimate_usd(talking, ideas, prices) == step_estimate_usd(talking, base, prices)
+    # A dearer model for the ideas makes the estimate dearer, and one without a price stops the run.
+    dear = Prices.model_validate(
+        {
+            **prices.model_dump(),
+            "models": {
+                **prices.model_dump()["models"],
+                "big": {
+                    "input_per_million_usd": 9,
+                    "output_per_million_usd": 9,
+                    "source": "x",
+                    "read_on": "2026-12-28",
+                },
+            },
+        }
+    )
+    big = ideas.model_copy(update={"settings": {**ideas.settings, "ANALYST_IDEAS_MODEL": "big"}})
+    assert step_estimate_usd(asking, big, dear) > with_ideas
+    with pytest.raises(MissingPriceError, match="big"):
+        step_estimate_usd(asking, big, prices)
+
+
 @pytest.mark.parametrize(
     "switch",
     [
@@ -261,6 +346,7 @@ def test_the_series_order_switch_is_the_setting_the_agents_read(monkeypatch: pyt
         "CHAT_READER_PROFILE",
         "CHAT_GENRE_SEARCH",
         "CHAT_SERIES_ORDER",
+        "CHAT_IDEAS",
     ],
 )
 def test_a_stray_chat_switch_is_refused_by_name_and_a_configured_one_is_not(switch: str) -> None:
@@ -301,6 +387,7 @@ def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) 
         "reader-profile.toml",
         "genre-search.toml",
         "series-order.toml",
+        "ideas.toml",
     }
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
@@ -755,7 +842,13 @@ def _differences(candidate: EvalConfig, baseline: EvalConfig) -> list[str]:
 # What each candidate is compared with, where that is not the baseline: genre search needs the
 # reader profile, so its base is the profile alone (GH #334, question 6). The series rule stands alone,
 # and its base is what production runs, the reader profile (GH #300).
-_COMPARED_WITH = {"genre-search.toml": "reader-profile.toml", "series-order.toml": "reader-profile.toml"}
+_COMPARED_WITH = {
+    "genre-search.toml": "reader-profile.toml",
+    "series-order.toml": "reader-profile.toml",
+    "ideas.toml": "reader-profile.toml",
+}
+# The model that thinks up the ideas is part of the switch: nobody asks it without (GH #347).
+_ONE_CHANGE = {"ideas.toml": ["settings.ANALYST_IDEAS_MODEL", "settings.CHAT_IDEAS"]}
 
 
 def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
@@ -768,11 +861,13 @@ def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
         "reader-profile.toml",
         "genre-search.toml",
         "series-order.toml",
+        "ideas.toml",
     }
     for path in candidates:
         candidate, base = load_config(path), load_config(CONFIGS_DIR / _COMPARED_WITH.get(path.name, "baseline.toml"))
         assert candidate.name == path.stem != baseline.name, path.name
-        assert len(_differences(candidate, base)) == 1, (path.name, _differences(candidate, base))
+        found = _differences(candidate, base)
+        assert found == _ONE_CHANGE.get(path.name, found[:1]) and found, (path.name, found)
 
 
 def test_the_candidates_change_what_their_names_say() -> None:
@@ -811,8 +906,30 @@ def test_a_candidate_costs_and_caps_what_its_base_does(name: str, base: str) -> 
     assert candidate.models == baseline.models and candidate.max_usd == baseline.max_usd
     assert candidate.max_usd == 9.0
     assert estimate_usd(cases, candidate, prices) == estimate_usd(cases, baseline, prices)
-    # A full run of the shipped cases must fit under the configuration's own cap, or `run` refuses it.
-    assert estimate_usd(cases, candidate, prices) < min(candidate.max_usd, COMPARISON_CAP_USD)
+    # Since the cases of GH #347 a full run of three repeats is over the owner's cap for one run ($9.99), so
+    # `run` refuses it. Two fit. Every comparison since runs the cases of its tag.
+    assert estimate_usd(cases, candidate, prices) == pytest.approx(9.99, abs=0.005)
+    twice = candidate.model_copy(update={"repeats": 2})
+    assert estimate_usd(cases, twice, prices) < min(candidate.max_usd, COMPARISON_CAP_USD)
+
+
+def test_the_comparison_of_the_ideas_fits_under_the_caps_and_costs_what_the_notes_say() -> None:
+    from agentic_librarian.evals.cases import load_cases
+    from agentic_librarian.evals.personas import load_personas
+
+    personas = load_personas(REPO_ROOT / "evals" / "personas")
+    cases = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
+    prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
+    base, ideas = (load_config(CONFIGS_DIR / f"{name}.toml") for name in ("reader-profile", "ideas"))
+    tagged = {tag: [c for c in cases if tag in c.tags] for tag in ("ideas", "ideas_look")}
+
+    sides = [estimate_usd(tagged["ideas"], side, prices) for side in (base, ideas)]
+    look = estimate_usd(tagged["ideas_look"], ideas.model_copy(update={"repeats": 1}), prices)
+
+    assert sides == [pytest.approx(4.09, abs=0.005), pytest.approx(9.35, abs=0.005)]
+    assert look == pytest.approx(0.67, abs=0.005)
+    assert sides[0] < base.max_usd and sides[1] < ideas.max_usd == 10.0
+    assert look + sum(sides) < COMPARISON_CAP_USD
 
 
 def test_the_one_change_check_catches_zero_and_two_differences() -> None:

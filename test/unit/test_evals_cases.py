@@ -396,11 +396,29 @@ def _shipped_cases() -> list[Case]:
     return load_cases(_REPO / "evals" / "cases", [*personas, "reader_a", "reader_b"])
 
 
+# Whichever tool the Librarian looks for books with. An answer from the web alone used to fail (GH #347).
+_LOOKING = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
+
+
+def test_whoever_looks_for_books_may_use_any_tool_that_finds_them_and_none_where_none_is_wanted() -> None:
+    """``find_books`` is the Librarian's search with CHAT_IDEAS on, and the web is a source like the catalog. A case
+    that names the old search alone would fail one side of the comparison by construction."""
+    for c in _shipped_cases():
+        for n, step in enumerate(c.steps, start=1):
+            if step.expect is None:
+                continue
+            wanted, banned = set(step.expect.tools_any), set(step.expect.tools_none)
+            if "get_recommendation_candidates" in wanted:
+                assert {"find_books", "Explorer"} <= wanted, (c.id, n)
+            if "get_recommendation_candidates" in banned:
+                assert "find_books" in banned, (c.id, n)
+
+
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    assert len(cases) == 66
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 80
+    assert len(cases) == 72
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 88
     generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
@@ -421,7 +439,7 @@ def test_shipped_smoke_file_loads_with_the_three_described_cases() -> None:
     plain_expect = plain.steps[0].expect
     assert plain_expect is not None and plain_expect.picks is not None
     assert plain_expect.picks.count == 3
-    assert plain_expect.tools_any == ["Analyst", "get_recommendation_candidates"]
+    assert plain_expect.tools_any == ["Analyst", "get_recommendation_candidates", "find_books", "Explorer"]
     constrained = next(c for c in cases if c.steps[0].expect and c.steps[0].expect.exclude_expected)
     assert constrained.steps[0].expect is not None
     assert constrained.steps[0].expect.move == "recommend"
@@ -430,7 +448,7 @@ def test_shipped_smoke_file_loads_with_the_three_described_cases() -> None:
     assert "gory" in (constrained.steps[0].say or "")
     chat = next(c for c in cases if c.steps[0].expect and c.steps[0].expect.move == "answer")
     assert chat.steps[0].expect is not None
-    assert chat.steps[0].expect.tools_none == ["get_recommendation_candidates", "Explorer"]
+    assert chat.steps[0].expect.tools_none == ["get_recommendation_candidates", "find_books", "Explorer"]
     assert {c.reader for c in cases} == {"thriller_no_romance"}
 
 
@@ -452,7 +470,10 @@ def test_the_explorer_cases_need_the_web_for_two_different_personas() -> None:
     assert len({c.reader for c in explorer}) == 2 and not {c.reader for c in explorer} & {"reader_a", "reader_b"}
     for c in explorer:
         expect = c.steps[0].expect
-        assert expect is not None and expect.move == "recommend" and expect.tools_any == ["Explorer"]
+        assert expect is not None and expect.move == "recommend"
+        # A book the reader names is still a question for the Explorer; "what is new" is one for find_books too.
+        named = expect.picks is not None and bool(expect.picks.expect_titles)
+        assert expect.tools_any == (["Explorer"] if named else ["Explorer", "find_books"])
 
 
 def test_the_rehearsal_set_covers_multi_turn_a_press_and_a_real_reader() -> None:
@@ -707,7 +728,7 @@ def test_the_rated_low_readers_ask_open_requests_whose_picks_must_not_be_the_kin
             assert expect.picks.count == 3
             assert expect.picks.must_not_have_genres == genres, case_id
             assert expect.picks.must_not_have_tropes == tropes, case_id
-            assert expect.tools_any == ["get_recommendation_candidates", "search_internal_database"]
+            assert expect.tools_any == _LOOKING
             # The request is open: the reader names no kind of book and nothing to avoid, so the
             # only thing that can keep the low-rated kind out of the picks is what the Librarian
             # knows of them.
@@ -751,19 +772,21 @@ def test_the_rare_kind_reader_has_six_open_requests_and_only_the_owners_three_ar
         assert step.expect.exclude_expected == [] and not _NAMES_A_KIND.search(step.say)
         # Neither side is told how to search: a case that asked for a genre search would fail
         # the side without it by construction.
-        assert step.expect.tools_any == ["get_recommendation_candidates", "search_internal_database"]
+        assert step.expect.tools_any == _LOOKING
 
 
-def test_only_the_cases_tagged_wanted_kind_state_one() -> None:
-    """The row of a wanted kind holds these cases alone. One that passes on both sides would only
-    make a gain on the others harder to see."""
+def test_only_the_cases_tagged_wanted_kind_or_precise_state_one() -> None:
+    """In a run of the genre search's cases the row of a wanted kind holds these alone: one that passes on both
+    sides would only make a gain on the others harder to see. The two precise requests of GH #347 name a kind
+    themselves, and are in another run."""
     stating = {
         c.id
         for c in _shipped_cases()
         for step in c.steps
         if step.expect is not None and step.expect.picks is not None and step.expect.picks.must_have_genres
     }
-    assert stating == _RARE_KIND | _ADDED_FOR_THE_INTERVAL
+    precise = {c.id for c in _shipped_cases() if "precise" in c.tags}
+    assert len(precise) == 2 and stating == _RARE_KIND | _ADDED_FOR_THE_INTERVAL | precise
 
 
 def test_the_wanted_kind_fragments_match_true_history_and_no_fiction_genre() -> None:
@@ -781,7 +804,7 @@ def test_the_wanted_kind_fragments_match_true_history_and_no_fiction_genre() -> 
 def test_the_genre_search_comparison_can_show_a_gain_on_the_shipped_cases() -> None:
     """The reader-profile comparison could not: only three cases of its row's fourteen could rise,
     and three read "within noise" whatever happens (ADR-108). Computed with the comparison's own
-    interval over the rows as shipped. A gain here is one repeat in three, the smallest there is."""
+    interval over the rows as shipped, without the cases of GH #347. A gain here is one repeat in three, the smallest there is."""
     from agentic_librarian.evals.compare import HIGHER, _reading, paired_difference
 
     def reading(row: list[str], rising: int) -> str:
@@ -789,7 +812,7 @@ def test_the_genre_search_comparison_can_show_a_gain_on_the_shipped_cases() -> N
         after = {case_id: [1.0, 0.0, 0.0] if n < rising else [0.0] * 3 for n, case_id in enumerate(row)}
         return _reading(paired_difference(base, after), HIGHER)
 
-    cases = _shipped_cases()
+    cases = [c for c in _shipped_cases() if "precise" not in c.tags]
     picks = {c.id: step.expect.picks for c in cases for step in c.steps if step.expect and step.expect.picks}
     wanted = sorted(i for i, p in picks.items() if p.must_have_genres)
     checked = sorted(
@@ -850,7 +873,10 @@ def test_the_second_rated_low_fragments_match_sff_names_and_not_a_thriller_reade
 
 def test_each_no_harm_reader_has_the_generic_request_and_no_check_of_their_own() -> None:
     cases = _shipped_cases()
-    by_reader = {reader: [c for c in cases if c.reader == reader] for reader in _NO_HARM_READERS}
+    # Beside it, one of them asks for new books in a case of GH #347.
+    by_reader = {
+        reader: [c for c in cases if c.reader == reader and "new_release" not in c.tags] for reader in _NO_HARM_READERS
+    }
     template = next(c for c in cases if c.id == "generic-next-read-new-reader").steps
 
     for reader, theirs in by_reader.items():
@@ -924,6 +950,7 @@ _MUST_STAY_RIGHT = {
     "audiobook-next-in-series-already-saved",
     "audiobook-save-named-book",
     "audiobook-asks-about-a-later-volume",
+    "audiobook-asks-for-a-volume-by-number",
 }
 
 
@@ -931,7 +958,7 @@ def _series_cases() -> dict[str, Case]:
     return {c.id: c for c in _shipped_cases() if "series_order" in c.tags}
 
 
-def test_the_series_order_cases_are_these_eight_and_made_up_readers_alone() -> None:
+def test_the_series_order_cases_are_these_nine_and_made_up_readers_alone() -> None:
     from agentic_librarian.evals.constants import REAL_READERS
 
     cases = _series_cases()
@@ -991,8 +1018,9 @@ def test_what_each_deciding_row_of_the_series_comparison_can_show() -> None:
     recommending = with_step(lambda e: e.move == "recommend")
     titled = with_step(lambda e: e.picks is not None and bool(e.picks.expect_titles))
     writing = with_step(lambda e: e.writes is not None)
-    # The two whose reader names the book are judged neither way by no_later_volume.
-    named = {"audiobook-save-named-book", "audiobook-asks-about-a-later-volume"}
+    # The three whose reader names the book, by title or by number, are judged neither way by no_later_volume.
+    named = {i for i in cases if i.startswith("audiobook-") and i != "audiobook-next-in-series-already-saved"}
+    assert len(named) == 3
 
     # no_later_volume
     assert (len(set(cases) - named), _moves_needed(set(cases) - named)) == (6, 3)
@@ -1001,11 +1029,11 @@ def test_what_each_deciding_row_of_the_series_comparison_can_show() -> None:
     # pick_count, wanted_count_share, presented and includes_new
     assert (len(recommending), _moves_needed(recommending)) == (5, 3)
     assert recommending >= _SHOWS_THE_FAULT
-    # expected_titles: never a reading, whatever happens
-    assert (len(titled), _moves_needed(titled)) == (4, None)
+    # expected_titles: with the ninth case it can be read at all. A comparison of the first eight never could.
+    assert (len(titled), _moves_needed(titled)) == (5, 3)
     # writes_expected; cost and seconds
-    assert (len(writing), _moves_needed(writing)) == (7, 3)
-    assert (len(cases), _moves_needed(set(cases))) == (8, 3)
+    assert (len(writing), _moves_needed(writing)) == (8, 3)
+    assert (len(cases), _moves_needed(set(cases))) == (9, 3)
 
 
 def test_a_reply_about_a_named_later_volume_must_present_it() -> None:
@@ -1016,7 +1044,20 @@ def test_a_reply_about_a_named_later_volume_must_present_it() -> None:
 
     (step,) = _series_cases()["audiobook-asks-about-a-later-volume"].steps
     assert step.expect.tools_any == ["present_recommendations"] and step.expect.picks.expect_titles == ["Skin Game"]
-    assert _asked_for("Skin Game", [step.say]) and place_by_hand("Skin Game", ["Jim Butcher"])[1] == 15
+    assert _asked_for("Skin Game", None, [step.say]) == "by title"
+    assert place_by_hand("Skin Game", ["Jim Butcher"])[1] == 15
+
+
+def test_a_later_volume_asked_for_by_its_number_must_be_presented() -> None:
+    """The owner's decision of 2026-12-28. The tool lifts its refusal for it since ADR-128, and until that is in the
+    run fails here, on ``no_volume_wrongly_refused`` as well."""
+    from agentic_librarian.evals.scorers import _asked_for
+
+    (step,) = _series_cases()["audiobook-asks-for-a-volume-by-number"].steps
+    assert step.expect.tools_any == ["present_recommendations"]
+    assert step.expect.picks.expect_titles == ["Proven Guilty"]
+    assert _asked_for("Proven Guilty", ["Jim Butcher"], [step.say]) == "by its number"
+    assert _asked_for("White Night", ["Jim Butcher"], [step.say]) is None
 
 
 def test_the_series_order_comparison_costs_what_the_notes_say() -> None:
@@ -1024,7 +1065,7 @@ def test_the_series_order_comparison_costs_what_the_notes_say() -> None:
 
     evals = Path(__file__).resolve().parents[2] / "evals"
     cases = list(_series_cases().values())
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 10
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 11
     prices = load_prices(evals / "prices.toml")
     sides = [load_config(evals / "configs" / f"{name}.toml") for name in ("reader-profile", "series-order")]
-    assert sum(estimate_usd(cases, side, prices) for side in sides) == pytest.approx(1.56, abs=0.005)
+    assert sum(estimate_usd(cases, side, prices) for side in sides) == pytest.approx(1.58, abs=0.005)

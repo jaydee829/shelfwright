@@ -13,6 +13,7 @@ functions that query, so scorers can load records as plain data.
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import MISSING, dataclass, fields, replace
@@ -49,7 +50,10 @@ OUTPUT_SCHEMA_TOOL_TYPE = "SetModelResponseTool"
 MERGED_TOOLS_NAME = "(merged tools)"
 CACHED_INPUT_ATTRIBUTE = "gen_ai.usage.cache_read.input_tokens"
 PRESENT_TOOL = "present_recommendations"
+FIND_BOOKS_TOOL = "find_books"
 AUTHOR_ROLE = "Author"
+# What one search for books did, in counts and seconds (ideas/record.TRACE_ATTRIBUTE; a test ties them).
+FIND_BOOKS_ATTRIBUTE = "shelfwright.find_books"
 
 # Written by tracing.record_model_facts; repeated here so reading needs no tracing import.
 _MODEL_VERSION_ATTRIBUTE = "shelfwright.model_version"
@@ -57,6 +61,28 @@ _SEARCH_QUERIES_ATTRIBUTE = "shelfwright.search_queries"
 _INTERACTION_ID_ATTRIBUTE = "shelfwright.interaction_id"
 _PREVIOUS_INTERACTION_ID_ATTRIBUTE = "shelfwright.previous_interaction_id"
 _TOTAL_TOKENS_ATTRIBUTE = "shelfwright.total_tokens"
+
+
+@dataclass(frozen=True)
+class HelperCall:
+    """One question that code asked a helper behind a tool (``find_books``, ADR-124), and what it answered.
+
+    No span of the agent framework holds it, so the eval notes it where it is made (``helper_calls``). What it
+    cost is a ``ModelCall`` of the same step with ``behind`` set.
+
+    Attributes:
+        helper: ``Analyst`` (the ideas) or ``Explorer`` (the web, for one idea).
+        model: The model that was asked for.
+        answer: The structured answer as JSON; None when there was none to use.
+        problem: Why there was none (``agents.helpers.Problem``); None when there was one.
+        seconds: How long it took. It can be longer than anybody waited for it.
+    """
+
+    helper: str
+    model: str
+    answer: dict | None
+    problem: str | None
+    seconds: float
 
 
 @dataclass(frozen=True)
@@ -72,6 +98,11 @@ class ToolCall:
     # 2026-12-16 do not carry them.
     started_ns: int | None = None
     ended_ns: int | None = None
+    # The rest is a search for books' (``find_books``); defaulted for every other tool and older records:
+    # the record it leaves on its span, in counts and seconds, and the helpers that code asked for it.
+    span_id: str | None = None
+    did: dict | None = None
+    helpers: tuple[HelperCall, ...] = ()
 
 
 def called_before(first: ToolCall, second: ToolCall) -> bool | None:
@@ -115,6 +146,11 @@ class ModelCall:
     previous_interaction_id: str | None = None
     # The response's own total token count (None when it gave none, or on older records).
     total_tokens: int | None = None
+    # The tool behind which code made the call; None for a call of the agent framework, which its trace
+    # holds. Such a call comes from the app's own usage row (``helper_calls``).
+    behind: str | None = None
+    # No usage row told its tokens, so they are ``config.HELPER_TOKENS``' and it is charged for those.
+    assumed: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,7 +185,9 @@ class Pick:
     (GH #282); None in records stored before the field existed, which are judged by the
     reply's tags instead. ``series`` holds the series the book is in, empty when it is in none;
     None in records stored before the field existed. ``description`` is the catalog's, empty when it
-    has none; None in records stored before the field existed.
+    has none; None in records stored before the field existed. ``year`` is the year of first
+    publication, None when the catalog has none. ``held_before`` says whether the catalog held the
+    book before the run began; None in records that do not say.
     """
 
     pitch_id: str
@@ -169,6 +207,8 @@ class Pick:
     reread_marked: bool | None = None
     series: tuple[SeriesLink, ...] | None = None
     description: str | None = None
+    year: int | None = None
+    held_before: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -251,6 +291,8 @@ class StepRecord:
     error: str | None
     applicable: bool
     error_kind: str | None = None
+    # The reader's date in the turn, YYYY-MM-DD; None in records stored before the field existed.
+    today: str | None = None
 
 
 def error_kind_of(step: StepRecord) -> str | None:
@@ -291,13 +333,16 @@ class CaseRecord:
     """Every step of one case for one reader.
 
     ``holdout`` is set only for a hold-out case that started; defaulted because records
-    stored before 2026-12-16 do not carry it.
+    stored before 2026-12-16 do not carry it. ``profile_tropes`` are the story elements of the
+    reader's profile when the case began (``mcp.server.get_reader_profile``), on both sides of a
+    comparison alike; None when they could not be read, or in older records.
     """
 
     case_id: str
     reader: str
     steps: tuple[StepRecord, ...]
     holdout: HoldoutTruth | None = None
+    profile_tropes: tuple[str, ...] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         """JSON-safe form: tuples and sets become lists (sets sorted)."""
@@ -311,6 +356,7 @@ class CaseRecord:
             reader=data["reader"],
             steps=tuple(_step(s) for s in data["steps"]),
             holdout=_holdout(data.get("holdout")),
+            profile_tropes=None if data.get("profile_tropes") is None else tuple(data["profile_tropes"]),
         )
 
 
@@ -370,7 +416,10 @@ def _step(data: Mapping[str, Any]) -> StepRecord:
         **{
             "error_kind": None,
             **data,
-            "tool_calls": tuple(ToolCall(**c) for c in data["tool_calls"]),
+            "tool_calls": tuple(
+                ToolCall(**{**c, "helpers": tuple(HelperCall(**h) for h in c.get("helpers", ()))})
+                for c in data["tool_calls"]
+            ),
             "model_calls": tuple(ModelCall(**c) for c in data["model_calls"]),
             "picks": tuple(_pick(p) for p in data["picks"]),
             "refusals": tuple(Refusal(**{**r, "authors": tuple(r.get("authors", ()))}) for r in data["refusals"]),
@@ -451,6 +500,8 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                         result=_attr(span, "gen_ai.tool.call.result"),
                         started_ns=span.start_time_ns,
                         ended_ns=getattr(span, "end_time_ns", None),
+                        span_id=str(span.span_id) if _attr(span, "gen_ai.tool.name") == FIND_BOOKS_TOOL else None,
+                        did=_did(span),
                     )
                 )
             elif operation == MODEL_OPERATION:
@@ -473,6 +524,17 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                 )
         turns.append((tools, models))
     return turns
+
+
+def _did(span: Any) -> dict | None:
+    """What a search for books noted on its span; None for another tool, or when it noted nothing readable."""
+    value = _attr(span, FIND_BOOKS_ATTRIBUTE)
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
 
 
 def _args(value: Any) -> dict:
@@ -776,7 +838,9 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
     }
     works = {
         row.id: row
-        for row in session.execute(select(Work.id, Work.genres, Work.description).where(Work.id.in_(work_ids)))
+        for row in session.execute(
+            select(Work.id, Work.genres, Work.description, Work.original_publication_year).where(Work.id.in_(work_ids))
+        )
     }
     tropes = approved_tropes(session, work_ids)
     styles = style_reads.work_style_tags(session, work_ids)
@@ -819,6 +883,7 @@ def picks_for_turn(session: Session, user_id: UUID, turn_id: UUID) -> tuple[Pick
                 reread_marked=row["finished_on"] is not None,
                 series=series.get(work_id, ()),
                 description=works[work_id].description or "",
+                year=works[work_id].original_publication_year,
             )
         )
     return tuple(picks)

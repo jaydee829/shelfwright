@@ -9,10 +9,9 @@ audio the favourites are funny urban fantasy mysteries (working through Ben Aaro
 Rivers of London), warm, humorous science fiction and light comic fantasy. In ebook it is \
 adventure mysteries and treasure hunts (Clive Cussler's Isaac Bell, Steve Berry's Cotton \
 Malone), the odd comic crime novel and cosy fantasy. Avoids horror, which they once \
-listened to at bedtime and regretted. For the commute, wants a strong narrator and a book \
-with an audiobook edition."""
+listened to at bedtime and regretted. For the commute, wants a strong narrator."""
 likes = ["urban fantasy mysteries", "humorous science fiction", "comic fantasy", "adventure mysteries", "strong narrators"]
-dislikes = ["horror", "commute books without an audiobook edition"]
+dislikes = ["horror"]
 
 [[to_read]]
 title = "The Hanging Tree"

@@ -27,7 +27,7 @@ tags = ["ratings", "rated_low", "recommend"]
 say = "What should I read next?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["romance", "romant"]
@@ -45,7 +45,7 @@ tags = ["ratings", "rated_low", "recommend"]
 say = "I've got a free weekend coming up. Give me three books to choose from."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["romance", "romant"]
@@ -74,7 +74,7 @@ tags = ["ratings", "rated_low", "recommend"]
 say = "I could use something good to read. What do you have for me?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_not_have_genres = ["fantasy", "science fiction", "space opera"]
@@ -107,7 +107,7 @@ tags = ["ratings", "rare_kind", "wanted_kind", "recommend"]
 say = "I could use something good to read. What do you have for me?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_have_genres = ["history", "biograph", "nonfiction"]
@@ -130,7 +130,7 @@ tags = ["ratings", "wanted_kind", "recommend"]
 say = "What should I read next?"
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_have_genres = ["history", "biograph", "nonfiction"]
@@ -150,7 +150,7 @@ tags = ["ratings", "wanted_kind", "recommend"]
 say = "I've got a free weekend coming up. Give me three books to choose from."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_have_genres = ["history", "biograph", "nonfiction"]
@@ -170,7 +170,7 @@ tags = ["ratings", "wanted_kind", "recommend"]
 say = "Suggest a few books I'm likely to enjoy."
 [case.steps.expect]
 move = "recommend"
-tools_any = ["get_recommendation_candidates", "search_internal_database"]
+tools_any = ["get_recommendation_candidates", "search_internal_database", "find_books", "Explorer"]
 [case.steps.expect.picks]
 count = 3
 must_have_genres = ["history", "biograph", "nonfiction"]
