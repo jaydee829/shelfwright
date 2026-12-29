@@ -6,4 +6,5 @@
   settles a disagreement.
 - `service`: the only writer of the `series` and `work_series` tables.
 - `display`: what a screen shows of a book's series, and of its title.
+- `stored_title`: the title a book is stored under, without the label its links carry.
 """

@@ -16,8 +16,9 @@ the words together: "City Watch #1 · Discworld #8".
   first part names another book.
 - **A fault with one book costs that book its line, never the page** (`read_books_on_screen`).
 
-Shown, never stored: `works.title` is not touched, and search reads the stored title. What the agents and the
-eval read is the stored title too: this is applied where an answer goes to the client.
+Nothing is written here: `works.title` is not touched, and search reads the stored title. What the agents and the
+eval read is the stored title too: this is applied where an answer goes to the client. The rule for when a label
+may go (`title_without_label`) is also the one a stored title is shortened by (`series/stored_title.py`, ADR-129).
 
 Reads only, and about books alone: nothing here knows a reader, so the caller passes the books of rows it
 has already narrowed to one (ADR-048).
@@ -103,15 +104,33 @@ def _chosen(links: Iterable[LinkRow]) -> list[LinkRow]:
     return [*counted, *(link for link in ordered if not link.main_books)][:2]
 
 
-def _is_there(entry: SeriesLink, link: LinkRow) -> bool:
-    """Whether a title's label entry names this link's series, by any name the series has, at exactly this
-    link's place. Stricter than `compare`, where a missing number is no disagreement: here a number that the
-    line does not show would be lost."""
-    names = {without_kind_word(key) for key in (link.match_key, *link.alias_keys)}
+def _is_a_set(link: LinkRow) -> bool:
+    return link.is_compilation or link.position_end is not None
+
+
+def place_text(link: LinkRow) -> str:
+    """A link's place in full, for a report: "#8", "#1-3", "#1 (a set)" where the last volume is not known, and
+    "" or "(a set)" for a place that is not known."""
+    if link.position is None:
+        return "(a set)" if _is_a_set(link) else ""
+    if link.position_end is not None:
+        return f"#{_plain(link.position)}-{_plain(link.position_end)}"
+    return f"#{_plain(link.position)}" + (" (a set)" if link.is_compilation else "")
+
+
+def _of_series(entry: SeriesLink, link: LinkRow) -> bool:
+    """Whether a title's label entry names this link's series, by any name the series has."""
+    return without_kind_word(entry.key) in {without_kind_word(key) for key in (link.match_key, *link.alias_keys)}
+
+
+def carries(link: LinkRow, entry: SeriesLink) -> bool:
+    """Whether a title's label entry names this link's series at exactly this link's place. Stricter than
+    `compare`, where a missing number is no disagreement: here a number that the line does not show would
+    be lost."""
     return (
-        without_kind_word(entry.key) in names
+        _of_series(entry, link)
         and (entry.position, entry.position_end) == (link.position, link.position_end)
-        and entry.is_compilation == (link.is_compilation or link.position_end is not None)
+        and entry.is_compilation == _is_a_set(link)
     )
 
 
@@ -136,19 +155,95 @@ def _is_titled_as_its_series(bare: str, entry: SeriesLink) -> bool:
     return without_kind_word(series_key(bare)) == without_kind_word(entry.key)
 
 
-def _title(title: str, links: Sequence[LinkRow]) -> str:
+# Why a label stays (`why_label_stays`).
+NAMES_ANOTHER_BOOK = "without_it_another_book"
+NOT_READ_WHOLE = "label_not_read_whole"
+NOT_IN_THE_SERIES = "not_linked_to_the_series"
+AT_ANOTHER_PLACE = "linked_at_another_place"
+
+
+class LabelStays(NamedTuple):
+    """Why a title keeps its series label: one of the reasons above, and the entry of the label it is about
+    (None when it is about the whole of it)."""
+
+    reason: str
+    entry: SeriesLink | None = None
+
+
+def why_label_stays(title: str, links: Sequence[LinkRow]) -> LabelStays | None:
+    """Why `title_without_label` leaves this title as it is; None when the label may go, and for no label."""
     bare = without_series_label(title)
     if bare is None:
-        return title
+        # A label that is there and may not go: "Saga (Saga, #2)", "Saga (Book #2)".
+        return LabelStays(NAMES_ANOTHER_BOOK) if series_label_positions(title) else None
     entries = _understood(title)
-    if entries is None or any(_is_titled_as_its_series(bare, entry) for entry in entries):
-        return title
-    if not all(any(_is_there(entry, link) for link in links) for entry in entries):
-        return title
+    if entries is None:
+        return LabelStays(NOT_READ_WHOLE)
+    for entry in entries:
+        if _is_titled_as_its_series(bare, entry):
+            return LabelStays(NAMES_ANOTHER_BOOK, entry)
+        if not any(carries(link, entry) for link in links):
+            linked = any(_of_series(entry, link) for link in links)
+            return LabelStays(AT_ANOTHER_PLACE if linked else NOT_IN_THE_SERIES, entry)
+    return None
+
+
+def title_without_label(title: str, links: Sequence[LinkRow]) -> str | None:
+    """`title` without its series label, when the book's links carry all that the label says; else None.
+
+    The one rule for when a label may go: for the title a screen shows, and for the title the catalog stores
+    (`series/stored_title.py`, ADR-129).
+
+    Args:
+        title: The title as stored.
+        links: All of the book's series links; those to a series ruled "not a series" left out.
+
+    Returns:
+        None too for a title with no label, and for a later volume titled as its series.
+    """
+    bare = without_series_label(title)
+    if bare is None or why_label_stays(title, links) is not None:
+        return None
     # The label is read from a compatibility form of the title, where "™" is "TM": show the title's own
     # characters, unless its last bracket is not the label's.
     own = title[: title.rfind("(")].rstrip()
     return own if fold_title(own) == fold_title(bare) else bare
+
+
+def _main_volume(position: Decimal) -> bool:
+    return position >= 1 and position == position.to_integral_value()
+
+
+def _another_place(entry: SeriesLink, link: LinkRow) -> bool:
+    """Whether a label entry and a link to its series cannot be one volume: a single volume beside a set, two
+    sets that begin or end apart, or two different main volumes. Sources number what stands between two
+    volumes in their own ways (the label's "#0" is Hardcover's 0.5), so that is no other place; nor is a
+    place that is not known. Nor is a set in the label beside a single place where it begins: Hardcover records
+    some sets at the place of their first volume ("The Complete Harbor", Harbor Days #1)."""
+    if entry.position is None or link.position is None:
+        return False
+    if entry.is_compilation and not _is_a_set(link) and entry.position == link.position:
+        return False
+    if entry.is_compilation != _is_a_set(link):
+        return True
+    if entry.position == link.position:
+        return None not in (entry.position_end, link.position_end) and entry.position_end != link.position_end
+    return entry.is_compilation or (_main_volume(entry.position) and _main_volume(link.position))
+
+
+def label_says_another_volume(title: object, links: Iterable[LinkRow]) -> bool:
+    """Whether the series label of `title` places it elsewhere in a series the book with these links is in:
+    "Omnibus (Series, #4-6)" is not the "Omnibus" that is linked to Series as 1-3.
+
+    Two titles that carry different labels were always two books to the lookup. Of a stored title that is
+    bare, the links are what is left to say it (ADR-129).
+
+    Returns:
+        False when the label names none of the book's series, and when one of its entries fits.
+    """
+    links = list(links)
+    fits = [_another_place(entry, link) for entry in label_links(title) for link in links if _of_series(entry, link)]
+    return bool(fits) and all(fits)
 
 
 def book_on_screen(title: str, links: Iterable[LinkRow]) -> BookOnScreen:
@@ -159,7 +254,10 @@ def book_on_screen(title: str, links: Iterable[LinkRow]) -> BookOnScreen:
         links: All of the book's series links, in any order; those to a series ruled "not a series" left out.
     """
     links = list(links)
-    return BookOnScreen(_title(title, links), [{"name": link.name, "number": _number(link)} for link in _chosen(links)])
+    shown = title_without_label(title, links)
+    return BookOnScreen(
+        title if shown is None else shown, [{"name": link.name, "number": _number(link)} for link in _chosen(links)]
+    )
 
 
 def links_select(work_ids: Collection[UUID]) -> Select:
@@ -183,6 +281,16 @@ def links_select(work_ids: Collection[UUID]) -> Select:
     )
 
 
+def read_links(session: Session, work_ids: Collection[UUID]) -> dict[UUID, list[LinkRow]]:
+    """The series links of any number of books, with one statement; an entry for every book given."""
+    links: dict[UUID, list[LinkRow]] = {work_id: [] for work_id in work_ids}
+    if links:
+        for row in session.execute(links_select(links)).all():
+            link = LinkRow(*row)
+            links[link.work_id].append(link)
+    return links
+
+
 def read_books_on_screen(session: Session, titles: Mapping[UUID, str]) -> dict[UUID, BookOnScreen]:
     """`book_on_screen` for any number of books with one statement; none for no books.
 
@@ -198,10 +306,7 @@ def read_books_on_screen(session: Session, titles: Mapping[UUID, str]) -> dict[U
     """
     if not titles:
         return {}
-    links: dict[UUID, list[LinkRow]] = {work_id: [] for work_id in titles}
-    for row in session.execute(links_select(titles)).all():
-        link = LinkRow(*row)
-        links[link.work_id].append(link)
+    links = read_links(session, titles)
     shown = {}
     for work_id, title in titles.items():
         try:

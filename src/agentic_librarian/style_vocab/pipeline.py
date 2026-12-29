@@ -137,6 +137,8 @@ class Subject:
         authors: The book's authors (work, edition).
         name: The person's name (author, narrator).
         narrators: The recording's narrators (edition).
+        series: The names of the book's series (work, edition). No prompt is given them; they are names a tag
+            may not contain, which a title with its series in it used to say (ADR-129).
     """
 
     entity: Entity
@@ -145,6 +147,7 @@ class Subject:
     authors: tuple[str, ...] = ()
     name: str | None = None
     narrators: tuple[str, ...] = ()
+    series: tuple[str, ...] = ()
 
     @property
     def label(self) -> str:
@@ -159,7 +162,9 @@ class Subject:
         people = (self.name,) if self.name else ()
         authors = self.authors or (people if self.entity is Entity.AUTHOR else ())
         narrators = self.narrators or (people if self.entity is Entity.NARRATOR else ())
-        return KnownNames(title=self.title, authors=tuple(authors), narrators=tuple(narrators))
+        return KnownNames(
+            title=self.title, series=" ".join(self.series), authors=tuple(authors), narrators=tuple(narrators)
+        )
 
 
 @dataclass
