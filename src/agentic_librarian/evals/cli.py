@@ -6,7 +6,8 @@ consenting real readers), ``readers seed`` (the synthetic personas), ``readers h
 (the hold-out variants, local only), ``readers preflight`` (a free look at one made-up reader
 before a paid run, ``evals/preflight.py``), ``cases check``, ``run``, ``report``, ``judge`` (the
 judge pass over stored runs, ``evals/judging.py``) and ``compare`` (two sets of runs side by
-side, ``evals/compare.py``). ``db clone``
+side, ``evals/compare.py``). ``db series`` is a free look at a template's series links before a
+run about the order of series (``evals/series_data.py``). ``db clone``
 and ``db drop`` make and remove scratch copies. The ``db`` and ``readers`` commands, the
 settings, the engines and ``describe_error`` live in ``cli_db.py``.
 
@@ -50,6 +51,7 @@ from agentic_librarian.evals.cli_db import (
     cmd_db_clone,
     cmd_db_drop,
     cmd_db_restore,
+    cmd_db_series,
     cmd_db_snapshot,
     cmd_readers_copy,
     cmd_readers_holdout,
@@ -811,6 +813,13 @@ def build_parser() -> argparse.ArgumentParser:
     sub = add(db, "restore", cmd_db_restore, "build the eval_base_<id> template from a snapshot")
     sub.add_argument("--snapshot", help="snapshot id (default: the newest)")
     sub.add_argument("--snapshot-root", type=Path, default=DEFAULT_SNAPSHOT_ROOT)
+    sub = add(
+        db,
+        "series",
+        cmd_db_series,
+        "check a template's series links against the list made by hand (local, read-only, no model call)",
+    )
+    template_option(sub)
     sub = add(db, "clone", cmd_db_clone, "copy the template under a new eval_ name")
     sub.add_argument("--as", dest="as_name", required=True, help="the new database's name (eval_...)")
     template_option(sub)

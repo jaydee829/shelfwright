@@ -47,6 +47,7 @@ from agentic_librarian.evals.records import (
     picks_for_turn,
     reader_state,
     refusals_from_calls,
+    with_refused_books,
 )
 from agentic_librarian.evals.tracing import record_model_facts, record_request_facts
 
@@ -535,8 +536,20 @@ def run_case(
         if steps[-1].error is not None:
             break
 
-    steps = _with_calls(case.id, steps, message_steps)
+    steps = _with_refused_books(case.id, _with_calls(case.id, steps, message_steps))
     return CaseRecord(case_id=case.id, reader=case.reader, steps=tuple(_with_kinds(steps)), holdout=truth)
+
+
+def _with_refused_books(case_id: str, steps: list[StepRecord]) -> list[StepRecord]:
+    """Give every refusal the catalog's title and authors; without them it is judged by what the model wrote."""
+    if not any(step.refusals for step in steps):
+        return steps
+    try:
+        with _session() as session:
+            return [replace(s, refusals=with_refused_books(session, s.refusals)) if s.refusals else s for s in steps]
+    except Exception:  # noqa: BLE001 - the case was paid for, and its record holds without them
+        logger.warning("case %s: could not read the refused books", case_id, exc_info=True)
+        return steps
 
 
 def _with_kinds(steps: list[StepRecord]) -> list[StepRecord]:

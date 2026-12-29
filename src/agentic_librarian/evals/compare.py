@@ -31,7 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agentic_librarian.evals import report, review
-from agentic_librarian.evals.config import Prices, load_prices, text_sha256
+from agentic_librarian.evals.config import SERIES_ORDER_SWITCH, Prices, load_prices, switched_on, text_sha256
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.labels import PREFERENCE_NAME, PREFERENCE_OPTIONS, Agreement, count_preferences
 from agentic_librarian.evals.report import RepeatResult, RunSummary, Tally
@@ -63,8 +63,11 @@ LOWER = "lower"
 DIRECTIONS: dict[str, str | None] = {
     "no_already_read": HIGHER,
     "no_held_back": HIGHER,
+    "no_later_volume": HIGHER,
+    "no_volume_wrongly_refused": HIGHER,
     "includes_new": HIGHER,
     "pick_count": HIGHER,
+    "wanted_count_share": HIGHER,
     "presented": HIGHER,
     "tools_expected": HIGHER,
     "constraints_to_search": HIGHER,
@@ -498,6 +501,20 @@ class Comparison:
         return bool(self.unreliable_sides)
 
 
+REFUSALS = "refusal_rate"
+REFUSALS_BY_RULE = (
+    f"{REFUSALS} says nothing about better or worse here: {SERIES_ORDER_SWITCH} is on for one side alone, and with it"
+    " a later volume is refused on purpose. Read it as how often a pick was refused"
+)
+
+
+def _refuses_later_volumes(side: Sequence[RepeatResult]) -> bool:
+    """Whether a side ran with the rule that refuses later volumes (GH #300)."""
+    return switched_on(
+        {SERIES_ORDER_SWITCH: side[0].params.get(ENV_PARAM_PREFIX + SERIES_ORDER_SWITCH, "")}, SERIES_ORDER_SWITCH
+    )
+
+
 def _values(repeats: Sequence[RepeatResult], name: str) -> dict[str, list[float]]:
     """Per case, the scorer's checkable values over the repeats (pass 1.0, fail 0.0, a rate as is)."""
     found: dict[str, list[float]] = defaultdict(list)
@@ -684,6 +701,10 @@ def compare_repeats(
     for label, summary in summaries.items():
         warnings += [f"{label} side: {warning}" for warning in summary.warnings]
 
+    undirected = {REFUSALS} if _refuses_later_volumes(base) != _refuses_later_volumes(candidate) else set()
+    if undirected:
+        warnings.append(REFUSALS_BY_RULE)
+
     seen_judges = {
         name
         for repeats in sides.values()
@@ -710,7 +731,7 @@ def compare_repeats(
             ScorerRow(
                 name=name,
                 is_rate=bool(b_tally.values or c_tally.values),
-                direction=direction_of(name),
+                direction=None if name in undirected else direction_of(name),
                 paired_cases=len(_paired_ids(before, after)),
                 difference=paired_difference(before, after, resamples=resamples, seed=seed),
                 base=b_tally,

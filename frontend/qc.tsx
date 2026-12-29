@@ -8,7 +8,6 @@ import { MemoryRouter, Route, Routes } from 'react-router'
 import '@fontsource-variable/inter'
 import '@fontsource-variable/literata'
 import { applyTheme, resolveInitialTheme } from './src/theme'
-import './src/index.css'
 import { AuthProvider } from './src/auth/AuthContext'
 import AppShell from './src/components/AppShell'
 import AddBookView from './src/views/AddBookView'
@@ -21,6 +20,9 @@ import RateView from './src/views/RateView'
 import ToReadView from './src/views/ToReadView'
 import { CLOUD_SHAPES, EVEN_SHAPE, HEAVY_SHAPE, type CloudShape } from './src/test/cloudShapes'
 import { RatingShelf } from './src/test/ratingShelf'
+// Last, as in src/main.tsx: where two rules weigh the same the later one wins, and a page that loads
+// them in another order shows a look the app does not have.
+import './src/index.css'
 
 // ---- fixtures ----
 // One entry of every source and state the To Read tab can show. `?empty=1` starts with none.

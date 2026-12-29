@@ -2,7 +2,8 @@
 
 A switch is on only when its setting is the word ``on`` (any case, spaces ignored). Unset,
 blank or any other value is off, so a typo cannot switch a change on. Production takes
-``CHAT_READER_PROFILE`` from a repo Variable (``deploy.yml``) and sets no other.
+``CHAT_READER_PROFILE`` and ``CHAT_SERIES_ORDER`` from repo Variables of those names
+(``deploy.yml``, off when unset) and sets no other.
 
 This module imports only the standard library: the tool registry reads it, and the registry
 must load without ADK. (``agents/services.py`` reads it too; the prompts module does not.)

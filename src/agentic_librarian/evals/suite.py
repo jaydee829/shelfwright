@@ -33,12 +33,13 @@ from sqlalchemy.pool import NullPool
 
 from agentic_librarian.db.models import User
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.evals import evidence, review, terminal
-from agentic_librarian.evals.cases import Case, case_set_hash
+from agentic_librarian.evals import evidence, review, series_data, terminal
+from agentic_librarian.evals.cases import SERIES_ORDER_TAG, Case, case_set_hash
 from agentic_librarian.evals.config import (
     COMPARISON_CAP_USD,
     MODEL_SETTINGS,
     MONTH_CAP_USD,
+    SERIES_ORDER_SWITCH,
     EvalConfig,
     OverBudgetError,
     Prices,
@@ -51,6 +52,7 @@ from agentic_librarian.evals.config import (
     load_prices,
     run_cost,
     step_estimate_usd,
+    switched_on,
     text_sha256,
 )
 from agentic_librarian.evals.constants import AMBIENT_SETTINGS as _AMBIENT_SETTINGS
@@ -104,6 +106,8 @@ DB_MANAGER_MODULES = (
 _ENQUEUE_MODULES = ("agentic_librarian.mcp.server", "agentic_librarian.api.to_read")
 # GH #304: the one seam through which those same tools and handlers queue an edition's fill.
 _COMPLETION_ENQUEUE_MODULE = "agentic_librarian.enrichment.edition_fill"
+# GH #300: the one through which a new book's series queues its order question.
+_SERIES_ENQUEUE_MODULE = "agentic_librarian.enrichment.new_series_order"
 
 
 class MissingTemplateReaderError(LookupError):
@@ -144,11 +148,13 @@ class EnrichmentRecorder:
     Attributes:
         calls: Deep-pass requests, as (work id, user id).
         completions: Edition-fill requests (GH #304), as (work id, format, user id).
+        series: Order questions of new series (GH #300), as (series id, user id).
     """
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str | None]] = []
         self.completions: list[tuple[str, str, str | None]] = []
+        self.series: list[tuple[str, str | None]] = []
         self._lock = threading.Lock()
 
     def __call__(self, work_id: str, user_id: str | None = None, schedule_time: Any = None) -> bool:
@@ -162,12 +168,18 @@ class EnrichmentRecorder:
             self.completions.append((work_id, fmt, user_id))
         return True
 
+    def series_order(self, series_id: str, schedule_time: Any, user_id: str | None = None) -> bool:
+        """Stands in for ``enqueue_series_order``: records the request, reports it queued."""
+        with self._lock:
+            self.series.append((series_id, user_id))
+        return True
+
 
 @contextmanager
 def recording_enrichment(held: Callable[[], bool] = _nothing_held) -> Iterator[EnrichmentRecorder]:
     """Replace the enrichment queue in the chat tools and the To Read handlers for a run:
-    the deep-pass enqueue, and the edition-fill enqueue a Start reading or a logged read in
-    a new format makes (GH #304).
+    the deep-pass enqueue, the edition-fill enqueue a Start reading or a logged read in
+    a new format makes (GH #304), and the order question of a new book's series (GH #300).
 
     Installed once per run, not per case: cases run in parallel threads and would
     otherwise restore each other's patch. Restored on exit, whatever the exit, unless
@@ -178,16 +190,20 @@ def recording_enrichment(held: Callable[[], bool] = _nothing_held) -> Iterator[E
     originals = [m.enqueue_enrichment for m in modules]
     fill = importlib.import_module(_COMPLETION_ENQUEUE_MODULE)
     original_completion = fill.enqueue_edition_completion
+    new_series = importlib.import_module(_SERIES_ENQUEUE_MODULE)
+    original_series = new_series.enqueue_series_order
     try:
         for module in modules:
             module.enqueue_enrichment = recorder
         fill.enqueue_edition_completion = recorder.edition_completion
+        new_series.enqueue_series_order = recorder.series_order
         yield recorder
     finally:
         if not held():
             for module, original in zip(modules, originals, strict=True):
                 module.enqueue_enrichment = original
             fill.enqueue_edition_completion = original_completion
+            new_series.enqueue_series_order = original_series
 
 
 # Sessions one case can hold at once: the runner's own (state reads, the reader copy), the
@@ -486,6 +502,37 @@ def _template_readers(url: str, readers: Sequence[str]) -> tuple[dict[str, UUID]
     return {key: found[email] for key, email in emails.items()}, seeded_on
 
 
+def template_series_data(url: str) -> tuple[int, int]:
+    """``series_data.template_counts`` of a template."""
+    engine = _engine(url)
+    try:
+        with Session(engine) as session:
+            return series_data.template_counts(session)
+    finally:
+        engine.dispose()
+
+
+def _require_series_data(url: str, template: str, config: EvalConfig, cases: Sequence[Case]) -> None:
+    """Refuse a run about the order of series on a template that cannot tell a later volume from another.
+
+    That is a run with ``CHAT_SERIES_ORDER`` on, and one of nothing but the cases tagged ``series_order``, so
+    that the base side is not paid for first. Without links the rule never fires; without decisions every
+    series counts as read in order, which refuses books production does not.
+
+    Raises:
+        EvalInputError: Naming the template and what to do.
+    """
+    if not switched_on(config.settings, SERIES_ORDER_SWITCH) and not all(SERIES_ORDER_TAG in c.tags for c in cases):
+        return
+    links, decided = template_series_data(url)
+    if not links or not decided:
+        raise EvalInputError(
+            f"the template {template} holds {links} books linked to a series and {decided} series whose order was"
+            " decided: this run would measure nothing. Take a new catalog snapshot (`librarian-eval db snapshot`,"
+            " which reads prod), build a template from it (`db restore`) and seed its readers (`readers seed`)"
+        )
+
+
 # --- the suite --------------------------------------------------------------------------------
 
 
@@ -719,7 +766,7 @@ def run_suite(
     """Run every case ``config.repeats`` times, one MLflow evaluation run per repeat.
 
     Order: the template is checked (a local eval database, every case's reader present,
-    seeded) → the estimate is checked against the budget → tracing is configured → the
+    seeded, and series data for a run about the order of series) → the estimate is checked against the budget → tracing is configured → the
     configuration and the enrichment recorder are installed → per repeat: a run database is
     copied from the template and checked, a pending ledger entry is written at the repeat's
     estimate, the app is pointed at the database, ``mlflow.genai.evaluate`` runs the cases
@@ -807,6 +854,7 @@ def run_suite(
         MissingTemplateReaderError: If a case's reader has no template user
             (``MissingHoldoutVariantError`` when a hold-out case's reader has no hold-out
             variant), before any case runs or anything is charged.
+        EvalInputError: If the run is about the order of series and the template has no data for it.
         OverBudgetError: If the estimate (or, between repeats, the spend so far plus the rest's
             estimate) passes a cap, or a repeat's measured spend did.
         UnmeasuredCallsError: If a turn ran with no model call in its trace.
@@ -822,6 +870,7 @@ def run_suite(
     assert_eval_database(template_url, connect=True)
     # Before the budget check and before tracing: a missing variant spends nothing.
     template_users, seeded_on = _template_readers(template_url, sorted({template_key(c) for c in cases}))
+    _require_series_data(template_url, template, config, cases)
     snapshot_id = read_manifest(template_url).snapshot_id
     # Before the first run database is copied from the template: a real reader's profile is read there.
     evidence_context = _evidence_context(cases, rubrics_dir, personas_dir, admin_url, template, real_profile)

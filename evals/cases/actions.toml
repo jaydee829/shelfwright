@@ -22,7 +22,7 @@ dismissed_added = 0
 [[case]]
 id = "audiobook-save-named-book"
 reader = "commute_listener"
-tags = ["action", "act", "audiobook"]
+tags = ["action", "act", "audiobook", "series_order"]
 
 [[case.steps]]
 say = "Please add Skin Game by Jim Butcher to my To Read list."

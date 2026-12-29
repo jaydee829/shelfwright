@@ -997,3 +997,34 @@ def test_a_comparison_with_two_candidate_configurations_names_them_and_the_optio
     assert compare.find_comparison_runs("trial", candidate_config="critic-on")[1] == second
     with pytest.raises(compare.EvalInputError, match="no-such-config"):
         compare.find_comparison_runs("trial", candidate_config="no-such-config")
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "reading"),
+    [
+        ("(unset)", "on", "higher, beyond noise"),
+        ("on", "off", "higher, beyond noise"),
+        ("on", "on", "worse"),
+        ("(unset)", "off", "worse"),
+        (None, None, "worse"),
+    ],
+)
+def test_refusals_are_no_better_or_worse_between_sides_that_differ_in_the_rule_that_refuses(
+    before: str | None, after: str | None, reading: str
+) -> None:
+    """With CHAT_SERIES_ORDER on, a later volume is refused on purpose: the row counts the rule at work (GH #300)."""
+
+    def params(value: str | None) -> dict[str, str]:
+        return dict(PARAMS) if value is None else {**PARAMS, "env.CHAT_SERIES_ORDER": value}
+
+    cases = [f"c{i}" for i in range(6)]
+    base = _side("b", {c: [0.0, 0.0] for c in cases}, scorer="refusal_rate", params=params(before))
+    candidate = _side("c", {c: [0.5, 0.5] for c in cases}, scorer="refusal_rate", params=params(after))
+
+    found = _compare(base, candidate)
+
+    (row,) = [r for r in found.scorers if r.name == "refusal_rate"]
+    assert row.reading == reading and (row.direction is None) is (reading != "worse")
+    text = compare.comparison_markdown(found, SERVER)
+    assert ("refusal_rate says nothing about better or worse here" in text) is (reading != "worse")
+    assert "| refusal_rate | " in text and reading in text
