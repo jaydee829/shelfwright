@@ -207,9 +207,9 @@ there is no new dependency.
 
 ### 2.4 The Critic: quality control
 
-*Built in ADR-130, without the rounds of 2.6. Code holds each of the five reasons to where it can be true: a refusal and a
+*Built in ADR-130, without the rounds of 2.6. Code holds each of the five reasons to where it could be true: a refusal and a
 wish have to be named, the dislike is worked out by code, and a later volume counts only where we do not know the
-place. "Not for me" comes without a reason, because the app stores none.*
+place. When it throws out every book, only what is refused stays out. "Not for me" comes without a reason, because the app stores none.*
 
 One model call, without tools. Code gives it all books of the turn (about ten), each with its idea and what is
 known, plus `asked_for`, `avoid`, the reader's words, their likes and their dislikes. That also ends the failed look-ups: 212

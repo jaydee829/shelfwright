@@ -1356,8 +1356,8 @@ This file tracks work history and ticket references.
 ### 2026-12-29 - GH #360: the Critic as a fixed step of the search, behind CHAT_CYCLE_CRITIC (slice 2 of the agents' design)
 - **Status**: In review (branch `feat/360-cycle-critic`). The switch is off, not deployed, and counts only with `CHAT_IDEAS`.
 - **Description**: `find_books` has every set checked and ranked by one model call before the Librarian gets it: five
-  reasons to leave a book out, each held to by code; the spread over the ideas stays code's (ADR-130).
+  reasons to leave a book out, read by plain rules; the spread over the ideas stays code's (ADR-130).
 - **URL**: https://github.com/jaydee829/shelfwright/issues/360
-- **Notes**: No model has run with it. A trial with planted faults is ready (`scripts/critic_trial.py`, about 3 cents) and
-  waits for the owner. The counted dislike comes from the closed PR #343; its branch can go once this is merged. Next:
+- **Notes**: No model has run with it. A trial with planted faults is ready (`scripts/critic_trial.py`, about 5 cents a run) and
+  waits for the owner. An independent review found eleven points, settled in the same PR. The counted dislike comes from the closed PR #343; its branch can go once this is merged. Next:
   the eval learns the switch, the comparison, then the two rounds (Rethink, Substitute), which this does not build.

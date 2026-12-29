@@ -9202,6 +9202,8 @@ Numbering: ADR-128 is the highest on main when written; 126, 127 and 129 are hel
 - The owner: the Critic checks every set, also that no book is handed over that was not asked for or that has what the
   reader refused; five reasons to leave a book out and no others; "outside our catalog" and "unfamiliar" are none; "Not
   for me" is evidence and no rule; the Critic ranks and code keeps the spread.
+- An independent review of PR #370 found eleven points, most in how a loosely written answer was read and in what the
+  Librarian was told for certain. This text says how it is since.
 
 **Decision: the step** (`ideas/critic.py`, `critic_ideas.md`)
 - `CHAT_CYCLE_CRITIC=on` counts only with `CHAT_IDEAS` on. One call without tools through `agents/helpers.py`, on a model
@@ -9209,34 +9211,42 @@ Numbering: ADR-128 is the highest on main when written; 126, 127 and 129 are hel
 - **It also checks the set of a search without ideas** (the Analyst failed). Such a book has no idea that it could miss.
 - **It gets ten books** where there are as many, and every find of the web's: more than the answer holds, so that a good
   one can take the place of one that is left out. Before that, code has left out what it can (ADR-124).
-- **It is told** the reader's message, the Librarian's reading, the two lists in full with a number for each entry, what
+- **It is told** the reader's message, the Librarian's reading, the two lists with a number for each entry, what
   the reader mostly liked and did not enjoy, up to ten books marked "Not for me" with their genres, and each book under
   its idea with what is known and what is not. **The text does not say which books are ours:** that is no fault, so it is
   no fact. The model can guess it, since a new book is "not analysed yet" and comes with what the web's pages say.
+- **Two entries it hears otherwise than the Librarian.** What is asked for AND refused is told as refused alone: the refusal
+  is held to until the Librarian has decided (ADR-124), and with both on its lists it could throw out every book. "Nothing
+  but thrillers" among the refusals is told as the wish that it is.
 - **No reason stands with a "Not for me".** The app stores none; the design wanted it shown.
 - **It answers** for each book: a short check, `leave_out` (no, or one of five reasons), the number of the entry it
   means, and a sentence for the reader; then the kept books ranked. The check comes before the verdict, because
   the model writes in that order.
 
-**Decision: code reads the answer, by plain rules** (`critic.judge`)
+**Decision: code reads the answer, by plain rules** (`critic.judge`). Code can check little of any of the five reasons: that a
+book has what an entry names is the model's word alone. It checks whether a reason could be true at all.
 
 | What the answer says | What counts |
 |---|---|
-| `refused` | Only with the number of an entry that refuses something: of the list of refusals, or a wish with a "no" in it |
-| `not_asked` | Only with the number of a wish. An open request has none that a book could miss |
+| `refused` | Only with an entry that refuses something: of the list of refusals, or a wish with a "no" in it |
+| `not_asked` | Only with a wish, and not one that our own tags show in full. An open request has none that a book could miss |
+| Which entry | Every number in the text is read ("R1, R2", "R1: romance"), and one that is there will do; or a bare number, or the entry's own words |
+| `refused` or `not_asked`, and none of that | The book stays, `unchecked`: it was not held against the entry that the model had in mind |
 | `disliked_kind` | Only where the reader's own ratings speak against the book, which code worked out |
-| `later_volume` | Only where we do not know which volume it is. Where we do, code has checked it (`series/place.py`) |
+| `later_volume` | Only where we do not know which volume it is (where we do, code has checked it), and not where the reader has finished a book by that author that we have linked to no series: it may be their next. One statement (`series.place.unplaced_reads`) |
 | `not_the_idea` | Only for a book found for an idea |
 | Any other word | Keep |
 | A book that is not there | Passed over |
 | A book it does not mention, or only ranks | Kept, behind the judged ones of its idea, in code's order, marked `unchecked` |
 | Two verdicts on one book | The first |
-| EVERY book is left out | `not_the_idea` does not count then: those books are `unchecked`, and the Librarian hears that the Critic doubted them. The other four reasons stand |
+| It wants EVERY book out | What is `refused` stays out, even if none is left, and the Librarian is told so. The others come back `unchecked`, and the Librarian hears that they are in doubt. (Put to the owner on 2026-12-29: a refusal is a promise, and a small model that throws out everything is probably wrong.) |
+| A sentence with a web address in it | Dropped: a page can write for the reader through it |
 
 - **The counted dislike** (`reader_profile/record.py`, from PR #343): a kind speaks against a book when the reader rated it
   low and never liked one, or when the book has more disliked kinds than liked ones. What a dislike is comes from
   `ranking.is_disliked` (ADR-117) and no longer from a copy. Two exceptions are code now and were the model's there: a
-  kind that a wish names, and a book they have read.
+  kind that a wish names, and a book they have read. All of a book's kinds are counted before that one is taken out, so
+  that asking for a kind they like does not make the book one they dislike.
 - **Why that rule, and why genres alone.** ADR-115, which was never merged, worked it out on 32 recorded searches of three
   made-up readers: 80 books of a kind they rated low, 200 of a kind they liked.
 
@@ -9257,44 +9267,51 @@ idea, then the second of each; at most one re-read, never in the stretch's place
 holds when nobody ranks.
 
 **Decision: what the Librarian gets.** Only kept books, each with `why_it_suits`; what was left out in counts, with the
-reasons; fewer books when fewer are kept. It holds no Critic then, and its text, `librarian_ideas_critic.md`, is 431
-characters shorter than the one of `CHAT_IDEAS` alone: the checking is gone but for a book marked `unchecked`.
+reasons; fewer books when fewer are kept. It is told what is not certain: a book nobody judged and the `nearest` ones are
+marked `unchecked`; and a sentence says when an idea lost all its books, when every book was thrown out, when the reader's
+ratings could not be read, and when the Critic did not answer. It holds no Critic then, and its text,
+`librarian_ideas_critic.md`, is 336 characters shorter than the one of `CHAT_IDEAS` alone. The last word stays with it:
+checked or not, a book whose own facts plainly show a thing they refuse is left out.
 
 **Decision: time and failure**
 - The Critic has 7 seconds of its own, on top of a search's 25, so it is there however slow the others were. A search takes
-  32 seconds at most and the searches of a turn 44. Cloud Run ends a request after 300.
+  32 seconds at most and the two searches of a turn 51. Cloud Run ends a request after 300.
+- **Its time does not count towards the turn's 37 seconds,** or a second search would have less than without a Critic.
 - Late, failed, or a fault in our own step: code's order, every book `unchecked`, and a sentence that nobody checked.
 - When the reader has gone it is not asked. The reader's record is read at the start, beside the Analyst: the
-  profile's statements once more, one for "Not for me", and two that limit the session.
+  profile's statements once more, one for "Not for me", and two that limit the session. The books by the same authors that
+  they have finished are read right before the question: one more, and two.
 
-**The record,** one for each search (`critic` in the `find_books` line and on the trace of the tool's span): books, kept, unchecked, left out by reason, and of
-those the web's and the stretch's; reasons that did not hold (`overruled`); kept books that stand elsewhere within their
-idea (`moved`); its seconds. Without the switch the line is what it was.
+**The record,** one for each search (`critic` in the `find_books` line and on the trace of the tool's span): books, kept,
+unchecked, left out by reason, and of those the web's and the stretch's; reasons that did not count (`overruled`); whether
+it wanted every book out (`threw_out_all`); kept books that stand elsewhere within their idea (`moved`); its seconds. Without the switch the line is what it was.
 
 **What holds against a small model going wrong**
 
 | It | What holds | What does not |
 |---|---|---|
-| leaves out everything | Four of the five reasons need something that code can check; `not_the_idea` does not count when nothing is left | It may leave out all but one for `not_the_idea`. Seen in the record |
+| leaves out everything | Then only a refusal counts, and the rest comes back in doubt | A refusal it repeats for every book leaves nothing. It may leave out all but one for any reason. Seen in the record |
 | leaves out nothing | Code has left out before what names can show; it has to write what the facts show before its verdict | Nothing more. The trial's planted faults and `left_out` in the record show it |
 | ranks by what is familiar | The ranking moves nothing between ideas, so the stretch keeps its place; the text does not say which books are ours | Within an idea it can put ours before the web's. The trial counts that |
-| gives the reader's words as a reason | A reason is one of five words and names an entry | It can name an entry that does not apply to the book |
-| invents facts | A reason about series, dislike or the lists is checked as above | Its sentence is not checked. The Librarian has the facts beside it |
+| gives the reader's words as a reason | A reason is one of five words and names an entry | It can name an entry that does not apply to the book, and nothing notices but for a wish that our tags show |
+| invents facts | Dislikes are counted by code, and a series we know is not its business. The example in its instruction adds nothing to the facts that stand there | Its sentence is not checked, but for a web address. The Librarian has the facts beside it |
 
 **Cost, by calculation** (four characters a token; made-up books with descriptions of full length)
 
 | | Tokens in | Tokens out | Price |
 |---|---|---|---|
 | Ten books | 3,400 | 670 | $0.0027 |
-| Sixteen, the most when a reader asks for ten | 4,300 | 1,100 | $0.0040 |
+| Sixteen, the most when a reader asks for ten | 4,400 | 1,100 | $0.0041 |
 
 - It is a fifth model call behind `find_books`, so ten at most in a turn.
 - About three seconds a call **[estimated]**, from the Analyst's trial. Thinking tokens, if the model uses any, come on top.
 - One more usage row a search on `gemini-3.5-flash-lite`, which counts towards the reader's 300 grounded calls a day.
 
-**The trial** (`scripts/critic_trial.py`, prepared and NOT run): 20 made-up sets, 105 books, 18 planted faults. It counts what
-was caught and for the right reason, which good books were thrown out, and whether ours are ranked before the web's.
-About 3 cents a run, 9 for three. It asks nobody without `--run`.
+**The trial** (`scripts/critic_trial.py`, prepared and NOT run): 24 made-up sets of 3 to 16 books, 157 in all, with 22
+planted faults that our tags do not show; half of the readers have rated nothing. It counts what was caught and for the right
+reason, which good books were thrown out, whether ours are ranked before the web's, how often every book is thrown out,
+and the seconds of a call by the number of its books. About 5 cents a run, 14 for three. It asks nobody without `--run`,
+and ends before the call that could take it over its cap (25 cents unless `--cap` says otherwise).
 
 **Not in this decision: the two rounds.** Their places are marked in `ideas/cycle.py`.
 - *Rethink* would need: a request to the Analyst for one idea with what was found for it, the search and the web for
@@ -9320,8 +9337,11 @@ About 3 cents a run, 9 for three. It asks nobody without `--run`.
 - **A web find is stored and its analysis paid for before the Critic sees it.** One that is left out was paid for nothing.
 - **A book left out in the first search of a turn can come back in the second** and is judged again.
 - **What it knows of a famous book counts for a refusal,** also when it is wrong.
-- **For a later volume it does not know what the reader has read** of a series that we have not linked. It may leave out their
-  real next volume.
+- **Of a series that we have not linked nobody knows how far the reader is.** A first volume they read elsewhere, or that we
+  did link, does not save the next one from being left out as a later volume; the Librarian hears that it is not known.
+- **What our tags show of a wish is believed.** Where a tag is wrong, the Critic's right word against it only marks the book.
+- **A wish that says more than what is refused** ("about a horror writer", beside "horror") is not told while the refusal is in
+  doubt. The Librarian hears of both.
 - **Of 15 production readers 14 have too few ratings** for a like or a dislike. For them the Critic goes by the request and
   the ideas.
 - **For the eval** (its side of the ideas is PR #367): `CHAT_CYCLE_CRITIC` and `CRITIC_IDEAS_MODEL` are not among its settings. The
@@ -9330,6 +9350,6 @@ About 3 cents a run, 9 for three. It asks nobody without `--run`.
   `web_left_out`.
 - **It does not count on `CHAT_SERIES_ORDER`,** by which the presenting tool refuses a later volume afterwards. The search leaves
   out the ones it knows, and the Critic looks at the others.
-- **Executed locally:** whole searches and a whole turn with scripted models, the trial's counts with made-up Critics, and 63
-  deliberate faults. 60 were caught at once; one has a test since, one had been tried against the wrong test file, and
-  one changes nothing. **CI only:** the statements (`test_find_books_db.py`). No model, embedding or web request was made.
+- **Executed locally:** whole searches and a whole turn with scripted models, the trial's counts with made-up Critics, and 98
+  deliberate faults: 63 before the review (60 caught at once; one has a test since, one had been tried against the wrong
+  test file, one changes nothing) and 35 in what the review changed, all caught. **CI only:** the statements (`test_find_books_db.py`). No model, embedding or web request was made.

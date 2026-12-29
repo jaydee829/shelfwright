@@ -1259,14 +1259,17 @@ and each configuration's own cap is `max_usd = 8.0` (a full run of the 56 cases 
   top of a search's 25 (`Limits.critic`). The Librarian then holds no Critic.
   - **Five reasons to leave a book out, and no others** (the owner). "Unfamiliar", "unlike their books" and "not in our
     catalog" are none, and the Critic is not told which books are ours. "Not for me" may lower a book and never removes it.
-  - **A new check of its answer is a plain rule in `judge`**, not a look at its words: it names an entry of the two lists by
-    its number.
+  - **Code can check little of any reason,** only whether it could be true. A new check is a plain rule in `judge`. A book
+    whose `refused` or `not_asked` cannot be tied to an entry stays and is `unchecked`; it must never pass for checked.
+  - **When it wants every book out,** what is `refused` stays out and the rest comes back `unchecked`.
+  - **What the Critic is told** is put together in `cycle._for_the_critic`: a wish for a thing that is held to as refused is
+    left out there.
   - **What the reader's ratings say of a kind** is `reader_profile/record.py`, on the profile's own dislike
     (`ranking.is_disliked`).
   - **Its ranking counts within an idea.** Between ideas `reply.spread` decides, with a Critic and without.
   - **To see what it did**: `critic` in the `find_books` line. `overruled` are its reasons that did not hold.
   - **Before it is switched on for a comparison**: `python scripts/critic_trial.py` prints the plan of a trial with planted
-    faults; `--run` makes 20 paid calls (about 3 cents) and needs the owner's go-ahead.
+    faults; `--run` makes 24 paid calls (about 5 cents, never more than `--cap`) and needs the owner's go-ahead.
 - **A good match** has two of the four things an idea says: three story elements and the kind (`ideas/match.py`).
 - **What the reader refuses and asks for** (`ideas/phrases.py`): a book that a name shows to have what is refused is
   left out; a book not known to have what was asked for is no good match and may be among the nearest, with
