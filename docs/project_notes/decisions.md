@@ -8011,7 +8011,7 @@ Numbering: ADR-116 is the highest on main when written; open PR #343 holds ADR-1
   which the book is ahead is enough. Nothing is recorded for a refused pick: no pitch, no place under the
   reply, and a Not for me on it stays.
   - `reader_asked` lifts it only when the reader wrote the title, by the check that lifts `already_read`
-    (`names_title`).
+    (`names_title`). Since ADR-128 the series and the book's number lift it as well.
   - It reads the pick's work id. A reason may name a later volume.
   - A To Read entry does not lift it, as it does not lift `already_read`. The entry is not touched.
   - It is asked last, so a pick that was refused before keeps its reason: with the switch on, the only
@@ -8778,7 +8778,8 @@ always enough at five to seven cases; at eight, 6 of the 56 choices of three sti
 - An unknown series as a pass: a side that offers more books we know nothing of would look better.
 
 **Open, put to the owner:** a reader who asks by number ("book 3 of the Dresden Files, please"). The tool lifts
-the refusal for a title alone, so such a book is refused, and the check counts the refusal as right.
+the refusal for a title alone, so such a book is refused, and the check counts the refusal as right. (Decided:
+the number lifts it too, ADR-128.)
 
 **Consequences / residuals (named limits):**
 - **A failure of `no_volume_wrongly_refused` is a book held back that should not have been, and not always the
@@ -8799,3 +8800,66 @@ the refusal for a title alone, so such a book is refused, and the check counts t
   behind `db series` over the snapshot's links, and 74 deliberate faults, each caught. CI only: the reads
   against Postgres (`test_evals_records_db.py`, `test_later_volume_db.py`).
   Not executed: any run with the switch on, `db series` on a real template.
+
+### ADR-128: A volume asked for by its series and number may be shown as one asked for by its title, by what the reader wrote; the refusal of a later volume says that it is not about the kind of book and that the other books stand (2026-12-28)
+
+Amends ADR-118 (what lifts the refusal, and its wording) and settles the open question of ADR-123. The switch
+`CHAT_SERIES_ORDER` is still off in production.
+
+**Context:**
+- The owner, 2026-12-28: a reader who asks for "book 3 of the Dresden Files" is to see it.
+- The first comparison (GH #300, comment of 2026-12-28) showed two faults of the wording. In 4 of 6 conversations
+  with a refusal the Librarian searched again with a kind of book left out, twice the kind that reader likes best.
+  Once it sent a whole new set, and the reader saw five cards for three books.
+
+**Decision:**
+- **What lifts it.** `reader_asked=true` and, in one message of the reader's, the book's title or the name of one
+  of its series with its own number there (`pitches/volume_match.names_volume`). Code reads what the reader wrote;
+  the model's claim alone lifts nothing. It lifts that one volume. A book read lately still needs its title.
+- **The name** is what `series.match_key` or `alias_keys` holds, folded by `series_key`. So the names that were
+  replaced on 2026-12-28 still count, and "Mistborn 2" goes by The Mistborn Saga, which numbers both eras through.
+  A name inside a longer name of another of the authors' series is that other series: "book 2 of Mistborn Era 2"
+  is not the second book of the saga.
+- **The number** may be written 3, three, III, 3rd or third, in these phrases:
+
+| Lifts it | Does not |
+|---|---|
+| Dresden Files 3; Cradle #7; Cradle, book seven; Cradle Vol. 7 | I have read 3 Dresden Files books; the first 5 Cradle books; Cradle 3 times |
+| Book 3 of the Dresden Files; volume VII in Cradle; #7 in Cradle | Cradle 1-7; Cradle 3 of 12; Cradle 2016; Cradle 4.5 |
+| the third Dresden Files book; the 7th book of Cradle | my third Dresden Files book; a second Cradle book; the second Cradle book I read |
+| Would Cradle 7 suit me? | Cradle 5/5; Cradle 5 stars; I gave Cradle 5; Cradle: 5 |
+| Mistborn Era 1 book 2 | Mistborn Era 2 (the number is the name's) |
+
+- **A bare number** ("Cradle 7", with no "book", "volume" or "#") does not count in a message that also rates,
+  ranks or lists by number.
+- **The refusal** is rewritten: "Only the volume is wrong, not the kind of book: exclude nothing from your searches
+  because of it. The books already presented stand. Present only a replacement: ...". Other sentences were cut for
+  it: the usual one has 97 words, where it had 94. When the model says the reader asked and the code finds neither
+  title nor number, it is told to have the reader write the title; that one has 109, where it had 91.
+- **The tool's description** with the switch on says what lifts the refusal. With it off nothing changes. The
+  `reader_asked` field and the Librarian's instruction are shared by both and speak of a book read lately, where
+  the title is still the only key, so they stay as they are.
+- **Cost:** one more statement (the names of the authors' series), only for a later volume that is sent with
+  `reader_asked` and whose title the reader did not write.
+
+**Alternatives considered:**
+- Letting the model say which volume was asked for: 18 of the recorded later volumes came with `reader_asked`
+  though the reader had not written the title (ADR-118).
+- Short names ("Murderbot 3", "Pern 2"): there is no list of them, and guessing would take one series for another.
+- Two more columns in `read_places`: every presenting call would read names that almost none needs.
+
+**Checked** (no model, no production): the local snapshot of 2026-12-29. Of 3,632 phrases, four for each numbered
+place of a book in a series, 15 are not recognised: series whose name ends in a mark ("L.O.R.D.S. 2") or starts
+with an initial. No phrase lifts another book of the same authors, and no title does.
+
+**Consequences / residuals (named limits).** The reader can always write the title.
+- **Still refused, though meant:** a short name; the later ones of a list ("Cradle 3 and 4", "the third and fourth
+  Cradle books"); a name in between ("book 7 of Will Wight's Cradle"); series and number in two sentences;
+  "part 7"; "a seventh Cradle book"; "Cradle 7" in a message with a rating; "I" for 1; a set of several volumes.
+- **Lifted, though not meant:** a rating or rank with no word that says so ("Cradle 5, Discworld 4"); a volume named
+  to turn it down ("not Cradle 7"), as with a title; a series of another author under the same name.
+- A wrong place in the catalog lifts the wrong volume, as it refuses it.
+- Whether the model now follows the new wording is not known. The check and a conversation for it are a change of
+  their own in the eval.
+- Executed locally: the unit tests of the files touched and 51 deliberate faults, each caught by a test (two only
+  after a test was added). CI only: the reads against Postgres (`test_later_volume_db.py`).
