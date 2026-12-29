@@ -123,3 +123,26 @@ def test_two_keys_that_decode_to_one_are_named_in_a_warning(caplog):
 
     assert decoded == {"kéy": "b"}
     assert "decode to the same text" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param(typed("~udb40~udc01 tag"), id="a_pair_that_is_a_language_tag_Cf"),
+        pytest.param(typed("~udb80~udc00 private"), id="a_pair_that_is_private_use_Co"),
+        pytest.param(typed("~udbff~udfff end"), id="a_pair_that_is_a_noncharacter_Cn"),
+    ],
+)
+def test_a_surrogate_pair_gets_the_same_category_checks(text):
+    """PR #389 review (Codex): the pair branch returned its character before the checks."""
+    assert decode_stray_escapes(text) == text
+
+
+def test_a_named_tuple_in_an_answer_is_rebuilt_by_its_fields():
+    from typing import NamedTuple
+
+    class Pair(NamedTuple):
+        left: str
+        right: int
+
+    assert decode_stray_escapes_in(Pair(typed("caf~u00e9"), 1)) == Pair("café", 1)

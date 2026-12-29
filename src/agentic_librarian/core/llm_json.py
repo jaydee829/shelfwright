@@ -49,8 +49,9 @@ _COMBINING = frozenset({"Mn", "Mc", "Me"})
 def _decoded_escape(found: re.Match[str]) -> str:
     if found.group("high"):
         high, low = int(found.group("high"), 16), int(found.group("low"), 16)
-        return chr(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
-    character = chr(int(found.group("one"), 16))
+        character = chr(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
+    else:
+        character = chr(int(found.group("one"), 16))
     category = unicodedata.category(character)
     # Stay as written: a lone surrogate (no UTF-8), a control character (NUL above all, which
     # Postgres refuses in text), and anything a reader would not see or that has no meaning: a
@@ -64,15 +65,16 @@ def _decoded_escape(found: re.Match[str]) -> str:
 
 def decode_stray_escapes(text: str) -> str:
     r"""`text` with each well-formed `\uXXXX` sequence, a surrogate pair included, turned into its
-    character: what a model's JSON holds after one decode when it escaped a letter twice (the
-    author `P. Djèlé Clark`, typed characters, in an evaluation run of 2026-12-28).
+    character: what a model's JSON holds after one decode when it escaped a letter twice (an
+    author's accented letters arrived as a backslash, "u" and four hex digits each, in an
+    evaluation run of 2026-12-28).
     Everything else is left as it is: real non-ASCII letters, a lone backslash, a short or
     non-hex sequence, a lone surrogate, a control, format, private-use, unassigned or separator
     character, a combining mark at the very start, and a `\u` right after another
     backslash.
 
     Never `unicode_escape` on the whole string, which mangles real non-ASCII text. The cost, by
-    design: a title that really holds the six characters `è` is read as the letter.
+    design: a title that really holds such six typed characters is read as the letter.
     """
     if "\\" not in text:
         return text
@@ -98,7 +100,8 @@ def decode_stray_escapes_in(value: Any) -> Any:
         items = [decode_stray_escapes_in(item) for item in value]
         if all(new is old for new, old in zip(items, value, strict=True)):
             return value
-        return type(value)(items)
+        # A named tuple takes its fields as positional arguments; a list or tuple takes one iterable.
+        return type(value)(*items) if hasattr(value, "_fields") else type(value)(items)
     if isinstance(value, dict):
         pairs = [(decode_stray_escapes_in(key), decode_stray_escapes_in(item)) for key, item in value.items()]
         unchanged = zip(pairs, value.items(), strict=True)
