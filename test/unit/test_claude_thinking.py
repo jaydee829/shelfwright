@@ -254,6 +254,69 @@ def test_an_agent_set_to_ask_for_thinking_text_is_refused(wire: cw.ClaudeWire, b
     assert wire.sent == [] and built.open_after() == []
 
 
+# --- 2b. Which models, and the named default ----------------------------------------------------------------------
+
+
+def test_with_no_model_set_every_agent_runs_on_the_named_default_and_does_not_think(
+    wire: cw.ClaudeWire, built: Built, tools_recorded, monkeypatch
+) -> None:
+    """Nobody gets a thinking model by leaving a setting unset: the default is `CLAUDE_DEFAULT_MODEL`, unset Haiku 5.5,
+    which is told not to think."""
+    for name in (*cw.MODEL_SETTINGS, claude_chat.EXPLORER_MODEL_SETTING, claude_chat.DEFAULT_MODEL_SETTING):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-3.1-flash-lite")  # as production sets it: never sent to Claude
+    _script_thinking_turn(wire)
+
+    asyncio.run(_turn(_backend(wire.handle)))
+
+    assert claude_chat.DEFAULT_MODEL == "claude-haiku-5-5"
+    assert {s.body["model"] for s in wire.sent} == {"claude-haiku-5-5"}
+    adk_bodies = [s.body for s in wire.sent if s.agent != cw.HELPER_EXPLORER]
+    assert adk_bodies and all(body["thinking"] == {"type": "disabled"} for body in adk_bodies)
+    assert {body["max_tokens"] for body in adk_bodies} == {claude_chat.ANSWER_FLOOR}  # no ADK agent may think
+
+
+def test_the_default_model_is_the_named_setting(wire: cw.ClaudeWire, built: Built, monkeypatch) -> None:
+    monkeypatch.delenv("LIBRARIAN_MODEL")
+    monkeypatch.setenv(claude_chat.DEFAULT_MODEL_SETTING, "claude-opus-5-5")
+    _librarian_and_analyst_turn(wire)
+
+    asyncio.run(_turn(_backend(wire.handle)))
+
+    assert wire.bodies("Librarian")[0]["model"] == "claude-opus-5-5"
+    assert "thinking" not in wire.bodies("Librarian")[0]  # always thinks: sent no field, text omitted by the API
+
+
+@pytest.mark.parametrize(
+    "model", ["claude-fable-5-2", "claude-mythos-5-1", "claude-sonnet-4-6", "claude-opus-4-7", "claude-some-new-model"]
+)
+@pytest.mark.parametrize("setting", ["CRITIC_MODEL", "CLAUDE_DEFAULT_MODEL", "CLAUDE_EXPLORER_MODEL"])
+def test_a_model_the_route_does_not_accept_is_refused_by_name(
+    built: Built, monkeypatch, model: str, setting: str
+) -> None:
+    if setting == "CLAUDE_DEFAULT_MODEL":
+        monkeypatch.delenv("CRITIC_MODEL")
+    monkeypatch.setenv(setting, model)
+
+    with pytest.raises(ValueError, match=model):
+        asyncio.run(_backend(lambda r: None).open(_request()))
+    assert built.adk == []
+
+
+def test_an_agent_set_to_a_gemini_model_is_refused_not_replaced(built: Built, monkeypatch) -> None:
+    monkeypatch.setenv("CRITIC_MODEL", "gemini-3.1-flash-lite")
+
+    with pytest.raises(ValueError, match="gemini-3.1-flash-lite"):
+        asyncio.run(_backend(lambda r: None).open(_request()))
+
+
+def test_the_accepted_models_are_exactly_these() -> None:
+    assert (
+        frozenset({"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5"})
+        == claude_chat.ACCEPTED_MODELS
+    )
+
+
 # --- 3. The answer's share of the output limit ---------------------------------------------------------------------
 
 

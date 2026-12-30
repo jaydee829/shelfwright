@@ -16,7 +16,8 @@ What a turn on it is:
 - **The mesh as on Gemini**, built by `services.create_agent_mesh` with a model factory that wraps each agent's model
   id in `AnthropicLlm(client=...)`, and the Explorer as the function tool of `agents/claude_explorer.py`: ADK's Explorer
   agent searches with Google's built-in tool, which only Gemini runs. The models are the agents' own settings
-  (`LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`) and `CLAUDE_EXPLORER_MODEL`; each must name a Claude model.
+  (`LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`, `CLAUDE_EXPLORER_MODEL`), else `CLAUDE_DEFAULT_MODEL`, else
+  Haiku 5.5; only `ACCEPTED_MODELS` run, any other id (a Gemini one included) is refused by name.
 - **Usage**: every model call is a row with vendor `anthropic` and the route's key source, ADK's calls through the
   runner's plugin, the Explorer's through its meter. Input is every input token, cache reads and writes included (as
   ADK counts them, and as the spec asks); the cache counts on their own need columns the table does not have yet.
@@ -73,6 +74,21 @@ CLAUDE_APP_ROUTE: Route = Route(provider=PROVIDER, key_source="app")
 # and other tools read by themselves; read here, when a turn opens, and nowhere else.
 KEY_SETTING = "CLAUDE_CHAT_API_KEY"
 EXPLORER_MODEL_SETTING = "CLAUDE_EXPLORER_MODEL"
+# The model of every agent whose own setting is unset. Named, so that leaving a setting unset never picks a model
+# that thinks on every call: Haiku 5.5, the cheapest, which accepts `disabled` (the API's model pages, 2026-12-30).
+DEFAULT_MODEL_SETTING = "CLAUDE_DEFAULT_MODEL"
+DEFAULT_MODEL = "claude-haiku-5-5"
+# The models the route runs; any other id is refused by name. Not Fable or Mythos (they always think and cost the
+# most), not the 4.x models (their thinking and caching rules differ), not an id nobody has read the rules of.
+ACCEPTED_MODELS = frozenset(
+    {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5"}
+)
+_MODEL_SETTINGS = {
+    "librarian": "LIBRARIAN_MODEL",
+    "analyst": "ANALYST_MODEL",
+    "critic": "CRITIC_MODEL",
+    "explorer": EXPLORER_MODEL_SETTING,
+}
 VENDOR = claude_helper.VENDOR
 
 CALL_SECONDS = 60.0
@@ -143,23 +159,23 @@ async def turn_clients(
 
 
 def models() -> dict[str, str]:
-    """The Claude model of each agent, from the agents' settings.
+    """The Claude model of each agent: its own setting, else `CLAUDE_DEFAULT_MODEL`, else `DEFAULT_MODEL`.
+
+    `GEMINI_MODEL` is never read here: on this route a Gemini id would be sent to Claude.
 
     Returns:
         The model id by agent.
 
     Raises:
-        ValueError: When a model is not a Claude model (unset, the Gemini default would be sent to Claude).
+        ValueError: Naming the setting and the id, when a model is not one the route accepts (a Gemini id included).
     """
-    chosen = {
-        "librarian": services.model_for("librarian"),
-        "analyst": services.model_for("analyst"),
-        "critic": services.model_for("critic"),
-        "explorer": os.environ.get(EXPLORER_MODEL_SETTING, ""),
-    }
-    wrong = sorted(agent for agent, model in chosen.items() if not model.startswith("claude-"))
+    default = os.environ.get(DEFAULT_MODEL_SETTING) or DEFAULT_MODEL
+    chosen = {agent: os.environ.get(setting) or default for agent, setting in _MODEL_SETTINGS.items()}
+    wrong = sorted(f"{agent} ({chosen[agent]})" for agent in chosen if chosen[agent] not in ACCEPTED_MODELS)
     if wrong:
-        raise ValueError(f"the Claude route needs a Claude model for: {', '.join(wrong)}")
+        raise ValueError(
+            f"the Claude route does not run these models: {', '.join(wrong)}; it runs {', '.join(sorted(ACCEPTED_MODELS))}"
+        )
     return chosen
 
 
@@ -314,7 +330,7 @@ def build_runner(
     )
     plan = thinking if thinking is not None else thinking_plan(chosen)
     mesh = services.create_agent_mesh(
-        model_factory=lambda name: AnthropicLlm(model=name, client=clients.adk, max_tokens=plan.limit),
+        model_factory=lambda role: AnthropicLlm(model=chosen[role], client=clients.adk, max_tokens=plan.limit),
         explorer=explorer,
     )
     for role in plan.stopped:
