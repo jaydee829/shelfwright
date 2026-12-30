@@ -209,7 +209,7 @@ RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:ho
 R=gs://agentic-librarian-prod-style-reports/trope-cleanup/moves-$(date -u +%Y%m%dT%H%M%SZ).json
 ```
 
-Never echo `GEMINI_API_KEY` or `PROD_DB_URL`.
+Never echo `GEMINI_API_KEY` or `PROD_DB_URL`. Unset the key when the apply is done (6.3).
 
 ### 6.2 Plan
 
@@ -269,11 +269,34 @@ $RUN python scripts/trope_cleanup.py plan --moves <moves file> --leave <leave fi
 
 ### 6.3 Apply
 
-With the owner's go-ahead for this report's SHA-256, a backup as in section 3, then:
+With the owner's go-ahead for this report's SHA-256.
+
+**First, look for a near name for each new target.** The plan refuses only a name that equals an existing trope
+once case, spaces and punctuation are ignored; it cannot see "Oppressive Regime" beside "Oppressive Society".
+Read-only, through the proxy (pre-approved), one line a distinctive word of the new name:
+
+```sql
+BEGIN READ ONLY;
+SELECT name, status, (SELECT count(*) FROM work_tropes wt WHERE wt.trope_id = t.id) AS links
+  FROM tropes t
+ WHERE name ILIKE '%oppress%' OR name ILIKE '%society%' OR name ILIKE '%regime%'
+ ORDER BY status, name;
+ROLLBACK;
+```
+
+An approved trope that already says the same thing means: move into it instead (its exact name as the target) and
+plan again. Then a backup as in section 3, and:
 
 ```bash
 $RUN python scripts/trope_cleanup.py apply --report "$R" --expect-report-sha256 <the SHA-256> --backup-id <the ID>
+unset GEMINI_API_KEY
 ```
+
+**Expected, and harmless:** a `usage metering failed (conversation continues)` warning with a traceback, once a new
+name, just before the apply opens its transaction. The shared embed function records each call against the signed-in
+reader (`core/usage.record_llm_call`); an operator run has none, so the record is skipped and the call goes on. No
+operator tool passes a user for this, so the tool does not either: the warning is the record of one unbilled
+embedding call (a negligible cost).
 
 It prints the backup id and fingerprint, makes the embedding of each new target (before the database), then in one
 transaction takes this tool's lock, the decision lock and the table locks (section 3's order) and makes the whole
@@ -324,8 +347,12 @@ The undo needs no Gemini key. In one transaction it:
 
 - **takes off each target exactly the links this report added**: a (book, target) link is taken only if it still
   holds the justification and score the apply wrote. (Book, target) is the table's key and the apply refused a book
-  the target already linked, so such a link is the apply's; a link the target had before is never in the report,
-  and one it gained since from another source is on another book. The applied record is read and cross-checked
+  the target already linked, so a link the target had before is never in the report. What holds after the apply,
+  exactly: a later import that finds the target on the same book updates that link in place (`etl/persist.py`
+  rewrites its score and keeps its text), and an alias into the target merges links by the higher score
+  (`service._repoint_links`). A moved link whose score or text changed since is therefore left on the target and
+  printed under `LEFT AS THEY ARE`; one a scout later confirmed with the very same score cannot be told apart from
+  the moved one and is taken back with the move. The applied record is read and cross-checked
   (its fingerprint, links and the ids of the tropes it created must match the report and the database, or the
   undo refuses); it never adds to what is taken. If the record cannot be read the undo says so and goes by the
   report and the database alone;
@@ -333,8 +360,9 @@ The undo needs no Gemini key. In one transaction it:
   report's removal), with every link it holds;
 - **a target this report created**: if nothing else is left on it, it is taken out of use the way the clean-up
   removes a trope (removed by the owner: rejected, no alias; the row and its decisions stay, the decisions log
-  references it). If it gained links since, it stays approved with them and the undo says `new trope kept`. An
-  existing target is left as it is, less the moved links.
+  references it). If it gained links since, or another trope is now an alias of it, it stays approved and the undo
+  says `new trope kept` and why. An existing target is left as it is, less the moved links. Afterwards the created
+  name is an owner's removal: see the paragraph below before planning a move to that name again.
 
 A move whose source or target fails a structural fact (accepted, renamed or removed by hand since) is left whole and
 printed under `LEFT AS THEY ARE`; a moved link whose text changed on the target is left and printed. With nothing to
@@ -343,6 +371,21 @@ undo it refuses. `<report>.undone.json` names what it took off, re-approved, too
 **After an undo, the created name is an owner's removal:** a scout's proposal spelled like it is rejected, and a new
 plan with the same target refuses (`target 'X' is rejected`). To move to that name again, re-approve the trope first
 (`trope_vocabulary.py decide --name "<target>" accept --reason "<why>"`), then plan.
+
+**Two reports into one name, undone in order.** If report A created a target and a later report B moved more links
+into it (an existing target for B), undoing A first keeps the target (it holds B's links) and undoing B then takes
+B's links off it and leaves it, as B's existing target, approved with no links. See it, read-only:
+
+```sql
+BEGIN READ ONLY;
+SELECT t.id, t.name FROM tropes t
+ WHERE t.status = 'approved' AND t.reason LIKE '%created by the owner''s list to take moved links.%'
+   AND NOT EXISTS (SELECT 1 FROM work_tropes wt WHERE wt.trope_id = t.id);
+ROLLBACK;
+```
+
+Settle each on the owner's word by the owner's removal (`$RUN python scripts/trope_vocabulary.py remove --name
+"<target>" --reason "<why>"`), or undo in the reverse order (B, then A), which takes the target out of use in A's undo.
 
 `UNKNOWN: the database failed at COMMIT` on an undo: landed if the sources are approved again with a last decision
 `accept` whose reason is `GH #377 trope clean-up undone, report <F16>.` (the dry run then refuses); not landed if

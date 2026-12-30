@@ -10363,3 +10363,12 @@ Numbering: ADR-134 is held by PR #385 when written.
   sits to an approved trope (it makes no embedding call). A score that does not survive a JSON round trip exactly
   would read as drift (none seen: Python floats round-trip). Executed locally: unit tests and mutations; the
   db_integration round trip runs in CI only.
+- **Review of #406 (same day):** a source given by trope id is checked as the trope it resolves to (a move into
+  itself, or a chain into a source of the same plan, was planned before), and the report shows the trope's name; a
+  created target that another trope now aliases is kept approved by the undo; a leading byte order mark in the
+  moves or leave file is dropped. **Residual, named exactly:** after the apply, persist updates an existing (work,
+  target) link in place (it rewrites the score, keeps the text) and an alias into the target merges by the higher
+  score (`_repoint_links`); a moved link changed that way is left by the undo and printed, but one a scout later
+  confirmed with the very same score cannot be told from the moved one and is taken back with the move. Undoing a
+  report that created a target before a later report that moved into it can leave an approved trope with no links
+  (runbook 6.5: how to see and settle it).

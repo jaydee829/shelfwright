@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
@@ -720,3 +721,214 @@ def test_a_target_is_refused_from_the_threshold_on_exactly_as_the_rule_selects(w
         assert "a genre or mood on 10 works" in _refused(shelf, "Dystopian => Bleak")
     else:
         assert _plan(shelf, "Dystopian => Bleak").targets[0]["name"] == "Bleak"
+
+
+# --- review of #406: a source given by its id is checked as the trope it resolves to ------------------------
+
+
+def test_a_source_given_by_id_that_moves_into_itself_is_refused():
+    shelf, _ids, works = _dystopian()
+    slow = shelf.trope("Slow Paced")
+    shelf.link(slow, works[:1])
+    message = _refused(shelf, f"{slow} => Slow Paced")
+    assert "move 1: target 'Slow Paced' is the same as its source after folding" in message
+
+
+def test_a_chain_into_a_source_given_by_id_is_refused():
+    shelf, _ids, works = _dystopian()
+    slow = shelf.trope("Slow Paced")
+    shelf.link(slow, works[:1])
+    message = _refused(shelf, f"{slow} => Slow-Burn Romance\nDystopian => Slow Paced")
+    assert "move 2: target 'Slow Paced' is itself moved by move 1" in message
+
+
+def test_a_source_given_by_id_shows_its_name_and_takes_a_leave_line_by_name():
+    shelf, ids, works = _dystopian()
+    plan = _plan(shelf, f"{ids['Dystopian']} => Oppressive Society", f"Dystopian\t{works[0]}")
+    assert {link["source_name"] for link in plan.links} == {"Dystopian"}
+    struck = next(link for link in plan.links if link["work_id"] == str(works[0]))
+    assert struck["why"] == "on_the_leave_list"
+    text = tc.reading_list(plan, generated_at=GENERATED, database=DATABASE, report_sha256="f" * 64)
+    assert str(ids["Dystopian"]) not in [cell.strip() for line in text.splitlines() for cell in line.split("|")[1:2]]
+
+
+def test_the_undo_keeps_a_created_target_that_another_trope_aliases():
+    """Review of #406: an alias into the target since the apply points a row at it; retiring it would strand that row."""
+    shelf, _ids, _works = _dystopian()
+    report = _report(shelf)
+    last, target_id = _applied(report, shelf)
+    spelling = uuid4()
+    shelf.tropes[spelling] = tc.TropeFacts(spelling, "Oppresive Society", "rejected", target_id, None, True)
+    plan = tc.check_undo_moves(report, shelf.catalog(), last)
+    assert len(plan.links) == 3 and plan.targets_removed == []
+    assert plan.targets_kept == [("Oppressive Society", str(target_id), "1 other tropes are aliases of it")]
+
+
+def test_a_file_saved_with_a_byte_order_mark_reads_as_without_one():
+    """Review of #406: Windows editors save a BOM; it must not become part of the first source's name."""
+    work = uuid4()
+    assert tc.parse_moves("﻿Dystopian => Oppressive Society\n")[0]["source"] == "Dystopian"
+    assert tc.parse_leave(f"﻿Dystopian\t{work}\n") == ({"source": "Dystopian", "work_id": str(work)},)
+
+
+# --- review of #406: what the surviving mutations showed untested ---------------------------------------------
+
+
+def test_the_undo_leaves_a_moved_link_whose_score_alone_changed_and_says_so():
+    shelf, _ids, works = _dystopian()
+    report = _report(shelf)
+    last, target_id = _applied(report, shelf)
+    shelf.unlink(target_id, works[10])
+    shelf.link(target_id, works[10:11], why="A council rules the domes.", score=0.9)
+    plan = tc.check_undo_moves(report, shelf.catalog(), last)
+    assert works[10] not in {UUID(link["work_id"]) for link in plan.links} and len(plan.links) == 2
+    assert any(str(works[10]) in what and "relevance_score: 0.6 -> 0.9" in why for what, why in plan.left)
+
+
+def test_the_apply_counts_a_moved_link_as_keeping_its_work_off_the_bare_list():
+    """A work whose only real trope is the genre row: the move keeps it covered, at plan and at apply alike."""
+    shelf = Shelf()
+    works = shelf.works_with(2, genres=["Dystopian"])
+    dystopian = shelf.trope("Dystopian")
+    shelf.link(dystopian, works, why="Watched.")
+    report = _report(shelf)
+    assert report.left_without_trope == ()
+    assert [row.name for row in tc.check_apply(report, shelf.catalog())] == ["Dystopian"]
+
+
+def _after_apply(shelf: Shelf, report: tc.Report) -> tuple[tc.Catalog, set, tc.Catalog, dict[str, UUID]]:
+    """(the catalog before, its links, the catalog as a correct apply leaves it, the created ids)."""
+    before = shelf.catalog()
+    links = {(d.trope_id, d.work_id, d.relevance_score, d.justification) for d in shelf.details}
+    _last, target_id = _applied(report, shelf)
+    return before, links, shelf.catalog(), {"Oppressive Society": target_id}
+
+
+def _read_back(monkeypatch, report, before, links, after, created, after_links=None):
+    ids = {"Oppressive Society": created["Oppressive Society"]}
+    expected = links | tc._added_rows(report, ids)
+    monkeypatch.setattr(tc, "load_catalog", lambda session: after)
+    monkeypatch.setattr(
+        tc, "load_link_rows", lambda session: expected if after_links is None else after_links(expected)
+    )
+    tc._read_back_moves(object(), report, before, links, created)
+
+
+def test_the_move_read_back_passes_what_a_correct_apply_leaves(monkeypatch):
+    shelf, _ids, _works = _dystopian()
+    report = _report(shelf)
+    _read_back(monkeypatch, report, *_after_apply(shelf, report))
+
+
+def test_the_move_read_back_refuses_a_link_missing(monkeypatch):
+    shelf, _ids, _works = _dystopian()
+    report = _report(shelf)
+    with pytest.raises(RepairRefusedError, match=r"the links \(0 not expected, 1 missing\)"):
+        _read_back(
+            monkeypatch, report, *_after_apply(shelf, report), after_links=lambda rows: set(sorted(rows, key=str)[1:])
+        )
+
+
+def test_the_move_read_back_refuses_another_trope_changed(monkeypatch):
+    shelf, ids, _works = _dystopian()
+    report = _report(shelf)
+    before, links, after, created = _after_apply(shelf, report)
+    family = after.tropes[ids["Found Family"]]
+    tropes = dict(after.tropes)
+    tropes[family.id] = tc.TropeFacts(family.id, family.name, "rejected", None, family.description, True)
+    with pytest.raises(RepairRefusedError, match="other tropes"):
+        _read_back(monkeypatch, report, before, links, replace(after, tropes=tropes), created)
+
+
+class _DeleteResult(_Result):
+    def __init__(self, statement: str, rowcount: int) -> None:
+        super().__init__(statement)
+        self.rowcount = rowcount
+
+
+class _UndoSession(_RecordingSession):
+    def __init__(self, events: list[str], rowcount: int | None) -> None:
+        super().__init__(events)
+        self.rowcount = rowcount
+
+    def execute(self, statement, params=None):
+        self.events.append(" ".join(str(statement).split()))
+        if self.events[-1].startswith("DELETE"):
+            return _DeleteResult(self.events[-1], self.rowcount)
+        return _Result(self.events[-1])
+
+
+def _undo_wired(monkeypatch, events: list[str], rowcount: int | None = None):
+    shelf, _ids, _works = _dystopian()
+    report = _report(shelf)
+    last, target_id = _applied(report, shelf)
+    applied = shelf.catalog()
+    links = {(d.trope_id, d.work_id, d.relevance_score, d.justification) for d in shelf.details}
+    taken = {row for row in links if row[0] == target_id}
+    tropes = dict(applied.tropes)
+    for trope_id, status in ((UUID(report.rows[0].trope_id), "approved"), (target_id, "rejected")):
+        old = tropes[trope_id]
+        tropes[trope_id] = tc.TropeFacts(old.id, old.name, status, None, old.description, True)
+    catalogs = iter([applied, replace(applied, tropes=tropes)])
+    link_reads = iter([links, links - taken])
+    monkeypatch.setattr(tc, "load_catalog", lambda session: events.append("LOAD") or next(catalogs))
+    monkeypatch.setattr(tc, "add_details", lambda session, catalog, inputs: catalog)
+    monkeypatch.setattr(tc, "load_last_decisions", lambda session, ids: last)
+    monkeypatch.setattr(tc, "load_link_rows", lambda session: next(link_reads))
+    monkeypatch.setattr(tc.service, "remove", lambda session, trope_id, reason: events.append("REMOVE TARGET"))
+    monkeypatch.setattr(tc.service, "decide", lambda session, trope_id, *a, **k: events.append("ACCEPT"))
+    return report, _UndoSession(events, len(taken) if rowcount is None else rowcount)
+
+
+def test_the_move_undo_locks_in_order_before_it_reads_or_writes(monkeypatch):
+    events: list[str] = []
+    report, session = _undo_wired(monkeypatch, events)
+    plan = tc.apply_undo_moves(session, report, None)
+    assert len(plan.links) == 3 and plan.targets_removed
+
+    def at(predicate) -> int:
+        return next(i for i, event in enumerate(events) if predicate(event))
+
+    timeout = at(lambda e: e == "SET LOCAL lock_timeout = '10s'")
+    tool = at(lambda e: "trope-cleanup-apply" in e)
+    decisions = at(lambda e: e.startswith("SELECT pg_advisory_xact_lock("))
+    tables = at(lambda e: e.startswith("LOCK TABLE"))
+    load = at(lambda e: e == "LOAD")
+    delete_at = at(lambda e: e.startswith("DELETE FROM work_tropes"))
+    assert timeout < tool < decisions < tables < load < delete_at < at(lambda e: e == "REMOVE TARGET")
+    assert at(lambda e: e == "REMOVE TARGET") < at(lambda e: e == "ACCEPT")
+
+
+def test_the_move_undo_refuses_when_the_delete_takes_other_than_the_planned_links(monkeypatch):
+    events: list[str] = []
+    report, session = _undo_wired(monkeypatch, events, rowcount=2)
+    with pytest.raises(RepairRefusedError, match="2 links were deleted, not 3"):
+        tc.apply_undo_moves(session, report, None)
+    assert "ACCEPT" not in events and "REMOVE TARGET" not in events
+
+
+def test_the_apply_adds_only_the_moved_links_never_one_on_the_leave_list():
+    shelf, ids, works = _dystopian()
+    report = _report(shelf, "Dystopian => Oppressive Society", f"Dystopian\t{works[0]}")
+    target = uuid4()
+    assert {row[1] for row in tc._added_rows(report, {"Oppressive Society": target})} == {works[1], works[10]}
+
+
+class _InsertResult(_Result):
+    def scalar_one(self):
+        return UUID(int=99)
+
+
+def test_a_new_target_is_approved_through_the_service_so_its_creation_is_logged(monkeypatch):
+    shelf, _ids, _works = _dystopian()
+    report = _report(shelf)
+    decided: list[tuple] = []
+    session = SimpleNamespace(execute=lambda statement, params=None: _InsertResult(str(statement)))
+    monkeypatch.setattr(
+        tc.service, "decide", lambda session, trope_id, decision, **kw: decided.append((trope_id, decision, kw))
+    )
+    created = tc._create_targets(session, report, {"Oppressive Society": [0.1] * service.EMBEDDING_DIMENSIONS})
+    assert created == {"Oppressive Society": UUID(int=99)}
+    assert decided == [
+        (UUID(int=99), "accept", {"decided_by": "owner", "reason": tc.creation_reason(report)}),
+    ]

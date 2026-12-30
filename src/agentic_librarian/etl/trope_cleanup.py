@@ -77,7 +77,7 @@ and score the apply wrote: (work, target) is the table's key and the apply refus
 linked, so such a link is the one the apply added; the applied record, when readable, is cross-checked against
 the report and the database and never widens what is taken. It re-approves each source as the removal undo does,
 and takes a target this report created out of use (`service.remove`: rejected, kept, its decisions kept) when
-nothing else is left on it; one that gained links since is left approved and said. A move whose source or target
+nothing else is left on it and no trope aliases it; otherwise it is left approved and said. A move whose source or target
 fails a structural fact is left whole and listed.
 
 An error at COMMIT leaves the state unknown: the tool says so (exit 2) and how to tell from the decisions
@@ -345,7 +345,8 @@ def parse_list(content: str) -> tuple[str, ...]:
 
 
 def _lines(content: str) -> Iterable[tuple[int, str]]:
-    for number, raw in enumerate(content.splitlines(), start=1):
+    # A leading byte order mark (Windows editors write one) is not part of the first name.
+    for number, raw in enumerate(content.removeprefix("﻿").splitlines(), start=1):
         line = raw.strip()
         if line and not line.startswith("#"):
             yield number, line
@@ -559,7 +560,13 @@ def _move_problems(
         by_fold[fold(trope.name)].append(trope)
     counts = word_counts(catalog)
     moves = inputs["moves"]
-    source_folds = {fold(move["source"]): number for number, move in enumerate(moves, start=1)}
+    # By the trope each source resolves to, never the entry as written: an entry may be an id (review of #406).
+    resolved = {
+        number: catalog.tropes[sources[m["source"]]] for number, m in enumerate(moves, 1) if m["source"] in sources
+    }
+    source_ids = {trope.id: number for number, trope in resolved.items()}
+    source_folds = {fold(trope.name): number for number, trope in resolved.items()}
+    source_folds.update({fold(m["source"]): n for n, m in enumerate(moves, 1) if fold(m["source"]) not in source_folds})
     spellings: dict[str, tuple[str, int]] = {}
     descriptions: dict[str, tuple[str, int]] = {}
     problems: list[str] = []
@@ -570,7 +577,7 @@ def _move_problems(
         target, folded = move["target"], fold(move["target"])
         if shape := _shape_problem(target):
             problems.append(f"move {number}: target {target!r} is not a clean trope name ({shape})")
-        if folded == fold(move["source"]):
+        if folded in {fold(move["source"]), fold(resolved[number].name) if number in resolved else None}:
             problems.append(f"move {number}: target {target!r} is the same as its source after folding")
         count = counts.get(folded)
         if count and count.works_with_the_word >= min_works:
@@ -578,7 +585,11 @@ def _move_problems(
                 f"move {number}: target {target!r} is a genre or mood on {count.works_with_the_word} works "
                 f"(at least {min_works}: the genre rule would select it again)"
             )
-        if (other := source_folds.get(folded)) not in (None, number):
+        existing = by_name.get(target)
+        other = source_ids.get(existing.id) if existing is not None else None
+        if other is None:
+            other = source_folds.get(folded)
+        if other not in (None, number):
             problems.append(f"move {number}: target {target!r} is itself moved by move {other}")
         first = spellings.setdefault(folded, (target, number))
         if first[0] != target:
@@ -586,7 +597,6 @@ def _move_problems(
                 f"move {number}: target {target!r} is the same target as move {first[1]} spelled another way "
                 f"({first[0]!r}); spell it the same"
             )
-        existing = by_name.get(target)
         if existing is not None:
             if existing.status != service.APPROVED:
                 problems.append(
@@ -609,19 +619,21 @@ def _move_problems(
                 if given[0] != move["description"]:
                     problems.append(f"move {number}: target {target!r} has another description in move {given[1]}")
     leave: set[tuple[UUID, UUID]] = set()
-    named = {move["source"] for move in moves}
+    # A leave line names its source as the moves file wrote it, or by the trope's name the table shows.
+    named = {move["source"]: sources.get(move["source"]) for move in moves}
+    named.update({trope.name: trope.id for trope in resolved.values() if trope.name not in named})
     for number, entry in enumerate(inputs.get("leave") or (), start=1):
         if entry.get("source") not in named:
             problems.append(f"leave {number}: {entry.get('source')!r} is not a source of the moves file")
             continue
-        if entry["source"] not in sources:
+        if named[entry["source"]] is None:
             continue  # its source is refused above
         try:
             work_id = UUID(entry.get("work_id"))
         except (TypeError, ValueError, AttributeError):
             problems.append(f"leave {number}: {entry.get('work_id')!r} is not a work id")
             continue
-        source_id = sources[entry["source"]]
+        source_id = named[entry["source"]]
         if not any(link.work_id == work_id for link in catalog.details.get(source_id, ())):
             problems.append(f"leave {number}: {entry['source']!r} links no work {work_id}")
             continue
@@ -708,7 +720,7 @@ def _build_moves(
                     "work_id": str(link.work_id),
                     "title": link.title or "",
                     "source_trope_id": str(source_id),
-                    "source_name": move["source"],
+                    "source_name": catalog.tropes[source_id].name,
                     "target_trope_id": target["trope_id"],
                     "target_name": target["name"],
                     "justification": link.justification,
@@ -1145,8 +1157,12 @@ def check_undo_moves(
         if not target["new"] or target_why[name]:
             continue
         remaining = len(catalog.details.get(trope_id, ())) - len(taken[name])
+        # A rejected spelling aliased to it since would point at a retired row (review of #406).
+        aliases = sum(1 for trope in catalog.tropes.values() if trope.alias_to == trope_id)
         if remaining:
             plan.targets_kept.append((name, str(trope_id), f"it holds {remaining} links this undo does not take"))
+        elif aliases:
+            plan.targets_kept.append((name, str(trope_id), f"{aliases} other tropes are aliases of it"))
         else:
             plan.targets_removed.append((name, str(trope_id)))
     if not plan.sources:
