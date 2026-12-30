@@ -65,6 +65,7 @@ class Library:
         near: {(story element, story element): distance}; any other two are 0.25 apart.
         broad: Story elements on so many books that sharing one says little.
         also_in: {title: (another series, its position there)}.
+        unordered: Series whose order does not matter; every other one's does.
         asked: The names of the statements issued, in their order.
     """
 
@@ -76,6 +77,7 @@ class Library:
     near: Mapping[tuple[str, str], float] = field(default_factory=dict)
     broad: Collection[str] = ()
     also_in: dict[str, tuple[str, int]] = field(default_factory=dict)
+    unordered: Collection[str] = ()
     asked: list[str] = field(default_factory=list)
 
     def names(self) -> CatalogNames:
@@ -164,7 +166,7 @@ class Library:
                 series_id=key(series),
                 series=series,
                 main_books=None,
-                order_matters=True,
+                order_matters=series not in self.unordered,
                 work_id=key(book.title),
                 title=book.title,
                 position=Decimal(position),

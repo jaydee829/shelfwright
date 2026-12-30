@@ -634,6 +634,110 @@ def test_the_web_may_bring_the_next_volume_of_one_bare_title(check) -> None:
     assert check(library, "Hollow Tide (Marrow Coast, #1)", brainstorm(WANTED)) == "already_read"
 
 
+# --- a volume read under another title (GH #413) --------------------------------------------------------------------------------
+# The regression pair is the real one from GH #413: readers who had finished "Midnight Riot" were offered "Rivers of London",
+# its other title, which the web look-up had stored as a new work. Both are volume 1 of one series that is read in order. The
+# title rule cannot see it; the place can (`series.place.same_volume_read`).
+
+RIVERS = "Rivers of London"
+
+
+def _rivers(riot_tropes: tuple[str, ...] = (), **more) -> Library:
+    by = ("Ben Aaronovitch",)
+    return Library(
+        [
+            Book("Rivers of London", (HEIST, CREW), series=(RIVERS, 1), authors=by),
+            Book("Midnight Riot", riot_tropes, series=(RIVERS, 1), authors=by),
+            _two("Moon Over Soho", series=(RIVERS, 2), authors=by),
+        ],
+        **more,
+    )
+
+
+@pytest.mark.parametrize("finished", [date(2026, 3, 1), date(2010, 3, 1)], ids=["lately", "long ago"])
+def test_a_first_volume_read_under_its_other_title_is_not_new(ask, finished) -> None:
+    library = _rivers(read=[("Midnight Riot", finished, 5)])
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert titles(result.good) == ["Moon Over Soho"]  # the reader's next volume
+    assert (result.re_reads, result.nearest) == ((), ())
+    assert result.left_out == {"already_read": 1}
+
+
+@pytest.mark.parametrize(
+    ("finished", "re_reads", "left_out"),
+    [(date(2010, 3, 1), ["Midnight Riot"], 1), (date(2024, 3, 1), [], 2)],
+    ids=["long ago", "lately"],
+)
+def test_a_re_read_comes_back_as_the_copy_the_reader_finished_and_never_as_its_other_title(
+    ask, finished, re_reads, left_out
+) -> None:
+    """As for a second copy of one title: the read, and its rating, stand with the copy that was read."""
+    library = _rivers(riot_tropes=(HEIST, CREW), read=[("Midnight Riot", finished, 5)])
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert titles(result.re_reads) == re_reads
+    assert titles(result.good) == ["Moon Over Soho"]
+    assert result.left_out == {"already_read": left_out}
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {},  # nobody has finished the other one: started, abandoned and saved are no finish
+        {"read": [("Midnight Riot", date(2026, 3, 1), 5)], "unordered": {RIVERS}},
+    ],
+    ids=["other_not_finished", "order_does_not_matter"],
+)
+def test_the_same_number_is_another_book_unless_one_is_finished_in_a_series_read_in_order(ask, changes) -> None:
+    result = _first(ask(_rivers(**changes), brainstorm(WANTED)))
+
+    assert set(titles(result.good)) >= {"Rivers of London"}
+    assert "already_read" not in result.left_out
+
+
+def test_a_finished_volume_one_of_another_series_does_not_count(ask) -> None:
+    library = _rivers(read=[("Midnight Riot", date(2026, 3, 1), 5)])
+    library.books[1].series = ("Peter Grant Shorts", 1)
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert titles(result.good) == ["Rivers of London"]  # Moon Over Soho is ahead of it again
+    assert result.left_out == {"later_volume": 1}
+
+
+def test_a_book_wrongly_linked_at_a_finished_place_is_left_out_and_the_next_match_takes_its_place(ask) -> None:
+    """The cost of a wrong link: two books at one place. The unread one is not offered; nothing else is lost."""
+    library = Library(
+        [Book("Coast One", (), series=("Coast", 1)), _two("Tide Unaware", series=("Coast", 1)), _two("Vault")],
+        read=[("Coast One", date(2026, 1, 1), 5)],
+    )
+
+    result = _first(ask(library, brainstorm(WANTED)))
+
+    assert titles(result.good) == ["Vault"]
+    assert result.left_out == {"already_read": 1}
+
+
+@pytest.mark.parametrize("finished", [date(2026, 3, 1), date(2010, 3, 1)], ids=["lately", "long ago"])
+def test_the_web_does_not_bring_a_first_volume_read_under_its_other_title(check, finished) -> None:
+    library = _rivers(read=[("Midnight Riot", finished, 5)])
+
+    assert check(library, "Rivers of London", brainstorm(WANTED)) == "already_read"
+    assert library.asked == ["load", "history", "holds", "places", "completions", "copies"]  # no statement more
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [{}, {"read": [("Midnight Riot", date(2026, 3, 1), 5)], "unordered": {RIVERS}}],
+    ids=["other_not_finished", "order_does_not_matter"],
+)
+def test_the_web_may_bring_the_same_number_when_the_rule_does_not_hold(check, changes) -> None:
+    assert check(_rivers(**changes), "Rivers of London", brainstorm(WANTED)).title == "Rivers of London"
+
+
 # --- what the Librarian can say of a book --------------------------------------------------------------------------------------
 
 

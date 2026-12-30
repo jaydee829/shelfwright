@@ -1082,3 +1082,14 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   it was made.
 - **Prevention**: a status change is only as good as its readers. Before a tool changes a status in bulk, list every
   query on the table and its links and say what each does with the new status.
+
+### 2026-12-30 - A book read under another title was offered as new (#413)
+- **Issue**: readers who had finished "Midnight Riot" were offered "Rivers of London" (its other title), three times in
+  the comparison `critic-1`. The web look-up stored a new work each time.
+- **Root Cause**: the duplicate rule needs the same title and author, and the series rule refuses only volumes ahead of
+  the reader's next. Both works were at volume 1 of one read-in-order series, one finished; no rule read that.
+- **Solution**: `series.place.same_volume_read`: a book holding exactly one main volume that a finished work of the same
+  read-in-order series also holds counts as read, as a second copy of that work, in the search, the check of a web find
+  and the presenting tool (ADR-138).
+- **Prevention**: a book can be the same book under two titles; where the catalog knows a place, the place is a second
+  key besides the title. A wrong place then refuses wrongly, which ADR-138 names.

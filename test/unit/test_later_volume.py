@@ -41,10 +41,18 @@ from test.unit.adk_tools import adk_declaration
 from test.unit.test_adk_mesh_declarations import SNAPSHOT, capture_mesh_declarations, mesh_env  # noqa: F401 - a fixture
 
 ME = uuid4()
-BRASS, WORLD = uuid4(), uuid4()
-NAMES = {BRASS: "Brass Cycle", WORLD: "The Whole Shelf"}
+BRASS, WORLD, LONDON = uuid4(), uuid4(), uuid4()
+NAMES = {BRASS: "Brass Cycle", WORLD: "The Whole Shelf", LONDON: "Rivers of London"}
 FIRST, SECOND, THIRD, ALONE = uuid4(), uuid4(), uuid4(), uuid4()
-TITLES = {FIRST: "Brass Rising", SECOND: "The Brass Tide", THIRD: "Brass at Dusk", ALONE: "Harbour of Glass"}
+RIVERS, RIOT = uuid4(), uuid4()  # the real pair of GH #413
+TITLES = {
+    FIRST: "Brass Rising",
+    SECOND: "The Brass Tide",
+    THIRD: "Brass at Dusk",
+    ALONE: "Harbour of Glass",
+    RIVERS: "Rivers of London",
+    RIOT: "Midnight Riot",
+}
 TOOL = "present_recommendations"
 
 
@@ -243,6 +251,8 @@ def test_on_only_the_presenting_tools_description_differs_and_it_is_only_added_t
         "work_id",
         "by its title, or by the series and its number together",
         "may mention a later volume",
+        '"already_read" also refuses a book the reader has finished under another title',
+        "present that one if they want it again",
     ):
         assert fact in told
 
@@ -738,6 +748,131 @@ def test_a_book_the_reader_has_finished_is_never_a_later_volume(days, reason) ->
     assert _refused(asked) == ([(str(THIRD), reason)] if reason else [])
     if reason:
         assert asked["refused"][0]["message"] == server._UNNAMED_READ
+
+
+# --- on: a volume the reader finished under another title (GH #413) -----------------------------------------------------
+# Readers who had finished "Midnight Riot" were offered "Rivers of London", its other title, stored as a new work by the
+# web look-up. Both are volume 1 of one series that is read in order.
+
+LATELY, LONG_AGO = date.today() - timedelta(days=30), date.today() - timedelta(days=1100)
+
+
+def _london(riot: tuple[str | None, ...] = ("1.00",), rivers: tuple[str | None, ...] = ("1.00",), **more) -> list:
+    """Midnight Riot, finished, and Rivers of London, each at (position, end); `more` goes on both rows."""
+    shape = {"riot": riot, "rivers": rivers}
+
+    def at(name: str) -> dict:
+        position, *end = shape[name]
+        last = Decimal(end[0]) if end else None
+        return {"position_end": last, "is_compilation": last is not None, **more}
+
+    return [_row(RIOT, riot[0], LONDON, finished=True, **at("riot")), _row(RIVERS, rivers[0], LONDON, **at("rivers"))]
+
+
+@pytest.mark.parametrize("finished", [LATELY, LONG_AGO], ids=["lately", "long_ago"])
+def test_a_volume_finished_under_its_other_title_is_refused_as_read_and_the_copy_they_read_is_named(finished) -> None:
+    out, mocks = _on([_pick(RIVERS), _pick(ALONE)], _london(), completions={RIOT: finished})
+
+    assert (_presented(out), _refused(out)) == ([str(ALONE)], [(str(RIVERS), "already_read")])
+    message = out["refused"][0]["message"]
+    assert message.startswith("Not shown: the reader has finished this book as 'Midnight Riot'")
+    assert f"(work_id {RIOT})" in message and "volume 1 of 'Rivers of London'" in message
+    assert "present 'Midnight Riot' with that work_id" in message and "re-read" in message
+    assert "Only if the reader asked for this book by its title, send it again with reader_asked=true." in message
+    # nothing of the refused pick is written, and its finish is asked in the one history statement
+    assert [call.kwargs["work_id"] for call in mocks.record_pitch.call_args_list] == [ALONE]
+    mocks.clear_dismissal.assert_not_called()
+    assert [call.kwargs["work_id"] for call in mocks.validate_because.call_args_list] == [ALONE]
+    mocks.latest.assert_called_once()
+    assert list(mocks.latest.call_args.args[2]) == [RIVERS, ALONE, RIOT]
+    mocks.texts.assert_not_called()
+
+
+@pytest.mark.parametrize("finished", [LATELY, LONG_AGO], ids=["lately", "long_ago"])
+def test_reader_asked_lifts_it_when_the_reader_wrote_its_title_and_it_is_presented_as_a_re_read(finished) -> None:
+    out, mocks = _on(
+        [_pick(RIVERS, reader_asked=True)],
+        _london(),
+        completions={RIOT: finished},
+        reader_texts=["Can I read Rivers of London again?"],
+    )
+
+    assert (_presented(out), out["refused"]) == ([str(RIVERS)], [])
+    assert (out["presented"][0]["re_read"], out["presented"][0]["finished_on"]) == (True, finished.isoformat())
+    mocks.record_pitch.assert_called_once()
+    mocks.clear_dismissal.assert_called_once()
+    mocks.block_reason.assert_not_called()
+
+
+@pytest.mark.parametrize("text", ["Midnight Riot again, please", "Book 1 of the series", ""])
+def test_reader_asked_without_its_title_is_refused_and_writes_nothing(text) -> None:
+    """Another title, or a number, names the copy they read or nothing: as for a recent read, only the title lifts it."""
+    out, mocks = _on([_pick(RIVERS, reader_asked=True)], _london(), completions={RIOT: LONG_AGO}, reader_texts=[text])
+
+    assert _refused(out) == [(str(RIVERS), "already_read")]
+    message = out["refused"][0]["message"]
+    assert "reader_asked does not apply: we did not find this book's title in the reader's messages" in message
+    assert f"(work_id {RIOT})" in message and "reader_asked=true" not in message
+    _wrote_nothing(mocks)
+    mocks.volumes.assert_not_called()
+
+
+def test_a_not_for_me_is_named_with_it_when_reader_asked_is_not_lifted() -> None:
+    out, mocks = _on([_pick(RIVERS, reader_asked=True)], _london(), completions={RIOT: LONG_AGO}, block="dismissed")
+    assert _refused(out) == [(str(RIVERS), "already_read")]
+    assert "They also marked it Not for me" in out["refused"][0]["message"]
+    _wrote_nothing(mocks)
+
+
+@pytest.mark.parametrize("block", ["cooldown", "dismissed"])
+def test_a_book_the_tool_refused_already_keeps_its_reason_when_it_is_read_as_another(block) -> None:
+    out, mocks = _on([_pick(RIVERS)], _london(), completions={RIOT: LATELY}, block=block)
+    assert _refused(out) == [(str(RIVERS), block)]
+    assert out["refused"][0]["message"] == server._REFUSALS[block]
+    _wrote_nothing(mocks)
+
+
+def test_off_the_other_title_is_presented_as_before_and_no_series_is_read() -> None:
+    out, mocks = _call(server.present_recommendations, [_pick(RIVERS)], _london(), completions={RIOT: LATELY})
+    assert (_presented(out), out["refused"]) == ([str(RIVERS)], [])
+    assert out["presented"][0]["re_read"] is False
+    mocks.read_places.assert_not_called()
+    assert list(mocks.latest.call_args.args[2]) == [RIVERS]
+
+
+@pytest.mark.parametrize(
+    ("rows", "completions"),
+    [
+        ([row._replace(finished=False) for row in _london()], {}),  # started, abandoned or saved is no finish
+        (_london(order_matters=False), {RIOT: LATELY}),
+        (_london(riot=("2.50",), rivers=("2.50",)), {RIOT: LATELY}),  # a novella holds no volume
+        (_london(riot=("0",), rivers=("0",)), {RIOT: LATELY}),  # nor a prequel
+        (_london(riot=(None,), rivers=(None,)), {RIOT: LATELY}),  # nor a book of unknown place
+        (_london(rivers=("1.00", "3.00")), {RIOT: LATELY}),  # a set holds more than the volume they read
+    ],
+    ids=["not_finished", "order_does_not_matter", "novella", "prequel", "no_place", "set"],
+)
+def test_the_same_number_is_presented_when_the_rule_does_not_hold(rows, completions) -> None:
+    out, _ = _on([_pick(RIVERS)], rows, completions=completions)
+    assert (_presented(out), out["refused"]) == ([str(RIVERS)], [])
+    assert out["presented"][0]["re_read"] is False
+
+
+def test_a_volume_the_series_read_shows_finished_is_held_without_a_date_too() -> None:
+    """Both reads ask the reader's history, so a finish without a date cannot be seen; if it were, it is still a read."""
+    out, mocks = _on([_pick(RIVERS)], _london(), completions={})
+    assert _refused(out) == [(str(RIVERS), "already_read")]
+    assert f"(work_id {RIOT})" in out["refused"][0]["message"]
+    _wrote_nothing(mocks)
+
+
+def test_a_book_finished_itself_long_ago_and_lately_as_its_other_title_is_a_recent_read() -> None:
+    """Its own record decides as before, on the later of the two finishes."""
+    out, _ = _on([_pick(RIVERS)], _london(), completions={RIVERS: LONG_AGO, RIOT: LATELY})
+    assert _refused(out) == [(str(RIVERS), "already_read")]
+    assert out["refused"][0]["message"] == server._REFUSALS["already_read"]
+    out, _ = _on([_pick(RIVERS)], _london(), completions={RIVERS: LONG_AGO, RIOT: LONG_AGO - timedelta(days=9)})
+    assert (_presented(out), out["presented"][0]["finished_on"]) == ([str(RIVERS)], LONG_AGO.isoformat())
 
 
 def test_a_wrong_title_is_still_refused_as_one() -> None:

@@ -1922,7 +1922,12 @@ than the reader's next volume. The message names the series and that next volume
 work_id when it is known, and says what to do instead. reader_asked lifts this refusal only
 when the reader asked for the book in this conversation by its title, or by the series and its
 number together: "book 3 of" a series names a book. The rule is on the books you present:
-your reply and a justification may mention a later volume."""
+your reply and a justification may mention a later volume.
+
+"already_read" also refuses a book the reader has finished under another title: another book
+they finished holds the same volume of a series that is read in order. The message names that
+book and its work_id; present that one if they want it again. reader_asked lifts it only when
+the reader wrote this book's title."""
 
 
 @_offered_as(present_recommendations, inspect.getdoc(present_recommendations) + _LATER_VOLUME_DOC)
@@ -2008,12 +2013,51 @@ def _later_volume_message(
     )
 
 
+def _latest_of(
+    place: series_place.SeriesPlace | None, last_read: Mapping[UUID, date]
+) -> tuple[series_place.SameVolume | None, date | None]:
+    """Of the works a pick was finished as (`SeriesPlace.finished_here`), the one finished last and when; the first
+    of them, with no date, when the history gave none."""
+    if place is None:
+        return None, None
+    dated = [(last_read[read.work_id], read) for read in place.finished_here if read.work_id in last_read]
+    if not dated:
+        return place.finished_here[0], None
+    day, read = max(dated, key=lambda pair: (pair[0], pair[1].title, str(pair[1].work_id)))
+    return read, day
+
+
+def _read_as_other(
+    place: series_place.SeriesPlace, read: series_place.SameVolume, *, asked: bool, dismissed: bool
+) -> str:
+    """Why a pick is refused as "already_read" when the reader finished its volume as another work (GH #413).
+
+    It names that work and its id: the re-read goes through it, so the row and the reader's rating are the ones of the
+    book they read, and the usual re-read rules decide. The pick itself is lifted only by its title, as a recent read is.
+    """
+    text = (
+        f"Not shown: the reader has finished this book as '{_echo(read.title)}' (work_id {read.work_id}). Both are"
+        f" volume {_number(place.position)} of '{_echo(place.series)}', which is read in order, so it is taken to be"
+        " the same book under another title. Nothing was recorded for this pick: leave it out of your reply and do not"
+        f" present it as new. If they want it again, present '{_echo(read.title)}' with that work_id: it is shown as a"
+        " re-read, and the usual re-read rules apply."
+    )
+    if asked:
+        text += " reader_asked does not apply: we did not find this book's title in the reader's messages."
+    else:
+        text += " Only if the reader asked for this book by its title, send it again with reader_asked=true."
+    if dismissed:
+        text += " They also marked it Not for me; only their next message writing its title lifts that."
+    return text
+
+
 def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
     """The body of the presenting tool, in both of its variants.
 
     Args:
         picks: The books, as the model sent them.
-        series_order: Whether a book past the reader's next volume is refused (`later_volume`). It costs
+        series_order: Whether a book past the reader's next volume is refused (`later_volume`), and a book
+            whose volume the reader finished as another work counts as read (`already_read`, GH #413). It costs
             one more statement a call. When picks are refused, also the reader's To Read list (a book is linked
             to a next volume) and their finished books (none is linked to one). A book sent
             with reader_asked costs the conversation and its sibling titles, as "already_read" does, and the
@@ -2067,19 +2111,26 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
             candidate_ids = [wid for wid in parsed if wid is not None]
             too_far: dict[UUID, series_place.SeriesPlace] = {}
             unplaced: Mapping[UUID, Sequence[str]] = {}
+            read_as: dict[UUID, series_place.SeriesPlace] = {}
             if series_order:
                 places = series_place.read_places(session, user_id=user_id, work_ids=candidate_ids)
                 refusing = {wid: series_place.refusing(its_places) for wid, its_places in places.items()}
                 too_far = {wid: place for wid, place in refusing.items() if place is not None}
+                read_as = {
+                    wid: place
+                    for wid, its_places in places.items()
+                    if (place := series_place.same_volume_read(its_places)) is not None
+                }
                 unplaced = series_place.unplaced_reads(
                     session,
                     user_id=user_id,
                     work_ids=[wid for wid, place in too_far.items() if place.next.work_id is None],
                 )
             # The next volumes a refusal would name ride along: one of them may be finished in another
-            # copy, which the series links do not show.
+            # copy, which the series links do not show. So do the works a pick was finished as (GH #413).
             next_ids = [place.next.work_id for place in too_far.values() if place.next.work_id is not None]
-            last_read = _latest_completions(session, user_id, [*candidate_ids, *next_ids])
+            read_as_ids = [read.work_id for place in read_as.values() for read in place.finished_here]
+            last_read = _latest_completions(session, user_id, [*candidate_ids, *next_ids, *read_as_ids])
             on_list = toread.active_work_ids(session, user_id=user_id) if next_ids else set()
             reader_texts: list[str] | None = None  # read once, only if a pick needs it
             seen: set[UUID] = set()
@@ -2106,13 +2157,21 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                     continue
                 if work_id in seen:
                     continue  # the same book twice in one call is one row
+                # GH #413: finished as another work at this volume of a read-in-order series. With its own
+                # finish it is judged as before, on the later date; without one it is that work under another
+                # title, held whatever the date: the re-read goes through the work they read (`_read_as_other`).
+                other_place = read_as.get(work_id)
+                other_read, other_finish = _latest_of(other_place, last_read)
+                own_finish = last_read.get(work_id)
+                finish = max((day for day in (own_finish, other_finish) if day is not None), default=None)
+                read_as_other = other_place if own_finish is None else None
                 # The candidate-search rule (reread_eligibility), applied here too because
                 # the model can present ids from anywhere. Unlike block_reason's holds, a
                 # To Read entry does not lift it: the book is still one they just read.
-                recently_read = work_id in last_read and not reread_eligibility(last_read[work_id])[0]
+                recently_read = own_finish is not None and not reread_eligibility(finish)[0]
                 # GH #300, by the same reasoning, list entry included. Never for a book they have
                 # finished: a copy without a series link can hide that read from the series.
-                held_by = None if work_id in last_read else too_far.get(work_id)
+                held_by = None if finish is not None or other_place is not None else too_far.get(work_id)
                 finished = unplaced.get(work_id, ())
                 if held_by is not None and held_by.next.work_id in last_read:
                     finished = [held_by.next.title]
@@ -2123,7 +2182,7 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                 dismissed = reader_asked and pitches.dismissal_holds(
                     session, user_id=user_id, work_id=work_id, lock=True
                 )
-                if reader_asked and (recently_read or held_by is not None or dismissed):
+                if reader_asked and (recently_read or read_as_other or held_by is not None or dismissed):
                     if reader_texts is None:
                         reader_texts = _reader_texts(session, user_id, conversation_id)
                     # Only the part of a title in front of a colon can be the name of a series.
@@ -2140,6 +2199,9 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                         if held_by is not None:
                             message = _later_volume_message(held_by, asked=True, finished=finished, listed=listed)
                             _refuse(raw_id, "later_volume", message)
+                        elif read_as_other:
+                            message = _read_as_other(read_as_other, other_read, asked=True, dismissed=dismissed)
+                            _refuse(raw_id, "already_read", message)
                         elif recently_read:
                             _refuse(raw_id, "already_read", _unnamed_read(dismissed=dismissed))
                         else:
@@ -2159,6 +2221,10 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                         repitched=pending or (),
                         now=now,
                     )
+                    if reason is None and read_as_other:
+                        message = _read_as_other(read_as_other, other_read, asked=False, dismissed=False)
+                        _refuse(raw_id, "already_read", message)
+                        continue
                     if reason is None and recently_read:
                         reason = "already_read"
                     if reason is not None:
@@ -2205,7 +2271,7 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                 # or before the pitch; this row is read for authors and state only, and the
                 # result's finished_on comes from last_read below.
                 row = pitches.rec_item(session, pitch, history={w: [d] for w, d in last_read.items()})
-                finished_on = last_read.get(work_id)
+                finished_on = finish
                 item = {
                     "work_id": str(work_id),
                     # the catalog's title and authors: what the reader's row will say

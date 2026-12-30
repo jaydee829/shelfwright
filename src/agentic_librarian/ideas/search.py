@@ -14,7 +14,9 @@ A book is left out, whatever it shares, when
   one rule of every search);
 - a name shows it to have what the reader refuses, or it is a true story where they asked for a novel, or the
   reverse;
-- they have read it, unless it may be offered as a re-read;
+- they have read it, unless it may be offered as a re-read; a book at a volume of a read-in-order series that they
+  finished as another work ("Midnight Riot" for "Rivers of London", `series.place.same_volume_read`, GH #413) is a
+  second copy of that work, so it is never offered again: the re-read is the work they finished;
 - it is further on in a series than their next volume (`series/place.py`). That next volume is a good match
   only if it is one by itself, and is then found by itself. If it merely shares something with the idea, it is
   named among the nearest, with the volume it stands in for: a heist in the fifteenth volume does not make the
@@ -95,7 +97,7 @@ from agentic_librarian.reader_profile.ranking import Book as ReadBook
 from agentic_librarian.reader_profile.ranking import baseline, collapse_reads, is_rated_low
 from agentic_librarian.reader_profile.reads import history_select
 from agentic_librarian.series.display import LinkRow, read_links
-from agentic_librarian.series.place import SeriesPlace, read_places, refusing
+from agentic_librarian.series.place import SeriesPlace, read_places, refusing, same_volume_read
 from agentic_librarian.series.service import AUTHOR_ROLE
 
 # The owner, 2026-12-28: a book may be offered again five years after it was finished.
@@ -658,13 +660,21 @@ def _look_closer(
     # The volume to read first is held against the same rules, another copy included.
     following = {place.next.work_id for place in ahead.values() if place.next and place.next.work_id in facts}
     look_at = {*checked, *following} - why_not.keys()
-    finished = pitches.latest_completions(session, user_id, sorted(look_at))
+    # GH #413: a book at a volume the reader finished as another work is a second copy of that work, under its date.
+    read_as = {
+        work_id: [read.work_id for read in place.finished_here]
+        for work_id in look_at
+        if (place := same_volume_read(places.get(work_id, ()))) is not None
+    }
+    also_ask = {other for others in read_as.values() for other in others}
+    finished = pitches.latest_completions(session, user_id, sorted(look_at | also_ask))
     theirs = list(session.execute(readers_books_select(user_id, look_at, shelf.held))) if look_at else []
     titles = {work_id: book.title for work_id, book in facts.items()} | {row[0]: row[1] for row in theirs}
     volumes = _Volumes.read(session, titles)
     copies = _other_copies(theirs, look_at, facts, shelf, volumes)
     for work_id in look_at:
-        ends = [last for last in (finished.get(work_id), copies.last_finished.get(work_id)) if last]
+        at_same_place = (finished.get(other) for other in read_as.get(work_id, ()))
+        ends = [last for last in (finished.get(work_id), copies.last_finished.get(work_id), *at_same_place) if last]
         if work_id in copies.held:
             why_not[work_id] = "held_back"
         elif ends and shelf.rules_out(work_id, max(ends)):

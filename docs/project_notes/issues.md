@@ -1505,3 +1505,10 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/377
 - **Notes**: the local plan selects the same 46 tropes as the measurement. Next: production's plan, the owner's reading,
   backup, apply; then lists for the 34 rarer words and the 29 joined slash tropes.
+
+### 2026-12-30 - GH #413: a book read under another title is not offered as new
+- **Status**: In review (branch `fix/413-same-place-read`).
+- **Description**: one rule in `series/place.py` (`same_volume_read`) used by the catalog search, the check of a web find
+  and the presenting tool (live with `CHAT_SERIES_ORDER=on`); the re-read goes through the finished work (ADR-138).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/413
+- **Notes**: follow-up candidate: refuse such a web find before it is stored (`finds._Newcomer`).
