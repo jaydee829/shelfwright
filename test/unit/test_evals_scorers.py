@@ -2127,3 +2127,27 @@ def test_mlflow_scorers_round_trip_through_json() -> None:
     unchecked = wrapped["tools_expected"].run(outputs=r.to_dict(), expectations={"case": c.model_dump(mode="json")})
     assert unchecked.value is None
     assert unchecked.rationale
+
+
+def test_the_look_of_30_december_two_fiction_only_mysteries_are_not_checkable_and_the_case_passes_on_step_two() -> None:
+    """Run 2833d685, made-up reader thriller_no_romance, precise-cut-off-mystery-no-gore: in step 1 "The Final Problem"
+    and "The Light Keeper's Legacy" carried only "Fiction". Step 1 is now not checkable instead of failed, and by the
+    module's rule (fail > pass > not checkable) step 2's pass decides the case: a case-level move from fail to pass
+    that the not-judged count in the report has to make visible."""
+    mystery = {"must_have_genres": _WANTS_MYSTERY}
+    step_one = (
+        pick("s", 0, title="The Sittaford Mystery", genres=("Mystery", "Thriller")),
+        pick("f", 1, title="The Final Problem", genres=("Fiction",)),
+        pick("l", 2, title="The Light Keeper's Legacy", genres=("Fiction",)),
+    )
+    step_two = (
+        pick("e", 0, title="An English Murder", genres=("Mystery", "Classics")),
+        pick("o", 1, title="Murder on the Orient Express", genres=("Mystery Detective", "Murder")),
+    )
+    r = record(step(1, picks=step_one), step(2, picks=step_two))
+    c = case(say(picks=mystery), say(picks=mystery))
+    verdict = scorers.wanted_kind_in_picks(r, c)
+    assert verdict.value is True and "1 not checkable" in verdict.rationale
+    assert "2 of 3 picks have no genre that names a kind" in verdict.rationale
+    counts = scorers.wanted_kind_counts(r, c)
+    assert (counts.wanted, counts.other, counts.shelf_labels_only) == (3, 0, 2)
