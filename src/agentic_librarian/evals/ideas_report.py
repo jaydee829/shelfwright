@@ -269,7 +269,7 @@ def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
     told = sum(any(source in str(row.get("from")) for source in _OUTSIDE) for row in search.books)
     critic = did.get("critic") if isinstance(did.get("critic"), dict) else {}
     left_out = _number(critic.get("finds_left_out", critic.get("web_left_out")))
-    missing = sum(bool(idea.get("kept")) for idea in ideas) - told
+    missing = sum(bool(idea.get("kept")) + len(idea.get("also_kept") or ()) for idea in ideas) - told
     totals.untold += max(missing - left_out, 0)
     totals.left_out_beyond += left_out > max(missing, 0)
     if "critic" in did:

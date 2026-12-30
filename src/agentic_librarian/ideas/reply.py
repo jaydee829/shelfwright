@@ -8,7 +8,10 @@ stretch is where a book the reader would never have met counts most; and a close
 were held against the request, which nobody has done for the web's.
 
 **The find that is kept for an idea is always in the answer**, however many books of ours there are: the reserve
-grows for it (`shown`). It was paid for, and the Librarian cannot weigh what it never hears of.
+grows for it (`shown`). It was paid for, and the Librarian cannot weigh what it never hears of. **A second find**, which
+only an idea that the catalog does not meet keeps (GH #414), is that idea's second book: it comes in the round of second
+books, behind every idea's best, so it fills the asked count only where another idea found nothing, and else stands in
+the reserve.
 
 **A re-read** is at most one in the whole answer, stands for an idea that lies close, and comes after every idea has
 had the chance of a new book: so never in the place of the stretch. When the reader asked for re-reads they come
@@ -70,12 +73,14 @@ class ForIdea:
         idea: The idea.
         catalog: What the catalog holds; None when it could not be searched.
         web: The web's find that may be offered; None when there is none.
+        more_web: Its finds after that one, in the web's order (`finds.MOST_KEPT_WITHOUT_CATALOG`).
     """
 
     number: int
     idea: Idea
     catalog: IdeaResult | None = None
     web: Kept | None = None
+    more_web: tuple[Kept, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,9 +120,9 @@ def choose(ideas: Sequence[ForIdea], *, rereads: bool, given: Sequence[Given]) -
         given: The books the Librarian has been given before in this turn.
     """
     finds = [
-        Pick(one.web.book, one.number, one.web.find, in_catalog_search=False, new=one.web.new)
+        Pick(kept.book, one.number, kept.find, in_catalog_search=False, new=kept.new)
         for one in ideas
-        if one.web
+        for kept in ((one.web, *one.more_web) if one.web else one.more_web)
     ]
     new = {one.number: _in_order(one, finds) for one in ideas}
     again = {one.number: _re_reads(one) for one in ideas}
@@ -186,20 +191,23 @@ def _in_order(one: ForIdea, finds: Sequence[Pick]) -> list[Pick]:
     """The new books for one idea, in code's order. The owner's decision of 2026-12-28 (PR #364): it holds where no
     Critic ranks them (`ideas/critic.py`). It stands here alone.
 
-    A book of ours that the web named as well, for this idea or another (``finds``), has what its pages say.
+    A book of ours that the web named as well, for this idea or another (``finds``), has what its pages say. The idea's
+    finds after its first come behind all of its other books.
     """
     ours = []
     for book in one.catalog.good if one.catalog else ():
         pick = Pick(book, one.number)
         ours.append(replace(pick, find=next((webs.find for webs in finds if webs.given.same_as(pick.given)), None)))
-    webs = next((find for find in finds if find.idea == one.number), None)
-    if webs is None:
+    mine = [find for find in finds if find.idea == one.number]
+    if not mine:
         return ours
+    webs, *more = mine
     webs = next((pick for pick in ours if pick.given.same_as(webs.given)), webs)
     rest = [pick for pick in ours if pick is not webs]
     # What both found stands where the better of the two would.
     leads = one.idea.reach == "stretch" or webs in ours[:1]
-    return [webs, *rest] if leads else [*rest[:1], webs, *rest[1:]]
+    ordered = [webs, *rest] if leads else [*rest[:1], webs, *rest[1:]]
+    return [*ordered, *(pick for pick in more if not any(pick.given.same_as(other.given) for other in ordered))]
 
 
 def shown(picks: Iterable[Pick], count: int) -> tuple[list[Pick], list[Pick]]:
@@ -219,7 +227,7 @@ def shown(picks: Iterable[Pick], count: int) -> tuple[list[Pick], list[Pick]]:
 
 def found_something(one: ForIdea) -> bool:
     """Whether there is a new book for an idea, given already or not."""
-    return one.web is not None or bool(one.catalog and one.catalog.good)
+    return one.web is not None or bool(one.more_web) or bool(one.catalog and one.catalog.good)
 
 
 def _re_reads(one: ForIdea) -> list[Pick]:

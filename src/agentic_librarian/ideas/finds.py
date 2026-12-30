@@ -2,10 +2,17 @@
 
 A title from the web is a claim. It counts once the book sources know it (`mcp.server.look_up_book`, today's fast
 look-up), and it is offered only if the reader may be offered it (`search.check_find`). The finds of an idea are
-tried in their order and one at a time: the first that passes is kept and the others are never looked up, because
-each new book starts a paid analysis.
+tried in their order: the first that passes is kept and the others are never looked up, because each new book starts
+a paid analysis.
 
-- **At most three new books a turn** come into the catalog, counted right before each is stored. What the sources
+- **An idea that the catalog does not meet keeps two** (`MOST_KEPT_WITHOUT_CATALOG`, GH #414). Its look-ups then run in
+  two lanes side by side under the idea's one time limit, not one after the other: each lane takes the next find that
+  nobody has taken and stops when it keeps one. So the finds looked up are those that one lane would have looked up for
+  two, and no more.
+- **At most three new books a turn** come into the catalog, counted right before each is stored. An idea's first place
+  is taken as before. A further one waits until every other idea of the search has a find, holds a place, or has
+  stopped looking, and then leaves one free for each that still might need it (`_OneIdea.take_place`): a second find
+  never takes the place of another idea's first. What the sources
   say of a new book is held against the request and against the reader's place in its series first
   (`series.place.places_of_new_book`), so that a book that would fall is not stored at all.
 - **A look-up that comes too late stores nothing.** It stops before the write when its time is up or the reader has
@@ -15,15 +22,16 @@ each new book starts a paid analysis.
 - **No web search for a title the sources do not know** (`two_phase.enrich_fast`): it is dropped.
 - No session is open while a source is asked (`enrich_fast` keeps that rule); the check has a short one of its own.
 
-It blocks, and is meant for a thread of its own per idea.
+It blocks, and is meant for a thread of its own per idea; it starts the second lane itself.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections import Counter
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date
 from functools import cached_property
@@ -57,6 +65,45 @@ Dropped = WhyNot | Literal["not_found", "same_book", "given_before", "no_room", 
 # taken back in between.
 _FALLS_AGAIN = frozenset({"not_found", "held_back", "already_read", "later_volume"})
 
+# The owner, 30 Dec 2026 (GH #414): an idea with no good match in the catalog keeps two finds, so that the Critic and the
+# reserve have a choice where there would be one book or none. It costs one more look-up for such an idea and never a
+# web search more: the web names three anyway. An idea the catalog meets keeps one, whose analysis is already a cost
+# for a book that stands beside ours. Not a setting: it is the owner's decision, and the eval measures this number.
+MOST_KEPT_WITHOUT_CATALOG = 2
+
+
+@dataclass
+class Seeking:
+    """The ideas of one search, by their place in it from 0, that may still need a place for the first book they keep:
+    they have kept none, hold no place, and still look."""
+
+    numbers: set[int]
+    _changed: threading.Condition = field(default_factory=threading.Condition, repr=False, compare=False)
+
+    @classmethod
+    def all_of(cls, ideas: int) -> Seeking:
+        """Every idea of a search, before anything is looked up."""
+        return cls(set(range(ideas)))
+
+    def found(self, number: int) -> None:
+        """The idea has kept a find, holds a place, or will not keep a find any more."""
+        with self._changed:
+            self.numbers.discard(number)
+            self._changed.notify_all()
+
+    def seeks_again(self, number: int) -> None:
+        """The idea gave its only place back without keeping a find, and still looks."""
+        with self._changed:
+            self.numbers.add(number)
+
+    def others_after_waiting(self, number: int, time_left: TimeLeft) -> int:
+        """How many other ideas may still need a place, once none does or the time is up."""
+        with self._changed:
+            # In short waits, so that a reader who leaves ends it at once (`TimeLeft.seconds` is 0 then).
+            while self.numbers - {number} and not time_left.is_up():
+                self._changed.wait(timeout=min(time_left.seconds(), 0.25))
+            return len(self.numbers - {number})
+
 
 @dataclass(frozen=True)
 class Reader:
@@ -67,6 +114,7 @@ class Reader:
     brainstorm: Brainstorm = field(repr=False)
     names: CatalogNames = field(repr=False)
     state: TurnState = field(repr=False)
+    seeking: Seeking = field(repr=False, compare=False)
     search: int = 1
 
     @cached_property
@@ -92,9 +140,10 @@ class Kept:
 
 @dataclass
 class LookedUp:
-    """What has come of an idea's finds so far: the one that is kept, how many were looked up, and why the others
+    """What has come of an idea's finds so far: the ones that are kept, how many were looked up, and why the others
     fell. It is filled in while the look-ups run, so that something is known of them when they are late.
 
+    ``kept`` is the kept find that the web named first, ``also`` those after it (`MOST_KEPT_WITHOUT_CATALOG`).
     ``each`` has an entry for every look-up that ended: its seconds, what came of it, and how many genres the sources
     gave a book that was stored. A rate limit of a source shows there, as a late look-up or a new book without any.
     With the finding scouts, it also says which sources had named the book (``from``), and ``not_looked_up`` counts
@@ -106,22 +155,47 @@ class LookedUp:
     dropped: Counter[Dropped] = field(default_factory=Counter)
     each: list[dict[str, Any]] = field(default_factory=list)
     not_looked_up: int = 0
+    also: list[Kept] = field(default_factory=list)
+    _found: list[tuple[int, Kept]] = field(default_factory=list, repr=False)
+    # Two lanes write here (`look_up_finds`).
+    _lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
     def so_far(self) -> LookedUp:
         """A copy that no thread is still writing to."""
-        return LookedUp(self.kept, self.looked_up, Counter(dict(self.dropped)), list(self.each), self.not_looked_up)
+        with self._lock:
+            return LookedUp(
+                self.kept,
+                self.looked_up,
+                Counter(dict(self.dropped)),
+                list(self.each),
+                self.not_looked_up,
+                list(self.also),
+                list(self._found),
+            )
+
+    def keep(self, place: int, kept: Kept) -> None:
+        """A find that may be offered, by its place among the finds: they stay in the web's order, whichever lane was
+        quicker."""
+        with self._lock:
+            self._found = sorted([*self._found, (place, kept)], key=lambda found: found[0])
+            self.kept, *self.also = (came for _, came in self._found)
 
 
-def look_up_the_first(
+def look_up_finds(
     finds: Sequence[Find],
     idea: Idea,
     reader: Reader,
     time_left: TimeLeft,
     result: LookedUp,
     *,
+    number: int,
     most: int | None = None,
+    second: Callable[[], bool] | None = None,
 ) -> None:
-    """Look up an idea's finds until one may be offered. Never raises.
+    """Look up an idea's finds in their order until one may be offered, or two when ``second`` says so. Never raises.
+
+    The second lane starts beside the first once ``second`` has answered, which it may wait for; it takes the next find
+    that the first has not taken. Each lane stops when it keeps a find.
 
     Args:
         finds: What the web, and with the finding scouts the book sources, named: best first.
@@ -129,40 +203,137 @@ def look_up_the_first(
         reader: Who they are for.
         time_left: How long this may take. No look-up starts once it is up, and none that is running stores a book.
         result: Filled in as it goes.
+        number: The idea's place in the search, from 0.
         most: How many may be looked up; None: all of them (the web names three at most).
+        second: Whether a second find may be kept: for an idea the catalog does not meet. None: one.
     """
-    for place, find in enumerate(finds):
-        if most is not None and result.looked_up >= most:
-            result.not_looked_up = len(finds) - place
-            return
-        if time_left.is_up():
-            result.dropped["late"] += 1
-            return
-        name = BookName.of(find.title, [find.author])
-        if reason := reader.state.why_not_try(reader.search, name):
-            result.dropped[reason] += 1
-            continue
-        result.looked_up += 1
-        reader.state.at_step(STEP)
-        started = time.monotonic()
-        came = _look_up(find, idea, reader, time_left)
-        seconds = round(time.monotonic() - started, 2)
-        named_by = {"from": list(find.sources)} if isinstance(find, ScoutBook) else {}
-        if isinstance(came, Kept):
-            what = {"came_to": "new", "genres": len(came.book.genres)} if came.new else {"came_to": "known"}
-            result.each.append({"seconds": seconds, **what, **named_by})
-            result.kept = came
-            return
-        result.each.append({"seconds": seconds, "came_to": came, **named_by})
-        result.dropped[came] += 1
-        if came in _FALLS_AGAIN:
-            reader.state.fell(name, came)
+    one = _OneIdea(list(finds), number, reader, result, most, time_left)
+    lanes = []
+    try:
+        if second is not None:
+            lanes.append(background.start(lambda: second() and one.lane(idea), "find-books-look-up-second"))
+        one.lane(idea)
+        if not time_left.wait(*lanes) and one.looking:
+            with result._lock:
+                result.dropped["late"] += 1  # the second lane's look-up is under way: the idea's own wait says so
+    finally:
+        one.ended()
 
 
-def _look_up(find: Find, idea: Idea, reader: Reader, time_left: TimeLeft) -> Kept | Dropped:
+class _OneIdea:
+    """What the lanes of one idea share: the finds still to take, the record, and the places for new books it holds.
+    Everything that changes is changed under the record's lock."""
+
+    def __init__(
+        self, finds: list[Find], number: int, reader: Reader, result: LookedUp, most: int | None, time_left: TimeLeft
+    ) -> None:
+        self.number = number
+        self.reader = reader
+        self.result = result
+        self.time_left = time_left
+        self._finds = finds
+        self._most = most
+        self._next = 0
+        self._over = False
+        self._places = 0
+        self._ended = False
+        self.looking = 0
+
+    def lane(self, idea: Idea) -> None:
+        """Take the next find and look it up, until one is kept or none is left. Never raises."""
+        reader, result, time_left = self.reader, self.result, self.time_left
+        while (taken := self._take(time_left)) is not None:
+            place, find, name = taken
+            reader.state.at_step(STEP)
+            started = time.monotonic()
+            with result._lock:
+                self.looking += 1
+            try:
+                came = _look_up(find, idea, reader, time_left, self)
+            finally:
+                with result._lock:
+                    self.looking -= 1
+            seconds = round(time.monotonic() - started, 2)
+            named_by = {"from": list(find.sources)} if isinstance(find, ScoutBook) else {}
+            if isinstance(came, Kept):
+                what = {"came_to": "new", "genres": len(came.book.genres)} if came.new else {"came_to": "known"}
+                with result._lock:
+                    result.each.append({"seconds": seconds, **what, **named_by})
+                    result.keep(place, came)
+                reader.seeking.found(self.number)
+                return
+            with result._lock:
+                result.each.append({"seconds": seconds, "came_to": came, **named_by})
+                result.dropped[came] += 1
+            if came in _FALLS_AGAIN:
+                reader.state.fell(name, came)
+
+    def _take(self, time_left: TimeLeft) -> tuple[int, Find, BookName] | None:
+        """The next find to look up, claimed for the turn; None when there is none, the most is reached, or the time
+        is up. Either of the last two is noted once for the idea, whichever lane comes to it."""
+        result = self.result
+        with result._lock:
+            while not self._over and self._next < len(self._finds):
+                place, find = self._next, self._finds[self._next]
+                if self._most is not None and result.looked_up >= self._most:
+                    result.not_looked_up = len(self._finds) - place
+                    self._over = True
+                    return None
+                if time_left.is_up():
+                    result.dropped["late"] += 1
+                    self._over = True
+                    return None
+                self._next += 1
+                name = BookName.of(find.title, [find.author])
+                if reason := self.reader.state.why_not_try(self.reader.search, name):
+                    result.dropped[reason] += 1
+                    continue
+                result.looked_up += 1
+                return place, find, name
+            return None
+
+    def take_place(self) -> bool:
+        """Take the place of a new book in the turn, if there is one for this idea. No session is open (`enrich_fast`).
+
+        Its first place is taken as before. A further one (a second find, or a lane beside one that holds a place)
+        waits, within the idea's time, until no other idea of the search may still need a place for its first find,
+        and leaves one free for each that still may when the time is up. The reply waits for those ideas anyway.
+        """
+        with self.result._lock:
+            if not self._places:
+                return self._place(keep_free=0)
+        keep_free = self.reader.seeking.others_after_waiting(self.number, self.time_left)
+        if self.time_left.is_up():
+            return False
+        with self.result._lock:
+            return self._place(keep_free=keep_free if self._places else 0)
+
+    def _place(self, *, keep_free: int) -> bool:
+        if not self.reader.state.room_for_new_book(keep_free):
+            return False
+        self._places += 1
+        self.reader.seeking.found(self.number)
+        return True
+
+    def give_place_back(self) -> None:
+        """A book that took a place was not stored after all."""
+        with self.result._lock:
+            self._places -= 1
+            self.reader.state.give_room_back()
+            if not self._places and self.result.kept is None and not self._ended:
+                self.reader.seeking.seeks_again(self.number)
+
+    def ended(self) -> None:
+        """No lane of this idea takes a find any more."""
+        with self.result._lock:
+            self._ended = True
+            self.reader.seeking.found(self.number)
+
+
+def _look_up(find: Find, idea: Idea, reader: Reader, time_left: TimeLeft, one: _OneIdea) -> Kept | Dropped:
     if not server._valid_name(find.title) or not server._valid_name(find.author):
         return "not_found"
-    newcomer = _Newcomer(find, reader, time_left)
+    newcomer = _Newcomer(find, reader, time_left, one)
     try:
         with background.within(time_left):
             # The sources at the same time: a reader waits for this, under its time limit (GH #347).
@@ -205,11 +376,12 @@ class _Newcomer:
     """Decides whether a new book may come into the catalog (`enrich_fast`'s ``may_store``). It is asked twice for
     one book, and takes one place."""
 
-    def __init__(self, find: Find, reader: Reader, time_left: TimeLeft) -> None:
+    def __init__(self, find: Find, reader: Reader, time_left: TimeLeft, one: _OneIdea) -> None:
         self.why_not: Dropped | None = None
         self._find = find
         self._reader = reader
         self._time_left = time_left
+        self._one = one
         self._has_place = False
 
     def may_store(self, row: Mapping[str, Any]) -> bool:
@@ -232,8 +404,10 @@ class _Newcomer:
             reason = self._out_of_order(row["work_series"])
         if reason is not None:
             return reason
-        self._has_place = self._has_place or self._reader.state.room_for_new_book()
-        return None if self._has_place else "no_room"
+        self._has_place = self._has_place or self._one.take_place()
+        if self._has_place:
+            return None
+        return "late" if self._time_left.is_up() else "no_room"
 
     def _out_of_order(self, links: Sequence[SeriesLink]) -> Dropped | None:
         """What the series of the book say, whose links are known before it is stored: a later volume, or any
@@ -255,7 +429,7 @@ class _Newcomer:
         """The book was not stored: its place is free again."""
         if self._has_place:
             self._has_place = False
-            self._reader.state.give_room_back()
+            self._one.give_place_back()
 
 
 def _year(value: object) -> int | None:

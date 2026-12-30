@@ -8999,6 +8999,20 @@ the number lifts it too, ADR-128.)
 **Decision: the look-up** (`ideas/finds.py`)
 - The first find of an idea that resolves and may be offered is kept. The next is tried only when one falls: not
   found, read (however long ago), held back, refused by a tag, not what was asked for, not new, a later volume.
+  *2026-12-30, two for an idea the catalog does not meet (the owner, #414):* an idea for which the catalog's search has
+  no good match keeps up to two finds (`finds.MOST_KEPT_WITHOUT_CATALOG`, a constant, not a setting); one that it meets
+  keeps one, as before. The eval found 19 of 29 short replies with too few books and an empty reserve. No second web
+  search: the web names three anyway, and a second find costs one more look-up, its fast sources and, when new, a stored
+  work, its queued deep pass (about 2 cents plus the style scout it requests, key_facts) and one place of the turn's
+  three. The idea's look-ups run in two lanes side by side under its one limit (each takes the next untaken find and
+  stops at one kept), so they add no look-up in series. A second place waits until every other idea of the search has a
+  find, holds a place or has stopped, so it never takes another idea's first; a known book needs no place. In the reply
+  a second find is its idea's second book (`reply._in_order`, `spread`): behind every idea's best, so it fills the asked
+  count only where another idea found nothing, and stands in the reserve otherwise; the Critic sees it like any other.
+  *Residuals:* the catalog's answer is read as it stands, so a good match already given earlier in the turn, or one that
+  is the very book the web named, still counts as a match and the idea keeps one; a second search of the turn can find
+  the three places taken by the first's second finds (the wait guards only the ideas of one search); the eval report's
+  row "ideas with a find" counts ideas, not finds; `also_kept` in the record says how many second finds there were.
 - **At most three new books enter the catalog in a TURN,** not in a search, counted right before each is stored.
 - **`two_phase.enrich_fast` takes `may_store`,** asked twice: when the sources have answered, and right before the write,
   when the links of the book's series are known too. So a new book that the reader refuses, a later volume

@@ -146,10 +146,10 @@ class TurnState:
         with self._lock:
             self.spent += seconds
 
-    def room_for_new_book(self) -> bool:
-        """Take the place of one new book, if the turn has one left."""
+    def room_for_new_book(self, keep_free: int = 0) -> bool:
+        """Take the place of one new book, if the turn has one left beside ``keep_free`` others."""
         with self._lock:
-            if self._new_books >= MAX_NEW_BOOKS:
+            if self._new_books + keep_free >= MAX_NEW_BOOKS:
                 return False
             self._new_books += 1
             return True
