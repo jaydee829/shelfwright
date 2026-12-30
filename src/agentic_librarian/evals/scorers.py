@@ -669,8 +669,10 @@ def named_counts(text: str) -> range | None:
 def _wanted_counts(expect: Expect, text: str) -> tuple[range, str]:
     """The numbers of books a step may present under the current rule, and how the rationale says it."""
     count = None if expect.picks is None else expect.picks.count
-    # A count the case sets is its author's word, held exactly, three included.
-    if count is not None:
+    # A count other than 3 is a number the case author chose that the default would not give ("the next one" is one
+    # book): held exactly. A 3 is written on nearly every step whether or not the reader named a number, so it says
+    # nothing of its own; the reader's message decides (the owner, GH #418).
+    if count is not None and count != DEFAULT_PICK_COUNT:
         return range(count, count + 1), str(count)
     named = named_counts(text)
     if named is not None:
@@ -706,9 +708,9 @@ def pick_count_steps(record: CaseRecord, case: Case) -> list[tuple[StepRecord, b
 def pick_count(record: CaseRecord, case: Case) -> Score:
     """The number presented fits the request.
 
-    A count the case sets (``expect.picks.count``) is held exactly. Without one, a number the reader's message names
-    is held (a range named allows each number in it: ``named_counts``), and when it names none, two to four books pass
-    (``USUAL_PICK_COUNTS``). Before GH #418 every step was held to ``expect.picks.count``, else 3, exactly;
+    A count the case sets other than 3 (``expect.picks.count``) is held exactly. Otherwise a number the reader's message
+    names is held (a range named allows each number in it: ``named_counts``), and when it names none, two to four books
+    pass (``USUAL_PICK_COUNTS``), whether the case's count is 3 or unset. Before GH #418 every step was held to ``expect.picks.count``, else 3, exactly;
     ``pick_count_steps`` keeps that rule's verdicts for the report.
 
     Args:

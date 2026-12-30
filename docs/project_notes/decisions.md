@@ -10790,10 +10790,12 @@ Numbering: ADR-136 is held by PR #402 when written.
   book's verdict. The view is several trace tags in reading order (head, one per step, one per description), so each
   holds under MLflow's 8,000 characters; `label` queues no trace whose view would still be cut. This question's views
   are always written as tags, never served from the evidence span.
-- **`pick_count`**: a count the case sets is held exactly, three included. Without one, a number the reader names
-  beside a word for books ("five books", "three or four", "top 5"; not in round or square brackets, not "book 3", not a
-  year) is held; when none is named, two to four books pass. The report sets the earlier rule's figure beside the
-  current one for runs scored under it.
+- **`pick_count`**: held exactly when the reader's message names the number beside a word for books ("five books",
+  "three or four" allows 3 or 4, "top 5"; not in round or square brackets, not "book 3", not a year), or when the
+  case's `count` is other than 3 (one book, two, five: a number the default would not give). A case `count` of 3, or
+  none, with no number named passes two to four: the shipped cases write 3 on nearly every step whether or not the
+  reader named one. Of the made-up readers' recommend steps, 17 are exact and 52 take two to four (of the 22 `ideas`
+  cases: 6 and 23). The report sets the earlier rule's figure beside the current one for runs scored under it.
 - **No case changes**: the case-set hashes stay as they were, so runs before and after are comparable.
 
 **Alternatives considered:**
@@ -10809,9 +10811,8 @@ Numbering: ADR-136 is held by PR #402 when written.
 **Consequences:**
 - The owner's labels check one book per case: ten labels check ten books, not every book of ten cases. The sample is
   still drawn by case and spread over the marked books' verdicts.
-- **`pick_count` barely moves**: almost every recommend step of the shipped cases sets `count = 3` (all but two), so
-  two to four now applies only where a case sets no count. Making the owner's "three is not a rule" bite needs the
-  case files to drop the counts no reader named, which changes the case-set hash.
+- `pick_count` now sees readers left with fewer books where it did not (the later-volume test of PR #362 reads
+  "worse" for it as for `wanted_count_share`); a two-book step where the reader named no number passes.
 - Residuals: the base side's books, mostly
   analysed, have more stored than the new cycle's new books, so the new cycle has more `cannot_tell` (each side's count
   is shown); books found by the Explorer called directly, or in an earlier step, are never asked about; the idea side

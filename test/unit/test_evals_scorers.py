@@ -426,8 +426,8 @@ def test_includes_new_ignores_non_recommend_steps_and_empty_sets() -> None:
 
 
 def test_pick_count_default_is_two_to_four_when_no_number_is_named() -> None:
-    # Three is usual, not a rule, where neither the case nor the reader names a number (GH #418; in full in
-    # test_evals_pick_count.py). ``say()`` sets no count and says "hello".
+    # Three is usual, not a rule, where the reader names no number (GH #418; in full in test_evals_pick_count.py).
+    # ``say()`` sets no count and says "hello".
     three = record(step(1, picks=(pick("a"), pick("b", 1), pick("c", 2))))
     assert scorers.pick_count(three, case(say())).value is True
     two = record(step(1, picks=(pick("a"), pick("b", 1))))
@@ -436,8 +436,9 @@ def test_pick_count_default_is_two_to_four_when_no_number_is_named() -> None:
     score = scorers.pick_count(one, case(say()))
     assert score.value is False
     assert "step 1" in score.rationale and "presented 1 picks, wanted 2 to 4" in score.rationale
-    # A count the case sets is held exactly, three included.
-    assert scorers.pick_count(two, case(say(picks={"count": 3}))).value is False
+    # A case count of 3 is the default, not the reader's number; one other than 3 is held exactly.
+    assert scorers.pick_count(two, case(say(picks={"count": 3}))).value is True
+    assert scorers.pick_count(two, case(say(picks={"count": 5}))).value is False
 
 
 def test_pick_count_uses_the_requested_count() -> None:

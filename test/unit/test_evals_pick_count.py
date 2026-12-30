@@ -1,8 +1,8 @@
 """How many books a recommend step should present (GH #418): three is usual, not a rule.
 
-The owner, 2026-12-30: "3 is not a hard and fast rule, just a recommended or average amount." A count the case sets
-is its author's word and held exactly (GH #418 review); without one, a number the reader names is held, and when none
-is named two to four books pass. Every text is made up.
+The owner, 2026-12-30: "3 is not a hard and fast rule, just a recommended or average amount." A number the reader
+names, or a case count other than 3, is held exactly; a case count of 3, or none, with no number named passes two to
+four books. Every text but the two shipped steps is made up.
 """
 
 from __future__ import annotations
@@ -33,13 +33,39 @@ def test_with_no_number_named_two_to_four_books_pass(shown: int, passes: bool) -
         assert f"presented {shown} picks, wanted 2 to 4 (no number named)" in score.rationale
 
 
-@pytest.mark.parametrize(("count", "shown", "passes"), [(3, 2, False), (3, 3, True), (3, 4, False), (1, 1, True)])
-def test_a_count_the_case_sets_is_held_exactly_three_included(count: int, shown: int, passes: bool) -> None:
-    # The case author's word, even where the reader writes no number ("What's next in the series?" wants one).
-    score = scorers.pick_count(_shown(shown), _asked("What should I read next?", count))
+@pytest.mark.parametrize(("shown", "passes"), [(1, False), (2, True), (3, True), (4, True), (5, False)])
+def test_a_case_count_of_three_with_no_number_named_passes_two_to_four(shown: int, passes: bool) -> None:
+    # Three is written on nearly every step whether or not the reader named a number: it is the default, not a rule.
+    assert scorers.pick_count(_shown(shown), _asked("What should I read next?", 3)).value is passes
+
+
+@pytest.mark.parametrize(
+    ("count", "shown", "passes"), [(1, 1, True), (1, 2, False), (2, 2, True), (2, 3, False), (5, 4, False)]
+)
+def test_a_count_the_case_sets_other_than_three_is_held_exactly(count: int, shown: int, passes: bool) -> None:
+    # "What's next in the series?" wants one book, though the reader writes no number.
+    score = scorers.pick_count(_shown(shown), _asked("What's next in the series for me?", count))
     assert score.value is passes
     if not passes:
         assert f"presented {shown} picks, wanted {count}" in score.rationale
+
+
+def _shipped_step(case_id: str, number: int) -> Case:
+    """One recommend step of a shipped case, made the only step, as its case file writes it."""
+    from test.unit.test_evals_cases import _shipped_cases
+
+    (shipped,) = [c for c in _shipped_cases() if c.id == case_id]
+    return Case(id=shipped.id, reader=shipped.reader, steps=[shipped.steps[number - 1]])
+
+
+def test_shipped_cases_one_each_way() -> None:
+    # "Pick three books ..." names its number: held exactly.
+    named = _shipped_step("holdout-three-unread-thriller-no-romance", 1)
+    assert [scorers.pick_count(_shown(n), named).value for n in (2, 3, 4)] == [False, True, False]
+    # count = 3 and a message that names no number: two or four pass.
+    plain = _shipped_step("generic-next-read-thriller-no-romance", 1)
+    assert plain.steps[0].expect.picks.count == 3
+    assert [scorers.pick_count(_shown(n), plain).value for n in (1, 2, 4, 5)] == [False, True, True, False]
 
 
 @pytest.mark.parametrize(
