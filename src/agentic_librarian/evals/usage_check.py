@@ -24,11 +24,15 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from agentic_librarian.evals.records import CaseRecord
+
+if TYPE_CHECKING:
+    from agentic_librarian.evals.config import Prices
 
 # More than this share above the traced tokens, for any model, is reported.
 TOLERANCE = 0.05
@@ -131,3 +135,106 @@ def read_usage(session: Session) -> tuple[list[tuple[str, int, int, int]], int]:
     ).all()
     searches = session.execute(select(func.count()).select_from(WebFallbackSearch)).scalar_one()
     return [(str(m), int(i or 0), int(o or 0), int(n)) for m, i, o, n in rows], int(searches)
+
+
+@dataclass(frozen=True)
+class ClaudeRow:
+    """One Claude call as its usage row has it (GH #190): every count the call is billed for."""
+
+    model: str
+    input_tokens: int
+    output_tokens: int
+    # None: the row reports no such count (NULL), which is not zero.
+    cache_read_input_tokens: int | None
+    cache_creation_input_tokens: int | None
+    web_search_requests: int
+
+
+def read_claude_rows(session: Session) -> list[ClaudeRow]:
+    """Every ``anthropic`` usage row of the run database, with its cache counts (None where NULL) and searches.
+
+    Args:
+        session: A SQLAlchemy session on the run database.
+
+    Returns:
+        The rows, in no particular order.
+    """
+    from agentic_librarian.db.models import Usage
+
+    found = session.execute(
+        select(
+            Usage.model,
+            Usage.input_tokens,
+            Usage.output_tokens,
+            Usage.cache_read_input_tokens,
+            Usage.cache_creation_input_tokens,
+            Usage.web_search_requests,
+        ).where(Usage.vendor == "anthropic")
+    ).all()
+    return [
+        ClaudeRow(
+            str(m), int(i or 0), int(o or 0), None if r is None else int(r), None if w is None else int(w), int(s or 0)
+        )
+        for m, i, o, r, w, s in found
+    ]
+
+
+@dataclass(frozen=True)
+class ClaudeRowsCost:
+    """What the Claude rows cost, and how many reported no cache counts.
+
+    Attributes:
+        usd: Dollars.
+        unreported: Rows with a NULL cache read or write: their input priced at the write rate, the dearest an input
+            token can be, and counted here so the charge can say so.
+    """
+
+    usd: float
+    unreported: int
+
+
+def claude_rows_cost(rows: Iterable[ClaudeRow], prices: Prices) -> ClaudeRowsCost:
+    """``claude_rows_usd``, also for rows whose cache counts were not reported, which it counts and prices high."""
+    total, unreported = 0.0, 0
+    for row in rows:
+        if row.cache_read_input_tokens is None or row.cache_creation_input_tokens is None:
+            unreported += 1
+            # Not reported is not zero: every input token priced as written, the highest input rate.
+            row = ClaudeRow(
+                row.model, row.input_tokens, row.output_tokens, 0, row.input_tokens, row.web_search_requests
+            )
+        total += claude_rows_usd([row], prices)
+    return ClaudeRowsCost(usd=total, unreported=unreported)
+
+
+def claude_rows_usd(rows: Iterable[ClaudeRow], prices: Prices) -> float:
+    """What the Claude rows cost, each priced alone (a tier depends on the call's own size).
+
+    Per row: (input - reads - writes) at the input rate, reads at the cached rate, writes at the 5-minute write rate,
+    output at the output rate, searches at the model's search price. A model the file does not price, or a row whose
+    counts cannot be priced, raises: never a low figure.
+
+    Raises:
+        MissingPriceError: A model, a write price, a search price or a size the file does not price.
+        ImpossibleUsageError: Cache reads and writes above the row's input.
+    """
+    from agentic_librarian.evals.config import ImpossibleUsageError, MissingPriceError, _tokens_usd
+
+    total = 0.0
+    for row in rows:
+        price = prices.price_of(row.model)
+        if row.cache_read_input_tokens is None or row.cache_creation_input_tokens is None:
+            raise ImpossibleUsageError(f"a {row.model} row reports no cache counts: price it with claude_rows_cost")
+        total += _tokens_usd(
+            row.input_tokens,
+            row.output_tokens,
+            price,
+            row.cache_read_input_tokens,
+            row.cache_creation_input_tokens,
+            model=row.model,
+        )
+        if row.web_search_requests:
+            if price.search_per_1000_usd is None:
+                raise MissingPriceError(f"no search price for {row.model} in the prices file")
+            total += row.web_search_requests * price.search_per_1000_usd / 1000
+    return total
