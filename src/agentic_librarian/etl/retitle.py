@@ -18,6 +18,20 @@ THREE KINDS OF CHANGE, each an operation of its own:
 
       title <work_id> <the new title>  # why
 
+A FOURTH OPERATION, `also_titled` (GH #373, ADR-136): the book keeps its title and is found under another one as
+well, from a line of the same file. Nothing but a row of `work_alternative_titles` is written; the catalog lookup
+then compares that title exactly like the stored one (`enrichment/alternative_titles.py`). One line a title:
+
+      also <work_id> <the other title>  # why
+
+It is refused, and listed with the reason, when another work of one of the book's contributors already answers to
+the title (stored or alternative, or would by this plan); when it carries a set, box or part word
+(`record_guard.is_derivative`), a series label, numbers the stored title has not, or letters of another script;
+when the lookup finds the book under it already; and when it names a series the book is a later volume of. A title
+that is the name of one of the book's series is planned and flagged for the owner ("Mistborn" is both). The
+apply takes the creation locks a request under each title would take (`two_phase._creation_lock_keys`, for every
+credited name) before it plans again, so that it and a book being added under that title wait for each other.
+
 NEVER CHANGED, and listed with the reason (`left_alone`; `REASONS` says what each means):
 
 * a title that another work of one of the book's contributors already has, or would have by this plan, by the
@@ -27,7 +41,8 @@ NEVER CHANGED, and listed with the reason (`left_alone`; `REASONS` says what eac
   `suggestions.because_title` keeps the title a card named, and is matched to the reader's books by title. The
   dry run and the apply count the lines before and after, over all readers and as numbers only.
 
-`import_rows.raw_title`, the reader's own upload, is not read and not changed. Nothing but `works.title` is written.
+`import_rows.raw_title`, the reader's own upload, is not read and not changed. Nothing but `works.title` and, for
+"also" lines, rows of `work_alternative_titles` is written.
 
 THE GATE (CLAUDE.md rules 6 and 7). The dry run reads in one REPEATABLE READ, READ ONLY transaction and writes a JSON
 report (local or ``gs://``, never overwritten) and, beside it, the same changes as a Markdown table for a person to
@@ -40,10 +55,12 @@ that needs a change each refuse the whole report. Every UPDATE names the title i
 read back before the commit. It asks no source and no model.
 
 UNDO. ``--undo`` with the same report gives each work its old title back where its title is still the one the
-apply wrote; a title that was changed again since is left and listed.
+apply wrote; a title that was changed again since is left and listed. It removes exactly the alternative titles that
+report added (by its SHA-256); one added since by another report is left and listed.
 
-SCHEMA. Runs at head and needs no migration of its own. It is no migration gate, so there is no earlier schema it
-must tolerate (rule 11); every statement names its columns.
+SCHEMA. Every statement names its columns. The title operations need the series tables at their rulings migration;
+they also run before migration b4c5d6e7f8a9 (the table of alternative titles), as they did, and only "also" lines
+need it and refuse without it (rule 11; test/integration/test_alternative_titles_db.py runs both on that schema).
 
 Residuals:
 - A deep pass that is running on a book while its title is changed by hand (`set_title`) comes back with the old title,
@@ -52,6 +69,10 @@ Residuals:
 - Two works of the same author that no reader of titles can tell apart are left alone, also when their series links
   could tell them apart: too many rules go by title and author.
 - A card that is written between the dry run and the apply can hold back a change, and the apply then refuses.
+- Books attached to a work through a wrong alternative title (reads, To Read entries, cards) are not moved back by
+  the undo; the lookup's `alternative_title_match` log lines say which requests matched through it.
+- A report lists every planned change of every kind: a dry run for "also" lines also shows the labels and spaces
+  that could go, and an apply makes them all, as reviewed.
 """
 
 from __future__ import annotations
@@ -59,11 +80,13 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import unicodedata
 from collections import Counter, defaultdict
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, NamedTuple
 from uuid import UUID
 
@@ -75,7 +98,7 @@ from sqlalchemy.orm import Session
 from agentic_librarian.core.titles import INVISIBLE
 from agentic_librarian.db.models import Author, Suggestions, Work, WorkContributor
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import alternative_titles, two_phase
 from agentic_librarian.etl import merge_repair, report_store, series_backfill
 from agentic_librarian.etl.merge_repair import (
     LOCK_TIMEOUT,
@@ -94,6 +117,7 @@ from agentic_librarian.etl.merge_repair import (
 from agentic_librarian.etl.style_rescout import database_label
 from agentic_librarian.pitches import service as pitches
 from agentic_librarian.pitches.title_match import MAX_TITLE_CHARS, without_series_label
+from agentic_librarian.scouts.record_guard import is_derivative
 from agentic_librarian.series import service as series_service
 from agentic_librarian.series.display import (
     AT_ANOTHER_PLACE,
@@ -112,12 +136,15 @@ from agentic_librarian.series.stored_title import bare_title, tidy
 TOOL_NAME = "retitle-works-300"
 FORMAT_VERSION = 1
 
-DROP_LABEL, TRIM, SET_TITLE = "drop_label", "trim", "set_title"
+DROP_LABEL, TRIM, SET_TITLE, ALSO_TITLED = "drop_label", "trim", "set_title", "also_titled"
 KINDS = {
     DROP_LABEL: "The title loses its series label: the book is linked to every series the label names, at that number.",
     TRIM: "Only spaces go: at either end, or one of two in a row; and a zero-width space or a byte-order mark.",
     SET_TITLE: "A title by hand, from the corrections file.",
+    ALSO_TITLED: "The book keeps its title and is found under this one as well, from an 'also' line (GH #373).",
 }
+# The kinds that change `works.title`: at most one a work.
+TITLE_KINDS = frozenset({DROP_LABEL, TRIM, SET_TITLE})
 
 # Why a title is left alone, besides the display's own reasons for a label that stays.
 TITLE_TAKEN = "title_taken"
@@ -126,6 +153,12 @@ EMPTY = "would_be_empty"
 LOSES_A_LINE = "a_card_would_lose_its_line"
 NO_CONTRIBUTOR = "no_contributor"
 HASH_ONLY = "hash_but_no_label"
+# Why an "also" line is not planned (GH #373), besides TITLE_TAKEN, NOT_ITS_TITLE, NO_CONTRIBUTOR and EMPTY.
+DERIVATIVE = "a_set_box_or_part"
+SERIES_LABEL = "carries_a_series_label"
+NUMBERS = "other_numbers"
+SCRIPT = "another_script"
+ALREADY_FOUND = "already_found_under_it"
 REASONS = {
     NAMES_ANOTHER_BOOK: "The title without its label is the series' own name, and the book is not its first volume.",
     NOT_READ_WHOLE: "The label says more than was understood, so a part of it would be lost.",
@@ -137,6 +170,11 @@ REASONS = {
     LOSES_A_LINE: "A 'Because you loved ...' line of a card would go, or name another book.",
     NO_CONTRIBUTOR: "Nobody is credited, so nothing can say whether another work of theirs has the title.",
     HASH_ONLY: "The title has a '#' and no series label that is read.",
+    DERIVATIVE: "The other title has a word of a set, a box, a part or an adaptation that the book's title has not.",
+    SERIES_LABEL: "The other title carries a series label: the lookup reads a label against the book's links itself.",
+    NUMBERS: "The other title has numbers the book's title has not, or lacks some it has.",
+    SCRIPT: "The other title has letters of a script the book's title has not.",
+    ALREADY_FOUND: "The lookup finds the book under that title already: nothing to add.",
 }
 
 # Advisory-lock class of this tool's apply (301 and 302 are the links backfill's and the order report's).
@@ -145,6 +183,14 @@ TOOL_LOCK = text("SELECT pg_try_advisory_xact_lock(:namespace, hashtext('retitle
 # Every writer of what the plan reads waits until this commits; readers do not. In the order the write path
 # takes them (etl/persist.py), so that a book being added and this wait for each other and do not deadlock.
 LOCK_TABLES = text("LOCK TABLE authors, works, work_contributors, series, work_series IN SHARE ROW EXCLUSIVE MODE")
+# The same once the table of alternative titles exists (GH #373). Last: no writer of a book holds it (only this tool
+# writes it), so the order the write path takes the others in is kept.
+LOCK_TABLES_WITH_ALTERNATIVES = text(
+    "LOCK TABLE authors, works, work_contributors, series, work_series, work_alternative_titles "
+    "IN SHARE ROW EXCLUSIVE MODE"
+)
+# A creation lock of the fast pass (`two_phase.enrich_fast`), the same statement and key.
+CREATION_LOCK = text("SELECT pg_advisory_xact_lock(hashtext(:k))")
 # Rows per UPDATE.
 BULK_ROWS = 500
 
@@ -189,15 +235,30 @@ class Catalog:
         works: Every work, by id.
         links: Work id to its series links; those to a series ruled "not a series" are not among them.
         readers: Every reader who has a card that names a book as its reason.
+        alternatives: Work id to the alternative titles it holds (GH #373).
+        alternatives_readable: Whether the table of alternative titles exists; "also" lines need it.
     """
 
     works: Mapping[UUID, WorkRow]
     links: Mapping[UUID, Sequence[LinkRow]] = field(default_factory=dict)
     readers: Sequence[CardReader] = ()
+    alternatives: Mapping[UUID, Sequence[str]] = field(default_factory=dict)
+    alternatives_readable: bool = True
 
 
 class Correction(NamedTuple):
     """One line of the corrections file."""
+
+    work_id: UUID
+    title: str
+    reason: str
+
+    def to_json(self) -> list[str]:
+        return [str(self.work_id), self.title, self.reason]
+
+
+class AlsoTitle(NamedTuple):
+    """One "also" line of the corrections file (GH #373): the book is to be found under `title` as well."""
 
     work_id: UUID
     title: str
@@ -219,6 +280,9 @@ class Change:
         old, new: The title as it is and as it is to be.
         said_by: For DROP_LABEL, the series links that carry what the label said ("The Empyrean #1").
         why: For the reader of the report.
+        flags: For ALSO_TITLED, what the owner should look at before approving ("also the name of its series ...").
+
+    For ALSO_TITLED, `old` is the title the book keeps and `new` the one it is found under as well.
     """
 
     kind: str
@@ -227,6 +291,7 @@ class Change:
     new: str
     said_by: tuple[str, ...]
     why: str
+    flags: tuple[str, ...] = ()
 
     def token(self, work: WorkRow, links: Sequence[LinkRow]) -> Token:
         """The operation as reviewed: a title, a credit or a link that changed since makes it another one."""
@@ -273,8 +338,9 @@ class Plan:
     corrections: tuple[Correction, ...]
     changes: list[Change] = field(default_factory=list)
     left_alone: list[LeftAlone] = field(default_factory=list)
-    in_force: list[Correction] = field(default_factory=list)
+    in_force: list[Correction | AlsoTitle] = field(default_factory=list)
     lines: CardLines = CardLines()
+    also: tuple[AlsoTitle, ...] = ()
 
     def operations(self) -> list[Token]:
         """Every change as a token, sorted: the reviewed set."""
@@ -322,11 +388,20 @@ def _names_volume_one(title: str, links: Sequence[LinkRow]) -> LinkRow | None:
 
 
 class _SameTitle:
-    """Who else has a title: the lookup's rule over every work of a catalog, as stored and as planned."""
+    """Who else has a title: the lookup's rule over every work of a catalog, as stored and as planned, and over their
+    alternative titles, held and planned (GH #373: an alternative title counts as a title everywhere)."""
 
-    def __init__(self, works: Mapping[UUID, WorkRow], planned: Mapping[UUID, str]) -> None:
+    def __init__(
+        self,
+        works: Mapping[UUID, WorkRow],
+        planned: Mapping[UUID, str],
+        alternatives: Mapping[UUID, Iterable[str]] = MappingProxyType({}),
+    ) -> None:
         self._keys = {
-            work_id: [two_phase._title_keys(title) for title in dict.fromkeys((work.title, planned.get(work_id, "")))]
+            work_id: [
+                two_phase._title_keys(title)
+                for title in dict.fromkeys((work.title, planned.get(work_id, ""), *alternatives.get(work_id, ())))
+            ]
             for work_id, work in works.items()
         }
         self._people = {
@@ -401,6 +476,80 @@ def _spoken_against(change: Change, catalog: Catalog, same: _SameTitle) -> LeftA
     return None
 
 
+# A part of a book, not the book: "Part One", "(1 of 3)". `record_guard.is_derivative` has the set, box and
+# adaptation words; a part is told here (the numbers rule catches most parts as well).
+_PART = re.compile(
+    r"\bpart\s+(?:\d+|[ivx]+|one|two|three|four|five|six|seven|eight|nine|ten)\b|\b\d+\s+of\s+\d+\b", re.IGNORECASE
+)
+
+
+def _numbers(title: str) -> frozenset[str]:
+    return frozenset(re.findall(r"\d+", unicodedata.normalize("NFKC", title)))
+
+
+def _scripts(title: str) -> frozenset[str]:
+    """The scripts of a title's letters, by the first word of their Unicode names ("LATIN", "GREEK", "KATAKANA")."""
+    return frozenset(unicodedata.name(ch, "UNKNOWN").split(" ")[0] for ch in title if ch.isalpha())
+
+
+def _series_named(title: str, links: Sequence[LinkRow]) -> list[str]:
+    """The book's series whose own name `title` is."""
+    name = without_kind_word(series_key(title))
+    return [
+        link.name
+        for link in links
+        if name and name in {without_kind_word(key) for key in (link.match_key, *link.alias_keys)}
+    ]
+
+
+def _also_refused(line: AlsoTitle, catalog: Catalog, held: Sequence[str], same: _SameTitle) -> LeftAlone | None:
+    """Why an "also" line must not be planned, or None: the structural refusals of ADR-136, in this order."""
+    work, links = catalog.works[line.work_id], catalog.links.get(line.work_id, ())
+
+    def leave(reason: str, detail: str, others: tuple[UUID, ...] = ()) -> LeftAlone:
+        return LeftAlone(line.work_id, work.title, reason, detail, line.title, others, by_hand=True)
+
+    if not line.title:
+        return leave(EMPTY, "the title is spaces only")
+    if not work.contributors:
+        return leave(NO_CONTRIBUTOR, "nobody is credited")
+    if without_series_label(line.title) is not None:
+        return leave(SERIES_LABEL, "a label is read from a request against the links, never stored as a title")
+    part = _PART.search(line.title)
+    if is_derivative(line.title, work.title) or (part and not _PART.search(work.title)):
+        return leave(DERIVATIVE, f"{line.title!r} is not the book {work.title!r}")
+    if _numbers(line.title) != _numbers(work.title):
+        return leave(NUMBERS, f"{sorted(_numbers(line.title))} against {sorted(_numbers(work.title))}")
+    if extra := _scripts(line.title) - (_scripts(work.title) or {"LATIN"}):
+        return leave(SCRIPT, f"letters of {', '.join(sorted(extra)).lower()}")
+    wanted = two_phase._title_keys(line.title)
+    if any(two_phase._same_title(two_phase._title_keys(title), wanted) for title in (work.title, *held)):
+        return leave(ALREADY_FOUND, "its title, or an alternative title it holds, is that title by the lookup's rule")
+    if (link := _names_volume_one(line.title, links)) is not None:
+        return leave(NOT_ITS_TITLE, f"it is linked to {_shown(link)}")
+    if others := same.others(line.work_id, line.title):
+        listed = "; ".join(f"{catalog.works[other].title!r} ({other})" for other in others)
+        return leave(TITLE_TAKEN, f"also: {listed}", others)
+    return None
+
+
+def _plan_also(catalog: Catalog, also: Sequence[AlsoTitle], same: _SameTitle, plan: Plan) -> list[Change | LeftAlone]:
+    """The alternative titles to add, and the lines refused. A title the work holds already is in force."""
+    planned: list[Change | LeftAlone] = []
+    for line in also:
+        held = tuple(catalog.alternatives.get(line.work_id, ()))
+        if alternative_titles.title_key(line.title) in {alternative_titles.title_key(title) for title in held}:
+            plan.in_force.append(line)
+            continue
+        if (why_not := _also_refused(line, catalog, held, same)) is not None:
+            planned.append(why_not)
+            continue
+        work, links = catalog.works[line.work_id], catalog.links.get(line.work_id, ())
+        flags = tuple(f"also the name of its series {name}" for name in _series_named(line.title, links))
+        planned.append(Change(ALSO_TITLED, line.work_id, work.title, line.title, (), line.reason, flags))
+    return planned
+
+
 def _lines(reader: CardReader, titles: Mapping[UUID, str]) -> list[tuple[UUID | None, str | None]]:
     """For each card of a reader, the book its line names and how it is worded, with these titles; None for none.
     The app's own two decisions (`pitches.titles_among`, `pitches.because_line`)."""
@@ -440,18 +589,35 @@ def card_lines(readers: Iterable[CardReader], new_titles: Mapping[UUID, str]) ->
     return CardLines(cards, before, after, lost), blamed
 
 
-def plan_retitle(catalog: Catalog, corrections: Sequence[Correction] = ()) -> Plan:
-    """Decide every change. Pure: the same catalog and corrections always give the same plan.
+def plan_retitle(catalog: Catalog, corrections: Sequence[Correction] = (), also: Sequence[AlsoTitle] = ()) -> Plan:
+    """Decide every change. Pure: the same catalog, corrections and "also" lines always give the same plan.
 
     Raises:
-        PlanError: A correction names a work that does not exist.
+        PlanError: A line names a work that does not exist, a work has both a title line and an "also" line, or
+            there are "also" lines and the table of alternative titles does not exist.
     """
-    plan = Plan(catalog, tuple(corrections))
+    plan = Plan(catalog, tuple(corrections), also=tuple(also))
     by_work = {line.work_id: line for line in corrections}
-    if missing := sorted(str(work_id) for work_id in by_work.keys() - catalog.works.keys()):
+    named = by_work.keys() | {line.work_id for line in also}
+    if missing := sorted(str(work_id) for work_id in named - catalog.works.keys()):
         raise PlanError(f"the corrections file names works that do not exist: {', '.join(missing)}")
+    if both := sorted(str(work_id) for work_id in by_work.keys() & {line.work_id for line in also}):
+        raise PlanError(
+            f"works {', '.join(both)} have a title line and an 'also' line: rename a book and add a title to it in "
+            "two reports"
+        )
+    if also and not catalog.alternatives_readable:
+        raise PlanError(
+            f"the table of alternative titles does not exist (migration {alternative_titles.MIGRATION} is not "
+            "applied): 'also' lines cannot be planned"
+        )
     wanted, left = _wanted(catalog, by_work, plan)
-    same = _SameTitle(catalog.works, {change.work_id: change.new for change in wanted})
+    alternatives: dict[UUID, list[str]] = defaultdict(list)
+    for work_id, titles in catalog.alternatives.items():
+        alternatives[work_id].extend(titles)
+    for line in also:
+        alternatives[line.work_id].append(line.title)
+    same = _SameTitle(catalog.works, {change.work_id: change.new for change in wanted}, alternatives)
     changes = {}
     for change in wanted:
         if (why_not := _spoken_against(change, catalog, same)) is not None:
@@ -471,39 +637,78 @@ def plan_retitle(catalog: Catalog, corrections: Sequence[Correction] = ()) -> Pl
             left.append(LeftAlone(work_id, change.old, LOSES_A_LINE, detail, change.new, by_hand=by_hand))
         if not blamed:  # pragma: no cover - a line changes only through a changed title of the reader's books
             raise PlanError("a card would lose its line and no change explains it; nothing was planned")
-    plan.changes = sorted(changes.values(), key=lambda c: (c.old.casefold(), str(c.work_id)))
-    plan.left_alone = sorted(left, key=lambda item: (item.title.casefold(), str(item.work_id)))
+    added = []
+    for item in _plan_also(catalog, also, same, plan):
+        (added if isinstance(item, Change) else left).append(item)
+    plan.changes = sorted(
+        [*changes.values(), *added], key=lambda c: (c.old.casefold(), str(c.work_id), c.kind, c.new.casefold())
+    )
+    plan.left_alone = sorted(
+        left, key=lambda item: (item.title.casefold(), str(item.work_id), (item.wanted or "").casefold())
+    )
     return plan
 
 
 # --- the corrections file ----------------------------------------------------------------------------------
 
-_LINE = re.compile(r"title\s+(?P<work>\S+)\s+(?P<title>.+?)\s+#\s+(?P<reason>\S.*)")
+_LINE = re.compile(r"(?P<kind>title|also)\s+(?P<work>\S+)\s+(?P<title>.+?)\s+#\s+(?P<reason>\S.*)")
 
 
-def parse_corrections(content: str) -> tuple[Correction, ...]:
-    """The corrections file: a line `title <work_id> <the new title>  # why` for each book. A "#" with a space on
-    both sides begins the reason, so that a title may hold one ("C# in Depth"). Blank lines and lines that begin
-    with "#" are left out.
+class Lines(NamedTuple):
+    """The corrections file, read: its title lines and its "also" lines."""
+
+    corrections: tuple[Correction, ...]
+    also: tuple[AlsoTitle, ...]
+
+
+def parse_lines(content: str) -> Lines:
+    """The corrections file: a line `title <work_id> <the new title>  # why` for each book to rename, and a line
+    `also <work_id> <the other title>  # why` for each title a book is to be found under as well (GH #373). A "#"
+    with a space on both sides begins the reason, so that a title may hold one ("C# in Depth"). Blank lines and
+    lines that begin with "#" are left out.
 
     Raises:
-        PlanError: A line that is not one of these, has no reason, or names a book a second time.
+        PlanError: A line that is not one of these or has no reason, a title line that names a book a second time,
+            or an "also" line that gives a book the same title (by the lookup's fold) a second time.
     """
     found: dict[UUID, Correction] = {}
+    also: dict[tuple[UUID, str], AlsoTitle] = {}
     for number, raw in enumerate(content.splitlines(), start=1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
         parts = _LINE.fullmatch(line)
         if parts is None:
-            raise PlanError(f"line {number} is not 'title <work_id> <the new title>  # why': {line!r}")
+            raise PlanError(
+                f"line {number} is not 'title <work_id> <the new title>  # why' nor 'also <work_id> <the other "
+                f"title>  # why': {line!r}"
+            )
         work_id, title = UUID(canonical(parts["work"], f"line {number}'s work")), tidy(parts["title"])
         if len(title) > MAX_TITLE_CHARS:
             raise PlanError(f"line {number}: the title is longer than {MAX_TITLE_CHARS} characters")
+        reason = parts["reason"].strip()
+        if parts["kind"] == "also":
+            key = (work_id, alternative_titles.title_key(title))
+            if key in also:
+                raise PlanError(f"line {number} lists the title {title!r} for work {work_id} a second time")
+            also[key] = AlsoTitle(work_id, title, reason)
+            continue
         if work_id in found:
             raise PlanError(f"line {number} names work {work_id} a second time")
-        found[work_id] = Correction(work_id, title, parts["reason"].strip())
-    return tuple(found.values())
+        found[work_id] = Correction(work_id, title, reason)
+    return Lines(tuple(found.values()), tuple(also.values()))
+
+
+def parse_corrections(content: str) -> tuple[Correction, ...]:
+    """The title lines of the corrections file (`parse_lines`).
+
+    Raises:
+        PlanError: As `parse_lines`, and when the file has an "also" line, which this reader would drop.
+    """
+    lines = parse_lines(content)
+    if lines.also:
+        raise PlanError("the file has 'also' lines; read it with parse_lines")
+    return lines.corrections
 
 
 # --- report ------------------------------------------------------------------------------------------------
@@ -517,10 +722,19 @@ class Report:
     database: str
     corrections: tuple[Correction, ...]
     operations: tuple[Token, ...]
+    also: tuple[AlsoTitle, ...] = ()
+    # The reviewed bytes' SHA-256 and where they are (`_reviewed_report`): what an applied alternative title records.
+    sha256: str = ""
+    location: str = ""
 
 
-def _inputs_json(corrections: Iterable[Correction]) -> dict[str, Any]:
-    return {"corrections": [line.to_json() for line in corrections]}
+def _inputs_json(corrections: Iterable[Correction], also: Iterable[AlsoTitle] = ()) -> dict[str, Any]:
+    # "also" only when there are such lines: the hash covers the inputs, and no report written before #373 has the
+    # key, so their pins, and with them their undos, stay valid.
+    inputs: dict[str, Any] = {"corrections": [line.to_json() for line in corrections]}
+    if also := [line.to_json() for line in also]:
+        inputs["also"] = also
+    return inputs
 
 
 def summarize(plan: Plan) -> dict[str, Any]:
@@ -533,7 +747,7 @@ def summarize(plan: Plan) -> dict[str, Any]:
         "by_kind": {kind: kinds.get(kind, 0) for kind in KINDS},
         "left_alone": {reason: reasons[reason] for reason in REASONS if reasons[reason]},
         "corrections": {
-            "lines": len(plan.corrections),
+            "lines": len(plan.corrections) + len(plan.also),
             "already_in_force": len(plan.in_force),
             "not_planned": sum(item.by_hand for item in plan.left_alone),
         },
@@ -576,6 +790,7 @@ def serialize_report(plan: Plan, *, generated_at: str, database: str) -> str:
                 "authors": list(works[change.work_id].authors),
                 "series_links_that_say_it": list(change.said_by),
                 "why": change.why,
+                **({"flags": list(change.flags)} if change.kind == ALSO_TITLED else {}),
             }
             for change in plan.changes
         ],
@@ -593,8 +808,8 @@ def serialize_report(plan: Plan, *, generated_at: str, database: str) -> str:
         ],
         "possible_duplicates": possible_duplicates(plan),
         "corrections_already_in_force": [line.to_json() for line in plan.in_force],
-        "inputs": _inputs_json(plan.corrections),
-        "plan_sha256": merge_repair.plan_sha256(_inputs_json(plan.corrections), operations),
+        "inputs": _inputs_json(plan.corrections, plan.also),
+        "plan_sha256": merge_repair.plan_sha256(_inputs_json(plan.corrections, plan.also), operations),
         "operations": [list(token) for token in operations],
     }
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
@@ -619,6 +834,8 @@ def reading_list(plan: Plan, *, generated_at: str, database: str) -> str:
     """The same changes for a person to read: one line a book, sorted by title."""
     works, summary = plan.catalog.works, summarize(plan)
     by_kind = ", ".join(f"{count} {kind}" for kind, count in summary["by_kind"].items())
+    renamed = [change for change in plan.changes if change.kind != ALSO_TITLED]
+    added = [change for change in plan.changes if change.kind == ALSO_TITLED]
     lines = [
         "# Stored titles without their series (GH #300)",
         "",
@@ -641,10 +858,11 @@ def reading_list(plan: Plan, *, generated_at: str, database: str) -> str:
                     change.kind,
                     str(change.work_id),
                 )
-                for change in plan.changes
+                for change in renamed
             ),
         ),
         "",
+        *_also_section(added, works),
         "## Left alone",
         "",
         *_table(
@@ -663,6 +881,34 @@ def reading_list(plan: Plan, *, generated_at: str, database: str) -> str:
         "",
     ]
     return "\n".join(lines)
+
+
+def _also_section(added: Sequence[Change], works: Mapping[UUID, WorkRow]) -> list[str]:
+    """The alternative titles a report adds, for the owner to read one by one (GH #373)."""
+    if not added:
+        return []
+    return [
+        "## Also found under",
+        "",
+        "Each book keeps the title it shows and is found under the other one as well. Read every line: a wrong one "
+        "attaches readers' books to the wrong work, and no tool moves them back.",
+        "",
+        *_table(
+            ("Title it keeps", "Also found under", "Author", "Why", "Look at", "Work"),
+            (
+                (
+                    change.old,
+                    change.new,
+                    "; ".join(works[change.work_id].authors),
+                    change.why,
+                    "; ".join(change.flags),
+                    str(change.work_id),
+                )
+                for change in added
+            ),
+        ),
+        "",
+    ]
 
 
 def parse_report(report_text: str) -> Report:
@@ -690,11 +936,15 @@ def parse_report(report_text: str) -> Report:
     ):
         if not isinstance(payload.get(name), allowed):
             raise ReportError(f"the report has no valid '{name}'")
-    corrections = []
+    corrections, also = [], []
     for item in payload["inputs"].get("corrections") or ():
         if not (isinstance(item, list) and len(item) == 3 and all(isinstance(value, str) for value in item)):
             raise ReportError(f"a correction is malformed: {item!r}")
         corrections.append(Correction(_uuid(item[0], "a correction's work"), item[1], item[2]))
+    for item in payload["inputs"].get("also") or ():
+        if not (isinstance(item, list) and len(item) == 3 and all(isinstance(value, str) for value in item)):
+            raise ReportError(f"an 'also' line is malformed: {item!r}")
+        also.append(AlsoTitle(_uuid(item[0], "an 'also' line's work"), item[1], item[2]))
     operations = []
     for index, token in enumerate(payload["operations"]):
         well_formed = isinstance(token, list) and len(token) == 6 and all(isinstance(value, str) for value in token)
@@ -702,18 +952,22 @@ def parse_report(report_text: str) -> Report:
             raise ReportError(f"operation {index} is malformed: {token!r}")
         _uuid(token[1], f"operation {index}'s work")
         operations.append(tuple(token))
-    if len({token[1] for token in operations}) != len(operations):
+    renamed = [token[1] for token in operations if token[0] in TITLE_KINDS]
+    added = [(token[1], token[3]) for token in operations if token[0] == ALSO_TITLED]
+    if len(set(renamed)) != len(renamed) or len(set(added)) != len(added):
         raise ReportError("a work is listed more than once")
     if payload["summary"].get("operations") != len(operations):
         raise ReportError(
             f"summary.operations is {payload['summary'].get('operations')!r} but the report lists {len(operations)}"
         )
-    if payload.get("plan_sha256") != merge_repair.plan_sha256(_inputs_json(corrections), operations):
+    if payload.get("plan_sha256") != merge_repair.plan_sha256(_inputs_json(corrections, also), operations):
         raise ReportError(
             "the corrections and operations do not match the report's own hash: the report was edited after it was "
             "written. Run a new dry run and review that report."
         )
-    return Report(payload["generated_at"], payload["database"], tuple(corrections), tuple(sorted(operations)))
+    return Report(
+        payload["generated_at"], payload["database"], tuple(corrections), tuple(sorted(operations)), tuple(also)
+    )
 
 
 def _uuid(value: str, what: str) -> UUID:
@@ -736,6 +990,15 @@ def credits_select() -> Select:
     """(work id, name, role) of every credit."""
     return select(WorkContributor.work_id, Author.name, WorkContributor.role).join(
         Author, Author.id == WorkContributor.author_id
+    )
+
+
+def credited_names_select(work_ids: Collection[UUID]) -> Select:
+    """(work id, name) of every credit of the given works, in any role: whom a request for them may name."""
+    return (
+        select(WorkContributor.work_id, Author.name)
+        .join(Author, Author.id == WorkContributor.author_id)
+        .where(WorkContributor.work_id.in_(list(work_ids)))
     )
 
 
@@ -788,7 +1051,13 @@ def load_catalog(session: Session) -> Catalog:
         )
         for work_id, title in session.execute(titles_select())
     }
-    return Catalog(works, read_links(session, works), load_readers(session))
+    readable = alternative_titles.readable(session)
+    held: dict[UUID, list[str]] = defaultdict(list)
+    if readable:
+        for work_id, title in session.execute(alternative_titles.of_works_select()):
+            held[work_id].append(title)
+    alternatives = {work_id: tuple(sorted(titles)) for work_id, titles in held.items()}
+    return Catalog(works, read_links(session, works), load_readers(session), alternatives, readable)
 
 
 def _require_schema(session: Session) -> None:
@@ -816,7 +1085,38 @@ def _write(session: Session, changes: Sequence[tuple[UUID, str, str]]) -> None:
         raise RepairRefusedError(f"works {', '.join(wrong)} do not read back as written; rolled back")
 
 
-def _take_locks(session: Session) -> None:
+def _creation_keys(session: Session, also: Sequence[AlsoTitle]) -> list[str]:
+    """The creation-lock keys of every "also" title with every name credited on its work, as now, sorted."""
+    names: dict[UUID, list[str]] = defaultdict(list)
+    for work_id, name in session.execute(credited_names_select({line.work_id for line in also})).all():
+        names[work_id].append(name)
+    return sorted(
+        {
+            key
+            for line in also
+            for key in alternative_titles.creation_lock_keys([line.title], names.get(line.work_id, ()))
+        }
+    )
+
+
+def _take_locks(session: Session, *, also: Sequence[AlsoTitle] = (), needs_alternatives: bool = False) -> None:
+    """The locks of an apply or an undo, in this order: the two tool locks (tried, never waited for); for "also"
+    lines, the creation locks of every title with every credited name, waited for in sorted order; then the tables.
+
+    Why no deadlock. Besides this, only the fast pass (`two_phase.enrich_fast`) takes creation locks, and it takes
+    them, sorted, before any table lock: so nothing that holds a table lock waits for a creation lock, and two
+    takers of sorted keys cannot wait for each other in a ring. Here they come before the tables too. A book being
+    added under one of the titles either commits first (and the re-plan below sees it) or waits, and its second
+    check, inside its lock, sees the new title. The deep pass, persist and this tool's other operations take no
+    creation lock, so they wait at most for the tables, as before. `lock_timeout` bounds every wait.
+
+    Credits are read before the creation locks; one that changes before the tables are locked changes the re-plan's
+    tokens, and the apply refuses as drift.
+
+    Raises:
+        RepairRefusedError: Another apply is running, a lock was not had in time, or the table of alternative titles
+            is needed and does not exist.
+    """
     if session.get_bind().dialect.name != "postgresql":
         raise RepairRefusedError("this tool only runs against PostgreSQL")
     session.execute(LOCK_TIMEOUT)
@@ -828,8 +1128,16 @@ def _take_locks(session: Session) -> None:
         if not session.execute(lock, {"namespace": namespace}).scalar():
             raise RepairRefusedError(f"another {whose} apply is running; nothing was changed")
     _require_schema(session)
+    readable = alternative_titles.readable(session)
+    if (also or needs_alternatives) and not readable:
+        raise RepairRefusedError(
+            f"the table of alternative titles does not exist (migration {alternative_titles.MIGRATION} is not "
+            "applied); nothing was changed"
+        )
     try:
-        session.execute(LOCK_TABLES)
+        for key in _creation_keys(session, also) if also else ():
+            session.execute(CREATION_LOCK, {"k": key})
+        session.execute(LOCK_TABLES_WITH_ALTERNATIVES if readable else LOCK_TABLES)
     except OperationalError as error:
         raise RepairRefusedError(f"could not take the locks in time; nothing was changed: {error.orig}") from error
 
@@ -844,15 +1152,21 @@ def apply_report(session: Session, report: Report) -> Plan:
         RepairRefusedError: Another apply is running, a lock was not had in time, the plan made now is not the
             reviewed one (`DriftError`), or a card would lose its line. Nothing was changed.
     """
-    _take_locks(session)
+    if report.also and not merge_repair.SHA256_HEX.fullmatch(report.sha256):
+        raise RepairRefusedError(
+            "the report's SHA-256 is not known, and an alternative title records the report it came from; "
+            "nothing was changed"
+        )
+    _take_locks(session, also=report.also)
     try:
-        plan = plan_retitle(load_catalog(session), report.corrections)
+        plan = plan_retitle(load_catalog(session), report.corrections, report.also)
     except PlanError as error:
         raise RepairRefusedError(f"the database has drifted from the report; nothing was changed: {error}") from error
     fresh, reviewed = set(plan.operations()), set(report.operations)
     if fresh != reviewed:
         raise DriftError(sorted(fresh - reviewed), sorted(reviewed - fresh))
-    _write(session, [(change.work_id, change.old, change.new) for change in plan.changes])
+    _write(session, [(c.work_id, c.old, c.new) for c in plan.changes if c.kind in TITLE_KINDS])
+    _add_alternatives(session, [change for change in plan.changes if change.kind == ALSO_TITLED], report)
     shown = card_lines(load_readers(session), {})[0].before
     if shown < plan.lines.before:
         raise RepairRefusedError(
@@ -861,6 +1175,41 @@ def apply_report(session: Session, report: Report) -> Plan:
         )
     plan.lines = CardLines(plan.lines.cards, plan.lines.before, shown, 0)
     return plan
+
+
+def _add_alternatives(session: Session, added: Sequence[Change], report: Report) -> None:
+    """Add the planned alternative titles and read them back. The caller holds the tables and commits.
+
+    Raises:
+        RepairRefusedError: A row was not added, or does not read back as written.
+    """
+    if not added:
+        return
+    rows = [
+        alternative_titles.NewTitle(
+            change.work_id,
+            change.new,
+            alternative_titles.title_key(change.new),
+            change.why,
+            report.sha256,
+            report.location,
+        )
+        for change in added
+    ]
+    done = session.execute(alternative_titles.insert_statement(rows)).all()
+    if len(done) != len(rows):
+        raise RepairRefusedError(
+            f"{len(done)} alternative titles were added, not {len(rows)}; rolled back, nothing was changed"
+        )
+    now = {
+        (work_id, key): (title, sha)
+        for work_id, title, key, sha in session.execute(alternative_titles.rows_select({r.work_id for r in rows})).all()
+    }
+    wrong = [
+        f"{r.work_id} {r.title!r}" for r in rows if now.get((r.work_id, r.title_key)) != (r.title, r.report_sha256)
+    ]
+    if wrong:
+        raise RepairRefusedError(f"alternative titles {', '.join(wrong)} do not read back as written; rolled back")
 
 
 @dataclass(frozen=True)
@@ -873,12 +1222,16 @@ class Undone:
         left: (work id, title) of those changed again since (None: the work is gone). Left as they are.
         taken: (work id, old title, the other works) where another work of its contributors has the old title by now,
             or gets it in this undo. Left as they are: given back, the two would be one book to the lookup.
+        removed: (work id, title) of the alternative titles the report added and the undo took away.
+        not_removed: (work id, title) of those it did not find as that report's rows: gone, or added since by another.
     """
 
     given_back: tuple[UUID, ...]
     had_it: tuple[UUID, ...]
     left: tuple[tuple[UUID, str | None], ...]
     taken: tuple[tuple[UUID, str, tuple[UUID, ...]], ...] = ()
+    removed: tuple[tuple[UUID, str], ...] = ()
+    not_removed: tuple[tuple[UUID, str], ...] = ()
 
 
 def undo_report(session: Session, report: Report) -> Undone:
@@ -888,11 +1241,18 @@ def undo_report(session: Session, report: Report) -> Undone:
     A book renamed by hand is no longer found under its old name, so a request for that name can have stored it a
     second time since: given back, the two would be one book to every reader of a title.
 
+    The alternative titles the report added are removed where they are still that report's rows (by its SHA-256).
+    The books a request attached to a work through one of them stay where they are (ADR-136's residual).
+
     Raises:
-        RepairRefusedError: Another apply is running, or a lock was not had in time. Nothing was changed.
+        RepairRefusedError: Another apply is running, a lock was not had in time, or the report added alternative
+            titles and their table does not exist. Nothing was changed.
     """
-    _take_locks(session)
-    planned = {UUID(token[1]): (token[2], token[3]) for token in report.operations}
+    added = [(UUID(token[1]), token[3]) for token in report.operations if token[0] == ALSO_TITLED]
+    if added and not merge_repair.SHA256_HEX.fullmatch(report.sha256):
+        raise RepairRefusedError("the report's SHA-256 is not known; nothing was changed")
+    _take_locks(session, needs_alternatives=bool(added))
+    planned = {UUID(token[1]): (token[2], token[3]) for token in report.operations if token[0] in TITLE_KINDS}
     now = dict(session.execute(titles_select(planned)).all()) if planned else {}
     back = [work_id for work_id, (_old, new) in planned.items() if now.get(work_id) == new]
     had_it = [work_id for work_id, (old, _new) in planned.items() if now.get(work_id) == old]
@@ -900,13 +1260,20 @@ def undo_report(session: Session, report: Report) -> Undone:
     taken = []
     if back:
         catalog = load_catalog(session)
-        same = _SameTitle(catalog.works, {work_id: planned[work_id][0] for work_id in back})
+        same = _SameTitle(catalog.works, {work_id: planned[work_id][0] for work_id in back}, catalog.alternatives)
         for work_id in back:
             if others := same.others(work_id, planned[work_id][0]):
                 taken.append((work_id, planned[work_id][0], others))
         back = [work_id for work_id in back if work_id not in {item[0] for item in taken}]
     _write(session, [(work_id, planned[work_id][1], planned[work_id][0]) for work_id in back])
-    return Undone(tuple(back), tuple(had_it), tuple(left), tuple(taken))
+    removed: list[tuple[UUID, str]] = []
+    if added:
+        keyed = {(work_id, alternative_titles.title_key(title)): title for work_id, title in added}
+        named = [(work_id, key, report.sha256) for work_id, key in keyed]
+        gone = session.execute(alternative_titles.delete_statement(named)).all()
+        removed = [(work_id, keyed[(work_id, key)]) for work_id, key in gone]
+    not_removed = [item for item in added if item not in removed]
+    return Undone(tuple(back), tuple(had_it), tuple(left), tuple(taken), tuple(removed), tuple(not_removed))
 
 
 # --- CLI ---------------------------------------------------------------------------------------------------
@@ -920,7 +1287,7 @@ def format_summary(plan: Plan, database: str) -> str:
         f"Database: {database}",
         f"Changes: {summary['operations']} of {summary['works']} titles",
         *(f"  {kind}: {count}" for kind, count in summary["by_kind"].items()),
-        *(f"  [{change.kind}] {change.old!r} -> {change.new!r}" for change in plan.changes),
+        *(_summary_line(change) for change in plan.changes),
         f"Left alone: {len(plan.left_alone)}",
         *(f"  {reason}: {count}" for reason, count in summary["left_alone"].items()),
         *(f"  [{item.reason}] {item.title!r}: {item.detail}" for item in plan.left_alone),
@@ -934,6 +1301,13 @@ def format_summary(plan: Plan, database: str) -> str:
             f"{given['not_planned']} NOT planned (see 'left alone')"
         )
     return "\n".join(lines)
+
+
+def _summary_line(change: Change) -> str:
+    if change.kind != ALSO_TITLED:
+        return f"  [{change.kind}] {change.old!r} -> {change.new!r}"
+    flags = f" ({'; '.join(change.flags)})" if change.flags else ""
+    return f"  [{change.kind}] {change.old!r} also as {change.new!r}{flags}"
 
 
 def lines_text(lines: CardLines) -> str:
@@ -951,7 +1325,7 @@ def _refuse_taken(where: str) -> None:
 
 
 def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
-    corrections = parse_corrections(read_text(args.corrections, "corrections file")) if args.corrections else ()
+    lines = parse_lines(read_text(args.corrections, "corrections file")) if args.corrections else Lines((), ())
     where = location(args.report)
     readable = _reading_list_location(where)
     _refuse_taken(where)
@@ -963,7 +1337,7 @@ def _dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         _require_schema(session)
         catalog = load_catalog(session)
         session.rollback()
-    plan = plan_retitle(catalog, corrections)
+    plan = plan_retitle(catalog, lines.corrections, lines.also)
     said = {"generated_at": datetime.now(UTC).isoformat(), "database": database_label(db_manager.engine)}
     data = serialize_report(plan, **said).encode("utf-8")
     try:
@@ -1006,7 +1380,7 @@ def _reviewed_report(db_manager: DatabaseManager, args: argparse.Namespace) -> R
                 f"is this database through another address, pass --accept-report-database '{report.database}'"
             )
         print(f"NOTE: using a report generated against {report.database} (--accept-report-database).")
-    return report
+    return replace(report, sha256=sha, location=where)
 
 
 def _apply(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
@@ -1030,6 +1404,10 @@ def _undo(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         print(f"NOT GIVEN BACK: {len(undone.taken)} old titles that another work of the same author has by now:")
     for work_id, title, others in undone.taken:
         print(f"  {work_id} keeps its title; {title!r} is also the title of {', '.join(map(str, others))}")
+    if undone.removed or undone.not_removed:
+        print(f"ALTERNATIVE TITLES: {len(undone.removed)} removed, {len(undone.not_removed)} no longer this report's.")
+    for work_id, title in undone.not_removed:
+        print(f"  not removed (gone, or added since by another report): {work_id} {title!r}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1049,7 +1427,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--corrections",
-        help="Dry run: a file (local or gs://) of lines 'title <work_id> <the new title>  # why'.",
+        help="Dry run: a file (local or gs://) of lines 'title <work_id> <the new title>  # why' and "
+        "'also <work_id> <the other title>  # why'.",
     )
     parser.add_argument(
         "--expect-report-sha256",

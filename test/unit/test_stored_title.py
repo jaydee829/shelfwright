@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 import pytest
 from sqlalchemy.exc import SAWarning
 
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import alternative_titles, two_phase
 from agentic_librarian.etl import persist
 from agentic_librarian.series import stored_title
 from agentic_librarian.series.display import LinkRow, label_says_another_volume
@@ -58,6 +58,9 @@ class _Session:
         names = dict.fromkeys(name for _title, credited, _links in works.values() for name in credited)
         self.authors = {name: UUID(int=100 + index) for index, name in enumerate(names)}
         self.asked: list[str] = []
+        # A database without the table of alternative titles (GH #373): the lookup as before it; the table's
+        # rows are test_alternative_titles_lookup.py's.
+        self.info = {alternative_titles.READABLE: False}
 
     def execute(self, statement, _params=None):
         sql = " ".join(str(statement).split())

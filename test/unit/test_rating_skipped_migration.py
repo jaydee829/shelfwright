@@ -34,10 +34,11 @@ def _body(part: str) -> str:
     return {"upgrade": upgrade, "downgrade": downgrade}[part]
 
 
-def test_it_is_the_single_head_on_top_of_the_series_rulings(migration):
+def test_it_sits_on_top_of_the_series_rulings_under_the_alternative_titles(migration):
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["a3b4c5d6e7f8"]
+    later = [r.revision for r in ScriptDirectory.from_config(config).walk_revisions("a3b4c5d6e7f8", "heads")][:-1]
+    assert later == ["b4c5d6e7f8a9"]  # the alternative titles (ADR-136)
     assert (migration.revision, migration.down_revision) == ("a3b4c5d6e7f8", "f2a3b4c5d6e7")
     # The new code writes the column, so this is migrate-then-deploy (ADR-058).
     assert getattr(migration, "POST_DEPLOY", False) is False
