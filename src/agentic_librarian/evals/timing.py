@@ -144,7 +144,7 @@ class ReplyTimes:
     """How long the replies of a set of runs took.
 
     Attributes:
-        every: Every message step (the steps ``seconds_per_step`` is the mean of).
+        every: Every message step that ran (``seconds_per_step`` also counts the steps never run, as 0 s).
         first: Each run's first turn, with any turn that started before it ended (cases run at once).
         rest: The other turns of the runs whose first turn is known.
         unsplit_runs: Runs none of whose steps says when it began: in ``every`` only.
@@ -294,11 +294,21 @@ def reply_time_lines(times: ReplyTimes) -> list[str]:
     Returns:
         The lines.
     """
+    skipped = times.not_run_steps
+    if skipped:
+        plural = "step" if skipped == 1 else "steps"
+        pronoun = "it" if skipped == 1 else "them"
+        mean = (
+            f"`seconds_per_step` counts the {skipped} {plural} that never ran as 0 seconds; this section leaves"
+            f" {pronoun} out, so its mean is not `seconds_per_step`."
+        )
+    else:
+        mean = "The mean of all message steps is `seconds_per_step`."
     lines = [
         "",
         "## Time per reply (message steps)",
         "",
-        "Seconds per reply. The mean of all message steps is `seconds_per_step`. A run's first turn pays what"
+        f"Seconds per reply. {mean} A run's first turn pays what"
         " later turns do not (connections, caches, a process's first model call), so it has a row of its own, as"
         " has any turn that started before it ended; it stays in the first row, so earlier reports stay comparable.",
         "",

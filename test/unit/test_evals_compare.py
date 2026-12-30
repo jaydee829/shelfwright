@@ -1169,6 +1169,6 @@ def test_compare_warns_when_the_candidate_brings_more_picks_that_could_not_be_ju
     text = comparison_markdown(_compare(base, candidate), None)
     assert "The candidate side has more picks that could not be judged (5 against 0)" in text
     assert "Picks that could not be judged:" in text and "`k0`, step 1: 'Made-up 1'" in text
-    assert "50.0% when the picks that could not be judged count as not of the kind" in text
+    assert "50.0% pooled over picks when the picks that could not be judged count as not of the kind" in text
     same = comparison_markdown(_compare(candidate, [replace(candidate[0], run_id="c-run-1")]), None)
     assert "more picks that could not be judged" not in same

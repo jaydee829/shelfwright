@@ -223,3 +223,18 @@ def test_a_model_call_with_no_tool_before_it_does_not_pick_up_an_earlier_tools_e
     s = step(tools=(tool("find_books", 1.0, 3.0),), models=(model(0.0, 3.5), model(4.0, 5.0), model(20.0, 21.0)))
     after_tool = [(p.after, round(p.seconds, 1)) for p in timing.pauses(s) if p.kind == timing.AFTER_TOOL]
     assert after_tool == [("find_books", 1.0)]
+
+
+def test_the_section_says_seconds_per_step_is_its_mean_only_when_no_step_was_skipped() -> None:
+    from dataclasses import replace
+
+    from agentic_librarian.evals.records import NOT_RUN
+
+    full = "\n".join(timing.reply_time_lines(timing.reply_times([("run-1", [record(step(1, seconds=20.0))])])))
+    assert "The mean of all message steps is `seconds_per_step`" in full
+    not_run = replace(step(2, seconds=0.0, started=None), error="not run: the run was stopped", error_kind=NOT_RUN)
+    stopped = "\n".join(
+        timing.reply_time_lines(timing.reply_times([("run-1", [record(step(1, seconds=20.0), not_run)])]))
+    )
+    assert "The mean of all message steps is `seconds_per_step`" not in stopped
+    assert "`seconds_per_step` counts the 1 step that never ran as 0 seconds; this section leaves it out" in stopped

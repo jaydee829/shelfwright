@@ -10299,6 +10299,11 @@ show ("nothing dark or sad").
   **Review of PR #403, same day:** steps recorded as never run (a run stopped at its cap) are no replies:
   they are left out of the "Time per reply" rows, counted on a line of their own, and left out of
   `compare`'s median time, the time mark's figure.
+  `seconds_per_step` itself is unchanged (recorded comparisons depend on it) and still counts such steps as
+  0 seconds, so the section says its mean is `seconds_per_step` only when no step was skipped, and otherwise
+  says that `seconds_per_step` counts them as zero and the section does not. The wanted-kind line labels its
+  shares: the mean of the cases' shares (the table's measure, set beside the stored one) and the share pooled
+  over picks, with and without the unjudged picks counted as not of the kind.
 
 ### ADR-134: Dagster is retired; the one-off CSV script runs the three steps itself, and the server keeps uvicorn's `standard` extra (2026-12-29)
 

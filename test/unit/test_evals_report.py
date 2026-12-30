@@ -1159,32 +1159,67 @@ def _section(markdown: str) -> str:
     return "\n".join(lines[start:end])
 
 
+def _two_kind_cases() -> tuple[list[Case], list[CaseRecord]]:
+    """Case A: a mystery and a "Fiction"-only book; case B: a mystery and two romances. Under the current rule A's
+    share is 1 of 1 and B's 1 of 3: mean of the cases' shares 66.7%, pooled over picks 2 of 4 = 50.0%, and 2 of 5 =
+    40.0% when the unjudged pick counts as not of the kind."""
+    a, b = _kind_case("mystery-a"), _kind_case("mystery-b")
+    return [a, b], [
+        _record(a, _kind_picks(("Mystery",), ("Fiction",))),
+        _record(b, _kind_picks(("Mystery",), ("Romance",), ("Romance",))),
+    ]
+
+
 def test_a_run_scored_under_the_earlier_rule_shows_its_stored_scores_and_the_current_rules_figures() -> None:
     """GH #347: a report re-reads the scores stored on the traces; a run made before the shelf-label rule keeps the
-    old rule's scores in the table, so the line under it says so and gives the current rule's figures beside them."""
+    old rule's scores in the table, so the line under it says so and gives the current rule's figures beside them,
+    the share by the table's own measure (the mean of the cases' shares) and pooled over picks, each labelled."""
+    cases, records = _two_kind_cases()
+    # As the earlier rule scored them: "Fiction" counted as the wrong kind in case A.
+    stored = [
+        {"wanted_kind_in_picks": False, "wanted_kind_share": 0.5},
+        {"wanted_kind_in_picks": False, "wanted_kind_share": 1 / 3},
+    ]
+    results = [_result(c, v, record=r) for c, v, r in zip(cases, stored, records, strict=True)]
+    text = _section(to_markdown(summarise_repeats([_repeat("run-old", results)], PRICES)))
+
+    assert "the scores stored when the run was made, under an earlier rule" in text
+    assert (
+        "stored: `wanted_kind_in_picks` passed 0 of 2 cases judged, `wanted_kind_share` 41.7% (mean of the cases'"
+        " shares)" in text
+    )
+    assert "current rule: steps passed 0 of 1 judged, cases passed 0 of 1 judged" in text
+    assert "share 66.7% (mean of the cases' shares, the table's measure)" in text
+    assert "50.0% pooled over picks (picks that could not be judged left out)" in text
+    assert "40.0% pooled over picks when the picks that could not be judged count as not of the kind" in text
+
+
+def test_a_run_scored_under_the_current_rule_shows_the_tables_share_and_says_nothing_of_an_earlier_rule() -> None:
+    cases, records = _two_kind_cases()
+    stored = [
+        {"wanted_kind_in_picks": None, "wanted_kind_share": 1.0},
+        {"wanted_kind_in_picks": False, "wanted_kind_share": 1 / 3},
+    ]
+    results = [_result(c, v, record=r) for c, v, r in zip(cases, stored, records, strict=True)]
+    summary = summarise_repeats([_repeat("run-new", results)], PRICES)
+    markdown = to_markdown(summary)
+    text = _section(markdown)
+
+    assert "earlier rule" not in text
+    assert summary.scorers["wanted_kind_share"].mean == pytest.approx(2 / 3)
+    assert "| wanted_kind_share | 0 | 0 | 0 | 0 | mean 0.667 (a rate) |" in markdown
+    assert "share 66.7% (mean of the cases' shares, the table's measure)" in text
+    assert "50.0% pooled over picks" in text
+
+
+def test_a_stored_share_of_the_integer_one_is_the_same_as_one_point_zero() -> None:
     kind = _kind_case("mystery")
     record = _record(kind, _kind_picks(("Mystery",), ("Fiction",)))
-    # As the earlier rule scored it: "Fiction" counted as the wrong kind.
-    stored = {"wanted_kind_in_picks": False, "wanted_kind_share": 0.5}
-    summary = summarise_repeats([_repeat("run-old", [_result(kind, stored, record=record)])], PRICES)
-
-    text = _section(to_markdown(summary))
-    assert "the scores stored when the run was made, under an earlier rule" in text
-    assert "stored: `wanted_kind_in_picks` passed 0 of 1 cases judged, `wanted_kind_share` 50.0%" in text
-    assert "current rule: steps passed 0 of 0 judged, cases passed 0 of 0 judged, share 100.0%" in text
-    assert "50.0% when the picks that could not be judged count as not of the kind" in text
-
-
-def test_a_run_scored_under_the_current_rule_says_nothing_of_an_earlier_rule() -> None:
-    kind = _kind_case("mystery")
-    record = _record(kind, _kind_picks(("Mystery",), ("Mystery",), ("Fiction",)))
-    stored = {"wanted_kind_in_picks": True, "wanted_kind_share": 1.0}
+    stored = {"wanted_kind_in_picks": None, "wanted_kind_share": 1}
     text = _section(
-        to_markdown(summarise_repeats([_repeat("run-new", [_result(kind, stored, record=record)])], PRICES))
+        to_markdown(summarise_repeats([_repeat("run-int", [_result(kind, stored, record=record)])], PRICES))
     )
     assert "earlier rule" not in text
-    assert "steps passed 1 of 1 judged, cases passed 1 of 1 judged, share 100.0%" in text
-    assert "66.7% when the picks that could not be judged count as not of the kind" in text
 
 
 def test_the_picks_that_could_not_be_judged_are_listed_for_made_up_readers_and_counted_for_real_ones() -> None:

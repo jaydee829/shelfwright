@@ -993,7 +993,8 @@ class WantedKindRule:
         cases_judged: Cases it passes or fails.
         stored_cases_passed: Cases whose stored ``wanted_kind_in_picks`` passed.
         stored_cases_judged: Cases with a stored pass or fail.
-        stored_share: The mean of the stored ``wanted_kind_share`` values; None without any.
+        stored_share: The mean of the stored ``wanted_kind_share`` values (the table's measure); None without any.
+        case_share: The mean of the cases' current ``wanted_kind_share`` values, the same measure; None without any.
         stale: Some stored value differs from the current rule's.
         unjudged: The picks that could not be judged.
     """
@@ -1006,18 +1007,19 @@ class WantedKindRule:
     stored_cases_passed: int = 0
     stored_cases_judged: int = 0
     stored_share: float | None = None
+    case_share: float | None = None
     stale: bool = False
     unjudged: tuple[UnjudgedPick, ...] = ()
 
     @property
     def share(self) -> float | None:
-        """Of the picks that could be judged, the share of the wanted kind."""
+        """Of the picks that could be judged, pooled over every case, the share of the wanted kind."""
         judged = self.counts.wanted + self.counts.other
         return self.counts.wanted / judged if judged else None
 
     @property
     def pessimistic_share(self) -> float | None:
-        """The share when every pick that could not be judged counts as not of the kind."""
+        """Pooled over picks, the share when every pick that could not be judged counts as not of the kind."""
         return self.counts.wanted / self.counts.picks if self.counts.picks else None
 
 
@@ -1027,6 +1029,16 @@ def _states_a_kind(case: Case) -> bool:
     )
 
 
+def _same_value(stored: Any, current: bool | float | None) -> bool:
+    """Whether a stored score equals the current one: verdicts by identity, numbers within a tolerance (a share
+    stored as the integer 1 is 1.0), None only with None."""
+    if stored is None or current is None or isinstance(stored, bool) or isinstance(current, bool):
+        return stored is current
+    if isinstance(stored, (int, float)):
+        return abs(float(stored) - float(current)) < 1e-9
+    return False
+
+
 def _wanted_kind_rule(repeats: Sequence[RepeatResult]) -> WantedKindRule:
     """The current rule's wanted-kind figures over the cases that state a kind; a record the case cannot read is
     skipped, as its scorers report it as a scorer error."""
@@ -1034,6 +1046,7 @@ def _wanted_kind_rule(repeats: Sequence[RepeatResult]) -> WantedKindRule:
     steps_passed = steps_judged = cases_passed = cases_judged = 0
     stored_passed = stored_judged = 0
     stored_shares: list[float] = []
+    case_shares: list[float] = []
     stale = False
     unjudged: list[UnjudgedPick] = []
     for repeat in repeats:
@@ -1052,6 +1065,8 @@ def _wanted_kind_rule(repeats: Sequence[RepeatResult]) -> WantedKindRule:
             steps_passed += sum(1 for _, _, v in steps if v is True)
             cases_judged += verdict is not None
             cases_passed += verdict is True
+            if share is not None:
+                case_shares.append(float(share))
             name = None if result.case.reader in REAL_READERS else result.case.id
             unjudged += [
                 UnjudgedPick(repeat.run_id, name, step.index, pick.title, tuple(pick.genres))
@@ -1068,12 +1083,7 @@ def _wanted_kind_rule(repeats: Sequence[RepeatResult]) -> WantedKindRule:
                     stored_passed += stored
                 if scorer == _KIND_SHARE and isinstance(stored, (int, float)) and not isinstance(stored, bool):
                     stored_shares.append(float(stored))
-                same = (
-                    stored is current
-                    if not isinstance(stored, float) or current is None
-                    else abs(stored - float(current)) < 1e-9
-                )
-                stale = stale or not same
+                stale = stale or not _same_value(stored, current)
     return WantedKindRule(
         counts=counts,
         steps_passed=steps_passed,
@@ -1083,6 +1093,7 @@ def _wanted_kind_rule(repeats: Sequence[RepeatResult]) -> WantedKindRule:
         stored_cases_passed=stored_passed,
         stored_cases_judged=stored_judged,
         stored_share=sum(stored_shares) / len(stored_shares) if stored_shares else None,
+        case_share=sum(case_shares) / len(case_shares) if case_shares else None,
         stale=stale,
         unjudged=tuple(unjudged),
     )
@@ -1101,14 +1112,15 @@ def wanted_kind_lines(rule: WantedKindRule, side: str | None = None) -> list[str
     where = f", the {side} side" if side else ""
     current = (
         f"current rule: steps passed {rule.steps_passed} of {rule.steps_judged} judged, cases passed"
-        f" {rule.cases_passed} of {rule.cases_judged} judged, share {_percent(rule.share)} (picks that could not be"
-        f" judged left out), {_percent(rule.pessimistic_share)} when the picks that could not be judged count as not"
-        " of the kind"
+        f" {rule.cases_passed} of {rule.cases_judged} judged, share {_percent(rule.case_share)} (mean of the cases'"
+        f" shares, the table's measure), {_percent(rule.share)} pooled over picks (picks that could not be judged left"
+        f" out), {_percent(rule.pessimistic_share)} pooled over picks when the picks that could not be judged count as"
+        " not of the kind"
     )
     if rule.stale:
         stored = (
             f"stored: `{_KIND_VERDICT}` passed {rule.stored_cases_passed} of {rule.stored_cases_judged} cases judged,"
-            f" `{_KIND_SHARE}` {_percent(rule.stored_share)}"
+            f" `{_KIND_SHARE}` {_percent(rule.stored_share)} (mean of the cases' shares)"
         )
         rows = (
             f"The scorer table above shows the scores stored when the run was made, under an earlier rule ({stored});"
