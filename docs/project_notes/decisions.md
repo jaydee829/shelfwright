@@ -7733,6 +7733,10 @@ rows as shipped; a unit test holds the first two):
   cannot be judged gets a share over fewer books; so the run report and each side of `compare` now
   say how many picks of the wanted-kind steps could not be judged, by why. `constraints_in_picks`
   still reads a "Fiction"-only book as free of a refused genre (unchanged).
+  **Residual, case level:** by the module's rule (fail > pass > not checkable) a step that moves from fail
+  to not checkable lets another step's pass decide the case: in the look of 30 Dec (run `2833d685`) the
+  mystery case moved from fail to pass this way, its step 1 holding two "Fiction"-only murder mysteries.
+  Whether a case should pass while one of its steps cannot be judged is the owner's call; a test pins it.
 
 ### ADR-114: When a search names genres, at least half of the list comes from them if there are enough such books; a list short of that gives its last places to the best of the other wanted books (2026-12-27)
 
