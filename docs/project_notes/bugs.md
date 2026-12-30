@@ -27,6 +27,48 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Prevention**: a module-level "today" is a fixed date handed to the code, or to the clock the code reads, never
   the real clock read at import.
 
+### 2026-12-29 - "Non-war books" among the wishes asked every book of ours to be a war book (#360)
+- **Issue**: in the first look of the Critic's step (`critic-look-1`), a reader who wanted "a break from war books"
+  got two books where three were asked for. No book of ours was a good match for any of the three ideas (0, 0, 0;
+  6, 3, 2 in the next turn), so only the web's three finds were left, the Critic left one out, and nothing was in
+  reserve. "War" and "military conflict" were reported as both asked for and refused, and "gory" in another case.
+- **Root Cause**: the Librarian passed no `avoid`, and the Analyst wrote the refusal among the wishes as "non-war
+  books" (its instruction says a refusal never goes there). `phrases._NO` did not know the prefix "non-", so the
+  entry was read as a wish for war: a good match must be known to have it, and war was refused. "Away from" was
+  missing as well, and "cozy non-gory murder mystery" made "gory" a wish.
+- **Solution, first line: the refusal wins** (`phrases._without_refused_names`, after two reviews of PR #388 found that
+  each mend of the wording opened new wrong readings). Whatever the wording that misreads a wish, a name that the
+  search refuses is never what a good match must have; the wish's other names still count, and a wish that needed only
+  a refused name asks nothing. "Non war books" with a space, still read as a wish for war, now leaves only the war book
+  out. A name counts as refused only where it holds the whole refused phrase, as the rule that leaves books out reads
+  it (the third review: with "dark romance" refused, "a romance" had asked nothing), and a wish the guard empties says
+  our tags tell nothing of it, so the Critic's "not_asked" on it is not overruled. The contradiction is still told
+  (`cycle._settle`, `unsettled`), and a refusal the Librarian takes back (it stops passing it after the note; `TurnState.begin` and `_settle` drop it as gone) is no refusal of the search, so
+  the guard does not hold it.
+- **Second line: the wording.**
+  - "Non-" refuses the one catalog name right after it (after the rewrites: "non-sci-fi", "non-young-adult"); a longer
+    name only when that word is none. Before any other word it is a trait and reads as on main ("non-human narrator").
+    With a word beside it, the rest is a wish and the name is held beside it: "non-romance fantasy" wishes fantasy and
+    refuses romance. "Non-war fiction" and "non-fantasy novels" are plain refusals (the novel kept). A new book's own
+    names count as well ("non-wartime fiction" against its own "Wartime Fiction").
+  - "Away from" refuses only at an entry's head, after empty words or "fresh", "different", "new", and never after
+    "set" ("books set away from home" is a wish; "away from home" alone refuses home).
+  - U+2010 to U+2013 read as a hyphen.
+  - A plain refusal among the wishes is held as the thing it refuses and listed under `to_avoid` ("war" for "non-war
+    books"), so the Librarian, the eval, the next search's Analyst and the web read "war", not a double negative.
+  - The catalog's names are a required argument of `plain_refusals`, `refusals_missing`, `starts_with_a_refusal`,
+    `scouts.words_for` and `own_names_show_what_is_refused`; without them "non-" refuses nothing. The eval's copy
+    never counts "non-" (the strict side); a test holds the two together over both reviews' tables.
+- **Residuals**: "non-" before a name refuses it whatever was meant (with a "Western" genre, "non-Western setting"
+  refuses Westerns; with a "Human" genre, "non-human narrator" refuses it). The web still gets a wish written as
+  "non-war books" under MUST HAVE, as on main, beside "war" under MUST NOT HAVE. `holds_a_refusal` and `wishes_naming`
+  take any "non-" for a refusal. The app reads "anything but horror", "light on gore", "free of war", "less violence"
+  as refusals and the eval's copy does not.
+- **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
+- **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
+  fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good
+  match there.
+
 ### 2026-12-29 - A decade in a marketing subtitle refused the right book as "different numbers" (the rule of #145, ADR-075)
 - **Issue**: Evaluation run, made-up readers: Google Books' "Murder on the Cornish Cliffs: A Completely Unputdownable 1920s Cozy Murder Mystery" by the asked author was discarded as "subtitle match: the two titles hold different numbers" for the asked "Murder on the Cornish Cliffs".
 - **Root Cause**: The subtitle tier's numbers check (`record_guard._subtitle_refusal`) compares every run of digits in the two titles, so "1920s" in descriptive words counted as a volume number.

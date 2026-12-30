@@ -2,7 +2,7 @@
   "Librarian": {
     "after_model_callbacks": [],
     "description": "The entry point for users. Orchestrates the recommendation process.",
-    "instruction_sha256": "3ea95790c53eb09f60ec7b48b8dfe8de2ad1da1ee3c55e15aa2aafd4acc7161c",
+    "instruction_sha256": "8cc509562e42e7135aea6d80d4b78b634409eb07d482687d332fa42561a44ec5",
     "model": "gemini-3.1-flash-lite",
     "name": "Librarian",
     "output_key": null,
