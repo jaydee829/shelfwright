@@ -248,6 +248,35 @@ def test_a_turn_builds_one_client_of_each_kind_and_closes_both(
     assert models and all(isinstance(m, AnthropicLlm) and m.client is adk for m in models)
 
 
+def test_no_request_of_a_whole_turn_is_streamed(wire: cw.ClaudeWire, built: Built, tools_recorded) -> None:
+    """A stream's errors arrive past the guard, so the route never streams: ADK runs non-streaming here, and the
+    guard refuses `stream=True` (test_claude_client)."""
+    _script_whole_turn(wire)
+
+    asyncio.run(_turn(_backend(wire.handle)))
+
+    assert wire.sent and all("stream" not in s.body for s in wire.sent)
+
+
+def test_a_client_that_is_not_the_guarded_one_is_refused_before_any_request(
+    wire: cw.ClaudeWire, built: Built, monkeypatch
+) -> None:
+    """A plain client (or None, which ADK would replace with one built from the environment) never reaches a model."""
+    real = claude_client.make_async_client
+
+    async def plain(*args, **kwargs):
+        guarded = await real(*args, **kwargs)
+        await guarded.close()
+        return anthropic.AsyncAnthropic(api_key=cw.FAKE_KEY, http_client=_http_pair(wire.handle)[0])
+
+    monkeypatch.setattr(claude_client, "make_async_client", plain)
+    wire.scripts["Librarian"] = [cw.message(cw.text_block(REPLY), usage=cw.usage(1, 1))]
+
+    with pytest.raises(ValueError, match="guarded client"):
+        asyncio.run(_turn(_backend(wire.handle)))
+    assert wire.sent == []
+
+
 def test_clients_are_closed_when_the_turn_fails(wire: cw.ClaudeWire, built: Built) -> None:
     wire.scripts["Librarian"] = [cw.error(401, "authentication_error", "invalid x-api-key")]
 

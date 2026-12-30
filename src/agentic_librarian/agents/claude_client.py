@@ -347,6 +347,18 @@ def _facade(pinned: Any, *, call_seconds: float) -> anthropic.AsyncAnthropic:
     return facade
 
 
+def is_guarded(client: object) -> bool:
+    """Whether `client` is the guarded facade `make_async_client` returns (and so not None, nor a plain client).
+
+    Args:
+        client: What is about to be handed to ADK.
+
+    Returns:
+        True only for the facade.
+    """
+    return type(client) is _facade_class()
+
+
 @functools.cache
 def _facade_class() -> type[anthropic.AsyncAnthropic]:
     import anthropic  # noqa: PLC0415

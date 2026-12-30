@@ -169,6 +169,10 @@ def build_runner(clients: TurnClients, *, chosen: dict[str, str], key_source: st
     from google.adk.models.anthropic_llm import AnthropicLlm  # noqa: PLC0415 - imports the SDK: only on this route
     from google.adk.sessions import InMemorySessionService  # noqa: PLC0415
 
+    # ADK builds a plain AsyncAnthropic from the environment when its client is None or falsy; anything but the
+    # guarded facade would also skip the wrapping, the deadline and the allowlist.
+    if not claude_client.is_guarded(clients.adk):
+        raise ValueError("the Claude route runs only on the guarded client of claude_client.make_async_client")
     explorer = make_explorer_tool(
         ClaudeHelper(clients.helper, _meter(key_source)), model=chosen["explorer"], seconds=EXPLORER_SECONDS
     )
