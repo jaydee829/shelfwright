@@ -32,6 +32,7 @@ from sqlalchemy import text as sa_text  # aliased: a loop variable in _warm_embe
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from agentic_librarian.core import search_log
 from agentic_librarian.core.formats import require_format
 from agentic_librarian.core.llm_json import decode_stray_escapes
 from agentic_librarian.core.user_context import current_user_id, get_required_user_id
@@ -46,7 +47,7 @@ from agentic_librarian.db.models import (
     WorkContributor,
 )
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.enrichment import edition_fill, web_fallback
+from agentic_librarian.enrichment import alternative_titles, edition_fill, web_fallback
 from agentic_librarian.etl.persist import collect_embedding_texts, merge_edition_and_narrators, persist_enriched_work
 from agentic_librarian.orchestration.scout_tiers import (
     create_completion_scout_manager,
@@ -153,11 +154,11 @@ def _normalized_col(col):
 # - A name with other words is another credit ("Jamie Carrow" / "Jamie S. A. Carrow"; "Carrow,
 #   Jamie"). The lookup attaches a request to a work with no review.
 # - A book's other titles (UK and US: "Rivers of London" / "Midnight Riot") are different
-#   titles here. Matching them through the sources' "alternative titles" was built for this
-#   issue and removed after review (PR #306): those lists also hold the series, boxed sets,
-#   excerpts, parts and other volumes, and three rounds of guards each left a way for a
-#   request to be attached to another book, while prod has no known book stored under two
-#   titles. Identity by the source's own book id belongs with GH #300.
+#   titles here UNLESS THE OWNER ADDED ONE (GH #373, ADR-136, below). Matching them through the
+#   sources' "alternative titles" was built for this issue and removed after review (PR #306):
+#   those lists also hold the series, boxed sets, excerpts, parts and other volumes, and three
+#   rounds of guards each left a way for a request to be attached to another book. No source's
+#   list is evidence. Identity by the source's own book id belongs with GH #300.
 # - Two different books with one title by one author are one work, as before.
 # - This finds an existing WORK. Which author ROW a new book is credited to is persist's
 #   decision, by a NARROWER rule than `_author_key` (`persist.same_author_spelling`: the same
@@ -168,6 +169,16 @@ def _normalized_col(col):
 #   by "Jo Walton" still gets an author row of its own.
 # - Eval baselines taken before #295 and this change differ from runs after them on "already
 #   read" behaviour: a read stored under a labelled title is now found.
+#
+# ALTERNATIVE TITLES (GH #373, ADR-136). A work can carry other titles the owner added through a
+# reviewed list (`enrichment/alternative_titles.py`, the rename tool's "also" lines): "Mistborn" is
+# also "The Final Empire" and "Mistborn: The Final Empire". Each is compared EXACTLY like the stored
+# title, by the rule above and no other: no subtitle is cut from it, and the volume check holds for
+# it. A work found by its stored title ranks before one found only by an alternative title. Each
+# match made through an alternative title writes one `alternative_title_match` line (the work id and
+# the title asked), so that the harm of a wrong one can be counted and found: the books it attached
+# are not moved back by any tool. The table is read only once `alternative_titles.readable` says it
+# exists; before migration b4c5d6e7f8a9 the lookup asks and answers what it did before.
 
 
 class _TitleKeys(NamedTuple):
@@ -402,24 +413,34 @@ class WorkMatch(NamedTuple):
         work_id: The work.
         spelled_as_asked: Its title and one of its credits equal the title and author asked
             for, ignoring case and whitespace only: the match the lookup made before #285.
-        by_asked_label: The title asked for carries a series label and the work's does not.
+        by_asked_label: The title asked for carries a series label and the title it was found by does not.
+        by_alternative: It was found only by one of its alternative titles (GH #373), not by its stored title.
     """
 
     work_id: UUID
     spelled_as_asked: bool
     by_asked_label: bool = False
+    by_alternative: bool = False
 
 
-def matching_works(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> list[WorkMatch]:
+def matching_works(
+    rows: Iterable[tuple[UUID, str, str]],
+    title: str,
+    author: str,
+    alternatives: Iterable[tuple[UUID, str, str]] = (),
+) -> list[WorkMatch]:
     """The works among `rows` that are the book asked for (the rule above), best first.
 
     Args:
         rows: (work id, work title, contributor name), as `works_by_authors_select` returns them.
         title: The title asked for.
         author: The author asked for.
+        alternatives: (work id, alternative title, contributor name), as
+            `alternative_titles.by_authors_select` returns them (GH #373). Compared by the same rule.
 
     Returns:
         In this order, each ignoring case and whitespace where it says "as asked":
+        0. a work found by its stored title, before one found only by an alternative title;
         1. a work whose title and credit are both spelled as asked (the work the lookup
            returned before #285);
         2. a work whose credit is spelled as asked: two different authors can fold to one
@@ -430,19 +451,37 @@ def matching_works(rows: Iterable[tuple[UUID, str, str]], title: str, author: st
     """
     wanted_title, wanted_author = _title_keys(title), _author_key(author)
     asked_title, asked_author = _normalize(title), _normalize(author)
-    ranks: dict[UUID, tuple[bool, bool, bool]] = {}
-    bare: set[UUID] = set()
-    for work_id, work_title, name in rows:
+    ranks: dict[UUID, tuple[bool, bool, bool, bool]] = {}
+    # Whether the title asked for carries a series label that the title it matched by does not, for
+    # the work's best match: a work found in full by its stored title is not put in doubt by a
+    # labelled match through one of its alternative titles.
+    in_doubt: dict[UUID, tuple[tuple[bool, bool, bool, bool], bool]] = {}
+    tagged = [(row, False) for row in rows] + [(row, True) for row in alternatives]
+    for (work_id, work_title, name), by_alternative in tagged:
         keys = _title_keys(work_title)
         if _author_key(name) != wanted_author or not _same_title(keys, wanted_title):
             continue
         other_author = _normalize(name) != asked_author
-        rank = (other_author or _normalize(work_title) != asked_title, other_author, keys.full != wanted_title.full)
+        rank = (
+            by_alternative,
+            by_alternative or other_author or _normalize(work_title) != asked_title,
+            other_author,
+            keys.full != wanted_title.full,
+        )
+        doubt = _label_in_doubt(wanted_title, keys)
+        if work_id not in ranks or rank < ranks[work_id] or (rank == ranks[work_id] and not doubt):
+            in_doubt[work_id] = (rank, doubt)
         ranks[work_id] = min(rank, ranks.get(work_id, rank))
-        if _label_in_doubt(wanted_title, keys):
-            bare.add(work_id)
     ordered = sorted(ranks, key=lambda work_id: (ranks[work_id], str(work_id)))
-    return [WorkMatch(work_id, not ranks[work_id][0], by_asked_label=work_id in bare) for work_id in ordered]
+    return [
+        WorkMatch(
+            work_id,
+            not ranks[work_id][1],
+            by_asked_label=in_doubt[work_id][1],
+            by_alternative=ranks[work_id][0],
+        )
+        for work_id in ordered
+    ]
 
 
 def matching_work_ids(rows: Iterable[tuple[UUID, str, str]], title: str, author: str) -> list[UUID]:
@@ -494,14 +533,24 @@ def find_work_matches(session: Session, title: str, author: str, *, role: str | 
     ]
     if not author_ids:
         return []
-    matches = matching_works(session.execute(works_by_authors_select(author_ids, role)).all(), title, author)
-    return _without_other_volumes(session, title, matches)
+    rows = session.execute(works_by_authors_select(author_ids, role)).all()
+    alternatives = (
+        session.execute(alternative_titles.by_authors_select(author_ids, role)).all()
+        if alternative_titles.readable(session)
+        else []
+    )
+    matches = _without_other_volumes(session, title, matching_works(rows, title, author, alternatives))
+    # One line for the match a caller uses, the first: one ranked behind a stored-title match attaches nothing.
+    if matches and matches[0].by_alternative:
+        search_log.log_alternative_title_match(work_id=matches[0].work_id, title_asked=title)
+    return matches
 
 
 def other_works_titled(session: Session, work_id: UUID, title: str) -> list[UUID]:
     """The other works that `title` would make one book with `work_id` to the lookup: they share a contributor by
-    the author rule, in any role, and their stored title and `title` are one title by the title rule. Their
-    series links are not asked: two titles that only the links tell apart must not both be stored."""
+    the author rule, in any role, and their stored title, or one of their alternative titles (GH #373), and
+    `title` are one title by the title rule. Their series links are not asked: two titles that only the links
+    tell apart must not both be stored."""
     credited = session.execute(
         select(Author.name)
         .join(WorkContributor, WorkContributor.author_id == Author.id)
@@ -512,6 +561,8 @@ def other_works_titled(session: Session, work_id: UUID, title: str) -> list[UUID
     if not author_ids:
         return []
     rows = session.execute(works_by_authors_select(author_ids)).all()
+    if alternative_titles.readable(session):
+        rows = [*rows, *session.execute(alternative_titles.by_authors_select(author_ids)).all()]
     found = {other for other, other_title, _name in rows if _same_title(_title_keys(other_title), wanted)}
     return sorted(found - {work_id}, key=str)
 
