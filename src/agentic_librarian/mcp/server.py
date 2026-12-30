@@ -1193,6 +1193,12 @@ SET_ASIDE_FORMAT_REPLY = (
     " question that names the four formats (ebook, audiobook, paperback, hardcover); do not offer a guess for them"
     " to confirm. Then call again with the format they name."
 )
+# GH #429: the same for a finished read (`update_reading_status` read, `add_book_to_history`).
+SET_ASIDE_READ_FORMAT_REPLY = (
+    "Nothing was logged: the reader has not said which format they read this book in. Ask them an open"
+    " question that names the four formats (ebook, audiobook, paperback, hardcover); do not offer a guess for them"
+    " to confirm. Then call again with the format they name."
+)
 _ASK_REPLIES = (ASK_FORMAT_REPLY, SET_ASIDE_FORMAT_REPLY)
 
 
@@ -1216,7 +1222,7 @@ def _valid_name(value, max_len: int = 500) -> bool:
 def _reader_format(
     passed: str | None, titles: Sequence[str], *, user_id: UUID, work_id: UUID
 ) -> tuple[str | None, str | None]:
-    """The format a start may take from the call (GH #429).
+    """The format a start or a finished read may take from the call (GH #429).
 
     The model passed a format nobody named to get the call through. In a chat turn the tool sets
     a passed format aside only when the message the reader just sent (`_dismissal_texts`) says
@@ -1286,13 +1292,14 @@ def _start_reading(
     return reply, chosen if edition_created else None
 
 
-def _note_format_ask(reply: str, *, user_id: UUID, work_id: UUID) -> None:
-    """After a start in a chat turn: remember that the model was told to ask the reader the format of this
-    book (`format_asks`), or forget it once the book is under Reading. Ids only, never the reader's words."""
+def _note_format_ask(*, asked: bool, written: bool, user_id: UUID, work_id: UUID) -> None:
+    """After a start or a finished read in a chat turn: remember that the model was told to ask the reader the
+    format of this book (`format_asks`), or forget it once the start or the read is written. Ids only, never the
+    reader's words."""
     conversation_id, turn_id = turn_context.get_turn()
-    if reply in _ASK_REPLIES:
+    if asked:
         format_asks.note_asked(user_id=user_id, conversation_id=conversation_id, turn_id=turn_id, work_id=work_id)
-    elif reply.startswith("Marked "):
+    elif written:
         format_asks.forget(user_id=user_id, conversation_id=conversation_id, work_id=work_id)
 
 
@@ -1372,6 +1379,7 @@ def update_reading_status(
 
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     started: tuple[str, str | None] | None = None
+    read_ask: str | None = None
     try:
         with db_manager.get_session() as session:
             # The work is the one the title AND author name, never a work id from elsewhere
@@ -1399,21 +1407,32 @@ def update_reading_status(
                 # DetachedInstanceError on the ORM object.
                 entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
                 editions = session.query(Edition).filter(Edition.work_id == work_id).all()
-                edition_fmt = (
-                    chosen_fmt
-                    or (canonical_format(entry.format) if entry is not None else None)
-                    or (canonical_format(editions[0].format) if len(editions) == 1 else None)
+                known_fmt = (canonical_format(entry.format) if entry is not None else None) or (
+                    canonical_format(editions[0].format) if len(editions) == 1 else None
                 )
-                if edition_fmt is None:
-                    return f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
+                # GH #429: as for a start, a passed format the reader said nothing of is logged at once only
+                # when it is the one the fallback above would give; otherwise the reader is asked, once.
+                fmt, set_aside = _reader_format(chosen_fmt, (title, stored_title), user_id=user_id, work_id=work_id)
+                if set_aside is not None and set_aside != known_fmt:
+                    read_ask = SET_ASIDE_READ_FORMAT_REPLY
+                else:
+                    edition_fmt = set_aside or fmt or known_fmt
+                    if edition_fmt is None:
+                        read_ask = f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
+        if read_ask is not None:
+            _note_format_ask(asked=True, written=False, user_id=user_id, work_id=work_id)
+            return read_ask
         if started is not None:
             reply, created_fmt = started
-            _note_format_ask(reply, user_id=user_id, work_id=work_id)
+            _note_format_ask(
+                asked=reply in _ASK_REPLIES, written=reply.startswith("Marked "), user_id=user_id, work_id=work_id
+            )
             # GH #304: below the `with`, so the edition is committed and no session is open.
             if created_fmt is not None:
                 edition_fill.request(work_id, created_fmt, user_id=user_id)
             return reply
         logged = two_phase.add_read_event(work_id, completed=completed, rating=None, notes=notes, fmt=edition_fmt)
+        _note_format_ask(asked=False, written=not logged["already_logged"], user_id=user_id, work_id=work_id)
         if logged["already_logged"]:
             return f"'{stored_title}' is already logged as completed {completed.isoformat()}. No new entry written."
         note = (
@@ -1463,7 +1482,7 @@ def add_book_to_history(
     if format is None:
         return f"Error: format must be one of {FORMAT_CHOICES}; got {given_format!r}. Nothing was written."
     notes = notes[:2000] if isinstance(notes, str) else None
-    get_required_user_id()  # before any work: unset context must raise, not soft-fail (ADR-048)
+    user_id = get_required_user_id()  # before any work: unset context must raise, not soft-fail (ADR-048)
 
     resolved = None
     try:
@@ -1479,11 +1498,26 @@ def add_book_to_history(
             enqueued = enqueue_enrichment(str(work_id), user_id=_current_user_id_or_none())
         except Exception:  # noqa: BLE001 - deep pass is best-effort
             logger.exception("deep-enrichment enqueue failed for work %s", work_id)
+    analysing = (
+        " I'm still analyzing this book in the background (~1-2 minutes) — its tropes and"
+        " styles will be ready on your next turn, so tell the user that and don't draw"
+        " trope-based conclusions about it yet."
+        if created and enqueued
+        else ""
+    )
+
+    # GH #429: the default "ebook", like any format the reader's message says nothing of, is set aside once
+    # (`_reader_format`). The book was looked up first, as the ask is remembered by its id; a new one is stored.
+    _, set_aside = _reader_format(format, (title,), user_id=user_id, work_id=work_id)
+    if set_aside is not None:
+        _note_format_ask(asked=True, written=False, user_id=user_id, work_id=work_id)
+        return SET_ASIDE_READ_FORMAT_REPLY + analysing
 
     try:
         logged = two_phase.add_read_event(work_id, completed=completed, rating=rating, notes=notes, fmt=format)
     except Exception as e:  # noqa: BLE001
         return f"Error adding to reading history: {e}"
+    _note_format_ask(asked=False, written=not logged["already_logged"], user_id=user_id, work_id=work_id)
     # The replies carry the catalog title, as update_reading_status's do (PR #306 review): the
     # work may be stored under a series label the request did not give, and the model should
     # see which book the read is on.
@@ -1491,14 +1525,7 @@ def add_book_to_history(
     shown = stored if isinstance(stored, str) and stored.strip() else title
     if logged["already_logged"]:
         return f"'{shown}' is already logged as completed {completed.isoformat()}. No new entry written."
-    msg = f"Added '{shown}' to your reading history (work {work_id}, read #{logged['read_number']})."
-    if created and enqueued:
-        msg += (
-            " I'm still analyzing this book in the background (~1-2 minutes) — its tropes and"
-            " styles will be ready on your next turn, so tell the user that and don't draw"
-            " trope-based conclusions about it yet."
-        )
-    return msg
+    return f"Added '{shown}' to your reading history (work {work_id}, read #{logged['read_number']})." + analysing
 
 
 # GH #128: the justification is shown alone on one book's card, so it must be about that one

@@ -130,12 +130,15 @@ def catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _add(**when: object) -> str:
-    return server.add_book_to_history("Emberwing", "Jamie Carrow", **when)
+    return server.add_book_to_history("Emberwing", "Jamie Carrow", format="paperback", **when)
 
 
 def _update(**when: object) -> str:
     return server.update_reading_status("Emberwing", "Jamie Carrow", "read", format="paperback", **when)
 
+
+# A turn whose reader names the format, so the read is logged on the first call (GH #429): these are about the date.
+SAID = "I read it in paperback"
 
 # The reader's day beside the server's: ahead of it, behind it, and the same.
 AROUND = [date.today() + timedelta(days=offset) for offset in (1, -1, 0)]
@@ -145,7 +148,7 @@ AROUND = [date.today() + timedelta(days=offset) for offset in (1, -1, 0)]
 @pytest.mark.parametrize("today", AROUND, ids=["ahead", "behind", "same"])
 def test_the_tools_default_and_limit_are_the_turns_date(logged, catalog, tool, today) -> None:
     tomorrow = today + timedelta(days=1)
-    with as_turn(None, None, today=today):
+    with as_turn(None, None, reader_message=SAID, today=today):
         assert "Error" not in tool()
         assert "Error" not in tool(date_completed=today.isoformat())
         assert "Error" not in tool(date_completed=(today - timedelta(days=1)).isoformat())
@@ -164,9 +167,9 @@ def test_outside_a_turn_the_tools_go_by_the_servers_date(logged, catalog, tool) 
 
 def test_a_year_is_measured_by_the_readers_calendar_as_well(logged, catalog) -> None:
     """New Year's morning in Sydney, the old year's last day on the server, and the other way round."""
-    with as_turn(None, None, today=date(2027, 1, 1)):
+    with as_turn(None, None, reader_message=SAID, today=date(2027, 1, 1)):
         assert "Error" not in _update(year=2027)
-    with as_turn(None, None, today=date(2025, 12, 31)):
+    with as_turn(None, None, reader_message=SAID, today=date(2025, 12, 31)):
         assert _update(year=2026) == "Error: year must be between 1900 and 2025; got 2026."
     assert logged == [date(2027, 1, 1)]
 
@@ -246,7 +249,7 @@ def test_a_turn_runs_on_the_readers_date_from_the_agents_to_the_log(
     and the day after it is refused. The zone itself goes nowhere."""
     caplog.set_level(logging.DEBUG)
     ServerClock.at = at
-    book = {"title": "Emberwing", "author": "Jamie Carrow"}
+    book = {"title": "Emberwing", "author": "Jamie Carrow", "format": "paperback"}
     dates = [{}, {"date_completed": str(today - timedelta(days=1))}, {"date_completed": str(today + timedelta(days=1))}]
     mesh.script(
         "Librarian",
@@ -258,7 +261,7 @@ def test_a_turn_runs_on_the_readers_date_from_the_agents_to_the_log(
     )
     mesh.script("Explorer", [Reply("[]", 10, 1)])
 
-    body = _send(client, "I finished it last night", **zone)
+    body = _send(client, "I finished the paperback last night", **zone)
 
     assert date_line(today) in _told(mesh, "Librarian") and date_line(today) in _told(mesh, "Explorer")
     assert logged == [today, today - timedelta(days=1)]
@@ -270,7 +273,7 @@ def test_a_turn_runs_on_the_readers_date_from_the_agents_to_the_log(
     ]
     assert len(answers) == 3 and f"{today + timedelta(days=1)} is in the future" in answers[2]
     assert [(role, content) for _id, role, content, _turn in mesh.stored] == [
-        ("user", "I finished it last night"),
+        ("user", "I finished the paperback last night"),
         ("assistant", REPLY),
     ]
     if name := zone.get("time_zone"):
