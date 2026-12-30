@@ -2723,30 +2723,47 @@ rules above without raising (outside `must_answer`).
   recorded), publishers ("Aethon", "ACTUS", "Perfection Learning Corporation", recorded), a
   narrator ("Nicol* Williamson", recorded) and the author in a second spelling were stored as
   co-authors. Owner's decision, 30 Dec (#347, 347-C).
-- *Decision.* In `ScoutManager.merge` (`_merge_contributors`, `_vouched_for`), a name from a
-  source without roles (`SOURCES_WITHOUT_ROLES`, by `source_name`: Google Books and Open
-  Library) is stored as an Author only when a source with roles lists the same person as an
-  Author, or a second source lists them and no source with roles gives them only other roles
-  (Hardcover's "Translator" beats the blanket "Author" of the two others, even when they
-  agree). One source listing a name twice is one source. "The same person" is the merge's
+- *Decision* (as mended after the PR's independent review). In `ScoutManager.merge`
+  (`_merge_contributors`, `_why_not_vouched`, `_role_says`), every name from a source not in
+  `SOURCES_WITH_ROLES` (only Hardcover, by `source_name`; Google Books, Open Library and any
+  source not known to name roles are judged, the safe default; the model scouts list no
+  contributors) is stored as an Author only when:
+  - the record guard's own author check (`record_guard.author_listed`) matches it to the
+    Author asked for, and no source lists the asked spelling itself (the source's rendering
+    of a short or combined credit: "Brandon Sanderson" for "Sanderson", both names of "Terry
+    Pratchett and Neil Gaiman", which persist splits by); or
+  - Hardcover lists the person under a role that vouches: none, or one holding "author" or
+    "writer" ("Co-Author", "Writer", "author "), case and spacing ignored; or
+  - another source without roles lists them too, unless Hardcover lists them only under a
+    known non-author role: translator, narrator (`narrators.is_narrator_role`), editor, cover
+    artist, or the writer of a foreword, introduction or afterword. That role beats the
+    blanket "Author" of the two others, even when they agree. Any other Hardcover role
+    (Illustrator, Contributor, Adapter, one not seen) neither vouches nor vetoes.
+  One source listing a name several times is one source. "The same person" is the merge's
   existing comparison (`person_key` or `persist.same_author_spelling`). A name not kept is not
-  stored under any role; one warning line counts them, with the title asked for and each name
-  with its source. Hardcover's credits are taken as before, and one with no `contribution` is
-  an Author (its scout's reading since the start; Hardcover leaves the main credit's role
-  empty). The Author asked for is the merge's first credit, not a source's, so it is never
-  dropped: with a single source answering, that name stays and the source's other names go.
-  Only new merges change; stored works are not touched (catalog audit: #230).
+  stored under any role; one warning line counts them, each with its source and why ("no
+  second source confirms" or "Hardcover lists them as <role>"). With no Author asked for
+  (None, empty or spaces: an import row with a blank author) nothing is judged, as before the
+  rule. Hardcover's own credits are stored as before; one with no `contribution` is an Author
+  (its scout's reading since the start). The Author asked for is the merge's first credit and
+  is never dropped: with a single source answering, it stays and the source's other names go
+  unless they match it. Only new merges change; stored works are not touched (#230).
 - *Rejected.* Keeping single-source names under an "unknown" role: persist and every reader
   show role "Author" only, so the row would carry a name nobody can place; and the rule
-  belongs where the sources meet, not in each scout, which cannot see the others.
+  belongs where the sources meet, not in each scout, which cannot see the others. A veto by
+  every non-Author Hardcover role (the first version): it would drop a real author Hardcover
+  files as "Writer", "Co-Author" or "Contributor".
 - *Residuals.* A real co-author whom only one source without roles lists is lost (accepted).
-  A second spelling, a publisher or a translator that BOTH Google Books and Open Library list,
-  with no Hardcover role to contradict it, is still stored as an Author. Spelling pairs the
-  comparison does not join count as two people: "Darrin P. Lunde" / "Darrin Lunde", "Earl W.
-  Emerson" / "Earl Emerson", "ALEXANDER SOLZHENITSYN" / "Aleksandr Solzhenitsyn" (a middle
-  initial is a separate, smaller issue). A source that gives no roles but is not in
-  `SOURCES_WITHOUT_ROLES` (a future scout, a test stand-in under another name) is trusted as
-  before. Over every recorded answer the change dropped only wrong names (PR for #399).
+  A Hardcover Illustrator, Contributor or Adapter is no veto: both roleless sources listing
+  that person still make them an Author. Spelling pairs the comparison does not join count
+  as two people when two sources list the other spelling: "Darrin P. Lunde" / "Darrin
+  Lunde", "Earl W. Emerson" / "Earl Emerson", "ALEXANDER SOLZHENITSYN" / "Aleksandr
+  Solzhenitsyn" (a middle initial is a separate, smaller issue); and a lone source's fuller
+  spelling of the asked author is kept when no source lists the asked spelling ("Darrin P.
+  Lunde" asked as "Darrin Lunde": the guard's check cannot tell it from "Brandon Sanderson"
+  for "Sanderson"). A publisher, translator or narrator both roleless sources list, with no
+  Hardcover veto, is still an Author. Over every recorded answer the change dropped only
+  wrong names (PR #400).
 
 ### ADR-076: Style tags are rows of a vocabulary; the database refuses free text and misfiled tags; one service writes them (2026-12-12)
 

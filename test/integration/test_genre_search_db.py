@@ -38,15 +38,21 @@ from agentic_librarian.etl.tag_cleaning import clean_genres
 from agentic_librarian.mcp import server
 from agentic_librarian.style_vocab.vocabulary import Entity
 from test.integration.tag_seed import tag
+from test.unit.search_harness import pin_today
 
 pytestmark = pytest.mark.db_integration
 
 DIMENSIONS = 1536
 TARGET = "the target"
 AVOIDED = "gore"
-TODAY = date.today()
+TODAY = date(2026, 12, 28)
 YESTERDAY = TODAY - timedelta(days=1)
 LONG_AGO = TODAY - timedelta(days=4000)
+
+
+@pytest.fixture(autouse=True)
+def _today(monkeypatch: pytest.MonkeyPatch) -> None:
+    pin_today(monkeypatch, TODAY)
 
 
 def _angle(distance: float) -> float:
