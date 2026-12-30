@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_librarian.evals import labels
+from agentic_librarian.evals import labels, rubrics
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.records import CaseRecord, StepRecord, ToolCall
 from agentic_librarian.evals.rubrics import (
@@ -111,6 +111,12 @@ def test_the_rubric_asks_of_recommend_steps_and_is_shown_the_books_their_descrip
     text = rubric.instructions.lower()
     for words in ("cannot_tell", "more than half", "length", "tone", "confidence", "own knowledge", "stretch"):
         assert words in text, words
+    # The review of PR #428: the story elements and what to avoid are the test on both sides; kind, genre and style are
+    # context; the reason alone is no evidence; a shelf label names nothing.
+    for words in ("context only", "never evidence by itself", "only the reason claims", "shelf label", "fiction"):
+        assert words in text, words
+    for gone in ("of the kind of book named", "another kind of book"):
+        assert gone not in text, gone
 
 
 def test_what_a_book_was_found_for_goes_with_the_books() -> None:
@@ -219,29 +225,31 @@ def test_the_judge_is_shown_each_book_with_its_id_its_description_and_the_idea_i
     data = judge_input(_new_cycle_record(), _case("recommend", "recommend"), rubric, {}, "send")
     assert data is not None and data.reader_profile is None
     first, second = data.steps
-    # Step 2's only book came from no search of its step: shown, not asked about, and the step is context.
+    # Step 2's only book came from no search at all: shown, not asked about, and the step is context.
     assert first.judged and not second.judged
     a, b = first.picks
     assert (a.book_id, b.book_id, second.picks[0].book_id) == ("1.1", "1.2", None)
+    assert (a.not_asked, second.picks[0].not_asked) == (None, "no_search")
     assert a.description == "The description of a." and a.reasons == "Why a."
     assert a.found_for is not None and a.found_for[0].idea == 1 and a.found_for[0].avoid == ("gore",)
     assert second.picks[0].found_for == ()
 
     prompt = build_prompt(rubric, data)
     assert "Reader profile" not in prompt
-    assert "     Book id: 1.1" in prompt and "     Book id: 1.2" in prompt
     heist = IDEAS[0]
+    # The id and what it was found for come first, the story elements and what to avoid before the context.
     assert (
+        "  1. Title a, by Ada Fenwick\n"
+        "     Book id: 1.1\n"
         "     Found for: idea 1 of its search, a close idea\n"
-        f"       Kind of book: {heist['kind']}\n"
-        f"       What makes it special: {heist['book_like']}\n"
         "       Story elements: The Heist; Assembling the Crew; The Masquerade\n"
-        "       To avoid: gore"
+        "       To avoid: gore\n"
+        f"       Kind of book (context): {heist['kind']}\n"
+        f"       What makes it special (context): {heist['book_like']}\n"
     ) in prompt
     assert "a stretch idea" in prompt  # book b, idea 3
-    assert "     Not asked about: no search of its step handed this book over" in prompt
+    assert "     Not asked about: no search handed this book over (an agent asked directly, say)" in prompt
     assert "     Description stored: The description of a." in prompt
-    # The answer is per book, and names the ids to answer for.
     assert '"books"' in prompt and "Book ids to answer for: 1.1, 1.2" in prompt
 
 
@@ -252,10 +260,65 @@ def test_todays_librarian_is_asked_the_same_question_about_its_catalog_search() 
     assert (
         "     Found for: a search of the catalog\n"
         "       Story elements looked for: Heist; Found Family; Masquerade\n"
-        "       Genres looked for: none named\n"
-        "       Style looked for: none named\n"
-        "       To leave out: Gore"
+        "       To leave out: Gore\n"
+        "       Genres looked for (context): none named\n"
+        "       Style looked for (context): none named"
     ) in prompt
+
+
+def test_each_side_is_shown_only_what_the_librarian_asked_its_search_to_avoid() -> None:
+    # The new side's search went by more than the Librarian asked (a refusal code carried over, the Analyst's reading,
+    # a wish that refuses): none of that is sent, as the base side sends only the call's own exclusions.
+    ran = search(avoid=("gore",), refused=("romance",), held_to=("gore", "romance", "war"), books=(handed("a", 1),))
+    (target,) = found_for(step(1, tool_calls=(ran,)))["a"]
+    assert target.avoid == ("gore",)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"target_genres": ["Fantasy"]},
+        {"target_styles": ["Fast-Paced"]},
+        {"target_genres": ["Fantasy"], "exclude_tropes": ["Gore"]},
+    ],
+)
+def test_a_genre_or_style_search_names_no_story_element_so_its_books_are_not_applicable(args: dict) -> None:
+    record = _record(step(1, tool_calls=(_candidates("a", **args),), picks=(_book("a"),)))
+    data = judge_input(record, _case("recommend"), _rubric(), {}, "send")
+    assert data is not None and not data.judged
+    (book,) = data.steps[0].picks
+    assert (book.book_id, book.not_asked, book.found_for) == (None, "no_elements", ())
+    assert prepare_judge_call(record, _case("recommend"), _rubric(), {}, "send").outcome == "not_checkable"
+
+
+def test_an_idea_with_no_story_element_gives_nothing_to_judge() -> None:
+    bare = {"reach": "close", "kind": "heist novel", "book_like": "A heist.", "why": "x", "tropes": []}
+    ran = search(ideas=(bare, *IDEAS[1:]), books=(handed("a", 1), handed("b", 2)))
+    linked = found_for(step(1, tool_calls=(ran,)))
+    assert "a" not in linked and linked["b"][0].idea == 2
+
+
+def test_a_book_found_by_a_search_of_an_earlier_step_is_not_applicable_and_says_so() -> None:
+    first = step(1, tool_calls=(search(books=(handed("a", 1),)),), picks=(_book("a"),))
+    again = step(2, text="Tell me more", picks=(_book("a"),))
+    data = judge_input(_record(first, again), _case("recommend", "recommend"), _rubric(), {}, "send")
+    assert data is not None
+    assert data.steps[1].picks[0].not_asked == "earlier" and not data.steps[1].judged
+    assert "a search of an earlier step found it, not one of this step" in build_prompt(_rubric(), data)
+
+
+def test_a_book_at_a_step_the_question_is_not_about_gets_no_id() -> None:
+    # A clarify step that presents a book from a search: no id, so the judge is never shown an id it is not asked for.
+    ran = search(books=(handed("a", 1),))
+    clarifying = step(1, tool_calls=(ran,), picks=(_book("a"),))
+    asked = step(2, tool_calls=(search(books=(handed("b", 1),)),), picks=(_book("b"),))
+    data = judge_input(_record(clarifying, asked), _case("clarify", "recommend"), _rubric(), {}, "send")
+    assert data is not None
+    (context,) = data.steps[0].picks
+    assert (context.book_id, context.found_for, context.not_asked) == (None, None, None)
+    prompt = build_prompt(_rubric(), data)
+    assert "Book id: 1.1" not in prompt and "Book ids to answer for: 2.1" in prompt
+    assert prompt.count("Found for:") == 1
 
 
 def test_a_case_whose_books_came_from_no_search_makes_no_call() -> None:
@@ -330,21 +393,99 @@ def test_a_per_book_answer_without_its_books_is_unreadable_and_the_plain_answer_
 # --- the owner's screen ---------------------------------------------------------------------------------------------
 
 
-def test_the_owner_is_asked_in_plain_words_and_shown_what_the_judge_saw_per_book() -> None:
+def test_the_owner_is_asked_about_one_marked_book_in_plain_words() -> None:
     question = labels.owner_question(NAME)
     assert len(question) <= labels.INSTRUCTION_MAX
-    for words in ("found for", "book id", "more than half", "cannot tell", "own knowledge"):
-        assert words in question.lower(), words
+    for words in (
+        "one book",
+        labels.STAR,
+        "found for",
+        "more than half",
+        "cannot tell",
+        "own knowledge",
+        "reason sent alone",
+    ):
+        assert words.lower() in question.lower(), words
     assert labels.owner_name(NAME) == "Books fit what they were found for"
 
+
+def _long_record(books: int) -> CaseRecord:
+    """One recommend step with ``books`` books from one search, each with a 2,000-character description."""
+    ids = [f"w{n}" for n in range(books)]
+    ran = search(avoid=("gore",), books=tuple(handed(i, 1 + n % 3) for n, i in enumerate(ids)))
+    picks = tuple(
+        pick(i, n, authors=("Ada Fenwick",), justification=f"Why {i}.", description=f"{i} " + "x" * 2_100)
+        for n, i in enumerate(ids)
+    )
+    return _record(step(1, text="Six heists?", reply="Here they are.", tool_calls=(ran,), picks=picks))
+
+
+@pytest.mark.parametrize("books", [3, 6])
+def test_the_view_comes_in_parts_none_cut_and_every_book_is_whole(books: int) -> None:
+    # The review's shapes: three books of 2,000-character descriptions made 8,582 characters in one tag, six kept 2.
     rubric = _rubric()
-    data = judge_input(_new_cycle_record(), _case("recommend", "recommend"), rubric, {}, "send")
-    view = labels.review_view(rubric, data, limit=100_000)
-    assert "- Book id: 1.1" in view and "- Description stored: The description of a." in view
-    assert "- Found for: idea 1 of its search, a close idea" in view
-    assert "Story elements: The Heist; Assembling the Crew; The Masquerade" in view
-    assert "- Not asked about: no search of its step handed this book over" in view
-    assert "Reader's profile" not in view and "profile" not in view.lower()
+    data = judge_input(_long_record(books), _case("recommend"), rubric, {}, "send")
+    star = rubrics.starred_book("tr-0001", rubrics.asked_books(data))
+    parts = labels.review_view_parts(rubric, data, star, limit=8_000)
+    assert all(len(part) <= 8_000 and not part.endswith(labels.VIEW_CUT_NOTE) for part in parts)
+    assert len(parts) == 2 + books  # the head, the one step, one description each
+    text = "\n".join(parts)
+    for n in range(books):
+        assert f"- Book id: 1.{n + 1}" in text and f"### Step 1, book {n + 1}" in text
+        assert f"w{n} " + "x" * 1_990 in text  # the description (cut at 2,000 as the judge got it), whole
+    assert text.count(labels.STAR) == 3  # the head, the book's line, its description's heading
+    assert f"book {star}" in parts[0] and "profile" not in text.lower()
+    # Within the step, each book's id and what it was found for stand before its reason; no description is there.
+    step_part = parts[1]
+    assert step_part.index("- Book id: 1.1") < step_part.index("- Found for: idea") < step_part.index("- Reasons sent")
+    assert "x" * 100 not in step_part
+    assert [labels.review_part_tag(NAME, n) for n in (1, 2, 12)] == [
+        "eval.review.books_fit_idea",
+        "eval.review.books_fit_idea.02",
+        "eval.review.books_fit_idea.12",
+    ]
+
+
+def test_a_view_still_cut_is_reported_so_the_trace_is_not_queued() -> None:
+    rubric = _rubric()
+    data = judge_input(_long_record(3), _case("recommend"), rubric, {}, "send")
+    parts = labels.review_view_parts(rubric, data, None, limit=1_500)
+    assert any(part.endswith(labels.VIEW_CUT_NOTE) for part in parts)
+
+
+def test_the_marked_book_is_chosen_by_the_trace_alone_whatever_the_order() -> None:
+    ids = ["2.1", "1.10", "1.2", "1.1"]
+    assert rubrics.starred_book("tr-x", ids) == rubrics.starred_book("tr-x", list(reversed(ids)))
+    assert rubrics.starred_book("tr-x", ids) in ids and rubrics.starred_book("tr-x", []) is None
+    assert len({rubrics.starred_book(f"tr-{n}", ids) for n in range(40)}) == 4  # every book can be chosen
+
+
+def test_agreement_compares_the_label_with_the_marked_books_verdict_not_the_cases() -> None:
+    from agentic_librarian.evals.report import CaseResult
+
+    name = f"judge.{NAME}"
+    books = {"1.1": True, "1.2": False, "1.3": True}
+    # A trace whose marked book is 1.2, judged no, in a case whose whole verdict is also no; and one marked 1.1 (yes).
+    no_trace = next(f"tr-{n}" for n in range(200) if rubrics.starred_book(f"tr-{n}", books) == "1.2")
+    yes_trace = next(f"tr-{n}" for n in range(200) if rubrics.starred_book(f"tr-{n}", books) == "1.1")
+
+    def labelled(trace: str, label: bool | None) -> object:
+        return CaseResult(
+            case=_case("recommend"),
+            record=None,
+            scores={name: False},
+            labels={name: label},
+            trace_id=trace,
+            judge_books={name: books},
+        )
+
+    assert labels.compared_verdict(labelled(yes_trace, True), name) == (True, True)
+    # The owner says yes to the marked book 1.1: that agrees, although the case's verdict is no.
+    agreement = labels.agreement_by_name([labelled(yes_trace, True), labelled(no_trace, True)])[name]
+    assert (agreement.labelled, agreement.agreed, agreement.confusion) == (2, 1, {(True, True): 1, (True, False): 1})
+    # A verdict without its books (an older pass) is compared as a case, as before.
+    plain = CaseResult(case=_case("recommend"), record=None, scores={name: True}, labels={name: True}, trace_id="t")
+    assert labels.compared_verdict(plain, name) == (True, True)
 
 
 def test_the_evidence_span_keeps_what_each_book_was_found_for() -> None:
@@ -449,24 +590,68 @@ def _summary(*results: object) -> object:
     return summarise_repeats([RepeatResult("run-1", PARAMS, {}, tuple(results))], PRICES)
 
 
-def test_the_report_counts_books_judged_fit_not_judged_and_not_applicable() -> None:
-    from agentic_librarian.evals.report import to_markdown
+def _later_record() -> CaseRecord:
+    """Four steps: an errored one, one asking about two books (one from a search with no story element), one asking
+    about three (looked for with three, two and one story elements), and one whose book came from no search."""
+    first = step(1, error="RuntimeError: boom", error_kind="crashed")
+    second = step(
+        2,
+        tool_calls=(search(books=(handed("a", 1),)), _candidates("g", target_genres=["Fantasy"])),
+        picks=(_book("a"), _book("g", 1)),
+    )
+    third = step(
+        3,
+        tool_calls=(
+            _candidates("b", target_tropes=["Heist", "Found Family", "Masquerade"]),
+            _candidates("c", target_tropes=["Heist", "Found Family"]),
+            _candidates("d", target_tropes=["Heist"]),
+        ),
+        picks=(_book("b"), _book("c", 1), _book("d", 2)),
+    )
+    fourth = step(4, picks=(_book("e"),))
+    return _record(first, second, third, fourth)
 
-    judged = _fit_result(_new_cycle_record(), {"1.1": True, "1.2": None})
-    waiting = _fit_result(_new_cycle_record(), None)
+
+def _later_case() -> Case:
+    return _case("recommend", "recommend", "recommend", "recommend")
+
+
+def test_the_report_counts_books_at_later_steps_left_out_steps_and_each_reason_apart() -> None:
+    judged = _fit_result(_later_record(), {"2.1": True, "3.1": False, "3.2": True, "3.3": None}, _later_case())
+    waiting = _fit_result(_later_record(), None, _later_case())
     fit = _summary(judged, waiting).book_fit
 
-    # Each record: two books from a search at step 1, one from none at step 2.
-    assert (fit.presented, fit.not_linked, fit.not_judged) == (6, 2, 2)
-    assert (fit.yes, fit.no, fit.cannot_tell, fit.judged) == (1, 0, 1, 2)
-    assert fit.share == 0.5
-    text = to_markdown(_summary(judged, waiting))
-    assert (
-        "Books fit what they were found for (judge `books_fit_idea`, book by book): 1 of 2 books judged fit (50.0%);"
-        " 0 did not, 1 could not be told (counted as not fitting)."
-    ) in text
-    assert "Of 6 books presented at recommend steps, 2 came from no search of their step (not applicable" in text
-    assert "2 were not judged" in text
+    # Per record: 6 books at recommend steps that ran (step 1 errored: left out); 5 at steps asked about.
+    assert (fit.presented, fit.at_judged_steps) == (12, 10)
+    assert (fit.yes, fit.no, fit.cannot_tell, fit.judged, fit.not_judged) == (2, 1, 1, 4, 4)
+    assert fit.not_applicable == {"no_elements": 2, "no_search": 2}
+    assert fit.by_elements == {3: 4, 2: 2, 1: 2}
+    assert (fit.share, fit.share_of_all) == (0.5, 0.2)
+    assert fit.per_case == {"c-fit": (0.5,)}
+
+
+def test_the_report_prints_every_row_with_its_count_and_says_what_a_gap_means() -> None:
+    from agentic_librarian.evals.report import BOOK_FIT_NOISE, to_markdown
+
+    judged = _fit_result(_later_record(), {"2.1": True, "3.1": False, "3.2": True, "3.3": None}, _later_case())
+    text = to_markdown(_summary(judged))
+    for row in (
+        "| Books judged fit (fit / judged) | 2 of 4 (50.0%) |",
+        "| Books judged fit, of all books at the steps asked about (not asked, not judged and cannot tell count as"
+        " not fitting) | 2 of 5 (40.0%) |",
+        "| Judged not to fit | 1 |",
+        "| Could not be told (counted as not fitting) | 1 |",
+        "| Not judged yet (no counting verdict, or it errored) | 0 |",
+        "| Not applicable: found by a search of an earlier step | 0 |",
+        "| Not applicable: from no search at all (an agent asked directly, such as the Explorer) | 1 |",
+        "| Not applicable: from a search or idea that looked for no story element | 1 |",
+        "| Books asked about, looked for with 1 story element | 1 |",
+        "| Books asked about, looked for with 2 story elements | 1 |",
+        "| Books asked about, looked for with 3 or more story elements | 2 |",
+        "| Books presented at recommend steps | 6 |",
+    ):
+        assert row in text, row
+    assert BOOK_FIT_NOISE in text and "one marked book of a case each" in text
 
 
 def test_a_report_with_no_book_judged_says_nothing_of_it() -> None:
@@ -491,24 +676,96 @@ def test_the_pass_and_the_report_agree_end_to_end(experiment: str) -> None:
     assert result.judge_books == {f"judge.{NAME}": {"1.1": True, "1.2": False}}
     assert result.scores[f"judge.{NAME}"] is False
     fit = report.summarise_repeats([repeat], PRICES).book_fit
-    assert (fit.yes, fit.no, fit.not_linked, fit.not_judged) == (1, 1, 1, 0)
+    assert (fit.yes, fit.no, fit.not_applicable, fit.not_judged) == (1, 1, {"no_search": 1}, 0)
 
 
-def test_compare_shows_each_sides_share_with_its_counts_and_says_how_far_they_compare() -> None:
+def test_the_label_views_are_written_in_parts_and_a_trace_still_cut_is_queued_nowhere(experiment: str) -> None:
+    import mlflow
+
+    from test.unit.test_evals_judging import FakeClock, FakeJudge, _judge, _log_run
+
+    six = _case("recommend")
+    loud = Case.model_validate({**_case("recommend").model_dump(), "id": "c-loud"})
+    shouting = replace(_long_record(3), case_id="c-loud")
+    shouting = replace(shouting, steps=(replace(shouting.steps[0], reply="y" * 9_000),))
+    run_id = _log_run(experiment, [(six, _long_record(6)), (loud, shouting)])
+    clock = FakeClock()
+
+    def answer(prompt: str) -> str:
+        ids = prompt.rsplit("Book ids to answer for: ", 1)[1].split(", ")
+        books = ", ".join(f'"{i.strip()}": "yes"' for i in ids)
+        return '{"books": {' + books + '}, "verdict": "yes", "reason": "All fit."}'
+
+    _judge([run_id], [_rubric()], FakeJudge(answer, clock), clock)
+    views = labels.write_review_views([run_id], {NAME: _rubric()})
+
+    assert views.refused_cut == {NAME: 1} and views.cut == 0
+    (queued,) = views.tag_traces[NAME]
+    tags = mlflow.get_trace(queued).info.tags
+    parts = [tags[labels.review_part_tag(NAME, n)] for n in range(1, 9)]
+    assert labels.review_part_tag(NAME, 9) not in tags
+    assert all(len(part) <= 8_000 for part in parts) and labels.STAR in parts[0]
+    assert NAME not in views.span_traces
+
+
+def test_compare_shows_both_sides_in_one_table_and_reads_the_gap_over_cases() -> None:
     from types import SimpleNamespace
 
     from agentic_librarian.evals.compare import book_fit_section
     from agentic_librarian.evals.report import BookFit
 
-    side = SimpleNamespace
+    per_base = {f"c{n}": (0.5, 0.5) for n in range(6)}
+    per_candidate = {f"c{n}": (1.0, 0.9) for n in range(6)}
     both = SimpleNamespace(
-        base=side(book_fit=BookFit(presented=10, not_linked=1, not_judged=0, yes=6, no=2, cannot_tell=1)),
-        candidate=side(book_fit=BookFit(presented=9, not_linked=2, not_judged=1, yes=3, no=1, cannot_tell=2)),
+        base=SimpleNamespace(
+            book_fit=BookFit(presented=10, at_judged_steps=9, yes=6, no=2, cannot_tell=1, per_case=per_base)
+        ),
+        candidate=SimpleNamespace(
+            book_fit=BookFit(
+                presented=9,
+                at_judged_steps=8,
+                not_applicable={"no_search": 2},
+                yes=3,
+                no=1,
+                cannot_tell=2,
+                per_case=per_candidate,
+            )
+        ),
     )
     text = "\n".join(book_fit_section(both))  # type: ignore[arg-type]
-    assert "the base side: 6 of 9 books judged fit (66.7%)" in text
-    assert "the candidate side: 3 of 6 books judged fit (50.0%)" in text
-    assert "Of 10 books presented" in text and "Of 9 books presented" in text
-    assert "same question with the same bar" in text
-    none = SimpleNamespace(base=side(book_fit=BookFit()), candidate=side(book_fit=BookFit()))
+    assert "| Books | Base | Candidate |" in text
+    assert "| Books judged fit (fit / judged) | 6 of 9 (66.7%) | 3 of 6 (50.0%) |" in text
+    assert "| Not applicable: from no search at all (an agent asked directly, such as the Explorer) | 0 | 2 |" in text
+    assert "6 cases judged on both sides" in text and ": better." in text
+    none = SimpleNamespace(base=SimpleNamespace(book_fit=BookFit()), candidate=SimpleNamespace(book_fit=BookFit()))
     assert book_fit_section(none) == []  # type: ignore[arg-type]
+
+
+def test_the_whole_comparison_holds_the_book_fit_table() -> None:
+    from agentic_librarian.evals.compare import comparison_markdown
+    from agentic_librarian.evals.report import CaseResult
+    from test.unit.test_evals_compare import _compare, _repeat
+
+    name = f"judge.{NAME}"
+
+    def side(prefix: str, verdicts: dict[str, bool | None]) -> list[object]:
+        results = []
+        for n in range(6):
+            case = Case.model_validate({**_case("recommend", "recommend").model_dump(), "id": f"case-{n}"})
+            record = replace(_new_cycle_record(), case_id=case.id)
+            results.append(
+                CaseResult(
+                    case=case,
+                    record=record,
+                    scores={name: rubrics.whole_verdict(list(verdicts.values()))},
+                    trace_id=f"{prefix}-{n}",
+                    judge_books={name: verdicts},
+                )
+            )
+        return [_repeat(f"{prefix}-run", results)]
+
+    found = _compare(side("b", {"1.1": False, "1.2": None}), side("c", {"1.1": True, "1.2": True}))
+    markdown = comparison_markdown(found, None)
+    assert "| Books | Base | Candidate |" in markdown
+    assert "| Books judged fit (fit / judged) | 0 of 12 (0.0%) | 12 of 12 (100.0%) |" in markdown
+    assert "6 cases judged on both sides" in markdown and "same question" in markdown

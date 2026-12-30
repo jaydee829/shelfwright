@@ -10762,36 +10762,38 @@ Numbering: ADR-136 is held by PR #402 when written.
   the case; it is right (with no format known the tool writes nothing and asks), and both sides invented "ebook". The
   case is not changed (bugs.md, 2026-12-30).
 
-**Decision:**
-- **A new rubric, `books_fit_idea` v1**, on `recommend` steps, with a new need `found_for` (only with `picks`): each
-  presented book is shown with what a search of its own step found it for (`rubrics.found_for`). A book `find_books`
-  handed over (to present, in reserve, or nearest to an idea that found none) is found for its idea: number, close or
-  stretch, kind of book, the Analyst's sentence, three story elements, every refusal the search went by
-  (`IdeaSearch.went_by`). A book a Librarian's catalog search returned is found for that search: target tropes, genres
-  and styles, excluded tropes and styles. A book with an idea is held to its ideas alone (as the tag scorer). The
-  judge also sees the description (cut at 2,000 characters), the stored genres, tropes and style, and the reason. It
-  never sees the reader's profile.
-- **One bar on both sides**: of the kind or genre named, more than half of the story elements (two of three, three of
-  four or five), nothing it was to avoid. Description and stored data outweigh the reason; never the judge's own
-  knowledge of the book; little stored is `cannot_tell`, never a no.
-- **Book by book, one call per case.** Each book asked about gets an id `<step>.<position>`; the answer must hold
-  exactly those ids with yes / no / cannot_tell and a whole verdict that follows from them (any book no: no; else any
-  cannot tell: cannot_tell; else yes), or it is unreadable: retried, then an error, never a pass. The whole verdict is
-  the feedback's value, so the trust rule, the label queues and the agreement measure work unchanged; each book's
-  verdict is kept in the feedback's metadata (`books = "2.1=yes;2.2=no"`). A book no search of its step names is shown
-  "not asked about" and counted as not applicable; a case with no such book makes no call.
-- **The figure**: `report` and each side of `compare` give the share of books judged fit, with how many were judged,
-  did not fit, could not be told, were not applicable and are not judged yet, read from the records by the judge's own
-  linking rule and from the stored verdicts. Nothing when no book has a verdict.
-- **Calls**: one per case with a book from a search: at most 132 for `critic-1` (22 cases, 3 repeats, 2 sides), about
-  53 minutes at the pass's printed 24 s a call; longer prompts (up to about 12 books with descriptions) may make it
-  60 to 90 minutes. One call per book would be about 440 calls, about three hours.
-- **The owner's page**: `OWNER_QUESTIONS` asks him the case's verdict ("Yes if every book with a book id fits; no if
-  any does not, name its id"); the review view and the evidence span show each book's id, description, reason and
-  what it was found for. `EVIDENCE_FORMAT` 4. `PROMPT_FORMAT_VERSION` stays 1: no other rubric's prompt changed.
-- **`pick_count`**: when the reader's message names no number (outside a note in brackets) and the case's count is 3
-  or unset, two to four books pass; a named number, or a count the case sets other than 3, is held exactly. The report
-  sets the earlier rule's figure beside the current one for runs whose stored scores follow the earlier rule.
+**Decision** (as reviewed on PR #428; the rubric's text changed in review before any judge call, so it stays v1):
+- **A new rubric, `books_fit_idea` v1**, on `recommend` steps, with a new need `found_for` (only with `picks`). Each
+  book presented at a step the rubric applies to is shown with what a search of that step found it for
+  (`rubrics.found_for`): for a book `find_books` handed over, its idea's three story elements and the Librarian's
+  `avoid` of that call; for a book a Librarian's catalog search returned, the search's target tropes and its excluded
+  tropes and styles. Context only: the idea's kind, sentence, number and reach; a search's genres and styles. Neither
+  side is sent refusals code carried over from earlier turns or the Analyst's own reading. The judge also sees the
+  description (cut at 2,000 characters), the stored genres, tropes and style, and the reason; never the profile.
+- **The criterion, the same on both sides** (the coordinator's decisions of 30 Dec, put to the owner): more than half
+  of the story elements (two of three, three of four or five) and nothing the search was asked to avoid. An element
+  counts only when the description or the stored data show it; the reason alone is never evidence (`cannot_tell`); a
+  shelf-label genre names nothing; never the judge's own knowledge. An idea or search naming no story element gives
+  nothing to judge: its books are not applicable.
+- **Book by book, one call per case.** Ids `<step>.<position>` only at steps the rubric applies to; the answer must hold
+  exactly those ids and a whole verdict that follows from them, or it is unreadable (retried, then an error). The whole
+  verdict is the feedback's value; each book's verdict is in its metadata (`books = "2.1=yes;2.2=no"`). A per-book
+  `rested_on` field was left out: validating it would have made every answer an object per book.
+- **The figure**: per side, books judged fit of those judged and of all books at the steps asked about, not to fit,
+  cannot tell, not judged, not applicable by why (earlier step, no search, no story element), books by the number of
+  story elements (1, 2, 3+), books presented; `compare` puts both sides in one table and reads the gap by
+  `paired_difference` over cases of each case's share.
+- **Calls**: at most 132 for `critic-1` (22 cases, 3 repeats, 2 sides), about 53 minutes at the pass's 24 s a call;
+  longer prompts may make it 60 to 90.
+- **The owner labels one book a case**: the view marks one book with ★ (a hash of the trace id over the books asked
+  about, `rubrics.starred_book`), the question asks about it alone, and `agreement` compares the answer with that
+  book's verdict. The view is several trace tags in reading order (head, one per step, one per description), so each
+  holds under MLflow's 8,000 characters; `label` queues no trace whose view would still be cut. This question's views
+  are always written as tags, never served from the evidence span.
+- **`pick_count`**: a count the case sets is held exactly, three included. Without one, a number the reader names
+  beside a word for books ("five books", "three or four", "top 5"; not in round or square brackets, not "book 3", not a
+  year) is held; when none is named, two to four books pass. The report sets the earlier rule's figure beside the
+  current one for runs scored under it.
 - **No case changes**: the case-set hashes stay as they were, so runs before and after are comparable.
 
 **Alternatives considered:**
@@ -10805,14 +10807,15 @@ Numbering: ADR-136 is held by PR #402 when written.
   search's own arguments are.
 
 **Consequences:**
-- The owner's labels check the case's verdict, not each book: a wrong verdict on one book in a case that already
-  fails for another is not caught, and with about 60% of books fitting most cases' verdict is "no". The labelling
-  sample spreads over yes, no and cannot tell, which helps; a book-sampled label (one marked book per queued trace,
-  compared with that book's verdict) is the follow-up if the owner wants the check per book.
-- Residuals: a reason that invents a story element the description is silent on passes; the base side's books, mostly
+- The owner's labels check one book per case: ten labels check ten books, not every book of ten cases. The sample is
+  still drawn by case and spread over the marked books' verdicts.
+- **`pick_count` barely moves**: almost every recommend step of the shipped cases sets `count = 3` (all but two), so
+  two to four now applies only where a case sets no count. Making the owner's "three is not a rule" bite needs the
+  case files to drop the counts no reader named, which changes the case-set hash.
+- Residuals: the base side's books, mostly
   analysed, have more stored than the new cycle's new books, so the new cycle has more `cannot_tell` (each side's count
   is shown); books found by the Explorer called directly, or in an earlier step, are never asked about; the idea side
-  is shown a kind and a sentence that the search side has no counterpart for. `wanted_count_share` still counts a
+  is shown a kind and a sentence as context that the search side has no counterpart for. `wanted_count_share` still counts a
   step's wanted books as its count or 3.
 - Executed locally: the touched unit test files, one at a time, with the house's fake judge on a throwaway MLflow
   store. No judge call, model call or eval run was made.

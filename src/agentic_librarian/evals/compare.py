@@ -1088,25 +1088,47 @@ def _repeats_phrase(c: Comparison) -> str:
 
 
 def book_fit_section(c: Comparison) -> list[str]:
-    """Each side's share of books that fit what they were found for, with its counts, and how far the two compare.
+    """Both sides' books by the judge's verdict on each (``books_fit_idea``) in one table, the gap read against noise.
 
-    Nothing when neither side has a book judged (``report.book_fit_lines``).
+    Nothing when neither side has a book judged. The gap is read by ``paired_difference`` over the cases both sides
+    judged a book in, on each case's share of books that fit (the mean over its repeats), as every row of the scorer
+    table is: so it weighs cases alike, where the pooled share weighs books alike.
     """
-    lines: list[str] = []
-    for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
-        lines += report.book_fit_lines(summary.book_fit, label)
-    if not lines:
+    base, candidate = c.base.book_fit, c.candidate.book_fit
+    if not base.judged and not candidate.judged:
         return []
+    difference = paired_difference(
+        {case: list(values) for case, values in base.per_case.items()},
+        {case: list(values) for case, values in candidate.per_case.items()},
+    )
+    gap = (
+        f"Per case (each case's share of its books that fit, the mean over repeats; {difference.cases} cases judged on"
+        f" both sides): base {difference.base_mean:.1%}, candidate {difference.candidate_mean:.1%}, difference"
+        f" {difference.diff * 100:+.1f} pts, 95% interval [{difference.low * 100:+.1f}, {difference.high * 100:+.1f}]"
+        f" pts: {_reading(difference, HIGHER)}."
+        if difference is not None
+        else f"Per case: {_reading(None, HIGHER)} with a book judged on both sides, so the gap is not read."
+    )
+    rows = zip(report.book_fit_rows(base), report.book_fit_rows(candidate), strict=True)
     return [
-        *lines,
         "",
-        "Both sides are asked the same question with the same bar (of the kind or genre named, more than half of the"
-        " story elements, nothing it was to avoid), about what each side's search had: a book handed over by"
-        " `find_books` is held to its idea (a kind of book, a sentence on it, three story elements, the refusals its"
-        " search went by), a book a catalog search returned to that search's targets (its story elements, genres and"
-        " style, what it left out). So the two shares measure the same thing about different kinds of target, and a"
-        " side with more books new to the catalog, with less stored about them, has more that could not be told. A"
-        " book from no search of its step is never asked about, on either side; compare the not-applicable counts.",
+        f"Books fit what they were found for (judge `{report.BOOK_FIT_RUBRIC}`, book by book). The owner's labels check"
+        " one marked book of a case each.",
+        "",
+        "| Books | Base | Candidate |",
+        "|---|---|---|",
+        *(f"| {label} | {b} | {c_} |" for (label, b), (_, c_) in rows),
+        "",
+        gap,
+        "",
+        "Both sides are asked the same question: does the book have more than half of the story elements it was looked"
+        " for with, and nothing its search was asked to avoid. A book `find_books` handed over is held to its idea's"
+        " three story elements and the Librarian's `avoid` of that call; a book a catalog search returned, to that"
+        " search's target tropes and its exclusions. The kind of book, the idea's sentence and a search's genres and"
+        " style are context only, and a story element counts only when the description or the stored data show it,"
+        " never the reason alone. So a side whose books are new to the catalog, with less stored, has more that could"
+        " not be told, counted as not fitting in the second row. Compare the not-applicable rows and the rows by number"
+        " of story elements before reading the shares.",
     ]
 
 

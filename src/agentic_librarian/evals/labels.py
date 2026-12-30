@@ -55,7 +55,6 @@ from agentic_librarian.evals.constants import DEFAULT_PERSONAS, REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import (
-    NOT_ASKED_ABOUT,
     JudgeInput,
     JudgePick,
     JudgeStep,
@@ -63,9 +62,12 @@ from agentic_librarian.evals.rubrics import (
     _joined,
     _one_line,
     _styles_text,
+    asked_books,
     description_text,
     found_for_text,
+    not_asked_text,
     prepare_judge_call,
+    starred_book,
 )
 from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, LABEL_OPTIONS, RETIRED, JudgeContext
 
@@ -136,15 +138,15 @@ _VERDICT_ORDER: tuple[bool | None, ...] = (True, False, None)
 # characters each, so MLflow never cuts one.
 OWNER_QUESTIONS: dict[str, str] = {
     "books_fit_idea": (
-        "About the steps where the reader asked for book recommendations. Each book with a book id shows what it was"
-        " found for: an idea (its kind of book, what makes it special, three story elements, whether it is a stretch,"
-        " what to avoid) or a catalog search (the story elements, genres and style it looked for, what to leave out)."
-        " Judge each book against that, not against the reader's taste, from its description, stored genres, tropes"
-        " and style, and the reason sent, never from your own knowledge of the book. It fits when it is of the kind or"
-        " genre named, has more than half of the story elements, and shows nothing it was to avoid. Yes if every book"
-        " with a book id fits. No if any does not (name its book id in the comment). Cannot tell if none fails but for"
-        " some the page does not say enough; a book new to the catalog with little stored is not at fault. Ignore books"
-        " marked not asked about, and the writing of the reasons."
+        "About the steps where the reader asked for book recommendations (one book of them: the one marked ★ in"
+        " the review view; its description is in a later part). Under it, 'Found for' shows the story elements it was"
+        " looked for with and what that search was to avoid or leave out; the kind of book, genres and style shown"
+        " there are context, not the test. Yes if the book has more than half of those story elements (two of three;"
+        " three of four or five) and nothing shown says it has something it was to avoid. No if what is shown says it"
+        " lacks most of them or has something to avoid. Cannot tell if the page does not say enough. A story element"
+        " counts only when the description or the stored genres, tropes or style show it: the reason sent alone is not"
+        " enough, and a shelf label such as 'Fiction' shows nothing. Never use your own knowledge of the book. A book"
+        " new to the catalog with little stored is not at fault. Ignore the other books and the reader's taste."
     ),
     "justification_supported": (
         "About the steps where the reader asked for book recommendations. Check each reason sent against what is"
@@ -516,7 +518,9 @@ def _candidates(run_ids: Sequence[str], rubrics: Mapping[str, Rubric], model: st
                     continue
                 if _already_labelled(result, name):
                     continue
-                verdict = result.scores[feedback_name]
+                held, verdict = compared_verdict(result, feedback_name)
+                if not held:
+                    continue
                 if verdict is not None and not isinstance(verdict, bool):
                     continue
                 found.append((Candidate(result.trace_id, name, verdict, result.case.reader), name))
@@ -700,6 +704,10 @@ REVIEW_TAG_PREFIX = "eval.review."
 VIEW_CUT_NOTE = "\n\n[The rest is cut here: MLflow keeps no more of a trace tag.]"
 
 
+# The mark on the one book a label of a question asked book by book is about (``rubrics.starred_book``).
+STAR = "★"
+
+
 def review_tag(rubric_name: str) -> str:
     """The trace tag holding a rubric's review view: ``eval.review.<rubric>``."""
     return REVIEW_TAG_PREFIX + rubric_name
@@ -716,10 +724,14 @@ def _quote(text: str) -> str:
     return "  \n".join(f"> {line}" if line.strip() else ">" for line in text.splitlines())
 
 
-def _view_pick(position: int, pick: JudgePick, *, described: str | None, found_note: str = "") -> list[str]:
+def _view_pick(
+    position: int, pick: JudgePick, *, described: str | None, found_note: str = "", star: str | None = None
+) -> list[str]:
     """One book. ``described`` ends the label of its description; None leaves the description out.
 
     ``found_note`` follows the labels of its book id and of what it was found for (shown when the pick holds them).
+    ``star`` is the book id the owner's label is about; that book is marked. Its id and what it was found for come
+    before its reason and its description, so that a cut view can only lose description text.
     """
     head = f"{position}. **{_one_line(pick.title)}**"
     if pick.authors:
@@ -727,11 +739,15 @@ def _view_pick(position: int, pick: JudgePick, *, described: str | None, found_n
     pad = " " * len(f"{position}. ")
     lines = [head]
     if pick.found_for is not None:
+        mark = f" {STAR} (your answer is about this book)" if star is not None and pick.book_id == star else ""
         lines.append(
-            f"{pad}- Book id{found_note}: {pick.book_id}"
+            f"{pad}- Book id{found_note}: {pick.book_id}{mark}"
             if pick.book_id
-            else f"{pad}- Not asked about{found_note}: {NOT_ASKED_ABOUT}"
+            else f"{pad}- Not asked about{found_note}: {not_asked_text(pick)}"
         )
+    for target in pick.found_for or ():
+        heading, parts = found_for_text(target)
+        lines += [f"{pad}- Found for{found_note}: {heading}", *(f"{pad}  - {part}" for part in parts)]
     lines += [
         f"{pad}- Reasons sent: {_one_line(pick.reasons) if pick.reasons else '(none)'}",
         f"{pad}- Genres stored: {_joined(pick.genres) or 'none stored'}",
@@ -743,13 +759,11 @@ def _view_pick(position: int, pick: JudgePick, *, described: str | None, found_n
         lines.append(f"{pad}- Because of these tropes: {_joined(pick.because_tropes)}")
     if pick.because_title:
         lines.append(f"{pad}- Because of this book from the reader's history: {_one_line(pick.because_title)}")
-    for target in pick.found_for or ():
-        heading, parts = found_for_text(target)
-        lines += [f"{pad}- Found for{found_note}: {heading}", *(f"{pad}  - {part}" for part in parts)]
     return lines
 
 
-def _view_step(rubric: Rubric, step: JudgeStep) -> str:
+def _view_step(rubric: Rubric, step: JudgeStep, *, star: str | None = None, parted: bool = False) -> str:
+    """One step. ``parted``: each book's description is left to a part of its own (``review_view_parts``)."""
     if step.kind == "press":
         return f"### Step {step.number}: a button press (context only)\n\n{step.reader_text}"
     about = "this question is about this step" if step.judged else "context only, not part of this question"
@@ -768,7 +782,11 @@ def _view_step(rubric: Rubric, step: JudgeStep) -> str:
         if step.picks:
             lines += ["", "**Books presented, in the order shown:**", ""]
             for position, pick in enumerate(step.picks, start=1):
-                lines += _view_pick(position, pick, described=":" if "description" in rubric.needs else None)
+                described = ":" if "description" in rubric.needs and not parted else None
+                lines += _view_pick(position, pick, described=described, star=star)
+                if parted and pick.description is not None:
+                    pad = " " * len(f"{position}. ")
+                    lines.append(f'{pad}- Description stored: in the part headed "Step {step.number}, book {position}"')
         else:
             lines += ["", "**Books presented:** none"]
     if step.judge_note:
@@ -816,6 +834,63 @@ def review_view(rubric: Rubric, data: JudgeInput, limit: int | None = None) -> s
     return text[: limit - len(VIEW_CUT_NOTE)].rstrip() + VIEW_CUT_NOTE
 
 
+def review_part_tag(rubric_name: str, number: int) -> str:
+    """The trace tag of part ``number`` (from 1) of a view in parts: ``eval.review.<rubric>``, then ``.02``, ``.03``..."""
+    return review_tag(rubric_name) if number == 1 else f"{review_tag(rubric_name)}.{number:02d}"
+
+
+def review_view_parts(rubric: Rubric, data: JudgeInput, star: str | None, limit: int | None = None) -> list[str]:
+    """The review view of a question asked book by book, in parts that each fit a trace tag, in reading order.
+
+    One trace tag holds 8,000 characters, and three books with long descriptions do not fit in one (GH #418 review).
+    So: a first part (what the label is about, the steps left out), one part per step (the conversation, and each
+    book's id, what it was found for, reason and stored tags), and one part per book's description. A cut can then
+    only lose text of one reply or one description, and ``write_review_views`` refuses to queue a trace whose view
+    was still cut.
+
+    Args:
+        rubric: The rubric (it needs ``found_for``).
+        data: ``judge_input``'s input for it.
+        star: The book id the owner's label is about (``rubrics.starred_book``).
+        limit: The most characters of a part, its cut note included; MLflow's trace-tag limit when None.
+
+    Returns:
+        The parts; a part longer than ``limit`` ends in ``VIEW_CUT_NOTE``.
+    """
+    limit = review.conversation_tag_limit() if limit is None else limit
+    about = (
+        f"**Your answer is about one book: the one marked {STAR}, book {star}.** The other books are shown because the"
+        " judge was shown them."
+        if star
+        else "No book of this case is asked about."
+    )
+    parts = [
+        f"# {owner_name(rubric.name)}: what the judge was shown (part 1; the parts are the trace tags"
+        f" {review_tag(rubric.name)}, then .02, .03 ... in order)\n\nCase: {_one_line(data.case_id)}. {about} The question"
+        f" is about {steps_phrase(rubric)}; each step below says whether it is one of them. Each book's description is"
+        " in a part of its own after the steps."
+        + (
+            "\n\n**Steps left out** (they errored, were not applicable in this run, or never ran; nothing in them was"
+            " judged): " + "; ".join(data.left_out)
+            if data.left_out
+            else ""
+        )
+    ]
+    parts += [_view_step(rubric, step, star=star, parted=True) for step in data.steps]
+    for step in data.steps:
+        for position, pick in enumerate(step.picks, start=1):
+            if pick.description is None:
+                continue
+            mark = f" {STAR}" if star is not None and pick.book_id == star else ""
+            parts.append(
+                f"### Step {step.number}, book {position}{mark}: {_one_line(pick.title)}\n\n"
+                f"Description stored: {description_text(pick)}"
+            )
+    return [
+        text if len(text) <= limit else text[: limit - len(VIEW_CUT_NOTE)].rstrip() + VIEW_CUT_NOTE for text in parts
+    ]
+
+
 def _judged_input(
     result: CaseResult, rubric: Rubric, profiles: Mapping[str, str], real_readers: str
 ) -> JudgeInput | None:
@@ -846,6 +921,8 @@ class ReviewViews:
             the judge had cannot be told here, so they never go to the custom view's queue.
         span_traces: Per rubric, the traces counted in ``in_evidence``. Local use only.
         tag_traces: Per rubric, the traces given its view as a tag. Local use only.
+        refused_cut: Per rubric asked book by book, the traces given no view and queued nowhere, because a part of
+            their view would still be cut: the owner would be asked about a book he cannot see whole.
     """
 
     written: dict[str, int]
@@ -855,6 +932,7 @@ class ReviewViews:
     evidence_differs: int = 0
     span_traces: Mapping[str, frozenset[str]] = field(default_factory=dict, repr=False)
     tag_traces: Mapping[str, frozenset[str]] = field(default_factory=dict, repr=False)
+    refused_cut: dict[str, int] = field(default_factory=dict)
 
 
 def write_review_views(
@@ -918,7 +996,8 @@ def write_review_views(
     from agentic_librarian.evals import evidence, judging, report
 
     source = judging._ProfileSource(Path(personas_dir), real_profile or judging.template_profile_loader())
-    views: list[tuple[str, str, str]] = []
+    views: list[tuple[str, str, str, str]] = []
+    refused_cut: Counter[str] = Counter()
     in_evidence: Counter[str] = Counter()
     span_traces: dict[str, set[str]] = {}
     differs = 0
@@ -948,12 +1027,25 @@ def write_review_views(
                     and recorded != source.personas_sha256()
                 ):
                     changed_here = True
+                if "found_for" in rubric.needs:
+                    # Asked book by book: the view marks the one book the label is about, which only the trace id
+                    # chooses, so it is always written here, as tags in parts; never served from the evidence span.
+                    star = starred_book(result.trace_id, asked_books(data))
+                    parts = review_view_parts(rubric, data, star)
+                    if any(part.endswith(VIEW_CUT_NOTE) for part in parts):
+                        refused_cut[name] += 1
+                        continue
+                    views += [
+                        (result.trace_id, name, review_part_tag(name, number), part)
+                        for number, part in enumerate(parts, start=1)
+                    ]
+                    continue
                 if evidence.matches_judge(result.evidence, name, data):
                     in_evidence[name] += 1
                     span_traces.setdefault(name, set()).add(result.trace_id)
                     continue
                 differs += result.evidence is not None
-                views.append((result.trace_id, name, review_view(rubric, data)))
+                views.append((result.trace_id, name, review_tag(name), review_view(rubric, data)))
         if changed_here:
             changed_runs.append(run_id)
     if changed_runs and not allow_changed_personas:
@@ -963,15 +1055,16 @@ def write_review_views(
             " Pass --allow-changed-personas only if the judge pass judged these runs with today's persona files"
         )
     tag_traces: dict[str, set[str]] = {}
-    for trace_id, name, _ in views:
+    for trace_id, name, _, _ in views:
         tag_traces.setdefault(name, set()).add(trace_id)
     client = MlflowClient()
-    for trace_id, name, view in views:
-        client.set_trace_tag(trace_id, review_tag(name), view)
+    for trace_id, _, tag, view in views:
+        client.set_trace_tag(trace_id, tag, view)
     return ReviewViews(
-        written=dict(sorted(Counter(name for _, name, _ in views).items())),
-        traces=len({trace_id for trace_id, _, _ in views}),
-        cut=sum(view.endswith(VIEW_CUT_NOTE) for _, _, view in views),
+        written=dict(sorted(Counter(name for name, traces in tag_traces.items() for _ in traces).items())),
+        traces=len({trace_id for trace_id, _, _, _ in views}),
+        cut=sum(view.endswith(VIEW_CUT_NOTE) for _, _, _, view in views),
+        refused_cut=dict(sorted(refused_cut.items())),
         in_evidence=dict(sorted(in_evidence.items())),
         evidence_differs=differs,
         span_traces={name: frozenset(traces) for name, traces in sorted(span_traces.items())},
@@ -1065,6 +1158,30 @@ class Agreement:
         return f"unchecked: {count} {noun}{extra}"
 
 
+def compared_verdict(result: CaseResult, feedback_name: str) -> tuple[bool, bool | None]:
+    """The verdict an owner's label on this trace is compared with, and whether there is one.
+
+    For a question asked book by book the label is about the one book its view marks (``rubrics.starred_book`` over
+    the books of the counting verdict), so it is compared with that book's own verdict, never the case's.
+
+    Args:
+        result: The case, read with the judge context.
+        feedback_name: ``judge.<rubric>``.
+
+    Returns:
+        ``(True, verdict)`` when there is a counting verdict to compare with, else ``(False, None)``.
+    """
+    if feedback_name not in result.scores or feedback_name in result.errors:
+        return False, None
+    books = result.judge_books.get(feedback_name)
+    if books is None:
+        return True, result.scores[feedback_name]
+    star = starred_book(result.trace_id, books)
+    if star is None:
+        return False, None
+    return True, books[star]
+
+
 def _tally(name: str, results: Iterable[CaseResult], rubric: str, version: int | None) -> Agreement:
     feedback_name = FEEDBACK_PREFIX + name
     labelled = agreed = cannot_tell = no_verdict = unreadable = real = stale = 0
@@ -1079,12 +1196,12 @@ def _tally(name: str, results: Iterable[CaseResult], rubric: str, version: int |
         if label is not None and not isinstance(label, bool):
             unreadable += 1
             continue
-        if feedback_name not in result.scores or feedback_name in result.errors:
+        held, verdict = compared_verdict(result, feedback_name)
+        if not held:
             no_verdict += 1
             continue
         labelled += 1
         real += result.case.reader in REAL_READERS
-        verdict = result.scores[feedback_name]
         if label is None or verdict is None:
             cannot_tell += 1
             continue

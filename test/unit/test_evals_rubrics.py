@@ -368,7 +368,7 @@ _ALLOWED_FIELDS = {
     "JudgeInput": {"case_id", "reader", "steps", "reader_profile", "left_out"},
     "JudgeStep": {"number", "kind", "reader_text", "reply", "picks", "expected_move", "judge_note", "judged"},
     "JudgePick": {"title", "authors", "genres", "tropes", "styles", "reasons", "because_tropes", "because_title"}
-    | {"description", "found_for", "book_id"},
+    | {"description", "found_for", "book_id", "not_asked"},
 }
 
 

@@ -126,6 +126,7 @@ def _pick_from(raw: Mapping[str, Any]) -> JudgePick:
         description=raw.get("description"),
         found_for=None if raw.get("found_for") is None else tuple(_found_from(entry) for entry in raw["found_for"]),
         book_id=raw.get("book_id"),
+        not_asked=raw.get("not_asked"),
     )
 
 

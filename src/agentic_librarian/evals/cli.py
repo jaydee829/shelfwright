@@ -572,6 +572,11 @@ def _print_review_views(views: Any) -> None:
         print(f"Review views written on {_plural(views.traces, 'trace')} (trace tags eval.review.<rubric>):")
         for name, count in views.written.items():
             print(f"  judge.{name}: {count}")
+    for name, count in getattr(views, "refused_cut", {}).items():
+        print(
+            f"{_plural(count, 'trace')} of judge.{name} queued nowhere: a part of the review view would still be cut"
+            " at the 8000 characters a trace tag holds, and the owner must see every book he is asked about whole."
+        )
     if views.cut:
         print(
             f"{_plural(views.cut, 'view')} longer than a trace tag holds (8000 characters) end in a note saying"

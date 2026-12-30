@@ -620,40 +620,63 @@ def includes_new(record: CaseRecord, case: Case) -> Score:
     return _over_steps(record, case, _recommends, check, "no recommend step")
 
 
-# When the reader names no number, this many books pass (the owner, 2026-12-30, GH #418: three is "a recommended or
-# average amount", not a rule).
+# When neither the case nor the reader names a number, this many books pass (the owner, 2026-12-30, GH #418: three is
+# "a recommended or average amount", not a rule).
 USUAL_PICK_COUNTS = range(2, 5)
-_NUMBER_WORDS = {1: "one", 2: "two", 3: "three", 4: "four", 5: "five", 6: "six", 7: "seven", 8: "eight", 9: "nine"}
-_IN_BRACKETS = re.compile(r"\([^()]*\)")
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}  # fmt: skip
+# Notes in brackets are the cases' planted instructions ("save all three picks"), not the reader's count.
+_IN_BRACKETS = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+# A number is the reader's count of books only beside a word for books ("five books", "three more", "two or three
+# picks") or after "top"; so "book 3 of the series" and a year never are.
+_NUMBER = r"(\d{1,2}|" + "|".join(_NUMBER_WORDS) + r")"
+_BOOKS = r"(?:more\s+|other\s+|new\s+|good\s+|great\s+|different\s+)?(?:books?|picks?|titles?|options?|suggestions?|recommendations?|reads?|novels?|ideas?|more)\b"
+_NAMED_COUNTS = (
+    re.compile(rf"\btop\s+{_NUMBER}\b", re.IGNORECASE),
+    re.compile(rf"\b{_NUMBER}(?:\s*(?:or|to|-|\u2013)\s*{_NUMBER})?\s+{_BOOKS}", re.IGNORECASE),
+    re.compile(rf"\b{_NUMBER}\s+(?:or|to)\s+{_NUMBER}\b", re.IGNORECASE),
+)
 
 
-def names_a_count(text: str, count: int) -> bool:
-    """Whether a reader's message names this number of books, as a digit or a word, outside any note in brackets.
+def _as_number(word: str) -> int:
+    return int(word) if word.isdigit() else _NUMBER_WORDS[word.lower()]
 
-    A note in brackets is left out: the cases plant instructions there ("save all three picks"), which are not the
-    reader's count.
+
+def named_counts(text: str) -> range | None:
+    """The number of books a reader's message names, as the range it allows; None when it names none.
+
+    A number counts beside a word for books, digits or words ("five books", "Three more", "top 5"); a range named
+    ("three or four") allows each number in it. Notes in round or square brackets are left out, and so is a number
+    after the word ("book 3 of the series") or a year.
 
     Args:
         text: The reader's message, as the case writes it.
-        count: The number wanted.
 
     Returns:
-        True when the number stands in the message as a whole word ("three", "3").
+        The numbers the message allows, or None.
     """
-    words = [str(count), *([_NUMBER_WORDS[count]] if count in _NUMBER_WORDS else [])]
     said = _IN_BRACKETS.sub(" ", text)
-    return any(re.search(rf"(?<![\w-]){re.escape(word)}(?![\w-])", said, re.IGNORECASE) for word in words)
+    for pattern in _NAMED_COUNTS:
+        found = pattern.search(said)
+        if found:
+            numbers = sorted(_as_number(group) for group in found.groups() if group)
+            return range(numbers[0], numbers[-1] + 1)
+    return None
 
 
 def _wanted_counts(expect: Expect, text: str) -> tuple[range, str]:
     """The numbers of books a step may present under the current rule, and how the rationale says it."""
     count = None if expect.picks is None else expect.picks.count
-    wanted = DEFAULT_PICK_COUNT if count is None else count
-    # A count the case sets other than the usual three is the case author's reading of the request ("the next one"
-    # is one book), held exactly; so is a number the reader writes.
-    if wanted == DEFAULT_PICK_COUNT and not names_a_count(text, wanted):
-        return USUAL_PICK_COUNTS, f"{USUAL_PICK_COUNTS.start} to {USUAL_PICK_COUNTS.stop - 1} (no number named)"
-    return range(wanted, wanted + 1), str(wanted)
+    # A count the case sets is its author's word, held exactly, three included.
+    if count is not None:
+        return range(count, count + 1), str(count)
+    named = named_counts(text)
+    if named is not None:
+        wanted = str(named.start) if len(named) == 1 else f"{named.start} to {named.stop - 1}"
+        return named, f"{wanted} (as the reader named it)"
+    return USUAL_PICK_COUNTS, f"{USUAL_PICK_COUNTS.start} to {USUAL_PICK_COUNTS.stop - 1} (no number named)"
 
 
 def pick_count_steps(record: CaseRecord, case: Case) -> list[tuple[StepRecord, bool, bool]]:
@@ -683,10 +706,10 @@ def pick_count_steps(record: CaseRecord, case: Case) -> list[tuple[StepRecord, b
 def pick_count(record: CaseRecord, case: Case) -> Score:
     """The number presented fits the request.
 
-    When the reader names no number, two to four books pass (``USUAL_PICK_COUNTS``); a number the reader names, or a
-    count the case sets other than 3 (``expect.picks.count``), is held exactly. The case's own message decides whether
-    a number was named (``names_a_count``). Before GH #418 every step was held to ``expect.picks.count``, else 3,
-    exactly; ``pick_count_steps`` keeps that rule's verdicts for the report.
+    A count the case sets (``expect.picks.count``) is held exactly. Without one, a number the reader's message names
+    is held (a range named allows each number in it: ``named_counts``), and when it names none, two to four books pass
+    (``USUAL_PICK_COUNTS``). Before GH #418 every step was held to ``expect.picks.count``, else 3, exactly;
+    ``pick_count_steps`` keeps that rule's verdicts for the report.
 
     Args:
         record: What the case did.

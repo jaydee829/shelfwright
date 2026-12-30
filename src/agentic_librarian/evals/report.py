@@ -40,11 +40,10 @@ from agentic_librarian.evals.evidence import EVIDENCE_SPAN
 from agentic_librarian.evals.ideas_report import ideas_markdown
 from agentic_librarian.evals.labels import Agreement, agreement_by_name
 from agentic_librarian.evals.records import CaseRecord
-from agentic_librarian.evals.rubrics import applies_to_case, found_for
+from agentic_librarian.evals.rubrics import Rubric, applies_to_case, judge_input
 from agentic_librarian.evals.scorers import (
     SCORER_FUNCTIONS,
     KindCounts,
-    _pair,
     cost_and_speed,
     kind_steps,
     pick_count,
@@ -1262,6 +1261,22 @@ def pick_count_lines(rule: PickCountRule, side: str | None = None) -> list[str]:
 
 # The rubric asked book by book whether a book fits what it was found for (GH #418).
 BOOK_FIT_RUBRIC = "books_fit_idea"
+# The linking rule the judge pass uses, applied here to count: a stand-in with the rubric's applies_to and needs, so
+# the report asks ``rubrics.judge_input`` itself which books were asked about and why the others were not.
+_BOOK_FIT_SHAPE = Rubric(
+    name=BOOK_FIT_RUBRIC,
+    version=1,
+    question="(counting only)",
+    instructions="(counting only)",
+    applies_to=["recommend"],
+    needs=["picks", "description", "found_for"],
+    sha256="0" * 64,
+)
+_NOT_ASKED_ROWS = (
+    ("earlier", "found by a search of an earlier step"),
+    ("no_search", "from no search at all (an agent asked directly, such as the Explorer)"),
+    ("no_elements", "from a search or idea that looked for no story element"),
+)
 
 
 @dataclass(frozen=True)
@@ -1270,20 +1285,26 @@ class BookFit:
 
     Attributes:
         presented: Books presented at recommend steps that ran (errored, not applicable and unrun steps left out).
-        not_linked: Of them, books no search of their step handed over: not applicable, never asked about.
-        not_judged: Books found for a search whose case has no counting verdict (not judged yet, an error, another
-            rubric version or judge model), or whose verdict does not name them.
+        at_judged_steps: Of them, books at steps with at least one book asked about.
+        not_applicable: Books never asked about, by why (``rubrics.NOT_ASKED`` keys).
+        not_judged: Books asked about whose case has no counting verdict (not judged yet, an error, another rubric
+            version or judge model), or whose verdict does not name them.
         yes: Books judged to fit.
         no: Books judged not to fit.
         cannot_tell: Books the judge could not tell; never counted as fitting.
+        by_elements: Books asked about, by how many story elements they were looked for with (1, 2, 3 for 3 or more).
+        per_case: Per case id, one share of books that fit per repeat with a judged book, for a paired comparison.
     """
 
     presented: int = 0
-    not_linked: int = 0
+    at_judged_steps: int = 0
+    not_applicable: Mapping[str, int] = field(default_factory=dict)
     not_judged: int = 0
     yes: int = 0
     no: int = 0
     cannot_tell: int = 0
+    by_elements: Mapping[int, int] = field(default_factory=dict)
+    per_case: Mapping[str, tuple[float, ...]] = field(default_factory=dict)
 
     @property
     def judged(self) -> int:
@@ -1295,13 +1316,19 @@ class BookFit:
         """Of the books judged, the share that fit; cannot tell counts as not fitting. None when none was judged."""
         return self.yes / self.judged if self.judged else None
 
+    @property
+    def share_of_all(self) -> float | None:
+        """Of every book at the steps asked about, the share judged to fit: books not asked about, not judged or
+        cannot tell all count as not fitting."""
+        return self.yes / self.at_judged_steps if self.at_judged_steps else None
+
 
 def book_fit(repeats: Sequence[RepeatResult]) -> BookFit:
     """Count the books of every recommend step by the judge's verdict on each, as the stored verdicts hold them.
 
-    Which books were asked about is read from the records by the judge's own rule (``rubrics.found_for``); what the
-    judge said, from the counting verdicts' ``books`` (``CaseResult.judge_books``). Nothing is judged here. A record
-    whose steps do not match its case is skipped, as its scorers report it.
+    Which books were asked about, and why the others were not, is read from the records by the judge pass's own rule
+    (``rubrics.judge_input``); what the judge said, from the counting verdicts' ``books`` (``CaseResult.judge_books``).
+    Nothing is judged here. A record that does not match its case is skipped, as its scorers report it.
 
     Args:
         repeats: The runs read.
@@ -1310,37 +1337,83 @@ def book_fit(repeats: Sequence[RepeatResult]) -> BookFit:
         The counts.
     """
     name = FEEDBACK_PREFIX + BOOK_FIT_RUBRIC
-    presented = not_linked = not_judged = yes = no = cannot_tell = 0
+    presented = at_judged = not_judged = yes = no = cannot_tell = 0
+    not_applicable: Counter[str] = Counter()
+    by_elements: Counter[int] = Counter()
+    per_case: dict[str, list[float]] = defaultdict(list)
     for repeat in repeats:
         for result in repeat.cases:
             if result.record is None:
                 continue
-            verdicts = result.judge_books.get(name)
             try:
-                paired = list(zip(_pair(result.record, result.case), result.case.steps, strict=True))
+                data = judge_input(result.record, result.case, _BOOK_FIT_SHAPE, {}, "send")
             except EvalInputError:
                 continue
-            for number, (recorded, scripted) in enumerate(paired, start=1):
-                expect = scripted.expect
-                if expect is None or expect.move != "recommend" or recorded is None:
-                    continue
-                if recorded.error is not None or not recorded.applicable:
-                    continue
-                linked = found_for(recorded)
-                for position, pick in enumerate(recorded.picks, start=1):
-                    presented += 1
-                    if pick.work_id not in linked:
-                        not_linked += 1
+            if data is None:
+                continue
+            verdicts = result.judge_books.get(name)
+            fit = judged = 0
+            for step in data.steps:
+                applicable = [pick for pick in step.picks if pick.found_for is not None]
+                presented += len(applicable)
+                at_judged += len(applicable) if step.judged else 0
+                for pick in applicable:
+                    if pick.book_id is None:
+                        not_applicable[pick.not_asked or "no_search"] += 1
                         continue
-                    book = f"{number}.{position}"
-                    if verdicts is None or book not in verdicts:
+                    by_elements[min(3, max(len(target.tropes) for target in pick.found_for or ()))] += 1
+                    if verdicts is None or pick.book_id not in verdicts:
                         not_judged += 1
                         continue
-                    value = verdicts[book]
+                    value = verdicts[pick.book_id]
                     yes += value is True
                     no += value is False
                     cannot_tell += value is None
-    return BookFit(presented, not_linked, not_judged, yes, no, cannot_tell)
+                    judged += 1
+                    fit += value is True
+            if judged:
+                per_case[result.case.id].append(fit / judged)
+    return BookFit(
+        presented=presented,
+        at_judged_steps=at_judged,
+        not_applicable=dict(not_applicable),
+        not_judged=not_judged,
+        yes=yes,
+        no=no,
+        cannot_tell=cannot_tell,
+        by_elements=dict(by_elements),
+        per_case={case_id: tuple(values) for case_id, values in sorted(per_case.items())},
+    )
+
+
+def book_fit_rows(fit: BookFit) -> list[tuple[str, str]]:
+    """The figure's rows, each a label and its value with counts: what ``report`` lists and ``compare`` tabulates."""
+    rows = [
+        ("Books judged fit (fit / judged)", f"{fit.yes} of {fit.judged} ({_percent(fit.share)})"),
+        (
+            "Books judged fit, of all books at the steps asked about (not asked, not judged and cannot tell count as"
+            " not fitting)",
+            f"{fit.yes} of {fit.at_judged_steps} ({_percent(fit.share_of_all)})",
+        ),
+        ("Judged not to fit", str(fit.no)),
+        ("Could not be told (counted as not fitting)", str(fit.cannot_tell)),
+        ("Not judged yet (no counting verdict, or it errored)", str(fit.not_judged)),
+    ]
+    rows += [(f"Not applicable: {words}", str(fit.not_applicable.get(key, 0))) for key, words in _NOT_ASKED_ROWS]
+    rows += [
+        (f"Books asked about, looked for with {label}", str(fit.by_elements.get(count, 0)))
+        for count, label in ((1, "1 story element"), (2, "2 story elements"), (3, "3 or more story elements"))
+    ]
+    rows.append(("Books presented at recommend steps", str(fit.presented)))
+    return rows
+
+
+# What a share at these counts can and cannot say; compare reads the gap itself by a paired bootstrap over cases.
+BOOK_FIT_NOISE = (
+    "A share of books is not a pass rate of cases: the books of one case are not independent (one search found them),"
+    " so its noise is that of the cases. `compare` reads the gap between two sides by a paired bootstrap over cases of"
+    " each case's share; with about 20 cases a gap of 10 points is often within noise."
+)
 
 
 def book_fit_lines(fit: BookFit, side: str | None = None) -> list[str]:
@@ -1352,16 +1425,18 @@ def book_fit_lines(fit: BookFit, side: str | None = None) -> list[str]:
     if not fit.judged:
         return []
     where = f", the {side} side" if side else ""
-    return [
+    lines = [
         "",
-        f"Books fit what they were found for (judge `{BOOK_FIT_RUBRIC}`, book by book){where}: {fit.yes} of"
-        f" {fit.judged} books judged fit ({_percent(fit.share)}); {fit.no} did not, {fit.cannot_tell} could not be told"
-        f" (counted as not fitting). Of {fit.presented} books presented at recommend steps, {fit.not_linked} came from"
-        " no search of their step (not applicable: never asked about) and"
-        f" {fit.not_judged} were not judged (their case has no counting verdict yet, or it errored). The table's"
+        f"Books fit what they were found for (judge `{BOOK_FIT_RUBRIC}`, book by book){where}. The table's"
         f" `{FEEDBACK_PREFIX}{BOOK_FIT_RUBRIC}` row is per case: a case passes only when every book asked about in it"
-        " fits.",
+        " fits. The owner's labels check one marked book of a case each.",
+        "",
+        "| Books | Count |",
+        "|---|---|",
     ]
+    lines += [f"| {label} | {value} |" for label, value in book_fit_rows(fit)]
+    lines += ["", BOOK_FIT_NOISE]
+    return lines
 
 
 def to_markdown(summary: RunSummary) -> str:

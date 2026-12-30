@@ -509,7 +509,11 @@ _RECORDED = {
 
 def test_readers_left_with_fewer_books_read_worse_in_the_comparison() -> None:
     """The review of PR #362: with every later volume refused and nothing put in its place, the three open
-    requests fall from 24 books to 11 of 27, and `pick_count` reads "within noise"."""
+    requests fall from 24 books to 11 of 27, and `pick_count` reads "within noise": a case already one short of its
+    count fails it either way, so only `wanted_count_share` sees readers left with fewer books.
+
+    It holds under GH #418's rule too, because these cases set `count = 3`, which is the case author's word and held
+    exactly; two to four pass only where neither the case nor the reader names a number."""
     from agentic_librarian.evals.compare import DIRECTIONS, _reading, paired_difference
 
     def values(name: str, refused: bool) -> dict[str, list[float]]:

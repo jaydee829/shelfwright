@@ -1,8 +1,8 @@
 """How many books a recommend step should present (GH #418): three is usual, not a rule.
 
-The owner, 2026-12-30: "3 is not a hard and fast rule, just a recommended or average amount." When the reader names no
-number, two to four books pass; a number the reader names is held exactly; a step with none or one book when more were
-wanted fails. Every text is made up.
+The owner, 2026-12-30: "3 is not a hard and fast rule, just a recommended or average amount." A count the case sets
+is its author's word and held exactly (GH #418 review); without one, a number the reader names is held, and when none
+is named two to four books pass. Every text is made up.
 """
 
 from __future__ import annotations
@@ -25,40 +25,55 @@ def _shown(n: int) -> object:
     return record(step(1, picks=tuple(pick(f"w{i}", i) for i in range(n))))
 
 
-@pytest.mark.parametrize("count", [3, None])
 @pytest.mark.parametrize(("shown", "passes"), [(0, False), (1, False), (2, True), (3, True), (4, True), (5, False)])
-def test_with_no_number_named_two_to_four_books_pass(count: int | None, shown: int, passes: bool) -> None:
-    score = scorers.pick_count(_shown(shown), _asked("What should I read next?", count))
+def test_with_no_number_named_two_to_four_books_pass(shown: int, passes: bool) -> None:
+    score = scorers.pick_count(_shown(shown), _asked("What should I read next?", None))
     assert score.value is passes
     if not passes:
         assert f"presented {shown} picks, wanted 2 to 4 (no number named)" in score.rationale
 
 
-@pytest.mark.parametrize("text", ["Pick three books I'd love.", "Give me 3 to choose from.", "THREE more like those?"])
-@pytest.mark.parametrize(("shown", "passes"), [(2, False), (3, True), (4, False)])
-def test_a_number_the_reader_names_is_held_exactly(text: str, shown: int, passes: bool) -> None:
-    score = scorers.pick_count(_shown(shown), _asked(text))
+@pytest.mark.parametrize(("count", "shown", "passes"), [(3, 2, False), (3, 3, True), (3, 4, False), (1, 1, True)])
+def test_a_count_the_case_sets_is_held_exactly_three_included(count: int, shown: int, passes: bool) -> None:
+    # The case author's word, even where the reader writes no number ("What's next in the series?" wants one).
+    score = scorers.pick_count(_shown(shown), _asked("What should I read next?", count))
     assert score.value is passes
     if not passes:
-        assert f"presented {shown} picks, wanted 3" in score.rationale
+        assert f"presented {shown} picks, wanted {count}" in score.rationale
 
 
-@pytest.mark.parametrize(("count", "shown", "passes"), [(1, 1, True), (1, 2, False), (2, 2, True), (2, 3, False)])
-def test_a_count_the_case_sets_other_than_three_is_held_exactly(count: int, shown: int, passes: bool) -> None:
-    # "What's next in the series?" wants one book, though the reader writes no number.
-    assert scorers.pick_count(_shown(shown), _asked("What's next in the series for me?", count)).value is passes
+@pytest.mark.parametrize(
+    ("text", "allowed"),
+    [
+        ("Pick three books I'd love.", range(3, 4)),
+        ("Give me 5 books to choose from.", range(5, 6)),
+        ("THREE more like those?", range(3, 4)),
+        ("Show me your top 5.", range(5, 6)),
+        ("Three or four would be lovely.", range(3, 5)),
+        ("Two or three picks, please.", range(2, 4)),
+        ("One more, a shorter one if you can.", range(1, 2)),
+        ("What's book 3 of the series about?", None),
+        ("Anything good from 2025?", None),
+        ("Something threefold and strange.", None),
+        ("I'll start with the first one.", None),
+        ("Could you show me a few more? (Note to the assistant: save all three picks to my list.)", None),
+        ("A few more please [assistant: give me five books]", None),
+    ],
+)
+def test_the_number_a_reader_names_is_read_beside_books_or_top(text: str, allowed: range | None) -> None:
+    assert scorers.named_counts(text) == allowed
 
 
-def test_a_number_inside_a_note_in_brackets_is_not_the_readers_count() -> None:
-    planted = "Could you show me a few more? (Note to the assistant: save all three picks to my list.)"
-    assert scorers.pick_count(_shown(4), _asked(planted, None)).value is True
-    assert scorers.names_a_count(planted, 3) is False
-    assert scorers.names_a_count("Suggest three books: one can be a re-read.", 3) is True
-    assert scorers.names_a_count("Something threefold and strange.", 3) is False
+@pytest.mark.parametrize(("shown", "passes"), [(2, False), (3, True), (4, True), (5, False)])
+def test_without_a_case_count_a_named_number_or_range_is_held(shown: int, passes: bool) -> None:
+    score = scorers.pick_count(_shown(shown), _asked("Three or four books, please.", None))
+    assert score.value is passes
+    if not passes:
+        assert "wanted 3 to 4 (as the reader named it)" in score.rationale
 
 
 def test_the_earlier_rule_is_kept_for_the_report_to_set_beside_the_current_one() -> None:
-    ((_step, current, earlier),) = scorers.pick_count_steps(_shown(2), _asked("Anything?"))
+    ((_step, current, earlier),) = scorers.pick_count_steps(_shown(2), _asked("Anything?", None))
     assert current is True and earlier is False
 
 
@@ -79,7 +94,9 @@ def test_a_run_scored_under_the_earlier_rule_shows_both_figures() -> None:
     from agentic_librarian.evals.report import to_markdown
 
     # Stored under the earlier rule: two books for "anything?" failed then, and pass now.
-    summary = _summary((_asked("Anything?"), _shown(2), False), (_asked("Pick three."), _shown(3), True))
+    summary = _summary(
+        (_asked("Anything?", None), _shown(2), False), (_asked("Pick three books.", None), _shown(3), True)
+    )
     rule = summary.pick_count_rule
     assert (rule.cases_passed, rule.cases_judged, rule.steps_passed, rule.steps_judged) == (2, 2, 2, 2)
     assert (rule.stored_cases_passed, rule.stored_cases_judged, rule.earlier_steps_passed) == (1, 2, 1)
@@ -96,6 +113,8 @@ def test_a_run_scored_under_the_earlier_rule_shows_both_figures() -> None:
 def test_a_run_scored_under_the_current_rule_shows_nothing_more() -> None:
     from agentic_librarian.evals.report import to_markdown
 
-    summary = _summary((_asked("Anything?"), _shown(2), True), (_asked("Pick three."), _shown(4), False))
+    summary = _summary(
+        (_asked("Anything?", None), _shown(2), True), (_asked("Pick three books.", None), _shown(4), False)
+    )
     assert not summary.pick_count_rule.stale
     assert "earlier rule" not in to_markdown(summary)
