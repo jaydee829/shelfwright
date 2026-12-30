@@ -39,7 +39,7 @@ from typing import Any, Generic, Literal, TypeVar
 from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.core import background
-from agentic_librarian.core.llm_json import json_payload
+from agentic_librarian.core.llm_json import decode_stray_escapes_in, json_payload
 
 logger = logging.getLogger(__name__)
 
@@ -142,8 +142,11 @@ def read_answer(text: str | None, request: HelperRequest[T]) -> HelperAnswer[T]:
     if not text or not text.strip():
         return HelperAnswer(problem="wrong_format", detail="empty")
     try:
-        return HelperAnswer(data=request.answer.model_validate_json(json_payload(text)))
+        data = request.answer.model_validate_json(json_payload(text))
     except ValidationError as error:
         # The kinds alone: the message quotes the answer.
         kinds = sorted({found["type"] for found in error.errors(include_url=False, include_input=False)})
         return HelperAnswer(problem="wrong_format", detail=", ".join(kinds))
+    # Every text field: a name a model escaped twice ("Dj\u00e8l") would otherwise reach the
+    # look-up as the six characters and be refused by the sources (eval 2026-12-28).
+    return HelperAnswer(data=decode_stray_escapes_in(data))

@@ -298,6 +298,24 @@ def aliased_spellings(session: Session, *, reviewed: bool = True) -> list[tuple[
     return [(name, target_name) for name, target_name in session.execute(statement)]
 
 
+def removed_trope_ids(session: Session) -> set[UUID]:
+    """Tropes that are rejected with no alias: their links are kept, unread, so that re-approving the trope
+    brings them back (`decide` accept). The fallback prune must not delete them (GH #377). An aliased trope
+    has no links left (they moved to its target); an approved one, decided or not, is the prune's to prune."""
+    statement = select(Trope.id).where(Trope.status == REJECTED, Trope.alias_to.is_(None))
+    return set(session.execute(statement).scalars())
+
+
+def owner_removed_names(session: Session) -> list[str]:
+    """The names of tropes the owner removed without an alias (rejected, decided by the owner)."""
+    statement = (
+        select(Trope.name)
+        .where(Trope.status == REJECTED, Trope.alias_to.is_(None), Trope.decided_by == OWNER)
+        .order_by(Trope.name)
+    )
+    return list(session.execute(statement).scalars())
+
+
 def catalog_genre_mood_names(session: Session) -> frozenset[str]:
     """Every genre and mood any work carries, lower case (they are stored cleaned)."""
     names: set[str] = set()

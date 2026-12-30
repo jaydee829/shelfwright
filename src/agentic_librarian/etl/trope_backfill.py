@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 from agentic_librarian.db.models import Trope, Work, WorkTrope
 from agentic_librarian.etl.tag_cleaning import _normalize, clean_trope_name
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
-from agentic_librarian.trope_vocab.service import cleanup_held_trope_ids
+from agentic_librarian.trope_vocab.service import cleanup_held_trope_ids, removed_trope_ids
 
 logger = logging.getLogger(__name__)
 
@@ -200,7 +200,14 @@ def plan_fallback_prune(session: Session) -> list[FallbackPrune]:
     The justification column is deliberately NOT used: it is unreliable — many real scout tropes have
     NULL justification (semantic-collapse "attractor" tropes shared across books), so it conflates
     real tropes with fallbacks. We match by name/genre membership instead, via the shared
-    is_fallback_trope_name predicate (GH #111). Read-only."""
+    is_fallback_trope_name predicate (GH #111). Read-only.
+
+    The link of a trope that is rejected with no alias (`removed_trope_ids`) is never pruned: a
+    removed trope keeps its links so that re-approving it brings them back (GH #377). Only those:
+    an approved trope with a decision row (the discriminator accepts genre-named proposals) is
+    pruned as before; the decisions log protects trope ROWS from deletion, not their links. A
+    removed trope still counts as the work's own trope where the predicate says it is one."""
+    held = removed_trope_ids(session)
     rows = (
         session.query(WorkTrope.work_id, WorkTrope.trope_id, Trope.name, Work.title, Work.genres, Work.moods)
         .join(Trope, Trope.id == WorkTrope.trope_id)
@@ -218,7 +225,8 @@ def plan_fallback_prune(session: Session) -> list[FallbackPrune]:
         for trope_id, name in w["links"]:
             verdict = is_fallback_trope_name(name, w["genres"], w["moods"])
             if verdict is True:  # the trope is (a clean of) one of this work's genres/moods
-                fallback.append((trope_id, name))
+                if trope_id not in held:
+                    fallback.append((trope_id, name))
             elif verdict is False:  # cleans to something outside genres/moods -> a genuine narrative trope
                 real += 1
             # else: verdict is None (junk) -> leave it; the --tropes pass deletes junk-named tropes
