@@ -10947,6 +10947,65 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
   --prices <file>` takes any file, so an operator's file that priced Claude ids would pass. Slice 5 closes it by
   checking every model the run will call against whatever file is given.
 
+**Step 5 (PR stacked on #425, 2026-12-30): thinking and prompt caching on the Claude route.**
+- Read for it (2026-12-30): the API's thinking, thinking-troubleshooting, prompt-caching and model migration pages
+  (Context7 `/websites/platform_claude_en`), and google-adk 2.17.1's `models/anthropic_llm.py`
+  (`_build_anthropic_thinking_param`, `content_block_to_part`, `_empty_response_error`, `_apply_cache_breakpoints`)
+  and `agents/context_cache_config.py`.
+- **What the docs say, against the earlier notes.** On Claude 5.x models a request with no `thinking` field THINKS
+  (the offline proof's "Claude's default: off" was wrong, and is corrected). The thinking text comes back empty by
+  default on 5.x (`display: "omitted"`); every block must still go back unchanged within a tool loop, and may be
+  left out across turns. ADK can send `disabled` (budget 0), nothing, adaptive WITH the text (`display: "summarized"`,
+  any negative budget) or a manual budget; it cannot send Sonnet 5.5's `between_tools` or adaptive without the text.
+- **The models the route accepts, and nothing else** (`claude_chat.ACCEPTED_MODELS`; any other id is refused by name
+  when the turn opens):
+
+  | Model id | Thinking with no field | On the route by default | With `CLAUDE_THINKING=on` |
+  |---|---|---|---|
+  | `claude-haiku-5-5` | on | `disabled` sent: no thinking | no field: adaptive, text omitted |
+  | `claude-opus-5` | on | `disabled` sent: no thinking | no field: adaptive, text omitted |
+  | `claude-sonnet-5` | on | `disabled` sent: no thinking | no field: adaptive, text omitted |
+  | `claude-sonnet-5-5` | on | no field: thinks, text omitted (ADK cannot send `between_tools`) | the same |
+  | `claude-opus-5-5` | always | no field: thinks, text omitted | the same |
+
+  Refused: Fable and Mythos (always think, the dearest), the 4.x models and any id not listed.
+- **The default model is a named setting**: `CLAUDE_DEFAULT_MODEL`, unset `claude-haiku-5-5` (`DEFAULT_MODEL`), for
+  every agent whose own setting is unset (`LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`,
+  `CLAUDE_EXPLORER_MODEL`). An agent setting that names a Gemini model is refused, never replaced. So nobody gets a
+  thinking model by leaving a setting unset. `services.create_agent_mesh`'s factory now takes the agent's role, so the
+  provider picks each agent's model (the Gemini default still reads `model_for`).
+- **Output budget and cost.** Thinking is billed as output and shares `max_tokens` with the answer. Adaptive thinking
+  has no budget of its own; effort (not set by the route, the model's default) steers it. The floor is 8,192 where
+  no agent's model may think and 16,384 where one may; a floor, not a split. The Explorer's helper call keeps its own
+  limit (8,192) and adaptive thinking, so its answer can be cut off by thinking (`cut_off`, carried on from).
+- **Thinking kept out**: thought parts are left out of the reply (`LibrarianConversation.asend`; Gemini returns none
+  without `include_thoughts`, which nothing sets). A whole-turn marker sweep finds thinking in no stream frame, stored
+  message, usage row, production-level span or log; an eval trace that captures message content does carry it
+  (shown as the control). An agent set to ask for the text is refused.
+- **Prompt caching**: on unless `CLAUDE_PROMPT_CACHE=off`. The Claude route's app gets ADK's `ContextCacheConfig()`
+  (1,800 s, so the five-minute cache); ADK marks the last tool, the system instruction and the end of the
+  conversation, and hands the config to the agents it runs as tools. Tools and system are the same bytes for two
+  readers on two dates (the date, the app note and the brief are in the messages); each later call of a turn repeats
+  the earlier one. Usage rows keep counting every input token in the one input column; the cache counts on their own
+  are step 6.
+
+**Residuals of step 5:**
+- The sweep proves our code keeps thinking out; it cannot prove what the real API returns per model (whether the
+  text is empty, whether `disabled` is accepted at the default effort). The paid smoke turn checks both.
+- Sonnet 5.5 and Opus 5.5 think on every call on this route; their output tokens include it.
+- The floor does not stop thinking from taking most of the limit; a turn cut off inside thinking replies
+  "(no response)", as Gemini does with no text.
+- A cache write costs a quarter more than input: a turn whose prefix is under 512 tokens, or that is never repeated
+  within five minutes, pays writes it never reads. Whether caching pays is a cost decision per model, checked after
+  the smoke turn against the console.
+- The 20-block lookback: a call that adds more than twenty blocks (nine or more tool calls at once) writes its
+  conversation cache again; tools and system stay cached.
+- The thinking-text refusal reads each agent's `generate_content_config` and its planner (a planner's own
+  `ThinkingConfig` is refused too, review of #426); any other way ADK might set thinking is not checked.
+- ADK's `_OutputSchemaTool` forces tool use for an agent with an output schema and NO tools, which Sonnet 5.5 and Opus
+  5.5 refuse on every request with thinking on. No agent has that shape today (every one with a schema has tools).
+- The Explorer's helper follows `CLAUDE_PROMPT_CACHE` (Codex on #426): off, its instructions are not marked either.
+
 ### ADR-140: The third mark is decided by a judge question asked book by book, of what each book was found for; `pick_count` passes two to four books when no number is named (GH #418, 2026-12-30)
 
 **Context:**

@@ -504,7 +504,7 @@ def test_the_backend_serves_only_the_claude_route(built: Built) -> None:
 
 
 def test_a_model_that_is_not_claudes_is_refused_before_anything_is_built(built: Built, monkeypatch) -> None:
-    monkeypatch.delenv("CRITIC_MODEL")  # the Gemini default would be sent to Claude
+    monkeypatch.setenv("CRITIC_MODEL", "gemini-3.1-flash-lite")  # never sent to Claude, nor replaced by a default
 
     with pytest.raises(ValueError, match="critic"):
         asyncio.run(_backend(lambda r: None).open(_request()))

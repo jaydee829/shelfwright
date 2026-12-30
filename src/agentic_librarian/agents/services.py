@@ -158,12 +158,16 @@ def _gemini(model_name: str) -> Gemini:
 
 
 ModelFactory = Callable[[str], BaseLlm]
-"""Builds an agent's model from its model id: `_gemini` unless the mesh is given another provider's (GH #190)."""
+"""Builds an agent's model from its role (``"librarian"``, ``"analyst"``, ``"critic"``): another provider's, which
+chooses each role's model itself (GH #190). Without one the mesh is Gemini, on `model_for`'s ids."""
 
 
-def _model(model_factory: ModelFactory | None, model_name: str) -> BaseLlm:
-    """The agent's model: from the given factory, else from `_gemini`, looked up when called so tests can patch it."""
-    return (model_factory or _gemini)(model_name)
+def _model(model_factory: ModelFactory | None, role: Literal["librarian", "analyst", "critic"]) -> BaseLlm:
+    """The agent's model: from the given factory, else `_gemini(model_for(role))`, looked up when called so tests can
+    patch it."""
+    if model_factory is not None:
+        return model_factory(role)
+    return _gemini(model_for(role))
 
 
 def _interactions_gemini(model_name: str) -> Gemini:
@@ -187,7 +191,7 @@ class AnalystAgent(LlmAgent):
     With ``CHAT_GENRE_SEARCH`` on as well (GH #334, ADR-112) the profile rates its genres, and
     the Analyst also names the genres to look for, from the catalog's list.
 
-    ``model_factory`` builds its model from its model id; None is Gemini (`_gemini`).
+    ``model_factory`` builds its model from its role; None is Gemini (`_gemini`).
     """
 
     def __init__(self, model_factory: ModelFactory | None = None):
@@ -200,7 +204,7 @@ class AnalystAgent(LlmAgent):
         else:
             taste_tool = FunctionTool(make_async_tool(get_user_trope_preferences))
         super().__init__(
-            model=_model(model_factory, model_for("analyst")),
+            model=_model(model_factory, "analyst"),
             name="Analyst",
             description="Specializes in extracting structured book attributes and analyzing user taste.",
             instruction=style_tags.analyst_instruction(
@@ -256,7 +260,7 @@ class CriticAgent(LlmAgent):
 
     With ``CHAT_GENRE_SEARCH`` on (GH #334) both of its search tools take genres. With
     ``CHAT_AGENT_BRIEF`` on (GH #182) both also leave out what the Librarian's searches of the turn
-    left out. ``model_factory`` builds its model from its model id; None is Gemini (`_gemini`)."""
+    left out. ``model_factory`` builds its model from its role; None is Gemini (`_gemini`)."""
 
     def __init__(
         self,
@@ -279,7 +283,7 @@ class CriticAgent(LlmAgent):
         if output_schema is not None:
             instruction += prompts.CRITIC_VERDICT_INSTRUCTION
         super().__init__(
-            model=_model(model_factory, model_for("critic")),
+            model=_model(model_factory, "critic"),
             name="Critic",
             description="Ranks book candidates using vector similarity and ensures no duplicates in history.",
             instruction=instruction,
@@ -375,7 +379,8 @@ class LibrarianAgent(LlmAgent):
     step of that tool. Whatever the switches, what the Explorer is asked carries today's date.
 
     ``explorer`` is the Explorer agent, held as an AgentTool, or on a provider whose models cannot run ADK's Explorer
-    a ready tool named ``Explorer`` with the agent's one argument (``agents/claude_explorer.py``, GH #190). ``model_factory`` builds the Librarian's model from its model id; None is Gemini (`_gemini`),
+    a ready tool named ``Explorer`` with the agent's one argument (``agents/claude_explorer.py``, GH #190).
+    ``model_factory`` builds the Librarian's model from its role; None is Gemini (`_gemini`),
     or Gemini's Interactions API with that switch on."""
 
     def __init__(self, analyst, explorer, critic, *, model_factory: ModelFactory | None = None):
@@ -408,7 +413,7 @@ class LibrarianAgent(LlmAgent):
         else:
             finding_tools = [AgentTool(analyst), _helper_tool(explorer), AgentTool(critic), candidates_tool]
         if model_factory is not None:
-            model = model_factory(model_for("librarian"))
+            model = model_factory("librarian")
         elif librarian_uses_interactions_api():
             model = _interactions_gemini(model_for("librarian"))
         else:
@@ -450,7 +455,7 @@ def create_agent_mesh(model_factory: ModelFactory | None = None, explorer: BaseT
     """Initializes and connects the agents using the AgentTool delegation pattern.
 
     Args:
-        model_factory: Builds every agent's model from its model id. None, which is what the web chat runs, is
+        model_factory: Builds every agent's model from its role. None, which is what the web chat runs, is
             Gemini, exactly as before; another provider's (GH #190) runs the whole mesh on it.
         explorer: The Explorer as a ready tool named ``Explorer``, in place of ADK's Explorer agent, whose built-in
             Google search only Gemini can run (`agents/claude_explorer.py`). None builds the agent.
