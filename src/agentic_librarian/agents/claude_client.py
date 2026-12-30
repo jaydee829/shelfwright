@@ -97,6 +97,25 @@ _ALLOWED_HEADERS = frozenset(
 # `is_closed` the turn's; ADK 2.17.1 reads the two header maps with getattr to learn the API version
 # (`models/anthropic_llm.py`, `_extract_anthropic_version_header`), and is given them without the credential.
 OPEN_ATTRIBUTES = frozenset({"messages", "close", "is_closed", "default_headers", "_custom_headers"})
+# The special names Python itself reads on an instance: `isinstance` (`__class__`), printing and comparing, `async with`,
+# and the copy module and pickle, which this class answers by raising. `__dict__` and `__getstate__` stay shut: they
+# would hand out the pinned client behind the facade.
+_OPEN_DUNDERS = frozenset(
+    {
+        "__class__",
+        "__repr__",
+        "__str__",
+        "__eq__",
+        "__ne__",
+        "__hash__",
+        "__aenter__",
+        "__aexit__",
+        "__copy__",
+        "__deepcopy__",
+        "__reduce_ex__",
+        "__reduce__",
+    }
+)
 # Per-request options that would get past the pin (headers, query), add to the body, or replace the deadline.
 # ADK 2.17.1 sends `extra_body` only with sampling settings, which it drops for this API version, and none of the rest.
 _REFUSED_OPTIONS = frozenset({"extra_headers", "extra_query", "extra_body", "timeout"})
@@ -364,10 +383,14 @@ def _facade_class() -> type[anthropic.AsyncAnthropic]:
     import anthropic  # noqa: PLC0415
 
     class GuardedAsyncAnthropic(anthropic.AsyncAnthropic):
-        """See `_facade`. Dunder names resolve as usual (on this class); every other name not open raises."""
+        """See `_facade`. Every name raises unless it is in `OPEN_ATTRIBUTES` or `_OPEN_DUNDERS`.
+
+        A guard against careless use, not against code set on reaching the key: `object.__getattribute__` still
+        reads the pinned client. ADK is trusted code.
+        """
 
         def __getattribute__(self, name: str) -> Any:
-            if name in OPEN_ATTRIBUTES or (name.startswith("__") and name.endswith("__")):
+            if name in OPEN_ATTRIBUTES or name in _OPEN_DUNDERS:
                 return object.__getattribute__(self, name)
             raise TypeError(f"{name} is shut on the pinned Claude client: only {sorted(OPEN_ATTRIBUTES)} are open")
 
