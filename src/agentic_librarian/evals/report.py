@@ -444,17 +444,34 @@ def judge_coverage(results: Iterable[CaseResult]) -> dict[str, tuple[int, int]]:
     return {name: (judged, applicable) for name, (judged, applicable) in sorted(found.items())}
 
 
+# A measure that is a mean over model calls, not message steps: its whole-run figure is total over total calls
+# (Codex on #431: weighted by steps, the paid smoke run read 4,442 cache-write tokens a call for a true 2,680).
+_CALL_WEIGHTED_MEASURES = frozenset({"cache_write_tokens_per_model_call"})
+
+
 def _measures(records: Iterable[CaseRecord], prices: Prices) -> dict[str, float]:
     sums: dict[str, float] = defaultdict(float)
+    calls_behind: dict[str, float] = defaultdict(float)
     for record in records:
         measures = cost_and_speed(record, prices)
         steps = measures.get("message_steps", 0.0)
+        calls = measures.get("model_calls_per_step", 0.0) * steps
         for key, value in measures.items():
-            sums[key] += value if key in _TOTAL_MEASURES else value * steps
+            if key in _CALL_WEIGHTED_MEASURES:
+                sums[key] += value * calls
+                calls_behind[key] += calls
+            else:
+                sums[key] += value if key in _TOTAL_MEASURES else value * steps
     steps = sums.get("message_steps", 0.0)
     if not steps:
         return {}
-    return {key: value if key in _TOTAL_MEASURES else value / steps for key, value in sums.items()}
+
+    def whole(key: str, value: float) -> float:
+        if key in _CALL_WEIGHTED_MEASURES:
+            return value / calls_behind[key] if calls_behind[key] else 0.0
+        return value if key in _TOTAL_MEASURES else value / steps
+
+    return {key: whole(key, value) for key, value in sums.items()}
 
 
 def _case_count_warnings(repeats: Sequence[RepeatResult]) -> tuple[str, ...]:
