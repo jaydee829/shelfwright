@@ -45,16 +45,23 @@ def record_llm_call(
     ``input_tokens`` is every input token; the cache counts say how many of them were read from or written to the
     prompt cache, and ``web_search_requests`` how many searches the call ran. Each is set only when given; the model
     maps them with ``FetchedValue`` and no eager defaults, so a row without them (every Gemini row) is written by an
-    INSERT that names none of them, and works on the schema before migration d7e8f9a0b1c2."""
-    counts = {
-        name: int(value)
-        for name, value in (
-            ("cache_read_input_tokens", cache_read_input_tokens),
-            ("cache_creation_input_tokens", cache_creation_input_tokens),
-            ("web_search_requests", web_search_requests),
-        )
-        if value is not None
-    }
+    INSERT that names none of them, and works on the schema before migration d7e8f9a0b1c2.
+
+    A count that is not a whole number is logged by name and left out (NULL: not reported, which the eval prices at
+    the dearest input rate); the row is still written with the rest."""
+    counts: dict[str, int] = {}
+    for name, value in (
+        ("cache_read_input_tokens", cache_read_input_tokens),
+        ("cache_creation_input_tokens", cache_creation_input_tokens),
+        ("web_search_requests", web_search_requests),
+    ):
+        if value is None:
+            continue
+        try:
+            counts[name] = int(value)
+        except (TypeError, ValueError):
+            # The name only: the value came from a provider's response.
+            logger.warning("usage metering: %s is not a whole number; the row is written without it", name)
     try:
         user_id = get_required_user_id()
         with db_manager.get_session() as session:
