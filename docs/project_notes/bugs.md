@@ -229,6 +229,11 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   Residuals: a refusal carried from the wishes and put in doubt is let go in the next search unless the Librarian
   passes it on, as the Analyst's own avoid entries already were; a wish that only contains the word in another sense
   ("about a romance novelist") puts it in doubt, as for avoid. The odd spacing of a rewritten wish is not touched.
+  Not mended, the same on main (probed, review of PR #440): an entry among the wishes that refuses and then goes on
+  after a comma, "and" or "but" ("no war and romance", "no war, set in space") is no plain refusal; `read_request`
+  refuses only its first thing (war) and reads the rest as a possible wish, and `_settle` never lets that first thing
+  go, so with war taken back the war book is still left out. "No romance and war" is not affected: it never refused
+  war. Mending it means rewriting a mixed entry, which the issue did not ask for.
 - **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
 - **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
   fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good
