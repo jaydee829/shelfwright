@@ -411,18 +411,14 @@ def _handed_state(handed) -> TurnState | None:
 
 
 def _catalog_session(catalog: dict):
-    """`session.execute` over a catalog of {work_id: title}: the one-id title query and the many-id id query."""
+    """`session.execute` over a catalog of {work_id: title}, for a query of one work's title or id."""
 
     def execute(statement):
-        values = [
-            v for value in statement.compile().params.values() for v in (value if isinstance(value, list) else [value])
-        ]
+        (work_id,) = statement.compile().params.values()
         result = MagicMock()
-        if statement.selected_columns[0].key == "title":
-            (work_id,) = values
-            result.scalar_one_or_none.return_value = catalog.get(work_id)
-        else:
-            result.scalars.return_value = [work_id for work_id in values if work_id in catalog]
+        found = catalog.get(work_id)
+        key = statement.selected_columns[0].key
+        result.scalar_one_or_none.return_value = found if key == "title" or found is None else work_id
         return result
 
     return execute
@@ -1355,128 +1351,152 @@ def test_next_turn_position_without_a_turn_is_none():
 # --- an id mistyped for a book find_books handed over (GH #420) ---------------------------------
 #
 # The Librarian once sent "9a581f96-9e1a-41c1-9130-..." for Whiteout, handed over as
-# "9a581f96-9e1a-4d1c-9130-...": a slip in the id, with the right title beside it. The tool takes
-# the handed book's id when the title names exactly one book handed over in the turn.
+# "9a581f96-9e1a-4d1c-9130-...": a slip in the id, with the right title beside it. The pick is still
+# refused as unknown_work, and nothing is judged or written for it; only the message names the handed
+# book when the title names exactly one book handed over in the turn.
 
 _WHITEOUT = uuid4()
 _STRIKE = uuid4()
-_HANDED = [Given(_WHITEOUT, "Whiteout", ("Ken Follett",)), Given(_STRIKE, "Strike Me Down", ("Mindy Mejia",))]
-_CATALOG = {_WHITEOUT: "Whiteout", _STRIKE: "Strike Me Down"}
+_NOVEMBER = uuid4()
+_HANDED = [
+    Given(_WHITEOUT, "Whiteout", ("Ken Follett",)),
+    Given(_STRIKE, "Strike Me Down", ("Mindy Mejia",)),
+    Given(_NOVEMBER, "The November Man", ("Bill Granger",)),
+]
+_CATALOG = {_WHITEOUT: "Whiteout", _STRIKE: "Strike Me Down", _NOVEMBER: "The November Man"}
+_PLAIN = server._REFUSALS["unknown_work"]
 
 
-def _pick(work_id, title: str) -> dict:
-    return {"work_id": str(work_id), "title": title, "justification": "why"}
+def _pick(work_id, title: str, **extra) -> dict:
+    return {"work_id": str(work_id), "title": title, "justification": "why", **extra}
 
 
-def _item(work_id, title: str, **extra) -> dict:
-    return {**_presented_item(work_id), "title": title, **extra}
+def _item(work_id, title: str) -> dict:
+    return {**_presented_item(work_id), "title": title}
+
+
+def _hint(work_id, title: str, authors: str | None) -> str:
+    by = f" by {authors}" if authors else ""
+    return (
+        f"No catalog book has this id. find_books handed over '{title}'{by} as {work_id} in this turn: if that is the"
+        " book you mean, send it again with that id. Otherwise use 'enrich_and_persist_work' for a discovery first."
+    )
+
+
+def _nothing_judged_for_the_refused(mocks, presented: list) -> None:
+    """No hold was read and no pitch or dismissal touched for any book but those presented."""
+    for mock in (mocks.block_reason, mocks.record_pitch, mocks.dismissal_holds, mocks.clear_dismissal):
+        assert {c.kwargs["work_id"] for c in mock.call_args_list} <= set(presented)
 
 
 @pytest.mark.parametrize("given", ["Whiteout", "whiteout", "  WHITEOUT ", "Whiteout."])
-def test_an_unknown_id_with_the_title_of_one_handed_book_presents_that_book(given):
+def test_a_mistyped_id_with_the_title_of_one_handed_book_is_refused_and_named(given):
     mistyped = uuid4()
     out, mocks = _present(
-        [_pick(mistyped, given), _pick(_STRIKE, "Strike Me Down")], {}, catalog=_CATALOG, handed=_HANDED
+        [_pick(_NOVEMBER, "The November Man"), _pick(mistyped, given), _pick(_STRIKE, "Strike Me Down")],
+        {},
+        catalog=_CATALOG,
+        handed=_HANDED,
     )
 
     assert out == {
-        "presented": [
-            _item(_WHITEOUT, "Whiteout", work_id_sent=str(mistyped)),
-            _item(_STRIKE, "Strike Me Down"),
+        "presented": [_item(_NOVEMBER, "The November Man"), _item(_STRIKE, "Strike Me Down")],
+        "refused": [
+            {"work_id": str(mistyped), "reason": "unknown_work", "message": _hint(_WHITEOUT, "Whiteout", "Ken Follett")}
         ],
-        "refused": [],
     }
-    assert _recorded(mocks.record_pitch) == [(_WHITEOUT, 0), (_STRIKE, 1)]
-    # the handed book is held to every rule a book sent with its own id is
-    _session, _user, checked = mocks.latest.call_args.args
-    assert set(checked) == {_WHITEOUT, _STRIKE}
-    assert [c.kwargs["work_id"] for c in mocks.block_reason.call_args_list] == [_WHITEOUT, _STRIKE]
+    assert _recorded(mocks.record_pitch) == [(_NOVEMBER, 0), (_STRIKE, 1)]
+    _nothing_judged_for_the_refused(mocks, [_NOVEMBER, _STRIKE])
+    mocks.clear_dismissal.assert_not_called()
 
 
-def test_the_handed_book_taken_for_a_mistyped_id_is_still_refused_when_read_recently():
+def test_the_hint_names_every_author_and_leaves_them_out_when_none_are_known():
+    unknown = uuid4()
+    handed = [Given(_WHITEOUT, "Whiteout", ("Ken Follett", "A Second")), Given(_STRIKE, "Strike Me Down", ())]
+    out, _mocks = _present(
+        [_pick(unknown, "Whiteout"), _pick(unknown, "Strike Me Down")], {}, catalog=_CATALOG, handed=handed
+    )
+
+    assert [r["message"] for r in out["refused"]] == [
+        _hint(_WHITEOUT, "Whiteout", "Ken Follett, A Second"),
+        _hint(_STRIKE, "Strike Me Down", None),
+    ]
+
+
+def test_a_mistyped_id_sent_with_reader_asked_for_a_handed_book_marked_not_for_me_touches_nothing():
+    """The reviewer's case: the reader asked for a same-titled book by someone else, looked up elsewhere, and its id
+    was mistyped. A swap would have presented the handed book and taken the reader's Not for me back."""
     mistyped = uuid4()
     out, mocks = _present(
-        [_pick(mistyped, "Whiteout")], {_WHITEOUT: _days_ago(_RECENT)}, catalog=_CATALOG, handed=_HANDED
+        [_pick(mistyped, "Whiteout", reader_asked=True)],
+        {},
+        block="dismissed",
+        reader_texts=["Have you got Whiteout by Someone Else?"],
+        now="Have you got Whiteout by Someone Else?",
+        catalog=_CATALOG,
+        handed=_HANDED,
     )
 
     assert out == {
         "presented": [],
         "refused": [
-            {
-                "work_id": str(_WHITEOUT),
-                "work_id_sent": str(mistyped),
-                "reason": "already_read",
-                "message": server._REFUSALS["already_read"],
-            }
+            {"work_id": str(mistyped), "reason": "unknown_work", "message": _hint(_WHITEOUT, "Whiteout", "Ken Follett")}
         ],
     }
-    mocks.record_pitch.assert_not_called()
+    for mock in (mocks.record_pitch, mocks.clear_dismissal, mocks.dismissal_holds, mocks.block_reason, mocks.texts):
+        mock.assert_not_called()
 
 
-def test_an_unknown_id_whose_title_names_no_handed_book_is_refused_as_before():
+def test_the_hint_carries_no_reader_text():
+    mistyped = uuid4()
+    said = "My secret words about Whiteout"
+    out, _mocks = _present(
+        [{**_pick(mistyped, "Whiteout"), "justification": said}],
+        {},
+        reader_texts=[said],
+        now=said,
+        catalog=_CATALOG,
+        handed=_HANDED,
+    )
+
+    (refusal,) = out["refused"]
+    assert "secret" not in refusal["message"]
+    assert refusal["message"] == _hint(_WHITEOUT, "Whiteout", "Ken Follett")
+
+
+@pytest.mark.parametrize(
+    "given,handed,catalog",
+    [
+        pytest.param(
+            "Whiteout",
+            [*_HANDED, Given(uuid4(), "Whiteout", ("Another Author",))],
+            None,
+            id="two_handed_books_of_the_title",
+        ),
+        pytest.param("Whiteout: A Novel", _HANDED, None, id="near_title"),
+        pytest.param("White Out", _HANDED, None, id="near_spelling"),
+        pytest.param("Whiteout by Ken Follett", _HANDED, None, id="title_with_author"),
+        pytest.param("The Paris Vendetta", _HANDED, None, id="no_handed_book"),
+        pytest.param("", _HANDED, None, id="empty_title"),
+        pytest.param("Whiteout", _HANDED, {_STRIKE: "Strike Me Down"}, id="handed_book_gone_from_the_catalog"),
+    ],
+)
+def test_an_unknown_id_that_names_no_one_handed_book_gets_todays_message(given, handed, catalog):
     unknown = uuid4()
-    out, mocks = _present([_pick(unknown, "The Paris Vendetta")], {}, catalog=_CATALOG, handed=_HANDED)
+    out, mocks = _present([_pick(unknown, given)], {}, catalog=catalog or _CATALOG, handed=handed)
 
-    assert out == {
-        "presented": [],
-        "refused": [{"work_id": str(unknown), "reason": "unknown_work", "message": server._REFUSALS["unknown_work"]}],
-    }
+    assert out == {"presented": [], "refused": [{"work_id": str(unknown), "reason": "unknown_work", "message": _PLAIN}]}
     mocks.record_pitch.assert_not_called()
+    mocks.clear_dismissal.assert_not_called()
 
 
-def test_an_unknown_id_whose_title_names_two_handed_books_is_refused():
-    """Two handed books of one title (two copies, or two authors): the title does not say which."""
-    other = uuid4()
-    handed = [*_HANDED, Given(other, "Whiteout", ("Another Author",))]
-    unknown = uuid4()
-    out, mocks = _present([_pick(unknown, "Whiteout")], {}, catalog={**_CATALOG, other: "Whiteout"}, handed=handed)
-
-    assert out == {
-        "presented": [],
-        "refused": [{"work_id": str(unknown), "reason": "unknown_work", "message": server._REFUSALS["unknown_work"]}],
-    }
-    mocks.record_pitch.assert_not_called()
-
-
-@pytest.mark.parametrize("given", ["Whiteout: A Novel", "White Out", "Whiteout by Ken Follett", ""])
-def test_a_title_that_is_not_exactly_the_handed_title_takes_nothing(given):
-    """No looser matching than the folded title: a near title stays an unknown id."""
-    unknown = uuid4()
-    out, mocks = _present([_pick(unknown, given)], {}, catalog=_CATALOG, handed=_HANDED)
-
-    assert out["presented"] == []
-    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(str(unknown), "unknown_work")]
-    mocks.record_pitch.assert_not_called()
-
-
-def test_without_the_search_state_an_unknown_id_is_refused_and_no_extra_query_is_made():
+def test_without_the_search_state_the_refusal_is_todays_and_no_extra_query_is_made():
     """Today's cycle (CHAT_IDEAS off) keeps no handed books: the tool works as before it."""
     unknown = uuid4()
     out, mocks = _present([_pick(unknown, "Whiteout")], {}, catalog=_CATALOG, handed=None)
 
-    assert out == {
-        "presented": [],
-        "refused": [{"work_id": str(unknown), "reason": "unknown_work", "message": server._REFUSALS["unknown_work"]}],
-    }
+    assert out == {"presented": [], "refused": [{"work_id": str(unknown), "reason": "unknown_work", "message": _PLAIN}]}
     assert [c.args[0].selected_columns[0].key for c in mocks.execute.call_args_list] == ["title"]
-
-
-def test_a_handed_book_no_longer_in_the_catalog_is_refused_as_unknown():
-    unknown = uuid4()
-    out, mocks = _present([_pick(unknown, "Whiteout")], {}, catalog={_STRIKE: "Strike Me Down"}, handed=_HANDED)
-
-    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(str(unknown), "unknown_work")]
-    mocks.record_pitch.assert_not_called()
-
-
-def test_a_mistyped_id_beside_the_right_one_for_the_same_book_gives_one_row():
-    mistyped = uuid4()
-    out, mocks = _present(
-        [_pick(_WHITEOUT, "Whiteout"), _pick(mistyped, "Whiteout")], {}, catalog=_CATALOG, handed=_HANDED
-    )
-
-    assert out == {"presented": [_item(_WHITEOUT, "Whiteout")], "refused": []}
-    assert _recorded(mocks.record_pitch) == [(_WHITEOUT, 0)]
 
 
 def test_a_known_id_is_never_swapped_for_a_handed_book():

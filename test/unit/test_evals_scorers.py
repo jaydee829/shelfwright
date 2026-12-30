@@ -1567,21 +1567,6 @@ def test_a_bare_re_send_does_not_hide_the_reasons_an_accepted_call_sent() -> Non
     assert scorers.reasons_given(r, case(say())).value == 1.0
 
 
-def test_a_pick_presented_in_place_of_a_mistyped_id_is_read_from_what_was_sent_for_it() -> None:
-    # GH #420: the tool presented handed book "a" for the unknown id "a-typo" sent with its title.
-    swapped = ToolCall(
-        agent="Librarian",
-        name="present_recommendations",
-        tool_type="FunctionTool",
-        args={"picks": [{"work_id": "a-typo", "because_tropes": ["time travel"]}]},
-        result={"presented": [{"work_id": "a", "work_id_sent": "a-typo"}], "refused": []},
-    )
-    r = record(step(1, picks=(pick("a", tropes=("heist",)),), tool_calls=(swapped,)))
-    score = scorers.why_grounded(r, case(say()))
-    assert score.value is False and "time travel" in score.rationale
-    assert scorers.reasons_given(r, case(say())).value == 1.0
-
-
 def test_a_pick_whose_call_is_not_in_the_trace_is_not_checkable() -> None:
     r = record(step(1, picks=(pick("a", because_tropes=("heist",), tropes=("heist",)),)))
     assert scorers.why_grounded(r, case(say())).value is None

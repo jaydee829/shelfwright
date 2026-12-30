@@ -134,41 +134,41 @@ def _found_by_title(given) -> UUID | None:
     return _parse_uuid(ids.pop()) if len(ids) == 1 else None
 
 
-def _handed_for_unknown_ids(session, picks: Sequence[tuple]) -> dict[int, UUID]:
-    """The books `find_books` handed over in this turn that picks with an unknown id name by title (GH #420).
+def _handed_hint(session, given) -> str | None:
+    """The `unknown_work` message for an id the catalog lacks, sent with the title of a book `find_books` handed
+    over in this turn (GH #420): it names that book, so the model can send it again with the id it was given.
 
-    The model has been seen to slip one character of a UUID it copies while giving the right title. The title
-    then names the book, but only among the few the turn handed over: the rest of the catalog may hold another
-    book of that title. The folded title must equal the handed book's, and name exactly one of them.
+    The model has been seen to copy one character of a handed book's UUID wrong beside the right title. The tool
+    never takes the other id itself: a title also fits a book of the same name that the model meant and got
+    elsewhere, and a swap would present and clear holds on a book nobody sent. Only catalog data goes in the
+    message: the handed book's title, authors and id.
 
     Args:
         session: The tool's session.
-        picks: The coerced picks, `(work_id, title, ...)`, up to the call's limit.
+        given: The title sent with the unknown id.
 
     Returns:
-        {index of the pick: the handed book's id}. Empty outside the search for ideas (`CHAT_IDEAS`), which alone
-        keeps the handed books, and then without a query.
+        The message, when the folded title equals the title of exactly one handed book that the catalog still
+        holds; else None, for the usual message. None without a query outside the search for ideas
+        (`CHAT_IDEAS`), which alone keeps the handed books.
     """
     state = turn_context.search_state()
     handed = state.given() if state is not None else ()
-    if not handed:
-        return {}
-    parsed = {index: _parse_uuid(raw_id) for index, (raw_id, *_rest) in enumerate(picks)}
-    sent = [work_id for work_id in parsed.values() if work_id is not None]
-    if not sent:
-        return {}
-    ids = {*sent, *(book.work_id for book in handed)}
-    known = set(session.execute(select(Work.id).where(Work.id.in_(ids))).scalars())
-    taken: dict[int, UUID] = {}
-    for index, work_id in parsed.items():
-        folded = fold_title(picks[index][1])
-        if work_id is None or work_id in known or not folded:
-            continue
-        named = {book.work_id for book in handed if fold_title(book.title) == folded}
-        # A handed book the catalog no longer holds is no better than the id that was sent.
-        if len(named) == 1 and (book_id := named.pop()) in known:
-            taken[index] = book_id
-    return taken
+    folded = fold_title(given)
+    if not handed or not folded:
+        return None
+    named = {book.work_id: book for book in handed if fold_title(book.title) == folded}
+    if len(named) != 1:
+        return None
+    ((work_id, book),) = named.items()
+    if session.execute(select(Work.id).where(Work.id == work_id)).scalar_one_or_none() is None:
+        return None
+    by = f" by {_echo(', '.join(book.authors))}" if book.authors else ""
+    return (
+        f"No catalog book has this id. find_books handed over '{_echo(book.title)}'{by} as {work_id} in this turn:"
+        " if that is the book you mean, send it again with that id. Otherwise use 'enrich_and_persist_work' for a"
+        " discovery first."
+    )
 
 
 @mcp.tool()
@@ -2095,12 +2095,8 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
     presented: list[dict] = []
     refused: list[dict] = []
 
-    sent: dict[int, str] = {}  # {pick index: the unknown id sent for the handed book put in its place} (GH #420)
-    sending: str | None = None  # the pick being judged's entry in `sent`
-
     def _refuse(work_id: str, reason: str, message: str | None = None) -> None:
-        mistyped = {} if sending is None else {"work_id_sent": sending}
-        refused.append({"work_id": work_id, **mistyped, "reason": reason, "message": message or _REFUSALS[reason]})
+        refused.append({"work_id": work_id, "reason": reason, "message": message or _REFUSALS[reason]})
 
     try:
         with db_manager.get_session() as session, _notes_dropped_on_error(pending, noted):
@@ -2111,11 +2107,6 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
             advisory_xact_lock(session, PRESENT_LOCK_NAMESPACE, str(user_id))
             now = datetime.now(UTC)
             position = _next_turn_position(session, user_id, turn_id, pending)
-            # Swapped in before anything is read for the picks, so the handed book meets every rule below.
-            for index, work_id in _handed_for_unknown_ids(session, coerced[:MAX_PICKS_PER_CALL]).items():
-                raw_id, *rest = coerced[index]
-                sent[index] = raw_id
-                coerced[index] = (str(work_id), *rest)
             parsed = [_parse_uuid(raw_id) for raw_id, *_rest in coerced[:MAX_PICKS_PER_CALL]]
             candidate_ids = [wid for wid in parsed if wid is not None]
             too_far: dict[UUID, series_place.SeriesPlace] = {}
@@ -2137,7 +2128,6 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
             reader_texts: list[str] | None = None  # read once, only if a pick needs it
             seen: set[UUID] = set()
             for index, (raw_id, given, justification, reader_asked, raw_tropes, raw_title) in enumerate(coerced):
-                sending = sent.get(index)
                 if index >= MAX_PICKS_PER_CALL:
                     _refuse(raw_id, "too_many")
                     continue
@@ -2148,7 +2138,7 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                 # SEC-002 referent check: a pitch must point at a real catalog work.
                 title = session.execute(select(Work.title).where(Work.id == work_id)).scalar_one_or_none()
                 if title is None:
-                    _refuse(raw_id, "unknown_work")
+                    _refuse(raw_id, "unknown_work", _handed_hint(session, given))
                     continue
                 # Before anything is written, reader_asked's dismissal-clearing included, and
                 # before the duplicate skip: the same id sent again under another book's name
@@ -2275,8 +2265,6 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                 }
                 if problem:
                     item["note"] = problem
-                if sending is not None:
-                    item["work_id_sent"] = sending
                 presented.append(item)
         return {"presented": presented, "refused": refused}
     except Exception as e:  # noqa: BLE001 - tool surface: report, don't crash the agent loop

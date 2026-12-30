@@ -387,30 +387,35 @@ def test_present_mixed_batch(manager):
     _no_side_effects(manager)
 
 
-def test_present_takes_the_handed_book_for_a_mistyped_id_with_its_title(manager):
+def test_present_refuses_a_mistyped_id_and_names_the_handed_book_of_its_title(manager):
     """GH #420: an id with one character wrong, sent with the title of a book find_books handed over in the
-    turn, presents that book; an unknown id with any other title is still refused, and nothing else changes."""
+    turn, is refused as unknown_work with a message naming that book; the other picks are presented, and
+    nothing is written for the refused one."""
     whiteout, other = _work(manager, "Whiteout"), _work(manager, "Strike Me Down")
     state = TurnState()
     state.hand_over(
         lambda _before: [
             Given(UUID(whiteout), "Whiteout", ("Whiteout Author",)),
-            Given(UUID(other), "Strike Me Down", ()),
+            Given(UUID(other), "Strike Me Down", ("Strike Me Down Author",)),
         ]
     )
     mistyped, unknown = str(uuid4()), str(uuid4())
 
     with as_turn(uuid4(), uuid4(), search_state=state):
         out = mcp_server.present_recommendations(
-            [_pick(mistyped, title="Whiteout"), _pick(unknown, title="The Paris Vendetta")]
+            [_pick(mistyped, title="Whiteout"), _pick(other), _pick(unknown, title="The Paris Vendetta")]
         )
 
-    assert [(p["work_id"], p["title"], p.get("work_id_sent")) for p in out["presented"]] == [
-        (whiteout, "Whiteout", mistyped)
+    assert [p["work_id"] for p in out["presented"]] == [other]
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [
+        (mistyped, "unknown_work"),
+        (unknown, "unknown_work"),
     ]
-    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(unknown, "unknown_work")]
+    hinted, plain = (r["message"] for r in out["refused"])
+    assert f"find_books handed over 'Whiteout' by Whiteout Author as {whiteout} in this turn" in hinted
+    assert plain == mcp_server._REFUSALS["unknown_work"]
     rows = _pitches(manager)
-    assert [(str(r["work_id"]), r["turn_position"], r["justification"]) for r in rows] == [(whiteout, 0, _WHY)]
+    assert [(str(r["work_id"]), r["turn_position"], r["justification"]) for r in rows] == [(other, 0, _WHY)]
     _no_side_effects(manager)
 
 
