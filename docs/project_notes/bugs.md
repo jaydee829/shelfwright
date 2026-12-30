@@ -12,11 +12,23 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+<<<<<<< HEAD
 ### 2026-12-30 - Both sides marked a book as reading with an invented format; the case's zero-write expectation was right (#418)
 - **Issue**: In the comparison `critic-1` (#347), `writes_expected` failed `dislikes-no-romance-holds-and-no-save` step 3 on both sides, 6 of 6: on "Thanks, I'll start with the first one" the Librarian called `update_reading_status` (reading) with the format "ebook", which the reader never named, and the book was put under Reading now on the To Read list. The issue first blamed the case.
 - **Root Cause**: Not the case. With no format known, `update_reading_status` (reading) writes nothing and replies "Ask the reader which format ..." (`mcp/server.py` `_start_reading`, `ASK_FORMAT_REPLY`), and both Librarian instructions say to pass a format only "if the reader said it; if the tool asks for one, ask the reader and call again". So the right turn was to ask, with zero writes, as the case expects. Both sides invented the format instead.
 - **Solution**: None in #418: the case stays as it is (its hash too). The invented format goes to its own issue.
 - **Prevention**: Before blaming a case for a check both sides fail, read what the tool does in that exact state; a check failing 6 of 6 can be a shared slip.
+=======
+### 2026-12-30 - An operator command left a logger's level changed for the rest of the test run
+- **Issue**: CI run 52699415572 on PR #412: `test_usage_recorder.py` found no "usage metering failed" warning in
+  `caplog`. Locally the new tests passed, run file by file.
+- **Root Cause**: `scripts/read_link.py` set `agentic_librarian.core.usage` to ERROR at the start of `main()` and
+  never set it back; in one pytest process every later test saw the usage warning silenced.
+- **Solution**: the level (and the patched metering) are changed only around the read, in a context manager that
+  restores both; a test asserts both are as they were after every kind of run.
+- **Prevention**: a script's `main()` runs inside the test process: any global it changes (a logger, a module
+  attribute) is restored in `finally`, and a test checks it.
+>>>>>>> origin/main
 
 ### 2026-12-30 - The new cycle's Librarian named books it never presented, tagged re-reads from nothing, and the reader's own request landed in "avoid" (GH #415, GH #416)
 - **Issue**: the comparison `critic-1` (#347, made-up readers), all on the switched-off path (`CHAT_IDEAS` +
