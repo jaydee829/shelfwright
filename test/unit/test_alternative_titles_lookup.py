@@ -167,6 +167,16 @@ def test_a_match_by_the_stored_title_comes_before_one_by_an_alternative_title():
     ]
 
 
+def test_a_labelled_match_through_an_alternative_title_does_not_put_a_full_stored_match_in_doubt():
+    """The volume check reads the links only for a work whose BEST match needs the label dropped. A work found in
+    full by its stored title stays found, whatever one of its alternative titles would need."""
+    labelled = "Fourth Wing (The Empyrean, #2)"
+    (match,) = two_phase.matching_works(
+        [(MISTBORN, labelled, SANDERSON)], labelled, SANDERSON, [(MISTBORN, "Fourth Wing", SANDERSON)]
+    )
+    assert (match.by_asked_label, match.by_alternative) == (False, False)
+
+
 def test_a_work_found_by_both_titles_counts_as_found_by_its_stored_title():
     matches = two_phase.matching_works(
         [(MISTBORN, "Mistborn", SANDERSON)], "Mistborn", SANDERSON, [(MISTBORN, "Mistborn", SANDERSON)]
@@ -215,6 +225,13 @@ def test_a_match_by_the_stored_title_or_none_writes_no_line(capsys):
     assert capsys.readouterr().out == ""
 
 
+def test_no_line_when_the_match_used_is_by_a_stored_title(capsys):
+    """The line is for the match the caller USES, the first: an alternative-title match ranked behind a stored-title
+    match attaches nothing (PR #402 review)."""
+    assert _found("The Final Empire", others=[(OTHER, "The Final Empire")]) == [OTHER, MISTBORN]
+    assert capsys.readouterr().out == ""
+
+
 def test_the_line_never_fails_the_lookup(monkeypatch):
     monkeypatch.setattr(search_log, "_emit", lambda *a: (_ for _ in ()).throw(OSError("closed")))
     assert _found("The Final Empire") == [MISTBORN]
@@ -235,6 +252,14 @@ def test_without_the_table_the_lookup_asks_and_answers_as_today(asked):
     found = two_phase.find_work_matches(today, asked, SANDERSON)
     assert found == expected
     assert "alternatives" not in today.asked
+
+
+def test_other_works_titled_asks_whether_the_table_is_there_before_reading_it():
+    """`series/stored_title.py` asks it while a new book is stored, also on a database from before the migration."""
+    session = _Session(_catalog(others=[(OTHER, "Elantris")]), table=False)
+    assert two_phase.other_works_titled(session, OTHER, "The Final Empire") == []
+    assert two_phase.other_works_titled(session, OTHER, "Mistborn") == [MISTBORN]
+    assert "alternatives" not in session.asked
 
 
 def test_whether_the_table_is_there_is_asked_once_a_session(monkeypatch):

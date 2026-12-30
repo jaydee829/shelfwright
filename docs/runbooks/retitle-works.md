@@ -237,9 +237,10 @@ step 3).
 | Reason | What it is | What to do |
 |---|---|---|
 | `title_taken` | Another work of one of the book's contributors already answers to the title, stored or alternative, or would by this list. Perhaps one book stored twice. | The pair is in `possible_duplicates`: merge them (`clean_catalog.py --merge-works`); do not add the title. |
-| `a_set_box_or_part` | A word of a set, box, part or adaptation ("Boxed Set", "Graphic Novel", "Part One", "1 of 3") the book's title has not. | It is another work. Leave it. |
+| `part_of_another_title` | The title is a part of another work's title by one of the contributors ("The Well of Ascension" beside "Mistborn: The Well of Ascension"), or that work's title is a part of it. Requests for that work would find this one. | It names the other book. Leave it; if the two are one book, merge them first. |
+| `a_set_box_or_part` | A word of a set, box, part or adaptation the book's title has not: "Boxed Set", "Graphic Novel", "Part One", "1 of 3", "Trilogy", "Duology", "Quartet", "Complete", "Collection", "Collected", "Omnibus", "Anthology", "Saga". | It is another work. Leave it. |
 | `carries_a_series_label` | "(Mistborn, #1)". The lookup reads a label against the links itself. | Write the title without the label. |
-| `other_numbers` | Digits the stored title has not, or lacks some it has. | Usually another volume or edition. If the book really is known so, say so on the issue first. |
+| `other_numbers` | Digits the stored title has not, or lacks some it has; or a volume in words or roman numerals ("Volume One", "Mistborn II") that its links do not put it at. "Book One of Mistborn" with no place stored and no other work at 1 is planned with a "Look at" flag instead. | Usually another volume or edition. If the book really is known so, say so on the issue first. |
 | `another_script` | Letters of a script the book's title has not (a translation). | Translations are other matters, never alternative titles. |
 | `already_found_under_it` | The lookup finds the book under it already (its fold, an article, ": A Novel"). | Nothing to add. |
 | `names_another_book` | The name of a series the book is a later volume of: requests for volume 1 would find this one. | Leave it. |
@@ -247,4 +248,5 @@ step 3).
 | `REFUSED: ... drifted` | Something the plan reads changed between the dry run and the apply: a work came under the title, a credit, a link, the title itself. | Nothing was changed. A new dry run, a new reading. |
 | `REFUSED: ... could not take the locks in time` | A book being added under the title, or another writer, held a lock for ten seconds. | Nothing was changed. Run the same apply again. |
 | `REFUSED: ... migration b4c5d6e7f8a9 is not applied` | The table is not there. | Step 1. |
+| `clean_catalog.py --merge-works`: `REFUSING the works merge: a work it would delete holds alternative titles` | Until GH #373 slice 3 moves titles to the survivor, the works merge will not delete a work that holds one. Nothing was changed. | Leave the pair, or undo the report that added the titles and merge then. |
 | The whole file refused | A work id that does not exist, the same title twice for one work, or a book with both a `title` line and an `also` line. | Mend the file; rename and add a title in two reports. |

@@ -525,6 +525,17 @@ def test_apply_takes_the_creation_locks_of_every_title_and_name_before_the_table
     assert {row["title_key"] for row in session.inserted} == {"final empire", "mistborn the final empire"}
 
 
+def test_apply_takes_the_creation_locks_of_every_credited_name(gate):
+    """A co-credited book: a request may name either contributor, so the apply waits on the keys of both."""
+    cowritten = book("Mistborn", by=[SANDERSON, "Isaac Stewart"])
+    plan = rt.plan_retitle(catalog(cowritten), also=LINES[:1])
+    _done, session = gate(plan.catalog, plan)
+    second = two_phase._creation_lock_keys("The Final Empire", "Isaac Stewart")
+    assert set(second) <= set(session.keys)
+    assert set(two_phase._creation_lock_keys("The Final Empire", SANDERSON)) <= set(session.keys)
+    assert session.keys == alternative_titles.creation_lock_keys(["The Final Empire"], [SANDERSON, "Isaac Stewart"])
+
+
 def test_apply_without_also_lines_takes_no_creation_lock_and_reads_no_credit(gate):
     plan = rt.plan_retitle(catalog(MISTBORN, book("Outlander ", by=["Diana Gabaldon"])))
     _done, session = gate(plan.catalog, plan)

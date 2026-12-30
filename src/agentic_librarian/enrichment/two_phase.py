@@ -540,9 +540,9 @@ def find_work_matches(session: Session, title: str, author: str, *, role: str | 
         else []
     )
     matches = _without_other_volumes(session, title, matching_works(rows, title, author, alternatives))
-    for match in matches:
-        if match.by_alternative:
-            search_log.log_alternative_title_match(work_id=match.work_id, title_asked=title)
+    # One line for the match a caller uses, the first: one ranked behind a stored-title match attaches nothing.
+    if matches and matches[0].by_alternative:
+        search_log.log_alternative_title_match(work_id=matches[0].work_id, title_asked=title)
     return matches
 
 
