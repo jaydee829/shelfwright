@@ -94,12 +94,17 @@ SEMANTIC_LINK_DISTANCE = 0.15
 
 SPELLING = "spelling"
 FALLBACK = "fallback"
+REMOVED = "removed"
 SPELLING_REASON = (
     "Differs from the approved trope only in case, spacing, punctuation or a plural s; aliased without a model call."
 )
 FALLBACK_REASON = (
     "A genre or mood fallback tag of {works} linked work(s) (the #111 predicate); fallback tags are approved "
     "without a model call so genre-as-trope matching keeps reading them (ADR-088)."
+)
+REMOVED_REASON = (
+    "A spelling of {name!r}, which the owner removed (GH #377); rejected without a model call, so the genre "
+    "screens never bring the word back under another spelling. The owner may accept it by hand."
 )
 GENRE_MOOD_REASON = (
     "Names a genre or mood the catalog's works carry (the #111 predicate over every work's tags); the fallback "
@@ -130,6 +135,8 @@ class Context:
     fallback_works: int = 0
     # The name is (a clean of) a genre or mood some work in the catalog carries.
     genre_mood_name: bool = False
+    # Tropes the owner removed (rejected, no alias): a spelling of one is that removal (GH #377).
+    removed_names: tuple[str, ...] = ()
 
 
 def spelling_matches(name: str, approved_names: Sequence[str]) -> list[str]:
@@ -173,6 +180,7 @@ def read_context(
     works = service.linked_works(session, trope_id) if trope_id is not None else []
     fallback = sum(1 for w in works if is_fallback_trope_name(name, list(w.genres), list(w.moods)) is True)
     genre_mood = is_fallback_trope_name(name, sorted(service.catalog_genre_mood_names(session)), []) is True
+    removed = tuple(service.owner_removed_names(session)) if reviewed else ()
     samples: list[str] = []
     for work in works[:SAMPLES]:
         samples.extend(a for a in work.authors if a not in samples)
@@ -188,6 +196,7 @@ def read_context(
         samples=tuple(samples),
         fallback_works=fallback,
         genre_mood_name=genre_mood,
+        removed_names=removed,
     )
 
 
@@ -206,10 +215,15 @@ def screen(context: Context) -> Screened | None:
     that trope, even when some work also holds it as a fallback. Then genre/mood names (by
     membership, never `justification`): one a linked work holds as its fallback, or one any
     work in the catalog carries as a genre or mood. The fallback writer links such names by
-    exact name, so a rejected one would leave a later work's fallback unread."""
+    exact name, so a rejected one would leave a later work's fallback unread. Before those, a
+    spelling of a trope the owner removed is rejected: the removal holds for every spelling."""
     matches = spelling_matches(context.name, context.approved_names)
     if len(matches) == 1:
         return Screened(SPELLING, service.ALIAS, SPELLING_REASON, matches[0])
+    # An empty key (a name of no ASCII letters) would equal every other empty key.
+    key = loose_key(context.name)
+    if key and (removed := next((name for name in context.removed_names if loose_key(name) == key), None)):
+        return Screened(REMOVED, service.REJECT, REMOVED_REASON.format(name=removed[:200]))
     if context.fallback_works:
         return Screened(FALLBACK, service.ACCEPT, FALLBACK_REASON.format(works=context.fallback_works))
     if context.genre_mood_name:

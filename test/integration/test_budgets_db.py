@@ -16,12 +16,27 @@ pytestmark = pytest.mark.db_integration
 
 OTHER_USER = UUID("00000000-0000-4000-8000-0000000000ff")
 
-# Fixed at noon so it's always >= today's midnight regardless of the real wall-clock
-# time the suite happens to run at; _utc_day_start() has no upper bound, so a "today"
-# row need not be <= "now".
-_NOW = datetime.now(UTC)
-TODAY = _NOW.replace(hour=12, minute=0, second=0, microsecond=0)
+# Noon of a fixed day, and the budgets' and tiers' clocks pinned to it: a day read from the
+# real clock at import is the day before the one the counts use once a run crosses midnight
+# UTC (bugs.md, 2026-12-30).
+TODAY = datetime(2026, 12, 28, 12, tzinfo=UTC)
 YESTERDAY = TODAY - timedelta(days=1)
+
+
+class _Clock(datetime):
+    # A plain datetime out of combine, so no subclass instance reaches the driver as a bind value.
+    combine = staticmethod(datetime.combine)
+
+    @classmethod
+    def now(cls, tz=None) -> datetime:
+        return TODAY.astimezone(tz)
+
+
+@pytest.fixture(autouse=True)
+def _today(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(budgets, "datetime", _Clock)
+    monkeypatch.setattr(tiers, "datetime", _Clock)
+
 
 GROUNDING_MODEL = tiers.grounding_model_name()
 

@@ -47,8 +47,9 @@ pytestmark = pytest.mark.db_integration
 
 DB_NAME = "eval_test_runner"
 REPO_ROOT = Path(__file__).resolve().parents[2]
-# The real date: pitches are stamped with the clock, and the cooldown is judged from `today`.
-TODAY = date.today()
+# Handed to the runner as the day the re-read rule is judged on. Pitches are stamped, and the
+# cooldown and the copy's clamp judged, on the app's own clock; no assertion sits on a day of it.
+TODAY = date(2026, 12, 28)
 
 
 def _server_url(db_name: str) -> str:

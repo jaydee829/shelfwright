@@ -12,6 +12,21 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - A test failed when CI crossed midnight UTC between import and the test
+- **Issue**: `test_genre_search.py::test_books_read_too_recently_are_held_back_from_both_arms_by_the_one_reread_rule`
+  failed in CI run 52639511203 with `assert [True, True] == [False, True]`. The other run of the same commit, done
+  before midnight, passed.
+- **Root Cause**: the module set `TODAY = date.today()` at import (23:47 UTC); the re-read rule it tests,
+  `reread_eligibility`, reads the date when called (00:03 UTC, the next day). "730 days ago" had become 731, past
+  the boundary the test sits on. `test_budgets_db.py` had the same fault: rows stamped at noon of the import day,
+  counted from the real clock's midnight, would read as yesterday's.
+- **Solution**: the modules pin a fixed day and pin the clock the code reads to it, by patching the module's `date`
+  or `datetime` name as the turn-date tests do: `search_harness.pin_today` for `pitches.service` (the genre search
+  unit and database tests), a clock on `budgets` and `tiers` for the budgets test. The eval runner test already
+  hands its day to the runner and now pins it too. No application code changed.
+- **Prevention**: a module-level "today" is a fixed date handed to the code, or to the clock the code reads, never
+  the real clock read at import.
+
 ### 2026-12-29 - A decade in a marketing subtitle refused the right book as "different numbers" (the rule of #145, ADR-075)
 - **Issue**: Evaluation run, made-up readers: Google Books' "Murder on the Cornish Cliffs: A Completely Unputdownable 1920s Cozy Murder Mystery" by the asked author was discarded as "subtitle match: the two titles hold different numbers" for the asked "Murder on the Cornish Cliffs".
 - **Root Cause**: The subtitle tier's numbers check (`record_guard._subtitle_refusal`) compares every run of digits in the two titles, so "1920s" in descriptive words counted as a volume number.
@@ -29,6 +44,42 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Root Cause**: The subtitle tier refuses a record when the source's results also held a direct match (`direct_candidate`), which counts a same-titled hit that lists nobody. That is the rule of #145 working as meant: a plain "X" in the source is evidence that "X: Something" may be another book. By elimination from `HardcoverScout._select`, the direct match here was a "Cast Away" that lists nobody. What the rule did not know: an alternative title beginning with "or" is not "something else after a colon" but the same work's full old-style title. It was the "had a direct match" branch, not "does not say": every API scout's search sets `direct_candidate`.
 - **Solution**: `record_guard.is_or_alternative`: the record's title is the asked title, then ":", ";" or ",", then the word "or" first (not "Orphans", "Origins", "Oracle"). Such a record is a subtitle match under every condition but the direct-candidate one (the author must be listed; numbers, later-volume and derivative checks still run), and selection (`candidate_rank`) ranks it as a subtitle match so the semicolon form can be picked. The #145 rule is otherwise unchanged. A first mend (counting no nameless hit as a direct candidate, PR #387's first commit) was replaced after an independent review showed it accepted later volumes, companions, young readers' editions and sets beside a nameless "X" on all three scouts, and nothing downstream caught them; those shapes are now tests that they stay refused (`test_or_alternative_title.py`).
 - **Prevention**: When a guard's refusal looks wrong in one case, mend that shape, and pin the costly direction first: write the "must stay refused" rows (sequels, companions, editions, sets on every source) before loosening a rule. Residuals: a nameless direct hit still refuses the author's genuinely subtitled edition of the same book when its subtitle does not begin with "or" (the source gives nothing: the safe side); the numbers check reads digits only ("Saga: Volume Two", "Dune: Part Two"); Hardcover's later-volume check misses a series named otherwise ("The Mistborn Saga" for "Mistborn"). The last two are older gaps, not changed here. Accepted by this rule on purpose and pinned as a known residual: an author-listed "X, or Y" that is a different book ("Cast Away: Or Else", "Fear, or Love") passes beside a nameless "X" unless digits or a series named as asked say otherwise; "or" titles with number words or a ": Book N" label pass the digits check. Review follow-up: the "or" check is matched at each cut, not as one pattern over the title (8,000 spaces took 0.8 s, 32,000 took 13 s), and skips a title over `MAX_LABEL_TITLE_CHARS`; `candidate_rank`'s trailing-bracket check (older, same class) is capped the same way.
+
+### 2026-12-29 - A wrongly set "the reader asked for this" could take back a reader's Not for me (#392)
+- **Issue**: `present_recommendations` with `reader_asked: true` on a book the reader had marked Not for me
+  skipped the hold and called `pitches.clear_dismissal`, taking the verdict back in the database, whether or not
+  the reader had named the book. Found by the independent review of PR #388; nothing had gone wrong in production
+  (a read-only count on 29 Dec: no Not for me ever taken back, one in all).
+- **Root Cause**: the flag is set by the model. ADR-100 and ADR-128 made the tool check the reader's words for a
+  recent read and a later volume, but the Not for me and cooldown holds still trusted the flag alone, guarded only
+  by the field description and one line of the instruction. In the 29 Dec look the model set the flag on both
+  books of both replies of a conversation in which the reader named neither. The refusal message for a dismissed
+  book also told the model it could retry with the flag when the reader had only described the book.
+- **Solution**: with the flag on a book whose latest pitch row is `Dismissed` (`pitches.dismissal_holds`, the
+  rule `block_reason` uses), `_present` runs the check the recent read has (`names_title` over `_reader_texts`;
+  for a later volume also `names_volume`). Unnamed: refused as `dismissed` with a message saying the Not for me
+  stands and to ask the reader; nothing written. The hold is read with the latest pitch row locked `FOR UPDATE`
+  before the decision and held to `clear_dismissal`, so a Not for me given in between waits. The `dismissed`
+  refusal text now says the flag works only when the reader wrote the title. The cooldown is unchanged.
+- **Residuals** (the word check is the second lock, behind the model setting the flag on that very book, and it
+  reads no meaning; it reads only the message the reader just sent): (a) a reader turning the book down by name
+  names it ("Not X again", "Anything but X", "X, not for me", "Stop suggesting X"), and so does "something like
+  X", but only in that very message (rare); (b) a title that is an ordinary word is named by ordinary prose ("Is it
+  any good?" names "It", "something to read at home" names "Home"; "The Road", "Room", "Still Life"), likewise only
+  in the latest message; (c) a book also held as a later volume has its Not for me lifted by its series and number
+  (ADR-128), and `CHAT_SERIES_ORDER` is on in production; (d) the field description and the instruction still say
+  "named or described", so a described ask costs one refused call (two at most, no loop), and the reader is asked
+  to write the title: a "yes" to the Librarian's question, or a title written earlier, is refused again. A pick
+  with the flag reads, and locks, its latest pitch row, one statement more.
+- **2026-12-29, review of #393**: the first message suggested "You passed on X before; want it anyway?"; a "yes"
+  to it could never lift the hold (the title was only in the Librarian's question), a dead end worse than main for
+  that reader. The message now asks the reader to write the title and names the card's Undo where the APP NOTE
+  shows it; a dismissed recent read's `already_read` message now says it is Not for me too.
+- **2026-12-29, owner's decision**: "only the latest message". Only the message the reader just sent can lift a Not
+  for me (`_dismissal_texts`, from `turn_context`); the recent-read and later-volume holds keep the conversation
+  window. A title typed while dismissing the book in chat no longer names it for a later wrongly set flag.
+- **Prevention**: a flag the model sets must never stand alone in front of a write that undoes the reader's own
+  choice; check it against what the reader wrote, in code, at the write.
 
 ### 2026-12-29 - A stale chat Save offered an Undo that removed an earlier save (#309)
 - **Issue**: a reply loaded in one tab, the same book saved in another, then Save tapped on the stale row:
@@ -964,3 +1015,22 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   both sides.
 - **Prevention**: a field added to a shared expectation model needs a decision in every
   scorer that reads the model; the guard test now fails until that decision is written down.
+
+### 2026-12-29 - Three readers of a trope did not honour a removal (#377)
+- **Issue**: found while checking what removing a trope does everywhere it is read, before the clean-up tool.
+  (1) `ideas/search.check_books` took every justified link's trope name, of any status, into the check against the
+  reader's refusals: a removed trope could still get a found book refused as "to_avoid". (2) `trope_backfill.plan_fallback_prune`
+  deleted links of tropes named like the work's genre or mood whatever their status: a removed genre word would lose those
+  links, and its re-approval would bring fewer back. (3) The trope discriminator's genre screens approve a proposal named
+  like a catalog genre; once "Romance" is removed there is no approved spelling to alias "romance" to, so the word would
+  come back approved under another spelling.
+- **Root Cause**: each reader predates the removal (ADR-088) or never had to tell an owner's removal from a fallback.
+- **Solution**: approved links only in `check_books`; the prune skips tropes rejected with no alias
+  (`removed_trope_ids`); a spelling of an owner-removed trope is rejected by a structural screen (`REMOVED`) before the
+  genre screens, and an empty spelling key never matches (ADR-135).
+- **Second lesson (review of #390)**: the first prune mend reused `cleanup_held_trope_ids`, which also holds every
+  trope in the decisions log; that set protects trope ROWS from deletion (the log's foreign key), not links, so approved
+  genre tropes the discriminator accepted would never have been pruned again. Reuse a "held" set only for the reason
+  it was made.
+- **Prevention**: a status change is only as good as its readers. Before a tool changes a status in bulk, list every
+  query on the table and its links and say what each does with the new status.
