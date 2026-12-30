@@ -30,6 +30,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from agentic_librarian.core import claude_models as claude_model_rule
 from agentic_librarian.core.search_log import is_rerouted
+from agentic_librarian.evals import money
 from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.constants import AMBIENT_SETTINGS
 from agentic_librarian.evals.errors import EvalInputError
@@ -1081,11 +1082,11 @@ def check_budget(
     cap = min(config.max_usd, COMPARISON_CAP_USD)
     if spent_in_run + estimate > cap:
         raise OverBudgetError(
-            f"estimated ${estimate:.2f} more, with ${spent_in_run:.2f} already spent by this run, is over"
-            f" this run's cap of ${cap:.2f}"
+            f"estimated {money.usd(estimate)} more, with {money.usd(spent_in_run)} already spent by this run, is over"
+            f" this run's cap of {money.usd(cap)}"
         )
     if spent + estimate > MONTH_CAP_USD:
         raise OverBudgetError(
-            f"estimated ${estimate:.2f} with ${spent:.2f} already spent this month passes the"
-            f" monthly budget of ${MONTH_CAP_USD:.2f}"
+            f"estimated {money.usd(estimate)} with {money.usd(spent)} already spent this month passes the"
+            f" monthly budget of {money.usd(MONTH_CAP_USD)}"
         )

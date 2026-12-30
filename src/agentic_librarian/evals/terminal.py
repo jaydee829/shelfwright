@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import logging
 
+from agentic_librarian.evals.money import usd
+
 TERMINAL_LOGGER = "agentic_librarian.evals.terminal"
 _terminal = logging.getLogger(TERMINAL_LOGGER)
 
@@ -22,8 +24,8 @@ CASE_STEP_FAILED = "case %s step %d failed (%s); details are in the run log"
 CASE_CLONE_FAILED = "case %s: could not copy the reader (%s); details are in the run log"
 PROMPTS_NOT_ATTACHED = "could not attach the prompt texts to run %s (%s); stopping"
 SPEND_UNKNOWN = "could not work out the spend of run %s (%s); record it by hand"
-LEDGER_WRITE_FAILED = "could not record $%.2f of spend for run %s in the ledger (%s); add it by hand"
-METRICS_NOT_LOGGED = "$%.2f of spend for run %s is in the ledger, but logging it to MLflow failed (%s)"
+LEDGER_WRITE_FAILED = "could not record %s of spend for run %s in the ledger (%s); add it by hand"
+METRICS_NOT_LOGGED = "%s of spend for run %s is in the ledger, but logging it to MLflow failed (%s)"
 UNMEASURED_STEPS = (
     "%d message steps ran with no model call in the trace (cases: %s); %d failed before their first"
     " model call (cases: %s); charged at the estimate"
@@ -38,7 +40,7 @@ STOPPING = (
     "stopping: waiting for %d case(s) still under way to finish their current step, at most %d s;"
     " do not press Ctrl-C again"
 )
-REPEAT_CHARGED = "repeat %d: MLflow run %s, $%.2f charged"
+REPEAT_CHARGED = "repeat %d: MLflow run %s, %s charged"
 TRACE_UNREADABLE = "%d message steps whose trace could not be read (cases: %s); charged at the estimate"
 USAGE_OVER_TRACED = (
     "%d model(s) show more tokens in the app's usage table than in the traces (largest gap %.0f%%; -1 when"
@@ -56,9 +58,10 @@ CLAUDE_ROWS_UNREPORTED = (
     "%d Claude usage row(s) report no cache counts: their input is priced as if every token were written to the cache,"
     " the dearest an input token can be"
 )
-CLAUDE_ROWS_UNPRICED = "the Claude usage rows of this repeat could not be priced (%s): its estimate $%.2f is charged"
+CLAUDE_ROWS_UNPRICED = "the Claude usage rows of this repeat could not be priced (%s): its estimate %s is charged"
+DATABASE_KEPT = "repeat %d: run database %s kept; check its usage rows with `librarian-eval usage-rows %s`"
 PENDING_ENTRIES = (
-    "the ledger holds %d pending entries from today ($%.2f at their estimates): another run is under way, or"
+    "the ledger holds %d pending entries from today (%s at their estimates): another run is under way, or"
     " one was killed before it was charged; they count as spent"
 )
 MESSAGES = (
@@ -79,6 +82,7 @@ MESSAGES = (
     CLAUDE_ROWS_UNPRICED,
     CLAUDE_ROWS_UNREPORTED,
     PENDING_ENTRIES,
+    DATABASE_KEPT,
 )
 
 
@@ -88,6 +92,10 @@ def _type(error: BaseException) -> str:
 
 def _ids(ids: tuple[str, ...]) -> str:
     return ", ".join(ids)
+
+
+def _usd(amount: float) -> str:
+    return usd(amount)
 
 
 def case_step_failed(case_id: str, step: int, error: BaseException) -> None:
@@ -112,12 +120,12 @@ def spend_unknown(run_id: str, error: BaseException) -> None:
 
 def ledger_write_failed(run_id: str, usd: float, error: BaseException) -> None:
     """A repeat's spend is known but could not be written to the ledger."""
-    _terminal.error(LEDGER_WRITE_FAILED, usd, run_id, _type(error))
+    _terminal.error(LEDGER_WRITE_FAILED, _usd(usd), run_id, _type(error))
 
 
 def metrics_not_logged(run_id: str, usd: float, error: BaseException) -> None:
     """A repeat's spend reached the ledger but not its MLflow run."""
-    _terminal.error(METRICS_NOT_LOGGED, usd, run_id, _type(error))
+    _terminal.error(METRICS_NOT_LOGGED, _usd(usd), run_id, _type(error))
 
 
 def unmeasured_steps(
@@ -139,7 +147,7 @@ def stopping(count: int, max_seconds: int) -> None:
 
 def repeat_charged(repeat: int, run_id: str, usd: float) -> None:
     """A repeat's cost reached the ledger: its MLflow run id, so a stopped run still names it."""
-    _terminal.info(REPEAT_CHARGED, repeat, run_id, usd)
+    _terminal.info(REPEAT_CHARGED, repeat, run_id, _usd(usd))
 
 
 def trace_unreadable(count: int, case_ids: tuple[str, ...]) -> None:
@@ -169,9 +177,14 @@ def claude_rows_unreported(rows: int) -> None:
 
 def claude_rows_unpriced(estimate_usd: float, error: BaseException) -> None:
     """A Claude repeat's usage rows could not be read or priced: the repeat's estimate stands in their place."""
-    _terminal.warning(CLAUDE_ROWS_UNPRICED, _type(error), estimate_usd)
+    _terminal.warning(CLAUDE_ROWS_UNPRICED, _type(error), _usd(estimate_usd))
 
 
 def pending_entries(count: int, usd: float) -> None:
     """Pending ledger entries from today exist when a run starts."""
-    _terminal.warning(PENDING_ENTRIES, count, usd)
+    _terminal.warning(PENDING_ENTRIES, count, _usd(usd))
+
+
+def database_kept(repeat: int, database: str) -> None:
+    """A repeat's run database was kept (``--keep-database``): its name, never its URL (GH #190)."""
+    _terminal.info(DATABASE_KEPT, repeat, database, database)
