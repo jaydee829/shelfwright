@@ -405,7 +405,7 @@ class _OneIdea:
         """Under ``changed``: whether the idea has its first book and may still want a place for its second."""
         kept = 0 if self.result.kept is None else 1 + len(self.result.also)
         unfinished = not self.closed and (not self._nothing_left() or bool(self._under_way))
-        return kept > 0 and unfinished and (self._deciding or kept < self._most_kept)
+        return (kept > 0 or self._places > 0) and unfinished and (self._deciding or kept < self._most_kept)
 
     def writing(self, place: int) -> None:
         """The find at ``place`` is past its last ``may_store``: it is being written, then checked."""

@@ -9067,7 +9067,10 @@ the number lifts it too, ADR-128.)
   failed write) may find it taken meanwhile by a second find. A write that has begun when an idea's TIME is up is
   finished and its book is in the catalog without being offered, as on main. The pool is the process's: other requests,
   and a names, profile or catalog thread stuck past its wait (as on main), share it beside the search's 7, and a
-  checkout from a full pool waits up to SQLAlchemy's 30 s, which no time limit of the search cuts short. **For
+  checkout from a full pool waits up to SQLAlchemy's 30 s, which no time limit of the search cuts short. The wait for a
+  share of the pool has no time limit of its own: the reply stays bounded by the idea's limit, and shares are held only
+  for brief sessions. The 5 + 1 + 1 = 7 holds for one search per process: two readers searching at once on one instance
+  can hold ten lane sessions, and a checkout from a full pool waits up to 30 s. **For
   comparing eval runs with main:** `late` in the record now also counts an idea that kept a book and whose second find
   was late, and an idea's look-up seconds may be its slower lane's. The eval report's row "ideas with a find" counts
   ideas, not finds; `also_kept` in the record says how many second finds there were.

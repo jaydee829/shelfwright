@@ -13,6 +13,8 @@ from datetime import date
 
 import pytest
 
+from agentic_librarian.core import background
+from agentic_librarian.core.background import TimeLeft
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.ideas import cycle, finds
 from agentic_librarian.ideas.finds import LANE_SESSIONS, MOST_KEPT_WITHOUT_CATALOG, SECOND_FIND_GRACE
@@ -820,7 +822,110 @@ def test_the_share_of_the_pool_is_given_back_when_a_session_fails() -> None:
         with pytest.raises(RuntimeError), manager.get_session():
             assert not share.acquire(blocking=False)
             raise RuntimeError("the statement failed")
-        with manager.get_session(), manager.get_session():  # the inner one would block on a share of one
-            pass
+        nested = background.start(lambda: _nested(manager), "nested-session")
+        # A nested session that took a share of its own would block on a share of one: fail at once, not hang.
+        assert TimeLeft(5).wait(nested), "a session inside another waited for a share"
+        nested.result()
 
     assert share.acquire(blocking=False)
+
+
+def _nested(manager) -> None:
+    with manager.get_session(), manager.get_session():
+        pass
+
+
+def _manager(events: list[str], *, commit_raises: bool = False, factory_raises: bool = False):
+    """A `DatabaseManager` whose sessions note what is done with them."""
+    from unittest.mock import MagicMock
+
+    from agentic_librarian.db.session import DatabaseManager
+
+    manager = DatabaseManager.__new__(DatabaseManager)
+    manager._initialize = lambda: events.append("init")
+
+    def commit() -> None:
+        events.append("commit")
+        if commit_raises:
+            raise RuntimeError("the commit failed")
+
+    def factory():
+        if factory_raises:
+            raise ConnectionError("no connection")
+        session = MagicMock()
+        session.commit.side_effect = commit
+        session.rollback.side_effect = lambda: events.append("rollback")
+        session.close.side_effect = lambda: events.append("close")
+        return session
+
+    manager._SessionFactory = factory
+    return manager
+
+
+def test_without_a_share_the_order_and_the_errors_are_as_before() -> None:
+    """Production's path everywhere but the search's lanes: no share is set, and a session is what it was on main."""
+    from agentic_librarian.db import session as db_session
+
+    assert db_session._pool_share.get() is None
+    events: list[str] = []
+    with _manager(events).get_session():
+        events.append("body")
+    assert events == ["init", "body", "commit", "close"]
+
+    events.clear()
+    error = ValueError("in the body")
+    with pytest.raises(ValueError) as raised, _manager(events).get_session():
+        raise error
+    assert raised.value is error and events == ["init", "rollback", "close"]
+
+    events.clear()
+    with pytest.raises(RuntimeError, match="the commit failed"), _manager(events, commit_raises=True).get_session():
+        pass
+    assert events == ["init", "commit", "rollback", "close"]
+
+    events.clear()
+    with pytest.raises(ConnectionError), _manager(events, factory_raises=True).get_session():
+        pass
+    assert events == ["init"]
+
+    events.clear()
+    with pytest.raises(KeyboardInterrupt), _manager(events).get_session():
+        raise KeyboardInterrupt
+    assert events == ["init", "close"]  # a cancel is not rolled back, as before
+
+
+@pytest.mark.parametrize(
+    ("write", "fails", "stored"),
+    [(0.0, False, ["A1", "A2", "B1"]), (0.6, False, ["A1", "A2", "B1"]), (0.6, True, ["A2", "B1", "B2"])],
+    ids=["quick-write", "slow-write", "slow-write-fails"],
+)
+def test_an_earlier_idea_with_its_first_write_under_way_keeps_its_turn_for_a_further_place(
+    look, write, fails, stored
+) -> None:
+    """Codex, PR #424: the heist holds its first place while A1 is written, so the siege's second waits for the heist's
+    second whatever the write takes. When that write fails, the place is given back and the waits go on at once."""
+
+    def hooks(what: str, detail: str) -> None:
+        if (what, detail) == ("stored", "A1"):
+            time.sleep(write)
+            if fails:
+                raise RuntimeError("the write failed")
+        elif (what, detail) == ("sources", "A2"):
+            time.sleep(0.3)
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={
+            "heist novel": [web_book("A1"), web_book("A2")],
+            "siege story": [web_book("B1"), web_book("B2")],
+            "garden memoir": [web_book("C1")],
+        },
+        sources=_new("A1", "A2", "B1", "B2"),
+        before=hooks,
+    )
+    started = time.monotonic()
+
+    look(world)
+
+    assert sorted(world.stored) == stored and time.monotonic() - started < 3
