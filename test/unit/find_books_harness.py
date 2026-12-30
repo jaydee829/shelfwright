@@ -27,6 +27,7 @@ from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
 from agentic_librarian.core import request_tally
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import as_user, get_required_user_id
+from agentic_librarian.db.session import pool_share_held
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.ideas import cycle, finds, scouts
 from agentic_librarian.ideas import names as catalog_names
@@ -184,6 +185,7 @@ class World:
         steps: The steps shown to the reader.
         open_while_asking: How many sessions the asking thread held at each question to a model, the web or a source.
         sessions: How many sessions were opened in all.
+        most_lane_sessions: The most sessions that the look-up lanes held at once.
     """
 
     library: Library
@@ -208,6 +210,8 @@ class World:
     open_while_asking: list[int] = field(default_factory=list)
     plain_searches: list[dict] = field(default_factory=list)
     sessions: int = 0
+    lane_sessions: int = 0
+    most_lane_sessions: int = 0
     _open: Counter = field(default_factory=Counter)
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
@@ -332,15 +336,22 @@ class World:
         me = threading.get_ident()
         with self._lock:
             self.sessions += 1
-        self.before("session", threading.current_thread().name)
-        self._open[me] += 1
-        try:
-            session = _Session(self.library)
-            session.get_bind = lambda: SimpleNamespace(dialect=SimpleNamespace(name="made-up"))
-            session.flush = lambda: None
-            yield session
-        finally:
-            self._open[me] -= 1
+        lane = threading.current_thread().name.startswith("find-books-look-up")
+        with pool_share_held():  # as `DatabaseManager.get_session` holds it
+            with self._lock:
+                self.lane_sessions += lane
+                self.most_lane_sessions = max(self.most_lane_sessions, self.lane_sessions)
+            self.before("session", threading.current_thread().name)
+            self._open[me] += 1
+            try:
+                session = _Session(self.library)
+                session.get_bind = lambda: SimpleNamespace(dialect=SimpleNamespace(name="made-up"))
+                session.flush = lambda: None
+                yield session
+            finally:
+                self._open[me] -= 1
+                with self._lock:
+                    self.lane_sessions -= lane
 
     def plain_search(self, targets: list[str], **options: Any) -> dict:
         """Today's search of the catalog."""

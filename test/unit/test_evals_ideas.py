@@ -862,6 +862,16 @@ def test_a_find_that_was_paid_for_and_never_told_is_counted() -> None:
     assert [search_totals([record(step(1, tool_calls=(s,)))]).untold for s in (told, lost)] == [0, 1]
 
 
+def test_an_ideas_second_find_counts_among_the_finds_to_be_told() -> None:
+    """An idea that our catalog does not meet keeps two finds (GH #414): both are promised to the Librarian."""
+    ideas = {"ideas": [noted(1, web=3, also_kept=["new"]), noted(2, web=0), noted(3, web=0)]}
+    first, second = handed("a", web=True), handed("b", web=True)
+    told = search(books=(first,), reserve=(second,), web=(3, 0, 0), noted_more=ideas)
+    lost = search(books=(first,), web=(3, 0, 0), noted_more=ideas)
+    totals = [search_totals([record(step(1, tool_calls=(s,)))]) for s in (told, lost)]
+    assert [(t.untold, t.left_out_beyond) for t in totals] == [(0, 0), (1, 0)]
+
+
 def test_a_record_with_a_search_survives_the_store_and_an_older_one_loads() -> None:
     done = with_profile(step(1, tool_calls=(search(books=(handed("a"),)),), today="2026-12-29"))
     stored = json.loads(json.dumps(done.to_dict()))

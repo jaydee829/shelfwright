@@ -634,7 +634,7 @@ def test_only_the_searchs_look_up_asks_at_once(monkeypatch):
     monkeypatch.setattr(server, "look_up_book", look_up_book)
     reader = SimpleNamespace(state=SimpleNamespace(give_room_back=lambda: None))
     find = SimpleNamespace(title=TITLE, author=AUTHOR, year=None)
-    assert finds._look_up(find, MagicMock(), reader, TimeLeft(5)) == "not_found"
+    assert finds._look_up(find, MagicMock(), reader, TimeLeft(5), MagicMock(), 0) == "not_found"
     assert seen == [{"sources_at_once": True}]
 
 
