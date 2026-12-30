@@ -1451,6 +1451,28 @@ This file tracks work history and ticket references.
     process-wide variable can redirect or add to a reader's request; keep clients out of logs and `vars()` dumps and
     scrub `exc.request.headers`; decide `open_telemetry=` explicitly; import `anthropic_llm` lazily (it is not imported
     at start-up today and must stay so).
+  - **Correction (slice 2, 2026-12-29):** an explicit `default_headers` does NOT keep `ANTHROPIC_CUSTOM_HEADERS` out:
+    the SDK merges the variable under it, and an `Authorization` line there replaces the explicit key. Only an
+    explicit `base_url` beats its variable.
+
+### 2026-12-29 - GH #190: the offline proof that the mesh runs on Claude through ADK (slice 2)
+- **Status**: In review (branch `feat/190-claude-offline-proof`); tests and notes only, no source change.
+- **Description**: `test/unit/test_claude_offline_proof.py` drives the real mesh through the real runner on ADK's
+  `AnthropicLlm` around a real `AsyncAnthropic` whose HTTP is scripted (`test/unit/claude_wire.py`); snapshot
+  `test/data/chat/claude_wire_requests.json`; `test_service_dependencies.py` now checks no entry point imports
+  `anthropic`. What each of the nine points showed is in key_facts.md ("The mesh on Claude, proven offline").
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: What slice 3 must handle (pinned as `test_known_gap_*`, most serious first):
+  1. Refuse to build a Claude client while `ANTHROPIC_CUSTOM_HEADERS` is set (or rebuild the headers itself): it can
+     replace a reader's key. Check the other `ANTHROPIC_*` variables the same way.
+  2. Raise a `ChatBackendError` `from None` for every SDK error, sorted into its kinds (401 key_invalid, 429
+     rate_limited, 529 provider_busy): the SDK exception holds the key in `exc.request.headers` (a traceback, even with locals, did not show it).
+  3. Leave thought parts out of the reader's reply (`runtime.LibrarianConversation.asend`) before thinking is turned on.
+  4. Metering: vendor and key source per call; cache reads and writes as their own counts.
+  5. Retries: set `max_retries` and cap the server's `retry-after` (the SDK sleeps it uncapped) within the turn's deadline.
+  6. Thinking: set `thinking_budget=-1` (adaptive) on the Claude agents; `max_tokens` is AnthropicLlm's 8192 unless set.
+  For slice 4: the Explorer cannot run on Claude as it is (ADK raises at its first call and the turn fails); it needs
+  the helper over the Messages API. The eval's `CHAT_EXPLORER_LIST` schema would be ignored by AnthropicLlm.
 
 ### 2026-12-29 - GH #377: a tool takes tropes out of use as one reviewed list
 - **Status**: In review (branch `feat/377-trope-cleanup-tool`). Nothing is applied anywhere; the owner approves a list first.
