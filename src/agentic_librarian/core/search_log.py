@@ -43,6 +43,10 @@ Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse
   many were looked up and why some fell; how many books were handed over; seconds per part; and the
   parts that were late or failed (``ideas/record.py``). Counts only: no title, no word of the
   reader's, no reader.
+* ``page_read`` (INFO), one per page a provider was asked to read for a link a reader pasted (GH #56, ADR-137):
+  the site's domain, the status (``read``, ``unreadable:<status>`` or ``link_refused:<rule>``), how many entries came
+  back, how many the page has, where the read started and the seconds. Never the full address (it may be private to
+  the reader), the page's text or a title.
 * ``alternative_title_match`` (INFO), one per catalog lookup that found a work through one of its
   alternative titles (GH #373, ADR-136): the work id and the title asked, nothing else (no reader, no
   conversation). A wrong alternative title attaches books to the wrong work and no tool moves them
@@ -68,6 +72,7 @@ EDITION_COMPLETION = "edition_completion"
 SERIES_ORDER = "series_order"
 SCOUT_REQUEST_FAILED = "scout_request_failed"
 FIND_BOOKS = "find_books"
+PAGE_READ = "page_read"
 ALTERNATIVE_TITLE_MATCH = "alternative_title_match"
 
 _write_lock = threading.Lock()
@@ -203,6 +208,29 @@ def log_find_books(fields: dict[str, object]) -> str:
         _emit("INFO", FIND_BOOKS, fields)
         return json.dumps(fields, sort_keys=True)
     return ""
+
+
+def log_page_read(*, domain: str, status: str, entries: int, on_page: int, start_at: int, seconds: float) -> None:
+    """Write one ``page_read`` line. Never raises: the line must not cost the reader the books.
+
+    Args:
+        domain: The link's host, lower case (``ideas.page.LinkCheck.domain``); never the address.
+        status: ``read``, ``unreadable:<status>`` or ``link_refused:<rule>``.
+        entries: Entries that came back, after the cap.
+        on_page: How many the page lists in all, as far as the reader could tell; 0 when nothing came back.
+        start_at: The entry the read began at.
+        seconds: How long the read took.
+    """
+    fields: dict[str, object] = {
+        "domain": domain,
+        "status": status,
+        "entries": int(entries),
+        "on_page": int(on_page),
+        "start_at": int(start_at),
+        "seconds": round(float(seconds), 2),
+    }
+    with contextlib.suppress(Exception):
+        _emit("INFO", PAGE_READ, fields)
 
 
 def response_model_version(response) -> str | None:

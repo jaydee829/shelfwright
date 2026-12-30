@@ -10591,3 +10591,159 @@ Numbering: ADR-134 is held by PR #385 when written.
   list from the sources (slice 5).
 - Executed locally: the touched unit test files, one at a time, and mutations of the lookup, the tool and the
   migration. CI only: the `db_integration` suites (`test_alternative_titles_db.py`, the migration chain).
+
+### ADR-137: A pasted link is checked from its address alone and read by the provider's own page reader; the answer is kept only when the provider reports reading exactly that link (slice 1 of GH #56, 2026-12-30)
+
+Numbering: ADR-136 is held by PR #402 when written.
+
+**Context:**
+- GH #56. The design of 30 Dec 2026, accepted by the owner "all six as recommended": the model provider reads the page
+  (Gemini's URL context now, Claude's web fetch in slice 5); **our server never opens it**. Up to 30 entries, each a
+  title, an author and the page's one sentence about the book (answer 1); a fixed list of refused sites and no robots
+  check of our own (answer 5). Slice 1 is the reading helper and the link check with an operator command, not wired.
+- Mended after the independent review of #412 (head `a228c380`): a second address inside a link, titles mangled by
+  the address stripper, an uncapped page count, a forgeable checked link, two checks no test noticed, missing brand
+  domains, and the operator output the paid trial needs.
+
+**Decision:**
+- **The link check lives in `core/links.py`** (re-exported by `ideas/page.py`), below `agents` and `ideas`, because two
+  places hold it. `check_link(url, reader_texts)` refuses, from the address alone (no name lookup, no connection):
+  more than 2,048 characters (`too_long`); any whitespace, control or format character or backslash, a `%` in the
+  host, a bad or empty label (`malformed`); a scheme other than http or https (`not_web`); an `@` in the authority
+  (`credentials`); an IP address in any spelling, by WHATWG's "ends in a number" rule after IDNA mapping plus
+  `ipaddress` (dotted, decimal, octal, hex, short forms, full-width digits, every bracketed IPv6 form) (`ip_address`);
+  a single-label name or a last label of `localhost`, `local`, `internal`, `arpa`, `invalid`, `test`, `onion`
+  (`not_public`); a port other than the scheme's default, as written (`port`); a path ending `.pdf` (`pdf`); a host
+  that is, or is a subdomain of, a name in `REFUSED_SITES` (`refused_site`); an address inside the link that leads to
+  a refused place (`embedded_link`, below); a link not word for word among the links of the reader's own messages
+  (`not_pasted`). Prose punctuation after a link is not part of it: `.,;:!?'"…`, closing quotes, `>`, and the CJK and
+  full-width full stops, commas, colons, exclamation and question marks and closing quotes (which also end a link
+  inside CJK text); a closing bracket the link opened, ASCII or full-width, stays. A markdown mark (`*`, `_`, `~`, a
+  backtick) is trimmed from the end only as often as the same mark stands directly before the link (a wrapper such as
+  `**https://a.example/x**`); otherwise it is part of the address (`https://a.example/x_`), so two different pasted
+  links never become one. Hosts are compared as IDNA 2003 ASCII (Python's `idna` codec: nameprep, case folded, full-width forms mapped,
+  punycode; not UTS46), lower case, one trailing dot dropped.
+- **`embedded_link`, the rule as it reads (second review of #412).** The only harm of an address inside the reader's
+  link is the provider fetching a refused place; any other public page could have been pasted directly. So: take
+  everything after the link's own host (path, query, fragment); percent-decode it and decode HTML character
+  references (`&colon;`, `&#58;`) together, round after round, to a fixed point, at most 5 rounds (still changing
+  after them: refused); fold it as a host is folded (NFKC, so full-width letters, dots and colons become ASCII; the
+  ideographic dots `。` and `｡` become `.`; lower case). Refuse when the result holds (a) the name of any listed site
+  as a whole name: not preceded by a letter, digit or hyphen, and not followed by one or by a dot and one (so
+  `//goodreads.com/x`, `,goodreads.com/x`, `www.goodreads.com`, `u=m.goodreads.com`, an archive link of a listed site
+  are refused, and `/amazon-best-sellers`, `index.com.html` pass); or (b) a private place: after `//` (with or
+  without a scheme) any host `check_link` would refuse for itself as an IP address in any spelling or a name never
+  public, a single label included; after `@` or at the start of a query value only a dotted or bracketed address
+  or a never-public name with its suffix (there "@someone" and "page=2" are words). A bracketed host is taken whole, up to
+  its closing bracket and before any port (`[::1]:8080`, `[fe80::1%25eth0]`, `%5B::1%5D` after decoding), and any IP
+  literal in it is refused, public ones too, as an embedded IPv4 literal always was; an unclosed bracket holding only
+  address characters is refused, the safe side; `[draft]` or `[1,2]` in a query is no address (Codex on #412).
+  A second `http(s)://` or `www.`
+  of an unlisted site is allowed: `https://web.archive.org/web/2024/https://blog.example/list`,
+  `?utm_source=www.google.com`, `https://www.example.com/www.list`.
+- **`REFUSED_SITES`**, matched by exact name or as a suffix after a dot, every name listed outright (no wildcard
+  such as `amazon.*`, which would refuse other people's hosts):
+  Goodreads (`goodreads.com`; no other name of it known) and StoryGraph (`thestorygraph.com`);
+  shops: `amazon.` + `com`, `co.uk`, `ca`, `com.au`, `de`, `fr`, `es`, `it`, `in`, `co.jp`, `com.mx`, `com.br`, `nl`,
+  `se`, `pl`, `sg`, `ae`, `sa`, `com.tr`, `com.be`, `eg`, `cn`, `ie`, `co.za`; `amzn.to`, `amzn.eu`, `amzn.com`,
+  `amzn.asia`, `a.co`; `audible.` + `com`, `co.uk`, `ca`, `com.au`, `de`, `fr`, `it`, `es`, `in`, `co.jp`, `com.br`;
+  `barnesandnoble.com`, `bn.com`, `bookshop.org`, `books.apple.com`, `itunes.apple.com`, `apple.co`,
+  `play.google.com`, `kobo.com`, `waterstones.com`, `abebooks.com`, `thriftbooks.com`, `booksamillion.com`,
+  `powells.com`, `indigo.ca`, `booktopia.com.au`, `blackwells.co.uk`, `libro.fm`, `foyles.co.uk`, `hive.co.uk`,
+  `alibris.com`, `betterworldbooks.com`; `ebay.` + `com`, `co.uk`, `de`, `ca`, `com.au`, `fr`, `it`, `es`, `at`, `ch`, `ie`, `nl`, `be`,
+  `pl`, `ph`, `com.sg`, `com.my`, `com.hk`; `walmart.com`, `walmart.ca`, `walmart.com.mx`, `target.com`, `etsy.com`,
+  `etsy.me`;
+  social networks: `facebook.com`, `fb.com`, `fb.me`, `fb.watch`, `m.me`, `messenger.com`, `instagram.com`,
+  `instagr.am`, `x.com`, `twitter.com`, `t.co`, `threads.net`, `threads.com`, `tiktok.com`, `reddit.com`, `redd.it`,
+  `linkedin.com`, `lnkd.in`, `pinterest.` + `com`, `co.uk`, `ca`, `com.au`, `de`, `fr`, `es`, `it`, `jp`, `com.mx`,
+  `nz`, `ie`, `at`, `ch`, `pt`, `se`, `dk`, `cl`, `co.kr`; `pin.it`, `tumblr.com`, `bsky.app`, `bsky.social`,
+  `snapchat.com`, `discord.com`, `discord.gg`, `discordapp.com`;
+  video: `youtube.com`, `youtube-nocookie.com`, `youtu.be`, `vimeo.com`, `twitch.tv`, `dailymotion.com`, `dai.ly`.
+  The country domains are stated from the builder's knowledge, not checked against each company. No site's terms
+  were read (the builder made no web request); the owner adds a site whose terms forbid automated reading.
+- **Owner's decisions on the list, 30 Dec 2026 (PR #412):** the other bookshops are refused as shops (Indigo,
+  Booktopia, Blackwell's, Libro.fm, Foyles, Hive, Alibris, Better World Books; their main domains only); Google Books
+  (`books.google.com`) is not refused, being a catalogue and not a shop; generic shorteners (bit.ly, tinyurl.com and
+  the like) are decided after the trial shows what a redirect does; the country domains named from memory (amazon.ie,
+  audible.com.br, Pinterest's smaller country domains) are kept. Mastodon instances cannot be listed and are not.
+- **The checked link cannot be forged by a caller.** `ideas/page.read_page(url, reader_texts, ...)` takes the raw
+  link and the reader's messages and runs `check_link` itself; `LinkCheck` is only its result. And
+  `HelperRequest.__post_init__` runs `core.links.address_refusal` on every `read_url` and raises on any refusal
+  (every rule but `not_pasted`, which needs the reader's messages, and a link still carrying prose punctuation), so
+  an address the check refuses never reaches a provider's page reader whoever builds the request. This was chosen
+  over a private token on `LinkCheck` (Python cannot make one truly private) as the smallest sound form: the rules
+  themselves guard the one place a read is asked for.
+- **`HelperRequest.read_url`** (rule 7 of `agents/helpers.py`): the provider's page reader and no other tool, never
+  with `web_search`, the address in the text (each raises `ValueError` at construction). A new `Problem`,
+  `unreadable`. Gemini (`gemini_helper.page_status`): kept only when `url_context_metadata` lists that address alone
+  (`helpers.same_address`: scheme and host case, IDNA form, default port, a bare host's slash and the fragment
+  ignored; any other path or query is another page) and every entry `URL_RETRIEVAL_STATUS_SUCCESS`; any other
+  status, one the SDK does not know (kept as text, with a warning) or none, is `unreadable:<status>`
+  (`unreadable:unspecified` when empty); no record is `unreadable:not_read`, another address `unreadable:other_url`.
+  The call is metered as always, the page as input. `ClaudeHelper` answers `unreadable:not_on_this_provider` without a
+  call.
+- **`read_page`** (`seconds=15`, `start_at=1`): the grounding model (so a read counts against the grounded budget),
+  `page_reader.md` v1 (the page is data; no book from memory, a linked page or hidden text), the format
+  `PageBooks{books: [PageBook{title, author, about}], entries_on_page}`.
+- **The field cleaning, as it reads (second review of #412).** Each field is first cut to 4 times its limit (800
+  characters), before any pattern runs; then NFKC; control and format characters out; the ideographic dots read as
+  dots; split at whitespace, and in each word, without its surrounding brackets, quotes and closing punctuation,
+  only what is unambiguously an address is taken out, the same way in title, author and sentence: a scheme followed by
+  `://` (any scheme, `hxxp` too), `www.` followed by a host, `mailto:`, `tel:`, `javascript:`, `data:` and `file:` in
+  their own shapes, and an e-mail address. Then `clean_field`'s flattening and 200 characters. The work is linear:
+  each word is looked at a bounded number of times by `str.find` and anchored patterns with no repeat that can
+  backtrack over it (the first version's e-mail pattern was quadratic: 1.6 s on 16,000 characters, Codex's finding).
+  A bare name with a dot stays in every field ("The Dot.Com Bubble", "Amazon.com: Get Big Fast", "Night.Shift",
+  "visit evil.com now"): no rule tells it from a host, and the chat shows text as text. The chat's renderer
+  (`frontend/src/views/ChatView.tsx`, `renderInline`) builds React elements for `**bold**`, `*italic*` and
+  `_italic_` and nothing else; it makes no link of anything, a bare host included. Untitled entries dropped; at most 30; `entries_on_page` capped at 10,000
+  (`MAX_ENTRIES_ON_PAGE`) in code, not in the schema (a schema keyword Google may not accept could fail the paid
+  call), and never below `start_at - 1` plus what came back. A refused link is never sent (`link_refused:<rule>`).
+- **`page_read`** log line (`core/search_log.py`): domain, status, entries, on-page count, start, seconds. Never the
+  address, the page's text or a title.
+- **`scripts/read_link.py URL [--read --yes] [--start-at N] [--seconds S] [--json] [--show-metadata]`**: the check
+  alone by default. `--read` prints that it is a paid call and the design's estimate (1 to 1.5 cents a read) and goes
+  on only with `--yes` (exit 4 without it). After a read, good or not, it prints the token counts from the response
+  itself (prompt, `tool_use_prompt_token_count`, output, thinking, model; the usage row is dropped without a reader)
+  and, only with `--show-metadata` (for our own trial pages), Google's `url_context_metadata` as reported. Otherwise
+  only the domain of the link is printed. When no response came in time it says the call may still be billed and
+  that the provider's console has the count (the helper's thread runs on after the read gives up; a late answer is
+  paid for). It patches the helper's metering and the usage logger's level for the read only and restores both. Exit
+  0 allowed or read, 2 refused, 3 not read, 4 not confirmed.
+
+**For slice 3 (the chat tool):**
+- The tool calls `read_page` with the URL the model passed and the reader's own messages
+  (`turn_context.get_reader_message()` and the conversation's reader rows), and so the check, itself.
+- The entries go to the Critic and the Librarian only as JSON in a tool result or a delimited data block, never
+  interpolated into an instruction.
+- `entries_on_page` stays capped; no address is ever taken from the page.
+
+**Alternatives:**
+- Our own fetcher with DNS pinning, a redirect limit and size caps (the builder's brief asked for one): not built; the
+  design chose the provider's reader and says the server never opens the page (its section 2, option b).
+- Resolving the host to refuse private answers: rejected for the same reason; the lookup itself would reach out.
+- Accepting a provider record of any URL as long as ours succeeded: rejected; a record of another address is a list
+  we cannot tie to the link.
+- A wildcard for a brand's country domains: rejected; `amazon.*` matches hosts that are not Amazon's.
+
+**Consequences and residuals:**
+- A redirect, or a generic shortener not on the list (bit.ly, tinyurl.com), can lead Google to a refused site; whether
+  its record then names the first or the last address is unknown, so a redirected link may come back `other_url`.
+  The trial measures it, and decides whether the shorteners join the list.
+- A public host name that resolves to a private address (`sslip.io`, `nip.io`) is allowed: we resolve nothing. That
+  the provider refuses private networks rests on the brief of 15 Dec, which cites Google's URL context documentation
+  for it; this builder did not re-read that page: unverified here, and on the trial's list.
+- Our code cannot see hidden text or script on a page: what the reader picks up is the provider's behaviour, measured
+  in the trial.
+- A PDF is told by its path alone, and the provider does read PDFs: a PDF at another path is read. Kept, as the design
+  leaves PDFs out "for now".
+- A link typed without a scheme (`www.example.com/list`) is refused. More than one link per message is not refused here
+  (slice 3's tool).
+- An address of an unlisted public site inside the reader's link is allowed by `embedded_link`; whether Google's page
+  reader fetches such an address (and so reads a page the reader did not paste) is on the trial's list. A private
+  place written in a way the rule does not recognise as a host (a bare decimal number as a query value) is allowed.
+- The host comparison is IDNA 2003 (Python's codec), not UTS46 as browsers and probably Google use: the deviation
+  characters (ß, ς, ZWJ, ZWNJ) map differently. For the list's pure-ASCII names this makes our check stricter.
+- A bare host without a scheme or `www.` stays in every field, by design: the chat does not link it, and slice 3 must
+  keep it so (no renderer that auto-links page text).
+- Executed locally: see the PR. No model call, no web request, no database.
