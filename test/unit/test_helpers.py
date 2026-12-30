@@ -510,3 +510,17 @@ def test_asking_needs_no_agent_framework() -> None:
     env = {**os.environ, "PYTHONPATH": str(REPO / "src")}
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True, cwd=REPO, env=env)
     assert result.stdout.strip().splitlines()[-1] == "[]"
+
+
+# --- an escape written twice (eval 2026-12-28) ------------------------------------------------------------------
+
+
+def test_an_escape_the_model_wrote_twice_is_decoded_in_the_answer() -> None:
+    """The model wrote two backslashes before "u00e8" in its JSON: one decode leaves six typed characters.
+    Below, "~" stands for a typed backslash, so the JSON reads as the model wrote it."""
+    text = '{"words": ["P. Dj~~u00e8l~~u00e9 Clark", "Caf~u00e9", "AC~~DC"]}'.replace("~", chr(92))
+
+    answer = helpers.read_answer(text, _request())
+
+    assert answer.problem is None
+    assert answer.data == Reply(words=["P. Djèlé Clark", "Café", "AC" + chr(92) + "DC"])

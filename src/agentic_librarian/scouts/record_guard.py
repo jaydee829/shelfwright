@@ -34,7 +34,11 @@ Lunar Chronicles").
       prefers a direct match, and a source that does not say gets no weaker match). Not asked
       of an "OR" ALTERNATIVE below;
     * the record lists contributors and one of them is the author;
-    * the two titles hold the same numbers ("Saga: Volume 2" is not "Saga");
+    * the two titles hold the same numbers ("Saga: Volume 2" is not "Saga"). One exemption,
+      record longer only: the record's only number is a decade inside a marketing subtitle
+      ("...: A Completely Unputdownable 1920s Cozy Murder Mystery") and the title asked for
+      holds none. "Fashion: The 1920s", a year, "World War 2", a range, two decades, and a
+      decade beside any other number still count;
     * when the record's title is the longer one and the record is past position 1 of a
       series named like the title asked for, it is refused (asked "Mistborn", record
       "Mistborn: The Well of Ascension", position 2);
@@ -226,6 +230,38 @@ def is_derivative(record: str | None, asked: str, *, compilation: object = False
 
 def _numbers(title: str) -> frozenset[str]:
     return frozenset(re.findall(r"\d+", unicodedata.normalize("NFKC", title)))
+
+
+# A record's subtitle that sells the book rather than naming it: "A Completely Unputdownable
+# 1920s Cozy Murder Mystery". The kind-of-book label's shape (`_LABELS`) with more words allowed,
+# and holding exactly one number, a decade written in ASCII digits with a lower-case "s".
+_MARKETING_SUBTITLE = re.compile(
+    r"^\s*an?\s+(?:[^\s:]+\s+){0,6}(?:novel|novella|memoir|thriller|mystery|adventure|romance|story|stories)\s*$",
+    re.IGNORECASE,
+)
+_ASCII_DECADE = re.compile(r"(?<![0-9])[0-9]{3}0s\b")
+
+
+def _marketing_decade(record: str) -> bool:
+    """Whether the record's only number is a decade inside a marketing subtitle after its first colon."""
+    lead, colon, subtitle = record.partition(":")
+    if not colon or _numbers(lead) or not _MARKETING_SUBTITLE.match(subtitle):
+        return False
+    return len(re.findall(r"\d+", unicodedata.normalize("NFKC", subtitle))) == 1 and bool(
+        _ASCII_DECADE.search(subtitle)
+    )
+
+
+def _same_numbers(record: str, asked: str) -> bool:
+    """Whether two titles hold the same numbers, for the subtitle tier. One exemption, on the
+    record-longer side only: a record whose only number is a decade in a marketing subtitle
+    (`_marketing_decade`) counts as holding none against a title asked for that holds none. A
+    decade anywhere else is a number like any other: "Fashion: The 1920s" is a volume of a subject
+    series, not "Fashion"."""
+    record_numbers, asked_numbers = _numbers(record), _numbers(asked)
+    if record_numbers == asked_numbers:
+        return True
+    return not asked_numbers and _marketing_decade(record)
 
 
 def _split_subtitle(title: str) -> tuple[str, str] | None:
@@ -491,7 +527,7 @@ def _subtitle_refusal(
     # results is no sign of another book; every other check below still runs.
     if not or_alternative and record.get("direct_candidate") is not False:
         return "the source had a direct title match among its results, or does not say"
-    if _numbers(strip_labels(full_title, series_label=True)) != _numbers(strip_labels(title)):
+    if not _same_numbers(strip_labels(full_title, series_label=True), strip_labels(title)):
         return "the two titles hold different numbers"
     if longer == SERIES_IN_FRONT:
         return None
