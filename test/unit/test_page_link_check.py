@@ -686,3 +686,63 @@ def test_finding_hosts_inside_a_long_link_stays_linear() -> None:
     _checked(B + tail)
     _checked(B + "?u=[" + ":" * 1900)
     assert time.monotonic() - began < 0.5
+
+
+# --- generic shorteners (owner, 30 Dec 2026, after the trial: "56: refuse the shorteners") ------------------------
+
+_SHORTENERS = [
+    "bit.ly",
+    "tinyurl.com",
+    "t.co",
+    "goo.gl",
+    "ow.ly",
+    "is.gd",
+    "buff.ly",
+    "rebrand.ly",
+    "shorturl.at",
+    "cutt.ly",
+]
+
+
+@pytest.mark.parametrize("host", _SHORTENERS + [f"www.{site}" for site in _SHORTENERS] + ["BIT.LY", "bit.ly."])
+def test_a_generic_shortener_is_refused_before_anything_is_sent(host: str) -> None:
+    """The trial: the provider follows a short link and reports the page it really read, so the answer is dropped
+    as another page; by then the destination has been fetched, whatever it was. It is refused by name instead."""
+    checked = _checked(f"https://{host}/abc")
+
+    assert (checked.allowed, checked.refusal, checked.url) == (False, "shortener", "")
+    assert checked.domain == host.lower().rstrip(".")
+
+
+def test_the_shorteners_are_exactly_the_owners_list() -> None:
+    assert frozenset(_SHORTENERS) == page.SHORTENERS
+    assert not page.SHORTENERS & page.REFUSED_SITES  # each name has one refusal
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://bit.ly.example.com/abc",
+        "https://example.com/bit.ly.example.com/list",
+        "https://notbit.ly/abc",
+        "https://t.com/abc",
+        "https://it.co/abc",
+        "https://tinyurl.company.example/abc",
+        "https://example.com/?q=t.coffee",
+    ],
+)
+def test_a_name_that_only_looks_like_a_shortener_is_not_refused(url: str) -> None:
+    assert _checked(url).allowed, url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://example.com/?u=https://bit.ly/abc",
+        "https://example.com/?u=bit.ly/abc",
+        "https://example.com/?u=https%3A%2F%2Ftinyurl.com%2Fabc",
+        "https://web.archive.org/web/2024/https://t.co/abc",
+    ],
+)
+def test_a_shortener_inside_a_link_is_refused_like_a_listed_site_inside_one(url: str) -> None:
+    assert _checked(url).refusal == "embedded_link", url
