@@ -47,6 +47,8 @@ from agentic_librarian.evals.scorers import (
     _pair,
     cost_and_speed,
     kind_steps,
+    pick_count,
+    pick_count_steps,
     wanted_kind_counts,
     wanted_kind_in_picks,
     wanted_kind_share,
@@ -265,6 +267,8 @@ class RunSummary:
             stored scores (``WantedKindRule``).
         book_fit: The books of the recommend steps, by what the judge said of each against what it was found for
             (``BookFit``).
+        pick_count_rule: ``pick_count`` under the current rule and the earlier one, computed at report time, against
+            the stored scores (``PickCountRule``).
         reply_times: Seconds per reply: mean, median, slowest, each run's first turn apart, and the
             pauses no span covers (``timing.reply_times``); None for summaries built without records.
     """
@@ -298,6 +302,7 @@ class RunSummary:
     wanted_kind_rule: WantedKindRule = field(default_factory=lambda: WantedKindRule())
     reply_times: ReplyTimes | None = None
     book_fit: BookFit = field(default_factory=lambda: BookFit())
+    pick_count_rule: PickCountRule = field(default_factory=lambda: PickCountRule())
 
     @property
     def too_many_errors(self) -> bool:
@@ -708,6 +713,7 @@ def summarise_repeats(
             (repeat.run_id, [r.record for r in repeat.cases if r.record is not None]) for repeat in repeats
         ),
         book_fit=book_fit(repeats),
+        pick_count_rule=_pick_count_rule(repeats),
     )
 
 
@@ -1172,6 +1178,88 @@ def wanted_kind_lines(rule: WantedKindRule, side: str | None = None) -> list[str
     return lines
 
 
+_PICK_COUNT = "pick_count"
+
+
+@dataclass(frozen=True)
+class PickCountRule:
+    """``pick_count`` under the CURRENT rule and the earlier one, computed from the records at report time (GH #418).
+
+    The earlier rule held each recommend step to the case's count, else 3, exactly; the current one passes two to four
+    books when the reader names no number. The table shows what was stored when the run was made.
+
+    Attributes:
+        steps_passed: Recommend steps that pass the current rule.
+        steps_judged: Recommend steps that ran.
+        earlier_steps_passed: Of those, steps that pass the earlier rule.
+        cases_passed: Cases ``pick_count`` passes under the current rule.
+        cases_judged: Cases it passes or fails.
+        stored_cases_passed: Cases whose stored ``pick_count`` passed.
+        stored_cases_judged: Cases with a stored pass or fail.
+        stale: Some stored value differs from the current rule's and is the earlier rule's: the run was scored under
+            the earlier rule. A stored value that neither rule gives now is not read as either.
+    """
+
+    steps_passed: int = 0
+    steps_judged: int = 0
+    earlier_steps_passed: int = 0
+    cases_passed: int = 0
+    cases_judged: int = 0
+    stored_cases_passed: int = 0
+    stored_cases_judged: int = 0
+    stale: bool = False
+
+
+def _pick_count_rule(repeats: Sequence[RepeatResult]) -> PickCountRule:
+    """Both rules' figures over every case with a record; a record the case cannot read is skipped, as its scorers
+    report it as a scorer error."""
+    steps_passed = steps_judged = earlier = cases_passed = cases_judged = stored_passed = stored_judged = 0
+    stale = False
+    for repeat in repeats:
+        for result in repeat.cases:
+            if result.record is None:
+                continue
+            try:
+                steps = pick_count_steps(result.record, result.case)
+                verdict = pick_count(result.record, result.case).value
+            except EvalInputError:
+                continue
+            steps_judged += len(steps)
+            steps_passed += sum(now for _, now, _ in steps)
+            earlier += sum(then for _, _, then in steps)
+            cases_judged += verdict is not None
+            cases_passed += verdict is True
+            if _PICK_COUNT in result.scores and _PICK_COUNT not in result.errors:
+                stored = result.scores[_PICK_COUNT]
+                if isinstance(stored, bool):
+                    stored_judged += 1
+                    stored_passed += stored
+                then = all(passed for _, _, passed in steps) if steps else None
+                stale = stale or (not _same_value(stored, verdict) and _same_value(stored, then))
+    return PickCountRule(
+        steps_passed, steps_judged, earlier, cases_passed, cases_judged, stored_passed, stored_judged, stale
+    )
+
+
+def pick_count_lines(rule: PickCountRule, side: str | None = None) -> list[str]:
+    """Under the scorer table, for runs scored under the earlier ``pick_count`` rule: its figure beside the current one.
+
+    Nothing when the stored scores follow the current rule. ``side`` names a comparison's side.
+    """
+    if not rule.stale:
+        return []
+    where = f" (the {side} side)" if side else ""
+    return [
+        "",
+        f"`{_PICK_COUNT}` in the table above{where} was scored when the run was made, under the earlier rule (the"
+        f" number in the case, else exactly 3): passed {rule.stored_cases_passed} of {rule.stored_cases_judged} cases."
+        f" Computed now from the records: under the current rule passed {rule.cases_passed} of {rule.cases_judged}"
+        f" cases ({rule.steps_passed} of {rule.steps_judged} recommend steps; two to four books pass when the reader"
+        " names no number, a number the reader names or a count the case sets other than 3 is held exactly), and"
+        f" under the earlier rule {rule.earlier_steps_passed} of {rule.steps_judged} steps.",
+    ]
+
+
 # The rubric asked book by book whether a book fits what it was found for (GH #418).
 BOOK_FIT_RUBRIC = "books_fit_idea"
 
@@ -1336,6 +1424,7 @@ def to_markdown(summary: RunSummary) -> str:
     ]
     lines += _scorer_table(summary.scorers)
     lines += wanted_kind_lines(summary.wanted_kind_rule)
+    lines += pick_count_lines(summary.pick_count_rule)
     lines += book_fit_lines(summary.book_fit)
     lines += _agreement_lines(summary)
     for tag, tallies in summary.by_tag.items():

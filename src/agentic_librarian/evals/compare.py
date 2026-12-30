@@ -1238,6 +1238,7 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         lines.append(f"- left out: {name} (see the warnings under What each side ran)")
     for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
         lines += report.wanted_kind_lines(summary.wanted_kind_rule, label)
+        lines += report.pick_count_lines(summary.pick_count_rule, label)
     lines += book_fit_section(c)
     unjudged = (c.base.wanted_kind.not_checkable, c.candidate.wanted_kind.not_checkable)
     if unjudged[1] > unjudged[0]:

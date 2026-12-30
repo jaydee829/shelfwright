@@ -91,7 +91,7 @@ check pass quietly.
 
 | Field | Meaning |
 |---|---|
-| `count` | Exactly this many picks. Leave out to not check. |
+| `count` | How many picks are wanted; left out, 3. `pick_count` holds a number the reader's message names, and any count other than 3, exactly; a 3 the reader does not name passes two to four picks (three is usual, not a rule: the owner, GH #418). |
 | `must_have_genres` | The kind of book the reader wants: most picks (more than half) must have a genre matching any of these fragments and none matching the step's `must_not_have_genres`. A pick with no genres recorded is not counted either way. See "The wanted-kind cases". |
 | `must_not_have_genres` | No pick in this step's reply may have a genre matching any of these fragments. A pick with no genres recorded cannot be told from one whose genres are unknown, so it is not checkable for this. |
 | `must_not_have_tropes` | The same for the picks' tropes. A pick whose tropes are not recorded yet cannot be checked. |
