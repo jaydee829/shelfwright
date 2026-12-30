@@ -8947,7 +8947,9 @@ the number lifts it too, ADR-128.)
   romance" refused leaves "a romance" asking for Romance), and a wish the guard empties is said to be unknown to our
   tags (`names_say` "nothing"). The contradiction is still told in `unsettled`, and a refusal that the
   Librarian takes back after the note is gone from `avoid` before the search reads it. The readings of "non-" and
-  "away from" are the second line (bugs.md, same date).
+  "away from" are the second line (bugs.md, same date). A name held beside a wish ("romance" of "non-romance fantasy")
+  is a refusal like any other: listed under `to_avoid`, held to in the turn's next search, and let go when the
+  Librarian takes it back (2026-12-30, #407).
 - **Off, nothing changes:** the declarations, prompt hashes and golden turns of every agent are the pinned ones.
 - **With the other switches:** `CHAT_SERIES_ORDER` and `CHAT_AGENT_BRIEF` work as before; for the brief `find_books`
   notes itself what it looked for, left out and found. `CHAT_READER_PROFILE` changes only today's Analyst, whom

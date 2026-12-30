@@ -567,7 +567,8 @@ def refusals_missing(
     that is there in other words comes back as a second refusal, which costs nothing. With the catalog's names a
     "non-war books" among the wishes holds war.
     """
-    there = {refused_thing(entry) for entry in (*avoid, *plain_refusals(asked_for, dictionary))}
+    plain = [refused_said(entry, dictionary) for entry in plain_refusals(asked_for, dictionary)]
+    there = {refused_thing(entry) for entry in (*avoid, *plain)}
     missing: dict[frozenset[str], str] = {}
     for limit in filter(str.strip, limits):
         if refused_thing(limit) not in there:
@@ -599,6 +600,13 @@ def plain_refusals(asked_for: Iterable[str], dictionary: Dictionary | None) -> l
         if rest.strip() and not _WISH.search(entry) and not re.search(r"[,;]|\b(?:and|but)\b", rest):
             found.append(entry)
     return found
+
+
+def held_beside_a_wish(entry: str, dictionary: Dictionary | None) -> tuple[tuple[str, ...], str]:
+    """The names that a "non-" holds back beside a wish, and that wish, as `read_request` reads them: ("romance",) and
+    "fantasy" for "non-romance fantasy". No names, and the entry, for any other entry and without the catalog's names."""
+    nons = _read_nons(_prepared(entry), dictionary)
+    return (nons.refused, nons.beside) if nons.beside is not None else ((), entry)
 
 
 def refused_said(entry: str, dictionary: Dictionary | None) -> str:

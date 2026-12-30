@@ -70,6 +70,22 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   "non-war books" under MUST HAVE, as on main, beside "war" under MUST NOT HAVE. `holds_a_refusal` and `wishes_naming`
   take any "non-" for a refusal. The app reads "anything but horror", "light on gore", "free of war", "less violence"
   as refusals and the eval's copy does not.
+- **Follow-up for #407 (2026-12-30), the automated review's three findings on a refusal held beside a wish:**
+  1. *The refused story element's tags not loaded:* not real on main. The squash of PR #388 already reads `entry.held`
+     in `Reading.tropes()`; the review had seen an earlier head. A test through the real search now guards it
+     ("non-found family fantasy" leaves the Found Family fantasy out, keeps the other). Genres and moods are loaded
+     whole for every candidate, so they never had the gap.
+  2. *Not carried to the next search:* real. "Non-romance fantasy" held romance in its own search only; the next one,
+     asked for fantasy, offered the romance, and `to_avoid` never listed it (so the eval's `went_by` missed it too).
+     `_settle` now writes each held name under `avoid` as a plain refusal is written, which carries it through
+     `TurnState.hold_to`. No change to the eval was needed: it reads `to_avoid`.
+  3. *A withdrawn limit compared before it is resolved:* real. With war taken back, the Analyst's "non-war fiction"
+     ({war, fiction}) survived the `gone` filter and was then read as war. `_settle` now compares the refused thing as
+     the names read it (`refused_said`). A "non-" beside a wish whose names were all taken back is replaced by its wish
+     ("fantasy"). The same unresolved comparison counted the Librarian's "war" as put back beside "non-war fiction" and
+     listed war twice (`refusals_missing`, `_settle`): mended too.
+  Residuals: a "non-" entry kept or rewritten shows the lower-cased, rewritten words ("sciencefiction"); a carried held
+  name is put in doubt only as a plain one is (never by the same search's other wishes).
 - **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
 - **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
   fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good
