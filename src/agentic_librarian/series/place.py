@@ -16,6 +16,12 @@ has ruled on is stored as "order matters" and is treated so.
 
 A book in several series is judged in each on its own, and one series is enough to refuse it (`refusing`).
 
+*Read at the same place* (GH #413): a book that holds exactly one main volume, and nothing else, in a series whose
+order matters, where another work the reader has finished holds that volume too ("finished" as for *read*, so an
+omnibus counts for each whole number in its range). It is the book they have read, stored again under another title
+("Midnight Riot" and "Rivers of London"), and callers treat it as a second copy of the finished work
+(`same_volume_read`). A novella, a prequel, a set and a book of unknown place hold no single volume, so are never one.
+
 `places` is pure and takes any number of books; `read_places` feeds it with ONE statement whatever their
 number. `unplaced_reads` is one more, for a refusal that cannot name the next volume. None of them knows
 about picks, refusals or the chat: the presenting tool is the first caller.
@@ -31,6 +37,9 @@ Residuals:
   catalog lacks it. A number the series skips looks the same.
 - A compilation whose range the source did not give counts for its first volume alone.
 - A book the reader is reading now is not finished, so it is still their next.
+- Two different books wrongly linked at one place of a read-in-order series make the unread one "read at the same
+  place" once the other is finished (as "Ender's Game" and "Earth Unaware" were in 2026-12, ADR-120): it is then
+  held back until the reader writes its title. The place, and not the title, decides.
 """
 
 from __future__ import annotations
@@ -89,6 +98,13 @@ class NextVolume(NamedTuple):
     held_back: bool
 
 
+class SameVolume(NamedTuple):
+    """Another work of the series that the reader has finished and that holds the very volume a book holds."""
+
+    work_id: UUID
+    title: str
+
+
 class SeriesPlace(NamedTuple):
     """Where one book stands in one of its series, for one reader.
 
@@ -100,6 +116,8 @@ class SeriesPlace(NamedTuple):
         next: The reader's next volume; None in a series whose order does not matter.
         is_next: Whether the book is, or holds, the reader's next volume.
         ahead: Whether the book is further on than that.
+        finished_here: The other works the reader has finished that hold this book's volume, by title and id.
+            Empty unless the series' order matters and the book holds exactly one main volume and nothing else.
     """
 
     series_id: UUID
@@ -112,6 +130,7 @@ class SeriesPlace(NamedTuple):
     next: NextVolume | None
     is_next: bool
     ahead: bool
+    finished_here: tuple[SameVolume, ...] = ()
 
 
 def volumes_held(position: Decimal | None, position_end: Decimal | None) -> tuple[int, int] | None:
@@ -173,7 +192,10 @@ def places(rows: Iterable[SeriesRow], work_ids: Collection[UUID]) -> dict[UUID, 
     return {
         work_id: tuple(
             sorted(
-                (_place(row, standings[row.series_id], following[row.series_id]) for row in by_work[work_id]),
+                (
+                    _place(row, standings[row.series_id], following[row.series_id], by_series[row.series_id])
+                    for row in by_work[work_id]
+                ),
                 key=lambda place: (place.books, place.series, str(place.series_id)),
             )
         )
@@ -207,7 +229,37 @@ def _next_volume(rows: Sequence[SeriesRow], standing: _Standing, held_back: Coll
     return NextVolume(standing.next_number, chosen.work_id, chosen.title, held_back=chosen.work_id in held_back)
 
 
-def _place(row: SeriesRow, standing: _Standing, following: NextVolume | None) -> SeriesPlace:
+def _single_volume(row: SeriesRow) -> int | None:
+    """The one main volume a book holds when it holds that and nothing else: no set, no compilation, no novella bound
+    in. A compilation without its range would pass `volumes_held` as its first volume alone."""
+    if row.is_compilation or row.position_end not in (None, row.position):
+        return None
+    # With no end, only a whole position of 1 or more holds a volume.
+    held = volumes_held(row.position, None)
+    return held[0] if held is not None else None
+
+
+def _finished_here(row: SeriesRow, series_rows: Sequence[SeriesRow]) -> tuple[SameVolume, ...]:
+    """The other finished works of the series that hold the one volume this book holds (GH #413)."""
+    number = _single_volume(row) if row.order_matters else None
+    if number is None:
+        return ()
+    found = {
+        other.work_id: other.title
+        for other in series_rows
+        if other.finished
+        and other.work_id != row.work_id
+        and (held := volumes_held(other.position, other.position_end))
+        and held[0] <= number <= held[1]
+    }
+    return tuple(
+        SameVolume(work_id, title) for work_id, title in sorted(found.items(), key=lambda i: (i[1], str(i[0])))
+    )
+
+
+def _place(
+    row: SeriesRow, standing: _Standing, following: NextVolume | None, series_rows: Sequence[SeriesRow]
+) -> SeriesPlace:
     held = volumes_held(row.position, row.position_end)
     return SeriesPlace(
         series_id=row.series_id,
@@ -220,7 +272,18 @@ def _place(row: SeriesRow, standing: _Standing, following: NextVolume | None) ->
         next=following,
         is_next=held is not None and following is not None and held[0] <= following.number <= held[1],
         ahead=_is_ahead(row, standing),
+        finished_here=_finished_here(row, series_rows),
     )
+
+
+def same_volume_read(book_places: Sequence[SeriesPlace]) -> SeriesPlace | None:
+    """The series in which the reader has finished this book's volume as another work, or None (GH #413).
+
+    The one rule for "read under another title" that the catalog search, the check of a book the web found and the
+    presenting tool share: such a book counts as read, and its date is the other work's last finish. Smallest series
+    first, as `places` orders them.
+    """
+    return next((place for place in book_places if place.finished_here), None)
 
 
 def refusing(book_places: Sequence[SeriesPlace]) -> SeriesPlace | None:

@@ -19,17 +19,20 @@ from agentic_librarian.series import place, service
 from agentic_librarian.series.names import SeriesLink, series_key
 from agentic_librarian.series.place import (
     NextVolume,
+    SameVolume,
     SeriesRow,
     places,
     places_of_new_book,
     refusing,
+    same_volume_read,
     volumes_held,
 )
 
 BRASS = UUID("00000000-0000-4000-8000-0000000000a1")
 COAST = UUID("00000000-0000-4000-8000-0000000000a2")
 WORLD = UUID("00000000-0000-4000-8000-0000000000a3")
-NAMES = {BRASS: "Brass Cycle", COAST: "Marrow Coast", WORLD: "The Whole Shelf"}
+RIVERS = UUID("00000000-0000-4000-8000-0000000000b1")
+NAMES = {BRASS: "Brass Cycle", COAST: "Marrow Coast", WORLD: "The Whole Shelf", RIVERS: "Rivers of London"}
 
 
 def _d(value: str | None) -> Decimal | None:
@@ -307,6 +310,136 @@ def test_only_the_books_asked_for_are_answered() -> None:
 
 def test_no_place_refuses_nothing() -> None:
     assert refusing(()) is None
+
+
+# --- a volume the reader has finished under another work (GH #413) -----------------------------------------------------
+# The regression pair is the real one from GH #413: "Rivers of London" was offered to readers who had finished it as
+# "Midnight Riot", its US title. Both are volume 1 of the same series, read in order, and the web look-up stored the
+# second as a new work. Every other series and book here is invented.
+
+
+def test_the_us_title_of_a_finished_first_volume_is_read_at_its_place() -> None:
+    riot = _read(RIVERS, "1", title="Midnight Riot")
+    rivers = _row(RIVERS, "1", title="Rivers of London")
+    soho = _row(RIVERS, "2", title="Moon Over Soho")
+
+    found = places([riot, rivers, soho], [rivers.work_id, soho.work_id])
+
+    (place_of_rivers,) = found[rivers.work_id]
+    assert place_of_rivers.finished_here == (SameVolume(riot.work_id, "Midnight Riot"),)
+    assert same_volume_read(found[rivers.work_id]) is place_of_rivers
+    # nothing else about its place changes: it is behind the reader, neither next nor ahead
+    assert (place_of_rivers.highest_read, place_of_rivers.is_next, place_of_rivers.ahead) == (1, False, False)
+    # the next volume is not read anywhere
+    assert found[soho.work_id][0].finished_here == () and same_volume_read(found[soho.work_id]) is None
+
+
+@pytest.mark.parametrize(
+    ("book", "finished"),
+    [
+        (("2.5", None, False), ("2.5", None, False)),  # a novella is no volume
+        (("0", None, False), ("0", None, False)),  # nor a prequel
+        ((None, None, False), (None, None, False)),  # nor a book whose place nobody knows
+        (("1", "3", True), ("1", "3", True)),  # a set holds several volumes: not one book's place
+        (("1", None, True), ("1", None, False)),  # a compilation without its range may hold more than volume 1
+        (("1", "1.5", False), ("1", None, False)),  # a volume with a novella bound in holds more than the volume
+        (("1", None, False), ("2", None, False)),  # another volume
+        (("2", None, False), ("1.5", None, False)),  # a novella beside it
+    ],
+    ids=["novella", "prequel", "no_place", "omnibus", "unranged_compilation", "volume_and_novella", "other", "half"],
+)
+def test_only_one_whole_volume_held_by_both_is_the_same_place(book, finished) -> None:
+    position, end, compilation = book
+    read_position, read_end, read_compilation = finished
+    asked = _row(BRASS, position, end=end, is_compilation=compilation)
+    read = _read(BRASS, read_position, end=read_end, is_compilation=read_compilation)
+
+    (found,) = places([read, asked], [asked.work_id])[asked.work_id]
+
+    assert found.finished_here == () and same_volume_read((found,)) is None
+
+
+@pytest.mark.parametrize(
+    ("finished", "holds"),
+    [(("1", "3"), True), (("2", "5"), True), (("0.5", "2.5"), True), (("3", "5"), False), (("2.1", "2.9"), False)],
+)
+def test_a_finished_omnibus_counts_for_each_whole_volume_in_its_range_as_it_does_for_the_readers_place(
+    finished, holds
+) -> None:
+    """The rule reads "finished" as the series rule does (`volumes_held`): a set the reader finished holds every whole
+    volume in its range, and the single volume 2 is then one they have read."""
+    omnibus = _read(BRASS, finished[0], end=finished[1], title="The Brass Omnibus")
+    second = _row(BRASS, "2")
+
+    (found,) = places([omnibus, second], [second.work_id])[second.work_id]
+
+    assert found.finished_here == ((SameVolume(omnibus.work_id, "The Brass Omnibus"),) if holds else ())
+
+
+def test_a_series_whose_order_does_not_matter_has_no_same_place() -> None:
+    read = _read(WORLD, "1", order_matters=False)
+    asked = _row(WORLD, "1", order_matters=False)
+
+    (found,) = places([read, asked], [asked.work_id])[asked.work_id]
+
+    assert found.finished_here == () and same_volume_read((found,)) is None
+
+
+def test_a_work_at_the_same_place_that_is_not_finished_does_not_count() -> None:
+    """Started, abandoned or on the To Read list: none is a finish, and only a finish is in the rows (the read's
+    `finished` is a row of the reader's history, `test_the_reads_sql`)."""
+    other = _row(BRASS, "1", title="Brass Rising")
+    asked = _row(BRASS, "1", title="Brass Rising Again")
+
+    (found,) = places([other, asked], [asked.work_id])[asked.work_id]
+
+    assert found.finished_here == () and found.highest_read is None and found.is_next
+
+
+def test_a_finished_volume_of_another_series_at_the_same_number_does_not_count() -> None:
+    (found,) = places([_read(COAST, "1"), asked := _row(BRASS, "1")], [asked.work_id])[asked.work_id]
+    assert found.finished_here == ()
+
+
+def test_the_book_itself_finished_is_not_its_own_same_place() -> None:
+    """That is the plain "already read", which every caller judges by the book's own record."""
+    asked = _read(BRASS, "1")
+    (found,) = places([asked], [asked.work_id])[asked.work_id]
+    assert found.finished_here == ()
+
+
+def test_every_finished_work_at_the_place_is_named_in_one_order_whatever_the_rows() -> None:
+    first, second = _read(BRASS, "1", title="Brass Rising"), _read(BRASS, "1", title="A Brass Start")
+    asked = _row(BRASS, "1", title="Brass Rising (US)")
+
+    one = places([first, second, asked], [asked.work_id])[asked.work_id][0].finished_here
+    other = places([asked, second, first], [asked.work_id])[asked.work_id][0].finished_here
+
+    assert one == other == (SameVolume(second.work_id, "A Brass Start"), SameVolume(first.work_id, "Brass Rising"))
+
+
+def test_one_series_that_shows_the_same_place_is_enough_and_is_the_one_named() -> None:
+    """A book in a universe list, whose order does not matter, and in its own series, whose order does."""
+    book = uuid4()
+    rows = [
+        _row(WORLD, "8", work=book, main_books=41, order_matters=False),
+        _read(WORLD, "8", main_books=41, order_matters=False),
+        _row(BRASS, "1", work=book, main_books=8),
+        _read(BRASS, "1", main_books=8, title="Brass Rising"),
+    ]
+
+    found = places(rows, [book])[book]
+
+    assert same_volume_read(found).series_id == BRASS
+    assert same_volume_read(found).finished_here[0].title == "Brass Rising"
+    assert same_volume_read(()) is None
+
+
+def test_a_large_omnibus_is_never_walked_number_by_number() -> None:
+    huge = _read(BRASS, "1", end="99999.99")
+    asked = _row(BRASS, "99999")
+    (found,) = places([huge, asked], [asked.work_id])[asked.work_id]
+    assert [read.work_id for read in found.finished_here] == [huge.work_id]
 
 
 # --- the read ---------------------------------------------------------------------------------------------------

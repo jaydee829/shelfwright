@@ -34,7 +34,7 @@ from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.series.names import series_key
-from agentic_librarian.series.place import NextVolume, SeriesPlace, read_places, unplaced_reads
+from agentic_librarian.series.place import NextVolume, SameVolume, SeriesPlace, read_places, unplaced_reads
 
 pytestmark = pytest.mark.db_integration
 
@@ -252,6 +252,27 @@ def test_unplaced_reads_are_this_readers_finished_books_of_the_author_with_no_se
         found = unplaced_reads(s, user_id=ME, work_ids=[third, uuid4()])
     assert found == {third: ("The Brass Tide", "An Early Tale")}  # the last one finished first
     assert len(seen) == 1
+
+
+def test_a_volume_finished_under_another_title_is_read_for_that_reader_only(manager, shelf) -> None:
+    """GH #413, the real pair: "Midnight Riot" finished, "Rivers of London" stored as another work at the same volume.
+    Another reader's finish never counts, and the refusal writes nothing."""
+    london = shelf.series("Rivers of London")
+    riot = shelf.book("Midnight Riot", (london, "1"), read_by=(FRIEND,))
+    rivers = shelf.book("Rivers of London", (london, "1"))
+    shelf.book("Rivers of London: The Omnibus", (london, "1", "3"), read_by=(ME,))  # mine counts for me alone
+
+    assert _places(manager, rivers, reader=FRIEND)[rivers][0].finished_here == (SameVolume(riot, "Midnight Riot"),)
+    assert [read.title for read in _places(manager, rivers)[rivers][0].finished_here] == [
+        "Rivers of London: The Omnibus"
+    ]
+    assert _places(manager, rivers, reader=uuid4())[rivers][0].finished_here == ()
+
+    before = _rows(manager)
+    out = _present(_pick(rivers, "Rivers of London"), reader=FRIEND)
+    assert _outcome(out) == ([], [(str(rivers), "already_read")])
+    assert f"'Midnight Riot' (work_id {riot})" in out["refused"][0]["message"]
+    assert _rows(manager) == before
 
 
 def test_a_row_ruled_not_a_series_says_nothing(manager, shelf) -> None:

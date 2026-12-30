@@ -10438,3 +10438,77 @@ Numbering: ADR-134 is held by PR #385 when written.
 - Executed locally: the unit tests of the touched files, one file at a time, and the plan on the local copy
   `eval_base_20261229` (46 tropes, the measured 46). CI only: the `db_integration` round trip and drift tests, and the
   mends' integration tests. No apply was run anywhere but in the test database.
+
+### ADR-138: A book at a volume of a read-in-order series that the reader finished as another work counts as read, by one rule in `series/place.py` that the catalog search, the check of a web find and the presenting tool share (2026-12-30)
+
+Numbering: ADR-136 is held by PR #402 and ADR-137 by PR #412 when written.
+
+**Context:**
+- GH #413, from the comparison `critic-1` (#347): "Rivers of London" was offered three times to made-up readers who had
+  finished it as "Midnight Riot", its US title. The web look-up stored a new work each time. The duplicate rule needs the
+  same title and author; the series rule (ADR-118) refuses only volumes AHEAD of the reader's next. Both works sat at
+  volume 1 of the same read-in-order series, one finished, and no rule used that.
+- The eval's later-volume scorer already judged it so, by its list made by hand (`evals/known_series.py`, ADR-123).
+- Alternative titles (#373, PR #402) cover pairs that are on the owner's list; this covers pairs nobody has listed.
+- `CHAT_SERIES_ORDER=on` in production, so the presenting tool's change is on the live path.
+
+**Decision:**
+- **The rule** (`series.place`): a book is *read at the same place* when, in a series whose order matters, it holds
+  exactly one main volume and nothing else, and another work the reader has finished holds that volume too.
+  - "One main volume and nothing else": a whole position of 1 or more, no end (or an end equal to it), not a
+    compilation. A novella (2.5), a prequel (0), a book of unknown place, a set, an unranged compilation and a volume with
+    a novella bound in hold no single volume, so are never one.
+  - "Finished" and "the same series" are the series rule's own: a row of THIS reader's history on any edition of the
+    work (`series_rows_select`), the same `series_id`, a row ruled "not a series" left out. A finished omnibus counts
+    for each whole volume in its range, as it does for the reader's place. Started, abandoned or saved is no finish.
+  - Computed inside `places` from the rows it already reads: `SeriesPlace.finished_here` (the other works, by title
+    and id, in one order), and `same_volume_read(places)` gives the first series that shows one. No statement more.
+- **The catalog search and the check of a web find** (`ideas/search._look_closer`, which `check_find` and
+  `check_books` share): such a book is a second copy of the work the reader finished, with that work's last finish as
+  its own. A second copy read is never offered again (`_Shelf.rules_out`), so it is left out as `already_read`; the
+  finished work may still come back as a re-read by the usual rules. The other works' dates ride in the one history
+  statement the search makes anyway.
+- **The presenting tool, with `CHAT_SERIES_ORDER` on** (`_present`): such a pick is refused as `already_read`, whatever
+  the date, with a message that names the finished work and its id, says it is taken to be the same book, and says to
+  present THAT work if the reader wants it again (it is shown as a re-read, and the re-read rules decide).
+  - `reader_asked` lifts it only when the reader wrote this book's title, as for a recent read (`names_title`; a series
+    and number do not). Lifted, it is presented with `re_read` true and `finished_on` the other work's date.
+  - A pick that the reader finished itself is judged as before, on the later of its own and the other work's finish.
+  - Asked after `block_reason` (a cooldown or a Not for me keeps its reason) and before the later-volume rule (a book
+    read at its place is behind the reader in that series).
+  - Its description gains one paragraph in the switched variant only; the off variant is unchanged byte for byte.
+
+**Why the re-read goes through the finished work (the choice the issue asked to state).** A finished book outside the
+two-year window is presented as a re-read by the tool, and its row says so, because the chat rows find the read by title
+(`completion_dates`). The other title has no history and a different title, so its row would show a new book on every
+reload, and the rating would not stand with it. The search already treats a second copy this way ("one read only in
+another copy is not offered again: its rating stands with that copy"). So the copy is never offered unasked; the work
+the reader finished is, under the existing rules; and a reader who asks for the copy by its title gets it, marked a
+re-read in the tool's answer.
+
+**Alternatives considered:**
+- Merging the two works, or storing the web's book on the finished one: ADR-120 built and removed the second for
+  wrong records, and a merge is not to be done in the live path. Neither is touched.
+- Presenting the copy as a re-read like a finished book outside the window: the row would call it new.
+- Refusing the web's book before it is stored (`finds._Newcomer`, from `places_of_new_book`): saves a stored work and
+  its analysis, but changes what is stored. Left for a follow-up.
+- Reading the rule into `refusing` as a later-volume refusal: the reason and the message would be wrong.
+
+**Consequences / residuals (named limits):**
+- **A wrong link refuses wrongly.** Two different books linked at the same volume of a read-in-order series make the
+  unread one "read" once the other is finished: "Ender's Game" and "Earth Unaware" were both The Enderverse #1 in
+  production on 2026-12-28 (ADR-120). In the search the book is left out and the next match moves up (the idea's
+  reserve of up to 40 looked at); a web find falls and the next find of the idea is tried; in the presenting tool the
+  model is told the reader finished the other book and is pointed to it, and the reader sees the book only by writing
+  its title. Whether that series' order matters in production was not looked up.
+- The web's book is still stored, and analysed, before it is refused; the second one of a pair stays in the catalog.
+- With `CHAT_SERIES_ORDER` off the presenting tool does not apply it (it reads no series then); the search and the
+  check apply it always.
+- A finished copy that has no series link is not seen, as for the reader's place (ADR-118).
+- The chat row of a copy presented with `reader_asked` shows no re-read mark after a reload (the rows find reads by
+  title); the tool's answer says it is a re-read, so the reply does.
+- `log_suggestion`, `save_to_read` and the command-line Claude backend do not apply it.
+- Executed locally: the pure rule (`test_series_place.py`), the search and the check over the made-up library
+  (`test_ideas_search.py`), the tool with a mocked session (`test_later_volume.py`), and 13 deliberate faults in the
+  new clauses, 12 caught; the thirteenth was a redundant clause, now removed. CI only: the real statement for two
+  readers and the unchanged tables after a refusal (`test_later_volume_db.py`). No model, eval or production query.
