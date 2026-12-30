@@ -503,12 +503,13 @@ CRITIC_LIBRARIAN_VERSION_3_CHANGES = [
     ),
     (
         "- Present all the 'books', in their order.",
-        "- Present the 'books', in their order, with ONE 'present_recommendations' call this turn: name no book in"
-        " your reply that it does not list.",
+        "- Present the 'books', in their order, in one 'present_recommendations' call for the set (call again only"
+        " as PRESENTING says, for a refused or noted pick): recommend no book in your reply that it does not list.",
     ),
     (
         'TAG each as "[New]" or "[Re-read: last read YYYY]".',
-        """TAG each as "[New]", or, only when it has a 're_read', as "[Re-read: " followed by its 're_read' and "]".""",
+        """TAG each as "[New]", unless its 're_read' here or in what 'present_recommendations' returns says they"""
+        """ read it: then "[Re-read: last read " and the year it gives "]", or "[Re-read]" when it gives none.""",
     ),
     (
         "it differs. Fewer books than asked for is fine.",
@@ -547,9 +548,11 @@ def test_the_checked_librarians_version_3_differs_from_version_2_only_in_the_men
 
 # Each fault of critic-1 by a phrase of version 3 that says the rule (GH #415).
 CRITIC_LIBRARIAN_VERSION_3_RULES = {
-    "a re-read tag only from the book's own field": "only when it has a 're_read'",
+    "a re-read tag only from the book's own field": "unless its 're_read' here or in what 'present_recommendations'"
+    " returns says they read it",
     "a re-read request is searched as one": "'rereads' true when they ask for books they have read before",
-    "every book named is presented this turn": "name no book in your reply that it does not list",
+    "every book recommended is presented": "recommend no book in your reply that it does not list",
+    "a refused or noted pick may be presented again": "call again only as PRESENTING says, for a refused or noted pick",
     "a book left out is replaced from the reserve": "or any book you leave out, by the next of 'in_reserve'",
     "too few is said": "Say so when you have fewer than they asked for, or only one or none.",
     "three is usual, a named number holds": "A number the reader named holds. With none, three is usual, not a rule",

@@ -465,7 +465,7 @@ def test_a_refusal_the_analyst_alone_writes_of_the_request_itself_is_dropped(
     assert first["avoid_of_the_request"] == 1 and thing not in json.dumps(first)
 
 
-def test_a_refusal_of_the_request_itself_stands_when_the_librarian_passed_it(look) -> None:
+def test_a_refusal_of_the_request_itself_stands_when_the_librarian_passed_it(look, lines) -> None:
     """The Librarian knows the chat: what it passes is asked about, as before, never dropped."""
     world = World(
         Library([vault("Asked For", **STARS)]),
@@ -476,6 +476,31 @@ def test_a_refusal_of_the_request_itself_stands_when_the_librarian_passed_it(loo
 
     assert _all(answer) == [] and [entry["words"] for entry in answer["to_avoid"]] == ["science fiction"]
     assert "search again without it in avoid" in answer["unsettled"][0]
+    # Kept by the Analyst's own list, not dropped and then put back from the Librarian's.
+    noted = lines()[0]["request"]
+    assert (noted["avoid_of_the_request"], noted["refusals_put_back"]) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("meant", "message", "asked_for", "refused", "left_out"),
+    [
+        # Only the Librarian's words refuse it: the reader's message says nothing of romance.
+        ("Fantasy, no romance.", "Same again", ["fantasy", "romance"], "romance", True),
+        # Only the Librarian's words ask for it: the reader's message says nothing of fantasy.
+        ("Fantasy.", "Something different", [], "fantasy", False),
+    ],
+)
+def test_the_librarians_words_for_the_request_decide_as_the_readers_do(
+    look, meant, message, asked_for, refused, left_out
+) -> None:
+    tagged = vault("Tagged", genres=(refused.title(),))
+    world = World(Library([tagged]), brainstorm(CLOSE, OTHER, STRETCH, asked_for=asked_for, avoid=[refused]))
+
+    with look.turn(world, message):
+        answer = find_books(meant)
+
+    assert ("Tagged" not in _all(answer)) is left_out
+    assert [entry["words"] for entry in answer["to_avoid"]] == ([refused] if left_out else [])
 
 
 def test_a_refusal_the_message_makes_is_no_request_and_holds(look) -> None:

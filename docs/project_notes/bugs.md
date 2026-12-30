@@ -27,22 +27,31 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   The stale `avoid=["fantasy"]` of step 4 is the Librarian's own argument: `TurnState` is per turn and nothing carries
   a refusal across turns; the third repeat's `avoid=["science fiction"]` was step 3's wrong refusal, read back from
   `to_avoid`.
-- **Solution**: `librarian_ideas_critic` v3 (v2 kept in `history/`): the tag only from the book's `re_read`; `rereads`
-  true for a re-read request; ONE `present_recommendations` call naming every book of the reply; any book left out
+- **Solution**: `librarian_ideas_critic` v3 (v2 kept in `history/`): the tag only from a `re_read` (the one
+  `find_books` gives, or the one `present_recommendations` returns); `rereads` true for a re-read request; one
+  `present_recommendations` call for the set, again only for a refused or noted pick, and no book recommended that it
+  does not list; any book left out
   replaced by the next of `in_reserve` that suits; a named number holds, three otherwise usual and not a rule (the
   owner, 30 Dec: two or four on close ratings; no rating reaches the Librarian, so it goes by the order); a short set
   is said; the Explorer never for books to choose from, new ones included; a book shown earlier in the chat is no
   `because_title`; asking for a refused thing again takes it back. In code: `cycle._without_the_request` drops a
   refusal the Analyst alone wrote that `phrases.names_the_request` finds to be the request itself (a plain wish's
-  thing, or the whole message's or the Librarian's request), unless a clause of the request refuses it; one the
-  Librarian passed on is asked about as before. `_NO` takes "avoids" and "avoiding".
+  thing, or the whole message's or the Librarian's request), unless, in a sentence of either, a word that refuses or
+  compares stands before the thing (sentences end at `.!?` and at a line break not right after a colon, so "Please
+  avoid:\nromance" and "Avoid: romance, gore, war" keep theirs, and "More science fiction, less fantasy" still drops
+  science fiction); one the Librarian passed on is asked about as before. `_NO` takes "avoids" and "avoiding".
 - **Prevention**: a copy of an instruction must keep the field a rule is computed from ("from its 're_read'"), never
   a template the model can copy; a rule that only one section says is missed where the reply is composed. Residuals:
   a refusal that merely contains the request ("dark romance" beside "a romance") is kept on purpose (PR #388), so a
   wrong broader-than-wish refusal is not caught; "skipping" and "avoided" are not read as refusals ("Skipping
   Christmas" is a title); "new this month" is served at the search's year grain (`NEW_FOR_YEARS`, Hardcover's 62
-  days with the scouts); the eval's `pick_count` still expects exactly the default number. The model's behaviour under
-  v3 is unmeasured: one small look is due before it is used.
+  days with the scouts) and nothing tells the Librarian to check a book's year; the eval's `pick_count` still expects
+  exactly the default number. From the review of PR #422: a refusal after its thing is not seen ("Romance? No.",
+  "Romance - nope"), nor wordings `_NO` does not know ("dont want", "sick of", "done with", "over ... for now"), and
+  things `_SAME` makes one (satire and funny) count as the same; "avoiding" over-matches in a wish or a title ("a book
+  about avoiding burnout") as "avoid", "not" and "without" already do; the Librarian has no closeness signal for two
+  or four books, only the order; a dropped refusal is never shown to the Librarian. The model's behaviour under v3 is
+  unmeasured: one small look is due before it is used.
 
 ### 2026-12-30 - Translators, publishers and narrators stored as co-authors from sources that give no roles (GH #399, from #347 point 5)
 - **Issue**: Evaluation run of 29 Dec, made-up readers: "Endurance" by Alfred Lansing was stored with a second Author, "Elena Grau", probably a translator. The recorded source answers show the same pattern: publishers ("Aethon", "ACTUS" on Dungeon Crawler Carl volumes; "Perfection Learning Corporation" on a Cinder volume), a narrator ("Nicol* Williamson" on a Hobbit cassette set), a translator ("David Wyllie" on an Open Library work of Kafka), and the author again in another spelling.

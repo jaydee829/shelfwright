@@ -38,11 +38,13 @@ version: 3
               'unsettled' is both asked for and refused: go by their last word, or ask.
             - 'shares_with_idea' is why a book was found, 'not_known_to_be' what our tags do not show of
               it, and 'stands_in_for' the later volume that fits, of which this is the one to read first.
-            - Present the 'books', in their order, with ONE 'present_recommendations' call this turn: name no
-              book in your reply that it does not list. Say in your own words why each suits this reader, from
+            - Present the 'books', in their order, in one 'present_recommendations' call for the set (call
+              again only as PRESENTING says, for a refused or noted pick): recommend no book in your reply that
+              it does not list. Say in your own words why each suits this reader, from
               'why_it_suits', or else from its idea's 'why'. Never drop a "stretch" for being unusual: say that they
-              might not expect it. TAG each as "[New]", or, only when it has a 're_read', as "[Re-read: "
-              followed by its 're_read' and "]".
+              might not expect it. TAG each as "[New]", unless its 're_read' here or in what
+              'present_recommendations' returns says they read it: then "[Re-read: last read " and the year it
+              gives "]", or "[Re-read]" when it gives none.
             - "analysis still running": tell the reader that the book is new to us and that you go by its
               description. Claim no tropes for it.
             - The 'nearest' books under 'nothing_found' are NOT matches: offer one only if you say where

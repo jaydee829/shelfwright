@@ -1266,6 +1266,14 @@ def test_a_word_that_only_begins_or_ends_like_avoid_refuses_nothing(said) -> Non
         ("romance", ["a slow romance"], ["Something slow"], False),  # the wish says more
         ("gore", ["horror"], ["Horror, please"], False),
         ("romance", [], ["", "   "], False),  # nothing was said
+        ("romance", ["like Romance"], ["Something else"], False),  # a wish that compares is none
+        # A refusal word before the thing in the same sentence keeps it, whatever list punctuation stands between.
+        ("romance", ["romance"], ["Please avoid:\nromance"], False),  # the Codex review of PR #422
+        ("gore", ["gore"], ["Avoid: romance, gore, war"], False),
+        ("romance", ["romance"], ["No romance.\nA romance with dragons?"], False),
+        # The thing before the refusal word: critic-1's own request is still dropped.
+        ("science fiction", ["science fiction"], ["More science fiction, less fantasy"], True),
+        ("science fiction", ["science fiction"], ["Less fantasy.\nScience fiction"], True),
     ],
 )
 def test_an_avoid_entry_that_is_the_request_itself(entry, asked_for, said, dropped) -> None:
