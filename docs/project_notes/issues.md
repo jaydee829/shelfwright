@@ -1483,6 +1483,29 @@ This file tracks work history and ticket references.
   For slice 4: the Explorer cannot run on Claude as it is (ADK raises at its first call and the turn fails); it needs
   the helper over the Messages API. The eval's `CHAT_EXPLORER_LIST` schema would be ignored by AnthropicLlm.
 
+### 2026-12-29 - GH #190: a Claude helper for web search and structured answers (slice 4)
+- **Status**: In review (branch `feat/190-claude-helper`); nothing selects it, production unchanged.
+- **Description**: `agents/claude_helper.py` runs a `helpers.HelperRequest` on the Messages API (schema enforced,
+  adaptive thinking, optional web search, `pause_turn` continued in time, errors as `chat.backend` kinds, one retry);
+  `agents/claude_explorer.py` is the Explorer as a function tool; `ideas/web.ask_the_web` takes a `model`. Offline
+  tests through a real client on an `httpx2.MockTransport`.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: Corrects the slice 1 note above: `default_headers` does not keep `ANTHROPIC_CUSTOM_HEADERS` out (an
+  `Authorization` line in it replaces the key; `make_client` empties the merged headers), and the SDK logs request
+  bodies at DEBUG (filtered). For slice 3: a `_PROVIDERS` entry or a per-turn client, the models in the `MODELS` maps,
+  a meter that writes cache reads, cache writes, searches and the key source, and the eval's recording of helper calls
+  (it wraps `helpers._registered`, so a `run=` passed in is not recorded). Also for slice 3, from the PR's review:
+  - a spent credit balance comes as a 400 and reads `provider_error 400`; tell it apart (its error message) as
+    `no_credit`;
+  - httpx's timeout is per phase (connect, each read), so the helper's thread can outlive the turn by several
+    seconds and a server that drips bytes has no upper limit: needs a deadline on the whole request;
+  - if `max_uses` is not carried across `pause_turn` continuations, one call can run up to 9 billed searches
+    (3 requests x 3); the docs say it is, unverified against the real API;
+  - ADK's `AnthropicLlm` logs the full Claude response at DEBUG on the ADK route: production must not run ADK at DEBUG.
+  `make_client` now also refuses an HTTP client that reads the environment (proxies, certificates, key log), checks
+  the built client's credential, headers, address and transport, and forbids `copy()`/`with_options()` (they merge
+  `ANTHROPIC_CUSTOM_HEADERS` anew). How a request is asked and read: key_facts.md.
+
 ### 2026-12-29 - GH #377: a tool takes tropes out of use as one reviewed list
 - **Status**: In review (branch `feat/377-trope-cleanup-tool`). Nothing is applied anywhere; the owner approves a list first.
 - **Description**: `plan` (the genre-and-mood rule or the owner's list), `apply` exactly the reviewed rows through the

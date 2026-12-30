@@ -67,6 +67,7 @@ from agentic_librarian.ideas.critic import CriticRequest
 from agentic_librarian.ideas.finds import LookedUp, Reader, look_up_the_first
 from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
 from agentic_librarian.ideas.phrases import (
+    Dictionary,
     Tags,
     ToCheck,
     idea_is_refused,
@@ -76,6 +77,7 @@ from agentic_librarian.ideas.phrases import (
     plainly_asks_for,
     read_request,
     refusals_missing,
+    refused_said,
     refused_thing,
     wishes_naming,
 )
@@ -383,9 +385,9 @@ class _Search:
         if answer.data is None:
             self.record.missed("analyst", late=answer.detail == "TimeoutError")
             return None
-        return self._settle(answer.data, message)
+        return self._settle(answer.data, message, names)
 
-    def _settle(self, answer: Brainstorm, message: str) -> Brainstorm:
+    def _settle(self, answer: Brainstorm, message: str, names: CatalogNames) -> Brainstorm:
         """The Analyst's reading with every refusal of the turn in it. The Analyst writes the two lists that everything
         after it goes by, and it can drop a refusal that was made earlier in the chat.
 
@@ -398,8 +400,13 @@ class _Search:
         passed_on, decided = set(map(refused_thing, self.limits)), self.state.in_doubt()
         gone = decided - passed_on
         read = [limit for limit in map(plain_refusal, answer.avoid) if refused_thing(limit) not in gone]
-        asked_for = [said for said in answer.asked_for if refused_thing(said) not in gone or not plain_refusals([said])]
-        put_back = refusals_missing(self.limits, asked_for, read)
+        dictionary = names.dictionary
+        asked_for = [
+            said
+            for said in answer.asked_for
+            if refused_thing(said) not in gone or not plain_refusals([said], dictionary)
+        ]
+        put_back = refusals_missing(self.limits, asked_for, read, dictionary)
         avoid = []
         for limit in dict.fromkeys([*read, *put_back]):
             thing = refused_thing(limit)
@@ -414,9 +421,17 @@ class _Search:
                 avoid.append(limit)
                 if wishes:
                     self._hold_in_doubt(limit)
+        # A plain refusal among the wishes ("non-war books", "no gore") is held as the thing it refuses, under to_avoid:
+        # what the Librarian, the eval, the Analyst of the next search and the web read (review of PR #388).
+        plain = plain_refusals(asked_for, dictionary)
+        held = {refused_thing(limit) for limit in avoid}
+        for entry in plain:
+            if refused_thing(entry) not in held:
+                avoid.append(refused_said(entry, dictionary))
+                held.add(refused_thing(entry))
         self.record.request["refusals_put_back"] = len(put_back)
         self.record.request["unsettled"] = len(self.unsettled)
-        self.state.hold_to([*avoid, *plain_refusals(asked_for)])
+        self.state.hold_to(avoid)
         return answer.model_copy(update={"asked_for": asked_for, "avoid": avoid})
 
     def _hold_in_doubt(self, limit: str) -> None:
@@ -430,8 +445,9 @@ class _Search:
 
     def _leave_out_refused_ideas(self, brainstorm: Brainstorm, names: CatalogNames) -> Brainstorm:
         """The Analyst's answer without the ideas that are themselves what the reader refuses. It has not read a limit
-        that it dropped, and the web would be asked for the very thing."""
-        refusals = [*brainstorm.avoid, *plain_refusals(brainstorm.asked_for)]
+        that it dropped, and the web would be asked for the very thing. `_settle` has written every plain refusal among
+        the wishes into ``avoid`` as the thing it refuses."""
+        refusals = list(brainstorm.avoid)
         kept = [
             idea for idea in brainstorm.ideas if not idea_is_refused(refusals, idea.kind, idea.tropes, names.dictionary)
         ]
@@ -487,7 +503,7 @@ class _Search:
         if self.whole.seconds() < LIMITS.worth_asking:
             one.problem = "late"
             return
-        scouting = self._send_scouts(idea, brainstorm, one) if self.with_scouts else None
+        scouting = self._send_scouts(idea, brainstorm, one, reader.names.dictionary) if self.with_scouts else None
         one.asked_web = True
         answer = ask_the_web(
             WebRequest(
@@ -513,7 +529,7 @@ class _Search:
         finds: Sequence[Find] = (
             answer.data.books
             if scouting is None
-            else self._with_the_scouts(idea, answer.data, scouting, brainstorm, one)
+            else self._with_the_scouts(idea, answer.data, scouting, brainstorm, one, reader.names.dictionary)
         )
         one.stage = "look_up"
         started = time.monotonic()
@@ -527,10 +543,10 @@ class _Search:
             one.problem = "late"
         one.seconds_look_up = round(time.monotonic() - started, 2)
 
-    def _send_scouts(self, idea: Idea, brainstorm: Brainstorm, one: _OnTheWeb) -> _Scouting:
+    def _send_scouts(self, idea: Idea, brainstorm: Brainstorm, one: _OnTheWeb, dictionary: Dictionary) -> _Scouting:
         """Ask the book sources for one idea, beside the web: Hardcover and Open Library by the idea's words, or for new
         releases Hardcover's list of them, which the search asked for once (`run`)."""
-        words = words_for(idea)
+        words = words_for(idea, dictionary)
         one.words = words.origin if words else None
         asked: dict[str, Future[tuple[Any, float, float]]] = {}
         if brainstorm.recent:
@@ -552,7 +568,13 @@ class _Search:
         return _Scouting(words, asked, time_left, deadline=time.monotonic() + time_left.seconds())
 
     def _with_the_scouts(
-        self, idea: Idea, web: WebFinds | None, scouting: _Scouting, brainstorm: Brainstorm, one: _OnTheWeb
+        self,
+        idea: Idea,
+        web: WebFinds | None,
+        scouting: _Scouting,
+        brainstorm: Brainstorm,
+        one: _OnTheWeb,
+        dictionary: Dictionary,
     ) -> list[ScoutBook]:
         """The finds of the web and of the book sources that answered in time, as one list (`scouts.merge`)."""
         scouting.time_left.wait(*scouting.asked.values())
@@ -564,7 +586,7 @@ class _Search:
             if error is None:
                 came, seconds, _ = future.result()
                 if source == HARDCOVER and brainstorm.recent:
-                    others = [words_for(other) for other in brainstorm.ideas if other is not idea]
+                    others = [words_for(other, dictionary) for other in brainstorm.ideas if other is not idea]
                     came = rank_new(came, scouting.words, others=others)
                 books = came
                 found[source] = books

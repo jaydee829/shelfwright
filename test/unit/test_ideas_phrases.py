@@ -12,6 +12,7 @@ import pytest
 from agentic_librarian.ideas.phrases import (
     Dictionary,
     Tags,
+    ToCheck,
     fold,
     idea_is_refused,
     own_names_show_what_is_refused,
@@ -265,7 +266,7 @@ def test_a_name_on_more_than_a_fifth_of_all_books_says_little() -> None:
     ],
 )
 def test_a_limit_the_analyst_dropped_is_found_out(limits, asked_for, avoid, missing) -> None:
-    assert refusals_missing(limits, asked_for, avoid) == missing
+    assert refusals_missing(limits, asked_for, avoid, NAMES) == missing
 
 
 def test_a_book_brings_names_of_its_own() -> None:
@@ -273,7 +274,7 @@ def test_a_book_brings_names_of_its_own() -> None:
     brought = {"genres": ["Paranormal Romance"], "moods": ["Gory"], "tropes": {"Fake Dating": _id(99)}}
 
     def refused(*avoid: str, asked_for: tuple[str, ...] = ()) -> bool:
-        return own_names_show_what_is_refused(asked_for, avoid, **brought)
+        return own_names_show_what_is_refused(asked_for, avoid, **brought, catalog=NAMES)
 
     assert (
         refused("romance")
@@ -340,6 +341,10 @@ def test_no_sequels_does_not_mean_no_first_volumes(said, standalone) -> None:
         (["like Pride and Prejudice"], "prejudice", []),  # a title, not a wish
         (["horror"], "anything but horror", [{"horror"}]),
         ([], "romance", []),
+        # GH #360: each made the refusal "both asked for and refused" in the first look of the Critic's step.
+        (["non-war books"], "war", []),
+        (["fresh fiction away from military or historical war conflicts"], "military conflict", []),
+        (["cozy non-gory murder mystery"], "gory", []),
     ],
 )
 def test_the_wishes_that_name_what_a_refusal_names(asked_for, refusal, found) -> None:
@@ -372,8 +377,27 @@ def test_plain_refusals_among_the_wishes() -> None:
         "no romance, set in space",
         "without gore",
         "a novel without war",
+        "non-war books",
+        "cozy non-gory murder mystery",
+        "non-fiction",
     ]
-    assert plain_refusals(wishes) == ["no romance", "without gore"]
+    assert plain_refusals(wishes, NAMES) == ["no romance", "without gore", "non-war books"]
+    assert plain_refusals(wishes, None) == ["no romance", "without gore"]
+
+
+def test_non_fiction_non_stop_and_a_non_before_a_trait_are_still_wishes() -> None:
+    """Review of PR #388: "a non-linear narrative" asks for one. "Non-" refuses only a word that some name says."""
+    true_story = read_request(["non-fiction"], (), NAMES)
+    thriller = read_request(["a non-stop thriller"], (), NAMES)
+
+    assert true_story.true_story is True and true_story.contradicts(_book("Fantasy"))
+    assert _known("a non-stop thriller", _book("Thriller")) and not _known("a non-stop thriller", _book("Fantasy"))
+    traits = [read_request([said], (), NAMES) for said in ("a non-linear narrative", "non-human narrator", "non-war")]
+    assert [reading.to_check[0].refused for reading in traits] == [False, False, True]
+    assert traits[2].has_what_is_refused(_book("War"))
+    for reading in (true_story, thriller, *traits[:2]):
+        assert [check.refused for check in reading.to_check] == [False]
+        assert not reading.has_what_is_refused(_book("Thriller", "Fantasy", "History"))
 
 
 @pytest.mark.parametrize(
@@ -393,3 +417,797 @@ def test_plain_refusals_among_the_wishes() -> None:
 )
 def test_an_idea_can_be_what_the_reader_refuses(refusals, kind, tropes, refused) -> None:
     assert idea_is_refused(refusals, kind, tropes, NAMES) is refused
+
+
+# --- the review table of PR #388 (GH #360) ------------------------------------------------------------------------------
+
+# A catalog with more names, as the review read it: a "non-" before one of them refuses it, before any other word
+# it describes a trait, and "away from" refuses only at an entry's head.
+MORE_NAMES = Dictionary(
+    {**GENRES, "Military Fiction": 20, "Nonfiction": 40, "Horror": 50, "Cozy Mystery": 12, "Biography": 15},
+    (*MOODS, "Gory", "Violent", "Hopeful"),
+    {
+        **TROPES,
+        "Non-Human Narrator": _id(101),
+        "Non-Binary Protagonist": _id(102),
+        "Unreliable Narrator": _id(103),
+        "Female Protagonist": _id(104),
+        "Running Away From Home": _id(105),
+        "Coming Home": _id(106),
+        "Nonlinear Timeline": _id(107),
+        "Dying Earth": _id(108),
+        "City Life": _id(109),
+    },
+    books=1186,
+)
+
+# Each phrase with its reading by NAMES and by MORE_NAMES: refused or a wish, the words each part needs, what a "non-"
+# holds beside a wish, a true story or a novel, whether a wish beside a refusal goes unread, whether it is told as
+# refusing, and how much of it names can say. The rows after the first review's are the second review's (table2). A row that the PR did
+# not change reads as on main; the review's table (scratchpad review-388) holds both.
+REVIEW_TABLE = [
+    (
+        "non-war books",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "fresh fiction away from military or historical war conflicts",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [["military"]], [], None, False, True, "part"),
+    ),
+    (
+        "cozy non-gory murder mystery",
+        ("wish", [["murder", "mystery"]], [], None, False, False, "part"),
+        ("wish", [["cozy", "murder", "mystery"]], [["gory"]], None, False, True, "all"),
+    ),
+    (
+        "a story about running away from home",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["away", "home", "running"]], [], None, False, False, "all"),
+    ),
+    (
+        "running away from home",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["away", "home", "running"]], [], None, False, False, "all"),
+    ),
+    (
+        "far away from civilization",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "a getaway from the city",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "a break from heavy reads",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [], [], None, False, True, "nothing"),
+    ),
+    (
+        "a ship far away from earth",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "a hero away from home",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "a quiet life away from the city",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["city", "life"]], [], None, False, False, "part"),
+    ),
+    (
+        "away from war",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "something away from romance",
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+    ),
+    ("nonfiction", ("wish", [], [], True, False, False, "all"), ("wish", [], [], True, False, False, "all")),
+    ("non fiction", ("wish", [], [], True, False, False, "all"), ("wish", [], [], True, False, False, "all")),
+    ("non-fiction", ("wish", [], [], True, False, False, "all"), ("wish", [], [], True, False, False, "all")),
+    ("Non-Fiction", ("wish", [], [], True, False, False, "all"), ("wish", [], [], True, False, False, "all")),
+    (
+        "narrative non-fiction",
+        ("wish", [], [], True, False, False, "part"),
+        ("wish", [], [], True, False, False, "part"),
+    ),
+    (
+        "non-fictional account",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "non-stop action",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "nonlinear",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["nonlinear"]], [], None, False, False, "all"),
+    ),
+    ("non-linear", ("wish", [], [], None, False, False, "nothing"), ("wish", [], [], None, False, False, "nothing")),
+    (
+        "a non-linear narrative",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "non-linear timeline",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "non-binary protagonist",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["binary", "non", "protagonist"]], [], None, False, False, "all"),
+    ),
+    (
+        "a non-binary protagonist",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["binary", "non", "protagonist"]], [], None, False, False, "all"),
+    ),
+    (
+        "non-human narrator",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["human", "narrator", "non"]], [], None, False, False, "all"),
+    ),
+    (
+        "a non-human narrator",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["human", "narrator", "non"]], [], None, False, False, "all"),
+    ),
+    (
+        "non-Western setting",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "a non-western fantasy",
+        ("wish", [["fantasy"]], [], None, False, False, "part"),
+        ("wish", [["fantasy"]], [], None, False, False, "part"),
+    ),
+    (
+        "non-violent",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("refuse", [["violent"]], [], None, False, True, "all"),
+    ),
+    (
+        "nonviolent resistance",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "a non-violent story",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("refuse", [["violent"]], [], None, False, True, "all"),
+    ),
+    (
+        "no-nonsense heroine",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [], [], None, False, True, "nothing"),
+    ),
+    (
+        "non-traditional family",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "non-magical world",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "a non-romantic friendship story",
+        ("wish", [], [["romance"]], None, False, True, "part"),
+        ("wish", [], [["romance"]], None, False, True, "part"),
+    ),
+    (
+        "non-war",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-romance",
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-romance books",
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-war fiction",
+        ("refuse", [["war"]], [], False, False, True, "all"),
+        ("refuse", [["war"]], [], False, False, True, "all"),
+    ),
+    (
+        "non-horror fiction",
+        ("wish", [], [], False, False, False, "part"),
+        ("refuse", [["horror"]], [], False, False, True, "all"),
+    ),
+    (
+        "non-fantasy novels",
+        ("refuse", [["fantasy"]], [], False, False, True, "all"),
+        ("refuse", [["fantasy"]], [], False, False, True, "all"),
+    ),
+    (
+        "a non-romance mystery",
+        ("wish", [["mystery"]], [["romance"]], None, False, True, "all"),
+        ("wish", [["mystery"]], [["romance"]], None, False, True, "all"),
+    ),
+    (
+        "a non-war book with no romance",
+        ("refuse", [["romance"], ["war"]], [], None, False, True, "part"),
+        ("refuse", [["romance"], ["war"]], [], None, False, True, "part"),
+    ),
+    (
+        "non-war, non-romance",
+        ("refuse", [["romance"], ["war"]], [], None, False, True, "all"),
+        ("refuse", [["romance"], ["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-war and non-romance",
+        ("refuse", [["romance"], ["war"]], [], None, False, True, "all"),
+        ("refuse", [["romance"], ["war"]], [], None, False, True, "all"),
+    ),
+    ("non-gory", ("wish", [], [], None, False, False, "nothing"), ("refuse", [["gory"]], [], None, False, True, "all")),
+    (
+        "something non-gory",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("refuse", [["gory"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-sci-fi",
+        ("refuse", [["sciencefiction"]], [], None, False, True, "all"),
+        ("refuse", [["sciencefiction"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-science fiction books",
+        ("refuse", [["sciencefiction"]], [], None, False, True, "all"),
+        ("refuse", [["sciencefiction"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-YA",
+        ("refuse", [["youngadult"]], [], None, False, True, "all"),
+        ("refuse", [["youngadult"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-young adult",
+        ("refuse", [["youngadult"]], [], None, False, True, "all"),
+        ("refuse", [["youngadult"]], [], None, False, True, "all"),
+    ),
+    (
+        "a cozy non-gory murder mystery",
+        ("wish", [["murder", "mystery"]], [], None, False, False, "part"),
+        ("wish", [["cozy", "murder", "mystery"]], [["gory"]], None, False, True, "all"),
+    ),
+    (
+        "NON-WAR BOOKS",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "non‑war books",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "non–war books",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "non -war books",
+        ("wish", [["war"]], [], None, False, False, "part"),
+        ("wish", [["war"]], [], None, False, False, "part"),
+    ),
+    (
+        "non war books",
+        ("wish", [["war"]], [], None, False, False, "part"),
+        ("wish", [["war"]], [], None, False, False, "part"),
+    ),
+    (
+        "fantasy, but non-",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "books that are non-",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "no romance",
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+    ),
+    (
+        "without gore",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [], [], None, False, True, "nothing"),
+    ),
+    (
+        "a thriller with no romance",
+        ("refuse", [["romance"]], [], None, True, True, "part"),
+        ("refuse", [["romance"]], [], None, True, True, "part"),
+    ),
+    (
+        "a break from war",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "anything but horror",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [["horror"]], [], None, False, True, "all"),
+    ),
+    (
+        "nothing but romance",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [], [], None, False, True, "nothing"),
+    ),
+    (
+        "light on gore",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [], [], None, False, True, "nothing"),
+    ),
+    (
+        "free of war",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "less violence",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [], [], None, False, True, "nothing"),
+    ),
+    ("war", ("wish", [["war"]], [], None, False, False, "all"), ("wish", [["war"]], [], None, False, False, "all")),
+    (
+        "a war story",
+        ("wish", [["war"]], [], None, False, False, "all"),
+        ("wish", [["war"]], [], None, False, False, "all"),
+    ),
+    (
+        "a new life away from home",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "different worlds away from earth",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "fresh start away from the city",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "something far away from anything familiar",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "new adventures away from home",
+        ("wish", [["adventure"]], [], None, False, False, "part"),
+        ("wish", [["adventure"]], [], None, False, False, "part"),
+    ),
+    (
+        "a story set away from earth",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "books set away from home",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["away", "home"]], [], None, False, False, "all"),
+    ),
+    (
+        "something set away from the modern world",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "a new book away from war",
+        ("refuse", [["war"]], [], None, False, True, "part"),
+        ("refuse", [["war"]], [], None, False, True, "part"),
+    ),
+    (
+        "different away from romance",
+        ("refuse", [["romance"]], [], None, False, True, "part"),
+        ("refuse", [["romance"]], [], None, False, True, "part"),
+    ),
+    (
+        "anything away from romance",
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+        ("refuse", [["romance"]], [], None, False, True, "all"),
+    ),
+    (
+        "away from home",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [["home"]], [], None, False, True, "all"),
+    ),
+    (
+        "fresh away from gore",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [], [], None, False, True, "nothing"),
+    ),
+    (
+        "new fiction away from war",
+        ("refuse", [["war"]], [], None, False, True, "part"),
+        ("refuse", [["war"]], [], None, False, True, "part"),
+    ),
+    (
+        "novels away from war",
+        ("refuse", [["war"]], [], None, False, True, "part"),
+        ("refuse", [["war"]], [], None, False, True, "part"),
+    ),
+    (
+        "a fresh read away from horror",
+        ("refuse", [], [], None, False, True, "nothing"),
+        ("refuse", [["horror"]], [], None, False, True, "part"),
+    ),
+    (
+        "stories away from war",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "a different kind of book away from war",
+        ("refuse", [["war"]], [], None, False, True, "part"),
+        ("refuse", [["war"]], [], None, False, True, "part"),
+    ),
+    (
+        "non-romance fantasy",
+        ("wish", [["fantasy"]], [["romance"]], None, False, True, "all"),
+        ("wish", [["fantasy"]], [["romance"]], None, False, True, "all"),
+    ),
+    (
+        "a non-romance fantasy",
+        ("wish", [["fantasy"]], [["romance"]], None, False, True, "all"),
+        ("wish", [["fantasy"]], [["romance"]], None, False, True, "all"),
+    ),
+    (
+        "non-military science fiction",
+        ("wish", [["sciencefiction"]], [], None, False, False, "part"),
+        ("wish", [["sciencefiction"]], [["military"]], None, False, True, "all"),
+    ),
+    (
+        "non-epic fantasy",
+        ("wish", [["fantasy"]], [["epic"]], None, False, True, "all"),
+        ("wish", [["fantasy"]], [["epic"]], None, False, True, "all"),
+    ),
+    (
+        "non-dark romance",
+        ("wish", [["romance"]], [["dark"]], None, False, True, "all"),
+        ("wish", [["romance"]], [["dark"]], None, False, True, "all"),
+    ),
+    (
+        "non-western setting",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "non-human",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["human", "non"]], [], None, False, False, "all"),
+    ),
+    (
+        "a non-magical world",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "non-magical realism",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [], [], None, False, False, "nothing"),
+    ),
+    (
+        "non-war-themed fiction",
+        ("wish", [], [["war"]], False, False, True, "part"),
+        ("wish", [], [["war"]], False, False, True, "part"),
+    ),
+    (
+        "non-war/non-romance",
+        ("refuse", [["romance"], ["war"]], [], None, False, True, "all"),
+        ("refuse", [["romance"], ["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-war; cozy",
+        ("wish", [["cozy"]], [["war"]], None, False, True, "all"),
+        ("wish", [["cozy"]], [["war"]], None, False, True, "all"),
+    ),
+    (
+        "a cozy, non-war mystery",
+        ("wish", [["mystery"]], [["war"]], None, False, True, "part"),
+        ("wish", [["cozy", "mystery"]], [["war"]], None, False, True, "all"),
+    ),
+    (
+        "non-war books please",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-war or romance",
+        ("wish", [["romance"]], [["war"]], None, False, True, "all"),
+        ("wish", [["romance"]], [["war"]], None, False, True, "all"),
+    ),
+    (
+        "non-war and romance",
+        ("wish", [["romance"]], [["war"]], None, False, True, "all"),
+        ("wish", [["romance"]], [["war"]], None, False, True, "all"),
+    ),
+    (
+        "non-war novels with romance",
+        ("wish", [["romance"]], [["war"]], False, False, True, "all"),
+        ("wish", [["romance"]], [["war"]], False, False, True, "all"),
+    ),
+    (
+        "romance, non-war",
+        ("wish", [["romance"]], [["war"]], None, False, True, "all"),
+        ("wish", [["romance"]], [["war"]], None, False, True, "all"),
+    ),
+    (
+        "Non‐War books",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "non‒war books",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    ("nonwar books", ("wish", [], [], None, False, False, "nothing"), ("wish", [], [], None, False, False, "nothing")),
+    (
+        "non-wars",
+        ("refuse", [["war"]], [], None, False, True, "all"),
+        ("refuse", [["war"]], [], None, False, True, "all"),
+    ),
+    (
+        "non-young-adult fantasy",
+        ("wish", [["fantasy"]], [["youngadult"]], None, False, True, "all"),
+        ("wish", [["fantasy"]], [["youngadult"]], None, False, True, "all"),
+    ),
+    (
+        "non-sci-fi fantasy",
+        ("wish", [["fantasy"]], [["sciencefiction"]], None, False, True, "all"),
+        ("wish", [["fantasy"]], [["sciencefiction"]], None, False, True, "all"),
+    ),
+    (
+        "non-fiction, non-war",
+        ("wish", [], [["war"]], True, False, True, "all"),
+        ("wish", [], [["war"]], True, False, True, "all"),
+    ),
+    (
+        "non-gory horror",
+        ("wish", [], [], None, False, False, "nothing"),
+        ("wish", [["horror"]], [["gory"]], None, False, True, "all"),
+    ),
+    (
+        "non-thriller",
+        ("refuse", [["thriller"]], [], None, False, True, "all"),
+        ("refuse", [["thriller"]], [], None, False, True, "all"),
+    ),
+    (
+        "a non-thriller mystery",
+        ("wish", [["mystery"]], [["thriller"]], None, False, True, "all"),
+        ("wish", [["mystery"]], [["thriller"]], None, False, True, "all"),
+    ),
+    (
+        "non-psychological thriller",
+        ("wish", [["thriller"]], [["psychological"]], None, False, True, "all"),
+        ("wish", [["thriller"]], [["psychological"]], None, False, True, "all"),
+    ),
+    (
+        "non-wartime fiction",
+        ("wish", [], [], False, False, False, "part"),
+        ("wish", [], [], False, False, False, "part"),
+    ),
+    (
+        "non-young adult fantasy",
+        ("wish", [["fantasy"]], [["youngadult"]], None, False, True, "all"),
+        ("wish", [["fantasy"]], [["youngadult"]], None, False, True, "all"),
+    ),
+    (
+        "a non-war mystery",
+        ("wish", [["mystery"]], [["war"]], None, False, True, "all"),
+        ("wish", [["mystery"]], [["war"]], None, False, True, "all"),
+    ),
+    (
+        "non war books please",
+        ("wish", [["war"]], [], None, False, False, "part"),
+        ("wish", [["war"]], [], None, False, False, "part"),
+    ),
+]
+
+
+def _reading(phrase: str, names: Dictionary) -> tuple:
+    reading = read_request([phrase], (), names)
+    entry = reading.entries[0]
+    needs = sorted(sorted(said.needed) for said in entry.any_of)
+    held = sorted(sorted(said.needed) for said in entry.held)
+    kind = "refuse" if entry.refused else "wish"
+    check = reading.to_check[0]
+    return (kind, needs, held, reading.true_story, entry.unread, check.refused, check.names_say)
+
+
+@pytest.mark.parametrize(("phrase", "by_names", "by_more_names"), REVIEW_TABLE, ids=[row[0] for row in REVIEW_TABLE])
+def test_every_phrase_of_the_review_table_reads_as_it_should(phrase, by_names, by_more_names) -> None:
+    assert _reading(phrase, NAMES) == by_names
+    assert _reading(phrase, MORE_NAMES) == by_more_names
+
+
+@pytest.mark.parametrize(
+    ("phrase", "book", "left_out", "known"),
+    [
+        # Main left these books in, and the first version of the PR left them out.
+        ("running away from home", _book("Adventure", tropes=(105,)), False, True),
+        ("a quiet life away from the city", _book("Fiction", tropes=(109,)), False, True),
+        # "Non-war fiction" held nothing in the first version of the PR.
+        ("non-war fiction", _book("War", "Fiction"), True, True),
+        ("non-war books", _book("War", "Fiction"), True, True),
+        # A trait is no wish for whatever name holds one of its words.
+        ("non-binary protagonist", _book("Fantasy", tropes=(104,)), False, False),
+        ("a non-human narrator", _book("Thriller", tropes=(103,)), False, False),
+        ("a non-human narrator", _book("Thriller", tropes=(101,)), False, True),
+    ],
+)
+def test_what_the_review_table_leaves_out_and_knows(phrase: str, book: Tags, left_out: bool, known: bool) -> None:
+    reading = read_request([phrase], (), MORE_NAMES)
+
+    assert reading.has_what_is_refused(book) is left_out
+    assert (not reading.not_known_of(book)) is known
+
+
+def test_a_non_before_a_name_is_a_refusal_only_with_the_names() -> None:
+    assert plain_refusals(["non-war books"], NAMES) == ["non-war books"]
+    assert plain_refusals(["non-war books"], None) == []
+    assert plain_refusals(["non-human narrator", "non-linear"], MORE_NAMES) == []
+    assert refusals_missing(["war"], ["non-war books"], [], NAMES) == []
+    # It holds war all the same; the limit put back beside it does no harm.
+    assert refusals_missing(["war"], ["non-war fiction"], [], NAMES) == ["war"]
+    assert refusals_missing(["war"], ["non-war books"], [], None) == ["war"]
+
+
+def test_a_non_refusal_that_the_turn_holds_to_holds_in_the_next_search() -> None:
+    """The turn keeps the plain refusals among the wishes and hands them to the next search as refusals."""
+    reading = read_request([], ["non-war books"], NAMES)
+
+    assert reading.has_what_is_refused(_book("War")) and not reading.has_what_is_refused(_book("Fantasy"))
+    assert idea_is_refused(["non-war books"], "war novel", (), NAMES)
+    assert not idea_is_refused(["non-war books"], "heist novel", (), NAMES)
+
+
+def test_a_non_refusal_holds_against_an_ideas_or_a_new_books_own_names() -> None:
+    """Review of PR #388 (Codex): the idea's own "historical war novel" is no whole name of war."""
+    assert idea_is_refused(["non-war books"], "historical war novel", (), NAMES)
+    assert idea_is_refused(["war"], "historical war novel", (), NAMES)
+    assert not idea_is_refused(["non-human narrator"], "historical war novel", (), NAMES)
+    own = {"genres": ["Historical War Novel"], "moods": [], "tropes": {}}
+    assert own_names_show_what_is_refused(["non-war books"], [], **own, catalog=NAMES)
+    assert not own_names_show_what_is_refused(["non-war books"], [], **own, catalog=Dictionary({}, (), {}))
+
+
+# --- the second review of PR #388 -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("phrase", "refused_book", "wished_book"),
+    [
+        ("non-romance fantasy", _book("Romance"), _book("Fantasy")),
+        ("non-epic fantasy", _book("Epic"), _book("Fantasy")),
+        ("non-dark romance", _book(moods=("Dark",)), _book("Romance")),
+        ("non-psychological thriller", _book("Psychological"), _book("Thriller")),
+        ("non-young-adult fantasy", _book("Young Adult"), _book("Fantasy")),
+    ],
+)
+def test_non_refuses_the_one_word_after_it_and_the_rest_is_a_wish(phrase, refused_book, wished_book) -> None:
+    """The first version took the longest name it could: "non-romance fantasy" refused only "Fantasy Romance"."""
+    reading = read_request([phrase], (), MORE_NAMES)
+
+    assert reading.has_what_is_refused(refused_book) and not reading.has_what_is_refused(wished_book)
+    assert reading.not_known_of(wished_book) == () and reading.not_known_of(_book("Mystery")) == (phrase,)
+    assert reading.to_check[0].refused
+
+
+@pytest.mark.parametrize(
+    "phrase", ["books set away from home", "a story set away from earth", "something set away from the modern world"]
+)
+def test_away_from_after_set_is_a_wish(phrase) -> None:
+    reading = read_request([phrase], (), MORE_NAMES)
+
+    assert not reading.to_check[0].refused and not reading.has_what_is_refused(_book("Fantasy", tropes=(106,)))
+
+
+def test_a_non_refuses_a_new_books_own_name_the_catalog_lacks() -> None:
+    own = {"genres": ["Wartime Fiction"], "moods": [], "tropes": {}}
+
+    assert own_names_show_what_is_refused(["non-wartime fiction"], [], **own, catalog=NAMES)
+    assert not own_names_show_what_is_refused(["non-human narrator"], [], **own, catalog=NAMES)
+
+
+def test_every_rule_that_reads_non_asks_for_the_names() -> None:
+    """Second review of PR #388: a default of no names let a caller forget them and pass every test."""
+    import inspect
+
+    from agentic_librarian.ideas import scouts
+
+    for function, name in (
+        (plain_refusals, "dictionary"),
+        (refusals_missing, "dictionary"),
+        (scouts.words_for, "dictionary"),
+        (own_names_show_what_is_refused, "catalog"),
+    ):
+        assert inspect.signature(function).parameters[name].default is inspect.Parameter.empty, function.__name__
+
+
+def test_a_story_element_held_beside_a_wish_is_among_those_the_search_reads() -> None:
+    """Review of PR #388 (Codex): the search loads only the story elements of `Reading.tropes()`, so one held beside a
+    wish ("a non-heist mystery") was never loaded and its books came through."""
+    reading = read_request(["a non-heist mystery"], (), NAMES)
+
+    assert _id(1) in reading.tropes() and reading.has_what_is_refused(_book("Mystery", tropes=(1,)))
+
+
+# --- the third review of PR #388: the guard counts only a name that holds the whole refusal -------------------------------
+
+GUARD_NAMES = Dictionary({**GENRES, "Military Science Fiction": 4}, MOODS, TROPES, books=1186)
+
+
+@pytest.mark.parametrize(
+    ("wish", "avoid", "known", "not_known", "refused_book"),
+    [
+        ("a romance", "dark romance", _book("Romance"), _book("Fantasy"), _book("Dark Romance")),
+        ("a fantasy", "epic fantasy", _book("Fantasy"), _book("Thriller"), _book("Epic Fantasy")),
+        ("science fiction", "military science fiction", _book("Science Fiction"), _book("Fantasy"), None),
+        ("a humorous fantasy", "fantasy romance", _book("Humor", "Fantasy"), _book("Humor"), _book("Fantasy Romance")),
+        ("a dark fantasy", "dark romance", _book("Fantasy", moods=("Dark",)), _book("Fantasy"), _book("Dark Romance")),
+    ],
+)
+def test_a_part_of_a_refused_phrase_is_still_what_a_wish_asks_for(wish, avoid, known, not_known, refused_book) -> None:
+    """Third review of PR #388: with "dark romance" refused, the guard took "Romance" and "Dark" out of every wish, and
+    "a romance" asked nothing of a book. A book is left out only for the whole refused phrase; the guard reads it so."""
+    reading = read_request([wish], [avoid], GUARD_NAMES)
+
+    assert reading.not_known_of(known) == () and not reading.has_what_is_refused(known)
+    assert reading.not_known_of(not_known) == (wish,)
+    assert reading.to_check[0] == ToCheck(wish, False, "all")
+    if refused_book is not None:
+        assert reading.has_what_is_refused(refused_book)
+    else:
+        assert reading.has_what_is_refused(_book("Military Science Fiction"))
+
+
+@pytest.mark.parametrize("misread", ["war books", "non war books"])
+def test_a_one_word_refusal_still_empties_the_wish_that_needs_only_it(misread) -> None:
+    reading = read_request([misread], ["war"], NAMES)
+
+    assert reading.not_known_of(_book("Fantasy")) == () and reading.has_what_is_refused(_book("War"))
+
+
+def test_a_wish_the_guard_empties_says_our_tags_tell_nothing_of_it() -> None:
+    """Left at "all", the Critic's step took the emptied wish as shown by our tags and overruled a right "not_asked"."""
+    reading = read_request(["war books"], ["war"], NAMES)
+
+    assert reading.to_check == (ToCheck("war books", False, "nothing"), ToCheck("war", True, "all"))
+
+
+def test_a_name_held_beside_one_wish_is_taken_out_of_another() -> None:
+    """The third review's mutation M9 (the guard ignores held names) survived every test."""
+    reading = read_request(["a non-romance fantasy", "a romance or a mystery"], (), NAMES)
+
+    assert reading.not_known_of(_book("Fantasy", "Mystery")) == ()
+    assert reading.not_known_of(_book("Fantasy", "Romance")) == ("a romance or a mystery",)
+    assert reading.has_what_is_refused(_book("Fantasy", "Romance"))
+    assert reading.to_check[1] == ToCheck("a romance or a mystery", False, "all")
