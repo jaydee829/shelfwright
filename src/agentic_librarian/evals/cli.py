@@ -574,6 +574,11 @@ def _print_review_views(views: Any) -> None:
         print(f"Review views written on {_plural(views.traces, 'trace')} (trace tags eval.review.<rubric>):")
         for name, count in views.written.items():
             print(f"  judge.{name}: {count}")
+    for name, count in getattr(views, "refused_cut", {}).items():
+        print(
+            f"{_plural(count, 'trace')} of judge.{name} queued nowhere: a part of the review view would still be cut"
+            " at the 8000 characters a trace tag holds, and the owner must see every book he is asked about whole."
+        )
     if views.cut:
         print(
             f"{_plural(views.cut, 'view')} longer than a trace tag holds (8000 characters) end in a note saying"
@@ -624,7 +629,7 @@ def cmd_label(args: argparse.Namespace) -> int:
     """
     from agentic_librarian.evals import labels
     from agentic_librarian.evals.review import check_comparison
-    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings
+    from agentic_librarian.evals.rubrics import BOOK_BY_BOOK, JUDGE_SETTINGS_FILE, load_judge_settings
 
     tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
     comparison = None if args.comparison is None else check_comparison(args.comparison)
@@ -689,6 +694,11 @@ def cmd_label(args: argparse.Namespace) -> int:
         link = queue.link or "no link (the tracking store is not an HTTP server)"
         where = "; evidence in the trace tag, not blind" if queue.tag else ""
         print(f"  {queue.name} ({queue.question}, {_plural(queue.queued, 'trace')}{where}): {link}")
+        if queue.question.removeprefix("judge.") in BOOK_BY_BOOK:
+            print(
+                "    One marked book per trace: read its view in the trace tags eval.review.<question>, .02, .03 ... in"
+                " order, and answer before opening the assessments pane, which shows the judge's verdicts."
+            )
     if labelling.left_out:
         print(
             f"{_plural(labelling.left_out, 'trace-question pair')} of the sample went into no queue: the judge would"

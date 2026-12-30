@@ -98,7 +98,6 @@ REFUSED_SITES: frozenset[str] = frozenset(
         "instagr.am",
         "x.com",
         "twitter.com",
-        "t.co",
         "threads.net",
         "threads.com",
         "tiktok.com",
@@ -132,6 +131,16 @@ REFUSED_SITES: frozenset[str] = frozenset(
     }
 )  # fmt: skip
 
+# Generic shorteners, refused by name before anything is sent (owner, 30 Dec 2026, after the trial: "56: refuse the
+# shorteners"). The provider follows a short link and reports the page it really read, so the answer was dropped as
+# another page, but the destination had been fetched by then, whatever it was; and a short link can never be read
+# successfully. A host is refused when it is one of these or a subdomain of one, as for `REFUSED_SITES`. Twitter's
+# `t.co` is here and not there: it is a shortener first. A shortener not listed keeps the old behaviour: followed,
+# seen in the provider's record, dropped as another page.
+SHORTENERS: frozenset[str] = frozenset(
+    {"bit.ly", "tinyurl.com", "t.co", "goo.gl", "ow.ly", "is.gd", "buff.ly", "rebrand.ly", "shorturl.at", "cutt.ly"}
+)
+
 # Names that are never a public site: RFC 6761's special-use names, mDNS, and the cloud's internal zone (where the
 # metadata server lives, `metadata.google.internal`).
 _NOT_PUBLIC_SUFFIXES = ("localhost", "local", "internal", "arpa", "invalid", "test", "onion")
@@ -146,6 +155,7 @@ Refusal = Literal[
     "port",
     "pdf",
     "refused_site",
+    "shortener",
     "embedded_link",
     "not_pasted",
 ]
@@ -173,7 +183,7 @@ _MARKERS = "*_~`"
 _DECODE_ROUNDS = 5
 _NAME = r"[a-z0-9-]"
 _LISTED_INSIDE = re.compile(
-    rf"(?<!{_NAME})(?:{'|'.join(re.escape(site) for site in sorted(REFUSED_SITES, key=len, reverse=True))})"
+    rf"(?<!{_NAME})(?:{'|'.join(re.escape(site) for site in sorted(REFUSED_SITES | SHORTENERS, key=len, reverse=True))})"
     rf"(?!{_NAME}|\.{_NAME})"
 )
 # A host after "//" (with or without a scheme before it), after "@", or at the start of a query value. A bracketed
@@ -267,6 +277,8 @@ def _judge(link: str) -> tuple[Refusal | None, str]:
         return "port", host
     if parts.path.lower().endswith(".pdf"):
         return "pdf", host
+    if any(host == site or host.endswith("." + site) for site in SHORTENERS):
+        return "shortener", host
     if any(host == site or host.endswith("." + site) for site in REFUSED_SITES):
         return "refused_site", host
     # After the scheme, "://" and the authority: anything there is the path, the query or the fragment.
