@@ -403,23 +403,28 @@ def test_known_gap_the_readers_reply_includes_claudes_thinking(wire: cw.ClaudeWi
 # --- 6. Usage rows ------------------------------------------------------------------------------------
 
 
-def test_known_gap_usage_rows_of_a_claude_turn(
+def test_usage_rows_of_a_claude_turn(
     wire: cw.ClaudeWire, on_claude, tools_recorded, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One row per model call, nested agents included, with the reader and the conversation, and the answering model.
-    KNOWN GAPS (slice 3): every row says vendor `gemini` and key source `app`; and ADK folds cache reads and cache writes
-    into the prompt count, so a row's input (1150 = 100 + 1000 read + 50 written) cannot be priced (reads bill at a
-    tenth, writes above the input rate). ADK does keep both counts on the response for the meter to read
-    (`cached_content_token_count`, and `cache_creation_input_tokens` set onto the usage object)."""
+    Turned round in slice 3: a runner built for Claude (`metered_runner(..., vendor="anthropic")`, as the Claude chat
+    backend builds it) writes vendor `anthropic` and the route's key source. STILL A GAP (step 6, a migration): ADK
+    folds cache reads and writes into the prompt count, so a row's input (1150 = 100 + 1000 read + 50 written) is every
+    input token, as the spec asks, but cannot be priced alone (reads bill at a tenth, writes above the input rate). ADK
+    keeps both counts on the response for a meter to read once the columns exist."""
     rows = capture_usage(monkeypatch)
     conversation = UUID("00000000-0000-4000-8000-0000000001c1")
     _script_full_turn(wire)
 
     async def turn() -> str:
         with as_user(USER):
-            conv = await runtime.astart_conversation(
-                user_id=str(USER), runner=runtime.build_runner(), session_id=conversation.hex
+            runner = metered_runner(
+                services.create_agent_mesh()["librarian"],
+                runtime.APP_NAME,
+                InMemorySessionService(),
+                vendor="anthropic",
             )
+            conv = await runtime.astart_conversation(user_id=str(USER), runner=runner, session_id=conversation.hex)
             return await conv.asend("Another like that?")
 
     asyncio.run(turn())
@@ -427,12 +432,12 @@ def test_known_gap_usage_rows_of_a_claude_turn(
     librarian, specialist = cw.LIBRARIAN_MODEL, cw.SPECIALIST_MODEL
     assert row_tuples(rows) == sorted(
         [
-            ("gemini", librarian, 1150, 10, USER, conversation, "app"),
-            ("gemini", librarian, 1300, 20, USER, conversation, "app"),
-            ("gemini", librarian, 300, 30, USER, conversation, "app"),
-            ("gemini", specialist, 11, 1, USER, conversation, "app"),  # Analyst (nested)
-            ("gemini", specialist, 21, 2, USER, conversation, "app"),  # Critic (nested)
-            ("gemini", specialist, 22, 2, USER, conversation, "app"),  # Critic (nested)
+            ("anthropic", librarian, 1150, 10, USER, conversation, "app"),
+            ("anthropic", librarian, 1300, 20, USER, conversation, "app"),
+            ("anthropic", librarian, 300, 30, USER, conversation, "app"),
+            ("anthropic", specialist, 11, 1, USER, conversation, "app"),  # Analyst (nested)
+            ("anthropic", specialist, 21, 2, USER, conversation, "app"),  # Critic (nested)
+            ("anthropic", specialist, 22, 2, USER, conversation, "app"),  # Critic (nested)
         ]
     )
 
@@ -465,13 +470,15 @@ def test_adk_keeps_the_cache_counts_on_a_claude_response() -> None:
 # --- 7. The Explorer ----------------------------------------------------------------------------------
 
 
-def test_known_gap_the_explorer_builds_on_claude_but_fails_the_turn_at_its_first_call(
+def test_adks_explorer_agent_cannot_run_on_claude_so_the_claude_route_holds_a_function_tool(
     wire: cw.ClaudeWire, on_claude
 ) -> None:
-    """KNOWN GAP (slice 4): the Explorer's only tool is Google's built-in search. Building the mesh raises nothing;
-    when the Librarian calls the Explorer, ADK's GoogleSearchTool refuses a non-Gemini model with a ValueError before
-    any request is made. The tool is not dropped silently: the error leaves the AgentTool, the Librarian's error
-    callback passes it on (it handles only schema failures), and the reader's whole turn fails."""
+    """ADK's Explorer agent searches with Google's built-in tool. On a Claude model building the mesh raises nothing,
+    but when the Librarian calls it, ADK's GoogleSearchTool refuses a non-Gemini model with a ValueError before any
+    request is made, and the whole turn fails. Turned round in slice 3: the Claude route never builds this agent; it
+    hands the Librarian the Explorer as a function tool over Claude's own web search, and a whole turn with the
+    Explorer completes (`test_claude_chat.test_a_whole_turn_runs_on_claude_with_the_explorer_as_a_function_tool`).
+    This test keeps the reason on record: should ADK ever run its Explorer on Claude, it fails and can go."""
     mesh = services.create_agent_mesh()
     assert type(mesh["explorer"].model).__name__ == "AnthropicLlm"
     wire.scripts["Librarian"] = [
