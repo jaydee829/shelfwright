@@ -243,7 +243,8 @@ class EvalConfig(_Strict):
 
 
 def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None = None) -> None:
-    """Refuse a chat switch, or the ideas' model, set in the environment that the configuration does not set.
+    """Refuse a chat switch, the ideas' model, or a Claude route setting, set in the environment that the configuration
+    does not set.
 
     ``apply_config`` only adds settings, and ``librarian-eval`` loads ``.env``: a switch set
     around the run would make it run with that switch while its configuration says nothing of
@@ -258,7 +259,11 @@ def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None 
         EvalInputError: Naming each such switch, never its value.
     """
     environ = os.environ if environ is None else environ
-    named = (*CHAT_SWITCHES, IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING)
+    # The provider switch always (an ambient CHAT_PROVIDER=claude would redirect a Gemini configuration, GH #190);
+    # the Claude route's behaviour and model settings on a Claude configuration, which would otherwise be estimated as
+    # their defaults and run as the ambient values. Never the key (CLAUDE_CHAT_API_KEY): a Claude run needs it there.
+    claude = CLAUDE_BEHAVIOUR_SETTINGS if claude_route(config) else ()
+    named = (*CHAT_SWITCHES, IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING, CLAUDE_PROVIDER_SETTING, *claude)
     stray = [name for name in named if name in environ and name not in config.settings]
     if stray:
         raise EvalInputError(
@@ -369,6 +374,14 @@ CLAUDE_KEY_SETTING = "CLAUDE_CHAT_API_KEY"
 CLAUDE_CACHE_SETTING = "CLAUDE_PROMPT_CACHE"
 CLAUDE_DEFAULT_MODEL = claude_model_rule.DEFAULT_MODEL
 CLAUDE_ACCEPTED_MODELS = claude_model_rule.ACCEPTED_MODELS
+# Settings of the Claude route's behaviour and models that only the configuration may set (``refuse_stray_switches``).
+CLAUDE_BEHAVIOUR_SETTINGS: tuple[str, ...] = (
+    "CLAUDE_EXPLORER_MODEL",
+    "CLAUDE_DEFAULT_MODEL",
+    "CLAUDE_THINKING",
+    "CLAUDE_PROMPT_CACHE",
+    "CLAUDE_MAX_OUTPUT_TOKENS",
+)
 # The models the route tells not to think unless CLAUDE_THINKING is on (claude_chat.accepts_disabled_thinking).
 CLAUDE_STOPPABLE_MODELS = frozenset({"claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5"})
 # The most searches one Explorer call may run (claude_helper.ClaudeHelper.max_searches): the estimate prices them all.
@@ -591,7 +604,8 @@ def _claude_step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) ->
 
     - Every input token at the higher of the input and the 5-minute write rate when caching is on (any token may be
       written), else at the input rate: no cache read discount.
-    - Output times ``CLAUDE_THINKING_OUTPUT_FACTOR`` on a model that may think (an assumption).
+    - Output times ``CLAUDE_THINKING_OUTPUT_FACTOR`` on a model that may think (an assumption): every model but an
+      ADK role's whose thinking is disabled; the Explorer's helper call always thinks.
     - A ``recommend`` step: the Librarian's share at its model, the rest at the dearer of the Analyst's and the
       Critic's, and, unless the step lists the Explorer in ``tools_none``, one Explorer call (``HELPER_TOKENS``) at the
       Explorer's model with ``CLAUDE_SEARCHES_PER_EXPLORER_CALL`` searches at its own search price.
@@ -606,7 +620,10 @@ def _claude_step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) ->
         rate_in = (
             max(p.input_per_million_usd, p.cache_write_per_million_usd or 0.0) if caching else p.input_per_million_usd
         )
-        factor = 1.0 if (not thinking and chosen[role] in CLAUDE_STOPPABLE_MODELS) else CLAUDE_THINKING_OUTPUT_FACTOR
+        # Only the ADK roles are told not to think; the Explorer's helper always asks for adaptive thinking
+        # (claude_helper.ClaudeHelper._params), so it keeps the allowance whatever CLAUDE_THINKING says.
+        stopped = role != "explorer" and not thinking and chosen[role] in CLAUDE_STOPPABLE_MODELS
+        factor = 1.0 if stopped else CLAUDE_THINKING_OUTPUT_FACTOR
         return share * (tokens[0] * rate_in + tokens[1] * factor * p.output_per_million_usd) / 1e6
 
     if step.expect is None:

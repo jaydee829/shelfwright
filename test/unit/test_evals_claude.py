@@ -267,12 +267,13 @@ def test_the_estimate_refuses_an_explorer_model_without_a_price(prices) -> None:
 
 
 def test_the_estimate_of_a_side_on_the_default_model_is_the_figure_the_owner_is_shown(prices) -> None:
-    """22 cases tagged ideas, three repeats, on Haiku 5.5 with the assumptions of `_claude_step_estimate_usd`."""
+    """22 cases tagged ideas, three repeats, on Haiku 5.5 with the assumptions of `_claude_step_estimate_usd` ($3.36
+    before the Explorer kept its thinking allowance under CLAUDE_THINKING=off, Codex on #431)."""
     config = load_config(CONFIG)
     cases = _cases()
 
     assert len(cases) == 22
-    assert estimate_usd(cases, config, prices) == pytest.approx(3.36, abs=0.01)
+    assert estimate_usd(cases, config, prices) == pytest.approx(3.45, abs=0.01)
 
 
 # --- 4. The cap and the charge -------------------------------------------------------------------------------------
@@ -541,3 +542,86 @@ def test_the_report_weights_cache_writes_by_model_calls_not_by_steps(prices, cas
     assert measures["cache_write_tokens_per_model_call"] == pytest.approx(expected)
     # The other per-step measures are still weighted by message steps.
     assert measures["model_calls_per_step"] == pytest.approx(sum(len(w) for w in cases) / len(cases))
+
+
+# --- 8. Codex on #431 (ce2b7dd1): settings inherited from the environment; the Explorer's thinking in the estimate --
+
+
+def _config_without(*names: str):
+    raw = load_config(CONFIG).model_dump()
+    for name in names:
+        raw["settings"].pop(name, None)
+    return cfg.EvalConfig.model_validate(raw)
+
+
+def test_an_ambient_claude_setting_the_configuration_omits_is_refused_by_name() -> None:
+    """Estimated as the default, run as the ambient value: refused before anything is sent."""
+    config = _config_without("CLAUDE_EXPLORER_MODEL")
+
+    with pytest.raises(EvalInputError) as refused:
+        cfg.refuse_stray_switches(config, {"CLAUDE_EXPLORER_MODEL": "claude-opus-5"})
+
+    message = str(refused.value)
+    assert "CLAUDE_EXPLORER_MODEL" in message and "claude-opus-5" not in message  # the name, never the value
+    assert "Unset it" in message and "[settings]" in message  # what to do
+
+
+@pytest.mark.parametrize(
+    "name", ["CLAUDE_DEFAULT_MODEL", "CLAUDE_THINKING", "CLAUDE_PROMPT_CACHE", "CLAUDE_MAX_OUTPUT_TOKENS"]
+)
+def test_each_claude_behaviour_setting_is_refused_when_only_ambient(name: str) -> None:
+    with pytest.raises(EvalInputError, match=name):
+        cfg.refuse_stray_switches(_config_without(name), {name: "x"})
+
+
+def test_an_ambient_provider_switch_cannot_redirect_a_gemini_configuration() -> None:
+    gemini = load_config(REPO_ROOT / "evals" / "configs" / "series-order.toml")
+
+    with pytest.raises(EvalInputError, match="CHAT_PROVIDER"):
+        cfg.refuse_stray_switches(gemini, {"CHAT_PROVIDER": "claude"})
+
+
+def test_the_shipped_claude_configuration_passes_clean_and_with_the_environment_set_as_it_sets_it() -> None:
+    config = load_config(CONFIG)
+
+    cfg.refuse_stray_switches(config, {})
+    cfg.refuse_stray_switches(config, dict(config.settings))
+
+
+@pytest.mark.parametrize("shipped", ["claude.toml", "series-order.toml", "baseline.toml"])
+def test_the_key_is_never_a_stray_setting(shipped: str) -> None:
+    """The local settings hold CLAUDE_CHAT_API_KEY: a Claude run needs it, and a Gemini run reads nothing of it."""
+    config = load_config(REPO_ROOT / "evals" / "configs" / shipped)
+
+    cfg.refuse_stray_switches(config, {"CLAUDE_CHAT_API_KEY": "sk-ant-api03-FAKE"})
+
+
+def test_a_gemini_configuration_ignores_ambient_claude_behaviour_settings_nothing_reads() -> None:
+    gemini = load_config(REPO_ROOT / "evals" / "configs" / "series-order.toml")
+
+    cfg.refuse_stray_switches(gemini, {"CLAUDE_THINKING": "on", "CLAUDE_EXPLORER_MODEL": "claude-opus-5"})
+
+
+def test_the_explorers_estimate_keeps_the_thinking_allowance_and_the_librarians_does_not(prices) -> None:
+    """The Explorer's helper always asks for adaptive thinking (claude_helper sends it whatever CLAUDE_THINKING says),
+    so only the ADK roles whose thinking is disabled are estimated without the allowance."""
+    from agentic_librarian.evals.cases import Expect, Step
+
+    config = load_config(CONFIG)  # Haiku 5.5 everywhere, thinking off
+    p = prices.price_of("claude-haiku-5-5")
+    recommend = Step(say="x", expect=Expect(move="recommend"))
+    no_explorer = Step(say="x", expect=Expect(move="recommend", tools_none=["Explorer"]))
+
+    with_explorer = cfg.step_estimate_usd(recommend, config, prices)
+    without = cfg.step_estimate_usd(no_explorer, config, prices)
+
+    explorer_in, explorer_out = cfg.HELPER_TOKENS[cfg.EXPLORER_AGENT_NAME]
+    rate_in = max(p.input_per_million_usd, p.cache_write_per_million_usd)
+    explorer_usd = (
+        explorer_in * rate_in + explorer_out * cfg.CLAUDE_THINKING_OUTPUT_FACTOR * p.output_per_million_usd
+    ) / 1e6 + cfg.CLAUDE_SEARCHES_PER_EXPLORER_CALL * 10.0 / 1000
+    assert with_explorer - without == pytest.approx(explorer_usd)
+    # The Librarian's share: no allowance (its thinking is disabled).
+    share, (tin, tout) = cfg.RECOMMEND_LIBRARIAN_SHARE, cfg.RECOMMEND_TURN_TOKENS
+    rest = max(1 - share, 0)
+    assert without == pytest.approx((tin * rate_in + tout * p.output_per_million_usd) / 1e6 * (share + rest))
