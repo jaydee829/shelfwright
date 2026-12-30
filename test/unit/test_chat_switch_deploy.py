@@ -19,6 +19,8 @@ from agentic_librarian.agents.switches import (
     IDEAS_SETTING,
     READER_PROFILE_SETTING,
     SERIES_ORDER_SETTING,
+    cycle_critic_on,
+    ideas_on,
     reader_profile_on,
     series_order_on,
 )
@@ -29,13 +31,14 @@ def _env() -> dict[str, str]:
     return dict(pair.split("=", 1) for pair in _flag("set-env-vars").split(","))
 
 
-@pytest.mark.parametrize("setting", [READER_PROFILE_SETTING, SERIES_ORDER_SETTING])
+@pytest.mark.parametrize("setting", [READER_PROFILE_SETTING, SERIES_ORDER_SETTING, IDEAS_SETTING, CYCLE_CRITIC_SETTING])
 def test_a_deployed_switch_comes_from_a_repo_variable_and_defaults_to_off(setting: str) -> None:
     assert _env()[setting] == f"${{{{ vars.{setting} || 'off' }}}}"
 
 
 @pytest.mark.parametrize(
-    ("setting", "switch"), [(READER_PROFILE_SETTING, reader_profile_on), (SERIES_ORDER_SETTING, series_order_on)]
+    ("setting", "switch"),
+    [(READER_PROFILE_SETTING, reader_profile_on), (SERIES_ORDER_SETTING, series_order_on), (IDEAS_SETTING, ideas_on)],
 )
 @pytest.mark.parametrize(("deployed", "expected"), [("off", False), ("on", True)])
 def test_what_each_value_deploys(
@@ -56,9 +59,18 @@ def test_the_agent_brief_is_not_deployed() -> None:
     assert AGENT_BRIEF_SETTING not in _env()
 
 
-def test_the_search_by_way_of_ideas_is_not_deployed() -> None:
-    # The owner decides on it after the comparison, and together with the Critic as a fixed step (GH #360).
-    assert IDEAS_SETTING not in _env() and CYCLE_CRITIC_SETTING not in _env()
+@pytest.mark.parametrize(
+    ("ideas", "critic", "expected"),
+    [("off", "off", False), ("off", "on", False), ("on", "off", False), ("on", "on", True)],
+)
+def test_the_critics_step_deploys_only_with_the_ideas(
+    monkeypatch: pytest.MonkeyPatch, ideas: str, critic: str, expected: bool
+) -> None:
+    # The two Variables are set apart: the Critic's alone must not change the chat (GH #360, ADR-130).
+    monkeypatch.setenv(IDEAS_SETTING, ideas)
+    monkeypatch.setenv(CYCLE_CRITIC_SETTING, critic)
+
+    assert cycle_critic_on() is expected
 
 
 def test_the_finding_scouts_are_not_deployed() -> None:
