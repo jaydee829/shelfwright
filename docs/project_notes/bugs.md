@@ -12,6 +12,26 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - The Librarian invented a format when a reader started a book without naming one (GH #429)
+- **Issue**: "I'll start with the first one" about a book just suggested, no format named: the Librarian called
+  `update_reading_status` (reading) with `format="ebook"` in 6 of 6 repeats of the comparison `critic-1` (#347), on
+  the live Librarian and on the new cycle. The book went under Reading now as an ebook, and an ebook edition was
+  created and queued for its details (GH #304). The eval case `dislikes-no-romance-holds-and-no-save` (step 3) was
+  right to fail it; it was first read as the case's fault.
+- **Root Cause**: the tool trusted any format the model passed. Its docstring and `librarian.md` both say to pass a
+  format only when the reader said it and that the tool asks otherwise; the model supplies one to get the call through.
+- **Solution**: in a chat turn, a passed format counts only when the message the reader just sent names that one
+  format (`pitches/format_match.named_format`, the catalog's own spellings plus "listen", "listening", "e-reader"):
+  the window a Not for me is lifted by (`_dismissal_texts`, GH #392). Otherwise the call is treated as passing none:
+  the entry's format, else `ASK_FORMAT_REPLY` and nothing written. Two formats, "print"/"physical"/"paper"/"hard copy",
+  a negation in the three words before a format, or a format word inside the book's own title name nothing. A reader
+  who named another format than the model's is asked, whatever the entry holds. Outside a turn (CLI, scripts) the
+  passed format is taken as before (`turn_context.in_turn`).
+- **Prevention**: a tool argument that records something about the reader is checked against the reader's own words,
+  in code, where an instruction alone did not hold (GH #282, #392, #429). Not done here: status `read` and
+  `add_book_to_history` still log the format passed (and `add_book_to_history` defaults to "ebook"), with the same
+  harm possible.
+
 ### 2026-12-30 - The new cycle's Librarian named books it never presented, tagged re-reads from nothing, and the reader's own request landed in "avoid" (GH #415, GH #416)
 - **Issue**: the comparison `critic-1` (#347, made-up readers), all on the switched-off path (`CHAT_IDEAS` +
   `CHAT_CYCLE_CRITIC`). Under `librarian_ideas_critic` v2: two replies named books with no `present_recommendations`

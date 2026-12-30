@@ -44,6 +44,7 @@ from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.etl.genre_match import AskedGenre, asked_genres
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
+from agentic_librarian.pitches.format_match import named_format
 from agentic_librarian.pitches.title_match import DIRECT, NO_MATCH, is_title_of, match_strength, names_title
 from agentic_librarian.pitches.volume_match import SeriesVolume, names_volume
 from agentic_librarian.reader_profile import ranking as reader_profile_ranking
@@ -1159,11 +1160,46 @@ def _valid_name(value, max_len: int = 500) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
 
 
-def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None) -> tuple[str, str | None]:
+def _reader_format(passed: str | None, titles: Sequence[str]) -> tuple[str | None, bool]:
+    """The format a start may use from the call, by what the reader wrote (GH #429).
+
+    The model passed a format nobody named to get the call through, so in a chat turn a passed
+    format counts only when the message the reader just sent names that one format
+    (`format_match.named_format`), the window a Not for me is lifted by (`_dismissal_texts`).
+    Earlier messages are not read: a habit stated three messages ago is not this book's format.
+    Outside a turn (the CLI, scripts) there is no reader message, and the format passed is taken
+    as before.
+
+    Args:
+        passed: The canonical format the model passed, or None.
+        titles: The book's title as the model sent it and as the catalog has it; a format word
+            inside it is not the reader naming a format.
+
+    Returns:
+        (the format to use, or None to fall back to the entry's or ask; whether the reader named
+        another format than the one passed, in which case the tool asks whatever the entry holds).
+    """
+    if passed is None or not turn_context.in_turn():
+        return passed, False
+    texts = _dismissal_texts()
+    named = named_format(texts[0], titles) if texts else None
+    if named == passed:
+        return passed, False
+    return None, named is not None
+
+
+def _start_reading(
+    session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None, disputed: bool = False
+) -> tuple[str, str | None]:
     """Move the reader's entry for a work to 'reading', putting the book on the list first
     if it is not there. Writes nothing when no format is known. Never writes history.
 
     GH #304: the work gets an edition in the chosen format in the same transaction.
+
+    Args:
+        disputed: The reader named a format other than the one the model passed
+            (`_reader_format`): nothing is written and the reader is asked, the entry's own
+            format notwithstanding.
 
     Returns:
         (the reply, the format whose edition this call created or None). The caller queues
@@ -1172,6 +1208,8 @@ def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: st
     entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
     if entry is not None and entry.state == "reading":
         return f"'{title}' is already marked as reading.", None
+    if disputed:
+        return ASK_FORMAT_REPLY, None
     chosen = fmt or (canonical_format(entry.format) if entry is not None else None)
     if chosen is None:
         return ASK_FORMAT_REPLY, None
@@ -1276,7 +1314,10 @@ def update_reading_status(
             # The replies carry the catalog title, so the model sees which book it marked.
             stored_title = work.title
             if canonical == "reading":
-                started = _start_reading(session, user_id=user_id, work_id=work_id, title=stored_title, fmt=chosen_fmt)
+                fmt, disputed = _reader_format(chosen_fmt, (title, stored_title))
+                started = _start_reading(
+                    session, user_id=user_id, work_id=work_id, title=stored_title, fmt=fmt, disputed=disputed
+                )
             else:
                 # Format for the history row: what the reader said, else what they chose at
                 # Start reading, else the work's own edition format when it is unambiguous
@@ -1636,7 +1677,8 @@ def _dismissal_texts() -> list[str]:
     """The reader's messages that may name a Not for me book for reader_asked (GH #392): only the
     message they just sent (the owner, 29 Dec 2026: "only the latest message"), from the turn
     context, with or without a stored conversation. A title typed earlier, even while turning
-    the book down, never lifts it. With no message in the context, nothing names the book."""
+    the book down, never lifts it. With no message in the context, nothing names the book.
+    The same window decides whether the reader named the format of a start (`_reader_format`)."""
     current = turn_context.get_reader_message()
     return [current] if current else []
 

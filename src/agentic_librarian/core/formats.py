@@ -17,6 +17,8 @@ Nothing outside the four is stored. Two entry points, for the two kinds of calle
 from __future__ import annotations
 
 import re
+from collections.abc import Mapping
+from types import MappingProxyType
 
 CANONICAL_FORMATS: tuple[str, ...] = ("ebook", "audiobook", "paperback", "hardcover")
 
@@ -55,6 +57,10 @@ _VARIANTS: dict[str, str] = {
     "leather bound": "hardcover",
     "library binding": "hardcover",
 }
+
+# Read-only, for code that looks for these spellings in a reader's words (pitches/format_match.py)
+# instead of mapping one value.
+FORMAT_SPELLINGS: Mapping[str, str] = MappingProxyType(_VARIANTS)
 
 _SEPARATORS = re.compile(r"[-_\s]+")
 

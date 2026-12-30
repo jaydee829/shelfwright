@@ -155,6 +155,12 @@ def turn_over() -> Future[None] | None:
     return current_turn_over.get()
 
 
+def in_turn() -> bool:
+    """Whether this code runs inside a chat turn (`as_turn`), the web chat's and the eval's; the CLI,
+    scripts and the one-shot pipeline run outside one."""
+    return turn_over() is not None
+
+
 def is_turn_over() -> bool:
     """Whether the turn this code was started in has ended. Outside a turn, never."""
     over = turn_over()

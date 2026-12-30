@@ -12,7 +12,7 @@ replaced at the one seam the new paths queue through (`edition_fill.enqueue_edit
 from __future__ import annotations
 
 from datetime import date
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -22,6 +22,7 @@ from agentic_librarian.api import auth
 from agentic_librarian.api import main as api_main
 from agentic_librarian.api import to_read as api
 from agentic_librarian.core.formats import canonical_format
+from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.core.user_context import DEFAULT_USER_EMAIL, DEFAULT_USER_ID, as_user
 from agentic_librarian.db.models import (
     Author,
@@ -243,6 +244,42 @@ def test_start_reading_as_an_audiobook_through_the_librarian_gets_the_work_that_
     assert _history(manager) == [(editions["audiobook"]["id"], ME, date(2024, 5, 1), None)]
     assert _entries(manager)[0]["state"] == "finished"
     assert (_editions(manager, work_id), queued) == (editions, one_task)
+
+
+def test_a_format_the_reader_did_not_name_writes_nothing_until_they_name_one(manager, queued, no_scouts):
+    """GH #429, the eval's case: "I'll start with the first one" and the model passes "ebook". Nothing is
+    written; the reader is asked, answers "the audiobook", and the start goes through as above."""
+    work_id = _book(manager)
+    editions_before = _editions(manager, work_id)
+    conversation = uuid4()
+
+    with as_turn(conversation, uuid4(), reader_message="I'll start with the first one"):
+        asked = mcp_server.update_reading_status(TITLE, AUTHOR, "reading", format="ebook")
+
+    assert asked == mcp_server.ASK_FORMAT_REPLY
+    assert _entries(manager) == []
+    assert _editions(manager, work_id) == editions_before
+    assert _history_rows(manager) == 0
+    assert queued == []
+
+    with as_turn(conversation, uuid4(), reader_message="the audiobook"):
+        started = mcp_server.update_reading_status(TITLE, AUTHOR, "reading", format="audiobook")
+
+    assert started == f"Marked '{TITLE}' as reading (audiobook). It is under Reading now on the To Read list."
+    (entry,) = _entries(manager)
+    assert (entry["work_id"], entry["source"], entry["state"], entry["format"]) == (
+        work_id,
+        "chat",
+        "reading",
+        "audiobook",
+    )
+    assert entry["started_at"] is not None
+    editions = _editions(manager, work_id)
+    assert set(editions) == {"ebook", "audiobook"}
+    assert editions["ebook"] == editions_before["ebook"]
+    assert _details(editions["audiobook"]) == EMPTY
+    assert _history_rows(manager) == 0
+    assert queued == [(str(work_id), "audiobook", str(ME))]
 
 
 def test_the_queued_fill_finds_the_edition_start_reading_created_and_fills_it(client, manager, queued, monkeypatch):
