@@ -431,7 +431,6 @@ def test_the_ideas_librarians_version_2_differs_from_version_1_in_exactly_three_
     for before, after in IDEAS_VERSION_2_CHANGES:
         assert old.count(before) == 1 and new.count(after) == 1, before
     assert new == _at_version_2(old) != old
-    assert store.load(name).version == 2
 
 
 def test_the_librarian_that_finds_books_with_one_tool_is_told_no_step_that_code_does():
@@ -459,7 +458,8 @@ def test_the_librarian_that_finds_books_with_one_tool_is_told_no_step_that_code_
 def test_the_librarian_whose_books_are_checked_has_a_shorter_text_that_differs_only_where_the_critic_was():
     """Change `librarian_ideas.md` and this fails until `librarian_ideas_critic.md` follows."""
     store = PromptStore(CHAT_PACKAGE)
-    before, after = (_words(store.load(name).body) for name in ("librarian_ideas", "librarian_ideas_critic"))
+    before = _words(store.load("librarian_ideas").body)
+    after = _at_critic_version_2(_words(store.load("librarian_ideas_critic").body))
     pasted = " or the {critic}'s full answer into it"
     assert before.count(pasted) == 1
     before = before.replace(pasted, " into it")
@@ -476,8 +476,117 @@ def test_the_librarian_whose_books_are_checked_has_a_shorter_text_that_differs_o
     assert new_rest[new_rest.index(parts[3]) :] == rest[rest.index(parts[3]) :].replace(critics, "")
 
     with_critic, without = prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION, prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
-    assert len(with_critic) < len(without) and "Critic" not in with_critic and "Critic" in without
+    # Shorter where the Critic was; version 3's mends (GH #415) are not in the other text, and are left out of the count.
+    assert len(_at_critic_version_2(_words(with_critic))) < len(_words(without))
+    assert "Critic" not in with_critic and "Critic" in without
     assert _UNFILLED.search(with_critic) is None and "{" not in with_critic
+
+
+# The comparison critic-1 (GH #415, GH #416, 30 Dec): the Librarian under version 2 named books it never presented, tagged
+# re-reads from nothing (twice with a literal "YYYY"), searched without 'rereads' for a re-read, went round the search to
+# the Explorer for "new this year", left the reserve unused and kept passing a refusal the reader had taken back. The
+# owner, the same day: three books is the usual number, not a rule. Version 3 changes these sentences and nothing else.
+CRITIC_LIBRARIAN_VERSION_3_CHANGES = [
+    (
+        "not for a question about one book. A second call",
+        "not for a question about one book; with 'rereads' true when they ask for books they have read before. A"
+        " second call",
+    ),
+    (
+        "unless they have taken it back since. The thing alone,",
+        'unless they have taken it back since: asking for it again ("some fantasy now") takes it back. The thing'
+        " alone,",
+    ),
+    (
+        "For one that fails take the first of 'in_reserve'.",
+        "Replace one that fails, or any book you leave out, by the next of 'in_reserve' that suits them.",
+    ),
+    (
+        "- Present all the 'books', in their order.",
+        "- Present the 'books', in their order, with ONE 'present_recommendations' call this turn: name no book in"
+        " your reply that it does not list.",
+    ),
+    (
+        'TAG each as "[New]" or "[Re-read: last read YYYY]".',
+        """TAG each as "[New]", or, only when it has a 're_read', as "[Re-read: " followed by its 're_read' and "]".""",
+    ),
+    (
+        "it differs. Fewer books than asked for is fine.",
+        "it differs. - A number the reader named holds. With none, three is usual, not a rule: two or four is fine when"
+        " that is the honest set by the books' order and what you read of them; never pad with a weak book. Say so"
+        " when you have fewer than they asked for, or only one or none.",
+    ),
+    (
+        '("is there a new one out?").',
+        '("is there a new one out?"), never for books to choose from: new books of this month or year come from'
+        " 'find_books' too.",
+    ),
+    (
+        "by its exact title. Both are shown",
+        "by its exact title. A book shown earlier in this chat is not one, unless they saved or read it. Both are"
+        " shown",
+    ),
+]
+
+
+def _at_critic_version_2(text: str) -> str:
+    for before, after in CRITIC_LIBRARIAN_VERSION_3_CHANGES:
+        text = text.replace(after, before)
+    return text
+
+
+def test_the_checked_librarians_version_3_differs_from_version_2_only_in_the_mended_sentences():
+    store = PromptStore(CHAT_PACKAGE)
+    old, new = (_words(store.load("librarian_ideas_critic", version).body) for version in (2, 3))
+    for before, after in CRITIC_LIBRARIAN_VERSION_3_CHANGES:
+        assert old.count(before) == 1 and new.count(after) == 1, before
+        old = old.replace(before, after)
+    assert new == old and store.load("librarian_ideas_critic").version == 3
+    assert prompts.chat_prompt_versions(trope_names=[])["librarian_ideas_critic"].version == 3
+
+
+# Each fault of critic-1 by a phrase of version 3 that says the rule (GH #415).
+CRITIC_LIBRARIAN_VERSION_3_RULES = {
+    "a re-read tag only from the book's own field": "only when it has a 're_read'",
+    "a re-read request is searched as one": "'rereads' true when they ask for books they have read before",
+    "every book named is presented this turn": "name no book in your reply that it does not list",
+    "a book left out is replaced from the reserve": "or any book you leave out, by the next of 'in_reserve'",
+    "too few is said": "Say so when you have fewer than they asked for, or only one or none.",
+    "three is usual, a named number holds": "A number the reader named holds. With none, three is usual, not a rule",
+    "new books come from the search": "new books of this month or year come from 'find_books' too",
+    "a book shown earlier is no reason": "A book shown earlier in this chat is not one",
+    "a refusal asked for again is taken back": 'asking for it again ("some fantasy now") takes it back',
+}
+
+
+@pytest.mark.parametrize("rule", list(CRITIC_LIBRARIAN_VERSION_3_RULES))
+def test_the_checked_librarian_says_each_rule_that_critic_1_found_missing(rule):
+    phrase = CRITIC_LIBRARIAN_VERSION_3_RULES[rule]
+    store = PromptStore(CHAT_PACKAGE)
+    assert phrase in _words(prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION)
+    assert phrase not in _words(store.load("librarian_ideas_critic", 2).body)
+
+
+def test_the_checked_librarian_writes_no_placeholder_year():
+    assert "YYYY" not in prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION
+    assert "YYYY" in PromptStore(CHAT_PACKAGE).load("librarian_ideas_critic", 2).body
+
+
+def test_the_texts_production_reads_do_not_move_with_the_checked_librarians():
+    """Both switches are off in production: today's Librarian and the one without the Critic's step stay as they were."""
+    store = PromptStore(CHAT_PACKAGE)
+    assert {name: store.load(name).version for name in ("librarian", "librarian_genres", "librarian_ideas")} == {
+        "librarian": 4,
+        "librarian_genres": 1,
+        "librarian_ideas": 2,
+    }
+    assert prompts.render_librarian("adk") == prompts.ADK_LIBRARIAN_INSTRUCTION
+    assert prompts.render_librarian("adk", cycle_critic=True) == prompts.ADK_LIBRARIAN_INSTRUCTION
+    # The text the comparison critic-1 ran stays renderable, byte for byte as pinned.
+    assert (
+        store.load("librarian_ideas_critic", 2).sha256
+        == "def89b6a6d2ad126526da7fb16a882fae1f7562a1c08c882ce656e49f4cc4057"
+    )
 
 
 # The first trial of the Critic (GH #360, 29 Dec): it took a book marked Not for me for a refusal, and a wish that no fact

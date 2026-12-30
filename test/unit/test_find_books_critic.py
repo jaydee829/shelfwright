@@ -387,10 +387,14 @@ def test_the_librarian_is_told_of_what_the_answer_really_holds(look) -> None:
 
     instruction = prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION
     finding = instruction[instruction.index("FINDING BOOKS") : instruction.index("SERIES:")]
-    keys = set(re.findall(r"'([a-z_]+)'", finding)) - {"find_books", "avoid", "enrich_and_persist_work"}
+    # The tool, its arguments and the presenting tool are named too (GH #415); they are no part of the answer.
+    named = {"find_books", "avoid", "rereads", "enrich_and_persist_work", "present_recommendations"}
+    keys = set(re.findall(r"'([a-z_]+)'", finding)) - named
     assert {"unchecked", "why_it_suits", "in_reserve", "asked_for", "to_avoid", "pages_say", "unsettled"} <= keys
     assert "our_tags_can_tell" not in keys
-    unchanged = {"stands_in_for", "nearest", "nothing_found", "not_known_to_be"}  # `test_find_books.py` sees them
+    # `test_find_books.py` sees them, a re-read's 're_read' among them.
+    unchanged = {"stands_in_for", "nearest", "nothing_found", "not_known_to_be", "re_read"}
+    assert "re_read" in keys
     for name in keys - unchanged:
         assert f'"{name}": ' in text, name
 

@@ -12,6 +12,38 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - The new cycle's Librarian named books it never presented, tagged re-reads from nothing, and the reader's own request landed in "avoid" (GH #415, GH #416)
+- **Issue**: the comparison `critic-1` (#347, made-up readers), all on the switched-off path (`CHAT_IDEAS` +
+  `CHAT_CYCLE_CRITIC`). Under `librarian_ideas_critic` v2: two replies named books with no `present_recommendations`
+  call (no Save buttons); three false "[Re-read ...]" tags, two with a literal "YYYY"; a request for one re-read
+  searched without `rereads` in 3 of 3 repeats; seven steps went straight to the Explorer, among them all six "new
+  this month / this year" steps; the reserve went unused and a short set was never said to be short. Behind the tool:
+  once the Analyst wrote "science fiction" into avoid beside a wish for it (`heavy-less-fantasy-holds-next-turn`, step
+  3), so the search left out every book of what was asked; and "avoiding fantasy" read as a wish for fantasy.
+- **Root Cause**: the instruction. v2 dropped today's "from its read_status/last_read" and kept the template "[Re-read:
+  last read YYYY]", never named `rereads`, mentioned the reserve only for a refusal check, said "Fewer books than asked
+  for is fine", and allowed the Explorer for one named book without saying it is never the way to find books to choose
+  from. In code: nothing compared the Analyst's refusals with the request, and `phrases._NO` knew "avoid" alone.
+  The stale `avoid=["fantasy"]` of step 4 is the Librarian's own argument: `TurnState` is per turn and nothing carries
+  a refusal across turns; the third repeat's `avoid=["science fiction"]` was step 3's wrong refusal, read back from
+  `to_avoid`.
+- **Solution**: `librarian_ideas_critic` v3 (v2 kept in `history/`): the tag only from the book's `re_read`; `rereads`
+  true for a re-read request; ONE `present_recommendations` call naming every book of the reply; any book left out
+  replaced by the next of `in_reserve` that suits; a named number holds, three otherwise usual and not a rule (the
+  owner, 30 Dec: two or four on close ratings; no rating reaches the Librarian, so it goes by the order); a short set
+  is said; the Explorer never for books to choose from, new ones included; a book shown earlier in the chat is no
+  `because_title`; asking for a refused thing again takes it back. In code: `cycle._without_the_request` drops a
+  refusal the Analyst alone wrote that `phrases.names_the_request` finds to be the request itself (a plain wish's
+  thing, or the whole message's or the Librarian's request), unless a clause of the request refuses it; one the
+  Librarian passed on is asked about as before. `_NO` takes "avoids" and "avoiding".
+- **Prevention**: a copy of an instruction must keep the field a rule is computed from ("from its 're_read'"), never
+  a template the model can copy; a rule that only one section says is missed where the reply is composed. Residuals:
+  a refusal that merely contains the request ("dark romance" beside "a romance") is kept on purpose (PR #388), so a
+  wrong broader-than-wish refusal is not caught; "skipping" and "avoided" are not read as refusals ("Skipping
+  Christmas" is a title); "new this month" is served at the search's year grain (`NEW_FOR_YEARS`, Hardcover's 62
+  days with the scouts); the eval's `pick_count` still expects exactly the default number. The model's behaviour under
+  v3 is unmeasured: one small look is due before it is used.
+
 ### 2026-12-30 - Translators, publishers and narrators stored as co-authors from sources that give no roles (GH #399, from #347 point 5)
 - **Issue**: Evaluation run of 29 Dec, made-up readers: "Endurance" by Alfred Lansing was stored with a second Author, "Elena Grau", probably a translator. The recorded source answers show the same pattern: publishers ("Aethon", "ACTUS" on Dungeon Crawler Carl volumes; "Perfection Learning Corporation" on a Cinder volume), a narrator ("Nicol* Williamson" on a Hobbit cassette set), a translator ("David Wyllie" on an Open Library work of Kafka), and the author again in another spelling.
 - **Root Cause**: Google Books' `authors` and Open Library's `author_name` list every name on a volume with no role, and the scouts call each one an Author. `ScoutManager.merge` stored every name any accepted record listed.
