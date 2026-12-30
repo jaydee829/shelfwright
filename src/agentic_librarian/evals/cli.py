@@ -70,6 +70,7 @@ from agentic_librarian.evals.config import (
     load_config,
     load_prices,
     refuse_stray_switches,
+    require_claude_key,
     require_scout_access,
     text_sha256,
 )
@@ -169,6 +170,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     config = load_config(args.config)
     refuse_stray_switches(config)
     require_scout_access(config)
+    require_claude_key(config)
     role = args.role or ("base" if config.name == "baseline" else "candidate")
     repeats = 1 if args.smoke else args.repeats
     if repeats is not None:

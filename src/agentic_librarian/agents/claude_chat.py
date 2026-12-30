@@ -405,7 +405,9 @@ class ClaudeChatBackend:
             raise ValueError("the Claude route does not run the ideas search (CHAT_IDEAS) yet: its helpers ask Gemini")
         api_key = self._api_key or os.environ.get(KEY_SETTING)
         if not api_key:
-            raise ValueError(f"the Claude route needs a key ({KEY_SETTING})")
+            raise ValueError(
+                f"the Claude route reads its API key from the setting {KEY_SETTING}, which is not set (or is blank)"
+            )
         chosen = models()
         return ClaudeConversation(
             request,

@@ -268,6 +268,29 @@ def refuse_stray_switches(config: EvalConfig, environ: Mapping[str, str] | None 
         )
 
 
+def require_claude_key(config: EvalConfig, environ: Mapping[str, str] | None = None) -> None:
+    """Refuse a Claude run before anything is spent when the route's key is not where the route reads it.
+
+    Without it every case would open, fail on its first turn and be recorded as failed. The message names the one
+    setting the route reads and never a value (a key under another name is not looked for).
+
+    Args:
+        config: The configuration about to run.
+        environ: The environment; ``os.environ`` when None. Only whether the name holds more than spaces is read.
+
+    Raises:
+        EvalInputError: When the configuration runs on Claude and the setting is missing or blank.
+    """
+    if not claude_route(config):
+        return
+    env = os.environ if environ is None else environ
+    if not env.get(CLAUDE_KEY_SETTING, "").strip():
+        raise EvalInputError(
+            f"the Claude route reads its API key from the setting {CLAUDE_KEY_SETTING}, which is not set (or is blank)"
+            " in this process's environment; set the key under exactly that name. Nothing was sent."
+        )
+
+
 def require_scout_access(config: EvalConfig, environ: Mapping[str, str] | None = None) -> None:
     """Refuse a run of the finding scouts without Hardcover's key or Open Library's contact (``SCOUT_ACCESS``).
 
@@ -341,6 +364,8 @@ CLAUDE_PROVIDER_SETTING = "CHAT_PROVIDER"
 CLAUDE_EXPLORER_SETTING = claude_model_rule.EXPLORER_MODEL_SETTING
 CLAUDE_DEFAULT_SETTING = claude_model_rule.DEFAULT_MODEL_SETTING
 CLAUDE_THINKING_SETTING = "CLAUDE_THINKING"
+# Where the Claude route reads its key (claude_chat.KEY_SETTING); a test ties the two names.
+CLAUDE_KEY_SETTING = "CLAUDE_CHAT_API_KEY"
 CLAUDE_CACHE_SETTING = "CLAUDE_PROMPT_CACHE"
 CLAUDE_DEFAULT_MODEL = claude_model_rule.DEFAULT_MODEL
 CLAUDE_ACCEPTED_MODELS = claude_model_rule.ACCEPTED_MODELS

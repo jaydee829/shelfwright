@@ -418,3 +418,42 @@ def test_the_report_shows_cache_writes_per_model_call() -> None:
     out = scorers.cost_and_speed(record(step(1, model_calls=calls)), load_prices(DEFAULT_PRICES))
 
     assert out["cache_write_tokens_per_model_call"] == pytest.approx(2000)
+
+
+# --- 6. The smoke turn's preflight: the key, by the name the route reads -----------------------------------------
+
+
+def test_the_eval_and_the_route_read_the_key_from_the_same_setting() -> None:
+    assert cfg.CLAUDE_KEY_SETTING == claude_chat.KEY_SETTING == "CLAUDE_CHAT_API_KEY"
+
+
+@pytest.mark.parametrize(
+    "environ", [{}, {"CLAUDE_CHAT_API_KEY": "   "}, {"ANTHROPIC_API_KEY": "sk-ant-api03-NOT-HERE"}]
+)
+def test_a_claude_run_without_the_key_is_refused_naming_the_setting_and_no_value(environ: dict) -> None:
+    """The owner may have named it otherwise locally: the message says plainly which name was looked for."""
+    with pytest.raises(EvalInputError) as refused:
+        cfg.require_claude_key(load_config(CONFIG), environ)
+
+    message = str(refused.value)
+    assert "CLAUDE_CHAT_API_KEY" in message and "Nothing was sent" in message
+    assert "sk-ant" not in message and "NOT-HERE" not in message
+
+
+def test_a_claude_run_with_the_key_passes_and_a_gemini_run_is_not_asked_for_it() -> None:
+    cfg.require_claude_key(load_config(CONFIG), {"CLAUDE_CHAT_API_KEY": "sk-ant-api03-FAKE"})
+    cfg.require_claude_key(load_config(REPO_ROOT / "evals" / "configs" / "series-order.toml"), {})
+
+
+def test_the_cli_refuses_the_smoke_turn_before_anything_when_the_key_is_missing(monkeypatch, capsys) -> None:
+    """`run --config evals/configs/claude.toml --smoke` stops at the preflight: no MLflow, no database, no call."""
+    from agentic_librarian.evals import cli
+
+    monkeypatch.delenv("CLAUDE_CHAT_API_KEY", raising=False)
+    monkeypatch.delenv("MLFLOW_TRACKING_URI", raising=False)  # were it reached, it would refuse on this instead
+
+    code = cli.main(["run", "--config", str(CONFIG), "--smoke"])
+
+    out = capsys.readouterr()
+    assert code != 0
+    assert "CLAUDE_CHAT_API_KEY" in out.err + out.out and "MLFLOW_TRACKING_URI" not in out.err + out.out
