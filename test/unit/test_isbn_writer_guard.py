@@ -444,6 +444,67 @@ HARDCOVER_CASES = [
         "subtitle match: the title asked for is the longer one and the source gives no series",
         id="real_subtitle_asked_and_the_hit_has_no_series_data",
     ),
+    # A same-titled hit that lists nobody still counts as a direct match among the results (the
+    # rule of #145); only a title whose subtitle begins with "or" is the same work regardless.
+    pytest.param(
+        [_doc(1, "Cast Away", 400, authors=()), _doc(2, "Cast Away: or, the Surprising Adventures of a Castaway", 5)],
+        "Cast Away",
+        2,
+        True,
+        ACCEPT,
+        id="an_or_alternative_title_beside_a_same_titled_one_that_lists_nobody",
+    ),
+    pytest.param(
+        [
+            _doc(1, "Mistborn", 400, authors=()),
+            _doc(2, "Mistborn: The Well of Ascension", series_names=["Mistborn"], featured_series_position=2),
+        ],
+        "Mistborn",
+        2,
+        True,
+        "subtitle match: the source had a direct title match",
+        id="nobody_listed_direct_and_the_authors_later_volume",
+    ),
+    pytest.param(
+        [_doc(1, "Saga", 400, authors=()), _doc(2, "Saga: Volume 2")],
+        "Saga",
+        2,
+        True,
+        "subtitle match: the source had a direct title match",
+        id="nobody_listed_direct_and_the_authors_numbered_volume",
+    ),
+    pytest.param(
+        [_doc(1, "Cast Away", 400, authors=()), _doc(2, "Cast Away: The Omnibus", 900)],
+        "Cast Away",
+        1,
+        True,
+        ACCEPT,
+        id="nobody_listed_direct_beats_the_authors_omnibus",
+    ),
+    pytest.param(
+        [_doc(1, "Cast Away", 0), _doc(2, "Cast Away: or, the Surprising Adventures of a Castaway", 5)],
+        "Cast Away",
+        2,
+        False,
+        ACCEPT,
+        id="an_empty_duplicate_by_the_author_still_does_not_count",
+    ),
+    pytest.param(
+        [_doc(1, "Frankenstein", 400, authors=()), _doc(2, "Frankenstein; or, The Modern Prometheus", 5)],
+        "Frankenstein",
+        2,
+        True,
+        ACCEPT,
+        id="an_or_alternative_title_after_a_semicolon",
+    ),
+    pytest.param(
+        [_doc(1, "Orphans", 400, authors=()), _doc(2, "Orphans: Origins of the Clan", 5)],
+        "Orphans",
+        2,
+        True,
+        "subtitle match: the source had a direct title match",
+        id="a_subtitle_beginning_with_or_letters_is_no_alternative",
+    ),
 ]
 
 
@@ -571,6 +632,14 @@ GOOGLE_CASES = [
         "subtitle match: the record lists no author",
         id="subtitle_match_without_an_author",
     ),
+    pytest.param(
+        [_vol("g1", "Cast Away", authors=()), _vol("g2", "Cast Away", subtitle="Or, the Surprising Adventures")],
+        "Cast Away",
+        "g2",
+        True,
+        ACCEPT,
+        id="an_or_alternative_volume_beside_a_same_titled_one_that_lists_nobody",
+    ),
 ]
 
 
@@ -643,10 +712,10 @@ class _Session:
         return False
 
 
-def _wire_completion(monkeypatch, *scouts) -> dict:
-    work = MagicMock(title="Ender's Shadow")
+def _wire_completion(monkeypatch, *scouts, title: str = "Ender's Shadow", author: str = "Ann Author") -> dict:
+    work = MagicMock(title=title)
     contributor = MagicMock(role="Author")
-    contributor.author.name = "Ann Author"
+    contributor.author.name = author
     work.contributors = [contributor]
     db = MagicMock()
     db.get_session = lambda: _Session(work)
@@ -722,3 +791,99 @@ def test_known_residual_the_authors_other_book_outranks_the_right_title_that_lis
     assert top["title"] == "Don't Let the Forest In"
     record = {"title": top["title"], "contributors": [{"name": name} for name in top["author_names"]]}
     assert record_guard.judge_record(record, title="Hazelthorn", author=asked_author) == "title: it is another book's"
+
+
+# --- the author's subtitled record beside a same-titled record that lists nobody (eval 2026-12-29) ---
+#
+# Seen in an evaluation run: the chat's search asked for "Cast Away" by Francesca de Tores.
+# Hardcover's pick was the author's own record, titled with its long subtitle; the guard
+# refused it because the results held a "Cast Away" that lists nobody, a hit selection ranks
+# BELOW the author's record. The book was stored without Hardcover, so without genres.
+
+CAST_AWAY = "Cast Away"
+DE_TORES = "Francesca de Tores"
+CAST_AWAY_HITS = [
+    _hit(1, CAST_AWAY, 300, authors=()),
+    _hit(2, "Cast Away: or, the Surprising Adventures of Alexander Selkirk", 12, authors=("Francesca De Tores",)),
+]
+
+
+def _cast_away_hardcover(hits: list = CAST_AWAY_HITS) -> md_scout.HardcoverScout:
+    """The real Hardcover scout answering from `hits`; a book request is answered with the hit's
+    title and names, a genre and a mood."""
+    by_id = {int(hit["document"]["id"]): hit["document"] for hit in hits}
+    scout = md_scout.HardcoverScout(api_key="replayed")
+
+    def answer(method, url, **kwargs):
+        body = kwargs["json"]
+        if "search(" in body["query"]:
+            return {"data": {"search": {"results": {"hits": hits, "found": len(hits)}}}}
+        doc = by_id[body["variables"]["id"]]
+        contributions = [{"author": {"name": name}, "contribution": "Author"} for name in doc["author_names"]]
+        book = {
+            "title": doc["title"],
+            "contributions": contributions,
+            "editions": [],
+            "genres": [{"tagSlug": "historical-fiction"}],
+            "moods": [{"tagSlug": "adventurous"}],
+        }
+        return {"data": {"books": [book]}}
+
+    scout._make_request = answer
+    return scout
+
+
+@pytest.mark.parametrize("at_once", [False, True], ids=["import_and_fast_pass", "chat_look_up"])
+def test_the_authors_subtitled_record_is_stored_with_its_genres(caplog, at_once):
+    manager = _manager(_cast_away_hardcover())
+
+    with caplog.at_level(logging.WARNING):
+        row = two_phase._run_scouts(manager, title=CAST_AWAY, author=DE_TORES, fmt="ebook", at_once=at_once)
+
+    assert "record discarded" not in caplog.text
+    assert row is not None
+    assert row["source_priority"] == ["HardcoverScout"]
+    assert row["genres"] == ["historical-fiction"]
+    assert row["moods"] == ["adventurous"]
+    assert row["Title"] == CAST_AWAY
+    assert "direct_candidate" not in row
+
+
+def test_the_edition_fill_takes_the_authors_subtitled_record(monkeypatch):
+    merged = _wire_completion(monkeypatch, _cast_away_hardcover(), title=CAST_AWAY, author=DE_TORES)
+
+    assert two_phase.complete_edition(uuid4(), "ebook") == "done"
+
+    assert merged["metadata_sources"] == ["HardcoverScout"]
+
+
+@pytest.mark.parametrize(
+    "hits",
+    [
+        # The same-titled record that lists nobody outranks another author's subtitled one.
+        pytest.param(
+            [CAST_AWAY_HITS[0], _hit(2, CAST_AWAY_HITS[1]["document"]["title"], 12, authors=("Somebody Else",))],
+            id="subtitled_record_by_another_author",
+        ),
+        # The author's own direct match outranks the author's subtitled record.
+        pytest.param(
+            [_hit(1, CAST_AWAY, 300, authors=("Francesca De Tores",)), CAST_AWAY_HITS[1]],
+            id="the_author_also_has_the_bare_title",
+        ),
+    ],
+)
+def test_the_subtitled_record_is_not_the_pick_when_a_better_hit_is_there(hits):
+    record = _cast_away_hardcover(hits).search(CAST_AWAY, DE_TORES, format="ebook")
+
+    assert record["title"] == CAST_AWAY
+    assert record_guard.judge_record(record, title=CAST_AWAY, author=DE_TORES) is None
+
+
+def test_a_subtitled_record_by_another_author_alone_is_refused():
+    other = {
+        "title": "Cast Away: or, the Surprising Adventures of Alexander Selkirk",
+        "contributors": [{"name": "Somebody Else", "role": "Author"}],
+        "direct_candidate": False,
+    }
+
+    assert (record_guard.judge_record(other, title=CAST_AWAY, author=DE_TORES) or "").startswith("author:")
