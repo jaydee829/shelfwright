@@ -252,9 +252,9 @@ def test_dry_run_apply_dry_run_undo_and_the_request_creates_again(manager, tmp_p
     capsys.readouterr()
     assert _consume(tmp_path, "--undo") == 0
     assert _snapshot(manager) == before
-    assert "ALTERNATIVE TITLES: 2 removed, 0 no longer this report's." in capsys.readouterr().out
+    assert "ALTERNATIVE TITLES: 2 removed, 0 not found as this report's." in capsys.readouterr().out
     assert _consume(tmp_path, "--undo") == 0
-    assert "2 no longer this report's" in capsys.readouterr().out
+    assert "2 not found as this report's" in capsys.readouterr().out
     assert _snapshot(manager) == before
 
     # --- and the same request makes a second work again, as before the apply ---

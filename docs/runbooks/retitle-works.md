@@ -202,9 +202,12 @@ step 3).
    carry labels that may go, they are in "Changes" too, and the apply makes them. Read them, or apply their report
    first (sections 2 and 3).
    - `Corrections file: N lines, 0 already in force, 0 NOT planned`: anything else, read "Left alone".
-4. **Back up, then apply** with the owner's go-ahead for this report's SHA-256. No idle queue is needed for "also"
-   lines: the apply takes the creation lock of each title for each credited name before it plans again, so a book
-   being added under that title waits for it, or it for the book, and nothing is stored twice.
+4. **Back up, let the enrichment queue run empty and start no import, then apply** with the owner's go-ahead for
+   this report's SHA-256. The same as for every apply of this tool (section 3): while it plans it holds `authors`,
+   `works`, `work_contributors`, `series` and `work_series` against every writer, so a book being added or a deep pass
+   waits on it, and a report may carry label or title changes as well. For the "also" lines themselves, the apply
+   also takes the creation lock of each title for each credited name before it plans again, so a book being added
+   under that title waits for it, or it for the book, and is not stored twice.
 
    ```bash
    $RUN python scripts/retitle_works.py --apply --report "$R" --expect-report-sha256 <the SHA-256>
@@ -222,8 +225,9 @@ step 3).
    $RUN python scripts/retitle_works.py --undo --report "$R" --expect-report-sha256 <the SHA-256>
    ```
 
-   It removes exactly the rows that report added (by its SHA-256) and lists any that are gone or were added since by
-   another report (`not removed`), and gives back what else the report changed (section 5). **It does not move books
+   It removes exactly the rows that report added, found by work, title as written and the report's SHA-256, and lists
+   any that no row of that report holds any more (`not removed`: removed already, or the work gone; a row with the same
+   title added by another report is that report's and stays), and gives back what else the report changed (section 5). **It does not move books
    back**: a read, a To Read entry or a card that a request attached to the work through a wrong title stays there.
    Find them by the `alternative_title_match` lines of the time the title was in force (work id and title asked), and
    repair them as a separate, reviewed operation.

@@ -116,7 +116,7 @@ from agentic_librarian.etl.merge_repair import (
 )
 from agentic_librarian.etl.style_rescout import database_label
 from agentic_librarian.pitches import service as pitches
-from agentic_librarian.pitches.title_match import MAX_TITLE_CHARS, without_series_label
+from agentic_librarian.pitches.title_match import MAX_TITLE_CHARS, fold_title, without_series_label
 from agentic_librarian.scouts.record_guard import is_derivative
 from agentic_librarian.series import service as series_service
 from agentic_librarian.series.display import (
@@ -159,6 +159,7 @@ SERIES_LABEL = "carries_a_series_label"
 NUMBERS = "other_numbers"
 SCRIPT = "another_script"
 ALREADY_FOUND = "already_found_under_it"
+PART_OF_ANOTHER = "part_of_another_title"
 REASONS = {
     NAMES_ANOTHER_BOOK: "The title without its label is the series' own name, and the book is not its first volume.",
     NOT_READ_WHOLE: "The label says more than was understood, so a part of it would be lost.",
@@ -175,6 +176,8 @@ REASONS = {
     NUMBERS: "The other title has numbers the book's title has not, or lacks some it has.",
     SCRIPT: "The other title has letters of a script the book's title has not.",
     ALREADY_FOUND: "The lookup finds the book under that title already: nothing to add.",
+    PART_OF_ANOTHER: "The other title is a part of another work's title, by one of its contributors, or that work's "
+    "title is a part of it: requests for that work would find this one.",
 }
 
 # Advisory-lock class of this tool's apply (301 and 302 are the links backfill's and the order report's).
@@ -397,12 +400,16 @@ class _SameTitle:
         planned: Mapping[UUID, str],
         alternatives: Mapping[UUID, Iterable[str]] = MappingProxyType({}),
     ) -> None:
-        self._keys = {
+        self._titles = {
             work_id: [
-                two_phase._title_keys(title)
+                title
                 for title in dict.fromkeys((work.title, planned.get(work_id, ""), *alternatives.get(work_id, ())))
+                if title
             ]
             for work_id, work in works.items()
+        }
+        self._keys = {
+            work_id: [two_phase._title_keys(title) for title in titles] for work_id, titles in self._titles.items()
         }
         self._people = {
             work_id: {two_phase._author_key(name) for name in work.contributors} for work_id, work in works.items()
@@ -412,15 +419,64 @@ class _SameTitle:
             for person in people:
                 self._by[person].add(work_id)
 
+    def near(self, work_id: UUID) -> set[UUID]:
+        """The other works of its contributors."""
+        return {other for person in self._people[work_id] for other in self._by[person]} - {work_id}
+
     def others(self, work_id: UUID, title: str) -> tuple[UUID, ...]:
         """The other works of its contributors that have `title`, or would have it."""
         wanted = two_phase._title_keys(title)
-        near = {other for person in self._people[work_id] for other in self._by[person]} - {work_id}
         return tuple(
             sorted(
-                (o for o in near if any(k.title and two_phase._same_title(k, wanted) for k in self._keys[o])), key=str
+                (
+                    o
+                    for o in self.near(work_id)
+                    if any(k.title and two_phase._same_title(k, wanted) for k in self._keys[o])
+                ),
+                key=str,
             )
         )
+
+    def overlapping(self, work_id: UUID, title: str) -> tuple[UUID, ...]:
+        """The other works of its contributors whose title, stored, planned or alternative, has `title` as one of its
+        parts (`_parts`), or is in full one of the parts of `title`: "The Well of Ascension" and "Mistborn: The Well of
+        Ascension". The lookup never cuts a subtitle, so `others` does not see them (PR #402 review)."""
+        whole, pieces = fold_title(title), _pieces(title)
+        return tuple(
+            sorted(
+                (
+                    o
+                    for o in self.near(work_id)
+                    if any(whole in _parts(t) or pieces & _wholes(t) for t in self._titles[o])
+                ),
+                key=str,
+            )
+        )
+
+
+# What separates a title from its subtitle: a colon, or a dash with spaces around it.
+_SEPARATOR = re.compile(r"\s*:\s*|\s+[-\u2013\u2014]\s+")
+
+
+def _wholes(title: str) -> set[str]:
+    """A title in full, folded, and without its series label."""
+    return {fold_title(t) for t in (title, without_series_label(title) or "") if t and fold_title(t)}
+
+
+def _pieces(title: str) -> set[str]:
+    """The parts of a title between colons and spaced dashes, folded; none when it has only one."""
+    found: set[str] = set()
+    for t in {title, without_series_label(title) or title}:
+        segments = [segment for segment in _SEPARATOR.split(t) if segment.strip()]
+        if len(segments) > 1:
+            found |= {fold_title(segment) for segment in segments if fold_title(segment)}
+    return found
+
+
+def _parts(title: str) -> set[str]:
+    """Every form another title may not take: the title in full and without its series label, and each of their
+    parts."""
+    return _wholes(title) | _pieces(title)
 
 
 def _wanted(
@@ -483,8 +539,130 @@ _PART = re.compile(
 )
 
 
+# Words of a set of books that `record_guard.is_derivative` does not hold. Kept here, not added to that check: the
+# lookup's kind-label rule and the scouts' record check read it, and those must not change for books already stored.
+# "saga" too: a title that adds it where the book's own has none names the series ("The Mistborn Saga").
+_SET_WORDS = re.compile(
+    r"\b(?:trilogy|duology|quartet|complete|collection|collected|omnibus|anthology|saga|box(?:ed)?\s+set)\b",
+    re.IGNORECASE,
+)
+
+
+def _set_words(title: str) -> set[str]:
+    return {" ".join(found.casefold().split()) for found in _SET_WORDS.findall(title)}
+
+
 def _numbers(title: str) -> frozenset[str]:
     return frozenset(re.findall(r"\d+", unicodedata.normalize("NFKC", title)))
+
+
+_NUMBER_WORDS = {
+    word: number
+    for number, words in enumerate(
+        (
+            ("one", "first"), ("two", "second"), ("three", "third"), ("four", "fourth"), ("five", "fifth"),
+            ("six", "sixth"), ("seven", "seventh"), ("eight", "eighth"), ("nine", "ninth"), ("ten", "tenth"),
+            ("eleven", "eleventh"), ("twelve", "twelfth"),
+        ),
+        start=1,
+    )
+    for word in words
+}  # fmt: skip
+# A volume said in words or in roman numerals: "Volume One", "Book II", "Book One of Mistborn".
+_VOLUME_IN_WORDS = re.compile(
+    r"\b(?:volume|vol\.|book)\s+(?P<n>[ivxlc]+|" + "|".join(_NUMBER_WORDS) + r")\b(?P<of>\s+of\b)?", re.IGNORECASE
+)
+# A roman numeral standing alone, in capitals and of two letters or more ("Mistborn II"): a lone "I" is a word.
+_ROMAN_ALONE = re.compile(r"\b[IVXLC]{2,}\b")
+_ROMAN = {"i": 1, "v": 5, "x": 10, "l": 50, "c": 100}
+
+
+def _roman(text: str) -> int | None:
+    """The value of a well-formed roman numeral up to 100, or None."""
+    total, previous = 0, 0
+    for letter in reversed(text.casefold()):
+        value = _ROMAN.get(letter)
+        if value is None:
+            return None
+        total, previous = (total - value, previous) if value < previous else (total + value, value)
+    return total if 0 < total <= 100 and _as_roman(total) == text.casefold() else None
+
+
+def _as_roman(number: int) -> str:
+    out = ""
+    for value, letters in (
+        (100, "c"),
+        (90, "xc"),
+        (50, "l"),
+        (40, "xl"),
+        (10, "x"),
+        (9, "ix"),
+        (5, "v"),
+        (4, "iv"),
+        (1, "i"),
+    ):
+        while number >= value:
+            out, number = out + letters, number - value
+    return out
+
+
+def _volumes(title: str) -> dict[int, bool]:
+    """The volume numbers a title says in words or roman numerals, each with whether it is said as a place in a
+    series ("Book One of ...")."""
+    found: dict[int, bool] = {}
+    for match in _VOLUME_IN_WORDS.finditer(title):
+        token = match["n"].casefold()
+        number = _NUMBER_WORDS.get(token) or _roman(token)
+        if number:
+            found[number] = found.get(number, False) or bool(match["of"])
+    for match in _ROMAN_ALONE.finditer(title):
+        if (number := _roman(match.group())) and number not in found:
+            found[number] = False
+    return found
+
+
+def _volume_verdict(
+    line: AlsoTitle, catalog: Catalog, same: _SameTitle
+) -> tuple[str, str, tuple[UUID, ...]] | tuple[str, str] | None:
+    """What a volume in words or roman numerals says (PR #402 review): ("refuse", why, others), ("flag", what), or
+    None when the line says none the stored title does not.
+
+    A volume the stored title does not say is the book's own only where its links put it at that place; with no
+    place stored, only when no other work of its contributors is linked at that place and the line writes it as a
+    place in a series ("Book One of Mistborn"), and then the owner reads a flag. Anything else is another volume.
+    """
+    work, links = catalog.works[line.work_id], catalog.links.get(line.work_id, ())
+    said, own = _volumes(line.title), _volumes(work.title)
+    if missing := sorted(set(own) - set(said)):
+        return ("refuse", f"the book's title says volume {missing[0]} and this one does not", ())
+    places = {link.position: link for link in links if link.position is not None and link.position_end is None}
+    flags = []
+    for number, as_place in sorted((n, of) for n, of in said.items() if n not in own):
+        if places:
+            if number not in places:
+                where = "; ".join(_shown(link) for link in places.values())
+                return ("refuse", f"it says volume {number}; the book is linked as {where}", ())
+            flags.append(f"says volume {number}: linked as {_shown(places[number])}")
+            continue
+        others = tuple(
+            sorted(
+                (
+                    other
+                    for other in same.near(line.work_id)
+                    if any(
+                        link.position == number and link.position_end is None for link in catalog.links.get(other, ())
+                    )
+                ),
+                key=str,
+            )
+        )
+        if others:
+            listed = "; ".join(f"{catalog.works[o].title!r} ({o})" for o in others)
+            return ("refuse", f"it says volume {number}, and another work is linked as that volume: {listed}", others)
+        if not as_place:
+            return ("refuse", f"it says volume {number}, and nothing stored says the book is that volume", ())
+        flags.append(f"says volume {number} of a series: nothing stored says which volume the book is")
+    return ("flag", "; ".join(flags)) if flags else None
 
 
 def _scripts(title: str) -> frozenset[str]:
@@ -502,8 +680,9 @@ def _series_named(title: str, links: Sequence[LinkRow]) -> list[str]:
     ]
 
 
-def _also_refused(line: AlsoTitle, catalog: Catalog, held: Sequence[str], same: _SameTitle) -> LeftAlone | None:
-    """Why an "also" line must not be planned, or None: the structural refusals of ADR-136, in this order."""
+def _also_refused(line: AlsoTitle, catalog: Catalog, held: Sequence[str], same: _SameTitle) -> LeftAlone | str | None:
+    """Why an "also" line must not be planned: the structural refusals of ADR-136, in this order. A string is not a
+    refusal: what the owner should look at (a volume the links do not say); None is nothing at all."""
     work, links = catalog.works[line.work_id], catalog.links.get(line.work_id, ())
 
     def leave(reason: str, detail: str, others: tuple[UUID, ...] = ()) -> LeftAlone:
@@ -516,10 +695,14 @@ def _also_refused(line: AlsoTitle, catalog: Catalog, held: Sequence[str], same: 
     if without_series_label(line.title) is not None:
         return leave(SERIES_LABEL, "a label is read from a request against the links, never stored as a title")
     part = _PART.search(line.title)
-    if is_derivative(line.title, work.title) or (part and not _PART.search(work.title)):
+    set_words = _set_words(line.title) - _set_words(work.title)
+    if is_derivative(line.title, work.title) or (part and not _PART.search(work.title)) or set_words:
         return leave(DERIVATIVE, f"{line.title!r} is not the book {work.title!r}")
     if _numbers(line.title) != _numbers(work.title):
         return leave(NUMBERS, f"{sorted(_numbers(line.title))} against {sorted(_numbers(work.title))}")
+    verdict = _volume_verdict(line, catalog, same)
+    if verdict is not None and verdict[0] == "refuse":
+        return leave(NUMBERS, verdict[1], verdict[2])
     if extra := _scripts(line.title) - (_scripts(work.title) or {"LATIN"}):
         return leave(SCRIPT, f"letters of {', '.join(sorted(extra)).lower()}")
     wanted = two_phase._title_keys(line.title)
@@ -530,7 +713,10 @@ def _also_refused(line: AlsoTitle, catalog: Catalog, held: Sequence[str], same: 
     if others := same.others(line.work_id, line.title):
         listed = "; ".join(f"{catalog.works[other].title!r} ({other})" for other in others)
         return leave(TITLE_TAKEN, f"also: {listed}", others)
-    return None
+    if others := same.overlapping(line.work_id, line.title):
+        listed = "; ".join(f"{catalog.works[other].title!r} ({other})" for other in others)
+        return leave(PART_OF_ANOTHER, f"in part: {listed}", others)
+    return verdict[1] if verdict is not None else None
 
 
 def _plan_also(catalog: Catalog, also: Sequence[AlsoTitle], same: _SameTitle, plan: Plan) -> list[Change | LeftAlone]:
@@ -541,11 +727,13 @@ def _plan_also(catalog: Catalog, also: Sequence[AlsoTitle], same: _SameTitle, pl
         if alternative_titles.title_key(line.title) in {alternative_titles.title_key(title) for title in held}:
             plan.in_force.append(line)
             continue
-        if (why_not := _also_refused(line, catalog, held, same)) is not None:
+        why_not = _also_refused(line, catalog, held, same)
+        if isinstance(why_not, LeftAlone):
             planned.append(why_not)
             continue
         work, links = catalog.works[line.work_id], catalog.links.get(line.work_id, ())
         flags = tuple(f"also the name of its series {name}" for name in _series_named(line.title, links))
+        flags += (why_not,) if why_not else ()
         planned.append(Change(ALSO_TITLED, line.work_id, work.title, line.title, (), line.reason, flags))
     return planned
 
@@ -1103,7 +1291,9 @@ def _take_locks(session: Session, *, also: Sequence[AlsoTitle] = (), needs_alter
     """The locks of an apply or an undo, in this order: the two tool locks (tried, never waited for); for "also"
     lines, the creation locks of every title with every credited name, waited for in sorted order; then the tables.
 
-    Why no deadlock. Besides this, only the fast pass (`two_phase.enrich_fast`) takes creation locks, and it takes
+    Why no deadlock between creation locks (this says nothing about the table locks: while the apply plans, every
+    writer of the five tables waits on it, which is why the runbook applies with the queue empty). Besides this, only
+    the fast pass (`two_phase.enrich_fast`) takes creation locks, and it takes
     them, sorted, before any table lock: so nothing that holds a table lock waits for a creation lock, and two
     takers of sorted keys cannot wait for each other in a ring. Here they come before the tables too. A book being
     added under one of the titles either commits first (and the re-plan below sees it) or waits, and its second
@@ -1223,7 +1413,8 @@ class Undone:
         taken: (work id, old title, the other works) where another work of its contributors has the old title by now,
             or gets it in this undo. Left as they are: given back, the two would be one book to the lookup.
         removed: (work id, title) of the alternative titles the report added and the undo took away.
-        not_removed: (work id, title) of those it did not find as that report's rows: gone, or added since by another.
+        not_removed: (work id, title) of those no row of that report holds any more: removed already, or the work gone.
+            (A row is that report's by its SHA-256; one with the same title added since by another report is not.)
     """
 
     given_back: tuple[UUID, ...]
@@ -1268,10 +1459,13 @@ def undo_report(session: Session, report: Report) -> Undone:
     _write(session, [(work_id, planned[work_id][1], planned[work_id][0]) for work_id in back])
     removed: list[tuple[UUID, str]] = []
     if added:
-        keyed = {(work_id, alternative_titles.title_key(title)): title for work_id, title in added}
-        named = [(work_id, key, report.sha256) for work_id, key in keyed]
-        gone = session.execute(alternative_titles.delete_statement(named)).all()
-        removed = [(work_id, keyed[(work_id, key)]) for work_id, key in gone]
+        # By the title as the report wrote it (the apply stored exactly that), not by a key folded again now: a
+        # change to the fold between the apply and the undo must not leave the rows behind (PR #402 review).
+        named = [(work_id, title, report.sha256) for work_id, title in added]
+        gone = {
+            (work_id, title) for work_id, title in session.execute(alternative_titles.delete_statement(named)).all()
+        }
+        removed = [item for item in added if item in gone]
     not_removed = [item for item in added if item not in removed]
     return Undone(tuple(back), tuple(had_it), tuple(left), tuple(taken), tuple(removed), tuple(not_removed))
 
@@ -1405,9 +1599,13 @@ def _undo(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     for work_id, title, others in undone.taken:
         print(f"  {work_id} keeps its title; {title!r} is also the title of {', '.join(map(str, others))}")
     if undone.removed or undone.not_removed:
-        print(f"ALTERNATIVE TITLES: {len(undone.removed)} removed, {len(undone.not_removed)} no longer this report's.")
+        print(
+            f"ALTERNATIVE TITLES: {len(undone.removed)} removed, {len(undone.not_removed)} not found as this report's."
+        )
     for work_id, title in undone.not_removed:
-        print(f"  not removed (gone, or added since by another report): {work_id} {title!r}")
+        print(
+            f"  not removed: no row of this report holds it any more (removed, or the work gone): {work_id} {title!r}"
+        )
 
 
 def build_parser() -> argparse.ArgumentParser:

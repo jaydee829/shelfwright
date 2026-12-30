@@ -162,6 +162,133 @@ def test_a_rename_may_not_take_a_title_another_work_answers_to_as_an_alternative
     assert rt.plan_retitle(catalog(MISTBORN, labelled)).changes  # without it, the label goes
 
 
+# --- another work's title in part, an omnibus, a volume in words (PR #402 review) ----------------------------------
+#
+# The lookup never cuts a subtitle, so `title_taken` alone let "The Well of Ascension" be added to "Mistborn" while
+# "Mistborn: The Well of Ascension" is stored: after the apply every request for volume 2 would attach to volume 1.
+
+
+def _refusal(plan: rt.Plan, n: int = 1) -> rt.LeftAlone:
+    (item,) = [item for item in plan.left_alone if item.work_id == uid(n)]
+    return item
+
+
+@pytest.mark.parametrize(
+    ("stored", "other", "held", "line"),
+    [
+        pytest.param("Mistborn", "Mistborn: The Well of Ascension", {}, "The Well of Ascension",
+                     id="the part after another work's colon"),
+        pytest.param("Mistborn", "Mistborn - The Well of Ascension", {}, "The Well of Ascension",
+                     id="the part after another work's spaced dash"),
+        pytest.param("Mistborn", "The Well of Ascension: Mistborn Book Two", {}, "The Well of Ascension",
+                     id="the part before another work's colon"),
+        pytest.param("Mistborn", "Mistborn: Secret History", {}, "Secret History", id="a novella's subtitle"),
+        pytest.param("Mistborn", "The Well of Ascension", {}, "Mistborn: The Well of Ascension",
+                     id="a part of the line is another work's whole title"),
+        pytest.param("Mistborn", "Elantris", {"w2": ("Mistborn: The Hero of Ages",)}, "The Hero of Ages",
+                     id="a part of another work's alternative title"),
+        pytest.param("Mistborn", "Mistborn: The Well of Ascension (Mistborn, #2)", {}, "The Well of Ascension",
+                     id="another work's title with its series cut"),
+    ],
+)  # fmt: skip
+def test_a_title_that_is_part_of_another_works_title_is_refused_naming_it(stored, other, held, line):
+    cat = with_alternatives(catalog(book(stored, by=[SANDERSON]), book(other, by=[SANDERSON])), **held)
+    item = _refusal(rt.plan_retitle(cat, also=[also(1, line)]))
+    assert item.reason == rt.PART_OF_ANOTHER and item.others == (uid(2),)
+    assert str(uid(2)) in item.detail
+
+
+@pytest.mark.parametrize(
+    ("stored", "line"),
+    [
+        pytest.param("Mistborn: The Final Empire", "The Final Empire", id="the book's own subtitle"),
+        pytest.param("The Final Empire", "Mistborn: The Final Empire", id="the book's title under its series"),
+        pytest.param("Mistborn", "Mistborn: The Final Empire", id="Mistborn, as the owner's list has it"),
+    ],
+)
+def test_the_books_own_parts_stay_allowed_beside_another_volume(stored, line):
+    others = [book("Mistborn: The Well of Ascension", by=[SANDERSON]), book("The Hero of Ages", by=[SANDERSON])]
+    (change,) = rt.plan_retitle(catalog(book(stored, by=[SANDERSON]), *others), also=[also(1, line)]).changes
+    assert (change.kind, change.new, change.flags) == (rt.ALSO_TITLED, line, ())
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "The Mistborn Trilogy",
+        "Mistborn Duology",
+        "The Mistborn Quartet",
+        "The Complete Mistborn",
+        "The Mistborn Collection",
+        "Collected Mistborn",
+        "A Mistborn Anthology",
+        "The Mistborn Saga",
+        "Mistborn Box Set",
+        "Mistborn Boxed Set",
+        "Mistborn Omnibus",
+        "Mistborn Books 1-3",
+    ],
+)
+def test_a_word_of_a_set_of_books_is_refused(line):
+    assert _refusal(rt.plan_retitle(catalog(MISTBORN), also=[also(1, line)])).reason == rt.DERIVATIVE
+
+
+def test_a_set_word_the_stored_title_carries_is_no_reason():
+    collected = book("The Collected Stories", by=["Grace Paley"])
+    (change,) = rt.plan_retitle(catalog(collected), also=[also(1, "The Collected Stories of Grace Paley")]).changes
+    assert change.new == "The Collected Stories of Grace Paley"
+
+
+# What a volume said in words or in roman numerals does (each line one case):
+#
+# | Stored    | Line                                   | Links of the book | Another work         | Outcome            |
+# |-----------|----------------------------------------|-------------------|----------------------|--------------------|
+# | Mistborn  | Mistborn II                            | none              | none                 | refused, numbers   |
+# | Mistborn  | Mistborn, Volume One                   | none              | none                 | refused, numbers   |
+# | Mistborn  | Mistborn Book Two                      | Mistborn #1       | none                 | refused, numbers   |
+# | Mistborn  | Mistborn Book One: The Final Empire    | none              | none                 | refused, numbers   |
+# | Mistborn  | Mistborn Book One: The Final Empire    | Mistborn #1       | none                 | planned, flagged   |
+# | Mistborn  | The Final Empire: Book One of Mistborn | none              | none                 | planned, flagged   |
+# | Mistborn  | The Final Empire: Book One of Mistborn | Mistborn #1       | none                 | planned, flagged   |
+# | Mistborn  | The Final Empire: Book One of Mistborn | Mistborn #2       | none                 | refused, numbers   |
+# | Mistborn  | The Final Empire: Book One of Mistborn | none              | linked as Mistborn #1| refused, numbers   |
+#
+# A volume in words is the book's own only where its links say that place, or, with nothing stored to say
+# otherwise, where it is written as a place in a series ("Book One of Mistborn"); then the owner reads a flag.
+VOLUME_CASES = [
+    ("Mistborn II", (), None, rt.NUMBERS),
+    ("Mistborn, Volume One", (), None, rt.NUMBERS),
+    ("Mistborn Book Two", (link("Mistborn", "1"),), None, rt.NUMBERS),
+    ("Mistborn Book One: The Final Empire", (), None, rt.NUMBERS),
+    ("Mistborn Book One: The Final Empire", (link("Mistborn", "1"),), None, "flagged"),
+    ("The Final Empire: Book One of Mistborn", (), None, "flagged"),
+    ("The Final Empire: Book One of Mistborn", (link("Mistborn", "1"),), None, "flagged"),
+    ("The Final Empire: Book One of Mistborn", (link("Mistborn", "2"),), None, rt.NUMBERS),
+    ("The Final Empire: Book One of Mistborn", (), link("Mistborn", "1"), rt.NUMBERS),
+]
+
+
+@pytest.mark.parametrize(("line", "links", "other_at", "outcome"), VOLUME_CASES)
+def test_a_volume_in_words_or_roman_numerals_is_a_number(line, links, other_at, outcome):
+    books = [book("Mistborn", *links, by=[SANDERSON])]
+    if other_at is not None:
+        books.append(book("The Well of Ascension", other_at, by=[SANDERSON]))
+    plan = rt.plan_retitle(catalog(*books), also=[also(1, line)])
+    if outcome == "flagged":
+        (change,) = plan.changes
+        assert change.new == line and any("volume 1" in flag for flag in change.flags)
+    else:
+        assert plan.changes == [] and _refusal(plan).reason == outcome
+
+
+def test_a_volume_number_the_stored_title_carries_is_no_reason():
+    rocky = book("Rocky II", by=["Sylvester Stallone"])
+    assert rt.plan_retitle(catalog(rocky), also=[also(1, "Rocky II: The Novel")]).changes
+    # And a lone "I" is a word, not a number.
+    robot = book("I, Robot", by=["Isaac Asimov"])
+    assert rt.plan_retitle(catalog(robot), also=[also(1, "I, Robot: The Stories")]).changes
+
+
 # --- the file ----------------------------------------------------------------------------------------------------
 
 
@@ -329,10 +456,11 @@ class _Session:
             self.log.append("delete")
             wanted = list(compiled.params.values())
             gone = []
-            for work_id, key, sha in zip(*[iter(wanted)] * 3, strict=True):
-                if self.rows.get((work_id, key), (None, None))[1] == sha:
-                    del self.rows[(work_id, key)]
-                    gone.append((work_id, key))
+            for work_id, title, sha in zip(*[iter(wanted)] * 3, strict=True):
+                for (row_work, key), (row_title, row_sha) in list(self.rows.items()):
+                    if (row_work, row_title, row_sha) == (work_id, title, sha):
+                        del self.rows[(row_work, key)]
+                        gone.append((work_id, title))
             return SimpleNamespace(all=lambda: gone)
         if "FROM work_alternative_titles" in sql:
             self.log.append("read back")
@@ -480,6 +608,20 @@ def test_undo_removes_exactly_the_titles_that_report_added():
     assert "creation lock" not in session.log
 
 
+def test_undo_removes_its_rows_by_the_title_written_even_when_the_fold_has_changed_since():
+    """The undo matched on a key it folded again: had `fold_title` changed between the apply and the undo, nothing would
+    have been removed and the undo would have said "not this report's" (PR #402 review). It matches on the title as
+    the report wrote it."""
+    plan = rt.plan_retitle(catalog(MISTBORN), also=LINES[:1])
+    report = replace(rt.parse_report(rt.serialize_report(plan, **SAID)), sha256=SHA, location="r.json")
+    session = _Session(plan.catalog, rows=[(uid(1), "the fold of an older day", "The Final Empire", SHA)])
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(rt, "_require_schema", lambda _session: None)
+        undone = rt.undo_report(session, report)
+    assert session.rows == {}
+    assert (undone.removed, undone.not_removed) == (((uid(1), "The Final Empire"),), ())
+
+
 def test_undo_of_also_lines_refuses_where_the_table_is_not_there():
     plan = rt.plan_retitle(catalog(MISTBORN), also=LINES)
     report = replace(rt.parse_report(rt.serialize_report(plan, **SAID)), sha256=SHA, location="r.json")
@@ -511,11 +653,11 @@ def test_the_insert_names_its_columns_and_returns_what_it_added():
 
 
 def test_the_delete_names_the_report_that_added_the_row():
-    sql = _sql(alternative_titles.delete_statement([(uid(1), "final empire", SHA)]))
+    sql = _sql(alternative_titles.delete_statement([(uid(1), "The Final Empire", SHA)]))
     assert sql == (
-        "DELETE FROM work_alternative_titles WHERE (work_alternative_titles.work_id, work_alternative_titles.title_key, "
+        "DELETE FROM work_alternative_titles WHERE (work_alternative_titles.work_id, work_alternative_titles.title, "
         "work_alternative_titles.report_sha256) IN ((%(param_1_1_1)s, %(param_1_1_2)s, %(param_1_1_3)s)) "
-        "RETURNING work_alternative_titles.work_id, work_alternative_titles.title_key"
+        "RETURNING work_alternative_titles.work_id, work_alternative_titles.title"
     )
 
 

@@ -10415,7 +10415,9 @@ Numbering: ADR-134 is held by PR #385 when written.
   moves the titles; a series label naming a series the book is not linked to ("(Mistborn, #2)" against a link to
   "Mistborn Era 1") is not checked, as for stored titles; two requests at once under two titles of a book the catalog
   does not hold yet still make two works (the "same series volume" list shows the pair); `title_key` is the fold of
-  the day: a later change to `fold_title` leaves old keys as they were (they only keep the rule one row a title); a
+  the day: a later change to `fold_title` leaves old keys as they were. They then keep the rule "one row a title" by the
+  old fold only (two spellings that the new fold makes one could both be held); nothing reads them to match (the lookup
+  folds `title` itself, and the undo finds its rows by work, title as written and the report's SHA-256); a
   report lists every planned change of every kind, so a dry run for "also" lines shows pending label and space changes
   too, and its apply makes them all as reviewed.
 - Not in this slice: the chat's "the reader named this book", the title-with-id check, the "because" match, the ideas

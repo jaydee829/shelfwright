@@ -128,6 +128,7 @@ def insert_statement(rows: Sequence[NewTitle]):
 
 
 def delete_statement(rows: Sequence[tuple[UUID, str, str]]):
-    """Remove the rows named by (work id, title key, report SHA-256): only those a given report added."""
-    keys = tuple_(TABLE.c.work_id, TABLE.c.title_key, TABLE.c.report_sha256)
-    return delete(TABLE).where(keys.in_(list(rows))).returning(TABLE.c.work_id, TABLE.c.title_key)
+    """Remove the rows named by (work id, title as written, report SHA-256): only those a given report added. By the
+    title the report wrote, not by `title_key`: a key folded again later could differ from the one stored."""
+    keys = tuple_(TABLE.c.work_id, TABLE.c.title, TABLE.c.report_sha256)
+    return delete(TABLE).where(keys.in_(list(rows))).returning(TABLE.c.work_id, TABLE.c.title)
