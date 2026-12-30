@@ -561,7 +561,8 @@ def test_the_web_app_cannot_reach_the_claude_backend() -> None:
         if "PROVIDER_SETTING" in path.read_text(encoding="utf-8")
         or '"CHAT_PROVIDER"' in path.read_text(encoding="utf-8")
     )
-    assert readers == ["evals/constants.py", "evals/runner.py"]
+    # The eval package alone: its settings list, its configuration (the estimate's provider check) and its runner.
+    assert readers == ["evals/config.py", "evals/constants.py", "evals/runner.py"]
     api_sources = "\n".join(path.read_text(encoding="utf-8") for path in (SRC / "api").rglob("*.py"))
     assert "agentic_librarian.evals" not in api_sources and "claude_chat" not in api_sources
     turn_source = (SRC / "chat" / "turn.py").read_text(encoding="utf-8")
