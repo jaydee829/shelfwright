@@ -23,7 +23,8 @@ What the request is (anthropic 2.25.0, read in its source and the API's document
 
 The stop reasons, mapped onto `helpers.Problem`: `refusal` is `refused` (with its category), `max_tokens` and
 `model_context_window_exceeded` are `cut_off`, `schema_enforcement_failed` and an unasked-for `tool_use` are
-`wrong_format`. `pause_turn` (the server paused its own search loop) is sent back unchanged for the server to go on,
+`wrong_format`. `pause_turn` (the server paused its own search loop) is sent back unchanged for the server to go on, each paused
+response kept in order,
 at most `max_continuations` times and only while there is time; after that the call has `failed`.
 
 Errors: a 429, a 5xx (529 is Anthropic's overload) or a broken connection is
@@ -252,8 +253,9 @@ class ClaudeHelper:
             for _ in range(self.max_continuations):
                 if response.stop_reason != "pause_turn" or not _time_for_another(over):
                     break
-                # The paused turn goes back as it came, its encrypted search results included, and nothing after it.
-                messages = [messages[0], {"role": "assistant", "content": response.content}]
+                # The paused turn goes back as it came (thinking and encrypted search results included), with nothing
+                # after it. A continuation holds only new content, so every paused response stays, in order.
+                messages = [*messages, {"role": "assistant", "content": response.content}]
                 response = self._send(request, messages, over)
         except Exception as error:  # noqa: BLE001 - rule 4 of `helpers`: a problem, not an exception
             return HelperAnswer(problem="failed", detail=_error_detail(error))

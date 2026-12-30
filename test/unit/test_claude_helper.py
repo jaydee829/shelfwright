@@ -313,13 +313,23 @@ def test_a_paused_turn_is_sent_back_unchanged_and_the_server_goes_on(api, helper
 
 
 def test_a_turn_that_stays_paused_is_given_up_after_the_continuations(api, helper, rows) -> None:
-    paused = _message([_search("q"), _results(("A", "https://a.example/1"))], stop="pause_turn")
-    api.replies = [paused, paused, paused]
+    def paused(n: int) -> dict:
+        tool_id = f"srvtoolu_0{n}"
+        return _message(
+            [_search(f"q{n}", tool_id=tool_id), _results((f"P{n}", f"https://p.example/{n}"), tool_id=tool_id)],
+            stop="pause_turn",
+        )
+
+    api.replies = [paused(1), paused(2), paused(3)]
 
     answer = helpers.ask(_request(web_search=True), run=helper)
 
     assert (answer.problem, answer.detail) == ("failed", "pause_turn")
     assert len(api.sent) == 3 and len(rows) == 3
+    # A continuation holds only new content: every paused response stays in the history, in order.
+    third = api.body(2)["messages"]
+    assert [m["role"] for m in third] == ["user", "assistant", "assistant"]
+    assert [m["content"][0]["input"]["query"] for m in third[1:]] == ["q1", "q2"]
 
 
 def test_a_paused_turn_is_not_continued_without_the_time_for_it(api, helper) -> None:

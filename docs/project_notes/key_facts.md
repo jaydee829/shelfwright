@@ -1683,7 +1683,8 @@ source and the API documentation of 2026-12-29:
   `encrypted_content`); a failed search is a 200 whose block `content` is an error object, not a list.
   `usage.server_tool_use.web_search_requests` is the billed count ($10 per 1,000; failed searches unbilled), complete,
   unlike Gemini's lower bound; cache reads and writes are their own usage fields.
-- **`pause_turn`:** the assistant content goes back unchanged (thinking and encrypted results included), with no new
+- **`pause_turn`:** each paused response goes back unchanged and in order (a continuation holds only new content;
+  thinking and encrypted results included), with no new
   user message, at most twice and only with 3 s left. Stop reasons `refusal`, `max_tokens`,
   `model_context_window_exceeded` and `schema_enforcement_failed` map onto `helpers.Problem`.
 - **Client rules beyond the slice 1 note:** `ANTHROPIC_CUSTOM_HEADERS` is merged in the constructor even under explicit
