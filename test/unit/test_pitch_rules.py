@@ -385,6 +385,69 @@ def test_a_row_this_turn_repitched_is_not_inside_its_own_cooldown(monkeypatch, i
     assert reason == expected
 
 
+# --- the Not for me hold, read with its row locked (GH #392) ----------------------------------------
+
+
+def test_the_latest_status_query_is_one_readers_one_work_newest_first():
+    reader, work = uuid4(), uuid4()
+    stmt = service._latest_status_select(reader, work)
+    sql = _sql(stmt)
+    assert sql.startswith("SELECT suggestions.status FROM suggestions")
+    assert "suggestions.user_id = %(user_id_1)s::UUID AND suggestions.work_id = %(work_id_1)s::UUID" in sql
+    # the order "latest" means everywhere: _latest_dismissed_select's anti-join and clear_dismissal
+    assert sql.endswith("ORDER BY suggestions.suggested_at DESC, suggestions.id DESC LIMIT %(param_1)s")
+    params = stmt.compile(dialect=postgresql.dialect()).params
+    assert (params["user_id_1"], params["work_id_1"], params["param_1"]) == (reader, work, 1)
+    # no status filter: the row is locked whatever it says, so a later Not for me must wait
+    assert "status =" not in sql
+
+
+class _RecordingSession(_ScriptedSession):
+    def __init__(self, *results):
+        super().__init__(*results)
+        self.statements: list = []
+
+    def execute(self, statement):
+        self.statements.append(statement)
+        return super().execute(statement)
+
+
+@pytest.mark.parametrize(
+    ("latest", "listed", "expected"),
+    [(None, False, False), ("Suggested", False, False), ("Cleared", False, False), ("Dismissed", False, True)]
+    + [("Dismissed", True, False)],
+    ids=["no_pitch", "latest_suggested", "latest_cleared", "latest_dismissed", "dismissed_but_on_the_list"],
+)
+@pytest.mark.parametrize("lock", [False, True])
+def test_dismissal_holds_is_the_latest_row_and_not_on_the_list(monkeypatch, latest, listed, expected, lock):
+    asked: list = []
+
+    def active_entry(_session, *, user_id, work_id):
+        asked.append(work_id)
+        return object() if listed else None
+
+    monkeypatch.setattr(service.toread, "active_entry", active_entry)
+    work_id = uuid4()
+    session = _RecordingSession([] if latest is None else [(latest,)])
+
+    assert service.dismissal_holds(session, user_id=uuid4(), work_id=work_id, lock=lock) is expected
+    (statement,) = session.statements
+    assert _sql(statement).endswith("FOR UPDATE") is lock
+    # the list is asked only once the pitch row has been read (and, with lock, locked)
+    assert asked == ([work_id] if latest == "Dismissed" else [])
+
+
+def test_block_reason_and_the_hold_share_one_rule(monkeypatch):
+    """A dismissed latest row is "dismissed" for block_reason exactly when dismissal_holds says so."""
+    monkeypatch.setattr(service.toread, "active_entry", lambda _session, *, user_id, work_id: None)
+    work_id = uuid4()
+    assert service.block_reason(_ScriptedSession([("Dismissed",)]), user_id=uuid4(), work_id=work_id) == "dismissed"
+    assert service.dismissal_holds(_ScriptedSession([("Dismissed",)]), user_id=uuid4(), work_id=work_id)
+    # a newer row in another state is the latest: neither holds, and block_reason goes on to the cooldown
+    assert service.block_reason(_ScriptedSession([("Cleared",)], []), user_id=uuid4(), work_id=work_id) is None
+    assert not service.dismissal_holds(_ScriptedSession([("Cleared",)]), user_id=uuid4(), work_id=work_id)
+
+
 def test_the_cooling_query_also_yields_the_pitch_id():
     sql = _sql(service._cooling_select(uuid4(), _NOW))
     assert sql.startswith("SELECT suggestions.work_id, suggestions.turn_id, suggestions.id FROM suggestions")

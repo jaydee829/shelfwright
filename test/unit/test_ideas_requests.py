@@ -129,6 +129,8 @@ def test_a_refusal_under_what_was_asked_for_reaches_every_thing_joined_by_or(req
         "something other than romance",
         "a break from romance",
         "anything except romance",
+        "non-romance books",
+        "something away from romance",
     ],
 )
 def test_a_refusal_is_never_read_as_a_wish(request_books, asked) -> None:
@@ -185,6 +187,35 @@ def test_a_wish_beside_a_refusal_that_no_name_could_say_costs_no_match(request_b
     outcome = request_books(asked_for=[asked])
 
     assert outcome.offered == ALL - ROMANCES and outcome.to_check == (ToCheck(asked, True, "part"),)
+
+
+def test_a_refusal_the_analyst_wrote_as_a_wish_in_the_first_look_of_the_critic_leaves_only_war_out(
+    request_books,
+) -> None:
+    """GH #360, first look of the Critic's step: "non-war books" was read as a wish for war, so no book of ours could
+    be a good match, war being refused, and the reader got the web's two finds alone."""
+    asked = ["non-war books", "fresh fiction away from military or historical war conflicts"]
+    outcome = request_books(asked_for=asked, avoid=["war", "military conflict"])
+
+    assert outcome.left_out == {"War"} and outcome.offered == ALL - {"War"}
+    assert [check.refused for check in outcome.to_check] == [True, True, True, True]
+    assert outcome.to_check[0] == ToCheck("non-war books", True, "all")
+
+
+@pytest.mark.parametrize("asked", ["a non-romance mystery", "a non‑romance mystery"])
+def test_a_wish_beside_a_non_refusal_is_read_and_the_name_is_held(request_books, asked) -> None:
+    """Second review of PR #388: "a non-romance mystery" asks for a mystery and refuses romance."""
+    outcome = request_books(asked_for=[asked])
+
+    assert outcome.left_out == ROMANCES and outcome.offered == {"Mystery", "Murder Mystery"}
+    assert outcome.to_check == (ToCheck(asked, True, "all"),)
+
+
+@pytest.mark.parametrize("asked", ["running away from home", "a quiet life away from the city", "non-human narrator"])
+def test_what_only_looks_like_a_refusal_leaves_no_book_out(request_books, asked) -> None:
+    outcome = request_books(asked_for=[asked])
+
+    assert outcome.left_out == set() and not outcome.to_check[0].refused
 
 
 def test_what_follows_a_refusal_and_may_be_a_wish_hides_nothing(request_books) -> None:
@@ -428,3 +459,74 @@ def test_to_refuse_nonfiction_leaves_out_every_true_story_and_what_is_tagged_so(
 
 def test_no_historical_fiction_is_not_no_fiction(request_books) -> None:
     assert request_books(avoid=["historical fiction"]).offered == ALL
+
+
+@pytest.mark.parametrize("misread", ["non war books", "non -war books", "war books"])
+def test_a_wish_misread_as_needing_a_refused_name_leaves_only_that_name_out(request_books, misread) -> None:
+    """The guard of PR #388: the run's entries with the wish misread. A refused name is never what a good match must
+    have; the wish's other names still count."""
+    asked = [misread, "fresh fiction away from military or historical war conflicts"]
+    outcome = request_books(asked_for=asked, avoid=["war"])
+
+    assert outcome.left_out == {"War"} and outcome.offered == ALL - {"War"}
+
+
+def test_the_other_names_of_a_wish_still_count_beside_a_refused_one(request_books) -> None:
+    outcome = request_books(asked_for=["murder mystery or romance"], avoid=["romance"])
+
+    assert outcome.offered == {"Murder Mystery"} and outcome.left_out >= ROMANCES
+
+
+@pytest.mark.parametrize(
+    ("asked", "avoid", "shelf", "moods", "offered", "left_out"),
+    [
+        (
+            "a romance",
+            "dark romance",
+            {"Romance": ("Romance",), "Dark Romance": ("Dark Romance",), "Thriller": ("Thriller",)},
+            {},
+            {"Romance"},
+            {"Dark Romance"},
+        ),
+        (
+            "a fantasy",
+            "epic fantasy",
+            {"Fantasy": ("Fantasy",), "Epic Fantasy": ("Epic Fantasy",), "Thriller": ("Thriller",)},
+            {},
+            {"Fantasy"},
+            {"Epic Fantasy"},
+        ),
+        (
+            "science fiction",
+            "military science fiction",
+            {"Space Story": ("Science Fiction",), "Soldiers": ("Military Science Fiction",), "Fantasy": ("Fantasy",)},
+            {},
+            {"Space Story"},
+            {"Soldiers"},
+        ),
+        (
+            "a humorous fantasy",
+            "fantasy romance",
+            {"Funny Fantasy": ("Fantasy", "Humor"), "Comedy": ("Humor",), "Fae Love": ("Fantasy Romance",)},
+            {},
+            {"Funny Fantasy"},
+            {"Fae Love"},
+        ),
+        (
+            "a dark fantasy",
+            "dark romance",
+            {"Dark Fantasy": ("Fantasy",), "Fantasy": ("Fantasy",), "Dark Romance": ("Dark Romance",)},
+            {"Dark Fantasy": ("Dark",)},
+            {"Dark Fantasy"},
+            {"Dark Romance"},
+        ),
+    ],
+)
+def test_a_part_of_a_refused_phrase_still_counts_in_a_wish(
+    request_books, asked, avoid, shelf, moods, offered, left_out
+):
+    """Third review of PR #388: with "dark romance" refused, "a romance" asked nothing of a book and every book was a
+    good match. Only a name that holds the whole refused phrase is taken out of a wish."""
+    outcome = request_books(shelf, moods=moods, asked_for=[asked], avoid=[avoid])
+
+    assert outcome.offered == offered and outcome.left_out == left_out

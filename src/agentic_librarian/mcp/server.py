@@ -1545,9 +1545,11 @@ def _notes_dropped_on_error(pending: dict[UUID, int | None] | None, noted: list[
 _REFUSALS = {
     "invalid_work_id": "work_id must be a catalog id (UUID) exactly as a tool returned it.",
     "unknown_work": "No catalog book has this id. Use 'enrich_and_persist_work' for a discovery first.",
+    # GH #392: reader_asked lifts a Not for me only when the reader's latest message writes the
+    # title, so this must not offer the retry for a book that was only described.
     "dismissed": (
-        "The reader marked this book Not for me. Do not recommend it. Only if the reader named or described"
-        " this book in this conversation and asked for it, call again with reader_asked=true."
+        "The reader marked this book Not for me. Do not recommend it. Only if the message the reader just sent"
+        " writes this book's title and asks for it, call again with reader_asked=true."
     ),
     "cooldown": (
         "You pitched this book to this reader recently. Recommend a different book. Only if the reader named or"
@@ -1579,6 +1581,64 @@ _MAX_ECHO_CHARS = 120
 
 def _echo(text) -> str:
     return " ".join(str(text or "").split())[:_MAX_ECHO_CHARS]
+
+
+def _unnamed_dismissal(title: str) -> str:
+    """The refusal of a Not for me book sent with reader_asked whose title the message the reader
+    just sent does not write (GH #392). The model set the flag on books nobody named, and lifting
+    the hold took the reader's verdict back in the database; a reader who described the book is
+    asked.
+
+    The question it suggests must make the reader WRITE the title: a yes to a question that only
+    the Librarian's message names would be refused again, since the Librarian's own words never
+    count. The card's Undo (`POST /api/pitches/{id}/undismiss`) is named only where the APP NOTE
+    shows the book as marked Not for me, i.e. where its card is in this conversation."""
+    return (
+        "The reader marked this book Not for me, and the message they just sent does not write its title,"
+        " so reader_asked does not apply and their Not for me stands. Nothing was recorded for this pick:"
+        " leave it out of your reply and do not show it unless their next message writes its title. If they"
+        f" seem to want it, ask them to write it, for example: \"You marked '{_echo(title)}' Not for me before."
+        ' If you want it anyway, tell me its title." A yes alone does not lift it, and neither does a title'
+        " they wrote earlier. If the APP NOTE lists this book as marked Not for me, you may also tell them they"
+        " can tap Undo beside Not for me on its card."
+    )
+
+
+def _unnamed_read(*, dismissed: bool) -> str:
+    """`_UNNAMED_READ`, and, for a recent read the reader also marked Not for me, that too: the
+    refusal stays "already_read", and the Librarian must not offer the book back as a re-read."""
+    if not dismissed:
+        return _UNNAMED_READ
+    return (
+        f"{_UNNAMED_READ} They also marked it Not for me, so do not offer it to them again unless their next"
+        " message writes its title; that lifts both."
+    )
+
+
+def _names_pick(
+    session,
+    texts: Sequence[str],
+    work_id: UUID,
+    title: str,
+    siblings: Sequence[str],
+    in_series: Sequence[str],
+    held_by: series_place.SeriesPlace | None,
+) -> bool:
+    """Whether `texts` name the pick for reader_asked: its title (`names_title`) or, for a book
+    held as a later volume, its series and number (`names_volume`, ADR-128). The series names
+    are read only when the title was not written."""
+    if names_title(texts, title, siblings, in_series):
+        return True
+    return held_by is not None and names_volume(texts, *_series_volumes(session, work_id))
+
+
+def _dismissal_texts() -> list[str]:
+    """The reader's messages that may name a Not for me book for reader_asked (GH #392): only the
+    message they just sent (the owner, 29 Dec 2026: "only the latest message"), from the turn
+    context, with or without a stored conversation. A title typed earlier, even while turning
+    the book down, never lifts it. With no message in the context, nothing names the book."""
+    current = turn_context.get_reader_message()
+    return [current] if current else []
 
 
 _RIVAL_POOL = 50  # catalog titles looked at when a title matched only by its part before a colon
@@ -1958,6 +2018,11 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
             to a next volume) and their finished books (none is linked to one). A book sent
             with reader_asked costs the conversation and its sibling titles, as "already_read" does, and the
             names of its authors' series when the reader did not write its title.
+
+    reader_asked lifts a hold only when the reader's words name the book (`names_title`; for a later volume
+    also `names_volume`) for a recent read, a later volume and a Not for me (GH #392); a cooldown alone is
+    lifted by the flag. The older two read the conversation (`_reader_texts`); a Not for me only the message
+    the reader just sent (`_dismissal_texts`). Every pick sent with it reads, and locks, its latest pitch row.
     """
     user_id = get_required_user_id()  # before try: unset context must raise, not soft-fail (ADR-048)
     conversation_id, turn_id = turn_context.get_turn()
@@ -2052,20 +2117,36 @@ def _present(picks: list[RecommendationPick], *, series_order: bool) -> dict:
                 if held_by is not None and held_by.next.work_id in last_read:
                     finished = [held_by.next.title]
                 listed = held_by is not None and held_by.next.work_id in on_list
-                if reader_asked and (recently_read or held_by is not None):
+                # GH #392: a Not for me is the reader's own verdict, so the flag alone does not lift
+                # it. Read with the latest pitch row locked and held to the clear below: a Not for me
+                # given after this read waits for this call instead of being taken back unjudged.
+                dismissed = reader_asked and pitches.dismissal_holds(
+                    session, user_id=user_id, work_id=work_id, lock=True
+                )
+                if reader_asked and (recently_read or held_by is not None or dismissed):
                     if reader_texts is None:
                         reader_texts = _reader_texts(session, user_id, conversation_id)
                     # Only the part of a title in front of a colon can be the name of a series.
                     in_series = series_names(session, work_id) if ":" in title or "\uff1a" in title else ()
-                    named = names_title(reader_texts, title, _sibling_titles(session, work_id), in_series)
-                    if not named and held_by is not None:
-                        named = names_volume(reader_texts, *_series_volumes(session, work_id))
+                    siblings = _sibling_titles(session, work_id)
+                    named = _names_pick(session, reader_texts, work_id, title, siblings, in_series, held_by)
+                    # The older holds read the conversation; a Not for me only the latest message.
+                    named_for_dismissal = dismissed and _names_pick(
+                        session, _dismissal_texts(), work_id, title, siblings, in_series, held_by
+                    )
                     if not named:
+                        # One refusal. The other holds come first: each tells the model what the reader
+                        # would have to write, and that lifts a Not for me on the book too.
                         if held_by is not None:
                             message = _later_volume_message(held_by, asked=True, finished=finished, listed=listed)
                             _refuse(raw_id, "later_volume", message)
+                        elif recently_read:
+                            _refuse(raw_id, "already_read", _unnamed_read(dismissed=dismissed))
                         else:
-                            _refuse(raw_id, "already_read", _UNNAMED_READ)
+                            _refuse(raw_id, "dismissed", _unnamed_dismissal(title))
+                        continue
+                    if dismissed and not named_for_dismissal:
+                        _refuse(raw_id, "dismissed", _unnamed_dismissal(title))
                         continue
                 if reader_asked:
                     pitches.clear_dismissal(session, user_id=user_id, work_id=work_id, now=now)

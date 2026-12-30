@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.sql.compiler import FROM_LINTING, WARN_LINTING
 
 from agentic_librarian.mcp import server
+from agentic_librarian.pitches import service as pitches
 from agentic_librarian.scouts.trope_manager import TropeManager
 
 READER = UUID("00000000-0000-4000-8000-0000000000a1")
@@ -316,3 +317,23 @@ def install(monkeypatch: pytest.MonkeyPatch, catalog: FakeCatalog) -> SearchHarn
     # Filling in the vocabulary's own tag embeddings is not part of a search's ranking.
     monkeypatch.setattr(server, "_warm_tag_embeddings", lambda: None)
     return harness
+
+
+def pin_today(monkeypatch: pytest.MonkeyPatch, day: date) -> None:
+    """Make ``day`` the date the re-read rule judges on, as ``Clock`` does for the turn's date.
+
+    The search calls ``reread_eligibility`` without a ``today``, so it reads the real clock. A
+    module's own "today" read at import is a day behind it once a run crosses midnight UTC
+    (bugs.md, 2026-12-30): pin both to one fixed day instead.
+
+    Args:
+        monkeypatch: The test's monkeypatch.
+        day: The day the rule takes for today.
+    """
+
+    class Clock(date):
+        @classmethod
+        def today(cls) -> date:
+            return day
+
+    monkeypatch.setattr(pitches, "date", Clock)

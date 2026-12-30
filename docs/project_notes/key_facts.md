@@ -71,6 +71,32 @@ This file tracks important project configuration, constants, and environment det
     taken on ADK 2.14.1 and unchanged on 2.17.1): each agent's first request as ADK's real `Gemini` class hands it to
     google-genai. On Cloud Run (`K_SERVICE` set) ADK 2.17.1 adds `+cloud_run` to the `user-agent` and
     `x-goog-api-client` headers; the snapshot is taken without it.
+  - **The mesh on Claude, proven offline (2026-12-29, GH #190 slice 2)** by `test/unit/test_claude_offline_proof.py`: a
+    real `AsyncAnthropic` whose HTTP is a scripted `httpx2.MockTransport` (`test/unit/claude_wire.py`), handed to ADK's
+    `AnthropicLlm` through `services._gemini`; no source change. Snapshot `test/data/chat/claude_wire_requests.json`.
+    1. Declarations: Librarian, Analyst and Critic send Claude the same tool names, order, descriptions and schemas
+       (`input_schema` == Gemini's `parameters_json_schema`) and the same system prompt (same sha256) as Gemini;
+       `tool_choice` auto, `max_tokens` 8192 (AnthropicLlm's default), `anthropic-version: 2026-10-21`.
+    2. Agents as tools: nested Analyst and Critic runs happen, their results come back as `tool_result`, the Librarian goes on.
+    3. Parallel calls: both run; one user message carries both `tool_result` blocks, in call order, nothing before them.
+    4. Answer format: the Analyst uses ADK's `set_model_response` tool (as on Gemini 3.1 flash-lite); prose still trips
+       `_specialist_schema_failure`; an invalid call goes back to the Analyst as a tool result to fix. AnthropicLlm's own
+       `structured_output` tool is used only for a schema with NO tools (no chat agent); it reads `response_schema`
+       only, so the eval's `CHAT_EXPLORER_LIST` (`response_json_schema`) would be ignored on Claude (read in source).
+    5. Thinking: as built no agent sends `thinking` (off); `thinking_budget=-1` gives `{"type":"adaptive","display":
+       "summarized"}` and drops temperature with a warning; thinking and redacted thinking go back unchanged in the turn.
+       GAP: `LibrarianConversation.asend` puts the thinking text into the reader's reply.
+    6. Usage rows: one per call, nested included, right model, reader and conversation. GAP: vendor `gemini`, key
+       source `app`, and input = uncached + cache read + cache write (ADK keeps the split on the response).
+    7. Explorer: builds; at its first call ADK's `GoogleSearchTool` raises ValueError (not dropped silently), before any
+       request, and the whole turn fails.
+    8. Keys: none in DEBUG logs (ours, ADK's, SDK's, httpx2's), reprs, usage rows, error text and tracebacks (even rendered with locals), ADK
+       spans with content, SDK spans with content, the eval's model facts. GAPS: `ANTHROPIC_CUSTOM_HEADERS` reaches an
+       explicit client and its `Authorization` line replaces the key;
+       `vars(client)` and `exc.request.headers` hold it. An explicit `base_url` and key do beat the environment.
+    9. Errors: 401 -> `AuthenticationError` (1 try); 429 -> ADK's `_AnthropicRateLimitError` (3 tries, docs link in front);
+       529 -> `OverloadedError` (3 tries). Retries are the SDK's (2), not `RETRY_OPTIONS`; the SDK sleeps any
+       `retry-after` uncapped; `mentions_account_problem` misses Claude's "x-api-key". The turn fails as on Gemini.
 - **Protocols**: MCP (Data Access), A2A (Agent Mesh)
   - **Data Access Strategy**: Hybrid (Direct ORM for Flow 1 Ingest; Coarse-Grained MCP for Flow 2 Agents).
   - **Agent Mesh**: 4-Agent Specialist Model (Librarian, Analyst, Explorer, Critic).
@@ -1672,6 +1698,42 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
      `right_year_asked` and `new_books_are_new` are levels (five cases ask for new books). No share of finds by source is a
      mark (`docs/purpose.md`).
 
+
+## Claude's web search and structured answers in a helper call (GH #190 slice 4, 2026-12-29)
+
+`agents/claude_helper.py` (`ClaudeHelper`, a `helpers.Run`; `make_client`) and `agents/claude_explorer.py` (the
+Explorer as a function tool). Not wired: no route, `_PROVIDERS` entry or model map selects them. Read in anthropic 2.25.0's
+source and the API documentation of 2026-12-29:
+
+- **Asked for:** `tools=[{"type": "web_search_20260209", "name": "web_search", "max_uses": N, "allowed_callers":
+  ["direct"]}]` (without `allowed_callers` the 20260209 tool filters results in code, "dynamic filtering"; a newer
+  `web_search_20260318` exists), with `output_config.format` (`json_schema`, made strict by `anthropic.transform_schema`)
+  and `thinking: {"type": "adaptive"}`. The API accepts web search with a schema; the JSON then carries no citations.
+- **Read:** the answer is the LAST text block (earlier ones can hold what the model wrote around a search), so not
+  `messages.parse`, which reads the first. Real links come only from `web_search_tool_result` blocks (`url`, `title`,
+  `encrypted_content`); a failed search is a 200 whose block `content` is an error object, not a list.
+  `usage.server_tool_use.web_search_requests` is the billed count ($10 per 1,000; failed searches unbilled), complete,
+  unlike Gemini's lower bound; cache reads and writes are their own usage fields.
+- **`pause_turn`:** each paused response goes back unchanged and in order (a continuation holds only new content;
+  thinking and encrypted results included), with no new
+  user message, at most twice and only with 3 s left. Stop reasons `refusal`, `max_tokens`,
+  `model_context_window_exceeded` and `schema_enforcement_failed` map onto `helpers.Problem`.
+- **Client rules beyond the slice 1 note:** `ANTHROPIC_CUSTOM_HEADERS` is merged in the constructor even under explicit
+  headers and an `Authorization` line in it replaces the key, so `make_client` empties `client._custom_headers` after
+  construction (private, pinned by a test), and refuses the client unless its credential, headers, address and
+  transport (`trust_env=False`: no proxy, certificate or key-log variable) are ours; `copy()` and `with_options()` raise,
+  since they merge the variable anew. The SDK logs every request body at DEBUG ("Request options"); a filter on
+  `anthropic._base_client` drops that line. `max_retries=0`: the SDK sleeps any `retry-after`, uncapped.
+
+## Trope clean-up (ADR-135, GH #377)
+- **Tool**: `scripts/trope_cleanup.py` / `python -m agentic_librarian.etl.trope_cleanup`; runbook `docs/runbooks/trope-cleanup.md`.
+  `plan --rule genre-mood-words [--min-works 10]` or `plan --list <file>`; `apply --report --expect-report-sha256
+  --backup-id`; `undo --report --expect-report-sha256`. Advisory-lock namespace 377. Reports beside: `.md`, `.applied.json`,
+  `.undone.json`, never overwritten.
+- **The decision reason** of each removal is `GH #377 trope clean-up, report <fingerprint[:16]>: ...`; the undo goes by it.
+- **Local plan of 2026-12-29** (`eval_base_20261229`, read-only): 46 tropes, 771 links (410 justified, 447 on works carrying
+  the word, 284 justified on works that do not), 0 works left without an approved trope; the same 46 as the issue's
+  measurement. Production's list comes from production's own plan, on the owner's word. Nothing is applied anywhere.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

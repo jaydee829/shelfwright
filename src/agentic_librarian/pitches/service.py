@@ -219,6 +219,48 @@ def excluded_work_ids(session: Session, *, user_id: UUID, now: datetime | None =
     return toread.active_work_ids(session, user_id=user_id) | dismissed | cooling
 
 
+def _latest_status_select(user_id: UUID, work_id: UUID) -> Select:
+    """The status of the user's LATEST pitch row for a work, by (suggested_at, id): the
+    order `_latest_dismissed_select` and `clear_dismissal` judge "latest" by."""
+    return (
+        select(Suggestions.status)
+        .where(Suggestions.user_id == user_id, Suggestions.work_id == work_id)
+        .order_by(Suggestions.suggested_at.desc(), Suggestions.id.desc())
+        .limit(1)
+    )
+
+
+def _latest_is_dismissed(session: Session, user_id: UUID, work_id: UUID, *, lock: bool = False) -> bool:
+    stmt = _latest_status_select(user_id, work_id)
+    if lock:
+        stmt = stmt.with_for_update()
+    row = session.execute(stmt).first()
+    return row is not None and row[0] == "Dismissed"
+
+
+def dismissal_holds(session: Session, *, user_id: UUID, work_id: UUID, lock: bool = False) -> bool:
+    """Whether the reader's Not for me holds this work back: the hold `block_reason`
+    reports as "dismissed" (their latest pitch row for it is 'Dismissed', and it is not on
+    their To Read list).
+
+    Args:
+        session: An open session.
+        user_id: The reader.
+        work_id: The work.
+        lock: Read the latest pitch row FOR UPDATE, whatever its status, and hold it for
+            the rest of the transaction. A caller that decides on the answer and then calls
+            `clear_dismissal` passes it: `dismiss` locks the same row, so a Not for me
+            given after this read waits for the caller's commit instead of landing in
+            between and being taken back unjudged. A work with no pitch row locks nothing:
+            the app inserts pitch rows only as 'Suggested' (`record_pitch`, `log_suggestion`),
+            so no Not for me can appear on a row this read did not see.
+    """
+    # The pitch row first, so the lock is taken before anything is decided.
+    if not _latest_is_dismissed(session, user_id, work_id, lock=lock):
+        return False
+    return toread.active_entry(session, user_id=user_id, work_id=work_id) is None
+
+
 def block_reason(
     session: Session,
     *,
@@ -246,7 +288,7 @@ def block_reason(
     """
     if toread.active_entry(session, user_id=user_id, work_id=work_id) is not None:
         return None
-    if session.execute(_latest_dismissed_select(user_id, work_id)).first() is not None:
+    if _latest_is_dismissed(session, user_id, work_id):
         return "dismissed"
     for _wid, row_turn, pitch_id in session.execute(_cooling_select(user_id, _cutoff(now), work_id)):
         if turn_id is not None and (row_turn == turn_id or pitch_id in repitched):

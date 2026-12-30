@@ -146,6 +146,40 @@ def test_production_has_the_anthropic_client():
     assert _production_installs(_lock_text(), "anthropic")
 
 
+_NO_ANTHROPIC_PROBE = """
+import importlib, sys
+
+for module in sys.argv[1:]:
+    importlib.import_module(module)
+loaded = sorted(m for m in sys.modules if m.split(".")[0] == "anthropic" or m.endswith(".anthropic_llm"))
+assert not loaded, loaded
+"""
+
+
+def test_no_entry_point_imports_the_anthropic_client_at_start_up():
+    """The Claude route imports `google.adk.models.anthropic_llm` (and with it `anthropic`) only when a Claude model is
+    built (issues.md, #190): nothing of it may load, or read its settings, when the service starts on Gemini. The
+    Claude helper's own modules load the SDK only when a call is made, so importing them loads nothing either."""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            _NO_ANTHROPIC_PROBE,
+            *ENTRY_MODULES,
+            "agentic_librarian.agents.runtime",
+            "agentic_librarian.agents.services",
+            "agentic_librarian.agents.claude_helper",
+            "agentic_librarian.agents.claude_explorer",
+        ],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO_ROOT / "src"), os.environ.get("PYTHONPATH", "")])},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr[-4000:]
+
+
 def test_adks_claude_model_class_imports():
     # Import only: no client is built, so no credential is looked for in the environment or on disk.
     from google.adk.models.anthropic_llm import AnthropicLlm

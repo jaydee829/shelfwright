@@ -440,7 +440,12 @@ def check_books(
     facts: dict[UUID, _Facts] = {}
     why_not: dict[UUID, WhyNot] = {}
     for work_id, work in works.items():
-        links = {link.trope.name: link.trope_id for link in work.tropes if link.justification is not None}
+        # Approved tropes only, as every reader of a trope: a removed one must not refuse a book (GH #377).
+        links = {
+            link.trope.name: link.trope_id
+            for link in work.tropes
+            if link.justification is not None and link.trope.status == TROPE_APPROVED
+        }
         book = facts[work_id] = _Facts(
             work.title,
             frozenset(_author_key(c.author.name) for c in work.contributors if c.role == AUTHOR_ROLE),
@@ -497,7 +502,10 @@ def unsuitable(
     the book sources say of it. Its own names count as well as the catalog's (`own_names_show_what_is_refused`)."""
     tropes = tropes or {}
     tags = Tags(_tags(genres), _tags(moods), frozenset(tropes.values()))
-    if own_names_show_what_is_refused(brainstorm.asked_for, brainstorm.avoid, tags.genres, tags.moods, tropes):
+    refused = own_names_show_what_is_refused(
+        brainstorm.asked_for, brainstorm.avoid, tags.genres, tags.moods, tropes, catalog=names.dictionary
+    )
+    if refused:
         return "to_avoid"
     reading = read_request(brainstorm.asked_for, brainstorm.avoid, names.dictionary)
     return _unsuitable(_Facts("", frozenset(), tags, year), reading, brainstorm.recent, today)
