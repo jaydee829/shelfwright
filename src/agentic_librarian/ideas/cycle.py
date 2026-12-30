@@ -4,8 +4,8 @@
 says what the reader means; everything after that is fixed:
 
 1. **Ideas.** The Analyst thinks up three (`analyst`), from the reader's message, the Librarian's reading, the
-   profile and the books offered before. A limit of the reader's that it dropped is put back, and an idea that is
-   itself something they refuse is dropped.
+   profile and the books offered before. A limit of the reader's that it dropped is put back, a refusal of its own
+   that nobody gave is not applied (GH #433), and an idea that is itself something they refuse is dropped.
 2. **Side by side:** the catalog is searched for all three (`search`), and the web is asked for each of them
    (`web`), always: the owner's decision of 2026-12-28.
 3. **What the web named is looked up** as soon as its idea's answer is there (`finds`), until one book may be offered,
@@ -83,6 +83,7 @@ from agentic_librarian.ideas.phrases import (
     refused_said,
     refused_thing,
     wishes_naming,
+    words,
 )
 from agentic_librarian.ideas.record import Record, publish
 from agentic_librarian.ideas.reply import IN_RESERVE, ForIdea, Pick
@@ -288,6 +289,18 @@ def _without_names_taken_back(entry: str, gone: Collection[frozenset[str]], dict
     return entry if len(kept) == len(names) else " ".join([*(f"non-{name}" for name in kept), wish])
 
 
+def _disliked_names(profile: Mapping[str, Any] | None) -> list[str]:
+    """The names of the profile's tropes, genres and style tags that code marked as DISLIKED (ADR-117)."""
+    if not profile or "error" in profile:
+        return []
+    entries = [
+        *((entry, "trope") for entry in profile.get("tropes") or ()),
+        *((entry, "genre") for entry in profile.get("genres") or ()),
+        *((entry, "tag") for entry in (profile.get("style") or {}).get("tags") or ()),
+    ]
+    return [str(entry[name]) for entry, name in entries if entry.get("disliked") and entry.get(name)]
+
+
 @dataclass
 class _Search:
     """One search for books."""
@@ -400,7 +413,28 @@ class _Search:
         if answer.data is None:
             self.record.missed("analyst", late=answer.detail == "TimeoutError")
             return None
-        return self._settle(self._without_the_request(answer.data, message), message, names)
+        answer = self._without_refusals_nobody_gave(answer.data, message, profile)
+        return self._settle(self._without_the_request(answer, message), message, names)
+
+    def _without_refusals_nobody_gave(self, answer: Brainstorm, message: str, profile: dict | None) -> Brainstorm:
+        """The Analyst's answer without a refusal of its own that nobody gave (GH #433). Applied, it left out books
+        for something the reader never refused ("surprise me" read as a refusal of what they usually read).
+
+        A refusal stands when it shares a word, as `refused_thing` reads it, with what somebody gave: the reader's
+        message, the Librarian's words for the request, the refusals it passed on or an earlier search of the turn held
+        to, or the names of the profile's entries marked DISLIKED. One shared word is enough ("sad endings" for
+        "nothing sad"), so that whenever in doubt the refusal is applied, as before. Residuals: a refusal the Analyst
+        put wholly in words of its own ("graphic violence" for "nothing gory") is dropped when the Librarian did not
+        pass the reader's own on; an invented one that happens to share a word with any of these is applied.
+        """
+        given = set().union(
+            *(words(text) for text in (message, self.request)),
+            *map(refused_thing, [*self.limits, *_disliked_names(profile)]),
+        )
+        kept = [limit for limit in answer.avoid if refused_thing(plain_refusal(limit)) & given]
+        # A count only: the entries are model text that can repeat the reader's words.
+        self.record.request["avoid_nobody_gave"] = len(answer.avoid) - len(kept)
+        return answer.model_copy(update={"avoid": kept})
 
     def _without_the_request(self, answer: Brainstorm, message: str) -> Brainstorm:
         """The Analyst's answer without a refusal of its own that is what the request asks for (GH #416). Held to, it

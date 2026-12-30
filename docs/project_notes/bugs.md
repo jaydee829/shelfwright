@@ -12,6 +12,23 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - The Analyst's own refusal, which nobody gave, was applied to the search (GH #433)
+- **Issue**: the look `f712a042` (made-up readers, `CHAT_IDEAS` + `CHAT_CYCLE_CRITIC`): "Surprise me: three books I'd
+  never have picked up myself". One `find_books` call, no `avoid` from the Librarian; the Analyst wrote "Psychometric
+  Magic System" into its avoid, one book was left out for it, and `no_unasked_exclusions` failed for that step.
+- **Root Cause**: no hold existed for it. `cycle._settle` holds a refusal and tells the Librarian (`unsettled`) only
+  when a wish names the same thing; every other Analyst refusal was applied and held for the turn. Not a Librarian
+  confirmation: there was no second call and no `unsettled` in the result.
+- **Solution**: `cycle._without_refusals_nobody_gave` drops an Analyst refusal unless it shares a word (as
+  `refused_thing` reads it) with the reader's message, the Librarian's request, the refusals passed on or held by an
+  earlier search of the turn, or a profile entry marked DISLIKED. A count goes to the log (`avoid_nobody_gave`), never
+  the words. On the newest 30 local runs the rule (in its stricter all-words form) would have dropped 3 refusals, all
+  in this case, none a refusal the case expects.
+- **Prevention**: residuals: an Analyst refusal put wholly in its own words ("graphic violence" for "nothing gory") is
+  dropped when the Librarian did not pass the reader's on; an invented one sharing any word with those texts is still
+  applied; plain refusals the Analyst writes among the wishes ("no gore") are not checked; the profile part is
+  untested against a real run (the record holds no profile).
+
 ### 2026-12-30 - An operator command left a logger's level changed for the rest of the test run
 - **Issue**: CI run 52699415572 on PR #412: `test_usage_recorder.py` found no "usage metering failed" warning in
   `caplog`. Locally the new tests passed, run file by file.

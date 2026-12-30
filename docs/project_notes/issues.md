@@ -12,6 +12,11 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-30 - GH #433: a refusal only the Analyst wrote, which nobody gave, is not applied
+- **Status**: In review (branch `fix/433-invented-refusal`). No paid call, no eval run.
+- **Description**: `cycle._without_refusals_nobody_gave`; see bugs.md of the same date for the cause and residuals.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/433
+
 ### 2026-12-30 - GH #56: generic shorteners are refused before anything is sent
 - **Status**: In review (branch `feat/56-refuse-shorteners`). Not wired into the chat; no paid call.
 - **Description**: `core/links.SHORTENERS` (ten hosts) is refused by name, with the refusal `shortener`. The owner

@@ -15,6 +15,8 @@ import pytest
 from agentic_librarian.ideas.cycle import LIMITS, find_books
 from test.unit.find_books_harness import (
     CLOSE,
+    CREW,
+    HEIST,
     OTHER,
     SOURCE,
     STRETCH,
@@ -265,7 +267,7 @@ def test_the_web_is_told_of_horror_and_not_of_anything_but_horror(look) -> None:
     """In a list of what no book may have, the whole phrase says the opposite."""
     world = World(Library([UNRELATED]), brainstorm(CLOSE, OTHER, STRETCH, avoid=["Anything but horror"]))
 
-    look(world)
+    look(world, message="Anything but horror, please!")
 
     assert [request.text.count("MUST NOT HAVE\n- horror") for request in world.requests_to("Explorer")] == [1, 1, 1]
 
@@ -430,6 +432,78 @@ def test_a_refusal_the_analyst_lists_as_well(look) -> None:
     assert _all(answer) == ["Stolen Hearts"] and len(answer["unsettled"]) == 1 and answer["to_avoid"] == []
 
 
+# --- a refusal that nobody gave (GH #433) ---------------------------------------------------------------------------------
+
+SURPRISE = "I always read the same kind of thing. Surprise me: three books I'd never have picked up myself."
+MIND = "Psychometric Magic System"
+
+
+def _mind_world(**analyst) -> World:
+    return World(
+        Library([Book("Mind Reader", (HEIST, CREW, MIND)), vault()]),
+        brainstorm(CLOSE, OTHER, STRETCH, **{"avoid": [MIND], **analyst}),
+    )
+
+
+def test_a_refusal_that_only_the_analyst_wrote_and_nobody_gave_is_not_applied(look, lines) -> None:
+    """The look of 2026-12-30: the Librarian passed no refusal, the reader made none, and a book was left out for one."""
+    world = _mind_world(avoid=[MIND, "gore"])
+
+    with look.turn(world, SURPRISE):
+        answer = find_books("Surprising books outside the reader's usual comfort zone that they would still enjoy")
+        world.brainstorm = THREE
+        again = find_books("Another.")
+
+    assert "Mind Reader" in _all(answer) and "avoid" not in json.dumps(answer.get("left_out", {}))
+    assert answer["to_avoid"] == [] == again["to_avoid"] and "unsettled" not in answer
+    sent = [asked.text for asked in world.requests_to("Explorer")]
+    assert sent and all("MUST NOT HAVE" not in text for text in sent)
+    first = lines()[0]["request"]
+    assert (first["avoid_nobody_gave"], first["to_avoid"]) == (2, 0)
+    assert MIND not in json.dumps(lines()) and "gore" not in json.dumps(lines())
+
+
+DISLIKED_MIND = {"trope": MIND, "books": 6, "liked": 0, "rated_low": 5, "disliked": True}
+
+
+@pytest.mark.parametrize(
+    ("message", "meant", "avoid", "tropes"),
+    [
+        ("Nothing with a psychometric magic system, please", "Their next book.", [], []),
+        ("No magic, please", "Their next book.", [], []),  # in doubt, it stands
+        ("What next?", "No psychometric magic system.", [], []),
+        ("What next?", "Their next book.", ["psychometric magic systems"], []),
+        ("What next?", "Their next book.", [], [DISLIKED_MIND]),
+    ],
+    ids=[
+        "the reader's message",
+        "one word of the message",
+        "the Librarian's words",
+        "the Librarian's avoid",
+        "a dislike of their profile",
+    ],
+)
+def test_a_refusal_the_analyst_wrote_stands_when_somebody_gave_it(look, lines, message, meant, avoid, tropes) -> None:
+    world = _mind_world()
+    world.profile["tropes"] = [*world.profile["tropes"], *tropes]
+
+    with look.turn(world, message):
+        answer = find_books(meant, avoid=avoid)
+
+    assert _all(answer) == ["Vault"] and answer["left_out"]["has something they want to avoid"] == 1
+    assert MIND.casefold() in [entry["words"].casefold() for entry in answer["to_avoid"]]
+    assert all(f"MUST NOT HAVE\n- {MIND}" in asked.text for asked in world.requests_to("Explorer"))
+    assert lines()[0]["request"]["avoid_nobody_gave"] == 0
+
+
+def test_a_dislike_that_is_not_marked_so_gives_no_refusal(look) -> None:
+    """Rated low alone is no dislike (ADR-117), and the Analyst is told so."""
+    world = _mind_world()
+    world.profile["tropes"] = [{**DISLIKED_MIND, "disliked": False}]
+
+    assert "Mind Reader" in _all(look(world))
+
+
 # --- a refusal that is the request itself (GH #416) -------------------------------------------------------------------
 
 STARS = {"genres": ("Science Fiction",)}
@@ -453,7 +527,7 @@ def test_a_refusal_the_analyst_alone_writes_of_the_request_itself_is_dropped(
     world = World(Library([tagged]), brainstorm(CLOSE, OTHER, STRETCH, asked_for=asked_for, avoid=[thing, "gore"]))
 
     with look.turn(world, message):
-        answer = find_books(meant, avoid=["fantasy"])
+        answer = find_books(meant, avoid=["fantasy", "gore"])
         again = find_books("Another.")
 
     assert _all(answer) == ["Asked For"] and "unsettled" not in answer
