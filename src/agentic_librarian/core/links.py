@@ -65,6 +65,15 @@ REFUSED_SITES: frozenset[str] = frozenset(
         "thriftbooks.com",
         "booksamillion.com",
         "powells.com",
+        # The other bookshops, by the owner's decision of 30 Dec 2026 on PR #412 (Google Books stays readable).
+        "indigo.ca",
+        "booktopia.com.au",
+        "blackwells.co.uk",
+        "libro.fm",
+        "foyles.co.uk",
+        "hive.co.uk",
+        "alibris.com",
+        "betterworldbooks.com",
         *(
             f"ebay.{tld}"
             for tld in (

@@ -597,3 +597,27 @@ def test_an_address_still_carrying_prose_punctuation_is_refused_by_the_address_r
 
     assert address_refusal(url) == "malformed"
     assert address_refusal(url.rstrip(".),")) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.indigo.ca/en-ca/books/1",
+        "https://chapters.indigo.ca/en-ca/books/1",
+        "https://www.booktopia.com.au/book/1",
+        "https://blackwells.co.uk/bookshop/product/1",
+        "https://libro.fm/audiobooks/1",
+        "https://www.foyles.co.uk/book/1",
+        "https://www.hive.co.uk/Product/1",
+        "https://www.alibris.com/book/1",
+        "https://www.betterworldbooks.com/product/detail/1",
+    ],
+)
+def test_the_other_bookshops_the_owner_named_are_refused_as_shops(url: str) -> None:
+    """Owner's decision of 30 Dec 2026 on PR #412: the other bookshops join the shops on the list."""
+    assert _checked(url).refusal == "refused_site", url
+
+
+def test_google_books_is_still_read() -> None:
+    """Owner's decision of 30 Dec 2026: Google Books is a catalogue, not a shop; it stays readable."""
+    assert _checked("https://books.google.com/books?id=abc").allowed

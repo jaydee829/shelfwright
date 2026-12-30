@@ -10492,7 +10492,8 @@ Numbering: ADR-136 is held by PR #402 when written.
   `amzn.asia`, `a.co`; `audible.` + `com`, `co.uk`, `ca`, `com.au`, `de`, `fr`, `it`, `es`, `in`, `co.jp`, `com.br`;
   `barnesandnoble.com`, `bn.com`, `bookshop.org`, `books.apple.com`, `itunes.apple.com`, `apple.co`,
   `play.google.com`, `kobo.com`, `waterstones.com`, `abebooks.com`, `thriftbooks.com`, `booksamillion.com`,
-  `powells.com`; `ebay.` + `com`, `co.uk`, `de`, `ca`, `com.au`, `fr`, `it`, `es`, `at`, `ch`, `ie`, `nl`, `be`,
+  `powells.com`, `indigo.ca`, `booktopia.com.au`, `blackwells.co.uk`, `libro.fm`, `foyles.co.uk`, `hive.co.uk`,
+  `alibris.com`, `betterworldbooks.com`; `ebay.` + `com`, `co.uk`, `de`, `ca`, `com.au`, `fr`, `it`, `es`, `at`, `ch`, `ie`, `nl`, `be`,
   `pl`, `ph`, `com.sg`, `com.my`, `com.hk`; `walmart.com`, `walmart.ca`, `walmart.com.mx`, `target.com`, `etsy.com`,
   `etsy.me`;
   social networks: `facebook.com`, `fb.com`, `fb.me`, `fb.watch`, `m.me`, `messenger.com`, `instagram.com`,
@@ -10503,6 +10504,11 @@ Numbering: ADR-136 is held by PR #402 when written.
   video: `youtube.com`, `youtube-nocookie.com`, `youtu.be`, `vimeo.com`, `twitch.tv`, `dailymotion.com`, `dai.ly`.
   The country domains are stated from the builder's knowledge, not checked against each company. No site's terms
   were read (the builder made no web request); the owner adds a site whose terms forbid automated reading.
+- **Owner's decisions on the list, 30 Dec 2026 (PR #412):** the other bookshops are refused as shops (Indigo,
+  Booktopia, Blackwell's, Libro.fm, Foyles, Hive, Alibris, Better World Books; their main domains only); Google Books
+  (`books.google.com`) is not refused, being a catalogue and not a shop; generic shorteners (bit.ly, tinyurl.com and
+  the like) are decided after the trial shows what a redirect does; the country domains named from memory (amazon.ie,
+  audible.com.br, Pinterest's smaller country domains) are kept. Mastodon instances cannot be listed and are not.
 - **The checked link cannot be forged by a caller.** `ideas/page.read_page(url, reader_texts, ...)` takes the raw
   link and the reader's messages and runs `check_link` itself; `LinkCheck` is only its result. And
   `HelperRequest.__post_init__` runs `core.links.address_refusal` on every `read_url` and raises on any refusal
