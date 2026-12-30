@@ -1236,3 +1236,54 @@ def test_the_picks_that_could_not_be_judged_are_listed_for_made_up_readers_and_c
     assert "and 2 more" in text
     assert "Secret Real Title" not in text and "mystery-real" not in text
     assert "1 in the real readers' cases (not named)" in text
+
+
+def test_a_small_measured_cost_is_shown_to_four_decimals_and_a_dollar_or_more_as_before() -> None:
+    """The first Claude smoke turn cost $0.0043 and the report said $0.00 (GH #190)."""
+    small = summarise_repeats([_repeat("run-1", [_result(CASES[0], {"pick_count": True})], usd=0.0043377)], PRICES)
+    whole = summarise_repeats(_two_repeats(), PRICES)
+
+    assert "Measured cost of the runs: $0.0043\n" in to_markdown(small)
+    assert "Measured cost of the runs: $1.00\n" in to_markdown(whole)
+
+
+_CLAUDE_PARAMS = {
+    **PARAMS,
+    "models.explorer": "gemini-3.5-flash-lite",
+    "settings.CHAT_PROVIDER": "claude",
+    "settings.CLAUDE_DEFAULT_MODEL": "claude-haiku-5-5",
+}
+
+
+@pytest.mark.parametrize(
+    ("settings", "explorer"),
+    [
+        ({"settings.CLAUDE_EXPLORER_MODEL": "claude-sonnet-5-5"}, "claude-sonnet-5-5"),
+        # Unset: the route's default setting, as `core.claude_models.resolve` takes it.
+        ({}, "claude-haiku-5-5"),
+    ],
+)
+def test_on_a_claude_run_models_explorer_says_it_is_the_scouts_and_the_claude_explorer_is_shown(
+    settings: dict[str, str], explorer: str
+) -> None:
+    """GH #190: `models.explorer` holds GROUNDING_MODEL, the look-up scouts' Gemini model; on a Claude run it read as if
+    the Explorer had run on Gemini. The stored key is unchanged; only the row's label says what it is."""
+    params = {**_CLAUDE_PARAMS, **settings}
+    run = replace(_repeat("run-1", [_result(CASES[0], {"pick_count": True})]), params=params)
+
+    markdown = to_markdown(summarise_repeats([run], PRICES))
+
+    assert f"| {report.SCOUTS_MODEL_LABEL} | gemini-3.5-flash-lite |" in markdown
+    assert "| models.explorer |" not in markdown
+    assert f"| {report.CLAUDE_EXPLORER_LABEL} | {explorer} |" in markdown
+    assert params["models.explorer"] == "gemini-3.5-flash-lite"  # what is stored is not touched
+
+
+def test_on_a_gemini_run_models_explorer_reads_as_before_and_no_claude_row_appears() -> None:
+    params = {**PARAMS, "models.explorer": "gemini-3.5-flash-lite"}
+    run = replace(_repeat("run-1", [_result(CASES[0], {"pick_count": True})]), params=params)
+
+    markdown = to_markdown(summarise_repeats([run], PRICES))
+
+    assert "| models.explorer | gemini-3.5-flash-lite |" in markdown
+    assert report.CLAUDE_EXPLORER_LABEL not in markdown and report.SCOUTS_MODEL_LABEL not in markdown
