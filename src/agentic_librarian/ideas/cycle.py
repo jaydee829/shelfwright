@@ -4,8 +4,8 @@
 says what the reader means; everything after that is fixed:
 
 1. **Ideas.** The Analyst thinks up three (`analyst`), from the reader's message, the Librarian's reading, the
-   profile and the books offered before. A limit of the reader's that it dropped is put back, and an idea that is
-   itself something they refuse is dropped.
+   profile and the books offered before. A limit of the reader's that it dropped is put back, a refusal of its own
+   that nobody gave is not applied (GH #433), and an idea that is itself something they refuse is dropped.
 2. **Side by side:** the catalog is searched for all three (`search`), and the web is asked for each of them
    (`web`), always: the owner's decision of 2026-12-28.
 3. **What the web named is looked up** as soon as its idea's answer is there (`finds`), until one book may be offered,
@@ -68,9 +68,12 @@ from agentic_librarian.ideas.critic import CriticRequest
 from agentic_librarian.ideas.finds import LookedUp, Reader, Seeking, look_up_finds
 from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
 from agentic_librarian.ideas.phrases import (
+    _NO,
     Dictionary,
     Tags,
     ToCheck,
+    _singular,
+    fold,
     held_beside_a_wish,
     idea_is_refused,
     names_the_request,
@@ -83,6 +86,7 @@ from agentic_librarian.ideas.phrases import (
     refused_said,
     refused_thing,
     wishes_naming,
+    words,
 )
 from agentic_librarian.ideas.record import Record, publish
 from agentic_librarian.ideas.reply import IN_RESERVE, ForIdea, Pick
@@ -400,7 +404,41 @@ class _Search:
         if answer.data is None:
             self.record.missed("analyst", late=answer.detail == "TimeoutError")
             return None
-        return self._settle(self._without_the_request(answer.data, message), message, names)
+        answer = self._without_refusals_nobody_gave(answer.data, message)
+        return self._settle(self._without_the_request(answer, message), message, names)
+
+    def _without_refusals_nobody_gave(self, answer: Brainstorm, message: str) -> Brainstorm:
+        """The Analyst's answer without a refusal of its own that nobody gave (GH #433). Applied, it left out books
+        for something the reader never refused ("surprise me" read as a refusal of what they usually read).
+
+        A refusal stands when it shares a word, as `refused_thing` reads it, with what somebody gave: the reader's
+        message, the Librarian's words for the request, or the refusals it passed on or an earlier search of the turn
+        held to. A DISLIKED entry of the profile is no such source: a kind of book the reader rated low may steer the
+        ideas but never becomes a refusal (GH #258). One shared word is enough ("sad endings" for "nothing sad"), so
+        that whenever in doubt the refusal is applied, as before. Residuals: a refusal the Analyst put wholly in words of
+        its own ("graphic violence" for "nothing gory") is dropped when the Librarian did not pass the reader's own on;
+        an invented one that happens to share a word with any of these is applied.
+
+        A refusal of words that say little by themselves ("novels") is read by its letters (`refused_thing`), which no
+        word of a text is: it stands when a word of the message or the request is written so, singular or plural.
+        """
+        texts = (message, self.request)
+        # A refusing word ("no") shares nothing: "No idea what I want" gave no "books with no happy ending".
+        given = {
+            word
+            for word in set().union(*map(words, texts), *map(refused_thing, self.limits))
+            if not _NO.fullmatch(word)
+        }
+        written = {_singular(fold(word)) for text in texts for word in text.split()}
+
+        def stands(limit: str) -> bool:
+            thing = refused_thing(plain_refusal(limit))
+            return bool(thing & given) or {_singular(letters) for letters in thing} <= written
+
+        kept = [limit for limit in answer.avoid if stands(limit)]
+        # A count only: the entries are model text that can repeat the reader's words.
+        self.record.request["avoid_nobody_gave"] = len(answer.avoid) - len(kept)
+        return answer.model_copy(update={"avoid": kept})
 
     def _without_the_request(self, answer: Brainstorm, message: str) -> Brainstorm:
         """The Analyst's answer without a refusal of its own that is what the request asks for (GH #416). Held to, it

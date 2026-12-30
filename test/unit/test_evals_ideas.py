@@ -51,11 +51,11 @@ def searching(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str
 
     def run(world: World, avoid: list[str]) -> ToolCall:
         with FindBooks(monkeypatch).turn(world), helper_calls.recording_helper_calls() as recorder:
-            result = find_books("Something tense.", avoid=avoid)
+            result = find_books("Something tense, no gore.", avoid=avoid)
             asked = recorder.take(str(turn_context.get_turn()[1]))
         (line,) = lines()
         did = {name: value for name, value in line.items() if name not in ("severity", "message")}
-        args = {"request": "Something tense.", "avoid": avoid}
+        args = {"request": "Something tense, no gore.", "avoid": avoid}
         made = ToolCall("Librarian", "find_books", "F", args, result, did=did)
         return helper_calls.with_helper_calls(step(1, tool_calls=(made,)), asked).tool_calls[0]
 
