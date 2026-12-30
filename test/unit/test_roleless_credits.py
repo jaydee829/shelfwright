@@ -366,3 +366,171 @@ def test_a_dropped_name_is_not_stored_under_another_role():
     merged = _merge(title, "Ann Writer", google)
 
     assert _credits(merged) == [("Ann Writer", "Author")]
+
+
+# --- review of PR #400 -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "asked", [pytest.param("", id="blank"), pytest.param(None, id="none"), pytest.param("  ", id="spaces")]
+)
+@pytest.mark.parametrize(
+    ("answers", "expected"),
+    [
+        pytest.param([(GOOGLE, ["Real Author"])], ["Real Author"], id="one_roleless_source"),
+        pytest.param(
+            [(GOOGLE, ["Aleksandr Solzhenitsyn"]), (OPEN_LIBRARY, ["ALEXANDER SOLZHENITSYN"])],
+            ["Aleksandr Solzhenitsyn", "ALEXANDER SOLZHENITSYN"],
+            id="two_spellings",
+        ),
+    ],
+)
+def test_with_no_author_asked_the_sources_names_are_not_judged(caplog, asked, answers, expected):
+    """An import row with no author asks under "" (imports/worker.py): the sources' names are
+    then the only credits the book can get, and persist drops the blank one. Before the PR they
+    were all kept; the rule needs an Author asked for to stand on."""
+    title = "Book"
+    manager = md_scout.ScoutManager()
+    found = []
+    for place, (name, names) in enumerate(answers, start=1):
+        source = Source(name, title, names)
+        manager.register_scout(source, priority=place)
+        found.append((source, source.search(title, asked)))
+
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        merged = manager.merge(found, title=title, author=asked)
+
+    assert _credits(merged) == [(asked, "Author")] + [(name, "Author") for name in expected]
+    assert _dropped_lines(caplog) == []
+
+
+@pytest.mark.parametrize(
+    ("asked", "listed", "expected"),
+    [
+        pytest.param("Sanderson", ["Brandon Sanderson"], ["Sanderson", "Brandon Sanderson"], id="surname_only"),
+        pytest.param(
+            "Terry Pratchett and Neil Gaiman",
+            ["Terry Pratchett", "Neil Gaiman"],
+            ["Terry Pratchett and Neil Gaiman", "Terry Pratchett", "Neil Gaiman"],
+            id="two_names_and",
+        ),
+        pytest.param(
+            "Terry Pratchett & Neil Gaiman",
+            ["Terry Pratchett", "Neil Gaiman"],
+            ["Terry Pratchett & Neil Gaiman", "Terry Pratchett", "Neil Gaiman"],
+            id="two_names_ampersand",
+        ),
+        pytest.param("Ware, Ruth", ["Ruth Ware"], ["Ware, Ruth"], id="last_first"),
+    ],
+)
+def test_a_roleless_name_the_guard_matches_to_the_author_asked_for_is_kept(caplog, asked, listed, expected):
+    """The source's own spelling of the asked author is what persist splits a combined or short
+    credit by; the guard's own author check (`record_guard.author_listed`) vouches for it, so
+    the row is what it was before the PR."""
+    title = "Good Omens"
+
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        merged = _merge(title, asked, Source(GOOGLE, title, listed))
+
+    assert _credits(merged) == [(name, "Author") for name in expected]
+    assert _dropped_lines(caplog) == []
+
+
+VETO = "Hardcover lists them as"
+UNCONFIRMED = "no second source confirms"
+
+
+@pytest.mark.parametrize(
+    ("role", "co_author_kept", "why"),
+    [
+        pytest.param("Co-Author", True, None, id="co_author"),
+        pytest.param("Writer", True, None, id="writer"),
+        pytest.param("author", True, None, id="author_lower"),
+        pytest.param("Author ", True, None, id="author_space"),
+        pytest.param(None, True, None, id="no_role"),
+        pytest.param("Contributor", True, None, id="contributor_neutral"),
+        pytest.param("Illustrator", True, None, id="illustrator_neutral"),
+        pytest.param("Adapter", True, None, id="adapter_neutral"),
+        pytest.param("Editor", False, "Editor", id="editor"),
+        pytest.param("Translator", False, "Translator", id="translator"),
+        pytest.param("Narrator", False, "Narrator", id="narrator"),
+        pytest.param("Cover Artist", False, "Cover Artist", id="cover_artist"),
+        pytest.param("Foreword", False, "Foreword", id="foreword"),
+    ],
+)
+def test_hardcovers_role_for_a_name_both_roleless_sources_list(caplog, role, co_author_kept, why):
+    """An author-like role vouches; a known non-author role vetoes and the line says so; any
+    other role does neither, and the agreement of Google Books and Open Library decides.
+    Hardcover's own credit is stored as before in every case."""
+    title = "Book"
+    hardcover = Source(HARDCOVER, title, ["Ann Writer", "Bob Co"], roles=["Author", role])
+    google = Source(GOOGLE, title, ["Ann Writer", "Bob Co"])
+    open_library = Source(OPEN_LIBRARY, title, ["Ann Writer", "Bob Co"])
+
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        merged = _merge(title, "Ann Writer", hardcover, google, open_library)
+
+    # Hardcover's credit as the source gave it (the real scout turns no role into "Author").
+    hardcover_credit = ("Bob Co", role)
+    expected = [("Ann Writer", "Author"), hardcover_credit]
+    if co_author_kept and role != "Author":
+        expected.append(("Bob Co", "Author"))
+    assert _credits(merged) == expected
+    lines = _dropped_lines(caplog)
+    if why is None:
+        assert lines == []
+    else:
+        (line,) = lines
+        assert f"{VETO} {why}" in line and "'Bob Co'" in line and UNCONFIRMED not in line
+
+
+def test_a_neutral_hardcover_role_is_no_second_source():
+    """Hardcover's "Illustrator" neither vouches nor vetoes: with one roleless source, the name
+    is unconfirmed as an Author, and only Hardcover's credit is stored."""
+    title = "Book"
+    hardcover = Source(HARDCOVER, title, ["Ann Writer", "Bob Co"], roles=["Author", "Illustrator"])
+
+    merged = _merge(title, "Ann Writer", hardcover, Source(GOOGLE, title, ["Ann Writer", "Bob Co"]))
+
+    assert _credits(merged) == [("Ann Writer", "Author"), ("Bob Co", "Illustrator")]
+
+
+def test_the_warning_says_no_second_source_confirms(caplog):
+    title = "Endurance"
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        _merge(title, "Alfred Lansing", Source(GOOGLE, title, ["Alfred Lansing", "Elena Grau"]))
+
+    (line,) = _dropped_lines(caplog)
+    assert UNCONFIRMED in line and VETO not in line
+
+
+@pytest.mark.parametrize("name", ["SomeNewCatalogScout", "DirectKnowledgeScout", "Catalog"])
+def test_a_source_not_known_to_give_roles_is_judged_as_roleless(name):
+    """The safe default (review of PR #400): only Hardcover is known to name roles."""
+    title = "Book"
+
+    merged = _merge(title, "Ann Writer", Source(name, title, ["Ann Writer", "Pub House"]))
+
+    assert _credits(merged) == [("Ann Writer", "Author")]
+
+
+def test_the_model_scouts_give_no_contributors():
+    """What the safe default could cost: nothing, as long as the model scouts list nobody."""
+    facts = md_scout.DirectKnowledgeScout._facts(
+        md_scout.AudiobookFacts(narrators=["Rebecca Soler"], audio_minutes=600)
+    )
+    tropes = md_scout.LLMTropeScout._tropes(None)
+
+    assert "contributors" not in facts and "contributors" not in tropes
+
+
+def test_residual_a_lone_roleless_source_s_fuller_spelling_of_the_asked_author_is_kept():
+    """The price of keeping "Brandon Sanderson" for "Sanderson": when no source lists the asked
+    spelling itself, the guard's author check cannot tell a fuller spelling from a middle
+    initial, so "Darrin P. Lunde" is kept beside "Darrin Lunde", as before the rule. When a
+    source lists "Darrin Lunde", the other spelling needs a second source (above)."""
+    title = "A Book"
+
+    merged = _merge(title, "Darrin Lunde", Source(GOOGLE, title, ["Darrin P. Lunde"]))
+
+    assert _credits(merged) == [("Darrin Lunde", "Author"), ("Darrin P. Lunde", "Author")]
