@@ -1149,3 +1149,11 @@ def test_every_rule_that_reads_non_asks_for_the_names() -> None:
         (own_names_show_what_is_refused, "catalog"),
     ):
         assert inspect.signature(function).parameters[name].default is inspect.Parameter.empty, function.__name__
+
+
+def test_a_story_element_held_beside_a_wish_is_among_those_the_search_reads() -> None:
+    """Review of PR #388 (Codex): the search loads only the story elements of `Reading.tropes()`, so one held beside a
+    wish ("a non-heist mystery") was never loaded and its books came through."""
+    reading = read_request(["a non-heist mystery"], (), NAMES)
+
+    assert _id(1) in reading.tropes() and reading.has_what_is_refused(_book("Mystery", tropes=(1,)))

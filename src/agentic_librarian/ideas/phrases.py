@@ -342,7 +342,7 @@ class Reading:
 
     def tropes(self) -> set[UUID]:
         """The story elements the reading looks for, so that a search need read no others."""
-        said = [said for entry in self.entries for said in entry.any_of]
+        said = [said for entry in self.entries for said in (*entry.any_of, *entry.held)]
         return {name.key for one in said for name in one.by if name.source == "trope"}
 
     def has_what_is_refused(self, tags: Tags) -> bool:
