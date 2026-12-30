@@ -35,6 +35,8 @@ class _Sess:
     def __init__(self, *, dialect="postgresql", read_only="on"):
         self.dialect, self.read_only = dialect, read_only
         self.executed: list[str] = []
+        # A database without the table of alternative titles (GH #373): the merge as before it.
+        self.info = {"alternative_titles_readable": False}
 
     def __enter__(self):
         return self
@@ -315,3 +317,23 @@ def test_twenty_report_only_clusters_need_no_remainder_line(monkeypatch, capsys,
     lines, _report = _run_dry_run(monkeypatch, capsys, tmp_path, clusters)
 
     assert not any(line.startswith("... ") for line in lines)
+
+
+def test_merge_works_refuses_when_a_loser_holds_alternative_titles_and_writes_no_report(monkeypatch, capsys, tmp_path):
+    """GH #373: until slice 3 moves them, the dry run refuses, naming the work and its titles, before any report is
+    written for the owner to approve."""
+    _patch_db(monkeypatch)
+    monkeypatch.setattr(
+        clean_catalog.dedup_backfill,
+        "plan_works_merge",
+        lambda session: clean_catalog.dedup_backfill.WorksMergeClusters(),
+    )
+
+    def refuse(_session, _compositions):
+        raise clean_catalog.dedup_backfill.LoserHoldsAlternativeTitlesError("REFUSING the works merge: work w ('X')")
+
+    monkeypatch.setattr(clean_catalog.dedup_backfill, "refuse_if_losers_hold_alternative_titles", refuse)
+    monkeypatch.chdir(tmp_path)
+    assert clean_catalog.main(["--merge-works"]) == 1
+    assert "REFUSING the works merge: work w ('X')" in capsys.readouterr().out
+    assert not (tmp_path / "data" / "reports").exists() or not list((tmp_path / "data" / "reports").iterdir())

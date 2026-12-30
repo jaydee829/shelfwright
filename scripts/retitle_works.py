@@ -1,4 +1,5 @@
-"""Operator CLI: store titles without the series that the books' series links carry (GH #300, ADR-129).
+"""Operator CLI: store titles without the series that the books' series links carry (GH #300, ADR-129), and give a
+book an alternative title it is found under as well (`also` lines of the corrections file, GH #373, ADR-136).
 
 Dry run (changes nothing; writes the report and, beside it, the same as a table to read):
 
