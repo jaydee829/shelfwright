@@ -14,7 +14,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import time
-from datetime import date
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from pathlib import Path
 from uuid import UUID
@@ -40,6 +40,9 @@ _REPO = Path(__file__).resolve().parents[2]
 _spec = importlib.util.spec_from_file_location("retitle_works_373", _REPO / "scripts" / "retitle_works.py")
 script = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(script)
+_clean_spec = importlib.util.spec_from_file_location("clean_catalog_373", _REPO / "scripts" / "clean_catalog.py")
+clean_catalog = importlib.util.module_from_spec(_clean_spec)
+_clean_spec.loader.exec_module(clean_catalog)
 
 SANDERSON = "Brandon Sanderson"
 PRE = "a3b4c5d6e7f8"  # the revision before the table of alternative titles
@@ -415,6 +418,71 @@ def test_two_reports_written_in_the_same_second_do_not_overwrite_each_other(mana
     assert (tmp_path / "report.json").read_bytes() == written
 
 
+# --- the works merge until slice 3 ----------------------------------------------------------------------------------
+
+
+def _merge_pair(manager) -> tuple[UUID, UUID]:
+    """Two copies of one book sharing an ISBN: an applyable works_same_isbn cluster; the older-enriched one survives."""
+    with manager.get_session() as session:
+        author = Author(name=SANDERSON)
+        survivor = Work(title="Mistborn", deep_enriched_at=datetime(2026, 6, 12, tzinfo=UTC))
+        loser = Work(title="Mistborn")
+        session.add_all([author, survivor, loser])
+        session.flush()
+        session.add_all(
+            [
+                WorkContributor(work_id=survivor.id, author_id=author.id, role="Author"),
+                WorkContributor(work_id=loser.id, author_id=author.id, role="Author"),
+                Edition(work_id=survivor.id, isbn_13="9780765311788", format="ebook"),
+                Edition(work_id=loser.id, isbn_13="9780765311788", format="audiobook"),
+            ]
+        )
+        session.flush()
+        return survivor.id, loser.id
+
+
+def _hold(manager, work_id: UUID, title: str = "The Final Empire") -> None:
+    """The row an applied owner's list leaves (state production can hold once the list is applied)."""
+    with manager.get_session() as session:
+        session.execute(
+            alternative_titles.insert_statement(
+                [alternative_titles.NewTitle(work_id, title, alternative_titles.title_key(title), "why", "c" * 64, "r")]
+            )
+        )
+
+
+def test_the_works_merge_refuses_a_loser_that_holds_an_alternative_title(
+    manager, tmp_path, monkeypatch, capsys, db_url
+):
+    """Its dry run and its apply refuse, naming the work and the title, and change nothing: before, the delete failed
+    on the foreign key with a raw IntegrityError."""
+    _survivor, loser = _merge_pair(manager)
+    monkeypatch.setattr(clean_catalog, "resolve_database_url", lambda: db_url)
+    monkeypatch.setattr(clean_catalog, "is_prod_url", lambda url: True)
+    monkeypatch.chdir(tmp_path)
+
+    # A report reviewed before the title was added ...
+    assert clean_catalog.main(["--merge-works"]) == 0
+    (report,) = (tmp_path / "data" / "reports").glob("works-merge-*.txt")
+    _hold(manager, loser)
+    before = _snapshot(manager)
+    capsys.readouterr()
+
+    # ... is refused at the apply,
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", str(report)]) == 1
+    out = capsys.readouterr().out
+    assert "REFUSING" in out and str(loser) in out and "'The Final Empire'" in out and "IntegrityError" not in out
+    assert _snapshot(manager) == before
+
+    # and a new dry run refuses too, writing no report to approve.
+    report.unlink()
+    assert clean_catalog.main(["--merge-works"]) == 1
+    out = capsys.readouterr().out
+    assert "REFUSING the works merge" in out and str(loser) in out
+    assert list((tmp_path / "data" / "reports").glob("works-merge-*.txt")) == []
+    assert _snapshot(manager) == before
+
+
 # --- before the migration (rule 11) -------------------------------------------------------------------------------
 
 
@@ -445,6 +513,19 @@ def test_the_lookup_answers_as_today_without_the_table(pre_migration, monkeypatc
     new_id, created = two_phase.enrich_fast("Warbreaker", SANDERSON, "ebook")
     assert created is True and new_id not in ids.values()
     assert "alternative_title_match" not in capsys.readouterr().out
+
+
+def test_the_works_merge_plans_and_applies_without_the_table(pre_migration, tmp_path, monkeypatch, capsys, db_url):
+    survivor, loser = _merge_pair(pre_migration)
+    monkeypatch.setattr(clean_catalog, "resolve_database_url", lambda: db_url)
+    monkeypatch.setattr(clean_catalog, "is_prod_url", lambda url: True)
+    monkeypatch.chdir(tmp_path)
+    assert clean_catalog.main(["--merge-works"]) == 0
+    (report,) = (tmp_path / "data" / "reports").glob("works-merge-*.txt")
+    assert clean_catalog.main(["--merge-works-apply", "--yes", "--report", str(report)]) == 0
+    assert "REFUSING" not in capsys.readouterr().out
+    with pre_migration.get_session() as session:
+        assert session.get(Work, loser) is None and session.get(Work, survivor) is not None
 
 
 def test_the_rename_tools_operations_dry_run_apply_and_undo_without_the_table(pre_migration, tmp_path, capsys):
