@@ -10656,3 +10656,28 @@ Numbering: ADR-136, 137 and 138 are held by open PRs #402, #412 and #421 when wr
 
 **Consequences:** the Claude route has a client that can be handed to `AnthropicLlm` with the key kept out of every
 error and log the tests search; the per-turn lifecycle and the mesh wiring build on it.
+
+**After the security review of #423 (2026-12-30).** No key leak through the error chain, logs or environment; mended:
+- **An allowlist, not a list of shut names.** ADK is given a facade (`GuardedAsyncAnthropic`, an uninitialised
+  `AsyncAnthropic`) whose attributes all raise except `OPEN_ATTRIBUTES`; the pinned client behind it keeps the SDK's
+  internal paths (`messages.create` calls the client's public `post`, so no list of shut names on one object could
+  work). Before, `files`, `skills`, `user_profiles`, `organization`, `post`, `get`, `put`, `patch`, `delete`,
+  `request` and `get_api_list` were open and raised raw SDK errors. A test enumerates every public attribute of
+  `AsyncAnthropic` at the installed version; `copy.copy`, `copy.deepcopy` and pickle raise.
+- **The wrapped error's attributes are exactly `kind`, `status`, `detail`**, asserted at the client and through ADK,
+  with a walk of everything an error reporter could reach (attributes, args, cause, context, traceback locals) that
+  finds no SDK or HTTP error and no request or response.
+- **Per-request `extra_headers`, `extra_query`, `extra_body`, `timeout` refused** before anything is sent; the check
+  after construction refuses a default query and allows the SDK's platform headers by exact name only.
+- **The helper's sync client** now refuses `ANTHROPIC_LOG`, honours `x-should-retry: false`, and shares the retry rule
+  (no retry of a spend limit or spent credit, now tested) and the failure words with the async client.
+- **Small:** the turn is checked again after the pause; an SDK timeout is `deadline`, a non-SDK error `internal`.
+
+**Residuals named by the review:**
+- A retry after a 5xx, or after a dropped connection once the request was sent, can be billed twice.
+- A `CancelledError` from outside is not wrapped; its traceback's frames hold httpx request objects whose `.headers`
+  hold the key (their repr hides them). The SDK's "Encountered Exception" DEBUG record carries the request.
+- `ClaudeCallError`'s own traceback frame holds `params` (the reader's words); its attributes hold none of them.
+- The helper's sync client has no whole-call deadline of its own: the SDK's timeout is per phase. `helpers.ask`
+  stops waiting at the request's time limit, and the turn closes the client when it ends (step 4), which ends a
+  request still out; until the turn ends, a dripping server can hold that thread.
