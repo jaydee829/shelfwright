@@ -25,7 +25,9 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   each mend of the wording opened new wrong readings). Whatever the wording that misreads a wish, a name that the
   search refuses is never what a good match must have; the wish's other names still count, and a wish that needed only
   a refused name asks nothing. "Non war books" with a space, still read as a wish for war, now leaves only the war book
-  out. The contradiction is still told (`cycle._settle`, `unsettled`), and a refusal the Librarian takes back (it
+  out. A name counts as refused only where it holds the whole refused phrase, as the rule that leaves books out reads
+  it (the third review: with "dark romance" refused, "a romance" had asked nothing), and a wish the guard empties says
+  our tags tell nothing of it, so the Critic's "not_asked" on it is not overruled. The contradiction is still told (`cycle._settle`, `unsettled`), and a refusal the Librarian takes back (it
   stops passing it after the note; `TurnState.begin` and `_settle` drop it as gone) is no refusal of the search, so
   the guard does not hold it.
 - **Second line: the wording.**

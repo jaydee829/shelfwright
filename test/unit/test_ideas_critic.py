@@ -16,8 +16,9 @@ from sqlalchemy.dialects import postgresql
 
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, read_answer
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
-from agentic_librarian.ideas import critic, phrases
+from agentic_librarian.ideas import critic, cycle, phrases
 from agentic_librarian.ideas.critic import REASONS, CriticRequest, Judged, Taste, Verdicts, judge
+from agentic_librarian.ideas.names import CatalogNames
 from agentic_librarian.ideas.reply import ForIdea, Pick, shown
 from agentic_librarian.ideas.search import FoundBook
 from agentic_librarian.pitches import service as pitches
@@ -575,3 +576,18 @@ def test_not_for_me_is_read_for_one_reader_by_named_columns_newest_first() -> No
     assert "suggestions.status = " in text and "NOT (EXISTS" in text
     assert text.count("ORDER BY suggestions.suggested_at DESC, suggestions.id DESC") == 1 and "LIMIT" in text
     assert reader in statement.params.values() and 10 in statement.params.values()
+
+
+def test_a_not_asked_for_a_wish_the_refusal_emptied_is_not_overruled() -> None:
+    """Third review of PR #388: "war books" beside "non-war fantasy" asks nothing of a book, and was still said to be
+    told in full by our tags, so a right "not_asked" of the Critic was overruled. The wishes are read as the Critic's
+    step reads them (`cycle._two_lists`): alone, so here a name held beside another wish is what empties this one."""
+    catalog = CatalogNames({}, {}, {"War": 9, "Fantasy": 9, "Thriller": 9}, {}, 27)
+    wishes = ["war books", "non-war fantasy"]
+    reading = phrases.read_request(wishes, [], catalog.dictionary)
+    tags_tell = {entry.said for entry in reading.to_check if cycle._tags_tell(entry, catalog)}
+    picks = [_pick("Vault"), _pick("Other")]
+
+    came = _judge(picks, _says("B1", "not_asked", "A1"), _says("B2"), asked_for=wishes, tags_tell=tags_tell)
+
+    assert "war books" not in tags_tell and came == {"Vault": "not_asked", "Other": 0}

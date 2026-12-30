@@ -12,6 +12,7 @@ import pytest
 from agentic_librarian.ideas.phrases import (
     Dictionary,
     Tags,
+    ToCheck,
     fold,
     idea_is_refused,
     own_names_show_what_is_refused,
@@ -1157,3 +1158,56 @@ def test_a_story_element_held_beside_a_wish_is_among_those_the_search_reads() ->
     reading = read_request(["a non-heist mystery"], (), NAMES)
 
     assert _id(1) in reading.tropes() and reading.has_what_is_refused(_book("Mystery", tropes=(1,)))
+
+
+# --- the third review of PR #388: the guard counts only a name that holds the whole refusal -------------------------------
+
+GUARD_NAMES = Dictionary({**GENRES, "Military Science Fiction": 4}, MOODS, TROPES, books=1186)
+
+
+@pytest.mark.parametrize(
+    ("wish", "avoid", "known", "not_known", "refused_book"),
+    [
+        ("a romance", "dark romance", _book("Romance"), _book("Fantasy"), _book("Dark Romance")),
+        ("a fantasy", "epic fantasy", _book("Fantasy"), _book("Thriller"), _book("Epic Fantasy")),
+        ("science fiction", "military science fiction", _book("Science Fiction"), _book("Fantasy"), None),
+        ("a humorous fantasy", "fantasy romance", _book("Humor", "Fantasy"), _book("Humor"), _book("Fantasy Romance")),
+        ("a dark fantasy", "dark romance", _book("Fantasy", moods=("Dark",)), _book("Fantasy"), _book("Dark Romance")),
+    ],
+)
+def test_a_part_of_a_refused_phrase_is_still_what_a_wish_asks_for(wish, avoid, known, not_known, refused_book) -> None:
+    """Third review of PR #388: with "dark romance" refused, the guard took "Romance" and "Dark" out of every wish, and
+    "a romance" asked nothing of a book. A book is left out only for the whole refused phrase; the guard reads it so."""
+    reading = read_request([wish], [avoid], GUARD_NAMES)
+
+    assert reading.not_known_of(known) == () and not reading.has_what_is_refused(known)
+    assert reading.not_known_of(not_known) == (wish,)
+    assert reading.to_check[0] == ToCheck(wish, False, "all")
+    if refused_book is not None:
+        assert reading.has_what_is_refused(refused_book)
+    else:
+        assert reading.has_what_is_refused(_book("Military Science Fiction"))
+
+
+@pytest.mark.parametrize("misread", ["war books", "non war books"])
+def test_a_one_word_refusal_still_empties_the_wish_that_needs_only_it(misread) -> None:
+    reading = read_request([misread], ["war"], NAMES)
+
+    assert reading.not_known_of(_book("Fantasy")) == () and reading.has_what_is_refused(_book("War"))
+
+
+def test_a_wish_the_guard_empties_says_our_tags_tell_nothing_of_it() -> None:
+    """Left at "all", the Critic's step took the emptied wish as shown by our tags and overruled a right "not_asked"."""
+    reading = read_request(["war books"], ["war"], NAMES)
+
+    assert reading.to_check == (ToCheck("war books", False, "nothing"), ToCheck("war", True, "all"))
+
+
+def test_a_name_held_beside_one_wish_is_taken_out_of_another() -> None:
+    """The third review's mutation M9 (the guard ignores held names) survived every test."""
+    reading = read_request(["a non-romance fantasy", "a romance or a mystery"], (), NAMES)
+
+    assert reading.not_known_of(_book("Fantasy", "Mystery")) == ()
+    assert reading.not_known_of(_book("Fantasy", "Romance")) == ("a romance or a mystery",)
+    assert reading.has_what_is_refused(_book("Fantasy", "Romance"))
+    assert reading.to_check[1] == ToCheck("a romance or a mystery", False, "all")

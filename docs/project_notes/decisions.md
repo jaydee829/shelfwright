@@ -8835,7 +8835,9 @@ the number lifts it too, ADR-128.)
 - **A refusal wins over a wish for the same name (2026-12-29, #360, PR #388).** In that look the Analyst wrote "non-war
   books" among the wishes while war was refused, the wish was read as needing war, and no book of ours could be a good
   match (0, 0, 0). `phrases._without_refused_names`: a name that the search refuses is never what a good match must
-  have; the wish's other names still count. The contradiction is still told in `unsettled`, and a refusal that the
+  have; the wish's other names still count. Only a name that holds the whole refused phrase counts as refused ("dark
+  romance" refused leaves "a romance" asking for Romance), and a wish the guard empties is said to be unknown to our
+  tags (`names_say` "nothing"). The contradiction is still told in `unsettled`, and a refusal that the
   Librarian takes back after the note is gone from `avoid` before the search reads it. The readings of "non-" and
   "away from" are the second line (bugs.md, same date).
 - **Off, nothing changes:** the declarations, prompt hashes and golden turns of every agent are the pinned ones.

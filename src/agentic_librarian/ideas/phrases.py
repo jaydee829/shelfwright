@@ -256,7 +256,8 @@ class ToCheck(NamedTuple):
 class _Entry:
     """An entry, read. A book has what it wishes for, or refuses, when it has ``any_of`` what names can say of it.
     ``notes`` holds, for each thing in the entry, whether names can say it. ``unread`` is whether they could say the
-    wish that stands beside a refusal, which is not read."""
+    wish that stands beside a refusal, which is not read. ``emptied``: every name the wish needed is refused
+    (`_without_refused_names`), so it asks nothing of a book and our tags tell nothing of it."""
 
     said: str
     refused: bool
@@ -266,6 +267,7 @@ class _Entry:
     true_story: bool | None = None
     unread: bool = False
     held: list[_Said] = field(default_factory=list)
+    emptied: bool = False
 
     def in_(self, tags: Tags) -> bool:
         return any(said.in_(tags) for said in self.any_of)
@@ -321,7 +323,7 @@ class _Entry:
     def to_check(self) -> ToCheck:
         notes = [*self.notes, *([True] if self.true_story is not None else [])]
         notes += [True, False] if self.standalone else []  # a book can be in a series nobody has linked it to
-        said = "nothing" if not any(notes) else "all" if all(notes) else "part"
+        said = "nothing" if self.emptied or not any(notes) else "all" if all(notes) else "part"
         return ToCheck(self.said, self.refused or bool(self.held), said)
 
 
@@ -417,15 +419,24 @@ def read_request(asked_for: Sequence[str], avoid: Sequence[str], dictionary: Dic
 
 def _without_refused_names(entries: Sequence[_Entry]) -> None:
     """The refusal wins: a name that any entry refuses is never what a wish needs a book to have, and the wish's other
-    names still count. A wish that needed a refused name and nothing else asks nothing of a book.
+    names still count. A wish that needed a refused name and nothing else asks nothing of a book, and our tags are said
+    to tell nothing of it. A name counts as refused only where it holds the whole refused phrase.
 
     Whatever the wording that misreads a wish, a good match cannot need what is refused: in the first look of the
     Critic's step "non-war books" was read as a wish for war while war was refused, and no book of ours could be a good
     match for any idea (GH #360). The contradiction is still told to the Librarian (`cycle._settle`, ``unsettled``),
     which has the last word; a refusal it takes back is no refusal here.
     """
-    refused = {name for entry in entries if entry.refused for said in entry.any_of for name in said.by}
-    refused |= {name for entry in entries for said in entry.held for name in said.by}
+    # As `has_what_is_refused` reads a refusal: with "dark romance" refused, "a romance" still asks for Romance.
+    refused = {
+        name
+        for entry in entries
+        if entry.refused
+        for said in entry.any_of
+        for name, w in said.by.items()
+        if said.needed <= w
+    }
+    refused |= {name for entry in entries for said in entry.held for name, w in said.by.items() if said.needed <= w}
     if not refused:
         return
     for entry in entries:
@@ -437,6 +448,7 @@ def _without_refused_names(entries: Sequence[_Entry]) -> None:
             needed = said.needed & _union(by.values())
             if needed:
                 kept.append(_Said(needed, {name: words & needed for name, words in by.items() if words & needed}))
+        entry.emptied = not kept
         entry.any_of = kept
 
 

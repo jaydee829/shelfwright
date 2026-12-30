@@ -475,3 +475,58 @@ def test_the_other_names_of_a_wish_still_count_beside_a_refused_one(request_book
     outcome = request_books(asked_for=["murder mystery or romance"], avoid=["romance"])
 
     assert outcome.offered == {"Murder Mystery"} and outcome.left_out >= ROMANCES
+
+
+@pytest.mark.parametrize(
+    ("asked", "avoid", "shelf", "moods", "offered", "left_out"),
+    [
+        (
+            "a romance",
+            "dark romance",
+            {"Romance": ("Romance",), "Dark Romance": ("Dark Romance",), "Thriller": ("Thriller",)},
+            {},
+            {"Romance"},
+            {"Dark Romance"},
+        ),
+        (
+            "a fantasy",
+            "epic fantasy",
+            {"Fantasy": ("Fantasy",), "Epic Fantasy": ("Epic Fantasy",), "Thriller": ("Thriller",)},
+            {},
+            {"Fantasy"},
+            {"Epic Fantasy"},
+        ),
+        (
+            "science fiction",
+            "military science fiction",
+            {"Space Story": ("Science Fiction",), "Soldiers": ("Military Science Fiction",), "Fantasy": ("Fantasy",)},
+            {},
+            {"Space Story"},
+            {"Soldiers"},
+        ),
+        (
+            "a humorous fantasy",
+            "fantasy romance",
+            {"Funny Fantasy": ("Fantasy", "Humor"), "Comedy": ("Humor",), "Fae Love": ("Fantasy Romance",)},
+            {},
+            {"Funny Fantasy"},
+            {"Fae Love"},
+        ),
+        (
+            "a dark fantasy",
+            "dark romance",
+            {"Dark Fantasy": ("Fantasy",), "Fantasy": ("Fantasy",), "Dark Romance": ("Dark Romance",)},
+            {"Dark Fantasy": ("Dark",)},
+            {"Dark Fantasy"},
+            {"Dark Romance"},
+        ),
+    ],
+)
+def test_a_part_of_a_refused_phrase_still_counts_in_a_wish(
+    request_books, asked, avoid, shelf, moods, offered, left_out
+):
+    """Third review of PR #388: with "dark romance" refused, "a romance" asked nothing of a book and every book was a
+    good match. Only a name that holds the whole refused phrase is taken out of a wish."""
+    outcome = request_books(shelf, moods=moods, asked_for=[asked], avoid=[avoid])
+
+    assert outcome.offered == offered and outcome.left_out == left_out
