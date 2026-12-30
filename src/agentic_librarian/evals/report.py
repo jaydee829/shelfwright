@@ -41,7 +41,8 @@ from agentic_librarian.evals.ideas_report import ideas_markdown
 from agentic_librarian.evals.labels import Agreement, agreement_by_name
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import applies_to_case
-from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
+from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, KindCounts, cost_and_speed, wanted_kind_counts
+from agentic_librarian.evals.timing import ReplyTimes, reply_time_lines, reply_times
 from agentic_librarian.evals.verdicts import (
     FEEDBACK_PREFIX,
     RETIRED,
@@ -245,6 +246,10 @@ class RunSummary:
         searches: The section on what the searches for books did (``ideas_report``), as lines; empty
             for a run without ``CHAT_IDEAS``.
         behind_tools: Model calls that code made behind a tool: how many, and their dollars.
+        wanted_kind: The picks of the steps that state a wanted kind, by what could be said of them
+            (``scorers.wanted_kind_counts``), over every repeat: how many could not be judged.
+        reply_times: Seconds per reply: mean, median, slowest, each run's first turn apart, and the
+            pauses no span covers (``timing.reply_times``); None for summaries built without records.
     """
 
     run_ids: tuple[str, ...]
@@ -272,6 +277,8 @@ class RunSummary:
     judge_coverage: dict[str, tuple[int, int]] = field(default_factory=dict)
     searches: tuple[str, ...] = ()
     behind_tools: tuple[int, float] = (0, 0.0)
+    wanted_kind: KindCounts = field(default_factory=KindCounts)
+    reply_times: ReplyTimes | None = None
 
     @property
     def too_many_errors(self) -> bool:
@@ -676,6 +683,10 @@ def summarise_repeats(
         judge_coverage=judge_coverage(r for repeat in cases for r in repeat),
         searches=tuple(ideas_markdown(records, {r.case.id: r.case for repeat in cases for r in repeat})),
         behind_tools=_behind_tools(records, prices),
+        wanted_kind=_wanted_kind([r for repeat in cases for r in repeat]),
+        reply_times=reply_times(
+            (repeat.run_id, [r.record for r in repeat.cases if r.record is not None]) for repeat in repeats
+        ),
     )
 
 
@@ -937,6 +948,47 @@ def _parameter_rows(params: Sequence[Mapping[str, str]]) -> list[str]:
     return rows
 
 
+def _wanted_kind(results: Iterable[CaseResult]) -> KindCounts:
+    """``wanted_kind_counts`` added up over the cases that state a kind; a record the case cannot read is skipped,
+    as its scorers report it as a scorer error."""
+    total = KindCounts()
+    for result in results:
+        states = any(
+            s.expect is not None and s.expect.picks is not None and s.expect.picks.must_have_genres
+            for s in result.case.steps
+        )
+        if result.record is None or not states:
+            continue
+        try:
+            total += wanted_kind_counts(result.record, result.case)
+        except EvalInputError:
+            continue
+    return total
+
+
+def wanted_kind_lines(counts: KindCounts, side: str | None = None) -> list[str]:
+    """Under the scorer table: how many picks of the steps that state a wanted kind could not be judged.
+
+    ``wanted_kind_in_picks`` and ``wanted_kind_share`` leave such picks out, so a set-up whose books
+    nobody can judge would read as well as one whose books are of the kind; this line shows them.
+    Nothing when no step stated a kind. ``side`` names a comparison's side.
+    """
+    if not counts.asked:
+        return []
+    return [
+        "",
+        f"Picks of the steps that state a wanted kind{f', the {side} side' if side else ''}: {counts.picks} picks, {counts.wanted} of the kind, {counts.other}"
+        f" not, {counts.not_checkable} could not be judged ({counts.no_genre} with no genre, {counts.shelf_labels_only}"
+        " with shelf labels alone such as 'Fiction'). `wanted_kind_in_picks` and `wanted_kind_share` leave those out;"
+        " a pick that could not be judged is not counted as right."
+        + (
+            f" Steps not counted (errored, not applicable or never run): {counts.skipped_steps}."
+            if counts.skipped_steps
+            else ""
+        ),
+    ]
+
+
 def to_markdown(summary: RunSummary) -> str:
     """Write a summary as markdown: what was measured first, then the results.
 
@@ -996,6 +1048,7 @@ def to_markdown(summary: RunSummary) -> str:
         "",
     ]
     lines += _scorer_table(summary.scorers)
+    lines += wanted_kind_lines(summary.wanted_kind)
     lines += _agreement_lines(summary)
     for tag, tallies in summary.by_tag.items():
         lines += ["", f"## Tag: {tag}", ""]
@@ -1023,6 +1076,8 @@ def to_markdown(summary: RunSummary) -> str:
                 f" the total as recorded by ADK (reported by the API, or filled in by ADK as input plus output"
                 f" when the API omits it): {total}"
             )
+    if summary.reply_times is not None:
+        lines += reply_time_lines(summary.reply_times)
     if summary.steps_calls_not_traced or summary.steps_failed_before_model_call:
         lines += [
             "",

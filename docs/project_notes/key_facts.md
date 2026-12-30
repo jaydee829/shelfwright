@@ -820,6 +820,9 @@ password, an address or a real reader's data:
 - `EVAL_READER_A_EMAIL` / `EVAL_READER_B_EMAIL`: the two consenting readers' prod emails (`readers copy`).
 - `EVAL_ADMIN_URL`: the local Postgres maintenance database. When unset it is built from
   `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_HOST` / `POSTGRES_PORT` on the `postgres` database.
+  An unset `POSTGRES_HOST` is `127.0.0.1` for the eval (the app's default stays `localhost`): on a host that tries
+  IPv6 first, `localhost` cost about 2 s for every new eval connection (GH #347). A `POSTGRES_HOST=localhost` that is
+  set, in the shell or `.env`, still pays it: set `127.0.0.1` there.
 - `MLFLOW_TRACKING_URI`: the local MLflow store (`run`, `report`, `judge`, `label`, `agreement`,
   `compare`).
 - `JUDGE_REAL_READERS`: `send` or `none`. It overrides `real_readers` in
@@ -1648,7 +1651,9 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   - the mark for `books_fit_their_idea`: **recommended** as before, better than the base and 30% or more;
   - **the time mark**: the design's "average turn under 14 s" is already missed without the Critic (the first look's reply
     took 18 s on average; the Critic adds 1.4 s for a usual set, 3.0 s at most in its trials). **Recommended:** the median
-    turn of `seconds_per_step` at most 22 s, and no turn over 60;
+    turn of `seconds_per_step` at most 22 s, and no turn over 60. Both are on `compare`'s line of the marks ("median
+    time", "slowest reply"); each side's report has the section "Time per reply" with each run's first turn apart and
+    the pauses over 2 s no span covers (GH #347). Read a slow mean there before calling it a fault;
   - the ten pairs: six of ten for the new side, as the design has it (with no preference at all, six or more happen in 38
     of 100 tries: read the pairs, not only the count).
   None of the Critic's counts is a mark: more books left out is not better or worse.

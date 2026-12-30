@@ -1082,3 +1082,66 @@ def test_a_fully_judged_rubric_says_every_applicable_trace_has_a_verdict() -> No
     markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
 
     assert "- judge.fits: 0 of 1 applicable case traces have no counting verdict" in markdown
+
+
+# --- GH #347: picks that cannot be judged for the wanted kind, and reply times ----------------
+
+
+def _kind_case(case_id: str, reader: str = "thriller_no_romance") -> Case:
+    return Case.model_validate(
+        {
+            "id": case_id,
+            "reader": reader,
+            "steps": [
+                {"say": "A mystery?", "expect": {"move": "recommend", "picks": {"must_have_genres": ["myster"]}}}
+            ],
+        }
+    )
+
+
+def test_the_report_shows_how_many_picks_could_not_be_judged_for_the_wanted_kind() -> None:
+    kind = _kind_case("mystery")
+    picks = (
+        replace(_pick("w1", "An Unwanted Guest"), genres=("Mystery",)),
+        replace(_pick("w2", "The Dark"), genres=("Fiction",)),
+        replace(_pick("w3", "Poison"), genres=()),
+        replace(_pick("w4", "Endurance"), genres=("Nonfiction",)),
+    )
+    plain = _case("plain")
+    summary = summarise_repeats(
+        [_repeat("run-1", [_result(kind, {}, record=_record(kind, picks)), _result(plain, {})])], PRICES
+    )
+
+    counts = summary.wanted_kind
+    assert (counts.picks, counts.wanted, counts.other, counts.no_genre, counts.shelf_labels_only) == (4, 1, 1, 1, 1)
+    markdown = to_markdown(summary)
+    line = next(
+        line for line in markdown.splitlines() if line.startswith("Picks of the steps that state a wanted kind")
+    )
+    assert "4 picks" in line and "1 of the kind" in line and "1 not" in line
+    assert "2 could not be judged (1 with no genre, 1 with shelf labels alone such as 'Fiction')" in line
+    assert "not counted as right" in line
+
+
+def test_no_wanted_kind_line_when_no_step_states_a_kind() -> None:
+    assert "Picks of the steps that state a wanted kind" not in to_markdown(summarise_repeats(_two_repeats(), PRICES))
+
+
+def test_the_report_gives_the_median_and_slowest_reply_and_each_runs_first_turn_apart() -> None:
+    cases = [_case(f"t{i}") for i in range(3)]
+    records = [
+        replace(_record(c, seconds=s), steps=(replace(_record(c, seconds=s).steps[0], started_ns=start),))
+        for c, s, start in zip(cases, (20.0, 10.0, 12.0), (0, 30 * 10**9, 50 * 10**9), strict=True)
+    ]
+    summary = summarise_repeats(
+        [_repeat("run-1", [_result(c, {}, record=r) for c, r in zip(cases, records, strict=True)])], PRICES
+    )
+
+    times = summary.reply_times
+    assert (times.every.mean, times.every.median, times.every.slowest) == (pytest.approx(14.0), 12.0, 20.0)
+    assert (times.first.count, times.rest.median) == (1, 11.0)
+    assert summary.measures["seconds_per_step"] == pytest.approx(14.0)
+    markdown = to_markdown(summary)
+    assert "## Time per reply (message steps)" in markdown
+    assert "| All message steps | 3 | 14.0 | 12.0 | 20.0 |" in markdown
+    assert "| Each run's first turn | 1 | 20.0 | 20.0 | 20.0 |" in markdown

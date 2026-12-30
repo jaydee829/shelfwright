@@ -7717,6 +7717,22 @@ rows as shipped; a unit test holds the first two):
   recorded traces of that made-up reader. The replays and the simulation were done again after an
   independent review of the PR found that the first ones left searches out. CI only: the preflight's
   statements (`test_reader_profile_db.py`). Not executed anywhere: any run with genre search on.
+- **Amended 2026-12-30 (GH #347): a genre list of shelf labels alone cannot tell the kind.**
+  `of_wanted_kind`, which both checks of this ADR read, judged a book with any genre at all, so a new
+  book whose source (Google Books' categories) said only "Fiction" was "not of the kind": two plain
+  mysteries failed the mystery request in the look of 29 Dec. A non-empty list made only of
+  `scorers.SHELF_LABELS` ("Fiction", "General", "General Fiction", "Fiction, General", "Classics",
+  compared without case, "&", punctuation and spacing) that the step's own fragments do not name now
+  reads like an empty list: not checkable. Labels that name a kind or an audience still count,
+  "Nonfiction", "Biography & Autobiography", "Juvenile Fiction", "Young Adult" among them, and so do
+  "Literary" and "Literary Fiction" (they say literary rather than genre fiction; the judge's rubric
+  treats "Literary" as contradicting nothing, the scorer does not). A verdict can move only from fail
+  to not checkable, a share only by leaving such picks out of its count; a table test pins it. In the
+  recorded runs read (ten, 137 picks of made-up readers) exactly three picks moved, all "Fiction"
+  alone. **Residual:** a pick that cannot be judged is never counted as right, but a side whose books
+  cannot be judged gets a share over fewer books; so the run report and each side of `compare` now
+  say how many picks of the wanted-kind steps could not be judged, by why. `constraints_in_picks`
+  still reads a "Fiction"-only book as free of a refused genre (unchanged).
 
 ### ADR-114: When a search names genres, at least half of the list comes from them if there are enough such books; a list short of that gives its last places to the best of the other wanted books (2026-12-27)
 
@@ -10182,6 +10198,28 @@ show ("nothing dark or sad").
   both switches on through the eval's recorder, a whole search with the fake Google API and the app's metering, and
   28 deliberate faults, 27 caught at once and the 28th (a source without `asked` counted as asked) after a test was added. CI only: the full suite and `db_integration`. No model, embedding, web, book source or judge call was
   made.
+- **Amended 2026-12-30 (GH #347): the time of a reply.** The look of 29 Dec showed a 9-second silent stall
+  after the Librarian's last model call, a 6.8-second one after a search in an earlier run, and a cold first
+  turn (on this host every new eval connection waited about 2 s: `localhost` is tried over IPv6 first and
+  refused). `seconds_per_step` is a mean, which one stall moves. Now:
+  - The run report has a section "Time per reply": mean (as `seconds_per_step`), median and slowest of all
+    message steps, of each run's first turn (with any turn that started before it ended) and of the other
+    turns. The first turn is shown apart and kept in the first row, so earlier reports stay comparable.
+  - `compare`'s line of the owner's marks gives the slowest reply beside the median ("no turn over 60 s"),
+    and says that the `seconds_per_step` row is a mean; the time mark reads on the median it already gave.
+  - The same section lists every pause over 2 s between a tool's end and the agent's next model call, and
+    between an agent's last model call and the end of its run, and gives the after-model work per model
+    call (median, longest, how many over 1 s). From new timings on the records: model calls carry their span
+    times and when the eval's own after-model callback began (ADK runs the app's plugins, usage metering
+    among them, before it), and steps carry their start and the agents' runs. Records stored before have
+    none and say "not recorded".
+  - The eval's `POSTGRES_HOST` defaults to `127.0.0.1` (the app's stays `localhost`); every eval connection,
+    the run database's included, comes from that URL unless `EVAL_ADMIN_URL` is set.
+  **Residual:** what a pause was spent on is not visible from the eval: no span of the app covers it. The
+  after-model figure is everything between the model span's end and our callback, the usage row's write
+  (`agents/metering.py`, `asyncio.to_thread(record_llm_call)`) and ADK's own steps alike. To name the cause
+  the app would need a span or a timed log line around `UsageMeteringPlugin.after_model_callback` and the
+  usage write; that is app code and not changed here.
 
 ### ADR-134: Dagster is retired; the one-off CSV script runs the three steps itself, and the server keeps uvicorn's `standard` extra (2026-12-29)
 

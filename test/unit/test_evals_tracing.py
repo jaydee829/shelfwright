@@ -13,6 +13,7 @@ import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
+from dataclasses import replace
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from typing import Any
@@ -310,10 +311,14 @@ def test_model_facts_reach_the_records_through_mlflow(clean_tracing: str, tmp_pa
     ((tools, models),) = calls_from_trace(mlflow.get_trace(turn.trace_id))
 
     assert tools == []
-    assert models == [
+    untimed = [replace(m, started_ns=None, ended_ns=None, after_model_ns=None) for m in models]
+    assert untimed == [
         ModelCall("Explorer", "gemini", "gemini-a", 10, 1, 2),
         ModelCall("Explorer", "gemini", "gemini-b", 20, 1, None),
     ]
+    # GH #347: the after-model time survives the store and pairs with its call, after its span ended.
+    assert all(m.started_ns < m.ended_ns <= m.after_model_ns for m in models)
+    assert models[0].after_model_ns <= models[1].after_model_ns
 
 
 def test_a_second_experiment_is_refused_without_printing_the_tracking_uris_credentials(
@@ -392,3 +397,17 @@ def test_adk_sets_the_requests_previous_id_before_the_before_model_callbacks_run
     call = inspect.getsource(_model_call.call_llm_async)
     assert call.index("_handle_before_model_callback(") < call.index("generate_content_async(")
     assert "previous_interaction_id" in LlmRequest.model_fields
+
+
+def test_each_model_call_notes_when_the_evals_after_model_callback_began(monkeypatch: pytest.MonkeyPatch) -> None:
+    # GH #347: the app's after-model plugins run before this callback, so its start minus the model
+    # span's end is how long they held the call. A partial response notes nothing.
+    clock = iter([1_000, 2_000, 3_000])
+    monkeypatch.setattr(tracing.time, "time_ns", lambda: next(clock))
+    attributes = _record_on_one_span(
+        _response("gemini-x", None),
+        _response("gemini-x", None, partial=True),
+        _response("gemini-x", None),
+    )
+    assert attributes[tracing.AFTER_MODEL_NS_ATTRIBUTE] == (1_000, 3_000)
+    assert len(attributes[MODEL_VERSION_ATTRIBUTE]) == 2

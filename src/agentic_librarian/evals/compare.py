@@ -1088,11 +1088,18 @@ def _marks_line(c: Comparison) -> list[str]:
     slow = c.median_seconds
     if not before or after is None or slow[0] is None or slow[1] is None:
         return []
+    times = (c.base.reply_times, c.candidate.reply_times)
+    slowest = ""
+    if times[0] is not None and times[1] is not None and times[0].every and times[1].every:
+        slowest = f"; slowest reply {times[0].every.slowest:.1f} s to {times[1].every.slowest:.1f} s"
     return [
         "",
         f"Over all message steps: cost ${before:.4f} to ${after:.4f} a step ({after / before - 1:+.1%});"
-        f" median time {slow[0]:.1f} s to {slow[1]:.1f} s ({slow[1] - slow[0]:+.1f} s). Neither has an interval, and"
-        f" cost moves by itself: {COST_NOISE}. So go by the row's reading, not by the percentage.",
+        f" median time {slow[0]:.1f} s to {slow[1]:.1f} s ({slow[1] - slow[0]:+.1f} s){slowest}. Neither has an"
+        f" interval, and cost moves by itself: {COST_NOISE}. So go by the row's reading, not by the percentage."
+        " The `seconds_per_step` row is a mean, which one stalled reply can move; the median is the time mark's"
+        " figure (GH #347), and the time per reply in each side's report sets each run's first turn apart and lists"
+        " the pauses no span covers.",
     ]
 
 
@@ -1200,6 +1207,8 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         lines += [f"Warning: {w}" for w in c.judge_warnings]
     for name in c.dropped_judges:
         lines.append(f"- left out: {name} (see the warnings under What each side ran)")
+    for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
+        lines += report.wanted_kind_lines(summary.wanted_kind, label)
 
     lines += [
         "",

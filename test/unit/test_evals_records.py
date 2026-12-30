@@ -18,6 +18,7 @@ import pytest
 from mlflow.entities import Trace
 
 from agentic_librarian.evals.records import (
+    AgentRun,
     CaseRecord,
     HoldoutTruth,
     ModelCall,
@@ -26,11 +27,13 @@ from agentic_librarian.evals.records import (
     Refusal,
     StepRecord,
     ToolCall,
+    agent_runs_from_trace,
     called_before,
     calls_from_trace,
     refusals_from_calls,
 )
 from agentic_librarian.evals.tracing import (
+    AFTER_MODEL_NS_ATTRIBUTE,
     INTERACTION_ID_ATTRIBUTE,
     MODEL_VERSION_ATTRIBUTE,
     SEARCH_QUERIES_ATTRIBUTE,
@@ -801,3 +804,89 @@ def test_a_stored_record_from_before_previous_ids_and_totals_loads() -> None:
 
     assert (loaded.previous_interaction_id, loaded.total_tokens) == (None, None)
     assert ModelCall(**{**raw, "previous_interaction_id": "ix-0", "total_tokens": 3}).total_tokens == 3
+
+
+# --- GH #347: timings for the pauses no span covers --------------------------------------------
+
+
+def test_model_calls_carry_their_span_times_and_when_the_after_model_callback_began(trace_json: dict[str, Any]) -> None:
+    raw = {s["name"]: s for s in trace_json["data"]["spans"]}
+    analyst_calls = sorted(
+        (
+            s
+            for s in trace_json["data"]["spans"]
+            if s["name"].startswith("generate_content")
+            and json.loads(s["attributes"]["gen_ai.agent.name"]) == "Analyst"
+        ),
+        key=lambda s: s["start_time_unix_nano"],
+    )
+    ends = [int(s["end_time_unix_nano"]) for s in analyst_calls]
+    stamped = _stamp_analyst(
+        trace_json,
+        **{
+            MODEL_VERSION_ATTRIBUTE: ["v-1", "v-2"],
+            SEARCH_QUERIES_ATTRIBUTE: [-1, 2],
+            AFTER_MODEL_NS_ATTRIBUTE: [ends[0] + 50_000_000, ends[1] + 2_500_000_000],
+        },
+    )
+
+    ((_tools, models),) = calls_from_trace(stamped)
+
+    analyst = [m for m in models if m.agent == "Analyst"]
+    assert [m.ended_ns for m in analyst] == ends
+    assert [m.started_ns for m in analyst] == [int(s["start_time_unix_nano"]) for s in analyst_calls]
+    assert [(m.after_model_ns - m.ended_ns) / 1e9 for m in analyst] == [0.05, 2.5]
+    assert {m.after_model_ns for m in models if m.agent != "Analyst"} == {None}
+    assert raw  # the fixture holds the spans read above
+
+
+def test_agent_runs_end_after_their_last_model_call(mystery: Trace) -> None:
+    (runs,) = agent_runs_from_trace(mystery)
+
+    by_agent = {run.agent: run for run in runs}
+    assert set(by_agent) == {"Librarian", "Analyst", "Critic"}
+    librarian = by_agent["Librarian"]
+    # As recorded: the Librarian's last model call ended 62 ms before its run did.
+    assert (librarian.started_ns, librarian.ended_ns) == (1797341470333695100, 1797341484062136900)
+    assert librarian.last_model_ended_ns == 1797341484000106200
+    assert by_agent["Critic"].last_model_ended_ns == 1797341481453912700
+
+
+def test_records_stored_before_the_timings_existed_still_load() -> None:
+    data = _minimal_step_dict()
+    step = CaseRecord.from_dict({"case_id": "c", "reader": "r", "steps": [data]}).steps[0]
+    assert step.started_ns is None and step.agent_runs == ()
+    assert step.model_calls[0].started_ns is None and step.model_calls[0].after_model_ns is None
+    again = CaseRecord.from_dict(
+        CaseRecord(case_id="c", reader="r", steps=(replace(step, agent_runs=(AgentRun("L", 1, 3, 2),)),)).to_dict()
+    )
+    assert again.steps[0].agent_runs == (AgentRun("L", 1, 3, 2),)
+
+
+def _minimal_step_dict() -> dict[str, Any]:
+    empty = {f.name: [] for f in fields(ReaderState)}
+    return {
+        "index": 1,
+        "kind": "message",
+        "turn_id": "t",
+        "text": "hi",
+        "reply": "ok",
+        "tool_calls": [],
+        "model_calls": [
+            {
+                "agent": "Librarian",
+                "model": "m",
+                "model_version": None,
+                "input_tokens": 1,
+                "output_tokens": 1,
+                "search_queries": None,
+            }
+        ],
+        "picks": [],
+        "refusals": [],
+        "state_before": empty,
+        "state_after": empty,
+        "seconds": 1.0,
+        "error": None,
+        "applicable": True,
+    }

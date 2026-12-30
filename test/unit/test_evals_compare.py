@@ -1067,3 +1067,47 @@ def test_the_change_in_cost_and_the_median_time_are_printed_as_the_owners_marks_
     text = comparison_markdown(risen, None)
     assert "cost $0.0010 to $0.0011 a step (+9.8%); median time 2.0 s to 4.5 s (+2.5 s)" in text
     assert compare.COST_NOISE in text  # and why neither is a verdict
+    # GH #347: the slowest reply beside it ("no turn over 60 s"), so one stall shows without deciding the mark.
+    assert "slowest reply 2.0 s to 40.0 s" in comparison_markdown(outlier, None)
+    assert "the time per reply in each side's report" in comparison_markdown(outlier, None)
+
+
+def test_each_side_shows_how_many_picks_could_not_be_judged_for_the_wanted_kind() -> None:
+    """GH #347: a side whose new books carry only "Fiction" must not read as good as one whose books are judged."""
+    from agentic_librarian.evals.records import Pick
+
+    def kind_case(case_id: str) -> Case:
+        return Case.model_validate(
+            {
+                "id": case_id,
+                "reader": "cosy",
+                "steps": [
+                    {"say": "A mystery?", "expect": {"move": "recommend", "picks": {"must_have_genres": ["myster"]}}}
+                ],
+            }
+        )
+
+    def with_picks(case: Case, *genres: tuple[str, ...]) -> CaseRecord:
+        picks = tuple(
+            Pick(f"p{n}", f"w{n}", f"Book {n}", n, "shown", None, (), None, (), {}, g) for n, g in enumerate(genres)
+        )
+        record = _record(case)
+        return replace(record, steps=(replace(record.steps[0], picks=picks),))
+
+    cases = [kind_case(f"k{i}") for i in range(5)]
+    base = [_repeat("b-run-0", [_result(c, {}, f"b-{c.id}", record=with_picks(c, ("Mystery",))) for c in cases])]
+    candidate = [
+        _repeat(
+            "c-run-0", [_result(c, {}, f"c-{c.id}", record=with_picks(c, ("Mystery",), ("Fiction",))) for c in cases]
+        )
+    ]
+
+    text = comparison_markdown(_compare(base, candidate), None)
+
+    assert (
+        "Picks of the steps that state a wanted kind, the base side: 5 picks, 5 of the kind, 0 not, 0 could not" in text
+    )
+    assert (
+        "the candidate side: 10 picks, 5 of the kind, 0 not, 5 could not be judged (0 with no genre, 5 with shelf"
+        in text
+    )
