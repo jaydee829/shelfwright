@@ -263,7 +263,6 @@ def test_a_listed_site_or_any_of_its_subdomains_is_refused_however_it_is_spelled
     [
         "https://notgoodreads.com/list",
         "https://goodreads.com.example.org/list",  # the listed name as a label of somebody else's domain
-        "https://example.com/goodreads.com/list",
         "https://amazonia-books.example/list",
         "https://www.tor.com/2027/01/01/most-anticipated/",
     ],
@@ -378,26 +377,81 @@ def test_the_check_makes_no_name_lookup_and_no_connection(monkeypatch) -> None:
 # --- review of #412 ----------------------------------------------------------------------------------------------
 
 
+B = "https://blog.example/"
+
+
 @pytest.mark.parametrize(
     "url",
     [
-        "https://blog.example/x,https://www.goodreads.com/list/show/1",
-        "https://blog.example/x?u=https://amazon.com/dp/1",
-        "https://blog.example/x|https://www.goodreads.com/",
-        "https://blog.example/x'https://www.goodreads.com/",
-        "https://blog.example/xhttps://b.example/y",
-        "https://blog.example/go?to=HTTP://b.example/",
-        "https://blog.example/go?to=http%3A%2F%2Fb.example%2F",
-        "https://blog.example/go?to=https%3a%2f%2fb.example",
-        "https://blog.example/go?to=https%253A%252F%252Fb.example",
-        "https://blog.example/go?to=www.goodreads.com/list",
-        "https://blog.example/x#https://b.example/",
-        "https://web.archive.org/web/2027/https://blog.example/list",  # refused too: the safe direction
+        B + "x,https://www.goodreads.com/list/show/1",
+        B + "?u=https://amazon.com/dp/1",
+        B + "x|https://www.goodreads.com/",
+        B + "?u=//goodreads.com/list/show/1",
+        B + "x,goodreads.com/list/show/1",
+        B + "a,b,goodreads.com",
+        B + "?u=www%2egoodreads.com",
+        B + "?u=m.goodreads.com",
+        B + "?u=h%74tps%3A%2F%2Fwww.goodreads.com",
+        B + "?u=hTtP%3a//goodreads.com",
+        B + "?u=https%25253A%2F%2Fgoodreads.com",  # encoded three times
+        B + "?u=http&colon;//goodreads.com",
+        B + "?u=http&#58;//goodreads.com",
+        B + "?u=http%EF%BC%9A//goodreads.com",  # a full-width colon
+        B + "?u=goodreads%E3%80%82com",  # an ideographic full stop
+        B + "?u=%EF%BD%87oodreads.com",  # a full-width letter
+        B + "?u=ftp://goodreads.com",
+        B + "?u=HTTPS:goodreads.com",
+        B + "#https://goodreads.com",
+        B + "#goodreads.com/review/list/1",
+        "https://web.archive.org/web/2024/https://www.goodreads.com/list/show/1",  # an archive of a listed site
+        "https://web.archive.org/web/2024/https://www.amazon.co.uk/dp/1",
+        B + "go?to=https://youtu.be/abc",
+        # A private place or an address in any spelling after "//", "@" or at the start of a query value.
+        B + "?u=http://169.254.169.254/computeMetadata/v1/",
+        B + "?u=//169.254.169.254/",
+        B + "?u=%2F%2F127.0.0.1%2F",
+        B + "?u=//2130706433/",
+        B + "?u=//0x7f000001/",
+        B + "?u=//[::1]/",
+        B + "?u=//metadata.google.internal/",
+        B + "?u=//localhost/",
+        B + "?u=//metadata/computeMetadata/v1/",
+        B + "?u=127.0.0.1/admin",
+        B + "?u=user@10.0.0.1",
+        B + "?u=localhost",
+        B + "?u=%" + "25" * 7 + "2F",  # "/" encoded eight times: still changing after the rounds allowed
     ],
 )
-def test_a_second_address_inside_the_link_is_refused(url: str) -> None:
-    """Google's page reader may fetch any address in the text it is given, so a hidden one is never sent."""
+def test_an_address_inside_the_link_that_leads_to_a_refused_place_is_refused(url: str) -> None:
+    """Google's page reader may fetch any address in the text it is given, before our check of its record could
+    drop the answer: so a listed site or a private place is refused wherever in the link it hides."""
     assert _checked(url).refusal == "embedded_link", url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://web.archive.org/web/2024/https://blog.example/list",
+        B + "?utm_source=www.google.com",
+        "https://www.example.com/www.list",
+        B + "posts/www.",
+        B + "https-everywhere",
+        B + "why-http-matters",
+        B + "?ref=www.example",
+        "https://example.com/list?redirect=http%3A%2F%2Fexample.com",
+        "https://example.com/list?next=https%253A%252F%252Fexample.org%252Flist",  # encoded twice, unlisted
+        "https://en.wikipedia.org/wiki/WWW",
+        B + "amazon-best-sellers-2027",
+        B + "2027/most-anticipated/?page=2&sort=new",
+        B + "@someone/anticipated-books",  # a Medium-style author path
+        B + "the-best-of-goodreadscom-users",
+        B + "index.com.html",  # "x.com" inside another name
+        B + "?q=t.coffee",
+        B + "list#section-2",
+    ],
+)
+def test_an_address_inside_the_link_of_an_unlisted_public_site_is_allowed(url: str) -> None:
+    assert _checked(url).allowed, url
 
 
 @pytest.mark.parametrize(
@@ -506,3 +560,40 @@ def test_the_same_brands_under_their_other_names_are_refused(url: str) -> None:
 )
 def test_a_host_that_only_looks_like_a_listed_brand_is_not_refused(url: str) -> None:
     assert _checked(url).allowed, url
+
+
+@pytest.mark.parametrize(
+    ("message", "link"),
+    [
+        ("https://a.example/x_", "https://a.example/x_"),
+        ("https://a.example/~", "https://a.example/~"),
+        ("https://a.example/a*b*", "https://a.example/a*b*"),
+        ("_https://a.example/x_", "https://a.example/x"),
+        ("*https://a.example/x*", "https://a.example/x"),
+        ("**https://a.example/x**.", "https://a.example/x"),
+        ("~~https://a.example/x~~", "https://a.example/x"),
+        ("_https://a.example/x__", "https://a.example/x_"),  # one marker opened, one closes: the other is the link's
+    ],
+)
+def test_a_trailing_markdown_marker_is_trimmed_only_when_the_same_marker_opens_the_link(
+    message: str, link: str
+) -> None:
+    assert page.links_in(message) == [link]
+    assert check_link(link, [message]).url == link
+
+
+def test_two_different_pasted_links_never_become_one() -> None:
+    assert page.links_in("https://a.example/x_ and https://a.example/x") == [
+        "https://a.example/x_",
+        "https://a.example/x",
+    ]
+    assert check_link("https://a.example/x_", ["https://a.example/x"]).refusal == "not_pasted"
+
+
+@pytest.mark.parametrize("url", ["https://example.com/list.", "https://example.com/list)", "https://example.com/list,"])
+def test_an_address_still_carrying_prose_punctuation_is_refused_by_the_address_rule(url: str) -> None:
+    """What is sent is the link without it, as `check_link` gives it: an address with it never reaches a reader."""
+    from agentic_librarian.core.links import address_refusal
+
+    assert address_refusal(url) == "malformed"
+    assert address_refusal(url.rstrip(".),")) is None

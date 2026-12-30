@@ -50,7 +50,7 @@ WHY = {
     "port": "the address names a port other than its scheme's default",
     "pdf": "PDFs are left out for now",
     "refused_site": "the site is on the fixed list of refused sites (shops, social networks, video, Goodreads, StoryGraph)",
-    "embedded_link": "the address carries a second address inside it, which the provider might read instead",
+    "embedded_link": "the address carries inside it a listed site or a private place, which the provider might read instead",
     "not_pasted": "the address is not word for word in the reader's message",
 }
 
@@ -133,7 +133,9 @@ def _keeping_responses() -> Iterator[list[Any]]:
 
 def _report(responses: list[Any], *, show_metadata: bool) -> None:
     if not responses:
+        # The helper's thread runs on after the read gives up: a late answer is billed but never reaches this run.
         print("Tokens: no response came")
+        print("No response came in time: the call may still be billed; the provider's console has the count.")
         return
     for response in responses:
         usage = response.usage_metadata

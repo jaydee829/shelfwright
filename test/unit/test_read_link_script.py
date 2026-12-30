@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 import socket
 from pathlib import Path
 
@@ -18,7 +19,8 @@ from google.genai import types
 
 from agentic_librarian.agents import gemini_helper
 
-_SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "read_link.py"
+# READ_LINK_SCRIPT points at a changed copy of the script, for a mutation run; unset, the repository's own.
+_SCRIPT = Path(os.environ.get("READ_LINK_SCRIPT") or Path(__file__).resolve().parents[2] / "scripts" / "read_link.py")
 _spec = importlib.util.spec_from_file_location("read_link", _SCRIPT)
 script = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(script)
@@ -48,6 +50,19 @@ BOOKS = [
     {"title": "Salt and Lanterns", "author": "", "about": "Buy it at https://shop.example/salt now."},
     {"title": "Ferrow", "author": "Ida Brook", "about": ""},
 ]
+
+
+@pytest.fixture(autouse=True)
+def usage_logger_unset():
+    """Every test starts with the usage logger at NOTSET and leaves it as it found it, so that a level one run
+    leaks is seen by the next assertion and not hidden by an earlier test's leak."""
+    import logging
+
+    usage_logger = logging.getLogger("agentic_librarian.core.usage")
+    found = usage_logger.level
+    usage_logger.setLevel(logging.NOTSET)
+    yield usage_logger
+    usage_logger.setLevel(found)
 
 
 @pytest.fixture
@@ -267,14 +282,25 @@ def test_a_run_leaves_the_helpers_metering_as_it_found_it(google, capsys) -> Non
 
 
 @pytest.mark.parametrize("argv", [[URL], [URL, "--read"], [URL, "--read", "--yes"], ["ftp://example.com/"]])
-def test_a_run_leaves_the_usage_loggers_level_as_it_found_it(google, capsys, argv) -> None:
+def test_a_run_leaves_the_usage_loggers_level_as_it_found_it(google, capsys, usage_logger_unset, argv) -> None:
     """CI run 52699415572: a level left at ERROR silenced the usage warning that test_usage_recorder.py reads."""
     import logging
 
-    usage_logger = logging.getLogger("agentic_librarian.core.usage")
-    before = usage_logger.level
     google.replies.append(_body(BOOKS))
 
     script.main(argv)
 
-    assert usage_logger.level == before
+    assert usage_logger_unset.level == logging.NOTSET
+
+
+def test_a_read_with_no_response_in_time_says_it_may_still_be_billed(google, capsys, monkeypatch) -> None:
+    """The helper's thread runs on after the read gives up; a late answer is billed but never reaches us."""
+    from agentic_librarian.agents import helpers
+
+    monkeypatch.setattr(helpers, "_in_time", lambda run, request: (_ for _ in ()).throw(TimeoutError()))
+
+    status = script.main([URL, "--read", "--yes", "--seconds", "1"])
+
+    out = capsys.readouterr().out
+    assert status == 3 and "Not read (failed: TimeoutError)" in out
+    assert "No response came in time: the call may still be billed; the provider's console has the count." in out

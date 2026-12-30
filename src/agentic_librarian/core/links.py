@@ -8,20 +8,21 @@ address these rules refuse, whatever it builds.
 
 The rules (the design's section 3, then ours for the same reason): a scheme other than http or https; a user name or
 password; an IP address in any spelling; a port other than the scheme's default; more than 2,048 characters; a site
-on the fixed list; a second address inside the link (Google's page reader may fetch any address in the text it is
-given); a name that is never a public site; an address that two parsers could read two ways; a PDF path; and, given
+on the fixed list; an address inside the link that leads to a listed site or a private place (Google's page reader
+may fetch any address in the text it is given); a name that is never a public site; an address that two parsers could read two ways; a PDF path; and, given
 the reader's messages, a link that is not word for word in one of them.
 """
 
 from __future__ import annotations
 
+import html
 import ipaddress
 import re
 import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 
 MAX_LINK_CHARS = 2048
 
@@ -150,11 +151,26 @@ _NUMBER_LABEL = re.compile(r"^(?:[0-9]+|0x[0-9a-f]*)$")
 # judged by `trim_link`, which keeps one the link opened).
 _LINK_IN_TEXT = re.compile(r"https?://[^\s<>\"`。、，！？；：」』】〉》]+", re.IGNORECASE)
 # Prose punctuation, markdown emphasis and code marks, and their CJK and full-width forms.
-_PROSE_TAIL = ".,;:!?'\"…”’>*_`~\u3002\u3001\uff0c\uff0e\uff01\uff1f\uff1b\uff1a\u300d\u300f\u3011\u3009\u300b"
+_PROSE_TAIL = ".,;:!?'\"…”’>\u3002\u3001\uff0c\uff0e\uff01\uff1f\uff1b\uff1a\u300d\u300f\u3011\u3009\u300b"
 _CLOSERS = {")": "(", "]": "[", "\uff09": "\uff08", "\uff3d": "\uff3b"}
-# A second address after the link's own scheme and host: Google's page reader may fetch any address in its text.
-# Percent-encoded once or twice (`%3A`, `%253A`) counts too.
-_EMBEDDED = re.compile(r"https?(?::|%3a|%253a)|www\.", re.IGNORECASE)
+# Markdown's emphasis and code marks: trimmed from the end of a link only when the same mark opens it.
+_MARKERS = "*_~`"
+
+# An address inside the reader's link. Google's page reader may fetch any address in the text it is given, so what
+# follows the link's own host is decoded (percent-escapes to a fixed point, HTML character references), folded as a
+# host is (NFKC, the other dots, lower case), and searched for a listed site as a whole name, and for a private place
+# after "//", "@" or at the start of a query value. Any other public address inside is allowed: it could have been
+# pasted directly.
+_DECODE_ROUNDS = 5
+_NAME = r"[a-z0-9-]"
+_LISTED_INSIDE = re.compile(
+    rf"(?<!{_NAME})(?:{'|'.join(re.escape(site) for site in sorted(REFUSED_SITES, key=len, reverse=True))})"
+    rf"(?!{_NAME}|\.{_NAME})"
+)
+# A host after "//" (with or without a scheme before it), after "@", or at the start of a query value.
+_HOST_AFTER_SLASHES = re.compile(r"//\[?([^/?#&@\s\]]*)")
+_HOST_AFTER_AT_OR_VALUE = re.compile(r"(?:@|[?&;][^=&#/]*=)([^/?#&@\s:]*)")
+_OTHER_DOTS = str.maketrans({"\u3002": ".", "\uff61": "."})
 
 
 @dataclass(frozen=True)
@@ -190,7 +206,9 @@ def check_link(url: str, reader_texts: Iterable[str]) -> LinkCheck:
     Returns:
         The link to send and its domain, or the rule that refuses it.
     """
-    link = trim_link(url.strip())
+    stripped = url.strip()
+    opened = len(stripped) - len(stripped.lstrip(_MARKERS))
+    link = trim_link(stripped[opened:], opened_by=stripped[:opened])
     refusal, domain = _judge(link)
     if refusal is None and link not in {found for text in reader_texts for found in links_in(text)}:
         refusal = "not_pasted"
@@ -239,21 +257,77 @@ def _judge(link: str) -> tuple[Refusal | None, str]:
     if any(host == site or host.endswith("." + site) for site in REFUSED_SITES):
         return "refused_site", host
     # After the scheme, "://" and the authority: anything there is the path, the query or the fragment.
-    if _EMBEDDED.search(link[len(scheme) + 3 + len(parts.netloc) :]):
+    if _leads_elsewhere(link[len(scheme) + 3 + len(parts.netloc) :]):
         return "embedded_link", host
     return None, host
 
 
+def _leads_elsewhere(rest: str) -> bool:
+    """Whether the part of a link after its host holds a listed site, or a private place, by any spelling."""
+    text = rest
+    for _ in range(_DECODE_ROUNDS):
+        decoded = html.unescape(unquote(text))
+        if decoded == text:
+            break
+        text = decoded
+    else:
+        if html.unescape(unquote(text)) != text:
+            return True  # still changing: what it finally says cannot be told
+    folded = unicodedata.normalize("NFKC", text).translate(_OTHER_DOTS).lower()
+    if _LISTED_INSIDE.search(folded):
+        return True
+    after_slashes = (_private_host(found, strict=True) for found in _HOST_AFTER_SLASHES.findall(folded))
+    elsewhere = (_private_host(found, strict=False) for found in _HOST_AFTER_AT_OR_VALUE.findall(folded))
+    return any(after_slashes) or any(elsewhere)
+
+
+def _private_host(found: str, *, strict: bool) -> bool:
+    """Whether a host found inside a link is a place `check_link` refuses for the host itself.
+
+    After "//" (``strict``) it is a host for sure: an IP address in any spelling, or a name that is never public, a
+    single label included. After "@" or at the start of a query value it may be any word ("@someone", "page=2"), so
+    only a dotted or bracketed address or a never-public name with its own suffix counts there.
+    """
+    if _is_ip(found.split("%", 1)[0]):  # an IPv6 address, colons and all
+        return True
+    host = found.split(":", 1)[0].strip(".").rstrip("]")
+    if not host:
+        return False
+    if _is_ip(host):
+        return True
+    labels = host.split(".")
+    if strict:
+        return bool(_NUMBER_LABEL.match(labels[-1])) or len(labels) == 1 or labels[-1] in _NOT_PUBLIC_SUFFIXES
+    dotted_number = len(labels) > 1 and bool(_NUMBER_LABEL.match(labels[-1]))
+    return dotted_number or labels[-1] in _NOT_PUBLIC_SUFFIXES
+
+
 def links_in(text: str) -> list[str]:
     """The http and https links in a message, each without the prose punctuation after it."""
-    return [trim_link(found) for found in _LINK_IN_TEXT.findall(text or "")]
+    text = text or ""
+    found = []
+    for match in _LINK_IN_TEXT.finditer(text):
+        start = match.start()
+        opened = start
+        while opened > 0 and text[opened - 1] in _MARKERS:
+            opened -= 1
+        found.append(trim_link(match.group(), opened_by=text[opened:start]))
+    return found
 
 
-def trim_link(link: str) -> str:
-    """A link without the punctuation that ends the sentence around it; a closing bracket it opened stays."""
+def trim_link(link: str, opened_by: str = "") -> str:
+    """A link without the punctuation that ends the sentence around it.
+
+    A closing bracket the link opened stays. A markdown mark (`*`, `_`, `~`, a backtick) is trimmed only as often as
+    the same mark stands directly before the link (``opened_by``): `https://a.example/x_` is an address of its own.
+    """
+    marks = list(opened_by)
     while link:
         last = link[-1]
         if last in _PROSE_TAIL or (last in _CLOSERS and link.count(last) > link.count(_CLOSERS[last])):
+            link = link[:-1]
+        elif last in _MARKERS and last in marks:
+            marks.remove(last)
             link = link[:-1]
         else:
             break

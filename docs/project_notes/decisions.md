@@ -10396,17 +10396,29 @@ Numbering: ADR-136 is held by PR #402 when written.
   `ipaddress` (dotted, decimal, octal, hex, short forms, full-width digits, every bracketed IPv6 form) (`ip_address`);
   a single-label name or a last label of `localhost`, `local`, `internal`, `arpa`, `invalid`, `test`, `onion`
   (`not_public`); a port other than the scheme's default, as written (`port`); a path ending `.pdf` (`pdf`); a host
-  that is, or is a subdomain of, a name in `REFUSED_SITES` (`refused_site`); a second `http:` or `https:` (any case,
-  also percent-encoded once or twice: `%3A`, `%253A`) or `www.` anywhere after the link's own scheme and authority
-  (`embedded_link`, because Google's page reader may fetch any address in the text it is given, and would fetch it
-  before our check of its record could drop the answer); a link not word for word among the links of the reader's own
-  messages (`not_pasted`). Prose punctuation after a link is not part of it: `.,;:!?'"…`, closing quotes, `>`, the
-  markdown marks `* _ ` ~`, and the CJK and full-width full stops, commas, colons, exclamation and question marks
-  and closing quotes (which also end a link inside CJK text); a closing bracket the link opened, ASCII or full-width,
-  stays. Hosts are compared as IDNA 2003 ASCII (Python's `idna` codec: nameprep, case folded, full-width forms mapped,
+  that is, or is a subdomain of, a name in `REFUSED_SITES` (`refused_site`); an address inside the link that leads to
+  a refused place (`embedded_link`, below); a link not word for word among the links of the reader's own messages
+  (`not_pasted`). Prose punctuation after a link is not part of it: `.,;:!?'"…`, closing quotes, `>`, and the CJK and
+  full-width full stops, commas, colons, exclamation and question marks and closing quotes (which also end a link
+  inside CJK text); a closing bracket the link opened, ASCII or full-width, stays. A markdown mark (`*`, `_`, `~`, a
+  backtick) is trimmed from the end only as often as the same mark stands directly before the link (a wrapper such as
+  `**https://a.example/x**`); otherwise it is part of the address (`https://a.example/x_`), so two different pasted
+  links never become one. Hosts are compared as IDNA 2003 ASCII (Python's `idna` codec: nameprep, case folded, full-width forms mapped,
   punycode; not UTS46), lower case, one trailing dot dropped.
-  `embedded_link` also refuses legitimate redirect-style links (an archive link that carries the original address,
-  a tracker's `?u=https://...`). That is the safe direction: the reader can paste the address inside.
+- **`embedded_link`, the rule as it reads (second review of #412).** The only harm of an address inside the reader's
+  link is the provider fetching a refused place; any other public page could have been pasted directly. So: take
+  everything after the link's own host (path, query, fragment); percent-decode it and decode HTML character
+  references (`&colon;`, `&#58;`) together, round after round, to a fixed point, at most 5 rounds (still changing
+  after them: refused); fold it as a host is folded (NFKC, so full-width letters, dots and colons become ASCII; the
+  ideographic dots `。` and `｡` become `.`; lower case). Refuse when the result holds (a) the name of any listed site
+  as a whole name: not preceded by a letter, digit or hyphen, and not followed by one or by a dot and one (so
+  `//goodreads.com/x`, `,goodreads.com/x`, `www.goodreads.com`, `u=m.goodreads.com`, an archive link of a listed site
+  are refused, and `/amazon-best-sellers`, `index.com.html` pass); or (b) a private place: after `//` (with or
+  without a scheme) any host `check_link` would refuse for itself as an IP address in any spelling or a name never
+  public, a single label included; after `@` or at the start of a query value only a dotted or bracketed address
+  or a never-public name with its suffix (there "@someone" and "page=2" are words). A second `http(s)://` or `www.`
+  of an unlisted site is allowed: `https://web.archive.org/web/2024/https://blog.example/list`,
+  `?utm_source=www.google.com`, `https://www.example.com/www.list`.
 - **`REFUSED_SITES`**, matched by exact name or as a suffix after a dot, every name listed outright (no wildcard
   such as `amazon.*`, which would refuse other people's hosts):
   Goodreads (`goodreads.com`; no other name of it known) and StoryGraph (`thestorygraph.com`);
@@ -10444,14 +10456,19 @@ Numbering: ADR-136 is held by PR #402 when written.
   call.
 - **`read_page`** (`seconds=15`, `start_at=1`): the grounding model (so a read counts against the grounded budget),
   `page_reader.md` v1 (the page is data; no book from memory, a linked page or hidden text), the format
-  `PageBooks{books: [PageBook{title, author, about}], entries_on_page}`. Each field: NFKC, control and format
-  characters out, `clean_field`'s flattening, 200 characters, and every web address out: a scheme's address with
-  `//` (also `hxxp://`); `mailto:`, `javascript:`, `data:`, `tel:`, `file:` only in their own shapes (so
-  "JavaScript: The Good Parts", "Data: A Love Story", "File: Under Fire" stay titles); `www.` hosts; e-mail
-  addresses; a host with a path whose last label is letters (so "Vol.1/2: Part" stays). From the sentence alone
-  also a bare host under a listed top-level domain (`_HOST_TLDS`: common generic and country domains and the
-  reserved ones, not `js` or `shift`, so "Node.js in Action" and "Night.Shift" stay), and the ideographic dots are
-  read as dots first. Untitled entries dropped; at most 30; `entries_on_page` capped at 10,000
+  `PageBooks{books: [PageBook{title, author, about}], entries_on_page}`.
+- **The field cleaning, as it reads (second review of #412).** Each field is first cut to 4 times its limit (800
+  characters), before any pattern runs; then NFKC; control and format characters out; the ideographic dots read as
+  dots; split at whitespace, and in each word, without its surrounding brackets, quotes and closing punctuation,
+  only what is unambiguously an address is taken out, the same way in title, author and sentence: a scheme followed by
+  `://` (any scheme, `hxxp` too), `www.` followed by a host, `mailto:`, `tel:`, `javascript:`, `data:` and `file:` in
+  their own shapes, and an e-mail address. Then `clean_field`'s flattening and 200 characters. The work is linear:
+  each word is looked at a bounded number of times by `str.find` and anchored patterns with no repeat that can
+  backtrack over it (the first version's e-mail pattern was quadratic: 1.6 s on 16,000 characters, Codex's finding).
+  A bare name with a dot stays in every field ("The Dot.Com Bubble", "Amazon.com: Get Big Fast", "Night.Shift",
+  "visit evil.com now"): no rule tells it from a host, and the chat shows text as text. The chat's renderer
+  (`frontend/src/views/ChatView.tsx`, `renderInline`) builds React elements for `**bold**`, `*italic*` and
+  `_italic_` and nothing else; it makes no link of anything, a bare host included. Untitled entries dropped; at most 30; `entries_on_page` capped at 10,000
   (`MAX_ENTRIES_ON_PAGE`) in code, not in the schema (a schema keyword Google may not accept could fail the paid
   call), and never below `start_at - 1` plus what came back. A refused link is never sent (`link_refused:<rule>`).
 - **`page_read`** log line (`core/search_log.py`): domain, status, entries, on-page count, start, seconds. Never the
@@ -10461,8 +10478,10 @@ Numbering: ADR-136 is held by PR #402 when written.
   on only with `--yes` (exit 4 without it). After a read, good or not, it prints the token counts from the response
   itself (prompt, `tool_use_prompt_token_count`, output, thinking, model; the usage row is dropped without a reader)
   and, only with `--show-metadata` (for our own trial pages), Google's `url_context_metadata` as reported. Otherwise
-  only the domain of the link is printed. It patches the helper's metering and the usage logger's level for the read
-  only and restores both. Exit 0 allowed or read, 2 refused, 3 not read, 4 not confirmed.
+  only the domain of the link is printed. When no response came in time it says the call may still be billed and
+  that the provider's console has the count (the helper's thread runs on after the read gives up; a late answer is
+  paid for). It patches the helper's metering and the usage logger's level for the read only and restores both. Exit
+  0 allowed or read, 2 refused, 3 not read, 4 not confirmed.
 
 **For slice 3 (the chat tool):**
 - The tool calls `read_page` with the URL the model passed and the reader's own messages
@@ -10491,8 +10510,12 @@ Numbering: ADR-136 is held by PR #402 when written.
 - A PDF is told by its path alone, and the provider does read PDFs: a PDF at another path is read. Kept, as the design
   leaves PDFs out "for now".
 - A link typed without a scheme (`www.example.com/list`) is refused. More than one link per message is not refused here
-  (slice 3's tool). A bare host name in a query (`?u=goodreads.com/x`) is not an `embedded_link`.
+  (slice 3's tool).
+- An address of an unlisted public site inside the reader's link is allowed by `embedded_link`; whether Google's page
+  reader fetches such an address (and so reads a page the reader did not paste) is on the trial's list. A private
+  place written in a way the rule does not recognise as a host (a bare decimal number as a query value) is allowed.
 - The host comparison is IDNA 2003 (Python's codec), not UTS46 as browsers and probably Google use: the deviation
   characters (ß, ς, ZWJ, ZWNJ) map differently. For the list's pure-ASCII names this makes our check stricter.
-- The bare-host rule of the sentence is a list of top-level domains: a host under one not listed stays in the sentence.
+- A bare host without a scheme or `www.` stays in every field, by design: the chat does not link it, and slice 3 must
+  keep it so (no renderer that auto-links page text).
 - Executed locally: see the PR. No model call, no web request, no database.

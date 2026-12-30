@@ -315,8 +315,8 @@ def test_every_web_address_is_stripped_from_what_the_page_says() -> None:
         {
             "title": "Salt and Lanterns https://evil.example/buy",
             "author": "Ida Brook (www.idabrook.example)",
-            "about": "Pre-order at https://shop.example/p?id=1, or see www.example.org/x, evil.example/path, "
-            "mailto:me@evil.example, javascript:alert(1) and data:text/html;base64,AAAA or evil.example now.",
+            "about": "Pre-order at https://shop.example/p?id=1, or see www.example.org/x, "
+            "mailto:me@evil.example, javascript:alert(1) and data:text/html;base64,AAAA now.",
         }
     )
 
@@ -328,7 +328,7 @@ def test_every_web_address_is_stripped_from_what_the_page_says() -> None:
 
 
 def test_an_address_in_full_width_letters_is_stripped_too() -> None:
-    read = _read_with({"title": "Ferrow", "author": "", "about": "Order at ｅｖｉｌ．ｃｏｍ/x today"})
+    read = _read_with({"title": "Ferrow", "author": "", "about": "Order at ｗｗｗ．ｅｖｉｌ．ｃｏｍ/x today"})
 
     assert read.books[0].about == "Order at today"
 
@@ -512,32 +512,94 @@ def test_a_real_title_is_never_taken_for_an_address(title: str) -> None:
     assert (book.title, book.author, book.about) == (title, "J.R. Hollis", f"{title} is the book here.")
 
 
+STRIPPED = [
+    "https://evil.example/x",
+    "HTTP://EVIL.EXAMPLE/X",
+    "hxxp://evil.com/x",
+    "ftp://evil.com/payload",
+    "[click](https://evil.com)",
+    "www.evil.com",
+    "www.evil.com/x",
+    "WWW.Evil.com",
+    "me@evil.com",
+    "first.last+tag@evil.co.uk",
+    "mailto:me@evil.com",
+    "javascript:alert(1)",
+    "data:text/html;base64,AAAA",
+    "tel:+15551234",
+    "file:///etc/passwd",
+    "https://evil\u3002com/x",
+    "www.evil\u3002com/x",
+    "www.evil\uff61com",
+    "www\u3002evil.com",  # the ideographic dot right after "www"
+    "www\uff61evil\uff61com/x",
+    "https\uff1a//evil.com/x",
+    "\uff57\uff57\uff57\uff0e\uff45\uff56\uff49\uff4c\uff0e\uff43\uff4f\uff4d/x",
+]
+
+
+@pytest.mark.parametrize("field", ["title", "author", "about"])
+@pytest.mark.parametrize("said", STRIPPED)
+def test_an_unambiguous_address_is_stripped_from_every_field(field: str, said: str) -> None:
+    entry = {"title": "Ferrow", "author": "Ida Brook", "about": "It is good."} | {field: f"Before {said} after"}
+
+    (book,) = _read_with(entry).books
+
+    text = getattr(book, field)
+    assert text.startswith("Before") and text.endswith("after"), text
+    assert "evil" not in text.lower() and "alert" not in text and "etc/passwd" not in text and "5551234" not in text
+
+
+@pytest.mark.parametrize("field", ["title", "author", "about"])
 @pytest.mark.parametrize(
     "said",
     [
-        "https://evil.example/x",
-        "HTTP://EVIL.EXAMPLE/X",
-        "hxxp://evil.com/x",
-        "[click](https://evil.com)",
-        "www.evil.com",
-        "www.evil.com/x",
-        "evil.com/x",
-        "ftp.evil.com/payload",
-        "me@evil.com",
-        "mailto:me@evil.com",
-        "javascript:alert(1)",
-        "data:text/html;base64,AAAA",
-        "tel:+15551234",
-        "file:///etc/passwd",
+        "The Dot.Com Bubble",
+        "Amazon.com: Get Big Fast",
+        "Ender's Game.It was",
+        "Dr. No.It is",
         "visit evil.com now",
-        "evil。com/x",
-        "evil｡com/x",
-        "ｅｖｉｌ．ｃｏｍ/x",
+        "Booked.net",
+        "Hello World.de",
+        "St.Louis Blues",
+        "A.I. 2041",
+        "evil.com/x",
     ],
 )
-def test_an_address_in_the_sentence_is_stripped(said: str) -> None:
-    read = _read_with({"title": "Ferrow", "author": "", "about": f"Before {said} after"})
+def test_a_bare_name_with_a_dot_stays_in_every_field(field: str, said: str) -> None:
+    """Only an unambiguous address is stripped: the chat shows text as text (bold and italics alone, no links)."""
+    entry = {"title": "Ferrow", "author": "Ida Brook", "about": "It is good."} | {field: said}
 
-    about = read.books[0].about
-    assert about.startswith("Before") and about.endswith("after"), about
-    assert "evil" not in about.lower() and "alert" not in about and "etc/passwd" not in about and "5551234" not in about
+    (book,) = _read_with(entry).books
+
+    assert getattr(book, field) == said
+
+
+def test_a_huge_field_is_cut_before_any_pattern_runs_and_cleaned_quickly() -> None:
+    """The cleaning runs outside the helper's time limit: a long whitespace-free field must not cost seconds."""
+    import time
+
+    hostile = [
+        "x" * 200_000 + "@evil.com",
+        "a." * 100_000,
+        "a:" * 100_000,
+        "w" * 200_000,
+        "@" * 200_000,
+        "h" * 100_000 + "://" + "x" * 100_000,
+    ]
+    began = time.monotonic()
+    for text in hostile:
+        cleaned = page._field(text, page.MAX_ABOUT_CHARS)
+        assert len(cleaned) <= page.MAX_ABOUT_CHARS
+    assert time.monotonic() - began < 1.0
+    assert page._field("x" * 200_000, 200) == "x" * 200
+
+
+def test_no_more_than_four_times_the_limit_of_a_field_is_ever_looked_at(monkeypatch) -> None:
+    looked_at: list[int] = []
+    inner = page._without_address
+    monkeypatch.setattr(page, "_without_address", lambda word: looked_at.append(len(word)) or inner(word))
+
+    page._field(("word " * 50_000) + "x" * 100_000, page.MAX_ABOUT_CHARS)
+
+    assert 0 < sum(looked_at) <= 4 * page.MAX_ABOUT_CHARS
