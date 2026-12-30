@@ -10654,7 +10654,7 @@ Numbering: ADR-136 is held by PR #402 when written.
   `pl`, `ph`, `com.sg`, `com.my`, `com.hk`; `walmart.com`, `walmart.ca`, `walmart.com.mx`, `target.com`, `etsy.com`,
   `etsy.me`;
   social networks: `facebook.com`, `fb.com`, `fb.me`, `fb.watch`, `m.me`, `messenger.com`, `instagram.com`,
-  `instagr.am`, `x.com`, `twitter.com`, `t.co`, `threads.net`, `threads.com`, `tiktok.com`, `reddit.com`, `redd.it`,
+  `instagr.am`, `x.com`, `twitter.com`, `threads.net`, `threads.com`, `tiktok.com`, `reddit.com`, `redd.it`,
   `linkedin.com`, `lnkd.in`, `pinterest.` + `com`, `co.uk`, `ca`, `com.au`, `de`, `fr`, `es`, `it`, `jp`, `com.mx`,
   `nz`, `ie`, `at`, `ch`, `pt`, `se`, `dk`, `cl`, `co.kr`; `pin.it`, `tumblr.com`, `bsky.app`, `bsky.social`,
   `snapchat.com`, `discord.com`, `discord.gg`, `discordapp.com`;
@@ -10666,6 +10666,16 @@ Numbering: ADR-136 is held by PR #402 when written.
   (`books.google.com`) is not refused, being a catalogue and not a shop; generic shorteners (bit.ly, tinyurl.com and
   the like) are decided after the trial shows what a redirect does; the country domains named from memory (amazon.ie,
   audible.com.br, Pinterest's smaller country domains) are kept. Mastodon instances cannot be listed and are not.
+- **Generic shorteners refused, 30 Dec 2026 (owner, after the trial: "56: refuse the shorteners").** The trial
+  followed a tinyurl link: the provider read the destination and reported the page it really read, so our rule
+  dropped the answer (`unreadable:other_url`) and nothing reached the reader, but the destination had been fetched by
+  then, whatever it was; a short link can never be read successfully. So `core/links.SHORTENERS` (`bit.ly`,
+  `tinyurl.com`, `t.co`, `goo.gl`, `ow.ly`, `is.gd`, `buff.ly`, `rebrand.ly`, `shorturl.at`, `cutt.ly`, and their
+  subdomains) are refused before anything is sent, with their own refusal `shortener` ("a short link hides where it
+  leads: paste the full address"), logged as `link_refused:shortener`. `t.co` moved there from `REFUSED_SITES`: it is
+  a shortener first. A shortener named inside a link is an `embedded_link`, as a listed site inside one is
+  (`_LISTED_INSIDE` is built from both lists). A shortener not listed, and a site's own short domain of a site that is
+  otherwise readable, keep the earlier behaviour: followed, seen in the provider's record, dropped as another page.
 - **The checked link cannot be forged by a caller.** `ideas/page.read_page(url, reader_texts, ...)` takes the raw
   link and the reader's messages and runs `check_link` itself; `LinkCheck` is only its result. And
   `HelperRequest.__post_init__` runs `core.links.address_refusal` on every `read_url` and raises on any refusal
@@ -10727,12 +10737,15 @@ Numbering: ADR-136 is held by PR #402 when written.
 - A wildcard for a brand's country domains: rejected; `amazon.*` matches hosts that are not Amazon's.
 
 **Consequences and residuals:**
-- A redirect, or a generic shortener not on the list (bit.ly, tinyurl.com), can lead Google to a refused site; whether
-  its record then names the first or the last address is unknown, so a redirected link may come back `other_url`.
-  The trial measures it, and decides whether the shorteners join the list.
+- A redirect, or a shortener not on the list, can lead Google to a refused site. The trial showed Google's record then
+  names the page it really read, so the answer is dropped as `other_url`, after the fetch.
 - A public host name that resolves to a private address (`sslip.io`, `nip.io`) is allowed: we resolve nothing. That
   the provider refuses private networks rests on the brief of 15 Dec, which cites Google's URL context documentation
   for it; this builder did not re-read that page: unverified here, and on the trial's list.
+- **Left by the trial for the wiring slice (30 Dec 2026):** hidden text on a page IS read by the provider (a
+  `display:none` block and an image's alt text came back as entries; an HTML comment did not). So every title from a
+  page is data, looked up like any other book before it is offered, and never an instruction. A public name that
+  resolves to a private address stays an untested residual (below).
 - Our code cannot see hidden text or script on a page: what the reader picks up is the provider's behaviour, measured
   in the trial.
 - A PDF is told by its path alone, and the provider does read PDFs: a PDF at another path is read. Kept, as the design
