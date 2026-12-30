@@ -9,7 +9,10 @@ process, the key is a fake string, and no production path builds this client (th
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import copy
 import logging
+import pickle
 import subprocess
 import sys
 import time
@@ -90,6 +93,54 @@ def _no_sdk_error_behind(error: BaseException) -> bool:
     return not [found for found in _chain(error) if isinstance(found, anthropic.APIError | httpx2.HTTPError)]
 
 
+def _inner(client):
+    """The hidden pinned client behind the facade ADK is given; only tests and the checks reach it."""
+    return object.__getattribute__(client, "_pinned")
+
+
+# Objects the walk does not enter: they hold the key by design (the residual named in ADR-139), never an error.
+_STOP_TYPES = ("AsyncAnthropic", "AnthropicLlm", "_GuardedMessages", "AsyncMessages", "Runner", "LlmAgent")
+
+
+def _walk(error: BaseException, *, depth: int = 6) -> list[object]:
+    """Every object reachable from an error through its attributes, args, cause and context, and the locals of its
+    traceback frames, to `depth` hops: what an error reporter could reach. Clients and models are not entered."""
+    seen: dict[int, object] = {}
+    todo: list[tuple[object, int]] = [(error, 0)]
+    while todo:
+        found, hops = todo.pop()
+        if id(found) in seen or hops > depth:
+            continue
+        seen[id(found)] = found
+        if any(type(found).__name__ == name or isinstance(found, anthropic.AsyncAnthropic) for name in _STOP_TYPES):
+            continue
+        nxt: list[object] = []
+        if isinstance(found, BaseException):
+            nxt += [found.__cause__, found.__context__, *found.args]
+            tb = found.__traceback__
+            while tb is not None:
+                nxt += list(tb.tb_frame.f_locals.values())
+                tb = tb.tb_next
+        if isinstance(found, dict):
+            nxt += list(found.values())
+        elif isinstance(found, list | tuple | set | frozenset):
+            nxt += list(found)
+        elif hasattr(found, "__dict__") and not isinstance(found, type):
+            with contextlib.suppress(TypeError):
+                nxt += list(vars(found).values())
+        todo += [(item, hops + 1) for item in nxt if item is not None]
+    return list(seen.values())
+
+
+def _no_request_reachable(error: BaseException) -> bool:
+    """No SDK or HTTP error and no HTTP request anywhere an error reporter could reach from the error."""
+    return not [
+        found
+        for found in _walk(error)
+        if isinstance(found, anthropic.APIError | httpx2.HTTPError | httpx2.Request | httpx2.Response)
+    ]
+
+
 def _rendered(error: BaseException) -> str:
     """Everything a careless handler or an error reporter could print about an error, frame locals included."""
     return "\n".join(
@@ -137,8 +188,9 @@ def test_the_default_transport_reads_no_proxy_or_tls_setting_from_the_environmen
     async def build_and_close() -> tuple[bool, list, object]:
         client = await make_async_client(cw.FAKE_KEY)
         try:
-            mounts = [mount for mount in client._client._mounts.values() if mount is not None]
-            return client._client.trust_env, mounts, client._client._transport._pool._ssl_context.keylog_filename
+            http = _inner(client)._client
+            mounts = [mount for mount in http._mounts.values() if mount is not None]
+            return http.trust_env, mounts, http._transport._pool._ssl_context.keylog_filename
         finally:
             await client.close()
 
@@ -174,13 +226,57 @@ def test_the_client_cannot_be_copied_with_the_environment_merged_back_in(
     asyncio.run(client.close())
 
 
-@pytest.mark.parametrize("name", ["beta", "with_raw_response", "with_streaming_response", "completions", "models"])
-def test_no_way_round_the_guarded_messages_is_left_open(wire: cw.ClaudeWire, name: str) -> None:
-    """Only `messages.create` is guarded (error wrapping, deadline, retry), so every other door to a request is shut."""
+_PUBLIC = sorted(name for name in dir(anthropic.AsyncAnthropic) if not name.startswith("_"))
+_SHUT = sorted(
+    {name for name in _PUBLIC if name not in claude_client.OPEN_ATTRIBUTES}
+    | {"api_key", "auth_token", "credentials", "_client", "_custom_query", "_credential_headers", "_post", "_request"}
+)
+
+
+def test_the_allowlist_is_short_and_exactly_what_adk_and_the_turn_use() -> None:
+    """`messages` (ADK's one call), `close` and `is_closed` (the turn's), and the two header maps ADK 2.17.1 reads with
+    getattr to learn the API version (`_extract_anthropic_version_header`)."""
+    assert (
+        frozenset({"messages", "close", "is_closed", "default_headers", "_custom_headers"})
+        == claude_client.OPEN_ATTRIBUTES
+    )
+
+
+@pytest.mark.parametrize("name", _SHUT)
+def test_every_other_attribute_of_the_sdks_client_is_shut(wire: cw.ClaudeWire, name: str) -> None:
+    """Every public attribute of `anthropic.AsyncAnthropic` at the installed version (resources such as `files`,
+    `skills`, `user_profiles`, `organization`; request methods `post`, `get`, `put`, `patch`, `delete`, `request`,
+    `get_api_list`) and the private ones that hold the key or send requests: each raises on the client ADK is given.
+    A resource a newer SDK adds is shut too, as it is not on the allowlist."""
     client = _pinned(wire)
 
-    with pytest.raises(TypeError, match=name):
+    with pytest.raises(TypeError, match="shut"):
         getattr(client, name)
+    asyncio.run(client.close())
+    assert wire.sent == []
+
+
+def test_what_adk_reads_is_open_and_holds_no_key(wire: cw.ClaudeWire) -> None:
+    client = _pinned(wire)
+
+    headers = client.default_headers
+    assert headers["anthropic-version"] == "2026-10-21"
+    assert not {name.lower() for name in headers} & {"authorization", "x-api-key"}
+    assert client._custom_headers == {}
+    assert isinstance(client, anthropic.AsyncAnthropic) and bool(client)  # ADK's `if self.client:` must hold
+    assert cw.FAKE_KEY not in repr(client) + str(vars(client)) + str(headers)
+    asyncio.run(client.close())
+
+
+@pytest.mark.parametrize(
+    "duplicate", [copy.copy, copy.deepcopy, lambda c: pickle.dumps(c)], ids=["copy", "deepcopy", "pickle"]
+)
+def test_the_client_cannot_be_copied_by_the_copy_module_or_pickled(wire: cw.ClaudeWire, duplicate) -> None:
+    """`copy.copy` would skip the constructor and share the transport and the key with another holder."""
+    client = _pinned(wire)
+
+    with pytest.raises(TypeError):
+        duplicate(client)
     asyncio.run(client.close())
 
 
@@ -209,6 +305,7 @@ def _breaks(attribute: str, value: object):
         (_breaks("api_key", "sk-ant-api03-OTHERKEY"), "Authorization"),
         (_breaks("base_url", "https://elsewhere.example/"), "base_url"),
         (_breaks("_client", httpx2.AsyncClient(trust_env=True)), "trust_env"),
+        (_breaks("_custom_query", {"beta": "true"}), "query"),
     ],
 )
 def test_each_check_after_construction_refuses_a_client_that_fails_it(
@@ -229,6 +326,16 @@ def test_each_check_after_construction_refuses_a_client_that_fails_it(
 
     assert cw.FAKE_KEY not in str(raised.value) and cw.FAKE_KEY[:20] not in repr(raised.value)
     assert closed == [True]  # the client that failed is closed, not left open
+
+
+@pytest.mark.parametrize("name", ["X-Stainless-Leak", "x-stainless-anything"])
+def test_a_platform_header_is_allowed_only_by_its_exact_name(wire: cw.ClaudeWire, monkeypatch, name: str) -> None:
+    """The SDK's `X-Stainless-*` headers are named one by one; another name under that prefix is refused."""
+    original = anthropic.AsyncAnthropic.platform_headers
+    monkeypatch.setattr(anthropic.AsyncAnthropic, "platform_headers", lambda self: {**original(self), name: "1"})
+
+    with pytest.raises(ValueError, match=name):
+        asyncio.run(make_async_client(cw.FAKE_KEY, http_client=_http(wire.handle)))
 
 
 # --- 1b. Logging: nothing on this route writes a key, a request or a response ---------------------------------------
@@ -317,6 +424,8 @@ def test_each_api_error_reaches_the_turn_wrapped_and_sorted(
 
     assert (error.kind, error.status) == (expected, status)
     assert _no_sdk_error_behind(error)
+    assert set(vars(error)) == {"kind", "status", "detail"}
+    assert _no_request_reachable(error)
     assert len(wire.sent) == attempts  # one more try for a busy or failing server, none for a refusal
     rendered = _rendered(error)
     assert cw.FAKE_KEY not in rendered and cw.FAKE_KEY[:20] not in rendered
@@ -360,7 +469,7 @@ def test_x_should_retry_false_is_not_tried_again(wire: cw.ClaudeWire, monkeypatc
 def test_the_sdk_retries_nothing_itself(wire: cw.ClaudeWire) -> None:
     client = _pinned(wire)
 
-    assert client.max_retries == 0
+    assert _inner(client).max_retries == 0
     asyncio.run(client.close())
 
 
@@ -425,15 +534,26 @@ def test_no_second_try_once_the_turn_is_over(wire: cw.ClaudeWire, monkeypatch) -
 
 
 def test_each_try_is_given_only_the_time_the_call_has_left(wire: cw.ClaudeWire, monkeypatch) -> None:
-    """The SDK's own per-phase timeout is set to what is left, so a try cannot outlast the call's deadline."""
+    """The SDK's own per-phase timeout is what the call has left: the second try, after a pause, gets less."""
     seen: list[float] = []
+    busy = cw.error(529, "overloaded_error", "Overloaded")
 
     def note_timeout(request: httpx2.Request) -> httpx2.Response:
         seen.append(request.extensions["timeout"]["read"])
         return wire.handle(request)
 
-    assert _librarian_turn(wire, _pinned(note_timeout, call_seconds=7.0), monkeypatch) == REPLY
-    assert 0 < seen[0] <= 7.0
+    monkeypatch.setattr(claude_client, "_PAUSE_SECONDS", 0.3)
+    monkeypatch.setattr(claude_client, "_WORTH_TRYING_SECONDS", 0.0)
+    reply = _librarian_turn(
+        wire,
+        _pinned(note_timeout, call_seconds=7.0),
+        monkeypatch,
+        busy,
+        cw.message(cw.text_block(REPLY), usage=cw.usage(1, 1)),
+    )
+
+    assert reply == REPLY and len(seen) == 2
+    assert seen[0] <= 7.0 and seen[1] < seen[0] - 0.25  # less by about the 0.3 s pause
 
 
 # --- 2c. What the guard refuses before any request -------------------------------------------------------------
@@ -472,6 +592,9 @@ def test_the_error_the_client_raises_has_no_link_at_all(wire: cw.ClaudeWire) -> 
 
     assert caught.value.__cause__ is None and caught.value.__context__ is None
     assert caught.value.__traceback__ is not None and caught.value.kind == "key_invalid"
+    assert set(vars(caught.value)) == {"kind", "status", "detail"}  # nothing kept beside them, an SDK error least
+    assert caught.value.args == ("Claude request failed: key_invalid 401",)
+    assert _no_request_reachable(caught.value)
 
 
 def test_a_closed_client_sends_nothing_and_its_error_is_wrapped(wire: cw.ClaudeWire, monkeypatch) -> None:
@@ -482,6 +605,90 @@ def test_a_closed_client_sends_nothing_and_its_error_is_wrapped(wire: cw.ClaudeW
 
     assert error.kind == "provider_error" and wire.sent == []
     assert _no_sdk_error_behind(error)
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"extra_headers": {"Authorization": "Bearer sk-ant-api03-OTHERKEY"}},
+        {"extra_query": {"beta": "true"}},
+        {"extra_body": {"temperature": 0.2}},
+        {"timeout": 600},
+    ],
+    ids=["extra_headers", "extra_query", "extra_body", "timeout"],
+)
+def test_a_per_request_header_query_body_or_timeout_is_refused_before_it_is_sent(wire: cw.ClaudeWire, option) -> None:
+    """Each would get past the pin or the deadline. ADK 2.17.1 sends `extra_body` only with sampling settings, which
+    it drops for this API version (2026-10-21), and none of the others."""
+    client = _pinned(wire)
+
+    async def call() -> None:
+        await client.messages.create(
+            model=cw.LIBRARIAN_MODEL, max_tokens=10, messages=[{"role": "user", "content": "x"}], **option
+        )
+
+    with pytest.raises(ClaudeCallError) as caught:
+        asyncio.run(call())
+    asyncio.run(client.close())
+
+    assert caught.value.detail == "refused option" and wire.sent == []
+
+
+def test_a_programming_error_does_not_look_like_an_outage(wire: cw.ClaudeWire) -> None:
+    client = _pinned(wire)
+
+    async def call() -> None:
+        await client.messages.create(model=cw.LIBRARIAN_MODEL, max_tokens=10, messages=[], no_such_argument=1)
+
+    with pytest.raises(ClaudeCallError) as caught:
+        asyncio.run(call())
+    asyncio.run(client.close())
+
+    assert (caught.value.kind, caught.value.detail) == ("provider_error", "internal")
+
+
+def test_an_sdk_timeout_is_reported_as_the_deadline(wire: cw.ClaudeWire, monkeypatch) -> None:
+    def time_out(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ReadTimeout("read timed out", request=request)
+
+    error = _failed_turn(wire, _pinned(time_out), monkeypatch)
+
+    assert (error.kind, error.status, error.detail) == ("provider_error", None, "deadline")
+
+
+def test_the_turn_is_checked_again_after_the_pause(wire: cw.ClaudeWire, monkeypatch) -> None:
+    """The reader may leave during the pause before the second try: no second request then."""
+    busy = cw.error(529, "overloaded_error", "Overloaded")
+    asked: list[bool] = []
+
+    def over() -> bool:
+        asked.append(True)
+        return len(asked) > 1  # still there when the first try failed, gone after the pause
+
+    monkeypatch.setattr(turn_context, "is_turn_over", over)
+
+    error = _failed_turn(wire, _pinned(wire), monkeypatch, busy, busy)
+
+    assert error.kind == "provider_busy" and len(wire.sent) == 1 and len(asked) >= 2
+
+
+def test_no_trace_context_is_sent_even_with_a_span_current(wire: cw.ClaudeWire, monkeypatch) -> None:
+    """With a real span current, a client with propagation on sends `traceparent` (the control); the pinned one does
+    not."""
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+
+    provider = TracerProvider()
+    tracer = provider.get_tracer("test")
+
+    def turn_with(client) -> dict:
+        with trace.use_span(tracer.start_span("turn"), end_on_exit=True):
+            _librarian_turn(wire, client, monkeypatch)
+        return wire.sent[-1].headers
+
+    propagating = cw.claude_client(wire, open_telemetry={"tracer_provider": provider, "traces": True})
+    assert "traceparent" in turn_with(propagating)
+    assert "traceparent" not in turn_with(_pinned(wire))
 
 
 # --- 2d. The key, searched for everywhere a turn leaves a trace ---------------------------------------------------
@@ -516,7 +723,7 @@ def test_no_key_in_anything_a_turn_on_the_pinned_client_produces(
         assert cw.FAKE_KEY not in text
         assert "OFFLINE-PROOF-NOT-A-KEY" not in text
     assert all(sent.headers["authorization"] == f"Bearer {cw.FAKE_KEY}" for sent in wire.sent)
-    assert cw.FAKE_KEY in str(vars(client))  # the residual: never log the client's fields
+    assert cw.FAKE_KEY in str(vars(_inner(client)))  # the residual: never log the hidden client's fields
 
 
 # --- 3. Production builds none of this -----------------------------------------------------------------------------

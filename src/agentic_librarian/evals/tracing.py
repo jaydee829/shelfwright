@@ -17,6 +17,7 @@ from __future__ import annotations
 import logging
 import os
 import sys
+import time
 from typing import Any
 from urllib.parse import urlparse
 
@@ -45,6 +46,15 @@ INTERACTION_ID_ATTRIBUTE = "shelfwright.interaction_id"
 # it; and the response's own total token count, to set against input plus output.
 PREVIOUS_INTERACTION_ID_ATTRIBUTE = "shelfwright.previous_interaction_id"
 TOTAL_TOKENS_ATTRIBUTE = "shelfwright.total_tokens"
+# How long the plugins' after-model work (the app's usage metering among them) held each call, in
+# nanoseconds; -1 when the eval's plugin did not see the call (GH #347). ADK 2.17 runs every plugin's
+# after-model callback, in order, before the agent's: ``after_model_clock``, placed first, notes the start
+# here, and record_model_facts, the agent's first callback, appends the time since. The model span is no
+# reference: ADK ends it only after the response has been handled, tools included.
+AFTER_MODEL_WORK_ATTRIBUTE = "shelfwright.after_model_work_ns"
+PENDING_AFTER_MODEL_ATTRIBUTE = "shelfwright.pending_after_model_ns"
+AFTER_MODEL_CLOCK_PLUGIN = "shelfwright_eval_after_model_clock"
+NO_AFTER_MODEL_WORK = -1
 # Set by record_request_facts before a call, taken by record_model_facts after it: one call at
 # a time per agent span, so a scalar suffices, and a call that fails in between is overwritten
 # by the next request instead of shifting the appended lists.
@@ -227,8 +237,10 @@ def record_model_facts(callback_context: Any, llm_response: Any) -> None:
     no grounding record), ``shelfwright.interaction_id`` (``""`` when it has none),
     ``shelfwright.previous_interaction_id`` (what ``record_request_facts`` saw on the request;
     ``""`` when none, or when that callback is not attached) and ``shelfwright.total_tokens``
-    (the response's ``usage_metadata.total_token_count``; ``-1`` when absent) on the
-    current span, which under ADK's default schema is the
+    (the response's ``usage_metadata.total_token_count``; ``-1`` when absent) and
+    ``shelfwright.after_model_work_ns`` (how long the app's after-model plugins held the call, from
+    ``after_model_clock``'s note to this callback's start; ``-1`` without that note) on the current
+    span, which under ADK's default schema is the
     calling agent's ``invoke_agent`` span (see the module docstring). Partial (streamed)
     responses are skipped, so there is one entry per model call.
 
@@ -245,6 +257,7 @@ def record_model_facts(callback_context: Any, llm_response: Any) -> None:
     try:
         if getattr(llm_response, "partial", False) is True:
             return None
+        began = time.time_ns()
         span = trace.get_current_span()
         if not span.is_recording():
             return None
@@ -258,13 +271,45 @@ def record_model_facts(callback_context: Any, llm_response: Any) -> None:
             pending if isinstance(pending, str) else NO_INTERACTION_ID,
         )
         totals = (*existing.get(TOTAL_TOKENS_ATTRIBUTE, ()), _total_tokens(llm_response))
+        clock = existing.get(PENDING_AFTER_MODEL_ATTRIBUTE)
+        held = began - clock if isinstance(clock, int) and 0 < clock <= began else NO_AFTER_MODEL_WORK
+        after_model = (*existing.get(AFTER_MODEL_WORK_ATTRIBUTE, ()), held)
         # All are set together at the end, so a failure above leaves the lists the same length.
         span.set_attribute(MODEL_VERSION_ATTRIBUTE, versions)
         span.set_attribute(SEARCH_QUERIES_ATTRIBUTE, queries)
         span.set_attribute(INTERACTION_ID_ATTRIBUTE, interaction_ids)
         span.set_attribute(PREVIOUS_INTERACTION_ID_ATTRIBUTE, previous)
         span.set_attribute(TOTAL_TOKENS_ATTRIBUTE, totals)
+        span.set_attribute(AFTER_MODEL_WORK_ATTRIBUTE, after_model)
         span.set_attribute(PENDING_PREVIOUS_ATTRIBUTE, NO_INTERACTION_ID)
+        span.set_attribute(PENDING_AFTER_MODEL_ATTRIBUTE, 0)
     except Exception:  # noqa: BLE001 - never fail the turn over a trace annotation
         logger.debug("could not record model facts", exc_info=True)
     return None
+
+
+def after_model_clock() -> Any:
+    """An ADK plugin that notes when the plugins' after-model work begins, for ``record_model_facts`` (GH #347).
+
+    Put it FIRST in the runner's plugin list (``runner.attach_after_model_clock``): ADK runs plugins in
+    order, then the agent's callbacks, all with one span current, so the time between this note and
+    ``record_model_facts`` is the other plugins' work, the app's usage write among them. AgentTool's
+    nested runs share the caller's plugin list, so they are timed too. Built on demand: this module
+    must not import ADK at import time. Never returns a response and never raises.
+
+    Returns:
+        The plugin.
+    """
+    from google.adk.plugins.base_plugin import BasePlugin
+
+    class AfterModelClock(BasePlugin):
+        async def after_model_callback(self, *, callback_context: Any, llm_response: Any) -> None:
+            try:
+                span = trace.get_current_span()
+                if span.is_recording():
+                    span.set_attribute(PENDING_AFTER_MODEL_ATTRIBUTE, time.time_ns())
+            except Exception:  # noqa: BLE001 - never fail the turn over a trace annotation
+                logger.debug("could not note the after-model start", exc_info=True)
+            return None
+
+    return AfterModelClock(name=AFTER_MODEL_CLOCK_PLUGIN)

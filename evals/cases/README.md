@@ -330,6 +330,18 @@ Every one of the six carries two checks on the picks:
     catalog's genres, where about half of the works filed under History are novels: a crime novel
     filed there counts as the kind (*The Cuckoo's Calling*), and so does a book filed under Juvenile
     Nonfiction alone. Which of the two checks decides the owner's criterion is open (ADR-113).
+  - *Picks that cannot be judged* (GH #347, ADR-113's amendment): a pick with no genre, or with shelf
+    labels alone that name no kind ("Fiction", "General", "General Fiction", "Fiction, General",
+    "Classics"; `scorers.SHELF_LABELS`), is not checkable. It never counts as of the kind, and it can
+    turn a verdict only into "not checkable"; the share leaves it out. "Literary", "Young Adult",
+    "Juvenile Fiction", "Nonfiction" and the like still count as genres. The run report, and `compare`
+    for each side, say how many picks of these steps could not be judged, so a set-up whose books
+    nobody can judge does not read as good as one whose books are of the kind. The two mystery
+    requests of `evals/cases/ideas.toml` use the same checks.
+  - A request that names nonfiction outright counts a book labelled only "Fiction" (or "General Fiction")
+    as the wrong kind. The line under the report's scorer table gives the wanted-kind figures under the
+    current rule, computed from the records, says when the stored scores of an older run differ, and lists
+    the picks that could not be judged.
 
 Three counts say whether the genres arrived. A comparison shows them as higher or lower, never
 better or worse. Which genres were named is in the rationale, for made-up readers only.

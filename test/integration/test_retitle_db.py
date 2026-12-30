@@ -244,7 +244,7 @@ def test_dry_run_apply_dry_run_undo(manager, client, tmp_path, capsys):
     assert report["summary"] == {
         "works": len(BOOKS),
         "operations": 6,
-        "by_kind": {"drop_label": 4, "trim": 1, "set_title": 1},
+        "by_kind": {"drop_label": 4, "trim": 1, "set_title": 1, "also_titled": 0},
         "left_alone": {
             retitle.NAMES_ANOTHER_BOOK: 1,
             retitle.NOT_IN_THE_SERIES: 1,

@@ -53,7 +53,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
-from agentic_librarian.agents.claude_client import check_pinned, error_kind, keep_contents_out_of_the_logs
+from agentic_librarian.agents.claude_client import (
+    check_pinned,
+    error_kind,
+    failure_word,
+    keep_contents_out_of_the_logs,
+    may_pass,
+    refuse_sdk_logging,
+)
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, T, read_answer
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.search_log import log_grounded_search
@@ -73,7 +80,6 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 # As on Gemini (`gemini_helper`): one more try, soon, and only with time for an answer to come.
 _PAUSE_SECONDS = 0.5
 _WORTH_TRYING_SECONDS = 3.0
-_RETRYABLE_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504, 529})
 
 
 def make_client(
@@ -118,11 +124,12 @@ def make_client(
         The client. The caller closes it (`client.close()`) when the turn is over.
 
     Raises:
-        ValueError: When the key is empty, the given HTTP client trusts the environment, or the client built fails a
-            check. The message never holds the key.
+        ValueError: When the key is empty, `ANTHROPIC_LOG` is set, the given HTTP client trusts the environment, or
+            the client built fails a check. The message never holds the key.
     """
     if not api_key:
         raise ValueError("a Claude helper needs an explicit API key")
+    refuse_sdk_logging()
     if http_client is not None and http_client.trust_env is not False:
         raise ValueError("the HTTP client must not read the environment: build it with trust_env=False")
     import anthropic  # noqa: PLC0415 - lazily: the service does not load the SDK until a Claude call is made
@@ -322,9 +329,11 @@ class ClaudeHelper:
         try:
             response = self.client.messages.create(**params, timeout=max(over - time.monotonic(), 1.0))
         except Exception as error:
-            if not _may_pass(error) or not _time_for_another(over, after=_PAUSE_SECONDS):
+            if not may_pass(error) or not _time_for_another(over, after=_PAUSE_SECONDS):
                 raise
             time.sleep(_PAUSE_SECONDS)
+            if turn_context.is_turn_over():  # the reader may have gone during the pause
+                raise
             response = self.client.messages.create(**params, timeout=max(over - time.monotonic(), 1.0))
         self._account(request, response)
         return response
@@ -354,22 +363,10 @@ def _time_for_another(over: float, *, after: float = 0.0) -> bool:
     return over - time.monotonic() - after >= _WORTH_TRYING_SECONDS and not turn_context.is_turn_over()
 
 
-def _may_pass(error: BaseException) -> bool:
-    """Whether a failed request may succeed if sent again: a busy or failing server, or the network."""
-    import anthropic  # noqa: PLC0415
-
-    kind, status = error_kind(error)
-    if kind in ("spend_limit", "no_credit"):  # a 429 at the tier's monthly cap does not pass by waiting
-        return False
-    if status is not None:
-        return status in _RETRYABLE_STATUSES
-    return isinstance(error, anthropic.APIConnectionError | TimeoutError | ConnectionError)
-
-
 def _error_detail(error: BaseException) -> str:
     """The kind of failure in `chat.backend.ErrorKind`'s words, and the status: never the message or the request."""
     kind, status = error_kind(error)
-    return f"{kind} {status if status is not None else 'unreachable'}"
+    return f"{kind} {status if status is not None else failure_word(error)}"
 
 
 def _read(request: HelperRequest[T], response: Any) -> HelperAnswer[T]:

@@ -62,6 +62,10 @@ class RefusedError(RuntimeError):
 # --- settings, engines and errors -------------------------------------------------------------
 
 
+# Not the app's "localhost": see admin_url.
+DEFAULT_HOST = "127.0.0.1"
+
+
 def require_env(environ: Mapping[str, str], name: str) -> str:
     """A required setting's value.
 
@@ -78,8 +82,11 @@ def admin_url(environ: Mapping[str, str] | None = None) -> str:
     """The local maintenance-database URL eval databases are created and dropped through.
 
     ``EVAL_ADMIN_URL`` when set; otherwise built from the app's own ``POSTGRES_USER``,
-    ``POSTGRES_PASSWORD``, ``POSTGRES_HOST`` and ``POSTGRES_PORT`` with the app's defaults
-    (``db/session.py``: localhost, 5432), on the ``postgres`` database. ``DATABASE_URL`` and
+    ``POSTGRES_PASSWORD``, ``POSTGRES_HOST`` and ``POSTGRES_PORT``, on the ``postgres`` database.
+    Unset, the host is ``127.0.0.1`` and the port 5432. The app's own default host is ``localhost``
+    (``db/session.py``, unchanged); the eval's is not, because a host that tries IPv6 first is refused
+    there and waits about 2 seconds for every new connection, and the eval opens many (GH #347). Every
+    eval connection comes from this URL, the run database's included. ``DATABASE_URL`` and
     ``POSTGRES_DB`` are ignored: they name the app's database, not the maintenance one.
 
     Args:
@@ -98,7 +105,7 @@ def admin_url(environ: Mapping[str, str] | None = None) -> str:
         "postgresql",
         username=require_env(environ, "POSTGRES_USER"),
         password=require_env(environ, "POSTGRES_PASSWORD"),
-        host=environ.get("POSTGRES_HOST", "localhost"),
+        host=environ.get("POSTGRES_HOST", DEFAULT_HOST),
         port=int(environ.get("POSTGRES_PORT", "5432")),
         database="postgres",
     )
