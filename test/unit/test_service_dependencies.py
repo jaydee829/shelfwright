@@ -158,7 +158,8 @@ assert not loaded, loaded
 
 def test_no_entry_point_imports_the_anthropic_client_at_start_up():
     """The Claude route imports `google.adk.models.anthropic_llm` (and with it `anthropic`) only when a Claude model is
-    built (issues.md, #190): nothing of it may load, or read its settings, when the service starts on Gemini."""
+    built (issues.md, #190): nothing of it may load, or read its settings, when the service starts on Gemini. The
+    Claude helper's own modules load the SDK only when a call is made, so importing them loads nothing either."""
     result = subprocess.run(
         [
             sys.executable,
@@ -167,6 +168,8 @@ def test_no_entry_point_imports_the_anthropic_client_at_start_up():
             *ENTRY_MODULES,
             "agentic_librarian.agents.runtime",
             "agentic_librarian.agents.services",
+            "agentic_librarian.agents.claude_helper",
+            "agentic_librarian.agents.claude_explorer",
         ],
         cwd=REPO_ROOT,
         env={**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO_ROOT / "src"), os.environ.get("PYTHONPATH", "")])},
