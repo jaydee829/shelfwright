@@ -20,7 +20,8 @@ What a turn on it is:
   Haiku 5.5; only `ACCEPTED_MODELS` run, any other id (a Gemini one included) is refused by name.
 - **Usage**: every model call is a row with vendor `anthropic` and the route's key source, ADK's calls through the
   runner's plugin, the Explorer's through its meter. Input is every input token, cache reads and writes included (as
-  ADK counts them, and as the spec asks); the cache counts on their own need columns the table does not have yet.
+  ADK counts them, and as the spec asks), with the cache reads and writes and the searches in columns of their own
+  (migration d7e8f9a0b1c2).
 - **Errors**: a failed Claude request leaves the client as `ClaudeCallError` (no link to the SDK's error); here it
   becomes `ChatBackendError` with the same kind and whether a tool had been called, raised outside the handler so it
   links to nothing. The reader sees what any failed turn shows (`chat.stream`: one fixed sentence); no provider message

@@ -14,9 +14,11 @@ price) and written to it (`cache_creation_input_tokens`, a quarter more), and ho
 (`web_search_requests`, billed per search). NULL means not reported: every Gemini row, every row written before this
 revision, and a Claude response that carried no such count.
 
-Rule 11 (code that runs against the schema BEFORE this revision): the model maps the three columns `deferred`, so an
-entity load of a usage row names none of them, and `core.usage.record_llm_call` sets them only when it is given a
-count, so a Gemini row's INSERT names none of them either. Only a Claude row (the eval-only Claude route) names them.
+Rule 11 (code that runs against the schema BEFORE this revision): the model maps the three columns `deferred` (an
+entity load names none of them) with `server_default=FetchedValue()` and the mapper's `eager_defaults` off, as
+`Work.metadata_source`: without FetchedValue the ORM renders NULL for every unset nullable column, so deferral alone
+would still name them in every INSERT. `core.usage.record_llm_call` sets them only when it is given a count, so a
+Gemini row's INSERT names none of them. Only a Claude row (the eval-only Claude route) names them.
 test/integration/test_usage_cache_columns_db.py writes a Gemini row of the new code on the schema before this
 revision, and a row of the previous image on the schema after it.
 

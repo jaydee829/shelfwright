@@ -700,3 +700,36 @@ def test_the_claude_explorer_is_a_tool_the_eval_knows_by_name(wire: cw.ClaudeWir
     assert "Explorer" in names and "Explorer" in KNOWN_TOOL_NAMES
     explorer = next(tool for tool in runner.agent.tools if getattr(tool, "name", None) == "Explorer")
     assert type(explorer).__name__ == "FunctionTool"
+
+
+@pytest.mark.parametrize(("vendor", "counts_passed"), [("gemini", False), ("anthropic", True)])
+def test_only_a_claude_runner_hands_cache_counts_to_the_usage_row(
+    monkeypatch, vendor: str, counts_passed: bool
+) -> None:
+    """The review of #427: a Gemini row must pass no cache arguments (Gemini reports cached tokens too)."""
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types as genai_types
+
+    from agentic_librarian.agents import metering
+
+    seen: list[dict] = []
+    monkeypatch.setattr(metering, "record_llm_call", lambda **kwargs: seen.append(kwargs))
+    usage = genai_types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=100, candidates_token_count=5, cached_content_token_count=60
+    )
+    response = LlmResponse(usage_metadata=usage, model_version="m-1")
+
+    class Context:
+        _invocation_context = None
+
+    asyncio.run(
+        metering.UsageMeteringPlugin(vendor=vendor).after_model_callback(
+            callback_context=Context(), llm_response=response
+        )
+    )
+
+    (kwargs,) = seen
+    assert ("cache_read_input_tokens" in kwargs) is counts_passed
+    assert ("cache_creation_input_tokens" in kwargs) is counts_passed
+    if counts_passed:
+        assert kwargs["cache_read_input_tokens"] == 60

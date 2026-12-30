@@ -10958,8 +10958,9 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
 (parent `b4c5d6e7f8a9`): three nullable integer columns on `usage`, `cache_read_input_tokens`,
 `cache_creation_input_tokens`, `web_search_requests`; no default, index or constraint; lock timeout 5 s. `input_tokens`
 keeps every input token; the new columns say how many were read from or written to the cache, and the searches.
-NULL is "not reported" (Gemini, older rows, a Claude response without the count). The model maps them `deferred` and
-`record_llm_call` sets them only when given, so a Gemini row's INSERT is unchanged and an entity load names none of
-them (rule 11; a database test writes a Gemini row before the migration and the previous image's row after it). Only
+NULL is "not reported" (Gemini, older rows, a Claude response without the count). The model maps them `deferred` with
+`server_default=FetchedValue()` and `eager_defaults` off (deferral alone controls loading only: SQLAlchemy 2.0 renders
+NULL for every unset nullable column in an INSERT, which the CI database test caught), and `record_llm_call` sets them
+only when given, so a Gemini row's INSERT names none of them and an entity load names none of them (rule 11; a database test writes a Gemini row before the migration and the previous image's row after it). Only
 the Claude route writes them. Rollout: back up, migrate (the owner's word), merge, deploy. Not added: the spec's
 turn-id column (for #192's daily cap).
