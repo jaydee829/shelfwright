@@ -1474,3 +1474,12 @@ This file tracks work history and ticket references.
   `make_client` now also refuses an HTTP client that reads the environment (proxies, certificates, key log), checks
   the built client's credential, headers, address and transport, and forbids `copy()`/`with_options()` (they merge
   `ANTHROPIC_CUSTOM_HEADERS` anew). How a request is asked and read: key_facts.md.
+
+### 2026-12-29 - GH #377: a tool takes tropes out of use as one reviewed list
+- **Status**: In review (branch `feat/377-trope-cleanup-tool`). Nothing is applied anywhere; the owner approves a list first.
+- **Description**: `plan` (the genre-and-mood rule or the owner's list), `apply` exactly the reviewed rows through the
+  owner's removal, `undo` through the owner's re-approval, each refusing on any drift (ADR-135). Three readers of a trope
+  mended on the way (bugs.md 2026-12-29).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/377
+- **Notes**: the local plan selects the same 46 tropes as the measurement. Next: production's plan, the owner's reading,
+  backup, apply; then lists for the 34 rarer words and the 29 joined slash tropes.
