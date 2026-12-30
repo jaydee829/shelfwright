@@ -120,6 +120,9 @@ def test_with_caching_off_no_request_carries_a_breakpoint_from_adk(
 
     for agent in ("Librarian", "Analyst", "Critic"):
         assert all("cache_control" not in json.dumps(body) for body in wire.bodies(agent)), agent
+    # The Explorer's helper call too (Codex on #426): its instructions go as a plain string, unmarked.
+    helper = wire.bodies(cw.HELPER_EXPLORER)[0]
+    assert isinstance(helper["system"], str) and "cache_control" not in json.dumps(helper)
 
 
 @pytest.mark.parametrize("value", ["yes", "1", "maybe"])

@@ -43,8 +43,9 @@ def record_llm_call(
     Shelfwright or its operator supplies, 'reader' for a reader's own (GH #190, #192). Never raises.
 
     ``input_tokens`` is every input token; the cache counts say how many of them were read from or written to the
-    prompt cache, and ``web_search_requests`` how many searches the call ran. Each is set only when given, so a row
-    without them (every Gemini row) is the INSERT it always was."""
+    prompt cache, and ``web_search_requests`` how many searches the call ran. Each is set only when given; the model
+    maps them with ``FetchedValue`` and no eager defaults, so a row without them (every Gemini row) is written by an
+    INSERT that names none of them, and works on the schema before migration d7e8f9a0b1c2."""
     counts = {
         name: int(value)
         for name, value in (

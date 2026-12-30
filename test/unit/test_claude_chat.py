@@ -582,7 +582,9 @@ def test_a_mistyped_provider_is_refused_by_the_eval(monkeypatch) -> None:
 
     monkeypatch.setenv(runner.PROVIDER_SETTING, "claud")
 
-    with pytest.raises(ValueError, match="claud"):
+    from agentic_librarian.evals.errors import EvalInputError
+
+    with pytest.raises(EvalInputError, match="claud"):
         runner.claude_selected()
 
 
@@ -683,3 +685,51 @@ def test_the_claude_eval_runner_gets_the_after_model_clock_too(monkeypatch) -> N
     asyncio.run(eval_runner.open_eval_conversation(_request()))
 
     assert made == [{"on_runner": eval_runner.instrument}]
+
+
+def test_the_claude_explorer_is_a_tool_the_eval_knows_by_name(wire: cw.ClaudeWire, built: Built) -> None:
+    """The eval's scorers key on tool names (`evals.cases.KNOWN_TOOL_NAMES`): the Claude Explorer's tool is named as
+    ADK's Explorer agent is, and the mesh holds it as given."""
+    from agentic_librarian.evals.cases import KNOWN_TOOL_NAMES
+
+    wire.scripts["Librarian"] = [cw.message(cw.text_block(REPLY), usage=cw.usage(1, 1))]
+    asyncio.run(_turn(_backend(wire.handle)))
+
+    (_, runner) = built.runners[0]
+    names = [getattr(tool, "name", None) for tool in runner.agent.tools]
+    assert "Explorer" in names and "Explorer" in KNOWN_TOOL_NAMES
+    explorer = next(tool for tool in runner.agent.tools if getattr(tool, "name", None) == "Explorer")
+    assert type(explorer).__name__ == "FunctionTool"
+
+
+@pytest.mark.parametrize(("vendor", "counts_passed"), [("gemini", False), ("anthropic", True)])
+def test_only_a_claude_runner_hands_cache_counts_to_the_usage_row(
+    monkeypatch, vendor: str, counts_passed: bool
+) -> None:
+    """The review of #427: a Gemini row must pass no cache arguments (Gemini reports cached tokens too)."""
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types as genai_types
+
+    from agentic_librarian.agents import metering
+
+    seen: list[dict] = []
+    monkeypatch.setattr(metering, "record_llm_call", lambda **kwargs: seen.append(kwargs))
+    usage = genai_types.GenerateContentResponseUsageMetadata(
+        prompt_token_count=100, candidates_token_count=5, cached_content_token_count=60
+    )
+    response = LlmResponse(usage_metadata=usage, model_version="m-1")
+
+    class Context:
+        _invocation_context = None
+
+    asyncio.run(
+        metering.UsageMeteringPlugin(vendor=vendor).after_model_callback(
+            callback_context=Context(), llm_response=response
+        )
+    )
+
+    (kwargs,) = seen
+    assert ("cache_read_input_tokens" in kwargs) is counts_passed
+    assert ("cache_creation_input_tokens" in kwargs) is counts_passed
+    if counts_passed:
+        assert kwargs["cache_read_input_tokens"] == 60

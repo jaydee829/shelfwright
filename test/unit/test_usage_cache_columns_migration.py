@@ -13,7 +13,8 @@ from pathlib import Path
 import pytest
 from alembic.config import Config
 from alembic.script import ScriptDirectory
-from sqlalchemy import inspect
+from sqlalchemy import FetchedValue, Integer, String, create_engine, event, inspect
+from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
 
 from agentic_librarian.core import usage as usage_mod
 from agentic_librarian.db import models
@@ -64,7 +65,7 @@ def test_the_model_maps_them_nullable_and_deferred() -> None:
     mapper = inspect(models.Usage)
     for name in COLUMNS:
         column = models.Usage.__table__.c[name]
-        assert column.nullable and column.server_default is None, name
+        assert column.nullable and isinstance(column.server_default, FetchedValue), name  # no DDL default
         assert mapper.attrs[name].deferred, name
 
 
@@ -91,9 +92,56 @@ class _Capture:
         return _Session()
 
 
-def test_a_row_without_the_counts_leaves_the_columns_unset(monkeypatch) -> None:
-    """Unset, not None: the ORM's INSERT then names none of them, so a Gemini row is written as before, and works on
-    the schema before this migration too (test_usage_cache_columns_db holds that against a database)."""
+def test_the_columns_are_left_out_of_an_insert_that_does_not_set_them_by_their_mapping() -> None:
+    """Deferral alone controls loading only: SQLAlchemy 2.0 renders NULL for every unset nullable column in an INSERT,
+    which would name the columns before the migration (the CI database test caught it). The model maps them as
+    `Work.metadata_source`: FetchedValue and the mapper's eager_defaults off."""
+    for name in COLUMNS:
+        column = models.Usage.__table__.c[name]
+        assert isinstance(column.server_default, FetchedValue) and column.server_default.__class__ is FetchedValue
+    assert inspect(models.Usage).eager_defaults is False
+
+
+def _inserts(model_kwargs: dict, *, fetched: bool = True) -> list[str]:
+    """The INSERT the ORM writes for a throwaway table mapped exactly as `usage`'s three columns are (a test of the
+    pattern; the app's models are Postgres-only, and test_usage_cache_columns_db runs the real table in CI)."""
+
+    class Base(DeclarativeBase):
+        pass
+
+    class Row(Base):
+        __tablename__ = "row"
+        __mapper_args__ = {"eager_defaults": False}
+        id: Mapped[int] = mapped_column(Integer, primary_key=True)
+        vendor: Mapped[str] = mapped_column(String)
+        counted: Mapped[int | None] = mapped_column(
+            Integer, nullable=True, deferred=True, server_default=FetchedValue() if fetched else None
+        )
+
+    engine = create_engine("sqlite://")
+    Base.metadata.create_all(engine)
+    seen: list[str] = []
+    event.listen(engine, "before_cursor_execute", lambda *args: seen.append(args[2]))
+    with Session(engine) as session:
+        session.add(Row(vendor="x", **model_kwargs))
+        session.flush()
+    engine.dispose()
+    return [statement for statement in seen if statement.startswith("INSERT")]
+
+
+def test_the_pattern_leaves_an_unset_column_out_and_names_a_set_one_with_no_returning() -> None:
+    (unset,) = _inserts({})
+    (given,) = _inserts({"counted": 5})
+
+    assert "counted" not in unset and "RETURNING" not in unset.upper()
+    assert "counted" in given and "RETURNING" not in given.upper()
+    # The control: deferred without FetchedValue names the unset column (as NULL), the bug the CI test caught.
+    (deferred_only,) = _inserts({}, fetched=False)
+    assert "counted" in deferred_only
+
+
+def test_a_gemini_row_hands_no_count_to_the_model(monkeypatch) -> None:
+    """record_llm_call without counts constructs the row without them (so the INSERT above leaves them out)."""
     capture = _Capture()
     monkeypatch.setattr(usage_mod, "db_manager", capture)
     monkeypatch.setattr(usage_mod, "get_required_user_id", lambda: models.uuid4())
@@ -101,8 +149,7 @@ def test_a_row_without_the_counts_leaves_the_columns_unset(monkeypatch) -> None:
     usage_mod.record_llm_call(vendor="gemini", model="gemini-x", input_tokens=10, output_tokens=2)
 
     (row,) = capture.rows
-    state = inspect(row)
-    assert all(name not in state.dict for name in COLUMNS)
+    assert all(name not in inspect(row).dict for name in COLUMNS)
 
 
 def test_a_row_with_the_counts_sets_them(monkeypatch) -> None:

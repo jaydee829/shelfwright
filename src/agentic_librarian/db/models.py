@@ -497,11 +497,21 @@ class Usage(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
     # Of input_tokens, how many were read from and written to the prompt cache, and the web searches the call ran
-    # (GH #190, migration d7e8f9a0b1c2). NULL: not reported (Gemini, older rows). Deferred, so that an entity load
-    # names none of them on the schema before that migration (CLAUDE.md rule 11).
-    cache_read_input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True, deferred=True)
-    cache_creation_input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True, deferred=True)
-    web_search_requests: Mapped[int | None] = mapped_column(Integer, nullable=True, deferred=True)
+    # (GH #190, migration d7e8f9a0b1c2). NULL: not reported (Gemini, older rows). CLAUDE.md rule 11, as `Work.metadata_source`:
+    # deferred, so an entity load names none of them; FetchedValue (no DDL default), so an INSERT leaves an unset one
+    # out (the ORM renders NULL for every other unset nullable column, which would fail before the migration); and the
+    # mapper's eager_defaults off, so no RETURNING fetches them back.
+    cache_read_input_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, deferred=True, server_default=FetchedValue()
+    )
+    cache_creation_input_tokens: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, deferred=True, server_default=FetchedValue()
+    )
+    web_search_requests: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, deferred=True, server_default=FetchedValue()
+    )
+
+    __mapper_args__ = {"eager_defaults": False}
 
 
 class UserCredential(Base):

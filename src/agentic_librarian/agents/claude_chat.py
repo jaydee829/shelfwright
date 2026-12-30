@@ -20,7 +20,8 @@ What a turn on it is:
   Haiku 5.5; only `ACCEPTED_MODELS` run, any other id (a Gemini one included) is refused by name.
 - **Usage**: every model call is a row with vendor `anthropic` and the route's key source, ADK's calls through the
   runner's plugin, the Explorer's through its meter. Input is every input token, cache reads and writes included (as
-  ADK counts them, and as the spec asks); the cache counts on their own need columns the table does not have yet.
+  ADK counts them, and as the spec asks), with the cache reads and writes and the searches in columns of their own
+  (migration d7e8f9a0b1c2).
 - **Errors**: a failed Claude request leaves the client as `ClaudeCallError` (no link to the SDK's error); here it
   becomes `ChatBackendError` with the same kind and whether a tool had been called, raised outside the handler so it
   links to nothing. The reader sees what any failed turn shows (`chat.stream`: one fixed sentence); no provider message
@@ -323,24 +324,27 @@ def build_runner(
     from google.adk.agents.context_cache_config import ContextCacheConfig  # noqa: PLC0415
     from google.adk.models.anthropic_llm import AnthropicLlm  # noqa: PLC0415 - imports the SDK: only on this route
     from google.adk.sessions import InMemorySessionService  # noqa: PLC0415
+    from google.adk.tools import FunctionTool  # noqa: PLC0415
 
     # ADK builds a plain AsyncAnthropic from the environment when its client is None or falsy; anything but the
     # guarded facade would also skip the wrapping, the deadline and the allowlist.
     if not claude_client.is_guarded(clients.adk):
         raise ValueError("the Claude route runs only on the guarded client of claude_client.make_async_client")
+    marked = caching_on() if cache is None else cache
     explorer = make_explorer_tool(
-        ClaudeHelper(clients.helper, _meter(key_source)), model=chosen["explorer"], seconds=EXPLORER_SECONDS
+        ClaudeHelper(clients.helper, _meter(key_source), cache_instructions=marked),
+        model=chosen["explorer"],
+        seconds=EXPLORER_SECONDS,
     )
     plan = thinking if thinking is not None else thinking_plan(chosen)
     mesh = services.create_agent_mesh(
         model_factory=lambda role: AnthropicLlm(model=chosen[role], client=clients.adk, max_tokens=plan.limit),
-        explorer=explorer,
+        explorer=FunctionTool(services.make_async_tool(explorer)),
     )
     for role in plan.stopped:
         _stop_thinking(mesh[role])
     for role in ("librarian", "analyst", "critic"):
         _refuse_thinking_text(role, mesh[role])
-    marked = caching_on() if cache is None else cache
     return metering.metered_runner(
         mesh["librarian"],
         runtime.APP_NAME,
@@ -371,6 +375,9 @@ def _refuse_thinking_text(role: str, agent: Any) -> None:
     budget = getattr(getattr(config, "thinking_config", None), "thinking_budget", None)
     if budget not in (None, 0):
         raise ValueError(f"the {role} is set to a thinking budget of {budget}: the Claude route runs none but 0")
+    # An ADK planner applies its own ThinkingConfig to the request, past the agent's config.
+    if getattr(getattr(agent, "planner", None), "thinking_config", None) is not None:
+        raise ValueError(f"the {role} has a planner that sets thinking: the Claude route runs none")
 
 
 class ClaudeChatBackend:
