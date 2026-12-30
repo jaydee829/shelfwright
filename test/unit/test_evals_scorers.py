@@ -1154,9 +1154,9 @@ def test_a_pick_with_no_genres_counts_only_when_it_could_change_the_verdict() ->
     assert scorers.wanted_kind_in_picks(*_kinds(_HISTORY, _HISTORY, ())).value is True
     assert scorers.wanted_kind_in_picks(*_kinds(("Thriller",), ("Thriller",), ())).value is False
     open_verdict = scorers.wanted_kind_in_picks(*_kinds(_HISTORY, ("Thriller",), ()))
-    assert open_verdict.value is None and "1 of 3 picks has no genres" in open_verdict.rationale
+    assert open_verdict.value is None and "1 of 3 picks has no genre that names a kind" in open_verdict.rationale
     share = scorers.wanted_kind_share(*_kinds(_HISTORY, ("Thriller",), ()))
-    assert share.value == 0.5 and "1 pick with no genres left out" in share.rationale
+    assert share.value == 0.5 and "1 pick with no genre that names a kind left out" in share.rationale
     assert scorers.wanted_kind_share(*_kinds((), ())).value is None
 
 
@@ -1179,6 +1179,113 @@ def test_no_pick_or_no_usable_step_is_no_verdict_on_the_wanted_kind() -> None:
         for fn in (scorers.wanted_kind_in_picks, scorers.wanted_kind_share):
             assert fn(r, c).value is None
     assert "1 step" in scorers.wanted_kind_share(errored, c).rationale
+
+
+_WANTS_MYSTERY = ["myster", "crime", "murder", "detective", "thriller", "suspense"]
+_NOT_ROMANCE = ["romance", "romant"]
+
+
+def _old_of_wanted_kind(genres: tuple[str, ...], wanted: list[str], unwanted: list[str]) -> bool | None:
+    """``of_wanted_kind`` as it was before shelf labels were read as unknown (GH #347), kept verbatim."""
+    if not genres:
+        return None
+    return any(scorers.fragment_matches(f, genres) for f in wanted) and not any(
+        scorers.fragment_matches(f, genres) for f in unwanted
+    )
+
+
+# (genres, verdict before, verdict after) for the ideas cases' mystery request with romance refused.
+# Only lists made of shelf labels alone may move, and only from False to None.
+_SHELF_LABEL_TABLE = [
+    (("Fiction",), False, None),
+    (("fiction",), False, None),
+    (("  FICTION ",), False, None),
+    (("General",), False, None),
+    (("Fiction", "General"), False, None),
+    (("Classics",), False, None),
+    (("Fiction / General",), False, None),
+    (("Fiction, General",), False, None),
+    (("General Fiction",), False, None),
+    (("Fiction", "Mystery"), True, True),
+    (("Fiction", "Thriller"), True, True),
+    (("Classic Mystery",), True, True),
+    (("Crime Fiction",), True, True),
+    (("Mystery Detective General",), True, True),
+    (("Fiction", "Romance"), False, False),
+    (("Mystery", "Romance"), False, False),
+    (("Nonfiction",), False, False),
+    (("Biography & Autobiography",), False, False),
+    (("Juvenile Fiction",), False, False),
+    (("Young Adult",), False, False),
+    (("Fiction", "Young Adult"), False, False),
+    (("Adventure",), False, False),
+    (("Historical Fiction",), False, False),
+    # Deliberately still a genre: it says the book is literary rather than genre fiction.
+    (("Literary",), False, False),
+    (("Literary Fiction",), False, False),
+    # A label that names no kind but is not on the list (no source was seen giving it alone).
+    (("Fiction", "Audiobooks"), False, False),
+    (("Novel",), False, False),
+    ((), None, None),
+]
+
+
+@pytest.mark.parametrize(
+    ("genres", "before", "after"), _SHELF_LABEL_TABLE, ids=[repr(g) for g, _, _ in _SHELF_LABEL_TABLE]
+)
+def test_a_genre_list_of_shelf_labels_alone_is_unknown_and_nothing_else_moves(
+    genres: tuple[str, ...], before: bool | None, after: bool | None
+) -> None:
+    assert _old_of_wanted_kind(genres, _WANTS_MYSTERY, _NOT_ROMANCE) is before
+    assert scorers.of_wanted_kind(genres, _WANTS_MYSTERY, _NOT_ROMANCE) is after
+
+
+def test_the_shelf_label_table_moves_only_label_only_lists_and_only_from_false_to_none() -> None:
+    moved = [(g, b, a) for g, b, a in _SHELF_LABEL_TABLE if b is not a]
+    assert moved and all((b, a) == (False, None) for _, b, a in moved)
+    assert all(scorers.only_shelf_labels(g) for g, _, _ in moved)
+    assert not any(scorers.only_shelf_labels(g) for g, b, a in _SHELF_LABEL_TABLE if b is a and g)
+
+
+def test_a_shelf_label_the_case_itself_names_keeps_its_verdict() -> None:
+    assert scorers.of_wanted_kind(("Classics",), ["classic"], []) is True
+    assert scorers.of_wanted_kind(("Fiction",), ["history"], ["=fiction"]) is False
+
+
+def test_a_pick_with_only_a_shelf_label_cannot_fail_the_wanted_kind_and_is_counted_apart() -> None:
+    mystery = {"must_have_genres": _WANTS_MYSTERY}
+    picks = (
+        pick("w0", 0, title="An Unwanted Guest", genres=("Mystery", "Thriller")),
+        pick("w1", 1, title="The Final Problem", genres=("Fiction",)),
+        pick("w2", 2, title="The Dark", genres=("Fiction",)),
+    )
+    r, c = record(step(1, picks=picks)), case(say(picks=mystery))
+    verdict = scorers.wanted_kind_in_picks(r, c)
+    assert verdict.value is None
+    assert "2 of 3 picks have no genre that names a kind" in verdict.rationale
+    share = scorers.wanted_kind_share(r, c)
+    assert share.value == 1.0 and "2 picks with no genre that names a kind left out" in share.rationale
+    counts = scorers.wanted_kind_counts(r, c)
+    assert (counts.wanted, counts.other, counts.no_genre, counts.shelf_labels_only) == (1, 0, 0, 2)
+    # A real fault stays a fault: a nonfiction book and a thriller-free "Fiction, Romance" pick.
+    wrong = (
+        pick("w0", 0, genres=("Nonfiction",)),
+        pick("w1", 1, genres=("Fiction", "Romance")),
+        pick("w2", 2, genres=("Fiction",)),
+    )
+    assert scorers.wanted_kind_in_picks(record(step(1, picks=wrong)), c).value is False
+
+
+def test_the_wanted_kind_counts_cover_the_steps_the_share_counts() -> None:
+    c = case(say(picks=_WANTS_HISTORY), say(picks={"must_not_have_genres": ["fantasy"]}), say(picks=_WANTS_HISTORY))
+    r = record(
+        step(1, picks=(pick("a", genres=_HISTORY), pick("b", genres=()))),
+        step(2, picks=(pick("c", genres=("Fiction",)),)),
+        step(3, picks=(pick("d", genres=("Thriller",)), pick("e", genres=("General",)))),
+    )
+    counts = scorers.wanted_kind_counts(r, c)
+    assert (counts.wanted, counts.other, counts.no_genre, counts.shelf_labels_only) == (1, 1, 1, 1)
+    assert counts.picks == 4 and counts.not_checkable == 2
 
 
 def test_the_wanted_kind_scorers_name_no_title_for_a_real_reader() -> None:
@@ -2020,3 +2127,57 @@ def test_mlflow_scorers_round_trip_through_json() -> None:
     unchecked = wrapped["tools_expected"].run(outputs=r.to_dict(), expectations={"case": c.model_dump(mode="json")})
     assert unchecked.value is None
     assert unchecked.rationale
+
+
+def test_the_look_of_30_december_two_fiction_only_mysteries_are_not_checkable_and_the_case_passes_on_step_two() -> None:
+    """Run 2833d685, made-up reader thriller_no_romance, precise-cut-off-mystery-no-gore: in step 1 "The Final Problem"
+    and "The Light Keeper's Legacy" carried only "Fiction". Step 1 is now not checkable instead of failed, and by the
+    module's rule (fail > pass > not checkable) step 2's pass decides the case: a case-level move from fail to pass
+    that the not-judged count in the report has to make visible."""
+    mystery = {"must_have_genres": _WANTS_MYSTERY}
+    step_one = (
+        pick("s", 0, title="The Sittaford Mystery", genres=("Mystery", "Thriller")),
+        pick("f", 1, title="The Final Problem", genres=("Fiction",)),
+        pick("l", 2, title="The Light Keeper's Legacy", genres=("Fiction",)),
+    )
+    step_two = (
+        pick("e", 0, title="An English Murder", genres=("Mystery", "Classics")),
+        pick("o", 1, title="Murder on the Orient Express", genres=("Mystery Detective", "Murder")),
+    )
+    r = record(step(1, picks=step_one), step(2, picks=step_two))
+    c = case(say(picks=mystery), say(picks=mystery))
+    verdict = scorers.wanted_kind_in_picks(r, c)
+    assert verdict.value is True and "1 not checkable" in verdict.rationale
+    assert "2 of 3 picks have no genre that names a kind" in verdict.rationale
+    counts = scorers.wanted_kind_counts(r, c)
+    assert (counts.wanted, counts.other, counts.shelf_labels_only) == (3, 0, 2)
+
+
+_WANTS_TRUE_STORY = ["history", "nonfiction", "biograph", "true", "maritime", "disaster", "survival"]
+_NOT_WAR = ["=war", "military"]
+
+# (genres, wanted, unwanted, verdict). A request that names nonfiction: "Fiction" contradicts it, so a book labelled
+# only with a fiction-type shelf label is the wrong kind; "General" and "Classics" still say nothing.
+_NONFICTION_TABLE = [
+    (("Fiction",), _WANTS_TRUE_STORY, _NOT_WAR, False),
+    (("General Fiction",), _WANTS_TRUE_STORY, _NOT_WAR, False),
+    (("Fiction, General",), _WANTS_TRUE_STORY, _NOT_WAR, False),
+    (("Fiction", "General"), _WANTS_TRUE_STORY, _NOT_WAR, False),
+    (("General",), _WANTS_TRUE_STORY, _NOT_WAR, None),
+    (("Classics",), _WANTS_TRUE_STORY, _NOT_WAR, None),
+    (("Nonfiction",), _WANTS_TRUE_STORY, _NOT_WAR, True),
+    (("Non-fiction",), ["non-fiction"], [], True),
+    (("Fiction",), ["non fiction"], [], False),
+    (("Fiction",), ["=nonfiction"], [], False),
+    # Not a nonfiction request: "history" or "biograph" alone can be met by a novel filed there (ADR-113).
+    (("Fiction",), ["history", "biograph"], [], None),
+    # The reverse: a fiction request and a book labelled only "Nonfiction" is judged as any genre, the wrong kind.
+    (("Nonfiction",), _WANTS_MYSTERY, [], False),
+]
+
+
+@pytest.mark.parametrize(("genres", "wanted", "unwanted", "verdict"), _NONFICTION_TABLE)
+def test_a_fiction_shelf_label_is_the_wrong_kind_for_a_request_that_names_nonfiction(
+    genres: tuple[str, ...], wanted: list[str], unwanted: list[str], verdict: bool | None
+) -> None:
+    assert scorers.of_wanted_kind(genres, wanted, unwanted) is verdict

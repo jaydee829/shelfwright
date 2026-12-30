@@ -7820,6 +7820,40 @@ rows as shipped; a unit test holds the first two):
   recorded traces of that made-up reader. The replays and the simulation were done again after an
   independent review of the PR found that the first ones left searches out. CI only: the preflight's
   statements (`test_reader_profile_db.py`). Not executed anywhere: any run with genre search on.
+- **Amended 2026-12-30 (GH #347): a genre list of shelf labels alone cannot tell the kind.**
+  `of_wanted_kind`, which both checks of this ADR read, judged a book with any genre at all, so a new
+  book whose source (Google Books' categories) said only "Fiction" was "not of the kind": two plain
+  mysteries failed the mystery request in the look of 29 Dec. A non-empty list made only of
+  `scorers.SHELF_LABELS` ("Fiction", "General", "General Fiction", "Fiction, General", "Classics",
+  compared without case, "&", punctuation and spacing) that the step's own fragments do not name now
+  reads like an empty list: not checkable. Labels that name a kind or an audience still count,
+  "Nonfiction", "Biography & Autobiography", "Juvenile Fiction", "Young Adult" among them, and so do
+  "Literary" and "Literary Fiction" (they say literary rather than genre fiction; the judge's rubric
+  treats "Literary" as contradicting nothing, the scorer does not). A verdict can move only from fail
+  to not checkable, a share only by leaving such picks out of its count; a table test pins it. In the
+  recorded runs read (ten, 137 picks of made-up readers) exactly three picks moved, all "Fiction"
+  alone. **Residual:** a pick that cannot be judged is never counted as right, but a side whose books
+  cannot be judged gets a share over fewer books; so the run report and each side of `compare` now
+  say how many picks of the wanted-kind steps could not be judged, by why. `constraints_in_picks`
+  still reads a "Fiction"-only book as free of a refused genre (unchanged).
+  **Residual, case level:** by the module's rule (fail > pass > not checkable) a step that moves from fail
+  to not checkable lets another step's pass decide the case: in the look of 30 Dec (run `2833d685`) the
+  mystery case moved from fail to pass this way, its step 1 holding two "Fiction"-only murder mysteries.
+  Whether a case should pass while one of its steps cannot be judged is the owner's call; a test pins it.
+  **Review of PR #403, same day:**
+  - A request that names nonfiction outright (a wanted fragment that is "nonfiction", "non-fiction" or
+    "non fiction") makes a fiction-type shelf label ("Fiction", "General Fiction", "Fiction, General") the
+    wrong kind, not "cannot tell"; "General" and "Classics" alone still cannot tell. Narrow on purpose:
+    "history", "biograph", "true" or "memoir" alone do not count, since a novel can be filed under History
+    or Biography. A fiction request and a book labelled only "Nonfiction" is judged as before: the wrong kind.
+  - A report re-reads the scores stored on the traces, so a run made before this rule keeps the earlier
+    rule's scores in its table. The line under the table now computes the wanted-kind figures under the
+    current rule from the records at report time (steps and cases passed of those judged, the share, and
+    the share with every unjudged pick counted as not of the kind) and, when the stored scores differ,
+    says the table shows the scores stored under an earlier rule and gives both. It lists the picks that
+    could not be judged (made-up readers by run, case, step and title, at most ten, the rest counted; the
+    real readers' counted only), in the report and for each side of `compare`, and `compare` says so when
+    the candidate has more of them than the base.
 
 ### ADR-114: When a search names genres, at least half of the list comes from them if there are enough such books; a list short of that gives its last places to the best of the other wanted books (2026-12-27)
 
@@ -10303,6 +10337,40 @@ show ("nothing dark or sad").
   both switches on through the eval's recorder, a whole search with the fake Google API and the app's metering, and
   28 deliberate faults, 27 caught at once and the 28th (a source without `asked` counted as asked) after a test was added. CI only: the full suite and `db_integration`. No model, embedding, web, book source or judge call was
   made.
+- **Amended 2026-12-30 (GH #347): the time of a reply.** The look of 29 Dec showed a 9-second silent stall
+  after the Librarian's last model call, a 6.8-second one after a search in an earlier run, and a cold first
+  turn (on this host every new eval connection waited about 2 s: `localhost` is tried over IPv6 first and
+  refused). `seconds_per_step` is a mean, which one stall moves. Now:
+  - The run report has a section "Time per reply": mean (as `seconds_per_step`), median and slowest of all
+    message steps, of each run's first turn (with any turn that started before it ended) and of the other
+    turns. The first turn is shown apart and kept in the first row, so earlier reports stay comparable.
+  - `compare`'s line of the owner's marks gives the slowest reply beside the median ("no turn over 60 s"),
+    and says that the `seconds_per_step` row is a mean; the time mark reads on the median it already gave.
+  - The same section lists every pause over 2 s between a tool's end and the agent's next model call, and
+    between an agent's last model call and the end of its run, and gives the after-model work per model
+    call (median, longest, how many over 1 s). From new timings on the records: model calls carry their span
+    times and how long the app's after-model plugins held them, and steps carry their start and the agents'
+    runs. The after-model figure comes from a plugin of the eval's own (`tracing.after_model_clock`) put first
+    in the runner's plugin list, which notes a time on the span; the eval's agent callback, which ADK 2.17
+    runs after every plugin, appends the difference. Not from the model span: ADK 2.17 ends that span only
+    after its response was handled, tools included (found by the ADK probe: a Librarian model span held the
+    whole Critic run). So the pause after an agent's last model call is what follows that handling. Records
+    stored before have none and say "not recorded".
+  - The eval's `POSTGRES_HOST` defaults to `127.0.0.1` (the app's stays `localhost`); every eval connection,
+    the run database's included, comes from that URL unless `EVAL_ADMIN_URL` is set.
+  **Residual:** what a pause was spent on is not visible from the eval: no span of the app covers it. The
+  after-model figure is every plugin's after-model work together, the usage row's write
+  (`agents/metering.py`, `asyncio.to_thread(record_llm_call)`) and any other plugin alike. To name the cause
+  the app would need a span or a timed log line around `UsageMeteringPlugin.after_model_callback` and the
+  usage write; that is app code and not changed here.
+  **Review of PR #403, same day:** steps recorded as never run (a run stopped at its cap) are no replies:
+  they are left out of the "Time per reply" rows, counted on a line of their own, and left out of
+  `compare`'s median time, the time mark's figure.
+  `seconds_per_step` itself is unchanged (recorded comparisons depend on it) and still counts such steps as
+  0 seconds, so the section says its mean is `seconds_per_step` only when no step was skipped, and otherwise
+  says that `seconds_per_step` counts them as zero and the section does not. The wanted-kind line labels its
+  shares: the mean of the cases' shares (the table's measure, set beside the stored one) and the share pooled
+  over picks, with and without the unjudged picks counted as not of the kind.
 
 ### ADR-134: Dagster is retired; the one-off CSV script runs the three steps itself, and the server keeps uvicorn's `standard` extra (2026-12-29)
 
@@ -10493,3 +10561,86 @@ Numbering: ADR-134 is held by PR #385 when written.
   confirmed with the very same score cannot be told from the moved one and is taken back with the move. Undoing a
   report that created a target before a later report that moved into it can leave an approved trope with no links
   (runbook 6.5: how to see and settle it).
+
+### ADR-136: A book can carry alternative titles that only the owner adds, through a reviewed list; the catalog lookup compares each exactly like the stored title, by its one rule (GH #373 slice 1, 2026-12-30)
+
+**Context:**
+- "Mistborn" is also published as *The Final Empire* and *Mistborn: The Final Empire*. The lookup takes two titles for
+  one book only when they fold alike or differ by a series label or ": A Novel" (GH #285); it cuts no subtitle. So a
+  request for *The Final Empire* would store a second work, and a reader who read "Mistborn" is told it is unread.
+- The sources' lists of other titles were tried as evidence twice and taken out twice (PR #306, ADR-120): they hold
+  translations, box sets, the series, other volumes and other books (*Failing Test* under *Ender's Shadow*).
+- The owner approved the design on 2026-12-30 ("all six as recommended"; issue #373).
+
+**Decision:**
+- **Who may add one: only the owner.** Through a reviewed list now; through a works merge he promoted and a rename he
+  ordered later (slice 3). No source's list is evidence, and none becomes evidence by agreeing with another.
+- **The shown title stays the stored title.** An alternative title is never shown to a reader.
+- **One rule everywhere.** An alternative title is compared exactly like the stored title, under the lookup's existing
+  rule (fold, series label, ": A Novel"): never a rule of its own, never a cut subtitle. The volume check holds for it.
+  A match by the stored title ranks before one by an alternative title. `other_works_titled` counts it as a title, and
+  so do the rename tool's refusals (`_SameTitle`) for every operation. Later readers of titles (slices 2 and 3) use the
+  same rule, not a second one.
+- **Storage:** a new table `work_alternative_titles` (migration `b4c5d6e7f8a9`): the title as written, its fold
+  (`title_key`), the source (`owner_list`; `works_merge` and `rename` are reserved), the reason, the report's SHA-256 and
+  location, when. Primary key (work_id, title_key): one row per folded title per work. No column on `works`, no
+  relationship from `Work`, no ON DELETE (rule 11 and ADR-082, as `work_series`).
+- **Before the migration nothing changes**: every reader asks `alternative_titles.readable` (once a session) and names
+  its columns. The rename tool's title operations run on that schema as before; only "also" lines need the table.
+- **The tool is the rename tool** (`etl/retitle.py`, ADR-129): an `also <work_id> <title>  # why` line in the same file,
+  the same dry run, table, SHA-256 pin, re-plan under locks with refusal on any difference, and an undo that removes
+  exactly the rows of its report. Refused, each with its reason: another work of a credited contributor answers to the
+  title (stored or alternative, or would by the plan); the title is a colon- or dash-separated part of such a work's
+  title, or that work's whole title is a part of it (`part_of_another_title`: the lookup cuts no subtitle, so "The Well
+  of Ascension" beside a stored "Mistborn: The Well of Ascension" would otherwise send volume 2's requests to volume
+  1; the book's own parts stay allowed); a set, box, part or adaptation word (`record_guard.is_derivative`, a part
+  pattern, and a tool-side list: trilogy, duology, quartet, complete, collection, collected, omnibus, anthology, saga,
+  box set; kept out of the shared check because the lookup's kind-label rule and the scouts read it); a series label;
+  other digits; a volume in words or roman numerals ("Volume One", "Mistborn II") that the stored title does not say,
+  unless the book's links put it at that place, or nothing stored says its place, no other work of the contributor is
+  linked there and it is written as a place in a series ("Book One of Mistborn"): then planned with a flag; letters of
+  another script; the lookup finds the book under it already; the name of a series the book is a later volume of. A
+  title that is only another book by structure no rule sees (a translation in Latin letters, "Mistborn: Secret
+  History" with that novella not in the catalog) is the owner's to catch. A work id that does not exist, the same title listed
+  twice for a work, and a work with both a title line and an also line refuse the whole file. The name of one of the
+  book's series is planned and flagged for the owner ("Mistborn" is both).
+- **The creation lock**: unchanged for requests. The apply takes `two_phase._creation_lock_keys` of every title with
+  every credited name, sorted, after its tool locks and before its table locks; so an apply and a creation under that
+  title wait for each other, and the creation's second check sees the new title. No deadlock pair: only the fast pass
+  takes creation locks besides it, and before any table lock; the deep pass, persist and the other operations take none.
+- **The log line**: a lookup whose first-ranked match (the one callers use) was made through an alternative title
+  writes one `alternative_title_match` line on stdout (`core/search_log.py`): the work id and the title asked, nothing
+  about the reader. The eval's `resolve_book` likewise ranks stored-title matches before alternative-title ones.
+- **The works merge** (until slice 3): its dry run and its apply refuse, before any write, when a work it would delete
+  holds an alternative title, naming the work and its titles (`dedup_backfill.refuse_if_losers_hold_alternative_titles`,
+  behind `alternative_titles.readable`, column-explicit).
+
+**Alternatives Considered:**
+- Trust or vote on the sources' lists -> PR #306 and ADR-120: every round of guards left a way to attach a request to
+  another book.
+- A column on `works` -> fails every pre-migration entity load of a work (the works merge).
+- Cut subtitles by rule ("Mistborn: The Final Empire" -> "Mistborn") -> "Mistborn" is not "Mistborn: Secret History".
+- A new tool -> a second gate to keep in step with the rename tool's.
+
+**Consequences:**
+- Nothing changes for a reader until the owner applies a list. Then *The Final Empire* finds "Mistborn" in chat,
+  imports, To Read, adding a book, history checks and the deep pass's write (all through `find_work_matches`).
+- **Residual, the main one:** books attached to a work through a wrong alternative title (reads, To Read entries,
+  cards) are not moved back by the undo or any tool. The `alternative_title_match` lines name the work and the title
+  asked, so those requests can be found and repaired by a separate reviewed operation.
+- Residuals: a works merge whose loser holds an alternative title is refused until slice 3 moves the titles; every
+  apply of the rename tool holds five catalog tables against writers while it plans, so the runbook applies with the
+  enrichment queue empty and no import running; a series label naming a series the book is not linked to ("(Mistborn, #2)" against a link to
+  "Mistborn Era 1") is not checked, as for stored titles; two requests at once under two titles of a book the catalog
+  does not hold yet still make two works (the "same series volume" list shows the pair); `title_key` is the fold of
+  the day: a later change to `fold_title` leaves old keys as they were. They then keep the rule "one row a title" by the
+  old fold only (two spellings that the new fold makes one could both be held); nothing reads them to match (the lookup
+  folds `title` itself, and the undo finds its rows by work, title as written and the report's SHA-256); a
+  report lists every planned change of every kind, so a dry run for "also" lines shows pending label and space changes
+  too, and its apply makes them all as reviewed.
+- Not in this slice: the chat's "the reader named this book", the title-with-id check, the "because" match, the ideas
+  search's copies and the library search box (slice 2); the works merge moving titles, renames keeping the old title,
+  and the record guard given alternative titles (slice 3); "Title, or Another Title" by rule (slice 4); the proposal
+  list from the sources (slice 5).
+- Executed locally: the touched unit test files, one at a time, and mutations of the lookup, the tool and the
+  migration. CI only: the `db_integration` suites (`test_alternative_titles_db.py`, the migration chain).
