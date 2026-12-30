@@ -593,6 +593,15 @@ This file tracks important project configuration, constants, and environment det
   is "C.G. Drews"; "Jo Walton" is not "J. O. Walton"). It is narrower than the catalog
   lookup's author fold (`two_phase._author_key`). The merge keeps one spelling per person
   and role: the one asked for.
+- **Which names the merge stores** (GH #399, ADR-075 amendment): the Author asked for always;
+  Hardcover's credits with their roles (no role = Author); a name from any other source
+  (judged as giving no roles: `SOURCES_WITH_ROLES` holds Hardcover alone) by, in order:
+  Hardcover's role first (author/coauthor/...writer vouches; foreword/introduction/afterword,
+  then translator/editor/narrator/cover artist veto; others neutral); then being the one
+  listed person the guard's `author_listed` matches to the asked author (or a part of a
+  joined asked credit), no shorter than it; then the other roleless source listing them too.
+  A blank asked author: no judging. The rest are dropped and counted, with the reason, in a
+  `... left out of the credits ... (GH #399)` warning.
 - **Locks**: the apply holds `series` and `work_series` in SHARE ROW EXCLUSIVE for a few
   statements (bulk inserts, 500 rows each). The live write path's series writes wait at most
   3 s for a lock (`series.service.SERIES_LOCK_WAIT`), then the book is stored without links
