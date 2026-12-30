@@ -50,6 +50,7 @@ WHY = {
     "port": "the address names a port other than its scheme's default",
     "pdf": "PDFs are left out for now",
     "refused_site": "the site is on the fixed list of refused sites (shops, social networks, video, Goodreads, StoryGraph)",
+    "shortener": "a short link hides where it leads: paste the full address",
     "embedded_link": "the address carries inside it a listed site or a private place, which the provider might read instead",
     "not_pasted": "the address is not word for word in the reader's message",
 }

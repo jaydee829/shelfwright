@@ -9033,6 +9033,47 @@ the number lifts it too, ADR-128.)
 **Decision: the look-up** (`ideas/finds.py`)
 - The first find of an idea that resolves and may be offered is kept. The next is tried only when one falls: not
   found, read (however long ago), held back, refused by a tag, not what was asked for, not new, a later volume.
+  *2026-12-30, two for an idea the catalog does not meet (the owner, #414):* an idea for which the catalog's search has
+  no good match keeps up to two finds (`finds.MOST_KEPT_WITHOUT_CATALOG`, a constant, not a setting); one that it meets
+  keeps one, as before. The eval found 19 of 29 short replies with too few books and an empty reserve. No second web
+  search: the web names three anyway, and a second find costs one more look-up, its fast sources and, when new, a stored
+  work, its queued deep pass (about 2 cents plus the style scout it requests, key_facts) and one place of the turn's
+  three. The idea's look-ups run in two lanes, each in a thread of its own, under its one limit; each takes the next
+  untaken find and stops at one kept. **The rules of places and of being settled** (`finds._OneIdea`): (1) while an idea
+  has kept nothing and holds no place, its place goes to the find the web named first among those under way; (2) any
+  other place is a further one, taken only when no other idea may still need a place for its first find and no idea
+  before it may still want one for its second; (3) an idea is settled when it has kept a find or its look-ups end, and a
+  lane that waits for anything but a source gives up as soon as its idea has no find left; (4) every wait ends when the
+  idea is closed or its time is up, and a place given back wakes every wait. So the same finds give the same books and
+  places; only lateness against a limit is still a matter of timing, as everywhere in the search. A known book needs no
+  place. **Time:** an idea takes as long as the slower of its lanes, within the same limits as before. Once it has its
+  first book and every other idea is settled, the second lane has `SECOND_FIND_GRACE` (1.5 s) more; then the idea's
+  look-ups are closed, nothing more is taken or stored, and a look-up still under way is counted late once. A find past
+  its last `may_store` (being written or checked) is waited for within the idea's limit and offered. **Pool:** a lane
+  holds at most one session at a time and never across a source or a wait (`two_phase.enrich_fast`: the existence check,
+  the write under the creation lock; `finds`: the series check in `may_store`, the check after storing). The lanes of a
+  search share `LANE_SESSIONS` (5): `db.session.sessions_within` gives each lane's sessions a share of the search's
+  semaphore, held only while a session is open (`DatabaseManager.get_session`, which honours the share of the context
+  that opens a session; a session opened inside another takes none). 5 lane sessions, the catalog's search and the
+  Critic's reading of the record make 7, the pool's 5 + 2. In the reply a second find is its idea's second book
+  (`reply._in_order`, `spread`): behind every idea's best, so it fills the asked count only where another idea found
+  nothing, and stands in the reserve otherwise; the Critic sees it like any other. Two spellings that the creation
+  lock resolves to one work are kept once (`same_book`). With the finding scouts on, a second find counts for the
+  sources that named it (`also_kept_from`, `Record.scouts`).
+  *Residuals:* the grace costs up to 1.5 s when the second find has no chance (measured 1.61 s against about 0.1 s on
+  main). The catalog's answer is read as it stands, so a good match already given earlier in the turn, or one that is
+  the very book the web named, still counts as a match and the idea keeps one. A second search of the turn more often
+  finds the three places taken by the first's second finds. Another idea that holds a place and then gives it back (a
+  failed write) may find it taken meanwhile by a second find. A write that has begun when an idea's TIME is up is
+  finished and its book is in the catalog without being offered, as on main. The pool is the process's: other requests,
+  and a names, profile or catalog thread stuck past its wait (as on main), share it beside the search's 7, and a
+  checkout from a full pool waits up to SQLAlchemy's 30 s, which no time limit of the search cuts short. The wait for a
+  share of the pool has no time limit of its own: the reply stays bounded by the idea's limit, and shares are held only
+  for brief sessions. The 5 + 1 + 1 = 7 holds for one search per process: two readers searching at once on one instance
+  can hold ten lane sessions, and a checkout from a full pool waits up to 30 s. **For
+  comparing eval runs with main:** `late` in the record now also counts an idea that kept a book and whose second find
+  was late, and an idea's look-up seconds may be its slower lane's. The eval report's row "ideas with a find" counts
+  ideas, not finds; `also_kept` in the record says how many second finds there were.
 - **At most three new books enter the catalog in a TURN,** not in a search, counted right before each is stored.
 - **`two_phase.enrich_fast` takes `may_store`,** asked twice: when the sources have answered, and right before the write,
   when the links of the book's series are known too. So a new book that the reader refuses, a later volume
@@ -10654,7 +10695,7 @@ Numbering: ADR-136 is held by PR #402 when written.
   `pl`, `ph`, `com.sg`, `com.my`, `com.hk`; `walmart.com`, `walmart.ca`, `walmart.com.mx`, `target.com`, `etsy.com`,
   `etsy.me`;
   social networks: `facebook.com`, `fb.com`, `fb.me`, `fb.watch`, `m.me`, `messenger.com`, `instagram.com`,
-  `instagr.am`, `x.com`, `twitter.com`, `t.co`, `threads.net`, `threads.com`, `tiktok.com`, `reddit.com`, `redd.it`,
+  `instagr.am`, `x.com`, `twitter.com`, `threads.net`, `threads.com`, `tiktok.com`, `reddit.com`, `redd.it`,
   `linkedin.com`, `lnkd.in`, `pinterest.` + `com`, `co.uk`, `ca`, `com.au`, `de`, `fr`, `es`, `it`, `jp`, `com.mx`,
   `nz`, `ie`, `at`, `ch`, `pt`, `se`, `dk`, `cl`, `co.kr`; `pin.it`, `tumblr.com`, `bsky.app`, `bsky.social`,
   `snapchat.com`, `discord.com`, `discord.gg`, `discordapp.com`;
@@ -10666,6 +10707,16 @@ Numbering: ADR-136 is held by PR #402 when written.
   (`books.google.com`) is not refused, being a catalogue and not a shop; generic shorteners (bit.ly, tinyurl.com and
   the like) are decided after the trial shows what a redirect does; the country domains named from memory (amazon.ie,
   audible.com.br, Pinterest's smaller country domains) are kept. Mastodon instances cannot be listed and are not.
+- **Generic shorteners refused, 30 Dec 2026 (owner, after the trial: "56: refuse the shorteners").** The trial
+  followed a tinyurl link: the provider read the destination and reported the page it really read, so our rule
+  dropped the answer (`unreadable:other_url`) and nothing reached the reader, but the destination had been fetched by
+  then, whatever it was; a short link can never be read successfully. So `core/links.SHORTENERS` (`bit.ly`,
+  `tinyurl.com`, `t.co`, `goo.gl`, `ow.ly`, `is.gd`, `buff.ly`, `rebrand.ly`, `shorturl.at`, `cutt.ly`, and their
+  subdomains) are refused before anything is sent, with their own refusal `shortener` ("a short link hides where it
+  leads: paste the full address"), logged as `link_refused:shortener`. `t.co` moved there from `REFUSED_SITES`: it is
+  a shortener first. A shortener named inside a link is an `embedded_link`, as a listed site inside one is
+  (`_LISTED_INSIDE` is built from both lists). A shortener not listed, and a site's own short domain of a site that is
+  otherwise readable, keep the earlier behaviour: followed, seen in the provider's record, dropped as another page.
 - **The checked link cannot be forged by a caller.** `ideas/page.read_page(url, reader_texts, ...)` takes the raw
   link and the reader's messages and runs `check_link` itself; `LinkCheck` is only its result. And
   `HelperRequest.__post_init__` runs `core.links.address_refusal` on every `read_url` and raises on any refusal
@@ -10727,12 +10778,15 @@ Numbering: ADR-136 is held by PR #402 when written.
 - A wildcard for a brand's country domains: rejected; `amazon.*` matches hosts that are not Amazon's.
 
 **Consequences and residuals:**
-- A redirect, or a generic shortener not on the list (bit.ly, tinyurl.com), can lead Google to a refused site; whether
-  its record then names the first or the last address is unknown, so a redirected link may come back `other_url`.
-  The trial measures it, and decides whether the shorteners join the list.
+- A redirect, or a shortener not on the list, can lead Google to a refused site. The trial showed Google's record then
+  names the page it really read, so the answer is dropped as `other_url`, after the fetch.
 - A public host name that resolves to a private address (`sslip.io`, `nip.io`) is allowed: we resolve nothing. That
   the provider refuses private networks rests on the brief of 15 Dec, which cites Google's URL context documentation
   for it; this builder did not re-read that page: unverified here, and on the trial's list.
+- **Left by the trial for the wiring slice (30 Dec 2026):** hidden text on a page IS read by the provider (a
+  `display:none` block and an image's alt text came back as entries; an HTML comment did not). So every title from a
+  page is data, looked up like any other book before it is offered, and never an instruction. A public name that
+  resolves to a private address stays an untested residual (below).
 - Our code cannot see hidden text or script on a page: what the reader picks up is the provider's behaviour, measured
   in the trial.
 - A PDF is told by its path alone, and the provider does read PDFs: a PDF at another path is read. Kept, as the design

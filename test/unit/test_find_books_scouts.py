@@ -450,3 +450,19 @@ def test_the_log_holds_no_word_of_the_books_the_words_or_the_reader(look, lines)
     text = json.dumps(lines()[0])
     for private in ("secret", "Hard Siege", "Open Garden", "Hardcover's blurb", "Survival"):
         assert private not in text, private
+
+
+def test_a_second_find_counts_for_the_sources_that_named_it(look, lines) -> None:
+    """GH #414: the siege is not met by our catalog and keeps two of Hardcover's; both count for Hardcover."""
+    world = _world(
+        web={},  # the heist has a book of ours: three places for the siege's two and the garden's one
+        hardcover={"siege": [hc_doc("Hard Siege"), hc_doc("Hard Siege Two")]},
+        sources={"Hard Siege": SOURCE, "Hard Siege Two": SOURCE, "Open Garden": SOURCE},
+    )
+
+    look(world)
+
+    (line,) = lines()
+    siege = line["ideas"][1]
+    assert (siege["kept_from"], siege["also_kept_from"]) == (["hardcover"], [["hardcover"]])
+    assert line["scouts"]["hardcover"]["kept"] == 2
