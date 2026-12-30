@@ -221,19 +221,21 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Follow-up for #409 (2026-12-30), the two gaps the review of PR #408 found:**
   1. *"No romance or war" brought a taken-back war back:* real, in both lists. It refuses {romance, war}, never equal
      to what was taken back ({war}), so it stayed whole. `_settle` now lets go thing by thing
-     (`_without_things_taken_back`, which splits as `read_request` refuses: `phrases.refused_things`): "no romance"
-     stays; an entry whose every thing was taken back goes, as before.
-  2. *A refusal carried from the wishes was never questioned:* real. With "non-romance fantasy" (or "no romance") and
-     "a romance or a mystery", romance was held and the wish cut to mystery with no word to the Librarian. Those
-     carried refusals now go through the same doubt check as the lists' refusals (`_hold_in_doubt`).
-  Residuals: a refusal carried from the wishes and put in doubt is let go in the next search unless the Librarian
-  passes it on, as the Analyst's own avoid entries already were; a wish that only contains the word in another sense
-  ("about a romance novelist") puts it in doubt, as for avoid. The odd spacing of a rewritten wish is not touched.
-  Not mended, the same on main (probed, review of PR #440): an entry among the wishes that refuses and then goes on
-  after a comma, "and" or "but" ("no war and romance", "no war, set in space") is no plain refusal; `read_request`
-  refuses only its first thing (war) and reads the rest as a possible wish, and `_settle` never lets that first thing
-  go, so with war taken back the war book is still left out. "No romance and war" is not affected: it never refused
-  war. Mending it means rewriting a mixed entry, which the issue did not ask for.
+     (`_without_things_taken_back`, which splits as `read_request` refuses, in lower case: `phrases.refused_things`):
+     "no romance" stays, kept things are joined with "or" so the entry stays a plain refusal of each, and an entry
+     whose every thing was taken back goes, as before. A comma list whose every part is a plain refusal ("no war, no
+     romance") is let go part by part. Shipped in PR #440.
+  2. *A refusal carried from the wishes was never questioned:* real, NOT mended. A mend that ran those refusals
+     through the doubt check was built and taken out of PR #440 after its independent review: `wishes_naming` fires on
+     ordinary words ("post-war" names war, "romantic suspense" names romance), and the Librarian's silence in the
+     second call then let go a refusal the reader gave in that very message ("No war novels, but something set in
+     post-war Britain": war books offered in search 2). Back to GH #409 for a design decision; guard tests pin main's
+     behaviour (`test_a_refusal_among_the_wishes_holds_beside_a_wish_that_names_its_word`, `..._for_a_kind_that_shares_its_word`).
+  Residuals (all as on main): an entry among the wishes that refuses and goes on after "and" or "but", or after a comma
+  with a part that is no plain refusal ("no war and romance", "no war, set in space"), is read by `read_request` as
+  refusing its first thing, which `_settle` never lets go; an invented compound refusal survives #436's filter through
+  the word that is then let go, and its other half is applied (main applied all of it); `to_avoid` can show a
+  near-duplicate ("romance or horror" beside "romance"); the odd spacing of a rewritten wish is not touched.
 - **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
 - **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
   fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good

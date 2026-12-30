@@ -580,7 +580,10 @@ _LISTED = re.compile(r"[,;/&]|\b(?:and|n?or|but)\b")
 
 def refused_things(text: str, names: Dictionary) -> list[str]:
     """The things a refusal lists, as `read_request` refuses them one by one: "romance " and " war" for "romance or
-    war". What is one name stays one thing ("cat and mouse"), unless its parts are names too ("romance and fantasy")."""
+    war". What is one name stays one thing ("cat and mouse"), unless its parts are names too ("romance and fantasy").
+    Read as the rules read it (`_prepared`, lower case): "Romance Or War" lists two things, as `read_request` reads it.
+    """
+    text = _prepared(text)
     things = [thing for thing in _LISTED.split(text) if thing.strip()]
     if len(things) > 1 and names.is_name(text) and not all(map(names.is_name, things)):
         return [text]

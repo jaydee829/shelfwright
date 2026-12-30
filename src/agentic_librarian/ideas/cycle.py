@@ -490,17 +490,25 @@ class _Search:
             for limit in map(plain_refusal, answer.avoid)
             if (left := _without_things_taken_back(limit, gone, dictionary)) is not None
         ]
+
         # Compared as the catalog's names read it: "non-war fiction" refuses war, not {war, fiction} (GH #407); and
         # thing by thing: "no romance or war" is "no romance" once war is taken back (GH #409).
+        def released(plain: str) -> str | None:
+            refused = refused_said(plain, dictionary)
+            left = _without_things_taken_back(refused, gone, dictionary)
+            return None if left is None else plain if left == refused else f"no {left}"
+
         asked_for = []
         for said in (_without_names_taken_back(said, gone, dictionary) for said in answer.asked_for):
+            parts = [part.strip() for part in said.split(",") if part.strip()]
             if plain_refusals([said], dictionary):
-                refused = refused_said(said, dictionary)
-                left = _without_things_taken_back(refused, gone, dictionary)
-                if left is None:
-                    continue
-                said = said if left == refused else f"no {left}"
-            asked_for.append(said)
+                said = released(said)
+            elif len(parts) > 1 and len(plain_refusals(parts, dictionary)) == len(parts):
+                # "No war, no romance": each part a plain refusal of its own, let go part by part.
+                kept = [left for left in map(released, parts) if left is not None]
+                said = said if kept == parts else ", ".join(kept) or None
+            if said is not None:
+                asked_for.append(said)
         put_back = refusals_missing(self.limits, asked_for, read, dictionary)
         avoid = []
         for limit in dict.fromkeys([*read, *put_back]):
@@ -524,14 +532,9 @@ class _Search:
         plain += [name for entry in asked_for for name in held_beside_a_wish(entry, dictionary)[0]]
         held = {refused_thing(limit) for limit in avoid}
         for said in plain:
-            thing = refused_thing(said)
-            if thing not in held:
+            if refused_thing(said) not in held:
                 avoid.append(said)
-                held.add(thing)
-                # Another wish of this search that names it ("a romance or a mystery") is questioned as one beside a
-                # refusal in avoid is (GH #409).
-                if thing not in decided and wishes_naming(said, asked_for):
-                    self._hold_in_doubt(said)
+                held.add(refused_thing(said))
         self.record.request["refusals_put_back"] = len(put_back)
         self.record.request["unsettled"] = len(self.unsettled)
         self.state.hold_to(avoid)
