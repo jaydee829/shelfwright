@@ -2,8 +2,10 @@
 
 `update_reading_status` (reading) sets aside a format the reader's message says nothing about
 (`mcp.server._reader_format`). Their answer to the question may be "yes", "Hörbuch" or "the one you
-said", which no word list reads, so the tool asks at most once per book: once it has told the
-model to ask, a format passed for that book in a LATER turn of the same conversation is taken.
+said", which no word list reads, so the tool asks at most once per book per server instance: once
+it has told the model to ask, a format passed for that book in a LATER turn of the same conversation
+is taken, whatever the reader wrote in that turn ("thanks!", or a turn that failed and was retried, so
+that the reader never saw the question). That is main's behaviour before GH #429.
 
 WHERE THIS LIVES, AND WHAT THAT MEANS. In this process's memory: nothing in the database holds
 per-conversation state a tool may write without a migration (a conversation row has no such
@@ -13,7 +15,10 @@ ids only: (reader, conversation, work), with the turn that asked and when. No re
   may be asked a second time. Never more often than once per instance, and never wrong data:
   without the memory the tool only asks.
 - An ask is remembered for `TTL_SECONDS`; at most `MAX_ENTRIES` are kept, the oldest dropped first.
-- A lock guards the map: tools of different turns run in threads at once.
+- A lock guards the map: tools of different turns run in threads at once, and its read-then-write
+  steps must not interleave. No test shows the lock is needed: the threaded test checks only that
+  two readers' asks stay apart.
+- The same book reaching the tool under another work id (a duplicate catalog row) is asked again.
 """
 
 from __future__ import annotations
@@ -58,8 +63,14 @@ def note_asked(*, user_id: UUID, conversation_id: UUID | None, turn_id: UUID | N
         return
     key = (user_id, conversation_id, work_id)
     with _lock:
+        now = _clock()
+        earlier = _asks.get(key)
+        # Kept, not overwritten: in the answering turn the model may first call with no format and be told to
+        # ask again; the corrected call of that same turn must still find the ask the reader is answering.
+        if earlier is not None and earlier.turn_id != turn_id and not _expired(earlier, now):
+            return
         _asks.pop(key, None)
-        _asks[key] = _Ask(turn_id, _clock())
+        _asks[key] = _Ask(turn_id, now)
         while len(_asks) > MAX_ENTRIES:
             _asks.popitem(last=False)
 

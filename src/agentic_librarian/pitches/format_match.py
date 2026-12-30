@@ -5,8 +5,8 @@ only said "I'll start with the first one": the model supplies a format to get th
 The tool does not try to read WHICH format the reader meant; the model reads that better than a
 word list can (negations, comparisons, other languages). It only asks whether the reader's
 message says anything about a format at all: `mentions_format`. When it does, the model's reading
-stands, as before GH #429. When it does not, the tool may set the passed format aside, once per
-book (`mcp.server._reader_format`).
+stands, as before GH #429. When it does not, the tool may set the passed format aside, at most once
+per book per server instance (`mcp.server._reader_format`).
 
 THE RULE. Words are folded as titles are (`title_match._fold`: case, accents, punctuation,
 apostrophes and hyphens do not matter). A message mentions a format when it holds one of the
@@ -19,9 +19,9 @@ first, as the catalog has it and as the model sent it.
 The list is generous on purpose: a word in it lets the model's format through, which is what the
 tool did before; a word missing from it costs the reader one question, never wrong data.
 
-RESIDUALS. A format word written for another reason ("is there an audiobook?", a quote of the
-Librarian, another book's title) counts, and the model's format, invented or not, goes through
-as before GH #429. A format named only in another language ("Hörbuch") is not seen; the reader
+RESIDUALS. A stray format word, written for another reason ("Listen, ...", "physical", "is there an
+audiobook?", a quote of the Librarian, another book's title), counts, and the model's format,
+invented or not, goes through as before GH #429. A format named only in another language ("Hörbuch") is not seen; the reader
 is asked once, and their answer is then taken in any language (`toread.format_asks`).
 """
 

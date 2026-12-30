@@ -1171,14 +1171,14 @@ def _valid_name(value, max_len: int = 500) -> bool:
 
 def _reader_format(
     passed: str | None, titles: Sequence[str], *, user_id: UUID, work_id: UUID
-) -> tuple[str | None, bool]:
+) -> tuple[str | None, str | None]:
     """The format a start may take from the call (GH #429).
 
     The model passed a format nobody named to get the call through. In a chat turn the tool sets
     a passed format aside only when the message the reader just sent (`_dismissal_texts`) says
     nothing about a format (`format_match.mentions_format`) and the tool has not already told the
     model to ask the reader the format of this book in an earlier turn of this conversation
-    (`format_asks.asked_before`): it asks at most once per book. When the reader's message does
+    (`format_asks.asked_before`): it asks at most once per book per server instance. When the reader's message does
     mention a format, the model's reading of it stands, as before. Outside a turn (the CLI,
     scripts) there is no reader message, and the format passed is taken as before.
 
@@ -1190,22 +1190,22 @@ def _reader_format(
         work_id: The book being started.
 
     Returns:
-        (the format to use, or None to fall back to the entry's or ask; whether a passed format was
-        set aside, which changes the question the reply asks for).
+        (the format to use, or None when it was set aside or none was passed; the format that was
+        set aside, or None).
     """
     if passed is None or not turn_context.in_turn():
-        return passed, False
+        return passed, None
     texts = _dismissal_texts()
     if texts and mentions_format(texts[0], titles):
-        return passed, False
+        return passed, None
     conversation_id, turn_id = turn_context.get_turn()
     if format_asks.asked_before(user_id=user_id, conversation_id=conversation_id, turn_id=turn_id, work_id=work_id):
-        return passed, False
-    return None, True
+        return passed, None
+    return None, passed
 
 
 def _start_reading(
-    session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None, set_aside: bool = False
+    session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None, set_aside: str | None = None
 ) -> tuple[str, str | None]:
     """Move the reader's entry for a work to 'reading', putting the book on the list first
     if it is not there. Writes nothing when no format is known. Never writes history.
@@ -1213,8 +1213,10 @@ def _start_reading(
     GH #304: the work gets an edition in the chosen format in the same transaction.
 
     Args:
-        set_aside: A format was passed and set aside (`_reader_format`): when the entry has none
-            either, the reply says so (`SET_ASIDE_FORMAT_REPLY`).
+        set_aside: The format that was passed and set aside (`_reader_format`). The entry's format
+            is used only when it is that same one: an older format on the entry ("restart it as an
+            audiobook this time", then "yes please") must not beat the one the model read from the
+            reader, so with any other the reader is asked (`SET_ASIDE_FORMAT_REPLY`), once.
 
     Returns:
         (the reply, the format whose edition this call created or None). The caller queues
@@ -1223,9 +1225,12 @@ def _start_reading(
     entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
     if entry is not None and entry.state == "reading":
         return f"'{title}' is already marked as reading.", None
-    chosen = fmt or (canonical_format(entry.format) if entry is not None else None)
+    on_entry = canonical_format(entry.format) if entry is not None else None
+    if set_aside is not None and on_entry != set_aside:
+        return SET_ASIDE_FORMAT_REPLY, None
+    chosen = fmt or on_entry
     if chosen is None:
-        return (SET_ASIDE_FORMAT_REPLY if set_aside else ASK_FORMAT_REPLY), None
+        return ASK_FORMAT_REPLY, None
     if entry is None:
         pitch = pitches.latest_pitch(session, user_id=user_id, work_id=work_id)
         entry, _created = toread.save(

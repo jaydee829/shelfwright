@@ -68,16 +68,39 @@ def test_the_oldest_ask_is_dropped_past_the_size_cap(monkeypatch):
     assert len(format_asks._asks) == 3
 
 
-def test_asking_again_refreshes_an_ask_so_it_is_not_the_oldest(monkeypatch):
+def test_asking_again_in_the_same_turn_refreshes_an_ask_so_it_is_not_the_oldest(monkeypatch):
     monkeypatch.setattr(format_asks, "MAX_ENTRIES", 2)
     first, second, third = _ids(), _ids(), _ids()
-    format_asks.note_asked(turn_id=uuid4(), **first)
+    asking = uuid4()
+    format_asks.note_asked(turn_id=asking, **first)
     format_asks.note_asked(turn_id=uuid4(), **second)
-    format_asks.note_asked(turn_id=uuid4(), **first)
+    format_asks.note_asked(turn_id=asking, **first)
     format_asks.note_asked(turn_id=uuid4(), **third)
 
     assert format_asks.asked_before(turn_id=uuid4(), **first) is True
     assert format_asks.asked_before(turn_id=uuid4(), **second) is False
+
+
+def test_an_ask_in_the_answering_turn_keeps_the_earlier_ask():
+    """Codex P2: in the turn that answers, the model first calls with no format and is told to ask again. The
+    earlier ask is kept, so the corrected call of that same turn is still an answer."""
+    ids, asking, answering = _ids(), uuid4(), uuid4()
+    format_asks.note_asked(turn_id=asking, **ids)
+
+    format_asks.note_asked(turn_id=answering, **ids)
+
+    assert format_asks.asked_before(turn_id=answering, **ids) is True
+
+
+def test_an_expired_ask_is_replaced_by_a_new_one(_fresh):
+    ids, asking, later = _ids(), uuid4(), uuid4()
+    format_asks.note_asked(turn_id=asking, **ids)
+    _fresh[0] += format_asks.TTL_SECONDS + 1
+
+    format_asks.note_asked(turn_id=later, **ids)
+
+    assert format_asks.asked_before(turn_id=later, **ids) is False  # the new ask is this turn's own
+    assert format_asks.asked_before(turn_id=uuid4(), **ids) is True
 
 
 def test_forget_drops_the_ask():

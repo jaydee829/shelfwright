@@ -260,15 +260,99 @@ def test_a_message_that_speaks_of_a_format_lets_the_models_reading_stand(monkeyp
     start.assert_started((WORK_ID, "audiobook"))
 
 
-def test_with_no_format_word_and_no_ask_the_entrys_format_is_used(monkeypatch):
+def test_an_entry_format_other_than_the_one_set_aside_asks_once(monkeypatch):
+    """No format word and no ask yet: the entry's hardcover does not beat the model's ebook, nor the other way
+    round. The reader is asked once; the next turn's call is taken."""
+    start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="saved", format="hardcover"))
+    conversation = uuid4()
+
+    with _said("I'll start it tonight", conversation):
+        asked = _start("ebook")
+    assert asked == server.SET_ASIDE_FORMAT_REPLY
+    start.assert_nothing_written()
+
+    with _said("yes", conversation):
+        reply = _start("ebook")
+
+    assert reply == MARKED.format(title=TITLE, fmt="ebook")
+    start.to_read.save.assert_not_called()
+    start.assert_started((WORK_ID, "ebook"))
+
+
+def test_an_entry_format_equal_to_the_one_set_aside_is_written_at_once(monkeypatch):
     start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="saved", format="hardcover"))
 
     with _said("I'll start it tonight"):
-        reply = _start("ebook")
+        reply = _start("hardcover")
 
     assert reply == MARKED.format(title=TITLE, fmt="hardcover")
     start.to_read.save.assert_not_called()
     start.assert_started((WORK_ID, "hardcover"))
+
+
+def test_with_no_format_passed_the_entrys_format_is_used(monkeypatch):
+    start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="saved", format="hardcover"))
+
+    with _said("I'll start it tonight"):
+        reply = _start(None)
+
+    assert reply == MARKED.format(title=TITLE, fmt="hardcover")
+    start.assert_started((WORK_ID, "hardcover"))
+
+
+@pytest.mark.parametrize("answer", ["the audiobook", "yes"])
+def test_an_old_format_on_the_entry_never_beats_the_one_the_reader_gave(monkeypatch, answer):
+    """The recheck's fault: the entry holds ebook from an earlier start; "restart it, as an audiobook this time",
+    "Shall I mark it as reading?", "Yes please" (no format word) with the model passing audiobook. That was written
+    as ebook, and a second call said "already marked as reading". Now the tool asks once and takes the answer."""
+    start = _Start(monkeypatch, entry=SimpleNamespace(id=ENTRY_ID, state="saved", format="ebook"))
+    conversation = uuid4()
+
+    with _said("Yes please", conversation):
+        asked = _start("audiobook")
+    assert asked == server.SET_ASIDE_FORMAT_REPLY
+    start.assert_nothing_written()
+
+    with _said(answer, conversation):
+        reply = _start("audiobook")
+
+    assert reply == MARKED.format(title=TITLE, fmt="audiobook")
+    start.assert_started((WORK_ID, "audiobook"))
+
+
+def test_a_call_without_a_format_in_the_answering_turn_does_not_cost_a_second_ask(monkeypatch):
+    """Codex P2: in the turn that answers, the model first calls with no format and is told to ask; its
+    corrected call in that same turn is still the answer to the earlier ask."""
+    start = _Start(monkeypatch)
+    conversation = uuid4()
+    with _said(EVAL_CASE, conversation):
+        assert _start("ebook") == server.SET_ASIDE_FORMAT_REPLY
+
+    with _said("yes", conversation):
+        first = _start(None)
+        second = _start("audiobook")
+
+    assert first == server.ASK_FORMAT_REPLY
+    assert second == MARKED.format(title=TITLE, fmt="audiobook")
+    start.assert_started((WORK_ID, "audiobook"))
+
+
+def test_a_book_put_back_and_started_again_is_asked_again(monkeypatch):
+    """A start forgets the ask: started, put back, then a start with a format the reader said nothing of, in a
+    later turn of the same conversation and within the time limit, asks again instead of taking it."""
+    start = _Start(monkeypatch)
+    conversation = uuid4()
+    with _said(EVAL_CASE, conversation):
+        assert _start("audiobook") == server.SET_ASIDE_FORMAT_REPLY
+    with _said("yes", conversation):
+        assert _start("audiobook") == MARKED.format(title=TITLE, fmt="audiobook")
+    start.to_read.active_entry.return_value = SimpleNamespace(id=ENTRY_ID, state="saved", format="audiobook")
+
+    with _said("starting it again", conversation):
+        reply = _start("ebook")
+
+    assert reply == server.SET_ASIDE_FORMAT_REPLY
+    start.assert_started((WORK_ID, "audiobook"))  # the first start only
 
 
 def test_earlier_messages_of_the_conversation_do_not_speak_for_this_message(monkeypatch):
