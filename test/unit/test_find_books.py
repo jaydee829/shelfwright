@@ -227,7 +227,8 @@ def test_the_librarian_is_told_of_what_the_answer_really_holds(look) -> None:
         sources={"Walls": SOURCE},
     )
     world.library.read = _read("Old")
-    text = json.dumps(look(world))
+    # Passed on by the Librarian, so that it is asked about: one the Analyst alone wrote is dropped (GH #416).
+    text = json.dumps(look(world, avoid=["gore"]))
 
     instruction = prompts.ADK_LIBRARIAN_IDEAS_INSTRUCTION
     finding = instruction[instruction.index("FINDING BOOKS") : instruction.index("SERIES:")]
@@ -532,6 +533,7 @@ def test_the_log_and_the_trace_hold_counts_and_no_word_of_anybody(look, lines) -
     for private in ("secret", "Hidden", "New Heist", HEIST, "heist novel", str(READER)):
         assert private not in text, private
     assert line["request"] == {
+        "avoid_of_the_request": 0,
         "refusals_put_back": 1,
         "unsettled": 0,
         "ideas_refused": 0,
