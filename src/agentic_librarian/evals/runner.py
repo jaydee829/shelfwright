@@ -123,9 +123,18 @@ def _eval_runner() -> Runner:
     from agentic_librarian.agents import runtime
 
     runner = runtime.build_runner()
+    instrument(runner)
+    return runner
+
+
+def instrument(runner: Runner) -> None:
+    """What the eval adds to every runner it opens a turn on: model facts on every agent and the after-model clock.
+
+    Shared by the Gemini runner and the Claude route's (GH #190), so a configuration's timing diagnostics do not depend
+    on its provider (Codex, PR #425).
+    """
     attach_model_facts(runner.agent)
     attach_after_model_clock(runner)
-    return runner
 
 
 # The list ``_load_genre_list`` last loaded. Compared by identity with what the cache serves.
@@ -238,7 +247,7 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
             raise ValueError(f"{PROVIDER_SETTING}=claude and CHAT_INTERACTIONS_API=on cannot run together")
         from agentic_librarian.agents.claude_chat import CLAUDE_APP_ROUTE, ClaudeChatBackend
 
-        backend = ClaudeChatBackend(on_runner=lambda runner: attach_model_facts(runner.agent))
+        backend = ClaudeChatBackend(on_runner=instrument)
         return await backend.open(replace(request, route=CLAUDE_APP_ROUTE))
     if not librarian_uses_interactions_api():
         return await GeminiChatBackend(build_runner=_eval_runner).open(request)

@@ -55,6 +55,7 @@ import functools
 import logging
 import os
 import time
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, NoReturn
 
 from agentic_librarian.chat.backend import ErrorKind
@@ -397,6 +398,9 @@ def _facade_class() -> type[anthropic.AsyncAnthropic]:
         def __setattr__(self, name: str, value: Any) -> NoReturn:
             raise TypeError("the pinned Claude client cannot be changed")
 
+        def __delattr__(self, name: str) -> NoReturn:
+            raise TypeError("the pinned Claude client cannot be changed")
+
         def __repr__(self) -> str:
             return "<pinned Claude client>"
 
@@ -440,16 +444,65 @@ def _facade_class() -> type[anthropic.AsyncAnthropic]:
 
 
 class _GuardedMessages:
-    """`messages.create` with the deadline, the one retry and the wrapping; nothing else of the resource is reachable."""
+    """`messages.create` with the deadline, the one retry and the wrapping; nothing else is reachable.
+
+    The SDK's resource (which holds the pinned client, and so the key) lives only in the closure of `create`: the
+    object has no `__dict__`, every name but `create` and the special names Python reads raises, nothing can be set or
+    deleted, and it cannot be copied or pickled. Like the facade, a guard against careless use: code set on it can
+    still read a function's closure.
+    """
+
+    __slots__ = ("_create", "_seconds")
 
     def __init__(self, messages: Any, *, seconds: float) -> None:
-        self._messages = messages
-        self._seconds = seconds
+        object.__setattr__(self, "_create", _guarded_create(messages, seconds))
+        object.__setattr__(self, "_seconds", seconds)
+
+    def __getattribute__(self, name: str) -> Any:
+        if name == "create":
+            return object.__getattribute__(self, "_create")
+        if name in _OPEN_DUNDERS:
+            return object.__getattribute__(self, name)
+        raise TypeError(f"{name} is shut on the guarded Claude messages: only create is open")
+
+    def __setattr__(self, name: str, value: Any) -> NoReturn:
+        raise TypeError("the guarded Claude messages cannot be changed")
+
+    def __delattr__(self, name: str) -> NoReturn:
+        raise TypeError("the guarded Claude messages cannot be changed")
 
     def __repr__(self) -> str:
-        return f"<guarded Claude messages, {self._seconds:g} s a call>"
+        return f"<guarded Claude messages, {object.__getattribute__(self, '_seconds'):g} s a call>"
 
-    async def create(self, **params: Any) -> Any:
+    def __copy__(self) -> NoReturn:
+        raise TypeError("the guarded Claude messages cannot be copied")
+
+    def __deepcopy__(self, memo: Any) -> NoReturn:
+        raise TypeError("the guarded Claude messages cannot be copied")
+
+    def __reduce_ex__(self, protocol: Any) -> NoReturn:
+        raise TypeError("the guarded Claude messages cannot be pickled")
+
+
+def _guarded_create(messages: Any, seconds: float) -> Callable[..., Awaitable[Any]]:
+    """The guarded `create` over `messages` (an `AsyncMessages`), which only this closure holds."""
+
+    async def tries(params: dict[str, Any], over: float) -> Any:
+        try:
+            return await messages.create(**params, timeout=max(over - time.monotonic(), 0.1))
+        except Exception as error:
+            if not may_pass(error) or not _time_for_another(over):
+                raise
+            kind, status = error_kind(error)
+            # Only words cross the pause: a cancellation during it must find no SDK error (which holds the request,
+            # and the request the key) in this frame's locals.
+            first = ClaudeCallError(kind, status, "" if status is not None else failure_word(error))
+        await asyncio.sleep(_PAUSE_SECONDS)
+        if turn_context.is_turn_over():  # the reader may have gone during the pause
+            raise first
+        return await messages.create(**params, timeout=max(over - time.monotonic(), 0.1))
+
+    async def create(**params: Any) -> Any:
         """`AsyncMessages.create`, never longer than the call's deadline; raises only `ClaudeCallError`.
 
         Raises:
@@ -461,27 +514,19 @@ class _GuardedMessages:
             raise ClaudeCallError("provider_error", detail="refused option")
         failure: ClaudeCallError | None = None
         try:
-            async with asyncio.timeout(self._seconds):
-                return await self._tries(params, over=time.monotonic() + self._seconds)
+            async with asyncio.timeout(seconds):
+                return await tries(params, time.monotonic() + seconds)
         except TimeoutError:
             failure = ClaudeCallError("provider_error", detail="deadline")
+        except ClaudeCallError as ours:
+            failure = ClaudeCallError(ours.kind, ours.status, ours.detail)
         except Exception as error:  # noqa: BLE001 - every SDK error is wrapped
             kind, status = error_kind(error)
             failure = ClaudeCallError(kind, status, "" if status is not None else failure_word(error))
         # Raised here, outside the handler, so that the new error has no __context__ that leads to the SDK's.
         raise failure
 
-    async def _tries(self, params: dict[str, Any], *, over: float) -> Any:
-        try:
-            return await self._messages.create(**params, timeout=max(over - time.monotonic(), 0.1))
-        except Exception as error:
-            if not may_pass(error) or not _time_for_another(over):
-                raise
-            first = error
-        await asyncio.sleep(_PAUSE_SECONDS)
-        if turn_context.is_turn_over():  # the reader may have gone during the pause
-            raise first
-        return await self._messages.create(**params, timeout=max(over - time.monotonic(), 0.1))
+    return create
 
 
 def _time_for_another(over: float) -> bool:
