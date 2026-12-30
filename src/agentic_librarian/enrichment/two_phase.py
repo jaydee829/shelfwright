@@ -33,6 +33,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from agentic_librarian.core.formats import require_format
+from agentic_librarian.core.llm_json import decode_stray_escapes
 from agentic_librarian.core.user_context import current_user_id, get_required_user_id
 from agentic_librarian.db.get_or_create import get_or_create
 from agentic_librarian.db.models import (
@@ -480,6 +481,11 @@ def find_work_matches(session: Session, title: str, author: str, *, role: str | 
         author: The author asked for.
         role: Only a contributor credited in this role counts; any role when None.
     """
+    # The one place every catalog lookup passes through (`find_existing_works`/`find_existing_work`:
+    # the fast pass, the chat's history and status tools, persist's fallback, the eval readers), so a
+    # name a model escaped twice matches what `enrich_fast` stores, decoded (PR #389 review).
+    title = decode_stray_escapes(title) if isinstance(title, str) else title
+    author = decode_stray_escapes(author) if isinstance(author, str) else author
     if not (author or "").strip():
         return []
     wanted = _author_key(author)
@@ -685,6 +691,9 @@ def enrich_fast(
     time limit; the import, adding a book and the web fallback's second pass ask in turn."""
     # GH #81: raises before any session or scout call; nothing is looked up or written.
     fmt = require_format(fmt or "ebook")
+    # A model's tool call or answer can hold a letter escaped twice: the author "P. Djèlé
+    # Clark" as typed characters was refused by Google Books (eval 2026-12-28).
+    title, author = decode_stray_escapes(title), decode_stray_escapes(author)
 
     with db_manager.get_session() as session:
         existing_id = find_existing_work(session, title, author)
