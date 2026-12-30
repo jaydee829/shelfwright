@@ -86,7 +86,7 @@ def _no_secret_or_address(out: str) -> None:
 
 
 def test_a_refused_link_says_why_exits_two_and_asks_nobody(google, capsys) -> None:
-    status = script.main(["https://www.goodreads.com/review/list/4471?shelf=to-read", "--read"])
+    status = script.main(["https://www.goodreads.com/review/list/4471?shelf=to-read", "--read", "--yes"])
 
     out = capsys.readouterr().out
     assert status == 2 and google.sent == []
@@ -105,7 +105,7 @@ def test_a_refused_link_says_why_exits_two_and_asks_nobody(google, capsys) -> No
     ],
 )
 def test_every_refusal_has_its_reason_printed(google, capsys, url, rule) -> None:
-    assert script.main([url, "--read"]) == 2
+    assert script.main([url, "--read", "--yes"]) == 2
     out = capsys.readouterr().out
     assert out.startswith(f"Refused ({rule}): {script.WHY[rule]}") and google.sent == []
     assert "pw" not in out
@@ -131,7 +131,7 @@ def test_without_read_the_check_alone_runs_and_nothing_is_paid_for(google, capsy
 def test_a_read_prints_the_cleaned_entries_numbered_from_the_start_and_exits_zero(google, capsys) -> None:
     google.replies.append(_body(BOOKS, on_page=45))
 
-    status = script.main([URL, "--read", "--start-at", "31"])
+    status = script.main([URL, "--read", "--yes", "--start-at", "31"])
 
     out = capsys.readouterr().out
     assert status == 0 and len(google.sent) == 1
@@ -151,7 +151,7 @@ def test_a_read_prints_the_cleaned_entries_numbered_from_the_start_and_exits_zer
 def test_json_prints_exactly_the_entries_and_the_count(google, capsys) -> None:
     google.replies.append(_body(BOOKS[:1]))
 
-    assert script.main([URL, "--read", "--json"]) == 0
+    assert script.main([URL, "--read", "--yes", "--json"]) == 0
 
     out = capsys.readouterr().out
     start = out.index('{\n  "books"')
@@ -162,14 +162,14 @@ def test_json_prints_exactly_the_entries_and_the_count(google, capsys) -> None:
 def test_a_page_with_no_books_says_so(google, capsys) -> None:
     google.replies.append(_body([]))
 
-    assert script.main([URL, "--read"]) == 0
+    assert script.main([URL, "--read", "--yes"]) == 0
     assert "The page names no books." in capsys.readouterr().out
 
 
 def test_a_page_the_provider_did_not_read_exits_three_and_prints_no_books(google, capsys) -> None:
     google.replies.append(_body(BOOKS, status="URL_RETRIEVAL_STATUS_PAYWALL"))
 
-    status = script.main([URL, "--read"])
+    status = script.main([URL, "--read", "--yes"])
 
     out = capsys.readouterr().out
     assert status == 3 and "Not read (unreadable: unreadable:paywall)" in out
@@ -189,8 +189,92 @@ def test_a_missing_key_is_a_failed_read_that_names_no_key(monkeypatch, capsys) -
     monkeypatch.delenv(LEGACY_KEY_ENV, raising=False)
     gemini_helper._shared_client.cache_clear()
 
-    status = script.main([URL, "--read"])
+    status = script.main([URL, "--read", "--yes"])
 
     out = capsys.readouterr().out
     assert status == 3 and "Not read (failed: ValueError)" in out
     gemini_helper._shared_client.cache_clear()
+
+
+# --- for the paid trial (review of #412) -----------------------------------------------------------------------
+
+
+def test_a_read_without_yes_says_it_is_paid_and_asks_nobody(google, capsys) -> None:
+    status = script.main([URL, "--read"])
+
+    out = capsys.readouterr().out
+    assert status == 4 and google.sent == []
+    assert "Paid call: one Gemini read, about 1 to 1.5 cents" in out and "--yes" in out
+    _no_secret_or_address(out)
+
+
+def test_the_paid_line_comes_before_the_call(google, capsys) -> None:
+    google.replies.append(_body(BOOKS))
+
+    assert script.main([URL, "--read", "--yes"]) == 0
+
+    out = capsys.readouterr().out
+    assert out.index("Paid call:") < out.index("page_read") < out.index("1. The Glass Orchard")
+
+
+@pytest.mark.parametrize("status", ["URL_RETRIEVAL_STATUS_SUCCESS", "URL_RETRIEVAL_STATUS_PAYWALL"])
+def test_after_a_read_the_tokens_are_printed_from_the_response_itself(google, capsys, status) -> None:
+    body = _body(BOOKS, status=status)
+    body["usageMetadata"]["thoughtsTokenCount"] = 40
+    google.replies.append(body)
+
+    script.main([URL, "--read", "--yes"])
+
+    out = capsys.readouterr().out
+    assert (
+        "Tokens: prompt 700, page read by the tool 5000, output 300, thinking 40 (model gemini-3.5-flash-lite)" in out
+    )
+    assert "Provider reported" not in out
+    _no_secret_or_address(out)
+
+
+def test_show_metadata_prints_the_addresses_as_the_provider_reported_them(google, capsys) -> None:
+    body = _body(BOOKS)
+    body["candidates"][0]["urlContextMetadata"]["urlMetadata"].append(
+        {"retrievedUrl": "https://elsewhere.example/a", "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_SUCCESS"}
+    )
+    google.replies.append(body)
+
+    assert script.main([URL, "--read", "--yes", "--show-metadata"]) == 3
+
+    out = capsys.readouterr().out
+    assert f"Provider reported: {URL} URL_RETRIEVAL_STATUS_SUCCESS" in out
+    assert "Provider reported: https://elsewhere.example/a URL_RETRIEVAL_STATUS_SUCCESS" in out
+    assert "Not read (unreadable: unreadable:other_url)" in out
+
+
+def test_show_metadata_says_when_there_was_no_record(google, capsys) -> None:
+    body = _body(BOOKS)
+    del body["candidates"][0]["urlContextMetadata"]
+    google.replies.append(body)
+
+    assert script.main([URL, "--read", "--yes", "--show-metadata"]) == 3
+    assert "Provider reported: no record of any address" in capsys.readouterr().out
+
+
+def test_a_run_leaves_the_helpers_metering_as_it_found_it(google, capsys) -> None:
+    before = gemini_helper._meter
+    google.replies.append(_body(BOOKS))
+
+    script.main([URL, "--read", "--yes"])
+
+    assert gemini_helper._meter is before
+
+
+@pytest.mark.parametrize("argv", [[URL], [URL, "--read"], [URL, "--read", "--yes"], ["ftp://example.com/"]])
+def test_a_run_leaves_the_usage_loggers_level_as_it_found_it(google, capsys, argv) -> None:
+    """CI run 52699415572: a level left at ERROR silenced the usage warning that test_usage_recorder.py reads."""
+    import logging
+
+    usage_logger = logging.getLogger("agentic_librarian.core.usage")
+    before = usage_logger.level
+    google.replies.append(_body(BOOKS))
+
+    script.main(argv)
+
+    assert usage_logger.level == before

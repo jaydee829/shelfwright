@@ -264,7 +264,6 @@ def test_a_listed_site_or_any_of_its_subdomains_is_refused_however_it_is_spelled
         "https://notgoodreads.com/list",
         "https://goodreads.com.example.org/list",  # the listed name as a label of somebody else's domain
         "https://example.com/goodreads.com/list",
-        "https://example.com/?next=https://www.amazon.com/",
         "https://amazonia-books.example/list",
         "https://www.tor.com/2027/01/01/most-anticipated/",
     ],
@@ -374,3 +373,136 @@ def test_the_check_makes_no_name_lookup_and_no_connection(monkeypatch) -> None:
         _checked(url)
 
     assert reached == []
+
+
+# --- review of #412 ----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://blog.example/x,https://www.goodreads.com/list/show/1",
+        "https://blog.example/x?u=https://amazon.com/dp/1",
+        "https://blog.example/x|https://www.goodreads.com/",
+        "https://blog.example/x'https://www.goodreads.com/",
+        "https://blog.example/xhttps://b.example/y",
+        "https://blog.example/go?to=HTTP://b.example/",
+        "https://blog.example/go?to=http%3A%2F%2Fb.example%2F",
+        "https://blog.example/go?to=https%3a%2f%2fb.example",
+        "https://blog.example/go?to=https%253A%252F%252Fb.example",
+        "https://blog.example/go?to=www.goodreads.com/list",
+        "https://blog.example/x#https://b.example/",
+        "https://web.archive.org/web/2027/https://blog.example/list",  # refused too: the safe direction
+    ],
+)
+def test_a_second_address_inside_the_link_is_refused(url: str) -> None:
+    """Google's page reader may fetch any address in the text it is given, so a hidden one is never sent."""
+    assert _checked(url).refusal == "embedded_link", url
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "**https://example.com/list**",
+        "*https://example.com/list*",
+        "_https://example.com/list_",
+        "__https://example.com/list__",
+        "`https://example.com/list`",
+        "~~https://example.com/list~~",
+        "<https://example.com/list>",
+        "これ https://example.com/list。",
+        "https://example.com/list，そして",
+        "https://example.com/list、",
+        "（https://example.com/list）",
+        "https://example.com/list」",
+        "https://example.com/list！",
+    ],
+)
+def test_markdown_and_cjk_punctuation_around_a_link_are_not_part_of_it(message: str) -> None:
+    checked = check_link("https://example.com/list", [message])
+
+    assert checked.allowed and checked.url == "https://example.com/list", message
+
+
+def test_a_full_width_bracket_the_link_opened_is_kept() -> None:
+    link = "https://example.com/wiki/Award_（2027）"
+
+    assert check_link(link, [f"see {link}。"]).url == link
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # Amazon's storefronts, matched name by name: no wildcard on "amazon.", which would refuse unrelated hosts.
+        "https://www.amazon.com.mx/dp/1",
+        "https://www.amazon.com.br/dp/1",
+        "https://www.amazon.nl/dp/1",
+        "https://www.amazon.se/dp/1",
+        "https://www.amazon.pl/dp/1",
+        "https://www.amazon.sg/dp/1",
+        "https://www.amazon.ae/dp/1",
+        "https://www.amazon.sa/dp/1",
+        "https://www.amazon.com.tr/dp/1",
+        "https://www.amazon.com.be/dp/1",
+        "https://www.amazon.eg/dp/1",
+        "https://www.amazon.cn/dp/1",
+        "https://www.amazon.ie/dp/1",
+        "https://www.amazon.co.za/dp/1",
+        "https://amzn.com/1",
+        "https://amzn.asia/1",
+        # Audible, eBay, Walmart and Pinterest abroad.
+        "https://www.audible.ca/pd/1",
+        "https://www.audible.com.au/pd/1",
+        "https://www.audible.de/pd/1",
+        "https://www.audible.fr/pd/1",
+        "https://www.audible.it/pd/1",
+        "https://www.audible.es/pd/1",
+        "https://www.audible.in/pd/1",
+        "https://www.audible.co.jp/pd/1",
+        "https://www.audible.com.br/pd/1",
+        "https://www.ebay.co.uk/itm/1",
+        "https://www.ebay.de/itm/1",
+        "https://www.ebay.ca/itm/1",
+        "https://www.ebay.com.au/itm/1",
+        "https://www.ebay.fr/itm/1",
+        "https://www.ebay.it/itm/1",
+        "https://www.ebay.es/itm/1",
+        "https://www.walmart.ca/1",
+        "https://www.walmart.com.mx/1",
+        "https://www.pinterest.co.uk/pin/1",
+        "https://www.pinterest.ca/pin/1",
+        "https://www.pinterest.com.au/pin/1",
+        "https://www.pinterest.de/pin/1",
+        "https://www.pinterest.fr/pin/1",
+        # The brands' other names and short links.
+        "https://itunes.apple.com/book/1",
+        "https://apple.co/abc",
+        "https://www.bn.com/w/1",
+        "https://etsy.me/abc",
+        "https://lnkd.in/abc",
+        "https://fb.watch/abc",
+        "https://m.me/someone",
+        "https://www.messenger.com/t/1",
+        "https://instagr.am/p/1",
+        "https://bsky.social/profile/1",
+        "https://someone.bsky.social/",
+        "https://discordapp.com/invite/1",
+        "https://www.youtube-nocookie.com/embed/1",
+        "https://dai.ly/abc",
+    ],
+)
+def test_the_same_brands_under_their_other_names_are_refused(url: str) -> None:
+    assert _checked(url).refusal == "refused_site", url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://amazon.example/list",
+        "https://www.amazonbooks.example/",
+        "https://ebay.example/",
+        "https://notapple.co/x",
+    ],
+)
+def test_a_host_that_only_looks_like_a_listed_brand_is_not_refused(url: str) -> None:
+    assert _checked(url).allowed, url

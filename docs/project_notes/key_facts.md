@@ -1731,16 +1731,21 @@ source and the API documentation of 2026-12-29:
   measurement. Production's list comes from production's own plan, on the owner's word. Nothing is applied anywhere.
 
 ## Reading a pasted link (ADR-137, GH #56 slice 1, 2026-12-30)
-- **Not wired**: no tool, switch or entry point uses it. `ideas/page.py` (`check_link`, `read_page`, `REFUSED_SITES`),
-  `HelperRequest.read_url` (rule 7 of `agents/helpers.py`), prompt `page_reader` v1, log line `page_read`.
-- **Limits**: 2,048 characters a link; 30 entries a read; 200 characters a field; 15 s a read; http/https on the default
-  port only; no IP literal, credentials, single-label or special-use name, PDF path or listed site; the link word for
-  word in a reader message. Our server never opens the page: Google's URL context does.
+- **Not wired**: no tool, switch or entry point uses it. `core/links.py` (`check_link`, `address_refusal`,
+  `REFUSED_SITES`), `ideas/page.py` (`read_page(url, reader_texts)`), `HelperRequest.read_url` (rule 7 of
+  `agents/helpers.py`, refused at construction for any address the check refuses), prompt `page_reader` v1, log line
+  `page_read`.
+- **Limits**: 2,048 characters a link; 30 entries a read; 200 characters a field; a page's count capped at 10,000;
+  15 s a read; http/https on the default port only; no IP literal, credentials, single-label or special-use name,
+  PDF path, listed site or second address inside the link; the link word for word in a reader message. Our server
+  never opens the page: Google's URL context does.
 - **Gemini's record**: `candidate.url_context_metadata.url_metadata[*]` (`retrieved_url`, `url_retrieval_status`:
-  `URL_RETRIEVAL_STATUS_{SUCCESS,ERROR,PAYWALL,UNSAFE,UNSPECIFIED}`, google-genai 2.34.0). Only SUCCESS for exactly
-  the link, and nothing else, keeps the answer. Page tokens arrive as `tool_use_prompt_token_count`.
-- **Operator**: `python scripts/read_link.py URL` (check only) / `--read` (paid, est. 1 to 1.5 cents, not measured);
-  exit 0/2/3. Runbook `docs/runbooks/read-link.md`.
+  `URL_RETRIEVAL_STATUS_{SUCCESS,ERROR,PAYWALL,UNSAFE,UNSPECIFIED}`, google-genai 2.34.0, which keeps an unknown
+  status as text and warns). Only SUCCESS for exactly the link, and nothing else, keeps the answer. Page tokens arrive
+  as `tool_use_prompt_token_count`.
+- **Operator**: `python scripts/read_link.py URL` (check only) / `--read --yes` (paid, est. 1 to 1.5 cents, not
+  measured; prints the token counts) / `--show-metadata` (Google's record, our trial pages only); exit 0/2/3/4.
+  Runbook `docs/runbooks/read-link.md`.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

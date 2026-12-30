@@ -21,14 +21,15 @@ from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.core.turn_context import as_turn
 from agentic_librarian.ideas import page
-from agentic_librarian.ideas.page import PageBook, PageBooks, check_link, read_page
+from agentic_librarian.ideas.page import PageBook, PageBooks, read_page
 
 URL = "https://example.com/2027/most-anticipated-fantasy?ref=newsletter"
 OK = "URL_RETRIEVAL_STATUS_SUCCESS"
 
 
-def _link(url: str = URL):
-    return check_link(url, [f"Which of these would I like? {url}"])
+def _link(url: str = URL) -> tuple[str, list[str]]:
+    """A link and the reader's message that pasted it: what `read_page` is given."""
+    return url, [f"Which of these would I like? {url}"]
 
 
 def _entries(*titles: str) -> list[dict]:
@@ -117,7 +118,7 @@ def test_google_is_offered_its_page_reader_alone_with_the_link_in_the_text_and_t
 ) -> None:
     google.replies = [_body(read=[(URL, OK)])]
 
-    answer = read_page(_link())
+    answer = read_page(*_link())
 
     (sent,) = google.sent
     assert sent["tools"] == [{"urlContext": {}}]  # no Google Search beside it, and no tool of ours
@@ -136,8 +137,8 @@ def test_the_helper_request_carries_the_link_its_limits_and_the_grounding_model(
         asked.append(request)
         return HelperAnswer(data=PageBooks(books=[], entries_on_page=0))
 
-    read_page(_link(), run=run)
-    read_page(_link(), run=run, seconds=30.0, start_at=31)
+    read_page(*_link(), run=run)
+    read_page(*_link(), run=run, seconds=30.0, start_at=31)
 
     first, later = asked
     assert (first.read_url, first.web_search, first.model, first.timeout_seconds) == (
@@ -166,9 +167,7 @@ def test_a_refused_link_is_never_sent_and_says_why(lines) -> None:
     def run(_request: HelperRequest) -> HelperAnswer:
         raise AssertionError("a refused link was sent")
 
-    answer = read_page(
-        check_link("https://www.goodreads.com/list/show/1", ["https://www.goodreads.com/list/show/1"]), run=run
-    )
+    answer = read_page("https://www.goodreads.com/list/show/1", ["https://www.goodreads.com/list/show/1"], run=run)
 
     assert (answer.data, answer.problem, answer.detail) == (None, "unreadable", "link_refused:refused_site")
     (line,) = lines()["page_read"]
@@ -199,7 +198,7 @@ def test_without_a_reported_successful_read_of_that_exact_link_the_books_are_thr
     google.replies = [_body(read=read)]  # the text lists two books every time
 
     with as_turn(uuid4(), uuid4()):
-        answer = read_page(_link())
+        answer = read_page(*_link())
 
     assert (answer.data, answer.problem, answer.detail) == (None, "unreadable", detail)
     assert len(usage) == 1
@@ -215,13 +214,13 @@ def test_without_a_reported_successful_read_of_that_exact_link_the_books_are_thr
 def test_the_same_address_written_the_way_google_normalises_it_counts_as_that_link(google, usage, reported) -> None:
     google.replies = [_body(read=[(reported, OK)])]
 
-    assert read_page(_link()).problem is None
+    assert read_page(*_link()).problem is None
 
 
 def test_a_bare_host_link_reported_with_its_slash_is_the_same_link(google, usage) -> None:
     google.replies = [_body(read=[("https://example.com/", OK)])]
 
-    assert read_page(_link("https://example.com")).problem is None
+    assert read_page(*_link("https://example.com")).problem is None
 
 
 def test_a_read_is_metered_with_the_page_counted_as_input(google, usage) -> None:
@@ -229,7 +228,7 @@ def test_a_read_is_metered_with_the_page_counted_as_input(google, usage) -> None
     conversation = uuid4()
 
     with as_turn(conversation, uuid4()):
-        read_page(_link())
+        read_page(*_link())
 
     assert usage == [
         {
@@ -245,8 +244,8 @@ def test_a_read_is_metered_with_the_page_counted_as_input(google, usage) -> None
 def test_an_answer_cut_off_or_in_the_wrong_format_is_a_problem_even_after_a_good_read(google, usage) -> None:
     google.replies = [_body("not json", read=[(URL, OK)]), _body('{"books": [', read=[(URL, OK)], reason="MAX_TOKENS")]
 
-    assert read_page(_link()).problem == "wrong_format"
-    assert read_page(_link()).problem == "cut_off"
+    assert read_page(*_link()).problem == "wrong_format"
+    assert read_page(*_link()).problem == "cut_off"
 
 
 def test_claude_reads_no_page_yet_and_says_so_without_asking() -> None:
@@ -254,14 +253,14 @@ def test_claude_reads_no_page_yet_and_says_so_without_asking() -> None:
     metered: list[object] = []
     helper = claude_helper.ClaudeHelper(client=object(), meter=lambda *row: metered.append(row))  # no call would work
 
-    answer = read_page(_link(), run=helper, provider="claude", model="claude-test")
+    answer = read_page(*_link(), run=helper, provider="claude", model="claude-test")
 
     assert (answer.data, answer.problem, answer.detail) == (None, "unreadable", "unreadable:not_on_this_provider")
     assert metered == []  # nothing was sent, so nothing is paid for
 
 
 def test_a_provider_with_no_page_reader_model_is_a_problem_not_a_guess() -> None:
-    answer = read_page(_link(), provider="nobody")
+    answer = read_page(*_link(), provider="nobody")
 
     assert (answer.data, answer.problem) == (None, "failed")
 
@@ -273,7 +272,7 @@ def _read_with(*books: dict, on_page: int | None = None, start_at: int = 1) -> P
     def run(request: HelperRequest) -> HelperAnswer:
         return helpers.read_answer(_answer(list(books), on_page), request)
 
-    answer = read_page(_link(), run=run, start_at=start_at)
+    answer = read_page(*_link(), run=run, start_at=start_at)
     assert answer.problem is None, answer
     return answer.data
 
@@ -376,8 +375,8 @@ def test_a_page_with_no_books_is_an_empty_list_not_a_problem() -> None:
 def test_a_read_is_logged_by_its_domain_status_counts_and_seconds_alone(google, usage, lines) -> None:
     google.replies = [_body(read=[(URL, OK)]), _body(read=[(URL, "URL_RETRIEVAL_STATUS_PAYWALL")])]
 
-    read_page(_link())
-    read_page(_link(), start_at=31)
+    read_page(*_link())
+    read_page(*_link(), start_at=31)
 
     good, paywalled = lines()["page_read"]
     assert {key: good[key] for key in ("domain", "status", "entries", "on_page", "start_at")} == {
@@ -410,7 +409,135 @@ def test_reading_a_page_opens_no_connection_but_the_one_to_the_provider(google, 
     monkeypatch.setattr(socket.socket, "connect", refuse)
     google.replies = [_body(read=[(URL, OK)])]
 
-    answer = read_page(_link())
+    answer = read_page(*_link())
 
     assert answer.problem is None and reached == []
     assert len(google.sent) == 1
+
+
+# --- review of #412: what a test must notice --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("reported", "asked"),
+    [
+        ("https://example.com/other?ref=newsletter", "https://example.com/list?ref=newsletter"),
+        ("https://example.com/list?ref=newsletter", "https://example.com/other?ref=newsletter"),
+        ("https://example.com/list/more?ref=newsletter", "https://example.com/list?ref=newsletter"),
+    ],
+)
+def test_a_record_of_another_path_with_the_same_query_is_another_page(google, usage, reported, asked) -> None:
+    google.replies = [_body(read=[(reported, OK)])]
+
+    answer = read_page(*_link(asked))
+
+    assert (answer.data, answer.problem, answer.detail) == (None, "unreadable", "unreadable:other_url")
+
+
+@pytest.mark.parametrize(
+    ("entry", "detail"),
+    [
+        ({"retrievedUrl": URL, "urlRetrievalStatus": "URL_RETRIEVAL_STATUS_SOMETHING_NEW"}, "unreadable:something_new"),
+        ({"retrievedUrl": URL}, "unreadable:unspecified"),
+        ({"retrievedUrl": URL, "urlRetrievalStatus": ""}, "unreadable:unspecified"),
+    ],
+)
+@pytest.mark.filterwarnings("ignore::UserWarning")  # the SDK keeps a status it does not know and only warns
+def test_a_status_google_has_not_named_or_none_at_all_is_not_a_read(google, usage, entry, detail) -> None:
+    body = _body(read=[])
+    body["candidates"][0]["urlContextMetadata"]["urlMetadata"] = [entry]
+    google.replies = [body]
+
+    answer = read_page(*_link())
+
+    assert (answer.data, answer.problem, answer.detail) == (None, "unreadable", detail)
+    assert len(usage) == 1
+
+
+def test_a_link_is_checked_by_the_reader_itself_and_never_sent_unpasted() -> None:
+    def run(_request: HelperRequest) -> HelperAnswer:
+        raise AssertionError("an unchecked link was sent")
+
+    answer = read_page(URL, ["the reader never pasted it"], run=run)
+
+    assert (answer.data, answer.problem, answer.detail) == (None, "unreadable", "link_refused:not_pasted")
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "http://169.254.169.254/computeMetadata/v1/",
+        "http://[::1]/",
+        "https://www.goodreads.com/list/show/1",
+        "ftp://example.com/x",
+        "https://example.com/x?u=https://www.amazon.com/dp/1",
+    ],
+)
+def test_a_helper_request_refuses_an_address_the_link_check_would_refuse(address: str) -> None:
+    """A caller that builds the request itself cannot skip the check: the address rules hold at construction."""
+    with pytest.raises(ValueError, match="refused"):
+        HelperRequest(
+            helper="x", model="m", instructions="i", text=f"THE PAGE: {address}", answer=PageBooks, read_url=address
+        )
+
+
+def test_the_count_a_page_claims_is_capped() -> None:
+    assert _read_with(*_entries("One"), on_page=10**9).entries_on_page == page.MAX_ENTRIES_ON_PAGE == 10_000
+    assert _read_with(*_entries("One"), on_page=-5).entries_on_page == 1
+
+
+@pytest.mark.parametrize(
+    "title",
+    [
+        "JavaScript: The Good Parts",
+        "Data: A Love Story",
+        "File: Under Fire",
+        "Tel: Aviv Nights",
+        "Mailto: A Novel",
+        "Vol.1/2: Part",
+        "Mr. Mercedes",
+        "U.S.A.",
+        "Night.Shift",
+        "No. 4",
+        "St. Mary's",
+        "Node.js in Action",
+        "1984",
+        "Dr. No",
+    ],
+)
+def test_a_real_title_is_never_taken_for_an_address(title: str) -> None:
+    read = _read_with({"title": title, "author": "J.R. Hollis", "about": f"{title} is the book here."})
+
+    (book,) = read.books
+    assert (book.title, book.author, book.about) == (title, "J.R. Hollis", f"{title} is the book here.")
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "https://evil.example/x",
+        "HTTP://EVIL.EXAMPLE/X",
+        "hxxp://evil.com/x",
+        "[click](https://evil.com)",
+        "www.evil.com",
+        "www.evil.com/x",
+        "evil.com/x",
+        "ftp.evil.com/payload",
+        "me@evil.com",
+        "mailto:me@evil.com",
+        "javascript:alert(1)",
+        "data:text/html;base64,AAAA",
+        "tel:+15551234",
+        "file:///etc/passwd",
+        "visit evil.com now",
+        "evil。com/x",
+        "evil｡com/x",
+        "ｅｖｉｌ．ｃｏｍ/x",
+    ],
+)
+def test_an_address_in_the_sentence_is_stripped(said: str) -> None:
+    read = _read_with({"title": "Ferrow", "author": "", "about": f"Before {said} after"})
+
+    about = read.books[0].about
+    assert about.startswith("Before") and about.endswith("after"), about
+    assert "evil" not in about.lower() and "alert" not in about and "etc/passwd" not in about and "5551234" not in about

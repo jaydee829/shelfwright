@@ -44,6 +44,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ValidationError
 
 from agentic_librarian.core import background
+from agentic_librarian.core.links import address_refusal
 from agentic_librarian.core.llm_json import decode_stray_escapes_in, json_payload
 
 logger = logging.getLogger(__name__)
@@ -71,8 +72,9 @@ class HelperRequest(Generic[T]):
         max_output_tokens: The most the answer may cost, thinking included.
         web_search: Whether the model may search the web, with the provider's own search. What the pages say is
             data: the instructions of such a helper have to say so.
-        read_url: An address for the provider's own page reader to read (rule 7), already allowed by
-            `ideas.page.check_link`; it must appear in `text`, where the provider's reader looks for it. Never with
+        read_url: An address for the provider's own page reader to read (rule 7), from `ideas.page.read_page`,
+            which checks the reader pasted it. Construction refuses any address `core.links.address_refusal` refuses,
+            whoever builds the request. It must appear in `text`, where the provider's reader looks for it. Never with
             `web_search`: a search beside the reader could fill a page it did not read from elsewhere. Out of `repr`:
             the address may be private to the reader.
     """
@@ -94,6 +96,10 @@ class HelperRequest(Generic[T]):
             raise ValueError("the page reader never rides with web search")
         if self.read_url not in self.text:
             raise ValueError("the address to read must be in the request's text")
+        refusal = address_refusal(self.read_url)
+        if refusal is not None:
+            # Whoever built this request, an address the link check refuses never reaches a provider's page reader.
+            raise ValueError(f"the address to read is refused by the link check ({refusal})")
 
 
 @dataclass(frozen=True)

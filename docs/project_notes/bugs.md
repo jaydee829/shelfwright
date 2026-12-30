@@ -12,6 +12,16 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - An operator command left a logger's level changed for the rest of the test run
+- **Issue**: CI run 52699415572 on PR #412: `test_usage_recorder.py` found no "usage metering failed" warning in
+  `caplog`. Locally the new tests passed, run file by file.
+- **Root Cause**: `scripts/read_link.py` set `agentic_librarian.core.usage` to ERROR at the start of `main()` and
+  never set it back; in one pytest process every later test saw the usage warning silenced.
+- **Solution**: the level (and the patched metering) are changed only around the read, in a context manager that
+  restores both; a test asserts both are as they were after every kind of run.
+- **Prevention**: a script's `main()` runs inside the test process: any global it changes (a logger, a module
+  attribute) is restored in `finally`, and a test checks it.
+
 ### 2026-12-30 - A test failed when CI crossed midnight UTC between import and the test
 - **Issue**: `test_genre_search.py::test_books_read_too_recently_are_held_back_from_both_arms_by_the_one_reread_rule`
   failed in CI run 52639511203 with `assert [True, True] == [False, True]`. The other run of the same commit, done
