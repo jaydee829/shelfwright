@@ -60,7 +60,8 @@ def test_the_agent_brief_is_not_deployed() -> None:
 
 
 @pytest.mark.parametrize(
-    ("ideas", "critic", "expected"), [("off", "off", False), ("off", "on", False), ("on", "on", True)]
+    ("ideas", "critic", "expected"),
+    [("off", "off", False), ("off", "on", False), ("on", "off", False), ("on", "on", True)],
 )
 def test_the_critics_step_deploys_only_with_the_ideas(
     monkeypatch: pytest.MonkeyPatch, ideas: str, critic: str, expected: bool
