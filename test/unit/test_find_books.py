@@ -365,7 +365,8 @@ def test_a_reader_who_asks_for_re_reads_gets_them_first_and_from_two_years_on(lo
 
 
 def test_the_next_find_is_tried_only_when_one_falls(look, lines) -> None:
-    ours = [Book("Held", ("x",), authors=("Wil Webb",)), Book("Read", ("y",), authors=("Wil Webb",))]
+    """For an idea that our catalog meets (the siege); one that it does not keeps two (`test_find_books_two_finds.py`)."""
+    ours = [Book("Held", ("x",), authors=("Wil Webb",)), Book("Read", ("y",), authors=("Wil Webb",)), siege()]
     world = World(
         Library(ours, held={"Held"}, read=_read("Read")),
         THREE,
@@ -379,7 +380,7 @@ def test_the_next_find_is_tried_only_when_one_falls(look, lines) -> None:
 
     answer = look(world)
 
-    assert titles(answer["books"]) == ["Good", "Real Garden", "First"]
+    assert titles(answer["books"]) == ["Good", "Real Garden", "Siege"] and titles(answer["in_reserve"]) == ["First"]
     assert sorted(world.looked_up) == ["First", "Good", "Invented", "Real Garden"]
     assert sorted(world.stored) == ["First", "Good", "Real Garden"] and len(world.queued) == 3
     assert answer["left_out"] == {
@@ -556,6 +557,7 @@ def test_the_log_and_the_trace_hold_counts_and_no_word_of_anybody(look, lines) -
         "look_ups": [{"seconds": line["ideas"][0]["look_ups"][0]["seconds"], "came_to": "new", "genres": 1}],
         "dropped": {},
         "kept": "new",
+        "also_kept": [],
     }
     assert set(line["seconds"]) == {"prepare", "analyst", "catalog", "web", "look_up", "search", "whole"}
     assert line["books"] == {

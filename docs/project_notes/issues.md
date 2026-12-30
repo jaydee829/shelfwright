@@ -12,6 +12,13 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-30 - GH #56: generic shorteners are refused before anything is sent
+- **Status**: In review (branch `feat/56-refuse-shorteners`). Not wired into the chat; no paid call.
+- **Description**: `core/links.SHORTENERS` (ten hosts) is refused by name, with the refusal `shortener`. The owner
+  decided this after the trial, which showed a short link is followed and fetched, then dropped as another page.
+  ADR-137 records the decision and what the trial left for the wiring slice (hidden text is read by the provider).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/56
+
 ### 2026-12-30 - GH #56 slice 1: a pasted link can be checked and read, not yet wired into the chat
 - **Status**: In review (branch `feat/56-read-a-link`). No switch, no chat wiring, no paid call made.
 - **Description**: `ideas/page.check_link` (the design's refusals from the address alone, fixed site list),

@@ -26,5 +26,6 @@ uv run python scripts/read_link.py URL --read --yes --show-metadata             
   failed, or did not report reading exactly that page: `unreadable:paywall`, `unreadable:other_url`, ...); 4 `--read`
   without `--yes`.
 - A refusal is the design's: not http/https, credentials, an IP address in any spelling, a non-default port, over
-  2,048 characters, a name that is never public, a PDF, an address inside the link leading to a listed site or a private place, or a site on
+  2,048 characters, a name that is never public, a generic shortener (`core/links.SHORTENERS`: paste the full
+  address), a PDF, an address inside the link leading to a listed site or a private place, or a site on
   `core/links.REFUSED_SITES`.

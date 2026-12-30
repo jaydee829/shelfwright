@@ -324,7 +324,8 @@ def test_when_the_reader_leaves_nothing_new_is_started_and_nothing_is_stored(loo
     world.web = {kind: [web_book(title), web_book(f"{title} Two")] for kind, title in NEW.items()}
     with look.turn(world):
         search = background.start(lambda: find_books("One."), "the-tool")
-        assert wait_for(lambda: len(waiting) == (1 if at == "analyst" else 3))
+        # The garden is not met by our catalog: its two finds are looked up side by side (GH #414).
+        assert wait_for(lambda: len(waiting) == {"analyst": 1, "web": 3, "sources": 4}[at])
         asked, steps, looked_up = len(world.asked), len(world.steps), len(world.looked_up)
     search.result(timeout=5)  # the tool's own thread is free at once, whatever it was waiting for
     released.set()

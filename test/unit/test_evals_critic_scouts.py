@@ -413,3 +413,12 @@ def test_a_record_that_left_out_more_finds_than_could_be_missing_is_said_not_hid
     assert line in text
     clean = "\n".join(ideas_markdown([record(step(1, tool_calls=(fine,)))], {}))
     assert "left out more finds than were kept" not in clean
+
+
+def test_a_second_find_counts_for_the_sources_that_named_it() -> None:
+    """GH #414: an idea that keeps two finds counts both for their sources."""
+    one = {**_idea(kept=["hardcover"]), "also_kept_from": [["hardcover", "web"]]}
+
+    scouts = _totals(_scouted(one)).scouts
+
+    assert scouts.kept_from == {"hardcover": 2, "web": 1} and scouts.kept_by_two == 1
