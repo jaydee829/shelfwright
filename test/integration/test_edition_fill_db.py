@@ -246,9 +246,9 @@ def test_start_reading_as_an_audiobook_through_the_librarian_gets_the_work_that_
     assert (_editions(manager, work_id), queued) == (editions, one_task)
 
 
-def test_a_format_the_reader_did_not_name_writes_nothing_until_they_name_one(manager, queued, no_scouts):
+def test_a_format_the_reader_did_not_name_writes_nothing_and_is_asked_once(manager, queued, no_scouts):
     """GH #429, the eval's case: "I'll start with the first one" and the model passes "ebook". Nothing is
-    written; the reader is asked, answers "the audiobook", and the start goes through as above."""
+    written; the reader is asked once, answers "yes", and the start goes through as above."""
     work_id = _book(manager)
     editions_before = _editions(manager, work_id)
     conversation = uuid4()
@@ -256,13 +256,13 @@ def test_a_format_the_reader_did_not_name_writes_nothing_until_they_name_one(man
     with as_turn(conversation, uuid4(), reader_message="I'll start with the first one"):
         asked = mcp_server.update_reading_status(TITLE, AUTHOR, "reading", format="ebook")
 
-    assert asked == mcp_server.ASK_FORMAT_REPLY
+    assert asked == mcp_server.SET_ASIDE_FORMAT_REPLY
     assert _entries(manager) == []
     assert _editions(manager, work_id) == editions_before
     assert _history_rows(manager) == 0
     assert queued == []
 
-    with as_turn(conversation, uuid4(), reader_message="the audiobook"):
+    with as_turn(conversation, uuid4(), reader_message="yes"):
         started = mcp_server.update_reading_status(TITLE, AUTHOR, "reading", format="audiobook")
 
     assert started == f"Marked '{TITLE}' as reading (audiobook). It is under Reading now on the To Read list."

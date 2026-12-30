@@ -1,35 +1,52 @@
-"""Which format the reader's message names (GH #429, pitches/format_match.py)."""
+"""Whether the reader's message says anything about a format (GH #429, pitches/format_match.py)."""
 
 from __future__ import annotations
 
 import pytest
 
-from agentic_librarian.core.formats import CANONICAL_FORMATS, FORMAT_SPELLINGS
-from agentic_librarian.pitches.format_match import named_format
+from agentic_librarian.core.formats import FORMAT_SPELLINGS
+from agentic_librarian.pitches.format_match import mentions_format
 
 
 @pytest.mark.parametrize(
-    ("message", "expected"),
+    "message",
     [
-        ("I'm starting the Kindle version", "ebook"),
-        ("the audiobook", "audiobook"),
-        ("I'll get the e-book", "ebook"),
-        ("on my e-reader", "ebook"),
-        ("I'll listen to it on my commute", "audiobook"),
-        ("Listening to it now!", "audiobook"),
-        ("I grabbed it on Audible", "audiobook"),
-        ("Hardback, from the library", "hardcover"),
-        ("a trade paperback copy", "paperback"),
-        ("PAPERBACK", "paperback"),
+        "I'm starting the Kindle version",
+        "the audiobook",
+        "AUDIOBOOKS",
+        "Back to it, audiobooks this time",
+        "I'll get the e-book",
+        "ebooks only for me",
+        "on my e-reader",
+        "I'll listen to it on my commute",
+        "Listening to it now!",
+        "I listened to the first one",
+        "she listens on the bus",
+        "I grabbed it on Audible",
+        "borrowing it on Libby",
+        "on my Kobo",
+        "on the Nook",
+        "Hardback, from the library",
+        "hardcovers look nice",
+        "paperbacks are cheaper",
+        "a trade paperback copy",
+        "the print copy",
+        "a physical copy",
+        "on paper",
+        "a hard copy",
+        # The model reads which one is meant; the tool only sees that a format was spoken of.
+        "Not the audiobook, I'll start it though",
+        "I read it on Kindle before, this time the audiobook",
+        "No, the audiobook this time",
     ],
 )
-def test_a_message_that_names_one_format_names_it(message, expected):
-    assert named_format(message) == expected
+def test_a_message_that_speaks_of_a_format_mentions_one(message):
+    assert mentions_format(message) is True
 
 
-@pytest.mark.parametrize(("spelling", "fmt"), sorted(FORMAT_SPELLINGS.items()))
-def test_every_spelling_the_catalog_takes_names_its_format_in_a_sentence(spelling, fmt):
-    assert named_format(f"I'll start the {spelling} version tonight.") == fmt
+@pytest.mark.parametrize("spelling", sorted(FORMAT_SPELLINGS))
+def test_every_spelling_the_catalog_takes_is_a_format_word(spelling):
+    assert mentions_format(f"I'll start the {spelling} version tonight.") is True
 
 
 @pytest.mark.parametrize(
@@ -38,64 +55,34 @@ def test_every_spelling_the_catalog_takes_names_its_format_in_a_sentence(spellin
         "I'll start with the first one",
         "Sounds great, I'll read it",
         "",
+        "yes",
+        "Hörbuch",  # another language is not seen: the reader is asked once, then their answer is taken
+        "the first one you said",
         "I'm starting it today",
     ],
 )
-def test_a_message_without_a_format_names_none(message):
-    assert named_format(message) is None
+def test_a_message_without_a_format_word_mentions_none(message):
+    assert mentions_format(message) is False
 
 
-@pytest.mark.parametrize(
-    "message",
-    ["I'll read the print copy", "a physical copy", "I have it on paper", "a hard copy", "the printed edition"],
-)
-def test_a_word_for_either_printed_format_names_none(message):
-    assert named_format(message) is None
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        "not the audiobook",
-        "I don't have the ebook",
-        "No, the paperback",
-        "never the audiobook for this one",
-        "Not the audiobook, the paperback",
-        "I can't listen to it",
-    ],
-)
-def test_a_negated_format_names_none(message):
-    assert named_format(message) is None
-
-
-@pytest.mark.parametrize(
-    "message",
-    ["I have the paperback but I'll listen to the audiobook", "ebook or audiobook, not sure", "Kindle and hardcover"],
-)
-def test_two_formats_name_none(message):
-    assert named_format(message) is None
-
-
-def test_the_same_format_twice_is_one_format():
-    assert named_format("The audiobook! Audible has the audiobook on sale") == "audiobook"
-
-
-def test_a_format_word_in_the_title_of_the_book_being_started_is_not_read():
-    assert named_format("I'll start The Audiobook Killer", ["The Audiobook Killer"]) is None
+def test_a_format_word_in_the_title_of_the_book_being_started_does_not_count():
+    assert mentions_format("I'll start The Audiobook Killer", ["The Audiobook Killer"]) is False
     # Written without its leading article, its series label or its subtitle, it is still the title.
-    assert named_format("starting audiobook killer tonight", ["The Audiobook Killer (Pod Files, #1)"]) is None
-    assert named_format("starting The Audiobook Killer", ["The Audiobook Killer: A Mystery"]) is None
+    assert mentions_format("starting audiobook killer tonight", ["The Audiobook Killer (Pod Files, #1)"]) is False
+    assert mentions_format("starting The Audiobook Killer", ["The Audiobook Killer: A Mystery"]) is False
 
 
 def test_a_format_named_beside_the_title_still_counts():
-    assert named_format("I'll start The Audiobook Killer in paperback", ["The Audiobook Killer"]) == "paperback"
+    assert mentions_format("I'll start The Audiobook Killer in paperback", ["The Audiobook Killer"]) is True
 
 
-def test_a_non_string_names_none():
-    assert named_format(None) is None
-    assert named_format(["audiobook"]) is None
+def test_any_of_the_titles_given_blanks_itself():
+    """The model's title and the catalog's may be spelled apart; each one blanks the reader's copy of it."""
+    message = "I'll start The Audiobook Killer"
+    assert mentions_format(message, ["The Audio Book Killer", "The Audiobook Killer"]) is False
+    assert mentions_format(message, ["The Audio Book Killer"]) is True
 
 
-def test_every_answer_is_a_canonical_format():
-    for message in ("kindle", "audible", "hardback", "softcover", "listen"):
-        assert named_format(message) in CANONICAL_FORMATS
+def test_a_non_string_mentions_none():
+    assert mentions_format(None) is False
+    assert mentions_format(["audiobook"]) is False
