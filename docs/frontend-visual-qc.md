@@ -60,6 +60,9 @@ URL switches, for screenshots and for states the nav cannot reach:
   no-word-dropped check (GH #265), each 10 tropes and 20 style tags: one leader far ahead,
   every count within 20% of the largest, and several labels of 30+ characters. The fixtures
   live in `src/test/cloudShapes.ts`, shared with the unit tests.
+- `qc.html?mock=not-for-me` opens the #372 mock-up of "Not for me" with one optional reason, on made-up books
+  (`qc-not-for-me.tsx`, the reason line is `src/components/DismissReason.tsx`). It holds everything in component
+  state and calls no API; add `&reasonfail=1` to make the first reason save fail once.
 - `qc.html?saveslow=1#/` makes Save on a chat row never answer (the row stays on "Saving…").
 - `qc.html?savefail=1#/` makes Save on a chat row fail (the "Couldn't save. Try again." line).
 
