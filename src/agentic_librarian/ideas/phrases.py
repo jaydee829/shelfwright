@@ -208,9 +208,11 @@ def _union(sets: Iterable[frozenset[str]]) -> frozenset[str]:
 
 # --- the request ---------------------------------------------------------------------------------------------
 
-# Words that refuse what follows them.
+# Words that refuse what follows them. "Avoiding fantasy" was read as a wish for fantasy (GH #416). Not "skipping":
+# "Skipping Christmas" is a title. Not "avoided", which follows its thing ("war, to be avoided").
 _NO = re.compile(
-    r"\b(?:anything but|no|not|none|neither|never|nothing|without|zero|minimal|less|avoid|skip|except|other than"
+    r"\b(?:anything but|no|not|none|neither|never|nothing|without|zero|minimal|less|avoid(?:s|ing)?|skip|except"
+    r"|other than"
     r"|break from|free of|(?:light|low) on|hardly any|(?:^|with |very |as )little|\w+n['’]t|can ?not)\b"
 )
 _STARTS_WITH_NO = re.compile(r"^\s*" + _NO.pattern)
@@ -636,6 +638,31 @@ def plainly_asks_for(message: str, refusal: str) -> bool:
     thing = refused_thing(refusal)
     clauses = [clause for clause in re.split(r"[.,;:!?\n]", message) if thing <= frozenset(words(clause))]
     return bool(clauses) and not any(map(_refuses_or_compares, clauses))
+
+
+def names_the_request(entry: str, asked_for: Iterable[str], said: Iterable[str]) -> bool:
+    """Whether an entry of the Analyst's refusals is what the request itself asks for (GH #416).
+
+    It is when its thing is that of a plain wish ("science fiction" beside a wish for science fiction), or of a whole
+    text of the request that refuses and compares nothing ("romance" for "A romance, please"). Never when a clause of
+    such a text refuses the thing ("I said no romance, but a romance is fine now"): the reader may mean it, and the
+    Librarian is asked. A refusal that holds more words than the request is no request: "dark romance" beside "a
+    romance" stands (PR #388), so an entry that merely contains the request is kept.
+
+    Args:
+        entry: The refusal.
+        asked_for: The Analyst's wishes.
+        said: The texts of the request: the reader's own message and the Librarian's words for it.
+    """
+    thing = refused_thing(entry)
+    texts = [text for text in said if words(text)]
+    for text in texts:
+        clauses = re.split(r"[.,;:!?\n]", text)
+        if any(thing <= frozenset(words(clause)) and _refuses_or_compares(clause) for clause in clauses):
+            return False
+    wishes = [frozenset(words(wish)) for wish in asked_for if not _refuses_or_compares(wish)]
+    plain = [frozenset(words(text)) for text in texts if not _refuses_or_compares(text)]
+    return thing in wishes or thing in plain
 
 
 def _refuses_or_compares(text: str) -> bool:

@@ -382,7 +382,8 @@ def test_the_librarian_is_told_of_what_the_answer_really_holds(look) -> None:
     world = _world(
         Says(silent_on=("Best",)), brainstorm=brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war"], avoid=["war"])
     )
-    text = json.dumps(look(world))
+    # Passed on by the Librarian, so that it is asked about: one the Analyst alone wrote is dropped (GH #416).
+    text = json.dumps(look(world, avoid=["war"]))
 
     instruction = prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION
     finding = instruction[instruction.index("FINDING BOOKS") : instruction.index("SERIES:")]

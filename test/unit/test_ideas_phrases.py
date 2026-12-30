@@ -15,12 +15,14 @@ from agentic_librarian.ideas.phrases import (
     ToCheck,
     fold,
     idea_is_refused,
+    names_the_request,
     own_names_show_what_is_refused,
     plain_refusals,
     plainly_asks_for,
     read_kind,
     read_request,
     refusals_missing,
+    refused_thing,
     says_little,
     true_or_novel,
     wishes_naming,
@@ -1211,3 +1213,60 @@ def test_a_name_held_beside_one_wish_is_taken_out_of_another() -> None:
     assert reading.not_known_of(_book("Fantasy", "Romance")) == ("a romance or a mystery",)
     assert reading.has_what_is_refused(_book("Fantasy", "Romance"))
     assert reading.to_check[1] == ToCheck("a romance or a mystery", False, "all")
+
+
+# --- "avoiding" and its neighbours (GH #416) ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "said", ["avoid fantasy", "avoiding fantasy", "avoids fantasy", "science fiction, avoiding fantasy"]
+)
+def test_every_form_of_avoid_refuses_what_follows_it(said) -> None:
+    """ "Avoiding fantasy" among the wishes was read as a wish FOR fantasy (the comparison critic-1, GH #416)."""
+    reading = read_request([said], (), NAMES)
+
+    assert reading.has_what_is_refused(_book("Fantasy")) and reading.to_check[0].refused
+    assert refused_thing(said.rpartition(", ")[2]) == frozenset({"fantasy"})
+
+
+@pytest.mark.parametrize(
+    "said", ["an unavoidable war", "the avoidance of war", "a war nobody could have avoided", "avoidable war"]
+)
+def test_a_word_that_only_begins_or_ends_like_avoid_refuses_nothing(said) -> None:
+    reading = read_request([said], (), NAMES)
+
+    assert [check.refused for check in reading.to_check] == [False]
+    assert not reading.has_what_is_refused(_book("War"))
+
+
+# --- an avoid entry that is the request itself (GH #416) ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("entry", "asked_for", "said", "dropped"),
+    [
+        # The comparison critic-1: "a few more options" after "I'm in a science fiction mood", and science fiction in avoid.
+        (
+            "science fiction",
+            ["science fiction"],
+            ["Nice. Can I see a few more options?", "More science fiction."],
+            True,
+        ),
+        ("sci-fi", ["science fiction books"], ["Can I see more?"], True),
+        ("romance", [], ["A romance, please"], True),  # it is the whole message
+        # Not the request itself. Narrower than the wish: "contains" would drop it, and #388 keeps it.
+        ("hard science fiction", [], ["science fiction please"], False),
+        ("dark romance", [], ["A romance"], False),
+        ("dark romance", ["romance"], ["A romance"], False),
+        ("dark romance", ["romance"], ["A romance, but no dark romance"], False),
+        ("romance", ["romance"], ["I said no romance, but a romance is fine now"], False),  # refused in a clause
+        ("romance", ["romance"], ["Tense.", "A romance, no wait, no romance"], False),
+        ("romance", ["no romance"], ["Something tense"], False),  # the wish itself refuses
+        ("romance", ["like Pride and Prejudice"], ["Something else"], False),
+        ("romance", ["a slow romance"], ["Something slow"], False),  # the wish says more
+        ("gore", ["horror"], ["Horror, please"], False),
+        ("romance", [], ["", "   "], False),  # nothing was said
+    ],
+)
+def test_an_avoid_entry_that_is_the_request_itself(entry, asked_for, said, dropped) -> None:
+    assert names_the_request(entry, asked_for, said) is dropped
