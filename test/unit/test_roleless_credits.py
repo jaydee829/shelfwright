@@ -694,3 +694,19 @@ def test_hardcover_alone_vouches_for_a_name_one_roleless_source_lists(caplog, ro
 
     assert _credits(merged) == [("Ann Writer", "Author"), ("Bob Co", role), ("Bob Co", "Author")]
     assert _dropped_lines(caplog) == []
+
+
+def test_hardcovers_role_is_read_before_the_asked_author_shortcut(caplog):
+    """Asked "Tolkien", the one person listed is "Christopher Tolkien", whom the shortcut
+    alone would take for the asked author; Hardcover names him the editor, and that is read
+    first (second recheck of PR #400)."""
+    title = "The Silmarillion"
+    hardcover = Source(HARDCOVER, title, ["Christopher Tolkien"], roles=["Editor"])
+    google = Source(GOOGLE, title, ["Christopher Tolkien"])
+
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        merged = _merge(title, "Tolkien", hardcover, google)
+
+    assert _credits(merged) == [("Tolkien", "Author"), ("Christopher Tolkien", "Editor")]
+    (line,) = _dropped_lines(caplog)
+    assert "'Christopher Tolkien' (GoogleBooksScout: Hardcover lists them as Editor)" in line

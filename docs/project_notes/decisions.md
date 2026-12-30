@@ -2802,6 +2802,10 @@ rules above without raising (outside `must_answer`).
   two listed people match ("Tolkien" with "J.R.R." and "Christopher Tolkien" from one source),
   both are dropped, the right one with them. The only listed name holding the asked words is
   taken for the asked author even when it is a placeholder ("Various Authors" for "Various").
+  A role written without Latin letters (a translator's role in Russian or Japanese) counts as
+  no role and so vouches. A lone roleless source that lists only another person sharing the
+  asked surname (asked "Tolkien", the source lists only "Christopher Tolkien") is still
+  vouched for, as on main: he is then the one person the asked credit can mean.
   A Hardcover Illustrator, Contributor or Adapter is no veto: both roleless sources listing
   that person still make them an Author. Spelling pairs the comparison does not join count
   as two people when two sources list the other spelling: "Darrin P. Lunde" / "Darrin
