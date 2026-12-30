@@ -33,7 +33,7 @@ from agentic_librarian.evals.records import (
     refusals_from_calls,
 )
 from agentic_librarian.evals.tracing import (
-    AFTER_MODEL_NS_ATTRIBUTE,
+    AFTER_MODEL_WORK_ATTRIBUTE,
     INTERACTION_ID_ATTRIBUTE,
     MODEL_VERSION_ATTRIBUTE,
     SEARCH_QUERIES_ATTRIBUTE,
@@ -809,7 +809,7 @@ def test_a_stored_record_from_before_previous_ids_and_totals_loads() -> None:
 # --- GH #347: timings for the pauses no span covers --------------------------------------------
 
 
-def test_model_calls_carry_their_span_times_and_when_the_after_model_callback_began(trace_json: dict[str, Any]) -> None:
+def test_model_calls_carry_their_span_times_and_their_after_model_work(trace_json: dict[str, Any]) -> None:
     raw = {s["name"]: s for s in trace_json["data"]["spans"]}
     analyst_calls = sorted(
         (
@@ -826,7 +826,7 @@ def test_model_calls_carry_their_span_times_and_when_the_after_model_callback_be
         **{
             MODEL_VERSION_ATTRIBUTE: ["v-1", "v-2"],
             SEARCH_QUERIES_ATTRIBUTE: [-1, 2],
-            AFTER_MODEL_NS_ATTRIBUTE: [ends[0] + 50_000_000, ends[1] + 2_500_000_000],
+            AFTER_MODEL_WORK_ATTRIBUTE: [50_000_000, -1],
         },
     )
 
@@ -835,8 +835,9 @@ def test_model_calls_carry_their_span_times_and_when_the_after_model_callback_be
     analyst = [m for m in models if m.agent == "Analyst"]
     assert [m.ended_ns for m in analyst] == ends
     assert [m.started_ns for m in analyst] == [int(s["start_time_unix_nano"]) for s in analyst_calls]
-    assert [(m.after_model_ns - m.ended_ns) / 1e9 for m in analyst] == [0.05, 2.5]
-    assert {m.after_model_ns for m in models if m.agent != "Analyst"} == {None}
+    # -1: the eval's plugin did not see that call; unknown, not zero.
+    assert [m.after_model_work_ns for m in analyst] == [50_000_000, None]
+    assert {m.after_model_work_ns for m in models if m.agent != "Analyst"} == {None}
     assert raw  # the fixture holds the spans read above
 
 
@@ -856,7 +857,7 @@ def test_records_stored_before_the_timings_existed_still_load() -> None:
     data = _minimal_step_dict()
     step = CaseRecord.from_dict({"case_id": "c", "reader": "r", "steps": [data]}).steps[0]
     assert step.started_ns is None and step.agent_runs == ()
-    assert step.model_calls[0].started_ns is None and step.model_calls[0].after_model_ns is None
+    assert step.model_calls[0].started_ns is None and step.model_calls[0].after_model_work_ns is None
     again = CaseRecord.from_dict(
         CaseRecord(case_id="c", reader="r", steps=(replace(step, agent_runs=(AgentRun("L", 1, 3, 2),)),)).to_dict()
     )

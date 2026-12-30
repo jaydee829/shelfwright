@@ -8,10 +8,11 @@ of earlier reports stay comparable.
 
 ``pauses`` measures, from the timings the trace holds, the time inside a turn that no span covers:
 between a tool's end and the agent's next model call, between an agent's last model call and the
-end of its run, and after each model call until the eval's own after-model callback began, which is
-how long the app's after-model plugins (usage metering) held it. The report lists every pause over
-``PAUSE_SECONDS``. What the time was spent on is not known from here: the app's code has no span
-there.
+end of its run; and, per model call, how long the app's after-model plugins (usage metering) held
+it (``tracing.after_model_clock``). The report lists every pause over ``PAUSE_SECONDS``. What the
+time was spent on is not known from here: the app's code has no span there. ADK 2.17 ends a model
+span only after its response was handled (tools included), so the pause after an agent's last model
+call is what follows that handling.
 
 The real readers' cases are counted, never named.
 """
@@ -62,18 +63,19 @@ def pauses(step: StepRecord) -> list[Pause]:
     Returns:
         The pauses, in no particular order.
     """
-    found: list[Pause] = []
-    # (agent, start, end, after-model) of every model call whose span times are known.
+    found: list[Pause] = [
+        Pause(AFTER_MODEL_WORK, m.agent, "a model call", m.after_model_work_ns / _NS)
+        for m in step.model_calls
+        if m.after_model_work_ns is not None
+    ]
+    # (agent, start, end) of every model call whose span times are known.
     timed = [
-        (m.agent, m.started_ns, m.ended_ns, m.after_model_ns)
+        (m.agent, m.started_ns, m.ended_ns)
         for m in step.model_calls
         if m.started_ns is not None and m.ended_ns is not None
     ]
-    for agent, _start, end, after in timed:
-        if after is not None:
-            found.append(Pause(AFTER_MODEL_WORK, agent, "a model call", (after - end) / _NS))
     for agent in {t[0] for t in timed}:
-        calls = sorted((start, end) for who, start, end, _after in timed if who == agent)
+        calls = sorted((start, end) for who, start, end in timed if who == agent)
         tools = [(t.ended_ns, t.name) for t in step.tool_calls if t.agent == agent and t.ended_ns is not None]
         since: int | None = None
         for start, end in calls:
@@ -333,7 +335,7 @@ def reply_time_lines(times: ReplyTimes) -> list[str]:
         work = times.after_model
         lines += [
             "",
-            "After-model work (from a model call's end until the eval's callback began: the app's after-model"
+            "After-model work (from the eval's plugin, first of the plugins, to the eval's agent callback: the app's after-model"
             f" plugins, usage metering among them): median {work.median:.2f} s, longest {work.slowest:.2f} s over"
             f" {work.count} model calls; {times.after_model_over_note} over {AFTER_MODEL_NOTE_SECONDS:g} s.",
         ]

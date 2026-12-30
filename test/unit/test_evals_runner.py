@@ -715,9 +715,10 @@ def test_adk_spans_reach_the_case_trace_with_the_facts_record_model_facts_stamps
     # No grounding record on these responses: unknown, not zero.
     assert {c.search_queries for c in step.model_calls} == {None}
     assert [(c.agent, c.name, c.tool_type) for c in step.tool_calls] == [("Librarian", "Critic", "AgentTool")]
-    # GH #347: the real ADK path times each call, notes when the eval's after-model callback began (after the
-    # model span ended and the app's plugins ran), and records the agents' runs and the step's start.
-    assert all(c.started_ns <= c.ended_ns <= c.after_model_ns for c in step.model_calls)
+    # GH #347: the real ADK path times each call and how long the app's plugins held it (the eval's clock plugin
+    # runs first, in the nested Critic run too), and records the agents' runs and the step's start.
+    assert all(c.started_ns <= c.ended_ns for c in step.model_calls)
+    assert all(c.after_model_work_ns is not None and c.after_model_work_ns >= 0 for c in step.model_calls)
     assert {r.agent for r in step.agent_runs} == {"Librarian", "Critic"}
     assert all(r.last_model_ended_ns is not None and r.last_model_ended_ns <= r.ended_ns for r in step.agent_runs)
     assert step.started_ns is not None and step.started_ns <= min(c.started_ns for c in step.model_calls)
@@ -1380,3 +1381,15 @@ def test_the_eval_mesh_records_each_requests_previous_interaction_id_first() -> 
     runner.attach_model_facts(agent)
 
     assert agent.canonical_before_model_callbacks == [record_request_facts, own]
+
+
+def test_the_after_model_clock_goes_first_among_the_plugins_once() -> None:
+    from types import SimpleNamespace
+
+    from agentic_librarian.evals.tracing import AFTER_MODEL_CLOCK_PLUGIN
+
+    metering = SimpleNamespace(name="usage_metering")
+    built = SimpleNamespace(plugin_manager=SimpleNamespace(plugins=[metering]))
+    runner.attach_after_model_clock(built)
+    runner.attach_after_model_clock(built)
+    assert [p.name for p in built.plugin_manager.plugins] == [AFTER_MODEL_CLOCK_PLUGIN, "usage_metering"]

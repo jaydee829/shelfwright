@@ -50,7 +50,12 @@ from agentic_librarian.evals.records import (
     refusals_from_calls,
     with_refused_books,
 )
-from agentic_librarian.evals.tracing import record_model_facts, record_request_facts
+from agentic_librarian.evals.tracing import (
+    AFTER_MODEL_CLOCK_PLUGIN,
+    after_model_clock,
+    record_model_facts,
+    record_request_facts,
+)
 
 if TYPE_CHECKING:
     from google.adk.runners import Runner
@@ -98,12 +103,27 @@ def attach_model_facts(root: Any) -> list[Any]:
     return reached
 
 
+def attach_after_model_clock(runner: Any) -> None:
+    """Put ``tracing.after_model_clock`` first among a runner's plugins, once (GH #347).
+
+    The app's plugin list is not changed elsewhere: the eval's plugin only notes a time on the span. A
+    runner without a plugin list is left as it is.
+    """
+    plugins = getattr(getattr(runner, "plugin_manager", None), "plugins", None)
+    if not isinstance(plugins, list):
+        # A runner without ADK's plugin manager (a test's stand-in): its after-model work stays unknown.
+        return
+    if not any(getattr(p, "name", None) == AFTER_MODEL_CLOCK_PLUGIN for p in plugins):
+        plugins.insert(0, after_model_clock())
+
+
 def _eval_runner() -> Runner:
-    """A fresh metered runner (``runtime.build_runner``) with model facts on every agent."""
+    """A fresh metered runner (``runtime.build_runner``) with model facts on every agent and the after-model clock."""
     from agentic_librarian.agents import runtime
 
     runner = runtime.build_runner()
     attach_model_facts(runner.agent)
+    attach_after_model_clock(runner)
     return runner
 
 

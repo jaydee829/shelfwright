@@ -19,7 +19,7 @@ def at(seconds: float) -> int:
     return T0 + int(seconds * S)
 
 
-def model(start: float, end: float, after: float | None = None, agent: str = "Librarian") -> ModelCall:
+def model(start: float, end: float, work: float | None = None, agent: str = "Librarian") -> ModelCall:
     return ModelCall(
         agent,
         "m",
@@ -29,7 +29,7 @@ def model(start: float, end: float, after: float | None = None, agent: str = "Li
         None,
         started_ns=at(start),
         ended_ns=at(end),
-        after_model_ns=None if after is None else at(after),
+        after_model_work_ns=None if work is None else int(work * S),
     )
 
 
@@ -76,7 +76,7 @@ def record(*steps: StepRecord, case_id: str = "c", reader: str = "cosy") -> Case
 # wait between the Librarian's last model call and the end of its run.
 STALLED = step(
     tools=(tool("find_books", 2.5, 10.0),),
-    models=(model(1.0, 2.0, after=2.1), model(16.8, 18.0, after=18.05)),
+    models=(model(1.0, 2.0, work=0.1), model(16.8, 18.0, work=0.05)),
     runs=(AgentRun("Librarian", at(0.5), at(27.1), last_model_ended_ns=at(18.0)),),
 )
 

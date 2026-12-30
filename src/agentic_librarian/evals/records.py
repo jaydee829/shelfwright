@@ -61,7 +61,7 @@ _SEARCH_QUERIES_ATTRIBUTE = "shelfwright.search_queries"
 _INTERACTION_ID_ATTRIBUTE = "shelfwright.interaction_id"
 _PREVIOUS_INTERACTION_ID_ATTRIBUTE = "shelfwright.previous_interaction_id"
 _TOTAL_TOKENS_ATTRIBUTE = "shelfwright.total_tokens"
-_AFTER_MODEL_NS_ATTRIBUTE = "shelfwright.after_model_ns"
+_AFTER_MODEL_WORK_ATTRIBUTE = "shelfwright.after_model_work_ns"
 AGENT_OPERATION = "invoke_agent"
 
 
@@ -153,12 +153,12 @@ class ModelCall:
     behind: str | None = None
     # No usage row told its tokens, so they are ``config.HELPER_TOKENS``' and it is charged for those.
     assumed: bool = False
-    # The model span's start and end, and when the eval's own after-model callback began (``tracing``): the
-    # app's after-model plugins (usage metering) run between the span's end and that moment (GH #347). None
-    # for a call behind a tool, or on records stored before the fields existed.
+    # The model span's start and end (ADK ends it only after the response was handled, tools included), and
+    # how long the app's after-model plugins (usage metering) held the call, in nanoseconds (``tracing``,
+    # GH #347). None for a call behind a tool, one the eval's plugin did not see, or older records.
     started_ns: int | None = None
     ended_ns: int | None = None
-    after_model_ns: int | None = None
+    after_model_work_ns: int | None = None
 
 
 @dataclass(frozen=True)
@@ -552,7 +552,7 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                         total_tokens=total,
                         started_ns=span.start_time_ns,
                         ended_ns=getattr(span, "end_time_ns", None),
-                        after_model_ns=after_model,
+                        after_model_work_ns=after_model,
                     )
                 )
         turns.append((tools, models))
@@ -635,7 +635,7 @@ _Facts = tuple[str | None, int | None, str | None, str | None, int | None, int |
 
 def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, list[Any]]) -> dict[str, _Facts]:
     """Model span id to (model version, search queries, interaction id, previous interaction id,
-    total tokens, when the eval's after-model callback began), from its parent's appended entries."""
+    total tokens, the after-model work in nanoseconds), from its parent's appended entries."""
     facts: dict[str, _Facts] = {}
     for parent in spans:
         versions = _attr(parent, _MODEL_VERSION_ATTRIBUTE)
@@ -650,7 +650,7 @@ def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, lis
                 _INTERACTION_ID_ATTRIBUTE,
                 _PREVIOUS_INTERACTION_ID_ATTRIBUTE,
                 _TOTAL_TOKENS_ATTRIBUTE,
-                _AFTER_MODEL_NS_ATTRIBUTE,
+                _AFTER_MODEL_WORK_ATTRIBUTE,
             )
         }
         if any(v is not None and not isinstance(v, (list, tuple)) for v in optional.values()):
@@ -667,7 +667,7 @@ def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, lis
                 for key, label in (
                     (_PREVIOUS_INTERACTION_ID_ATTRIBUTE, "previous interaction ids"),
                     (_TOTAL_TOKENS_ATTRIBUTE, "total token counts"),
-                    (_AFTER_MODEL_NS_ATTRIBUTE, "after-model times"),
+                    (_AFTER_MODEL_WORK_ATTRIBUTE, "after-model work times"),
                 )
                 if key in present
             ]
@@ -687,7 +687,7 @@ def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, lis
         ids = optional[_INTERACTION_ID_ATTRIBUTE] or none
         previous = optional[_PREVIOUS_INTERACTION_ID_ATTRIBUTE] or none
         totals = optional[_TOTAL_TOKENS_ATTRIBUTE] or none
-        after_model = optional[_AFTER_MODEL_NS_ATTRIBUTE] or none
+        after_model = optional[_AFTER_MODEL_WORK_ATTRIBUTE] or none
         for call, version, count, interaction_id, previous_id, total, after in zip(
             calls, versions, queries, ids, previous, totals, after_model, strict=True
         ):
@@ -697,7 +697,7 @@ def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, lis
                 interaction_id or None,
                 previous_id or None,
                 total if isinstance(total, int) and total >= 0 else None,
-                after if isinstance(after, int) and after > 0 else None,
+                after if isinstance(after, int) and after >= 0 else None,
             )
     return facts
 

@@ -10210,14 +10210,18 @@ show ("nothing dark or sad").
   - The same section lists every pause over 2 s between a tool's end and the agent's next model call, and
     between an agent's last model call and the end of its run, and gives the after-model work per model
     call (median, longest, how many over 1 s). From new timings on the records: model calls carry their span
-    times and when the eval's own after-model callback began (ADK runs the app's plugins, usage metering
-    among them, before it), and steps carry their start and the agents' runs. Records stored before have
-    none and say "not recorded".
+    times and how long the app's after-model plugins held them, and steps carry their start and the agents'
+    runs. The after-model figure comes from a plugin of the eval's own (`tracing.after_model_clock`) put first
+    in the runner's plugin list, which notes a time on the span; the eval's agent callback, which ADK 2.17
+    runs after every plugin, appends the difference. Not from the model span: ADK 2.17 ends that span only
+    after its response was handled, tools included (found by the ADK probe: a Librarian model span held the
+    whole Critic run). So the pause after an agent's last model call is what follows that handling. Records
+    stored before have none and say "not recorded".
   - The eval's `POSTGRES_HOST` defaults to `127.0.0.1` (the app's stays `localhost`); every eval connection,
     the run database's included, comes from that URL unless `EVAL_ADMIN_URL` is set.
   **Residual:** what a pause was spent on is not visible from the eval: no span of the app covers it. The
-  after-model figure is everything between the model span's end and our callback, the usage row's write
-  (`agents/metering.py`, `asyncio.to_thread(record_llm_call)`) and ADK's own steps alike. To name the cause
+  after-model figure is every plugin's after-model work together, the usage row's write
+  (`agents/metering.py`, `asyncio.to_thread(record_llm_call)`) and any other plugin alike. To name the cause
   the app would need a span or a timed log line around `UsageMeteringPlugin.after_model_callback` and the
   usage write; that is app code and not changed here.
 
