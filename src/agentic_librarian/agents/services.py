@@ -379,8 +379,8 @@ class LibrarianAgent(LlmAgent):
     step of that tool. Whatever the switches, what the Explorer is asked carries today's date.
 
     ``explorer`` is the Explorer agent, held as an AgentTool, or on a provider whose models cannot run ADK's Explorer
-    a plain function named ``Explorer`` (``agents/claude_explorer.py``, GH #190), held as a function tool of the same
-    name and argument. ``model_factory`` builds the Librarian's model from its role; None is Gemini (`_gemini`),
+    a ready tool named ``Explorer`` with the agent's one argument (``agents/claude_explorer.py``, GH #190).
+    ``model_factory`` builds the Librarian's model from its role; None is Gemini (`_gemini`),
     or Gemini's Interactions API with that switch on."""
 
     def __init__(self, analyst, explorer, critic, *, model_factory: ModelFactory | None = None):
@@ -440,29 +440,28 @@ class LibrarianAgent(LlmAgent):
         )
 
 
-def _helper_tool(helper: BaseAgent | Callable[..., Any]) -> BaseTool:
-    """A specialist as the Librarian's tool: an agent as an AgentTool, a plain function as a function tool."""
+def _helper_tool(helper: BaseAgent | BaseTool) -> BaseTool:
+    """A specialist as the Librarian's tool: an agent as an AgentTool; a tool given ready (the Claude Explorer's) as it
+    is. The tool is built by its provider's code, so every tool this module builds stays readable by name here."""
     if isinstance(helper, BaseAgent):
         return AgentTool(helper)
-    return FunctionTool(make_async_tool(helper))
+    return helper
 
 
 # --- THE MESH FACTORY ---
 
 
-def create_agent_mesh(
-    model_factory: ModelFactory | None = None, explorer: Callable[[str], dict[str, Any]] | None = None
-) -> dict[str, Any]:
+def create_agent_mesh(model_factory: ModelFactory | None = None, explorer: BaseTool | None = None) -> dict[str, Any]:
     """Initializes and connects the agents using the AgentTool delegation pattern.
 
     Args:
         model_factory: Builds every agent's model from its role. None, which is what the web chat runs, is
             Gemini, exactly as before; another provider's (GH #190) runs the whole mesh on it.
-        explorer: The Explorer as a plain function, in place of ADK's Explorer agent, whose built-in Google search
-            only Gemini can run (`agents/claude_explorer.py`). None builds the agent.
+        explorer: The Explorer as a ready tool named ``Explorer``, in place of ADK's Explorer agent, whose built-in
+            Google search only Gemini can run (`agents/claude_explorer.py`). None builds the agent.
 
     Returns:
-        The agents by role; ``explorer`` is the agent or the function given.
+        The agents by role; ``explorer`` is the agent or the tool given.
     """
     analyst = AnalystAgent(model_factory=model_factory)
     explorer_helper = explorer if explorer is not None else ExplorerAgent()

@@ -29,6 +29,7 @@ from agentic_librarian.chat.backend import Opener, TurnRequest
 from agentic_librarian.chat.interactions import InteractionStore
 from agentic_librarian.evals import helper_calls, terminal
 from agentic_librarian.evals.cases import Case, Step
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.holdout import read_holdout_truth, template_key
 from agentic_librarian.evals.readers import clone_reader
 from agentic_librarian.evals.records import (
@@ -195,11 +196,11 @@ def claude_selected() -> bool:
         True only for the word ``claude``; anything else, or nothing, is Gemini.
 
     Raises:
-        ValueError: For a provider this eval does not know, so a typo cannot run Gemini as if it were Claude.
+        EvalInputError: For a provider this eval does not know, so a typo cannot run Gemini as if it were Claude.
     """
     chosen = os.environ.get(PROVIDER_SETTING, "").strip().lower()
     if chosen not in ("", "gemini", "claude"):
-        raise ValueError(f"{PROVIDER_SETTING}={chosen!r}: the eval knows gemini and claude")
+        raise EvalInputError(f"{PROVIDER_SETTING}={chosen!r}: the eval knows gemini and claude")
     return chosen == "claude"
 
 
@@ -244,7 +245,7 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
         await asyncio.to_thread(_pin_catalog_names)
     if claude_selected():
         if librarian_uses_interactions_api():
-            raise ValueError(f"{PROVIDER_SETTING}=claude and CHAT_INTERACTIONS_API=on cannot run together")
+            raise EvalInputError(f"{PROVIDER_SETTING}=claude and CHAT_INTERACTIONS_API=on cannot run together")
         from agentic_librarian.agents.claude_chat import CLAUDE_APP_ROUTE, ClaudeChatBackend
 
         backend = ClaudeChatBackend(on_runner=instrument)

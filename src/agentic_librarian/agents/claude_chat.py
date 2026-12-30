@@ -320,6 +320,7 @@ def build_runner(
     from google.adk.agents.context_cache_config import ContextCacheConfig  # noqa: PLC0415
     from google.adk.models.anthropic_llm import AnthropicLlm  # noqa: PLC0415 - imports the SDK: only on this route
     from google.adk.sessions import InMemorySessionService  # noqa: PLC0415
+    from google.adk.tools import FunctionTool  # noqa: PLC0415
 
     # ADK builds a plain AsyncAnthropic from the environment when its client is None or falsy; anything but the
     # guarded facade would also skip the wrapping, the deadline and the allowlist.
@@ -331,7 +332,7 @@ def build_runner(
     plan = thinking if thinking is not None else thinking_plan(chosen)
     mesh = services.create_agent_mesh(
         model_factory=lambda role: AnthropicLlm(model=chosen[role], client=clients.adk, max_tokens=plan.limit),
-        explorer=explorer,
+        explorer=FunctionTool(services.make_async_tool(explorer)),
     )
     for role in plan.stopped:
         _stop_thinking(mesh[role])
