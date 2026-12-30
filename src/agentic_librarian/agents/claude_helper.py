@@ -11,9 +11,11 @@ function tools and raises on the search's result blocks, so on Claude everything
 What the request is (anthropic 2.25.0, read in its source and the API's documentation of 2026-12-29):
 
 - `output_config.format` of type `json_schema`, the answer's schema made strict by the SDK's `transform_schema`.
-  With web search the request is accepted and the JSON carries no citations; the JSON is in the LAST text block,
-  since an earlier one can hold what the model wrote around a search. So `messages.parse` (which reads the first)
-  is not used.
+  With web search the request is accepted and the JSON carries no citations. The answer is the text after the last
+  block of another kind (a search, its results): an earlier text block can hold what the model wrote around a
+  search, so `messages.parse` (which reads the first) is not used. The API may split that trailing text into
+  several blocks, so the last block alone is read first and, when it is not the answer, the whole trailing run
+  joined: a draft written just before the answer in the same run is not glued to it (GH #190, the review of #396).
 - Thinking `adaptive`, the only mode every current model accepts (Opus 5.5 refuses `disabled`).
 - The instructions as one system block with a cache mark, the same bytes for every reader (rule 1 of `helpers`);
   a prefix under the model's minimum is simply not cached.
@@ -24,12 +26,16 @@ What the request is (anthropic 2.25.0, read in its source and the API's document
 The stop reasons, mapped onto `helpers.Problem`: `refusal` is `refused` (with its category), `max_tokens` and
 `model_context_window_exceeded` are `cut_off`, `schema_enforcement_failed` and an unasked-for `tool_use` are
 `wrong_format`. `pause_turn` (the server paused its own search loop) is sent back unchanged for the server to go on, each paused
-response kept in order,
-at most `max_continuations` times and only while there is time; after that the call has `failed`.
+response kept in order (as the API's documentation of server tools asks: a continuation holds only new content),
+at most `max_continuations` times, only while there is time and while the call has searches left; after that the call
+has `failed`. The search limit is the call's, not each request's: searches called directly count across a paused turn
+on the API's side, so the tool goes back unchanged; searches run from code (dynamic filtering) do not, so a
+continuation is offered only what is left.
 
 Errors: a 429, a 5xx (529 is Anthropic's overload) or a broken connection is
 tried once more if enough time is left and the turn is not over, as on Gemini; a 401, a 403 or any other 4xx is not.
-The detail is the kind (`chat.backend.ErrorKind`'s words) and status alone: an SDK error's message can quote the
+The detail is the kind (`chat.backend.ErrorKind`'s words, sorted by `claude_client.error_kind`, which tells a spent
+credit balance and a spend limit apart from other 400s) and status alone: an SDK error's message can quote the
 request, and its `request` holds the key in its headers. No SDK exception leaves `__call__`, so none can carry the
 key further. The SDK's own retries are off: they sleep any `retry-after` they are sent, uncapped, past the time limit.
 
@@ -47,9 +53,16 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
+from agentic_librarian.agents.claude_client import (
+    check_pinned,
+    error_kind,
+    failure_word,
+    keep_contents_out_of_the_logs,
+    may_pass,
+    refuse_sdk_logging,
+)
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, T, read_answer
 from agentic_librarian.core import turn_context
-from agentic_librarian.core.provider_errors import status_code_of
 from agentic_librarian.core.search_log import log_grounded_search
 
 if TYPE_CHECKING:  # the service must not import `anthropic` at start-up; the functions import it when they run
@@ -67,16 +80,6 @@ Effort = Literal["low", "medium", "high", "xhigh", "max"]
 # As on Gemini (`gemini_helper`): one more try, soon, and only with time for an answer to come.
 _PAUSE_SECONDS = 0.5
 _WORTH_TRYING_SECONDS = 3.0
-_RETRYABLE_STATUSES = frozenset({408, 409, 429, 500, 502, 503, 504, 529})
-# A status in the words of `chat.backend.ErrorKind`, which the chat already tells readers apart by. Anything else,
-# a 400 included (Anthropic also reports a spent credit balance as a 400), is `provider_error`.
-_ERROR_KINDS = {
-    401: "key_invalid",
-    403: "key_no_permission",
-    429: "rate_limited",
-    503: "provider_busy",
-    529: "provider_busy",
-}
 
 
 def make_client(
@@ -121,11 +124,12 @@ def make_client(
         The client. The caller closes it (`client.close()`) when the turn is over.
 
     Raises:
-        ValueError: When the key is empty, the given HTTP client trusts the environment, or the client built fails a
-            check. The message never holds the key.
+        ValueError: When the key is empty, `ANTHROPIC_LOG` is set, the given HTTP client trusts the environment, or
+            the client built fails a check. The message never holds the key.
     """
     if not api_key:
         raise ValueError("a Claude helper needs an explicit API key")
+    refuse_sdk_logging()
     if http_client is not None and http_client.trust_env is not False:
         raise ValueError("the HTTP client must not read the environment: build it with trust_env=False")
     import anthropic  # noqa: PLC0415 - lazily: the service does not load the SDK until a Claude call is made
@@ -141,40 +145,12 @@ def make_client(
     )
     client._custom_headers = {}  # noqa: SLF001 - the one way to drop what ANTHROPIC_CUSTOM_HEADERS put in
     try:
-        _check_pinned(client, api_key=api_key, base_url=base_url)
+        check_pinned(client, api_key=api_key, base_url=base_url)
     except BaseException:
         client.close()
         raise
-    _keep_request_bodies_out_of_the_sdks_log()
+    keep_contents_out_of_the_logs()
     return client
-
-
-# The SDK's own headers, compared case-insensitively; `X-Stainless-*` (its platform headers) are allowed by prefix.
-_ALLOWED_HEADERS = frozenset({"accept", "content-type", "user-agent", "anthropic-version", "authorization"})
-
-
-def _check_pinned(client: anthropic.Anthropic, *, api_key: str, base_url: str) -> None:
-    """Raise `ValueError` when the client could send anything but our key, our address and the SDK's own headers."""
-    # Private fields of anthropic 2.25.0 (`_client.py`, `_base_client.py`): a newer SDK that renames one fails here.
-    if client.auth_token is not None:
-        raise ValueError("the Claude client has an auth_token besides its key")
-    if client.credentials is not None:
-        raise ValueError("the Claude client has credentials besides its key")
-    if client._credential_headers:  # noqa: SLF001
-        raise ValueError("the Claude client has credential headers from a profile or config")
-    headers = client.default_headers
-    extra = sorted(
-        name for name in headers if name.lower() not in _ALLOWED_HEADERS and not name.lower().startswith("x-stainless-")
-    )
-    if extra:
-        raise ValueError(f"the Claude client would send headers it should not: {', '.join(extra)}")
-    authorization = [value for name, value in headers.items() if name.lower() == "authorization"]
-    if authorization != [f"Bearer {api_key}"]:
-        raise ValueError("the Claude client's Authorization header is not its own key")
-    if str(client.base_url).rstrip("/") != base_url.rstrip("/"):
-        raise ValueError("the Claude client's base_url is not the address it was given")
-    if client._client.trust_env is not False:  # noqa: SLF001
-        raise ValueError("the Claude client's transport reads the environment (trust_env)")
 
 
 @functools.cache
@@ -192,24 +168,6 @@ def _pinned_client_class() -> type[anthropic.Anthropic]:
             )
 
     return PinnedAnthropic
-
-
-class _NoRequestBodies(logging.Filter):
-    """Drops the SDK's DEBUG line that dumps a request's options: its body holds the reader's words."""
-
-    def filter(self, record: logging.LogRecord) -> bool:
-        return not str(record.msg).startswith("Request options")
-
-
-_REQUEST_BODIES = _NoRequestBodies()
-
-
-def _keep_request_bodies_out_of_the_sdks_log() -> None:
-    # `ANTHROPIC_LOG=debug`, or a DEBUG root logger, would otherwise write every request body (anthropic 2.25.0,
-    # `_base_client.py` ~704). The filter sits on the SDK's own logger, so it holds whatever handlers are configured.
-    sdk_logger = logging.getLogger("anthropic._base_client")
-    if _REQUEST_BODIES not in sdk_logger.filters:
-        sdk_logger.addFilter(_REQUEST_BODIES)
 
 
 @dataclass(frozen=True)
@@ -320,19 +278,26 @@ class ClaudeHelper:
         over = time.monotonic() + request.timeout_seconds
         messages: list[dict[str, Any]] = [{"role": "user", "content": request.text}]
         try:
-            response = self._send(request, messages, over)
+            response = self._send(request, messages, over, searches=self.max_searches)
+            searched = ClaudeUsage.of(response).web_search_requests
             for _ in range(self.max_continuations):
+                left = self.max_searches - searched
                 if response.stop_reason != "pause_turn" or not _time_for_another(over):
                     break
+                if request.web_search and left <= 0:
+                    break  # the call's searches are spent: a continuation could only pay for more
                 # The paused turn goes back as it came (thinking and encrypted search results included), with nothing
                 # after it. A continuation holds only new content, so every paused response stays, in order.
                 messages = [*messages, {"role": "assistant", "content": response.content}]
-                response = self._send(request, messages, over)
+                response = self._send(
+                    request, messages, over, searches=left if self.dynamic_filtering else self.max_searches
+                )
+                searched += ClaudeUsage.of(response).web_search_requests
         except Exception as error:  # noqa: BLE001 - rule 4 of `helpers`: a problem, not an exception
             return HelperAnswer(problem="failed", detail=_error_detail(error))
         return _read(request, response)
 
-    def _params(self, request: HelperRequest[Any], messages: list[dict[str, Any]]) -> dict[str, Any]:
+    def _params(self, request: HelperRequest[Any], messages: list[dict[str, Any]], searches: int) -> dict[str, Any]:
         import anthropic  # noqa: PLC0415
 
         system: str | list[dict[str, Any]] = request.instructions
@@ -352,21 +317,26 @@ class ClaudeHelper:
             "output_config": output_config,
         }
         if request.web_search:
-            tool: dict[str, Any] = {"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": self.max_searches}
+            tool: dict[str, Any] = {"type": WEB_SEARCH_TOOL, "name": "web_search", "max_uses": searches}
             if not self.dynamic_filtering:
                 tool["allowed_callers"] = ["direct"]
             params["tools"] = [tool]
         return params
 
-    def _send(self, request: HelperRequest[Any], messages: list[dict[str, Any]], over: float) -> Any:
-        """One response, after one more try if the first failed in a way that may pass. Each response is metered."""
-        params = self._params(request, messages)
+    def _send(self, request: HelperRequest[Any], messages: list[dict[str, Any]], over: float, *, searches: int) -> Any:
+        """One response, after one more try if the first failed in a way that may pass. Each response is metered.
+
+        `searches` is the search tool's `max_uses` for this request.
+        """
+        params = self._params(request, messages, searches)
         try:
             response = self.client.messages.create(**params, timeout=max(over - time.monotonic(), 1.0))
         except Exception as error:
-            if not _may_pass(error) or not _time_for_another(over, after=_PAUSE_SECONDS):
+            if not may_pass(error) or not _time_for_another(over, after=_PAUSE_SECONDS):
                 raise
             time.sleep(_PAUSE_SECONDS)
+            if turn_context.is_turn_over():  # the reader may have gone during the pause
+                raise
             response = self.client.messages.create(**params, timeout=max(over - time.monotonic(), 1.0))
         self._account(request, response)
         return response
@@ -396,22 +366,10 @@ def _time_for_another(over: float, *, after: float = 0.0) -> bool:
     return over - time.monotonic() - after >= _WORTH_TRYING_SECONDS and not turn_context.is_turn_over()
 
 
-def _may_pass(error: BaseException) -> bool:
-    """Whether a failed request may succeed if sent again: a busy or failing server, or the network."""
-    import anthropic  # noqa: PLC0415
-
-    status = status_code_of(error)
-    if status is not None:
-        return status in _RETRYABLE_STATUSES
-    return isinstance(error, anthropic.APIConnectionError | TimeoutError | ConnectionError)
-
-
 def _error_detail(error: BaseException) -> str:
     """The kind of failure in `chat.backend.ErrorKind`'s words, and the status: never the message or the request."""
-    status = status_code_of(error)
-    if status is None:
-        return "provider_error unreachable"
-    return f"{_ERROR_KINDS.get(status, 'provider_error')} {status}"
+    kind, status = error_kind(error)
+    return f"{kind} {status if status is not None else failure_word(error)}"
 
 
 def _read(request: HelperRequest[T], response: Any) -> HelperAnswer[T]:
@@ -426,14 +384,19 @@ def _read(request: HelperRequest[T], response: Any) -> HelperAnswer[T]:
         return HelperAnswer(problem="failed", detail="pause_turn")
     if reason not in ("end_turn", "stop_sequence"):  # schema_enforcement_failed, tool_use, or one not known yet
         return HelperAnswer(problem="wrong_format", detail=str(reason))
-    return read_answer(_final_text(response.content), request)
+    return _answer_text(request, response.content)
 
 
-def _final_text(content: Sequence[Any]) -> str:
-    """The text blocks after the last block of another kind: the answer, not what was written around a search."""
+def _answer_text(request: HelperRequest[T], content: Sequence[Any]) -> HelperAnswer[T]:
+    """The answer from the text after the last block of another kind: the last block alone, else the run joined."""
     tail: list[str] = []
     for block in reversed(content or []):
         if getattr(block, "type", None) != "text":
             break
         tail.append(block.text)
-    return "".join(reversed(tail))
+    tail.reverse()
+    if len(tail) > 1:
+        last = read_answer(tail[-1], request)
+        if last.problem is None:
+            return last
+    return read_answer("".join(tail), request)
