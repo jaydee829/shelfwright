@@ -55,6 +55,7 @@ from agentic_librarian.evals.constants import DEFAULT_PERSONAS, REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import (
+    NOT_ASKED_ABOUT,
     JudgeInput,
     JudgePick,
     JudgeStep,
@@ -63,6 +64,7 @@ from agentic_librarian.evals.rubrics import (
     _one_line,
     _styles_text,
     description_text,
+    found_for_text,
     prepare_judge_call,
 )
 from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, LABEL_OPTIONS, RETIRED, JudgeContext
@@ -133,6 +135,17 @@ _VERDICT_ORDER: tuple[bool | None, ...] = (True, False, None)
 # judge's verdicts, so a rewording must not ask something different. At most INSTRUCTION_MAX
 # characters each, so MLflow never cuts one.
 OWNER_QUESTIONS: dict[str, str] = {
+    "books_fit_idea": (
+        "About the steps where the reader asked for book recommendations. Each book with a book id shows what it was"
+        " found for: an idea (its kind of book, what makes it special, three story elements, whether it is a stretch,"
+        " what to avoid) or a catalog search (the story elements, genres and style it looked for, what to leave out)."
+        " Judge each book against that, not against the reader's taste, from its description, stored genres, tropes"
+        " and style, and the reason sent, never from your own knowledge of the book. It fits when it is of the kind or"
+        " genre named, has more than half of the story elements, and shows nothing it was to avoid. Yes if every book"
+        " with a book id fits. No if any does not (name its book id in the comment). Cannot tell if none fails but for"
+        " some the page does not say enough; a book new to the catalog with little stored is not at fault. Ignore books"
+        " marked not asked about, and the writing of the reasons."
+    ),
     "justification_supported": (
         "About the steps where the reader asked for book recommendations. Check each reason sent against what is"
         " stored about its book, never your own knowledge of it. Stored data is incomplete, so a claim merely"
@@ -185,6 +198,7 @@ OWNER_QUESTIONS: dict[str, str] = {
 # MLflow's question title is the schema name ``judge.<rubric>`` (``agreement`` matches on it),
 # but nothing this code writes for the owner to read uses a code name.
 OWNER_NAMES: dict[str, str] = {
+    "books_fit_idea": "Books fit what they were found for",
     "justification_supported": "Reasons backed by stored data",
     "matches_move": "Right kind of reply",
     "meets_case_note": "Meets the case note",
@@ -702,14 +716,23 @@ def _quote(text: str) -> str:
     return "  \n".join(f"> {line}" if line.strip() else ">" for line in text.splitlines())
 
 
-def _view_pick(position: int, pick: JudgePick, *, described: str | None) -> list[str]:
-    """One book. ``described`` ends the label of its description; None leaves the description out."""
+def _view_pick(position: int, pick: JudgePick, *, described: str | None, found_note: str = "") -> list[str]:
+    """One book. ``described`` ends the label of its description; None leaves the description out.
+
+    ``found_note`` follows the labels of its book id and of what it was found for (shown when the pick holds them).
+    """
     head = f"{position}. **{_one_line(pick.title)}**"
     if pick.authors:
         head += f", by {_joined(pick.authors, ', ')}"
     pad = " " * len(f"{position}. ")
-    lines = [
-        head,
+    lines = [head]
+    if pick.found_for is not None:
+        lines.append(
+            f"{pad}- Book id{found_note}: {pick.book_id}"
+            if pick.book_id
+            else f"{pad}- Not asked about{found_note}: {NOT_ASKED_ABOUT}"
+        )
+    lines += [
         f"{pad}- Reasons sent: {_one_line(pick.reasons) if pick.reasons else '(none)'}",
         f"{pad}- Genres stored: {_joined(pick.genres) or 'none stored'}",
         f"{pad}- Tropes stored: {_joined(pick.tropes) if pick.tropes else 'none stored yet'}",
@@ -720,6 +743,9 @@ def _view_pick(position: int, pick: JudgePick, *, described: str | None) -> list
         lines.append(f"{pad}- Because of these tropes: {_joined(pick.because_tropes)}")
     if pick.because_title:
         lines.append(f"{pad}- Because of this book from the reader's history: {_one_line(pick.because_title)}")
+    for target in pick.found_for or ():
+        heading, parts = found_for_text(target)
+        lines += [f"{pad}- Found for{found_note}: {heading}", *(f"{pad}  - {part}" for part in parts)]
     return lines
 
 

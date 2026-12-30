@@ -1087,6 +1087,29 @@ def _repeats_phrase(c: Comparison) -> str:
     return f"{b} repeats per side" if b == k else f"{b} base and {k} candidate repeats"
 
 
+def book_fit_section(c: Comparison) -> list[str]:
+    """Each side's share of books that fit what they were found for, with its counts, and how far the two compare.
+
+    Nothing when neither side has a book judged (``report.book_fit_lines``).
+    """
+    lines: list[str] = []
+    for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
+        lines += report.book_fit_lines(summary.book_fit, label)
+    if not lines:
+        return []
+    return [
+        *lines,
+        "",
+        "Both sides are asked the same question with the same bar (of the kind or genre named, more than half of the"
+        " story elements, nothing it was to avoid), about what each side's search had: a book handed over by"
+        " `find_books` is held to its idea (a kind of book, a sentence on it, three story elements, the refusals its"
+        " search went by), a book a catalog search returned to that search's targets (its story elements, genres and"
+        " style, what it left out). So the two shares measure the same thing about different kinds of target, and a"
+        " side with more books new to the catalog, with less stored about them, has more that could not be told. A"
+        " book from no search of its step is never asked about, on either side; compare the not-applicable counts.",
+    ]
+
+
 def _marks_line(c: Comparison) -> list[str]:
     """Cost in percent and the median time, as the owner's marks for a switch are worded (GH #182);
     no line when a side has no message step or cost nothing."""
@@ -1215,6 +1238,7 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         lines.append(f"- left out: {name} (see the warnings under What each side ran)")
     for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
         lines += report.wanted_kind_lines(summary.wanted_kind_rule, label)
+    lines += book_fit_section(c)
     unjudged = (c.base.wanted_kind.not_checkable, c.candidate.wanted_kind.not_checkable)
     if unjudged[1] > unjudged[0]:
         lines += [

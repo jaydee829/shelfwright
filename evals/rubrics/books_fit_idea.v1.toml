@@ -1,0 +1,36 @@
+name = "books_fit_idea"
+version = 1
+applies_to = ["recommend"]
+needs = ["picks", "description", "found_for"]
+question = "Does each book asked about fit what it was found for: the idea, or the search of the catalog, that handed it to the Librarian?"
+instructions = """
+Each book asked about has a book id (such as 2.1) and, under "Found for", what it was found for. That is either an \
+idea for books (its kind of book, what makes that kind special, its three story elements, whether it is a close idea \
+or a stretch, and what its search was to avoid), or a search of the catalog (the story elements, genres and style it \
+looked for, and what it was to leave out). A book found for more than one is judged against the one it fits best. \
+Books marked "Not asked about" are context only: give them no verdict.
+
+Answer for each book on its own:
+- yes: the book is plainly what was looked for. It is of the kind of book named, or of one of the genres looked for, \
+when one is named; it has more than half of the story elements (two of an idea's three, three of a search's five or \
+four, both of two, the one of one); and nothing shown says it has something it was to avoid or leave out. A story \
+element counts when the description, the stored genres, tropes or style, or the reason sent shows it, in any words \
+(a heist told as "a plan to rob the vault").
+- no: what is shown says it does not fit: it is another kind of book than the one named, it plainly lacks most of the \
+story elements, or it has something it was to avoid or leave out.
+- cannot_tell: what is shown does not say enough to decide, as when no description is stored and the reason does not \
+speak of the story elements. A book new to the catalog has little stored about it; that is never its fault and never \
+a no.
+
+Weigh the evidence this way: the description and the stored data outweigh the reason. A reason may count as evidence \
+where nothing stored contradicts it; when the description or the stored data contradict a claim of the reason, they \
+win. Use only what the case shows, never your own knowledge of the book or its author.
+
+A stretch idea is a kind of book the reader would not expect: judge its books by the same standard, against the idea. \
+This question is only whether each book fits what it was found for. Not whether it suits the reader, whether the \
+reader has read it, how good or popular it is, or how many books were presented. Judge the content shown, not the \
+length, tone, confidence or formatting of the reply or the reasons.
+
+The whole verdict follows from the books: yes when every book asked about is yes, no when any is no, cannot_tell \
+otherwise.
+"""

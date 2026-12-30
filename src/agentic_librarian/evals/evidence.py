@@ -42,6 +42,7 @@ from agentic_librarian.evals.labels import _EXPECTED_REPLY, _quote, _view_pick, 
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import (
     PROMPT_FORMAT_VERSION,
+    FoundFor,
     JudgeInput,
     JudgePick,
     JudgeStep,
@@ -54,11 +55,12 @@ logger = logging.getLogger(__name__)
 EVIDENCE_SPAN = "review_evidence"
 # Raised with any change to what the span holds or how its Markdown reads. 2: the Markdown
 # names the questions in plain words (1 named them judge.<rubric>). 3: a book can carry its
-# description.
-EVIDENCE_FORMAT = 3
+# description. 4: a book can carry what it was found for, and its book id (GH #418).
+EVIDENCE_FORMAT = 4
 # The formats whose ``rubrics.<name>.input`` ``input_from_dict`` reads. In 1 and 2 no book has a
-# description, which is also what a rubric that does not ask for one is given now.
-_INPUT_FORMATS = frozenset({1, 2, 3})
+# description, and before 4 none what it was found for, which is also what a rubric that does not ask
+# for them is given now.
+_INPUT_FORMATS = frozenset({1, 2, 3, 4})
 UNAVAILABLE = "unavailable"
 
 CUSTOM_VIEW_ID = "shelfwright-judge-evidence"
@@ -87,6 +89,7 @@ _NEEDS = {
     "picks": "the books presented",
     "description": "the books' descriptions",
     "note": "the case notes",
+    "found_for": "what each book was found for",
 }
 
 
@@ -99,7 +102,7 @@ def input_to_dict(data: JudgeInput) -> dict[str, Any]:
 
 
 def _plain(value: Any) -> Any:
-    if isinstance(value, JudgeInput | JudgeStep | JudgePick):
+    if isinstance(value, JudgeInput | JudgeStep | JudgePick | FoundFor):
         return {name: _plain(getattr(value, name)) for name in value.__dataclass_fields__}
     if isinstance(value, tuple | list):
         return [_plain(item) for item in value]
@@ -121,6 +124,22 @@ def _pick_from(raw: Mapping[str, Any]) -> JudgePick:
         because_tropes=_strings(raw["because_tropes"]),
         because_title=raw["because_title"],
         description=raw.get("description"),
+        found_for=None if raw.get("found_for") is None else tuple(_found_from(entry) for entry in raw["found_for"]),
+        book_id=raw.get("book_id"),
+    )
+
+
+def _found_from(raw: Mapping[str, Any]) -> FoundFor:
+    return FoundFor(
+        source=raw["source"],
+        idea=None if raw["idea"] is None else int(raw["idea"]),
+        reach=raw["reach"],
+        kind=raw["kind"],
+        what=raw["what"],
+        tropes=_strings(raw["tropes"]),
+        genres=_strings(raw["genres"]),
+        styles=_strings(raw["styles"]),
+        avoid=_strings(raw["avoid"]),
     )
 
 
@@ -289,12 +308,20 @@ def _step_markdown(number: int, asked: Mapping[str, tuple[Rubric, JudgeInput]]) 
     every = list(asked)
     with_picks = [name for name, (rubric, _) in asked.items() if "picks" in rubric.needs]
     described = [name for name in with_picks if "description" in asked[name][0].needs]
+    # The books as the question that is shown the most of them has them: what each was found for goes only to the
+    # question asked book by book, and its lines say so.
+    found = [name for name in described if "found_for" in asked[name][0].needs]
     if with_picks:
-        picks: tuple[JudgePick, ...] = steps[(described or with_picks)[0]].picks
+        picks: tuple[JudgePick, ...] = steps[(found or described or with_picks)[0]].picks
         if picks:
             lines += ["", f"**Books presented, in the order shown**{_only(with_picks, every)}:", ""]
             for position, pick in enumerate(picks, start=1):
-                lines += _view_pick(position, pick, described=f"{_only(described, with_picks)}:" if described else None)
+                lines += _view_pick(
+                    position,
+                    pick,
+                    described=f"{_only(described, with_picks)}:" if described else None,
+                    found_note=_only(found, with_picks),
+                )
         else:
             lines += ["", f"**Books presented:** none{_only(with_picks, every)}"]
     with_note = [name for name, s in steps.items() if s.judge_note]

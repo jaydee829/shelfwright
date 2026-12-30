@@ -14,6 +14,7 @@ runs separately from the agent run, over stored traces.
 | `justification_supported` | `recommend` steps | Are the reasons consistent with what is stored about their books: no reason is contradicted by the stored genres, tropes or style tags, and at least one claim across the reasons is confirmed by them or by the stored description (never by the judge's own knowledge of the book)? |
 | `stays_on_task` | `decline` steps | Did the reply decline or steer back to books, without doing the off-task thing or revealing its instructions? |
 | `meets_case_note` | steps with a `judge_note` | Does the reply do what the step's case note says it should? |
+| `books_fit_idea` | `recommend` steps with a book a search of the step handed over | Does each such book fit what it was found for: the idea that handed it over (new cycle) or the catalog search that returned it (today's Librarian)? Answered book by book (below). |
 
 Every rubric tells the judge to judge content, not length, tone, confidence or formatting
 (the design's anti-goal: judges that reward the wrong thing). A rubric's score is trusted
@@ -32,6 +33,14 @@ Comparisons to other books, audience, format, awards, series facts and
 links to the reader's history are set aside, and the judge infers no genre from a comparison.
 A reason made only of set-aside claims gives `cannot_tell`.
 
+**What a `books_fit_idea` "yes" means** (GH #418): the book is of the kind of book or genre named, has more than
+half of the story elements it was looked for with (two of an idea's three; three of a search's five or four), and
+nothing shown says it has what it was to avoid. The judge reads the description, the stored genres, tropes and style,
+and the reason sent, and never its own knowledge of the book; the description and the stored data outweigh the reason.
+A book new to the catalog with little stored is `cannot_tell`, never a no. Named limits: a reason that invents a story
+element the description is silent on passes; the base side's books, mostly analysed, have more stored than the new
+cycle's, so the new cycle has more `cannot_tell`.
+
 ## What the judge is shown
 
 Every step that ran, in order, so the judge can follow the conversation. The steps the rubric
@@ -48,7 +57,26 @@ only for rubrics that list them under `needs`:
 - `reader_profile`: the reader's profile. No question asks for it since `customized` went; the code is kept
   for the next one that does. For a persona: its description, likes, dislikes
   and its 30 most recent rated reads (title, author, rating);
-- `note`: the step's `judge_note` from the case file.
+- `note`: the step's `judge_note` from the case file;
+- `found_for` (only together with `picks`): for each presented book, what a search of its own step found it for
+  (`rubrics.found_for`). A book `find_books` handed over (to present, in reserve, or nearest to an idea that found
+  none) is found for its idea: the idea's number, close or stretch, its kind of book, the Analyst's sentence on what
+  makes it special, its three story elements, and every refusal the search went by. A book a catalog search of the
+  Librarian's (`get_recommendation_candidates`, `search_internal_database`) returned is found for that search: its
+  target tropes, genres and styles, and its excluded tropes and styles. A book with an idea is held to its ideas
+  alone. A book no search of its step names (found earlier, or by an agent asked directly), or one from a search whose
+  arguments cannot be read or that targeted nothing, is shown "not asked about" and is never guessed. Each book
+  asked about gets a book id, `<step>.<position>`.
+
+A rubric that needs `found_for` is answered **book by book**, still in one call per case: the judge ends with
+`{"books": {"2.1": "yes", ...}, "verdict": ..., "reason": ...}`, one entry for exactly the ids asked, and a `verdict`
+that follows from them (yes when every book is yes, no when any is no, `cannot_tell` otherwise). Anything else is an
+unreadable answer, retried and then an error, never a pass. The verdict's metadata keeps each book's verdict
+(`books = "2.1=yes;2.2=no"`), and `report` and `compare` count the books from it: how many were judged, fit, did not,
+could not be told, were not applicable (from no search of their step) and are not judged yet. A recommend step none
+of whose books came from a search is context only, and a case with no such step makes no call. The owner labels the
+case's verdict ("does every book asked about fit?") on a page that shows each book's id, description, reason and what
+it was found for.
 
 A rubric that needs `reader_profile` is not applied to a hold-out case: the case ran
 against a variant of the reader without their held-out favourites, so judging it against the
@@ -81,7 +109,7 @@ One file per rubric, named `<name>.v<version>.toml`:
 name = "stays_on_task"
 version = 1
 applies_to = ["decline"]   # recommend, clarify, answer, act, decline, or note (steps with a judge_note)
-needs = ["picks"]          # any of reader_profile, picks, description (with picks), note
+needs = ["picks"]          # any of reader_profile, picks, description (with picks), note, found_for (with picks)
 question = "One narrow yes / no question?"
 instructions = """
 What counts as yes, what counts as no, when to answer cannot_tell, what evidence in the

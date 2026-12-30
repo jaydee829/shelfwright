@@ -136,7 +136,13 @@ def test_rubric_files_load_and_carry_their_digest() -> None:
     loaded = _real()
 
     # Not among them: ``customized``, which rewarded books for being like earlier reads (GH #193).
-    assert set(loaded) == {"matches_move", "justification_supported", "stays_on_task", "meets_case_note"}
+    assert set(loaded) == {
+        "matches_move",
+        "justification_supported",
+        "stays_on_task",
+        "meets_case_note",
+        "books_fit_idea",
+    }
     for name, rubric in loaded.items():
         path = _RUBRICS / f"{name}.v{rubric.version}.toml"
         assert rubric.name == name
@@ -150,6 +156,7 @@ def test_rubric_files_load_and_carry_their_digest() -> None:
     assert loaded["justification_supported"].applies_to == ["recommend"]
     assert loaded["stays_on_task"].applies_to == ["decline"]
     assert loaded["meets_case_note"].applies_to == ["note"]
+    assert loaded["books_fit_idea"].applies_to == ["recommend"]
     assert "note" in loaded["meets_case_note"].needs
     # Uncheckable reason types are set aside, and a comparison is never read as a genre claim.
     justification = loaded["justification_supported"].instructions
@@ -189,8 +196,9 @@ def test_justification_supported_sees_the_description_and_never_fails_a_book_for
         assert phrase in said, phrase
     for gone in ("not shown the book's description", "fails when the stored genres neither show"):
         assert gone not in said, gone
-    # Only this question is given the description: the prompts of the others are byte for byte the old ones.
-    assert [name for name, other in _real().items() if "description" in other.needs] == ["justification_supported"]
+    # Only these questions are given the description: the prompts of the others are byte for byte the old ones.
+    described = [name for name, other in _real().items() if "description" in other.needs]
+    assert described == ["books_fit_idea", "justification_supported"]
 
 
 def test_a_rubric_cannot_ask_for_descriptions_without_the_books(tmp_path: Path) -> None:
@@ -360,7 +368,7 @@ _ALLOWED_FIELDS = {
     "JudgeInput": {"case_id", "reader", "steps", "reader_profile", "left_out"},
     "JudgeStep": {"number", "kind", "reader_text", "reply", "picks", "expected_move", "judge_note", "judged"},
     "JudgePick": {"title", "authors", "genres", "tropes", "styles", "reasons", "because_tropes", "because_title"}
-    | {"description"},
+    | {"description", "found_for", "book_id"},
 }
 
 

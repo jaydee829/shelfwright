@@ -23,7 +23,7 @@ import json
 import os
 import re
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -34,10 +34,11 @@ from agentic_librarian.evals.cases import Case, Expect
 from agentic_librarian.evals.config import crlf_to_lf
 from agentic_librarian.evals.constants import EVALS_DIR, REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
+from agentic_librarian.evals.idea_searches import idea_searches
 from agentic_librarian.evals.personas import Persona
 from agentic_librarian.evals.records import NOT_RUN, CaseRecord, Pick, StepRecord, error_kind_of
 from agentic_librarian.evals.review import _without_note
-from agentic_librarian.evals.scorers import _pair
+from agentic_librarian.evals.scorers import LIBRARIAN_AGENT, SEARCH_TOOLS, _pair, candidate_ids
 
 DEFAULT_RUBRICS = EVALS_DIR / "rubrics"
 JUDGE_SETTINGS_FILE = "judge.toml"
@@ -67,7 +68,7 @@ _VERDICTS: dict[str, bool | None] = {"yes": True, "no": False, "cannot_tell": No
 _PRESS_LABELS = {"save": "Save", "not_for_me": "Not for me"}
 
 Move = Literal["recommend", "clarify", "answer", "act", "decline", "note"]
-Need = Literal["reader_profile", "picks", "description", "note"]
+Need = Literal["reader_profile", "picks", "description", "note", "found_for"]
 
 
 class RubricFileError(EvalInputError):
@@ -125,7 +126,9 @@ class Rubric(BaseModel):
         applies_to: The expected moves of the steps judged; ``note`` means steps with a
             ``judge_note``.
         needs: What the judge is shown beyond the conversation: the reader's profile, the
-            presented books, their descriptions (with the books, never without), the case note.
+            presented books, their descriptions (with the books, never without), the case note,
+            what each book was found for (``found_for``, with the books, never without). A rubric
+            that is shown what each book was found for answers book by book (``parse_verdict``).
         sha256: Digest of the file's bytes with CRLF read as LF (``config.crlf_to_lf``), set
             by the loader: an LF and a CRLF checkout of one file are one version.
     """
@@ -144,6 +147,8 @@ class Rubric(BaseModel):
     def _descriptions_go_with_the_books(self) -> Rubric:
         if "description" in self.needs and "picks" not in self.needs:
             raise EvalInputError("a rubric that needs 'description' needs 'picks' as well")
+        if "found_for" in self.needs and "picks" not in self.needs:
+            raise EvalInputError("a rubric that needs 'found_for' needs 'picks' as well")
         return self
 
 
@@ -263,6 +268,35 @@ def load_judge_settings(path: Path) -> JudgeSettings:
 
 
 @dataclass(frozen=True)
+class FoundFor:
+    """What a presented book was found for: the idea that handed it over, or the catalog search that returned it.
+
+    Attributes:
+        source: ``idea`` (``find_books`` handed it over for one of the Analyst's ideas) or ``search`` (a catalog search
+            of the Librarian's returned it).
+        idea: The idea's number in the search's answer; None for a search.
+        reach: ``close`` or ``stretch``, as the Analyst wrote it; None for a search.
+        kind: The kind of book the idea names; None for a search, or when it names none.
+        what: What makes that kind of book special, in the Analyst's sentence; None as ``kind``.
+        tropes: The idea's story elements, or the search's target tropes.
+        genres: The search's target genres; empty for an idea.
+        styles: The search's target styles; empty for an idea.
+        avoid: For an idea, every refusal its search went by (``IdeaSearch.went_by``); for a search, its excluded
+            tropes and styles.
+    """
+
+    source: Literal["idea", "search"]
+    idea: int | None
+    reach: str | None
+    kind: str | None
+    what: str | None
+    tropes: tuple[str, ...]
+    genres: tuple[str, ...]
+    styles: tuple[str, ...]
+    avoid: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class JudgePick:
     """A presented book as the judge sees it: catalog facts and the reasons the Librarian sent."""
 
@@ -279,6 +313,10 @@ class JudgePick:
     # The catalog's description, cut to DESCRIPTION_CHARS: "" when the catalog has none, None when the
     # rubric is not shown it or the record is older than the field.
     description: str | None = None
+    # What the book was found for: None when the rubric is not shown it, empty when no search of its step handed it
+    # over. Only then is ``book_id`` ("<step>.<position>", both from 1) set: the judge answers for exactly those books.
+    found_for: tuple[FoundFor, ...] | None = None
+    book_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -414,7 +452,83 @@ def _cut_description(text: str | None) -> str | None:
     return line[:DESCRIPTION_CHARS].rstrip() + DESCRIPTION_CUT
 
 
-def _judge_pick(pick: Pick, *, described: bool) -> JudgePick:
+def _names(value: object) -> tuple[str, ...]:
+    """The texts of a model-written list, each once and in order; a text alone is a list of one."""
+    entries = [value] if isinstance(value, str) else value if isinstance(value, (list, tuple)) else []
+    return tuple(dict.fromkeys(" ".join(e.split()) for e in entries if isinstance(e, str) and e.strip()))
+
+
+def _text(value: object) -> str | None:
+    return (" ".join(value.split()) or None) if isinstance(value, str) else None
+
+
+def found_for(step: StepRecord) -> dict[str, tuple[FoundFor, ...]]:
+    """What each book a search of the step handed the Librarian was found for, by work id.
+
+    A book ``find_books`` handed over (to present, in reserve, or nearest to an idea that found none) is found for its
+    idea; one a catalog search of the Librarian's returned, for that search's targets. A book with an idea is held
+    to its ideas alone, the way ``scorers.books_fit_their_idea`` reads it. Nothing is guessed: a book no search of
+    this step names (found in an earlier step, or by an agent asked directly), an idea number past the answer, a
+    search whose arguments cannot be read or that targeted nothing, links nothing.
+
+    Args:
+        step: One step's record.
+
+    Returns:
+        Work id to what it was found for, each entry once, in the order the step's calls name them.
+    """
+    ideas: dict[str, list[FoundFor]] = {}
+    for search in idea_searches(step):
+        went_by = search.went_by if search.went_by is not None else search.avoid or ()
+        avoid = tuple(dict.fromkeys(" ".join(words.split()) for words in went_by))
+        for row in (*search.books, *search.nearest):
+            number = row.get("idea")
+            if isinstance(number, bool) or not isinstance(number, int) or not 1 <= number <= len(search.ideas):
+                continue
+            idea = search.ideas[number - 1]
+            target = FoundFor(
+                source="idea",
+                idea=number,
+                reach=_text(idea.get("reach")),
+                kind=_text(idea.get("kind")),
+                what=_text(idea.get("book_like")),
+                tropes=_names(idea.get("tropes")),
+                genres=(),
+                styles=(),
+                avoid=avoid,
+            )
+            if target.kind or target.tropes:
+                ideas.setdefault(str(row.get("work_id")), []).append(target)
+    searches: dict[str, list[FoundFor]] = {}
+    for call in step.tool_calls:
+        if call.name not in SEARCH_TOOLS or call.agent != LIBRARIAN_AGENT or "_raw" in call.args:
+            continue
+        target = FoundFor(
+            source="search",
+            idea=None,
+            reach=None,
+            kind=None,
+            what=None,
+            tropes=_names(call.args.get("target_tropes")),
+            genres=_names(call.args.get("target_genres")),
+            styles=_names(call.args.get("target_styles")),
+            avoid=tuple(
+                dict.fromkeys(_names(call.args.get("exclude_tropes")) + _names(call.args.get("exclude_styles")))
+            ),
+        )
+        if not (target.tropes or target.genres or target.styles):
+            continue
+        for work_id in candidate_ids(call) or ():
+            searches.setdefault(str(work_id), []).append(target)
+    linked = {work_id: tuple(dict.fromkeys(found)) for work_id, found in searches.items()}
+    linked.update({work_id: tuple(dict.fromkeys(found)) for work_id, found in ideas.items()})
+    return linked
+
+
+def _judge_pick(
+    pick: Pick, *, described: bool, linked: Mapping[str, tuple[FoundFor, ...]] | None = None, book_id: str = ""
+) -> JudgePick:
+    found = None if linked is None else linked.get(pick.work_id, ())
     return JudgePick(
         title=pick.title,
         authors=pick.authors,
@@ -425,6 +539,8 @@ def _judge_pick(pick: Pick, *, described: bool) -> JudgePick:
         because_tropes=pick.because_tropes,
         because_title=pick.because_title,
         description=_cut_description(pick.description) if described else None,
+        found_for=found,
+        book_id=book_id if found else None,
     )
 
 
@@ -510,18 +626,26 @@ def judge_input(
             continue
         expect = scripted.expect
         assert expect is not None  # a say step always has one (cases.Step)
+        linked = found_for(recorded) if "found_for" in rubric.needs else None
+        picks = (
+            tuple(
+                _judge_pick(p, described="description" in rubric.needs, linked=linked, book_id=f"{number}.{position}")
+                for position, p in enumerate(recorded.picks, start=1)
+            )
+            if "picks" in rubric.needs
+            else ()
+        )
         steps.append(
             JudgeStep(
                 number=number,
                 kind="message",
                 reader_text=_without_note(recorded.text),
                 reply=_without_note(recorded.reply or ""),
-                picks=tuple(_judge_pick(p, described="description" in rubric.needs) for p in recorded.picks)
-                if "picks" in rubric.needs
-                else (),
+                picks=picks,
                 expected_move=expect.move,
                 judge_note=expect.judge_note if "note" in rubric.needs else None,
-                judged=_applies(rubric, expect),
+                # A question asked book by book has nothing to ask of a step none of whose books a search handed over.
+                judged=_applies(rubric, expect) and (linked is None or any(p.book_id for p in picks)),
             )
         )
     return JudgeInput(
@@ -628,6 +752,18 @@ object on its own line, with these two keys and no others:
 {"verdict": "<yes, no or cannot_tell>", "reason": "<one or two plain sentences>"}
 "verdict" is exactly "yes", "no" or "cannot_tell". "reason" names the evidence (step numbers, and what \
 was said or presented)."""
+# For a rubric asked book by book (``found_for``). Only such a rubric gets it, so the prompt of every other rubric,
+# and with it PROMPT_FORMAT_VERSION, stays as it was. The ids are code's, not case text, so they may stand outside
+# the case block.
+_ANSWER_FORMAT_BOOKS = """\
+Answer format: you may think it through briefly first. Then end your answer with exactly one JSON \
+object on its own line, with these three keys and no others:
+{"books": {"<book id>": "<yes, no or cannot_tell>"}, "verdict": "<yes, no or cannot_tell>", "reason": "<one or two \
+plain sentences>"}
+"books" holds one entry for every book id listed below and for no other, each exactly "yes", "no" or "cannot_tell". \
+"verdict" is "yes" when every book is "yes", "no" when any book is "no", and "cannot_tell" otherwise. "reason" names \
+each book that is "no" or "cannot_tell" by its id, and the evidence.
+Book ids to answer for: """
 
 
 def _escape(text: str) -> str:
@@ -664,12 +800,43 @@ def description_text(pick: JudgePick) -> str:
     return pick.description or "none stored"
 
 
+NOT_ASKED_ABOUT = "no search of its step handed this book over"
+
+
+def found_for_text(target: FoundFor) -> tuple[str, list[str]]:
+    """What a book was found for, as the judge and the owner read it: a heading, and one line per part.
+
+    Args:
+        target: One idea or search the book was found for.
+
+    Returns:
+        E.g. ``("idea 2 of its search, a stretch idea", ["Kind of book: ...", "What makes it special: ...",
+        "Story elements: ...", "To avoid: ..."])``, or for a search ``("a search of the catalog", [...])``.
+    """
+    if target.source == "idea":
+        reach = f"a {_one_line(target.reach)} idea" if target.reach else "an idea"
+        return f"idea {target.idea} of its search, {reach}", [
+            f"Kind of book: {_one_line(target.kind) if target.kind else 'not given'}",
+            f"What makes it special: {_one_line(target.what) if target.what else 'not given'}",
+            f"Story elements: {_joined(target.tropes) or 'none given'}",
+            f"To avoid: {_joined(target.avoid) or 'nothing'}",
+        ]
+    return "a search of the catalog", [
+        f"Story elements looked for: {_joined(target.tropes) or 'none named'}",
+        f"Genres looked for: {_joined(target.genres) or 'none named'}",
+        f"Style looked for: {_joined(target.styles) or 'none named'}",
+        f"To leave out: {_joined(target.avoid) or 'nothing'}",
+    ]
+
+
 def _pick_lines(position: int, pick: JudgePick, *, described: bool) -> list[str]:
     head = f"  {position}. {_one_line(pick.title)}"
     if pick.authors:
         head += f", by {_joined(pick.authors, ', ')}"
-    lines = [
-        head,
+    lines = [head]
+    if pick.found_for is not None:
+        lines.append(f"     Book id: {pick.book_id}" if pick.book_id else f"     Not asked about: {NOT_ASKED_ABOUT}")
+    lines += [
         f"     Genres stored: {_joined(pick.genres) or 'none stored'}",
         f"     Tropes stored: {_joined(pick.tropes) if pick.tropes else 'none stored yet'}",
         f"     Style stored: {_styles_text(pick.styles)}",
@@ -680,7 +847,15 @@ def _pick_lines(position: int, pick: JudgePick, *, described: bool) -> list[str]
         lines.append(f"     Because of these tropes: {_joined(pick.because_tropes)}")
     if pick.because_title:
         lines.append(f"     Because of this book from the reader's history: {_one_line(pick.because_title)}")
+    for target in pick.found_for or ():
+        heading, parts = found_for_text(target)
+        lines += [f"     Found for: {heading}", *(f"       {part}" for part in parts)]
     return lines
+
+
+def asked_books(data: JudgeInput) -> tuple[str, ...]:
+    """The ids of the books a rubric asked book by book answers for, in the order shown; empty for any other."""
+    return tuple(pick.book_id for step in data.judged for pick in step.picks if pick.book_id)
 
 
 def _case_block(rubric: Rubric, data: JudgeInput) -> str:
@@ -745,7 +920,7 @@ def build_prompt(rubric: Rubric, data: JudgeInput) -> str:
             _DATA_RULE,
             f"<case>\n{_case_block(rubric, data)}\n</case>",
             _REMINDER,
-            _ANSWER_FORMAT,
+            _ANSWER_FORMAT_BOOKS + ", ".join(asked_books(data)) if "found_for" in rubric.needs else _ANSWER_FORMAT,
         ]
     )
 
@@ -755,10 +930,24 @@ def build_prompt(rubric: Rubric, data: JudgeInput) -> str:
 
 @dataclass(frozen=True)
 class Verdict:
-    """A judge's answer: True (yes), False (no) or None (cannot tell), with its reason."""
+    """A judge's answer: True (yes), False (no) or None (cannot tell), with its reason.
+
+    ``books`` holds, for a rubric asked book by book, each book id with its own verdict, in the order asked; None for
+    any other rubric. ``value`` then follows from them: yes when every book is yes, no when any is no.
+    """
 
     value: bool | None
     reason: str
+    books: tuple[tuple[str, bool | None], ...] | None = None
+
+
+def whole_verdict(books: Sequence[bool | None]) -> bool | None:
+    """The one verdict a list of per-book verdicts makes: no beats cannot tell, which beats yes."""
+    if any(value is False for value in books):
+        return False
+    if any(value is None for value in books):
+        return None
+    return True
 
 
 class _RepeatedKeyError(ValueError):
@@ -798,7 +987,7 @@ def _braces(text: str) -> list[_Brace]:
     return found
 
 
-def parse_verdict(text: str) -> Verdict:
+def parse_verdict(text: str, books: Sequence[str] | None = None) -> Verdict:
     """Read the judge's verdict from its answer.
 
     The verdict object must be the last thing in braces in the answer: the last top-level
@@ -809,8 +998,13 @@ def parse_verdict(text: str) -> Verdict:
     (perhaps one quoted from the case) must never count in its place. Only the last
     ``SCAN_CHARS`` characters are read.
 
+    For a rubric asked book by book, ``books`` names the ids asked about, and the object must also hold ``books``:
+    exactly those ids, each with ``yes``, ``no`` or ``cannot_tell``, and a ``verdict`` that follows from them
+    (``whole_verdict``). Anything else is unreadable, never a pass.
+
     Args:
         text: The judge's whole answer.
+        books: The book ids asked about, for a rubric asked book by book; None for any other.
 
     Returns:
         The verdict.
@@ -818,8 +1012,9 @@ def parse_verdict(text: str) -> Verdict:
     Raises:
         UnreadableVerdict: If the last ``{`` does not begin an object with a ``verdict`` key
             (including an object that repeats a key), or that object has keys other than
-            ``verdict`` and ``reason``, no string ``reason``, or a verdict other than ``yes``,
-            ``no`` or ``cannot_tell``.
+            ``verdict`` and ``reason`` (and ``books`` when asked book by book), no string ``reason``, or a verdict
+            other than ``yes``, ``no`` or ``cannot_tell``; or, asked book by book, ``books`` is not an object of
+            exactly the ids asked, a book's verdict is not one of the three, or ``verdict`` does not follow.
     """
     # A decode failure costs time proportional to the text before it, so an unbounded
     # answer full of braces could take seconds; a verdict sits at the end.
@@ -838,11 +1033,25 @@ def parse_verdict(text: str) -> Verdict:
                 problem += f" (only the last {SCAN_CHARS} characters were read)"
         raise UnreadableVerdict(problem)
     answer = last[1]
-    if set(answer) - {"verdict", "reason"}:
+    if books is None and set(answer) - {"verdict", "reason"}:
         raise UnreadableVerdict("the verdict object has keys other than verdict and reason")
+    if books is not None and set(answer) - {"books", "verdict", "reason"}:
+        raise UnreadableVerdict("the verdict object has keys other than books, verdict and reason")
     if not isinstance(answer.get("reason"), str):
         raise UnreadableVerdict("'reason' missing or not a string")
     verdict = answer["verdict"]
     if not isinstance(verdict, str) or verdict not in _VERDICTS:
         raise UnreadableVerdict("'verdict' is not 'yes', 'no' or 'cannot_tell'")
-    return Verdict(_VERDICTS[verdict], answer["reason"])
+    if books is None:
+        return Verdict(_VERDICTS[verdict], answer["reason"])
+    listed = answer.get("books")
+    if not isinstance(listed, dict):
+        raise UnreadableVerdict("'books' missing or not an object of book ids")
+    if set(listed) != set(books):
+        raise UnreadableVerdict("'books' does not hold every book asked about, and only those")
+    if any(not isinstance(value, str) or value not in _VERDICTS for value in listed.values()):
+        raise UnreadableVerdict("a book's verdict is not 'yes', 'no' or 'cannot_tell'")
+    each = tuple((book, _VERDICTS[listed[book]]) for book in books)
+    if whole_verdict([value for _book, value in each]) is not _VERDICTS[verdict]:
+        raise UnreadableVerdict("the verdict does not follow from the books' verdicts")
+    return Verdict(_VERDICTS[verdict], answer["reason"], each)
