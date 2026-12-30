@@ -276,7 +276,9 @@ def _model_calls(asked: _Asked) -> list[ModelCall]:
             None,
             HELPER_TOKENS.get(asked.helper, max(HELPER_TOKENS.values())),
             assumed=True,
-            searches=None,
+            # No row, but the app may still have logged the searches the API counted (the row's insert failed):
+            # those are billed; None (unknown) is charged its ceiling by `config.price_call`, never zero.
+            searches=sum(asked.searches) if asked.searches else None,
             cache=(0, 0),
         )
     ]

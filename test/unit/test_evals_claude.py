@@ -475,3 +475,69 @@ def test_no_test_here_leaves_the_claude_route_switched_on() -> None:
     import os
 
     assert os.environ.get("CHAT_PROVIDER", "") != "claude"
+
+
+# --- 7. Codex on #431's last heads: searches kept when the row failed; the cache-write line weighted by calls -----
+
+
+def test_a_helper_call_whose_row_failed_is_charged_the_searches_it_logged(prices) -> None:
+    """The Explorer's usage row was not written, but the API's search count was logged and captured: three searches
+    are $0.03, never $0 (Codex on #431)."""
+    from agentic_librarian.evals.helper_calls import _Asked, _model_calls
+
+    asked = _Asked("t", None, "Explorer", "claude-haiku-5-5")
+    asked.searches.append(3)
+    asked.answer = {"books": []}
+    asked.done.set()
+
+    (call,) = _model_calls(asked)
+    cost = price_call(call, prices)
+
+    assert call.assumed and call.search_queries == 3
+    assert cost.search_usd == pytest.approx(0.03)
+
+
+def test_a_claude_explorer_call_with_no_known_search_count_is_charged_its_ceiling(prices) -> None:
+    """Unknown is not zero: the ceiling the helper sends (`max_uses`, 3) is charged, as the estimate assumes."""
+    unknown = ModelCall("Explorer", "claude-haiku-5-5", None, 0, 0, None)
+
+    cost = price_call(unknown, prices)
+
+    assert (cost.searches, cost.search_usd) == (cfg.CLAUDE_SEARCHES_PER_EXPLORER_CALL, pytest.approx(0.03))
+
+
+def test_a_claude_agent_that_runs_no_search_is_charged_none(prices) -> None:
+    """The Librarian, Analyst and Critic run no search on Claude: an unknown count there is no search."""
+    cost = price_call(ModelCall("Librarian", "claude-haiku-5-5", None, 1000, 10, None), prices)
+
+    assert (cost.searches, cost.search_usd) == (0, 0.0)
+    assert cost.usd == pytest.approx((1000 * 0.10 + 10 * 0.50) / 1e6)
+
+
+def _one_step_record(writes: list[int]):
+    from test.unit.test_evals_scorers import record, step
+
+    calls = tuple(
+        ModelCall("Librarian", "claude-haiku-5-5", None, 20_000, 10, None, 0, cache_write_input_tokens=w)
+        for w in writes
+    )
+    return record(step(1, model_calls=calls))
+
+
+@pytest.mark.parametrize(
+    ("cases", "expected"),
+    [
+        ([[1000], [0] * 9], 100.0),  # Codex's example: one call writing 1,000 and nine writing none
+        ([[11_552], [9_739, 0, 0, 0, 0, 0], [152]], 21_443 / 8),  # the paid smoke run's shape: 2,680.4, not 4,442
+    ],
+    ids=["codex example", "smoke run shape"],
+)
+def test_the_report_weights_cache_writes_by_model_calls_not_by_steps(prices, cases, expected) -> None:
+    """The report's whole-run figure (and so compare's, which reads it) is total writes over total model calls."""
+    from agentic_librarian.evals import report
+
+    measures = report._measures([_one_step_record(writes) for writes in cases], prices)
+
+    assert measures["cache_write_tokens_per_model_call"] == pytest.approx(expected)
+    # The other per-step measures are still weighted by message steps.
+    assert measures["model_calls_per_step"] == pytest.approx(sum(len(w) for w in cases) / len(cases))

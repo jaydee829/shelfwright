@@ -744,7 +744,13 @@ def price_call(call: ModelCall, prices: Prices) -> CallCost:
     name = _priced_name(call.model_version or "", prices) if rerouted else _priced_name(call.model, prices)
     price = prices.models[name] if name is not None else _dearest(prices, call.model_version or call.model)
     if price.search_per_1000_usd is not None:  # counted exactly by the API (Claude): no floor
-        searches = call.search_queries or 0
+        if call.search_queries is not None:
+            searches = call.search_queries
+        elif call.agent == EXPLORER_AGENT_NAME:
+            # Unknown is not zero (Codex on #431): the ceiling the helper sends, as the estimate assumes.
+            searches = CLAUDE_SEARCHES_PER_EXPLORER_CALL
+        else:
+            searches = 0  # the Librarian, Analyst and Critic run no search on Claude
         search_rate = price.search_per_1000_usd
     else:
         searches = billed_searches(call)
