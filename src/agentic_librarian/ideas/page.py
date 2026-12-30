@@ -34,13 +34,22 @@ from pydantic import BaseModel, Field
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run, ask
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.chat.thread_note import clean_field
-from agentic_librarian.core.links import MAX_LINK_CHARS, REFUSED_SITES, LinkCheck, Refusal, check_link, links_in
+from agentic_librarian.core.links import (
+    MAX_LINK_CHARS,
+    REFUSED_SITES,
+    SHORTENERS,
+    LinkCheck,
+    Refusal,
+    check_link,
+    links_in,
+)
 from agentic_librarian.core.search_log import log_page_read
 from agentic_librarian.core.tiers import grounding_model_name
 
 __all__ = [
     "MAX_LINK_CHARS",
     "REFUSED_SITES",
+    "SHORTENERS",
     "LinkCheck",
     "PageBook",
     "PageBooks",

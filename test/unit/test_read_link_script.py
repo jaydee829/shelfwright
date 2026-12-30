@@ -304,3 +304,11 @@ def test_a_read_with_no_response_in_time_says_it_may_still_be_billed(google, cap
     out = capsys.readouterr().out
     assert status == 3 and "Not read (failed: TimeoutError)" in out
     assert "No response came in time: the call may still be billed; the provider's console has the count." in out
+
+
+def test_a_short_link_is_refused_with_the_advice_to_paste_the_full_address(google, capsys) -> None:
+    assert script.main(["https://tinyurl.com/abc", "--read", "--yes"]) == 2
+
+    out = capsys.readouterr().out
+    assert out.startswith("Refused (shortener): a short link hides where it leads: paste the full address.")
+    assert google.sent == []

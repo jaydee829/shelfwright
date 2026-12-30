@@ -225,6 +225,36 @@ def test_the_answer_is_the_last_text_and_not_what_was_written_around_a_search(ap
     assert answer == HelperAnswer(data=Reply(words=["found"]))
 
 
+def _after_a_search(*texts: str) -> dict:
+    """A response in the documented web-search shape (the API's web search page): the model's words, the search, its
+    results, then the text that came after it, in as many blocks as given."""
+    return _message(
+        [
+            _text("I'll search for that."),
+            _search("cozy fantasy bakery novel"),
+            _results(("Legends & Lattes", "https://example.org/legends")),
+            *[_text(text) for text in texts],
+        ],
+        usage=_usage(server_tool_use={"web_search_requests": 1, "web_fetch_requests": 0}),
+    )
+
+
+def test_an_answer_that_comes_in_several_text_blocks_is_read_whole(api, helper) -> None:
+    """The API splits text into blocks (around citations, in the documented response); the JSON is then the run of text
+    blocks after the last search, joined."""
+    api.replies = [_after_a_search('{"words": ', '["found", ', '"both"]}')]
+
+    assert helpers.ask(_request(web_search=True), run=helper) == HelperAnswer(data=Reply(words=["found", "both"]))
+
+
+def test_a_draft_before_the_final_answer_in_the_same_run_is_not_read_into_it(api, helper) -> None:
+    """Text written after the search and before the answer is in the same trailing run: the last block alone is tried
+    first, so a draft object there is not taken for the answer, nor glued to it."""
+    api.replies = [_after_a_search('Here is a first go: {"words": ["draft"]}', '{"words": ["final"]}')]
+
+    assert helpers.ask(_request(web_search=True), run=helper) == HelperAnswer(data=Reply(words=["final"]))
+
+
 def test_links_are_only_those_a_search_returned_never_those_the_model_wrote(api, helper) -> None:
     message = anthropic.types.Message.model_validate(
         _message(
@@ -337,6 +367,48 @@ def test_a_turn_that_stays_paused_is_given_up_after_the_continuations(api, helpe
     assert [m["content"][0]["input"]["query"] for m in third[1:]] == ["q1", "q2"]
 
 
+def _paused_after(searches: int, n: int = 1) -> dict:
+    tool_id = f"srvtoolu_0{n}"
+    return _message(
+        [_search(f"q{n}", tool_id=tool_id), _results((f"P{n}", f"https://p.example/{n}"), tool_id=tool_id)],
+        stop="pause_turn",
+        usage=_usage(server_tool_use={"web_search_requests": searches, "web_fetch_requests": 0}),
+    )
+
+
+def test_a_paused_turn_that_has_spent_its_searches_is_not_continued(api, helper, rows) -> None:
+    """The limit is for the whole call: a turn paused after its last allowed search is not sent back for more."""
+    api.replies = [_paused_after(3)]
+
+    answer = helpers.ask(_request(web_search=True), run=helper)
+
+    assert (answer.problem, answer.detail) == ("failed", "pause_turn")
+    assert len(api.sent) == 1 and len(rows) == 1
+
+
+def test_a_called_search_keeps_the_same_tool_across_a_pause(api, helper) -> None:
+    """Searches called directly count across a paused turn on the API's side (the web search page: 'Searches from
+    earlier requests in that turn count against the limit'); the docs ask for the same tools in a continuation."""
+    api.replies = [_paused_after(1), _message([_text('{"words": ["a"]}')])]
+
+    helpers.ask(_request(web_search=True), run=helper)
+
+    assert api.body(1)["tools"] == api.body(0)["tools"]
+    assert api.body(1)["tools"][0]["max_uses"] == 3
+
+
+def test_with_dynamic_filtering_a_continuation_may_search_only_what_is_left(api, helper) -> None:
+    """Searches run from code (dynamic filtering) do not count across a paused turn on the API's side, so the
+    continuation's limit is what the call has left: at most `max_searches` in all, not that many per request."""
+    filtering = ClaudeHelper(helper.client, helper.meter, max_searches=3, dynamic_filtering=True)
+    api.replies = [_paused_after(2, 1), _paused_after(1, 2), _message([_text('{"words": ["a"]}')])]
+
+    answer = helpers.ask(_request(web_search=True), run=filtering)
+
+    assert [api.body(i)["tools"][0]["max_uses"] for i in range(len(api.sent))] == [3, 1]
+    assert (answer.problem, answer.detail) == ("failed", "pause_turn")  # the second pause spent the last search
+
+
 def test_a_paused_turn_is_not_continued_without_the_time_for_it(api, helper) -> None:
     api.replies = [_message([_search("q"), _results(("A", "https://a.example/1"))], stop="pause_turn")]
 
@@ -405,6 +477,15 @@ def test_no_sdk_exception_survives_the_call(api, helper) -> None:
         (_error(401, "authentication_error", "invalid x-api-key"), "key_invalid 401"),
         (_error(403, "permission_error", "Your API key does not have permission"), "key_no_permission 403"),
         (_error(400, "invalid_request_error", f"bad request: {SECRET}"), "provider_error 400"),
+        (
+            _error(400, "invalid_request_error", "Your credit balance is too low to access the Anthropic API."),
+            "no_credit 400",
+        ),
+        (
+            _error(400, "invalid_request_error", "You have reached your specified API usage limits."),
+            "spend_limit 400",
+        ),
+        (_error(402, "billing_error", "Payment required"), "no_credit 402"),
     ],
 )
 def test_a_refused_key_or_request_is_not_tried_again(api, helper, caplog, reply, detail) -> None:
@@ -433,6 +514,92 @@ def test_no_second_try_once_the_turn_is_over(api, helper, monkeypatch) -> None:
 
     assert (answer.problem, answer.detail) == ("failed", "provider_busy 529")
     assert len(api.sent) == 1
+
+
+def test_a_spend_limit_or_spent_credit_is_not_tried_again(api, helper) -> None:
+    """A 429 at the tier's monthly cap passes by no waiting; nor does a spent balance (the review's mutation M23)."""
+    status, body, headers = _error(429, "rate_limit_error", "monthly limit")
+    body["error"]["details"] = {"error_code": "enforced_spend_limit_reached"}
+    api.replies = [(status, body, headers), (status, body, headers)]
+
+    answer = helpers.ask(_request(), run=helper)
+
+    assert (answer.problem, answer.detail) == ("failed", "spend_limit 429")
+    assert len(api.sent) == 1
+
+
+def test_x_should_retry_false_is_not_tried_again(api, helper) -> None:
+    status, body, headers = _error(529, "overloaded_error", "Overloaded")
+    final = (status, body, {**headers, "x-should-retry": "false"})
+    api.replies = [final, final]
+
+    answer = helpers.ask(_request(), run=helper)
+
+    assert answer.detail == "provider_busy 529" and len(api.sent) == 1
+
+
+def test_the_turn_is_checked_again_after_the_pause(api, helper, monkeypatch) -> None:
+    asked: list[bool] = []
+
+    def over() -> bool:
+        asked.append(True)
+        return len(asked) > 1
+
+    monkeypatch.setattr(turn_context, "is_turn_over", over)
+    api.replies = [_error(529, "overloaded_error", "Overloaded"), _error(529, "overloaded_error", "Overloaded")]
+
+    answer = helper(_request())
+
+    assert answer.detail == "provider_busy 529" and len(api.sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("raised", "detail"),
+    [
+        (httpx2.ReadTimeout("slow"), "provider_error deadline"),
+        (httpx2.ConnectError("down"), "provider_error unreachable"),
+    ],
+)
+def test_a_failure_without_a_status_says_which(api, helper, raised, detail) -> None:
+    api.replies = [raised, raised]
+
+    assert helpers.ask(_request(), run=helper).detail == detail
+
+
+def test_the_helpers_client_is_refused_while_anthropic_log_is_set(api, monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_LOG", "debug")
+
+    with pytest.raises(ValueError, match="ANTHROPIC_LOG"):
+        make_client(FAKE_KEY, http_client=_mock(api))
+
+
+def test_the_helpers_client_sends_no_trace_context_even_with_a_span_current(api) -> None:
+    """With a real span current, a sync client with tracing on sends `traceparent` (the control); the helper's does
+    not (the recheck: its OTel option was untested)."""
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+
+    provider = TracerProvider()
+    tracer = provider.get_tracer("test")
+    control = anthropic.Anthropic(
+        api_key=FAKE_KEY,
+        base_url="https://api.anthropic.com",
+        default_headers={},
+        max_retries=0,
+        open_telemetry={"tracer_provider": provider, "traces": True},
+        http_client=_mock(api),
+    )
+    pinned = make_client(FAKE_KEY, http_client=_mock(api))
+    api.replies = [_message([_text('{"words": []}')]), _message([_text('{"words": []}')])]
+
+    with trace.use_span(tracer.start_span("turn"), end_on_exit=True):
+        control.messages.create(model=MODEL, max_tokens=10, messages=[{"role": "user", "content": "x"}])
+        pinned.messages.create(model=MODEL, max_tokens=10, messages=[{"role": "user", "content": "x"}])
+    control.close()
+    pinned.close()
+
+    assert "traceparent" in api.sent[0].headers
+    assert "traceparent" not in api.sent[1].headers
 
 
 # --- usage and the search line ----------------------------------------------------------------------------------

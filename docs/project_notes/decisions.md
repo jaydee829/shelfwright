@@ -10695,7 +10695,7 @@ Numbering: ADR-136 is held by PR #402 when written.
   `pl`, `ph`, `com.sg`, `com.my`, `com.hk`; `walmart.com`, `walmart.ca`, `walmart.com.mx`, `target.com`, `etsy.com`,
   `etsy.me`;
   social networks: `facebook.com`, `fb.com`, `fb.me`, `fb.watch`, `m.me`, `messenger.com`, `instagram.com`,
-  `instagr.am`, `x.com`, `twitter.com`, `t.co`, `threads.net`, `threads.com`, `tiktok.com`, `reddit.com`, `redd.it`,
+  `instagr.am`, `x.com`, `twitter.com`, `threads.net`, `threads.com`, `tiktok.com`, `reddit.com`, `redd.it`,
   `linkedin.com`, `lnkd.in`, `pinterest.` + `com`, `co.uk`, `ca`, `com.au`, `de`, `fr`, `es`, `it`, `jp`, `com.mx`,
   `nz`, `ie`, `at`, `ch`, `pt`, `se`, `dk`, `cl`, `co.kr`; `pin.it`, `tumblr.com`, `bsky.app`, `bsky.social`,
   `snapchat.com`, `discord.com`, `discord.gg`, `discordapp.com`;
@@ -10707,6 +10707,16 @@ Numbering: ADR-136 is held by PR #402 when written.
   (`books.google.com`) is not refused, being a catalogue and not a shop; generic shorteners (bit.ly, tinyurl.com and
   the like) are decided after the trial shows what a redirect does; the country domains named from memory (amazon.ie,
   audible.com.br, Pinterest's smaller country domains) are kept. Mastodon instances cannot be listed and are not.
+- **Generic shorteners refused, 30 Dec 2026 (owner, after the trial: "56: refuse the shorteners").** The trial
+  followed a tinyurl link: the provider read the destination and reported the page it really read, so our rule
+  dropped the answer (`unreadable:other_url`) and nothing reached the reader, but the destination had been fetched by
+  then, whatever it was; a short link can never be read successfully. So `core/links.SHORTENERS` (`bit.ly`,
+  `tinyurl.com`, `t.co`, `goo.gl`, `ow.ly`, `is.gd`, `buff.ly`, `rebrand.ly`, `shorturl.at`, `cutt.ly`, and their
+  subdomains) are refused before anything is sent, with their own refusal `shortener` ("a short link hides where it
+  leads: paste the full address"), logged as `link_refused:shortener`. `t.co` moved there from `REFUSED_SITES`: it is
+  a shortener first. A shortener named inside a link is an `embedded_link`, as a listed site inside one is
+  (`_LISTED_INSIDE` is built from both lists). A shortener not listed, and a site's own short domain of a site that is
+  otherwise readable, keep the earlier behaviour: followed, seen in the provider's record, dropped as another page.
 - **The checked link cannot be forged by a caller.** `ideas/page.read_page(url, reader_texts, ...)` takes the raw
   link and the reader's messages and runs `check_link` itself; `LinkCheck` is only its result. And
   `HelperRequest.__post_init__` runs `core.links.address_refusal` on every `read_url` and raises on any refusal
@@ -10768,12 +10778,15 @@ Numbering: ADR-136 is held by PR #402 when written.
 - A wildcard for a brand's country domains: rejected; `amazon.*` matches hosts that are not Amazon's.
 
 **Consequences and residuals:**
-- A redirect, or a generic shortener not on the list (bit.ly, tinyurl.com), can lead Google to a refused site; whether
-  its record then names the first or the last address is unknown, so a redirected link may come back `other_url`.
-  The trial measures it, and decides whether the shorteners join the list.
+- A redirect, or a shortener not on the list, can lead Google to a refused site. The trial showed Google's record then
+  names the page it really read, so the answer is dropped as `other_url`, after the fetch.
 - A public host name that resolves to a private address (`sslip.io`, `nip.io`) is allowed: we resolve nothing. That
   the provider refuses private networks rests on the brief of 15 Dec, which cites Google's URL context documentation
   for it; this builder did not re-read that page: unverified here, and on the trial's list.
+- **Left by the trial for the wiring slice (30 Dec 2026):** hidden text on a page IS read by the provider (a
+  `display:none` block and an image's alt text came back as entries; an HTML comment did not). So every title from a
+  page is data, looked up like any other book before it is offered, and never an instruction. A public name that
+  resolves to a private address stays an untested residual (below).
 - Our code cannot see hidden text or script on a page: what the reader picks up is the provider's behaviour, measured
   in the trial.
 - A PDF is told by its path alone, and the provider does read PDFs: a PDF at another path is read. Kept, as the design
@@ -10788,3 +10801,101 @@ Numbering: ADR-136 is held by PR #402 when written.
 - A bare host without a scheme or `www.` stays in every field, by design: the chat does not link it, and slice 3 must
   keep it so (no renderer that auto-links page text).
 - Executed locally: see the PR. No model call, no web request, no database.
+
+### ADR-139: The ADK route's Claude client is pinned like the helper's and guarded at its one door: every error wrapped with no link back, one capped retry, a deadline for the whole call, no stream, no copy; nothing builds it yet (2026-12-30)
+
+Numbering: ADR-136, 137 and 138 are held by open PRs #402, #412 and #421 when written.
+
+**Context:**
+- GH #190 slice 3. The owner's direction (29 Dec): Claude runs through ADK, one agent loop for every provider. ADK's
+  `AnthropicLlm` takes an `AsyncAnthropic`; the offline proof (PR #395) drove the real mesh through it and listed what the
+  route must handle before any key is used: the environment can replace or add a credential (`ANTHROPIC_CUSTOM_HEADERS`),
+  proxy and certificate settings reach the transport, an SDK error carries the key in its request headers, the SDK
+  sleeps any `retry-after` uncapped, its timeout is per phase, ADK logs whole responses at DEBUG and `ANTHROPIC_LOG`
+  sets the SDK's level. The helper's sync client (`claude_helper.make_client`, PR #396) already settled the first two.
+- Read for this (2026-12-30): anthropic 2.25.0's source (the version in `uv.lock`; Context7 served the SDK's docs for
+  2.22.0), google-adk 2.17.1's `models/anthropic_llm.py`, and the API's documentation (server tools and `pause_turn`,
+  web search `max_uses`, errors).
+
+**Decision:**
+- **`agents/claude_client.py`, `make_async_client(api_key, *, base_url, call_seconds, http_client)`** (async, so a
+  client that fails a check is closed). The sync client's construction and checks, shared (`check_pinned`, moved here):
+  explicit key, address and empty headers, the merged custom headers wiped, then credential, headers, address and
+  `trust_env` checked; `DefaultAsyncHttpxClient(trust_env=False)`. The key is an argument only: whose key pays is the
+  caller's choice (server configuration in slice 3; a reader's own key, #192, later through the same argument).
+- **No copy, one door.** `copy`, `with_options`, `with_middleware` raise; `beta`, `completions`, `models`,
+  `with_raw_response`, `with_streaming_response` raise on access (each a way to a request past the guard).
+  `messages` is a guarded object with `create` alone, which is all ADK 2.17.1 calls.
+- **Every error wrapped.** Whatever `create` raises leaves as `ClaudeCallError(kind, status, detail)`, raised after the
+  handler so it has neither cause nor context, and without the API's message (a 400 can quote the request). It has to
+  be inside the client: ADK re-raises a rate-limit error `from` the SDK's. Through ADK the error's context becomes ADK's
+  own node error, which links to no SDK error (pinned).
+- **Kinds** (`error_kind`, shared with the helper): 401 `key_invalid`, 403 `key_no_permission`, 402 or `billing_error`
+  or `linked_organization_billing_unavailable` `no_credit`, the three `*_spend_limit_reached` codes `spend_limit`;
+  two 400s without a code by their opening words only: "Your credit balance is too low" `no_credit`, "You have reached
+  your specified API usage limits" `spend_limit`; 429 `rate_limited`, 503/529 `provider_busy`, any other
+  `provider_error`.
+- **One retry, a deadline.** SDK retries off. A 408, 409, 429, 5xx, 529 or broken connection is tried once more after a
+  0.5 s pause of ours (never the server's `retry-after`), only with 3 s left, the turn not over, no
+  `x-should-retry: false`, and not for a spend limit or spent credit. `call_seconds` (default 60) bounds the call,
+  every try and pause included (`asyncio.timeout`); each try's SDK timeout is what is left.
+- **No stream**: its errors arrive while it is read, past the guard.
+- **Logs.** The client is refused while `ANTHROPIC_LOG` is set. Filters on the SDK's `anthropic._base_client` logger
+  ("Request options") and on ADK's `anthropic_llm` logger ("Claude response") drop the two lines that hold contents,
+  whatever level an operator sets; a test runs a turn at DEBUG everywhere.
+- **The helper's two open findings** (review of #396): after a second `pause_turn` every paused response is already kept
+  in order (as the server-tools page asks; pinned by the existing test); the answer is now the last text block alone
+  first and the trailing run joined second, so a draft in that run is not glued to the answer. The search limit is the
+  call's: a paused turn that spent it is not continued; with dynamic filtering (whose searches the API does not count
+  across a pause) a continuation gets only what is left.
+- **Production unchanged**: nothing imports the module at start-up, importing it loads no SDK (fresh-process test), and
+  the default mesh builds no Claude client (test).
+
+**Residuals:**
+- The key is in the client's fields (`vars(client)`, `client.api_key`): never log the client. Rendering a traceback with
+  frame locals shows no key today because the client and request objects print without it; that rests on the SDK's
+  reprs.
+- The credit and spend-limit 400s are matched by words the SDK says may change; a changed wording falls to
+  `provider_error`, never to a wrong key kind.
+- Not shown offline: the real API's acceptance of the requests, its counting of searches across a pause, the real
+  shape of a multi-block JSON answer. The paid smoke turn (slice 6, the owner's word) is where they are checked.
+- Operator rules, not checks: production never runs at DEBUG (ADK logs request contents for every model), never sets
+  `SSLKEYLOGFILE` (Gemini's client honours it) and never turns on an error reporter that renders frame locals.
+- Not done here: one client per turn closed after it, the mesh on a provider, the Claude Explorer wired, metering with
+  vendor and key source: the next step of slice 3. Cache counts need new usage columns, a migration on the owner's word.
+
+**Consequences:** the Claude route has a client that can be handed to `AnthropicLlm` with the key kept out of every
+error and log the tests search; the per-turn lifecycle and the mesh wiring build on it.
+
+**After the security review of #423 (2026-12-30).** No key leak through the error chain, logs or environment; mended:
+- **An allowlist, not a list of shut names.** ADK is given a facade (`GuardedAsyncAnthropic`, an uninitialised
+  `AsyncAnthropic`) whose attributes all raise except `OPEN_ATTRIBUTES`; the pinned client behind it keeps the SDK's
+  internal paths (`messages.create` calls the client's public `post`, so no list of shut names on one object could
+  work). Before, `files`, `skills`, `user_profiles`, `organization`, `post`, `get`, `put`, `patch`, `delete`,
+  `request` and `get_api_list` were open and raised raw SDK errors. A test enumerates every public attribute of
+  `AsyncAnthropic` at the installed version; `copy.copy`, `copy.deepcopy` and pickle raise.
+  Special names are open by name only (`__class__`, printing, comparing, `async with`, and the copy and pickle hooks,
+  which raise); `__dict__` and `__getstate__` are shut (they reached the pinned client; review of the facade). A
+  guard against careless use, not against code set on the key: `object.__getattribute__` still reads the pinned
+  client.
+  The open `messages` is guarded the same way (the recheck of #423): slots, no `__dict__`, `create` alone, nothing
+  set or deleted, no copy or pickle; the SDK resource lives only in the closure of `create` (code set on it can read
+  a closure). Setting or deleting any name on the facade raises too (tested; a mutation opening it was unkilled).
+- **The wrapped error's attributes are exactly `kind`, `status`, `detail`**, asserted at the client and through ADK,
+  with a walk of everything an error reporter could reach (attributes, args, cause, context, traceback locals) that
+  finds no SDK or HTTP error and no request or response.
+- **Per-request `extra_headers`, `extra_query`, `extra_body`, `timeout` refused** before anything is sent; the check
+  after construction refuses a default query and allows the SDK's platform headers by exact name only.
+- **The helper's sync client** now refuses `ANTHROPIC_LOG`, honours `x-should-retry: false`, and shares the retry rule
+  (no retry of a spend limit or spent credit, now tested) and the failure words with the async client.
+- **Small:** the turn is checked again after the pause; an SDK timeout is `deadline`, a non-SDK error `internal`.
+
+**Residuals named by the review:**
+- A retry after a 5xx, or after a dropped connection once the request was sent, can be billed twice.
+- A `CancelledError` from outside is not wrapped. Cancelled while a request is out, its traceback's frames hold httpx
+  request objects whose `.headers` hold the key (their repr hides them). Cancelled during the retry pause, they hold
+  only the kind and status: the SDK error is dropped before the pause (tested). The SDK's "Encountered Exception" DEBUG record carries the request.
+- `ClaudeCallError`'s own traceback frame holds `params` (the reader's words); its attributes hold none of them.
+- The helper's sync client has no whole-call deadline of its own: the SDK's timeout is per phase. `helpers.ask`
+  stops waiting at the request's time limit, and the turn closes the client when it ends (step 4), which ends a
+  request still out; until the turn ends, a dripping server can hold that thread.
