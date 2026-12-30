@@ -318,20 +318,15 @@ def test_older_records_and_odd_values_count_as_nothing_rather_than_break() -> No
 # --- the cases ------------------------------------------------------------------------------------------------------------
 
 
-def test_the_main_comparisons_case_set_is_pinned_and_the_new_cases_stand_apart() -> None:
-    """Both sides of a comparison run one case set: the hash of the cases tagged `ideas`.
-
-    It was 180b16cc... from before GH #360 until GH #418 mended the closing step of
-    `dislikes-no-romance-holds-and-no-save` (a To Read row may be written when the reader starts a book), so runs
-    before and after that change are not comparable on that case, and `compare` refuses to pair them.
-    """
+def test_the_main_comparisons_case_set_is_the_one_measured_before_and_the_new_cases_stand_apart() -> None:
+    """Both sides of a comparison run one case set: the hash of the cases tagged `ideas` on main before GH #360."""
     from agentic_librarian.evals.cases import case_set_hash
     from agentic_librarian.evals.constants import REAL_READERS
     from test.unit.test_evals_cases import _shipped_cases
 
     cases = _shipped_cases()
     ideas = [case for case in cases if "ideas" in case.tags]
-    assert case_set_hash(ideas) == "1dc11d930c0cadec95aefac498ffa60eb88ce3d46d72eef12df54ef17dac7da1"
+    assert case_set_hash(ideas) == "180b16ccc4ebcf6d629ba56af85995dd3a14380b26b686d6d899cc15d599c61e"
     new = {tag: [case for case in cases if tag in case.tags] for tag in ("critic_step", "scouts")}
     assert {tag: len(found) for tag, found in new.items()} == {"critic_step": 5, "scouts": 3}
     for case in (*new["critic_step"], *new["scouts"]):

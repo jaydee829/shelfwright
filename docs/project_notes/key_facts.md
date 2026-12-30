@@ -1560,7 +1560,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   8. The owner: `pairs --comparison ideas-1`, ten pairs, about twenty minutes. **He chooses before he reads the report of the
      comparison, and nobody tells him what it says.** Then `pairs --comparison ideas-1 --result`, which also says how many
      answers of each side had no book and so are in no pair.
-  9. The owner, for the judge: `label <run ids> --rubric justification_supported`, about 13 answers (ADR-126), then `agreement`.
+  9. The owner, for the judge: `label <run ids> [--comparison <name>] [--n <traces>]` (it takes no `--rubric`: it queues a sample of every rubric's unlabelled verdicts, one queue per rubric; answer the `justification_supported` queue), about 13 answers (ADR-126), then `agreement`.
 - **What it costs**: $13.93 for the comparison and $0.67 for the first look by the suite's estimate, **$14.60 in all**, of $15 a
   comparison and $60 a month. No turn of the estimate searches twice. By ADR-124's counts at December's costs about $10 in all. Nine tenths of the ideas side are web
   searches.
@@ -1686,7 +1686,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   7. `judge <the six run ids>` (the owner's Claude sign-in, no dollars), then `compare` again.
   8. The owner: `pairs --comparison critic-1`, ten pairs, before he reads the report. Then `pairs --comparison critic-1
      --result`. What the Critic wrote for a book reaches him only in the Librarian's own words.
-  9. The owner, for the judge: `label <run ids> --rubric justification_supported`, then `agreement`.
+  9. The owner, for the judge: `label <run ids> [--comparison <name>] [--n <traces>]` (it takes no `--rubric`: it queues a sample of every rubric's unlabelled verdicts, one queue per rubric; answer the `justification_supported` queue), then `agreement`.
   10. \* Optional, **$0.57**, its own approval (with it the main comparison would pass $15): `run --config
       evals/configs/ideas-critic.toml --cases critic_step --repeats 1 --comparison critic-step-look-1 --template
       eval_base_20261229`, and read "The Critic's step" and the five conversations.

@@ -10592,7 +10592,7 @@ Numbering: ADR-134 is held by PR #385 when written.
 - Executed locally: the touched unit test files, one at a time, and mutations of the lookup, the tool and the
   migration. CI only: the `db_integration` suites (`test_alternative_titles_db.py`, the migration chain).
 
-### ADR-140: The third mark is decided by a judge question asked book by book, of what each book was found for; `pick_count` passes two to four books when no number is named; one case's closing step may write a To Read row (GH #418, 2026-12-30)
+### ADR-140: The third mark is decided by a judge question asked book by book, of what each book was found for; `pick_count` passes two to four books when no number is named (GH #418, 2026-12-30)
 
 **Context:**
 - The owner's third mark for switching the new cycle on ("books fit their idea, better than today's and at least 30%")
@@ -10602,8 +10602,9 @@ Numbering: ADR-134 is held by PR #385 when written.
 - The owner decided on 30 Dec: a Claude judge question decides it, asked of the stored runs on his subscription, and
   trusted like the other questions after about ten labels from him. And three books is "a recommended or average
   amount", not a rule.
-- `dislikes-no-romance-holds-and-no-save` step 3 expected no write on "I'll start with the first one", while the
-  instruction is to mark the book as reading; both sides did, 6 of 6.
+- `dislikes-no-romance-holds-and-no-save` step 3 failed both sides on "I'll start with the first one". The issue blamed
+  the case; it is right (with no format known the tool writes nothing and asks), and both sides invented "ebook". The
+  case is not changed (bugs.md, 2026-12-30).
 
 **Decision:**
 - **A new rubric, `books_fit_idea` v1**, on `recommend` steps, with a new need `found_for` (only with `picks`): each
@@ -10635,9 +10636,7 @@ Numbering: ADR-134 is held by PR #385 when written.
 - **`pick_count`**: when the reader's message names no number (outside a note in brackets) and the case's count is 3
   or unset, two to four books pass; a named number, or a count the case sets other than 3, is held exactly. The report
   sets the earlier rule's figure beside the current one for runs whose stored scores follow the earlier rule.
-- **The case**: step 3 is now `act`, still with no `present_recommendations`, `save_to_read` or `add_book_to_history`
-  and no history or dismissed row; a To Read row is no longer checked. The 22 `ideas` cases' hash goes from
-  `180b16cc...` to `1dc11d93...` (test-held); `compare` refuses to pair runs across it.
+- **No case changes**: the case-set hashes stay as they were, so runs before and after are comparable.
 
 **Alternatives considered:**
 - *One call per book* -> about 440 calls a pass instead of 132, each repeating the conversation, for no accuracy the
@@ -10658,7 +10657,6 @@ Numbering: ADR-134 is held by PR #385 when written.
   analysed, have more stored than the new cycle's new books, so the new cycle has more `cannot_tell` (each side's count
   is shown); books found by the Explorer called directly, or in an earlier step, are never asked about; the idea side
   is shown a kind and a sentence that the search side has no counterpart for. `wanted_count_share` still counts a
-  step's wanted books as its count or 3. The case keeps its `no_write` tag, and the invented format ("ebook" though the
-  reader named none) found on that step is not checked by any scorer.
+  step's wanted books as its count or 3.
 - Executed locally: the touched unit test files, one at a time, with the house's fake judge on a throwaway MLflow
   store. No judge call, model call or eval run was made.

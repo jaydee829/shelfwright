@@ -12,11 +12,11 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
-### 2026-12-30 - A case failed both sides for following the instruction: "I'll start with the first one" expected no write (#418)
-- **Issue**: In the comparison `critic-1` (#347), `writes_expected` failed `dislikes-no-romance-holds-and-no-save` step 3 on both sides, 6 of 6: the reader says "Thanks, I'll start with the first one" and the Librarian marked the book as reading, which puts it under Reading now on the To Read list.
-- **Root Cause**: The case was written before `update_reading_status` (reading) existed and expected `to_read_added = 0`, with `move = "answer"`; the instruction now says "I've started it" -> mark it as reading.
-- **Solution**: Step 3 is an `act` step; it still forbids presenting, saving as a pick and logging a read, and expects no history or dismissed row; a To Read row is not checked. The 22 `ideas` cases' hash changed from `180b16cc` to `1dc11d93` (held by `test_evals_critic_scouts.py`); runs before and after are not comparable on that case, and `compare` refuses to pair them. Stored runs keep the case they ran with (the report and the judge read it from the trace).
-- **Prevention**: When an instruction gains an action, grep the cases for steps that forbid its writes. One real slip the old check saw stays unchecked: the format "ebook" was written though the reader named none.
+### 2026-12-30 - Both sides marked a book as reading with an invented format; the case's zero-write expectation was right (#418)
+- **Issue**: In the comparison `critic-1` (#347), `writes_expected` failed `dislikes-no-romance-holds-and-no-save` step 3 on both sides, 6 of 6: on "Thanks, I'll start with the first one" the Librarian called `update_reading_status` (reading) with the format "ebook", which the reader never named, and the book was put under Reading now on the To Read list. The issue first blamed the case.
+- **Root Cause**: Not the case. With no format known, `update_reading_status` (reading) writes nothing and replies "Ask the reader which format ..." (`mcp/server.py` `_start_reading`, `ASK_FORMAT_REPLY`), and both Librarian instructions say to pass a format only "if the reader said it; if the tool asks for one, ask the reader and call again". So the right turn was to ask, with zero writes, as the case expects. Both sides invented the format instead.
+- **Solution**: None in #418: the case stays as it is (its hash too). The invented format goes to its own issue.
+- **Prevention**: Before blaming a case for a check both sides fail, read what the tool does in that exact state; a check failing 6 of 6 can be a shared slip.
 
 ### 2026-12-30 - The eval judged a new book whose only genre was "Fiction" as the wrong kind, and gave reply time as a mean only (#347)
 - **Issue**: In the look of 29 Dec (run `c1d6d6b6`, made-up readers) two plain mysteries new to the catalog, "The Final Problem" and "The Dark", failed `wanted_kind_in_picks` for the mystery request: Google Books had given each the one category "Fiction". The same run's reply times were read as a mean, which one 9-second silent stall after a model call and the first turn's cold start (about 2 s per new database connection on this host: `localhost` tried over IPv6 first and refused) moved.
