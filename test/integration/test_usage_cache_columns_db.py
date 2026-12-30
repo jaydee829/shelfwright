@@ -1,4 +1,4 @@
-"""The usage cache-and-search columns (c5d6e7f8a9b0) on a real database: up, down, and the schema on each side.
+"""The usage cache-and-search columns (d7e8f9a0b1c2) on a real database: up, down, and the schema on each side.
 
 Rule 11 (CLAUDE.md): between the migration and the deploy, the previous image writes usage rows on the new schema;
 before the migration, nothing of the new image runs (the startup guard), but a Gemini row of the new code must still

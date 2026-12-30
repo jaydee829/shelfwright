@@ -1,7 +1,7 @@
 """usage_cache_and_search_counts — what a Claude call reads from and writes to the prompt cache, and its searches
 (GH #190 slice 3 step 6, ADR-139).
 
-Revision ID: c5d6e7f8a9b0
+Revision ID: d7e8f9a0b1c2
 Revises: b4c5d6e7f8a9
 Create Date: 2026-12-30 00:00:00.000000
 
@@ -36,7 +36,7 @@ import sqlalchemy as sa
 
 from alembic import op
 
-revision: str = "c5d6e7f8a9b0"
+revision: str = "d7e8f9a0b1c2"
 down_revision: str | None = "b4c5d6e7f8a9"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None

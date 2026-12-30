@@ -10781,7 +10781,7 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
 - The 20-block lookback: a call that adds more than twenty blocks (nine or more tool calls at once) writes its
   conversation cache again; tools and system stay cached.
 
-**Step 6 (PR stacked on #426, 2026-12-30): the cache and search counts on the usage row.** Migration `c5d6e7f8a9b0`
+**Step 6 (PR stacked on #426, 2026-12-30): the cache and search counts on the usage row.** Migration `d7e8f9a0b1c2`
 (parent `b4c5d6e7f8a9`): three nullable integer columns on `usage`, `cache_read_input_tokens`,
 `cache_creation_input_tokens`, `web_search_requests`; no default, index or constraint; lock timeout 5 s. `input_tokens`
 keeps every input token; the new columns say how many were read from or written to the cache, and the searches.

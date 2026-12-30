@@ -497,7 +497,7 @@ class Usage(Base):
         DateTime(timezone=True), default=lambda: datetime.now(UTC), nullable=False
     )
     # Of input_tokens, how many were read from and written to the prompt cache, and the web searches the call ran
-    # (GH #190, migration c5d6e7f8a9b0). NULL: not reported (Gemini, older rows). Deferred, so that an entity load
+    # (GH #190, migration d7e8f9a0b1c2). NULL: not reported (Gemini, older rows). Deferred, so that an entity load
     # names none of them on the schema before that migration (CLAUDE.md rule 11).
     cache_read_input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True, deferred=True)
     cache_creation_input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True, deferred=True)

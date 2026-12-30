@@ -1,4 +1,4 @@
-"""The usage cache-and-search columns migration (c5d6e7f8a9b0, GH #190 slice 3 step 6, ADR-139), without a database.
+"""The usage cache-and-search columns migration (d7e8f9a0b1c2, GH #190 slice 3 step 6, ADR-139), without a database.
 
 Executed in CI by the migration chain (test/integration/test_migrations.py compares the migrated schema with the
 models) and by test/integration/test_usage_cache_columns_db.py, which also takes it back down and writes rows on
@@ -19,7 +19,7 @@ from agentic_librarian.core import usage as usage_mod
 from agentic_librarian.db import models
 
 REPO = Path(__file__).resolve().parents[2]
-FILE = REPO / "alembic" / "versions" / "c5d6e7f8a9b0_usage_cache_and_search_counts.py"
+FILE = REPO / "alembic" / "versions" / "d7e8f9a0b1c2_usage_cache_and_search_counts.py"
 COLUMNS = ("cache_read_input_tokens", "cache_creation_input_tokens", "web_search_requests")
 
 
@@ -39,8 +39,8 @@ def _body(part: str) -> str:
 def test_it_is_the_single_head_on_top_of_the_alternative_titles(migration) -> None:
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["c5d6e7f8a9b0"]
-    assert (migration.revision, migration.down_revision) == ("c5d6e7f8a9b0", "b4c5d6e7f8a9")
+    assert ScriptDirectory.from_config(config).get_heads() == ["d7e8f9a0b1c2"]
+    assert (migration.revision, migration.down_revision) == ("d7e8f9a0b1c2", "b4c5d6e7f8a9")
     assert getattr(migration, "POST_DEPLOY", False) is False  # migrate, then deploy (ADR-058)
 
 
