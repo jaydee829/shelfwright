@@ -1966,6 +1966,42 @@ rules above without raising (outside `must_answer`).
 - **Presenting is a prompt rule.** If the Librarian recommends in prose without calling
   `present_recommendations`, no rows appear and no pitch is recorded.
 - **`reader_asked` is set by the model.** A wrong `true` re-offers a held-back book.
+  Amended 2026-12-29 (GH #392, owner: "check the reader's words before lifting a Not for
+  me"): a wrong `true` no longer takes back a Not for me. On a book whose latest pitch row is
+  `Dismissed` (and that is not on the To Read list: `pitches.dismissal_holds`, the rule
+  `block_reason` reports as "dismissed"), the flag lifts the hold only when the reader's words
+  name the book, by the check ADR-100 gives a recent read (`names_title` over `_reader_texts`,
+  with the sibling titles and, for a title with a colon, its series names) and, for a book also
+  held as a later volume, ADR-128's series-and-number (`names_volume`), applied to **only the
+  message the reader just sent** (owner, 29 Dec 2026: "only the latest message";
+  `mcp.server._dismissal_texts`, from `turn_context`, the same with or without a stored
+  conversation; with no message in the context nothing names the book). A title written
+  earlier, even while turning the book down, does not count, and the Librarian's words never
+  do. The older holds (recent read, later volume) keep the conversation window
+  (`_reader_texts`), so a dismissed recent read named three turns ago and sent with the flag
+  now has its read hold lifted and its Not for me kept: refused as `dismissed`. Unnamed, the pick is refused as `dismissed`, nothing is written, and
+  the message keeps the verdict and has the Librarian ask the reader to write the title ("You
+  marked 'X' Not for me before. If you want it anyway, tell me its title."; a yes alone is
+  refused again, by design), and, where the APP NOTE shows the book as marked Not for me, mention
+  the Undo on its card. The hold is read with the latest pitch row locked `FOR UPDATE` and held
+  until the transaction ends, so a Not for me given between the check and `clear_dismissal`
+  waits and lands afterwards. When several holds apply, one refusal: `later_volume`, then
+  `already_read` (whose message then adds that the reader also marked it Not for me), then
+  `dismissed`. A cooldown alone is still lifted by the flag, and the other paths that take a
+  dismissal back (Save, Add a book, an import, Undo) are unchanged.
+  Limits, named: the word check is the second lock, behind the model setting the flag on that
+  very book, and it reads no meaning. (a) A reader turning the book down by name names it ("Not
+  X again", "Anything but X", "X, not for me", "Stop suggesting X"), and so does "something like
+  X", but only in the very message the flag is set on (rare). (b) A title that is an ordinary
+  word is named by ordinary prose ("Is it any good?" names "It"; "something to read at home"
+  names "Home"; also "The Road", "Room", "Still Life"), likewise only in the latest message.
+  (c) For a book also held as a later volume, its series and number lift the Not for me too
+  (ADR-128, kept), and `CHAT_SERIES_ORDER` is on in production, so that path is live. (d) The
+  `reader_asked` field description and the Librarian's instruction still say "named or
+  described" (the field names the title condition for a recent read only), so a described ask
+  for a Not for me book costs one refused call, two at most; it does not loop. That wording is
+  left for the next instruction version (a pinned declaration). Unit tests pin (a) and (b) as
+  known behaviour.
 - **Never run against a live model in this PR.** The ADK declaration for
   `present_recommendations` uses a JSON-Schema `$ref` for the pick object (what google-adk
   2.14 emits for a Pydantic parameter; a unit test pins the shape). Gemini's documentation
@@ -5332,7 +5368,9 @@ Numbering: ADR-099 is the highest on main when written; renumber if another PR l
     ("Dune Messiah" is not "Dune"). Those sibling titles come from one query per pick that
     needs the check, at most 500.
   - Otherwise the pick is refused as `already_read` with a message saying the reader has to
-    name the book. `reader_asked` on dismissed and cooldown holds is unchanged.
+    name the book. `reader_asked` on dismissed and cooldown holds is unchanged. (Amended
+    2026-12-29, GH #392: a dismissed book now gets this same check; see ADR-071's
+    "`reader_asked` is set by the model". The cooldown is still unchecked.)
 - The Librarian prompt, version 4, says that for a book the reader finished recently only its
   title, written by the reader, counts.
 

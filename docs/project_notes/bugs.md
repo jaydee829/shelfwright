@@ -87,6 +87,42 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Solution**: `record_guard.is_or_alternative`: the record's title is the asked title, then ":", ";" or ",", then the word "or" first (not "Orphans", "Origins", "Oracle"). Such a record is a subtitle match under every condition but the direct-candidate one (the author must be listed; numbers, later-volume and derivative checks still run), and selection (`candidate_rank`) ranks it as a subtitle match so the semicolon form can be picked. The #145 rule is otherwise unchanged. A first mend (counting no nameless hit as a direct candidate, PR #387's first commit) was replaced after an independent review showed it accepted later volumes, companions, young readers' editions and sets beside a nameless "X" on all three scouts, and nothing downstream caught them; those shapes are now tests that they stay refused (`test_or_alternative_title.py`).
 - **Prevention**: When a guard's refusal looks wrong in one case, mend that shape, and pin the costly direction first: write the "must stay refused" rows (sequels, companions, editions, sets on every source) before loosening a rule. Residuals: a nameless direct hit still refuses the author's genuinely subtitled edition of the same book when its subtitle does not begin with "or" (the source gives nothing: the safe side); the numbers check reads digits only ("Saga: Volume Two", "Dune: Part Two"); Hardcover's later-volume check misses a series named otherwise ("The Mistborn Saga" for "Mistborn"). The last two are older gaps, not changed here. Accepted by this rule on purpose and pinned as a known residual: an author-listed "X, or Y" that is a different book ("Cast Away: Or Else", "Fear, or Love") passes beside a nameless "X" unless digits or a series named as asked say otherwise; "or" titles with number words or a ": Book N" label pass the digits check. Review follow-up: the "or" check is matched at each cut, not as one pattern over the title (8,000 spaces took 0.8 s, 32,000 took 13 s), and skips a title over `MAX_LABEL_TITLE_CHARS`; `candidate_rank`'s trailing-bracket check (older, same class) is capped the same way.
 
+### 2026-12-29 - A wrongly set "the reader asked for this" could take back a reader's Not for me (#392)
+- **Issue**: `present_recommendations` with `reader_asked: true` on a book the reader had marked Not for me
+  skipped the hold and called `pitches.clear_dismissal`, taking the verdict back in the database, whether or not
+  the reader had named the book. Found by the independent review of PR #388; nothing had gone wrong in production
+  (a read-only count on 29 Dec: no Not for me ever taken back, one in all).
+- **Root Cause**: the flag is set by the model. ADR-100 and ADR-128 made the tool check the reader's words for a
+  recent read and a later volume, but the Not for me and cooldown holds still trusted the flag alone, guarded only
+  by the field description and one line of the instruction. In the 29 Dec look the model set the flag on both
+  books of both replies of a conversation in which the reader named neither. The refusal message for a dismissed
+  book also told the model it could retry with the flag when the reader had only described the book.
+- **Solution**: with the flag on a book whose latest pitch row is `Dismissed` (`pitches.dismissal_holds`, the
+  rule `block_reason` uses), `_present` runs the check the recent read has (`names_title` over `_reader_texts`;
+  for a later volume also `names_volume`). Unnamed: refused as `dismissed` with a message saying the Not for me
+  stands and to ask the reader; nothing written. The hold is read with the latest pitch row locked `FOR UPDATE`
+  before the decision and held to `clear_dismissal`, so a Not for me given in between waits. The `dismissed`
+  refusal text now says the flag works only when the reader wrote the title. The cooldown is unchanged.
+- **Residuals** (the word check is the second lock, behind the model setting the flag on that very book, and it
+  reads no meaning; it reads only the message the reader just sent): (a) a reader turning the book down by name
+  names it ("Not X again", "Anything but X", "X, not for me", "Stop suggesting X"), and so does "something like
+  X", but only in that very message (rare); (b) a title that is an ordinary word is named by ordinary prose ("Is it
+  any good?" names "It", "something to read at home" names "Home"; "The Road", "Room", "Still Life"), likewise only
+  in the latest message; (c) a book also held as a later volume has its Not for me lifted by its series and number
+  (ADR-128), and `CHAT_SERIES_ORDER` is on in production; (d) the field description and the instruction still say
+  "named or described", so a described ask costs one refused call (two at most, no loop), and the reader is asked
+  to write the title: a "yes" to the Librarian's question, or a title written earlier, is refused again. A pick
+  with the flag reads, and locks, its latest pitch row, one statement more.
+- **2026-12-29, review of #393**: the first message suggested "You passed on X before; want it anyway?"; a "yes"
+  to it could never lift the hold (the title was only in the Librarian's question), a dead end worse than main for
+  that reader. The message now asks the reader to write the title and names the card's Undo where the APP NOTE
+  shows it; a dismissed recent read's `already_read` message now says it is Not for me too.
+- **2026-12-29, owner's decision**: "only the latest message". Only the message the reader just sent can lift a Not
+  for me (`_dismissal_texts`, from `turn_context`); the recent-read and later-volume holds keep the conversation
+  window. A title typed while dismissing the book in chat no longer names it for a later wrongly set flag.
+- **Prevention**: a flag the model sets must never stand alone in front of a write that undoes the reader's own
+  choice; check it against what the reader wrote, in code, at the write.
+
 ### 2026-12-29 - A stale chat Save offered an Undo that removed an earlier save (#309)
 - **Issue**: a reply loaded in one tab, the same book saved in another, then Save tapped on the stale row:
   the row showed "Saved / Undo", and Undo removed the entry the other tab had made.
