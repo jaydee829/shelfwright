@@ -25,8 +25,13 @@ What a turn on it is:
   links to nothing. The reader sees what any failed turn shows (`chat.stream`: one fixed sentence); no provider message
   reaches them. Anything else is raised as it came, as the Gemini backend does (the eval's call ceiling reads it).
 
-Not yet: thinking (the reply would carry thinking text, `runtime.LibrarianConversation.asend`), prompt caching, the
-ideas search (`CHAT_IDEAS`, refused here: its helpers ask Gemini) and the reader's own key (#192).
+- **Thinking** (step 5): the reply leaves out thought parts (`runtime.LibrarianConversation.asend`), and nothing else a
+  reader sees or we store carries them. By default each ADK agent whose model accepts it is told not to think
+  (`thinking_plan`); the others (Sonnet 5.5, Opus 5.5, Fable, Mythos) think, with the text omitted by the API.
+  `CLAUDE_THINKING=on` lets every model think. No agent may ask for the text (ADK's negative budget is refused). The
+  output limit (`CLAUDE_MAX_OUTPUT_TOKENS`) has a floor: 8,192, doubled where a model may think.
+
+Not yet: the ideas search (`CHAT_IDEAS`, refused here: its helpers ask Gemini) and the reader's own key (#192).
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ import contextlib
 import os
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from agentic_librarian.agents import (
     claude_client,
@@ -69,6 +74,19 @@ VENDOR = claude_helper.VENDOR
 
 CALL_SECONDS = 60.0
 EXPLORER_SECONDS = 45.0
+
+# Thinking (the API's thinking pages, 2026-12-30). On the 5.x models a request with no `thinking` field thinks.
+# `disabled` is accepted by these models (Haiku 5.5 and Opus 5 only at effort high or lower, which no agent sets
+# above); Sonnet 5.5's lowest setting is `between_tools`, which ADK 2.17.1 cannot send; Opus 5.5, Fable and Mythos
+# always think. A model not listed is sent no `thinking` field, never a value it may refuse.
+THINKING_SETTING = "CLAUDE_THINKING"
+_ACCEPTS_DISABLED = frozenset({"claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-sonnet-4-6"})
+# The output limit covers thinking and the answer together (`max_tokens`). Adaptive thinking takes no budget of its
+# own, so the floor is all the route can do: the answer's 8,192 (AnthropicLlm's own default), doubled where the
+# model may think. A floor, not a split: thinking can still use more of the limit than the answer.
+OUTPUT_LIMIT_SETTING = "CLAUDE_MAX_OUTPUT_TOKENS"
+ANSWER_FLOOR = 8192
+THINKING_FLOOR = 2 * ANSWER_FLOOR
 
 # Two HTTP clients on the transports tests choose: the async one for ADK, the sync one for the helper.
 HttpClients = Callable[[], tuple["httpx2.AsyncClient", "httpx2.Client"]]
@@ -138,6 +156,92 @@ def models() -> dict[str, str]:
     return chosen
 
 
+def accepts_disabled_thinking(model: str) -> bool:
+    """Whether the route may send this model `thinking: {"type": "disabled"}`.
+
+    Args:
+        model: A Claude model id.
+
+    Returns:
+        True for the models the API documents as accepting it; False for the others and any it does not name.
+    """
+    return model in _ACCEPTS_DISABLED
+
+
+def thinking_on() -> bool:
+    """Whether `CLAUDE_THINKING` lets every model think (`on`); off (the default, or `off`) stops those that can stop.
+
+    Raises:
+        ValueError: For any other value.
+    """
+    value = os.environ.get(THINKING_SETTING, "").strip().lower()
+    if value not in ("", "off", "on"):
+        raise ValueError(f"{THINKING_SETTING}={value!r}: the Claude route knows off and on")
+    return value == "on"
+
+
+def output_limit(value: str | None, *, thinking_may_run: bool) -> int:
+    """The output limit of every model call (`max_tokens`): `value`, or the floor when it is None or empty.
+
+    Args:
+        value: `CLAUDE_MAX_OUTPUT_TOKENS` as set.
+        thinking_may_run: Whether some agent's model may think on this turn.
+
+    Returns:
+        The limit.
+
+    Raises:
+        ValueError: When `value` is no whole number, or is under the floor.
+    """
+    floor = THINKING_FLOOR if thinking_may_run else ANSWER_FLOOR
+    if not value:
+        return floor
+    if not value.strip().isdigit():
+        raise ValueError(f"{OUTPUT_LIMIT_SETTING}={value!r} is not a whole number of tokens")
+    limit = int(value)
+    if limit < floor:
+        raise ValueError(
+            f"{OUTPUT_LIMIT_SETTING}={limit} leaves the answer too little room: at least {floor}"
+            + (" where a model may think" if thinking_may_run else "")
+        )
+    return limit
+
+
+@dataclass(frozen=True)
+class Thinking:
+    """How the turn's agents think, settled when the turn opens.
+
+    Attributes:
+        stopped: The agents whose model is told not to think.
+        limit: The output limit of every model call.
+    """
+
+    stopped: frozenset[str]
+    limit: int
+
+
+def thinking_plan(chosen: dict[str, str]) -> Thinking:
+    """Which ADK agents are told to stop thinking, and the output limit that follows.
+
+    The Explorer's helper call keeps its own adaptive thinking (`claude_helper`), with the text omitted by default.
+
+    Args:
+        chosen: The model id by agent (`models`).
+
+    Returns:
+        The plan.
+
+    Raises:
+        ValueError: For an unknown `CLAUDE_THINKING` or an output limit under its floor.
+    """
+    on = thinking_on()
+    adk_agents = ("librarian", "analyst", "critic")
+    stopped = frozenset(a for a in adk_agents if not on and accepts_disabled_thinking(chosen[a]))
+    # The Explorer's helper call has its own limit (`HelperRequest.max_output_tokens`), so only ADK's agents count.
+    may_run = len(stopped) < len(adk_agents)
+    return Thinking(stopped=stopped, limit=output_limit(os.environ.get(OUTPUT_LIMIT_SETTING), thinking_may_run=may_run))
+
+
 def _meter(key_source: str) -> claude_helper.Meter:
     """The Explorer's meter: one usage row per helper response, as the runner's plugin writes ADK's."""
 
@@ -155,16 +259,22 @@ def _meter(key_source: str) -> claude_helper.Meter:
     return meter
 
 
-def build_runner(clients: TurnClients, *, chosen: dict[str, str], key_source: str) -> Runner:
+def build_runner(
+    clients: TurnClients, *, chosen: dict[str, str], key_source: str, thinking: Thinking | None = None
+) -> Runner:
     """The mesh on Claude around this turn's clients, in a metered runner.
 
     Args:
         clients: The turn's clients.
         chosen: The model id by agent (`models`).
         key_source: Whose key pays, for the usage rows.
+        thinking: Which agents stop thinking, and the output limit; None works it out (`thinking_plan`).
 
     Returns:
         A fresh runner; its agents hold this turn's async client and nothing else.
+
+    Raises:
+        ValueError: When an agent is set to ask for its thinking text (ADK's negative thinking budget).
     """
     from google.adk.models.anthropic_llm import AnthropicLlm  # noqa: PLC0415 - imports the SDK: only on this route
     from google.adk.sessions import InMemorySessionService  # noqa: PLC0415
@@ -172,12 +282,40 @@ def build_runner(clients: TurnClients, *, chosen: dict[str, str], key_source: st
     explorer = make_explorer_tool(
         ClaudeHelper(clients.helper, _meter(key_source)), model=chosen["explorer"], seconds=EXPLORER_SECONDS
     )
+    plan = thinking if thinking is not None else thinking_plan(chosen)
     mesh = services.create_agent_mesh(
-        model_factory=lambda name: AnthropicLlm(model=name, client=clients.adk), explorer=explorer
+        model_factory=lambda name: AnthropicLlm(model=name, client=clients.adk, max_tokens=plan.limit),
+        explorer=explorer,
     )
+    for role in plan.stopped:
+        _stop_thinking(mesh[role])
+    for role in ("librarian", "analyst", "critic"):
+        _refuse_thinking_text(role, mesh[role])
     return metering.metered_runner(
         mesh["librarian"], runtime.APP_NAME, InMemorySessionService(), vendor=VENDOR, key_source=key_source
     )
+
+
+def _stop_thinking(agent: Any) -> None:
+    """Tell the agent's model not to think: ADK sends a thinking budget of 0 as `{"type": "disabled"}`."""
+    from google.genai import types  # noqa: PLC0415
+
+    config = agent.generate_content_config or types.GenerateContentConfig()
+    agent.generate_content_config = config.model_copy(
+        update={"thinking_config": types.ThinkingConfig(thinking_budget=0)}
+    )
+
+
+def _refuse_thinking_text(role: str, agent: Any) -> None:
+    """Refuse an agent whose config would make ADK ask for thinking text, or send a manual budget.
+
+    ADK maps a negative budget to adaptive thinking with `display: "summarized"`, which returns the text, and a
+    positive one to manual thinking, which the 5.5 models refuse. Only 0 (disabled) or no budget are run.
+    """
+    config = agent.generate_content_config
+    budget = getattr(getattr(config, "thinking_config", None), "thinking_budget", None)
+    if budget not in (None, 0):
+        raise ValueError(f"the {role} is set to a thinking budget of {budget}: the Claude route runs none but 0")
 
 
 class ClaudeChatBackend:
@@ -216,7 +354,8 @@ class ClaudeChatBackend:
             The conversation, whose one `asend` runs the turn.
 
         Raises:
-            ValueError: For another route, no key, a model that is not Claude's, or `CHAT_IDEAS` on.
+            ValueError: For another route, no key, a model that is not Claude's, `CHAT_IDEAS` on, an unknown
+                `CLAUDE_THINKING`, or an output limit under its floor.
         """
         if request.route != CLAUDE_APP_ROUTE:
             raise ValueError(f"the claude backend cannot serve route {request.route!r}")
@@ -225,10 +364,12 @@ class ClaudeChatBackend:
         api_key = self._api_key or os.environ.get(KEY_SETTING)
         if not api_key:
             raise ValueError(f"the Claude route needs a key ({KEY_SETTING})")
+        chosen = models()
         return ClaudeConversation(
             request,
             api_key=api_key,
-            chosen=models(),
+            chosen=chosen,
+            thinking=thinking_plan(chosen),
             http_clients=self._http_clients,
             on_runner=self._on_runner,
         )
@@ -243,6 +384,7 @@ class ClaudeConversation:
         *,
         api_key: str,
         chosen: dict[str, str],
+        thinking: Thinking,
         http_clients: HttpClients | None,
         on_runner: Callable[[Runner], None] | None,
     ) -> None:
@@ -250,6 +392,7 @@ class ClaudeConversation:
         self._request = request
         self._api_key = api_key
         self._chosen = chosen
+        self._thinking = thinking
         self._http_clients = http_clients
         self._on_runner = on_runner
 
@@ -282,7 +425,9 @@ class ClaudeConversation:
         failure: ChatBackendError | None = None
         try:
             async with turn_clients(self._api_key, http_clients=self._http_clients) as clients:
-                runner = build_runner(clients, chosen=self._chosen, key_source=self._request.route.key_source)
+                runner = build_runner(
+                    clients, chosen=self._chosen, key_source=self._request.route.key_source, thinking=self._thinking
+                )
                 if self._on_runner is not None:
                     self._on_runner(runner)
                 conversation = await runtime.astart_conversation(
