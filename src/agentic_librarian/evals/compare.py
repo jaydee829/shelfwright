@@ -121,6 +121,7 @@ DIRECTIONS: dict[str, str | None] = {
     "input_tokens_per_step": None,
     "output_tokens_per_step": None,
     "search_queries_per_step": None,
+    "cache_write_tokens_per_model_call": None,
     "cost_usd_per_step": LOWER,
     "seconds_per_step": LOWER,
 }

@@ -52,6 +52,10 @@ CLAUDE_ROWS_DISAGREE = (
     "this Claude repeat costs $%.4f by the app's usage rows and $%.4f by its traces: $%.4f, the higher, is charged;"
     " a call is missing from one of them"
 )
+CLAUDE_ROWS_UNREPORTED = (
+    "%d Claude usage row(s) report no cache counts: their input is priced as if every token were written to the cache,"
+    " the dearest an input token can be"
+)
 CLAUDE_ROWS_UNPRICED = "the Claude usage rows of this repeat could not be priced (%s): its estimate $%.2f is charged"
 PENDING_ENTRIES = (
     "the ledger holds %d pending entries from today ($%.2f at their estimates): another run is under way, or"
@@ -73,6 +77,7 @@ MESSAGES = (
     USAGE_UNDER_TRACED,
     CLAUDE_ROWS_DISAGREE,
     CLAUDE_ROWS_UNPRICED,
+    CLAUDE_ROWS_UNREPORTED,
     PENDING_ENTRIES,
 )
 
@@ -155,6 +160,11 @@ def usage_under_traced(models: int, largest_percent: float) -> None:
 def claude_rows_disagree(rows_usd: float, traced_usd: float, charged_usd: float) -> None:
     """A Claude repeat's usage rows and its traces price it differently: the higher is charged (GH #190)."""
     _terminal.warning(CLAUDE_ROWS_DISAGREE, rows_usd, traced_usd, charged_usd)
+
+
+def claude_rows_unreported(rows: int) -> None:
+    """Claude usage rows with NULL cache counts, priced high and counted (GH #190)."""
+    _terminal.warning(CLAUDE_ROWS_UNREPORTED, rows)
 
 
 def claude_rows_unpriced(estimate_usd: float, error: BaseException) -> None:

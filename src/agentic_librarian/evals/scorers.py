@@ -2996,7 +2996,8 @@ def cost_and_speed(record: CaseRecord, prices: Prices) -> dict[str, float]:
         ``message_steps``, ``explorer_calls_without_search_count``, ``unpriced_model_calls`` and
         ``rerouted_model_calls`` (totals), and ``model_calls_per_step``,
         ``tool_calls_per_step``, ``input_tokens_per_step``, ``output_tokens_per_step``,
-        ``search_queries_per_step`` (searches billed), ``cost_usd_per_step``,
+        ``search_queries_per_step`` (searches billed), ``cache_write_tokens_per_model_call`` (Claude's prompt-cache
+        writes, GH #190), ``cost_usd_per_step``,
         ``seconds_per_step``. Empty when the case has no message step.
     """
     steps = [s for s in record.steps if s.kind == "message"]
@@ -3018,6 +3019,10 @@ def cost_and_speed(record: CaseRecord, prices: Prices) -> dict[str, float]:
         "input_tokens_per_step": sum(m.input_tokens for m in model_calls) / n,
         "output_tokens_per_step": sum(m.output_tokens for m in model_calls) / n,
         "search_queries_per_step": searches / n,
+        # A head that changes silently (an instruction that grows with the catalog) shows as writes on every call.
+        "cache_write_tokens_per_model_call": (
+            sum(m.cache_write_input_tokens for m in model_calls) / len(model_calls) if model_calls else 0.0
+        ),
         "cost_usd_per_step": calls_usd(model_calls, prices) / n,
         "seconds_per_step": sum(s.seconds for s in steps) / n,
     }

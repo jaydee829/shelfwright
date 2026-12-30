@@ -68,8 +68,9 @@ def test_every_model_the_route_accepts_has_a_complete_price_with_its_source(pric
     assert price.source == "https://platform.claude.com/docs/en/about-claude/pricing"
     assert price.search_source == "https://platform.claude.com/docs/en/agents-and-tools/tool-use/web-search-tool"
     assert str(price.read_on) == str(price.search_read_on) == "2026-12-30"
-    # A call too large for a rate the page gives is refused: Haiku has its long rate, the others a ceiling.
-    assert (price.long_over_input_tokens is not None) != (price.max_priced_input_tokens is not None)
+    # Haiku 5.5 alone has a second rate (above 100,000 input tokens); no model has a ceiling the page does not name.
+    assert (price.long_over_input_tokens is not None) == (model == "claude-haiku-5-5")
+    assert price.max_priced_input_tokens is None
 
 
 # --- 2. The cost of a call ------------------------------------------------------------------------------------------
@@ -157,9 +158,19 @@ def test_haiku_above_100000_input_tokens_takes_the_long_rates(prices) -> None:
     assert above == pytest.approx(100_001 * 0.50 / 1e6)
 
 
-def test_a_call_above_the_priced_size_is_refused_not_guessed(prices) -> None:
+def test_the_four_others_have_one_rate_at_any_size_as_the_page_says(prices) -> None:
+    """ "Claude 4.6 and later models (except Claude Haiku 5.5) ... include the full 1M token context window at standard
+    pricing" (the page's long-context section, read 2026-12-30)."""
+    assert claude_rows_usd([_row("claude-sonnet-5-5", 900_000, 0)], prices) == pytest.approx(900_000 * 2 / 1e6)
+
+
+def test_a_size_the_file_does_not_price_is_refused_not_guessed(prices) -> None:
+    """The mechanism stays for a model whose page names a limit and no rate above it."""
+    capped = prices.price_of("claude-sonnet-5-5").model_copy(update={"max_priced_input_tokens": 200_000})
+    bounded = prices.model_copy(update={"models": {**prices.models, "claude-sonnet-5-5": capped}})
+
     with pytest.raises(MissingPriceError, match="no price for a call of 200001"):
-        claude_rows_usd([_row("claude-sonnet-5-5", 200_001, 0)], prices)
+        claude_rows_usd([_row("claude-sonnet-5-5", 200_001, 0)], bounded)
 
 
 def test_a_model_without_a_price_is_refused_by_name(prices) -> None:
@@ -307,3 +318,103 @@ def test_the_eval_writes_each_calls_cache_writes_on_its_span() -> None:
 
     assert tracing._cache_write_tokens(Response()) == 50
     assert tracing._cache_write_tokens(object()) == 0
+
+
+# --- 5. The review of #431 -----------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("config_settings", "ambient", "explorer"),
+    [
+        ({"CLAUDE_EXPLORER_MODEL": "claude-sonnet-5-5"}, {}, "claude-sonnet-5-5"),
+        ({"CLAUDE_EXPLORER_MODEL": None, "CLAUDE_DEFAULT_MODEL": "claude-opus-5"}, {}, "claude-opus-5"),
+        ({"CLAUDE_EXPLORER_MODEL": None, "CLAUDE_DEFAULT_MODEL": None}, {}, "claude-haiku-5-5"),
+        ({"CLAUDE_EXPLORER_MODEL": None}, {"CLAUDE_EXPLORER_MODEL": "claude-opus-5-5"}, "claude-opus-5-5"),
+    ],
+    ids=["explorer set", "default set", "both unset", "set only in the environment"],
+)
+def test_the_estimate_prices_exactly_the_models_the_run_calls(monkeypatch, config_settings, ambient, explorer) -> None:
+    """One rule (`core.claude_models.resolve`) for the route and the estimate, over the environment the run will have."""
+    raw = load_config(CONFIG).model_dump()
+    for name, value in config_settings.items():
+        if value is None:
+            raw["settings"].pop(name, None)
+        else:
+            raw["settings"][name] = value
+    for name in [*cfg.MODEL_SETTINGS.values(), *raw["settings"], "CLAUDE_EXPLORER_MODEL", "CLAUDE_DEFAULT_MODEL"]:
+        monkeypatch.delenv(name, raising=False)
+    for name, value in ambient.items():
+        monkeypatch.setenv(name, value)
+    config = cfg.EvalConfig.model_validate(raw)
+
+    estimated = cfg.claude_models(config)
+    cfg.apply_config(config)
+
+    assert estimated == claude_chat.models()
+    assert estimated["explorer"] == explorer
+
+
+def test_the_silent_default_is_checked_as_priced_whatever_prices_file_is_given(monkeypatch, prices) -> None:
+    raw = load_config(CONFIG).model_dump()
+    for name in ("CLAUDE_EXPLORER_MODEL", "CLAUDE_DEFAULT_MODEL"):
+        raw["settings"].pop(name)
+        monkeypatch.delenv(name, raising=False)
+    raw["models"] = {
+        **raw["models"],
+        "librarian": "claude-sonnet-5-5",
+        "analyst": "claude-sonnet-5-5",
+        "critic": "claude-sonnet-5-5",
+    }
+    config = cfg.EvalConfig.model_validate(raw)
+    operators_file = prices.model_copy(
+        update={"models": {k: v for k, v in prices.models.items() if k != "claude-haiku-5-5"}}
+    )
+
+    with pytest.raises(MissingPriceError, match="claude-haiku-5-5"):  # the Explorer's default, named nowhere
+        estimate_usd(_cases(), config, operators_file)
+
+
+def test_a_row_whose_cache_counts_are_null_is_flagged_and_priced_high(prices) -> None:
+    from agentic_librarian.evals.usage_check import claude_rows_cost
+
+    unreported = ClaudeRow("claude-sonnet-5-5", 10_000, 100, None, None, 0)
+
+    cost = claude_rows_cost([unreported, _row("claude-sonnet-5-5", 10_000, 100)], prices)
+
+    assert cost.unreported == 1
+    # Every unreported input token at the write rate ($2.50), the other row's at the input rate ($2).
+    assert cost.usd == pytest.approx((10_000 * 2.5 + 100 * 10 + 10_000 * 2 + 100 * 10) / 1e6)
+    with pytest.raises(ImpossibleUsageError, match="no cache counts"):
+        claude_rows_usd([unreported], prices)
+
+
+def test_the_charge_says_when_rows_report_no_cache_counts(monkeypatch, caplog) -> None:
+    from contextlib import contextmanager
+
+    class Manager:
+        @contextmanager
+        def get_session(self):
+            yield None
+
+    monkeypatch.setattr(
+        suite, "read_claude_rows", lambda session: [ClaudeRow("claude-haiku-5-5", 1000, 10, None, None, 0)]
+    )
+    with caplog.at_level(logging.WARNING):
+        usd = suite._claude_rows_cost(Manager(), load_config(CONFIG), load_prices(DEFAULT_PRICES), 9.0)
+
+    assert usd == pytest.approx((1000 * 0.125 + 10 * 0.5) / 1e6)
+    assert "report no cache counts" in caplog.text
+
+
+def test_the_report_shows_cache_writes_per_model_call() -> None:
+    """A head that changes silently writes on every call: this line shows it."""
+    from agentic_librarian.evals import scorers
+    from test.unit.test_evals_scorers import record, step
+
+    calls = (
+        ModelCall("Librarian", "claude-haiku-5-5", None, 5000, 10, None, 0, cache_write_input_tokens=3000),
+        ModelCall("Librarian", "claude-haiku-5-5", None, 6000, 10, None, 3000, cache_write_input_tokens=1000),
+    )
+    out = scorers.cost_and_speed(record(step(1, model_calls=calls)), load_prices(DEFAULT_PRICES))
+
+    assert out["cache_write_tokens_per_model_call"] == pytest.approx(2000)

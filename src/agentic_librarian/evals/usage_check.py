@@ -144,13 +144,14 @@ class ClaudeRow:
     model: str
     input_tokens: int
     output_tokens: int
-    cache_read_input_tokens: int
-    cache_creation_input_tokens: int
+    # None: the row reports no such count (NULL), which is not zero.
+    cache_read_input_tokens: int | None
+    cache_creation_input_tokens: int | None
     web_search_requests: int
 
 
 def read_claude_rows(session: Session) -> list[ClaudeRow]:
-    """Every ``anthropic`` usage row of the run database, with its cache counts and searches (NULL read as 0).
+    """Every ``anthropic`` usage row of the run database, with its cache counts (None where NULL) and searches.
 
     Args:
         session: A SQLAlchemy session on the run database.
@@ -171,8 +172,39 @@ def read_claude_rows(session: Session) -> list[ClaudeRow]:
         ).where(Usage.vendor == "anthropic")
     ).all()
     return [
-        ClaudeRow(str(m), int(i or 0), int(o or 0), int(r or 0), int(w or 0), int(s or 0)) for m, i, o, r, w, s in found
+        ClaudeRow(
+            str(m), int(i or 0), int(o or 0), None if r is None else int(r), None if w is None else int(w), int(s or 0)
+        )
+        for m, i, o, r, w, s in found
     ]
+
+
+@dataclass(frozen=True)
+class ClaudeRowsCost:
+    """What the Claude rows cost, and how many reported no cache counts.
+
+    Attributes:
+        usd: Dollars.
+        unreported: Rows with a NULL cache read or write: their input priced at the write rate, the dearest an input
+            token can be, and counted here so the charge can say so.
+    """
+
+    usd: float
+    unreported: int
+
+
+def claude_rows_cost(rows: Iterable[ClaudeRow], prices: Prices) -> ClaudeRowsCost:
+    """``claude_rows_usd``, also for rows whose cache counts were not reported, which it counts and prices high."""
+    total, unreported = 0.0, 0
+    for row in rows:
+        if row.cache_read_input_tokens is None or row.cache_creation_input_tokens is None:
+            unreported += 1
+            # Not reported is not zero: every input token priced as written, the highest input rate.
+            row = ClaudeRow(
+                row.model, row.input_tokens, row.output_tokens, 0, row.input_tokens, row.web_search_requests
+            )
+        total += claude_rows_usd([row], prices)
+    return ClaudeRowsCost(usd=total, unreported=unreported)
 
 
 def claude_rows_usd(rows: Iterable[ClaudeRow], prices: Prices) -> float:
@@ -186,11 +218,13 @@ def claude_rows_usd(rows: Iterable[ClaudeRow], prices: Prices) -> float:
         MissingPriceError: A model, a write price, a search price or a size the file does not price.
         ImpossibleUsageError: Cache reads and writes above the row's input.
     """
-    from agentic_librarian.evals.config import MissingPriceError, _tokens_usd
+    from agentic_librarian.evals.config import ImpossibleUsageError, MissingPriceError, _tokens_usd
 
     total = 0.0
     for row in rows:
         price = prices.price_of(row.model)
+        if row.cache_read_input_tokens is None or row.cache_creation_input_tokens is None:
+            raise ImpossibleUsageError(f"a {row.model} row reports no cache counts: price it with claude_rows_cost")
         total += _tokens_usd(
             row.input_tokens,
             row.output_tokens,

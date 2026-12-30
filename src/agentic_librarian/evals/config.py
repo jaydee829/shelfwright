@@ -28,6 +28,7 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from agentic_librarian.core import claude_models as claude_model_rule
 from agentic_librarian.core.search_log import is_rerouted
 from agentic_librarian.evals.cases import Case, Step
 from agentic_librarian.evals.constants import AMBIENT_SETTINGS
@@ -337,14 +338,12 @@ def apply_config(config: EvalConfig) -> None:
 # --- the Claude route (GH #190) -----------------------------------------------------------------
 # Named here, not imported: this module may not import the agents package. Tests tie each to agents/claude_chat.py.
 CLAUDE_PROVIDER_SETTING = "CHAT_PROVIDER"
-CLAUDE_EXPLORER_SETTING = "CLAUDE_EXPLORER_MODEL"
-CLAUDE_DEFAULT_SETTING = "CLAUDE_DEFAULT_MODEL"
+CLAUDE_EXPLORER_SETTING = claude_model_rule.EXPLORER_MODEL_SETTING
+CLAUDE_DEFAULT_SETTING = claude_model_rule.DEFAULT_MODEL_SETTING
 CLAUDE_THINKING_SETTING = "CLAUDE_THINKING"
 CLAUDE_CACHE_SETTING = "CLAUDE_PROMPT_CACHE"
-CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5"
-CLAUDE_ACCEPTED_MODELS = frozenset(
-    {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5"}
-)
+CLAUDE_DEFAULT_MODEL = claude_model_rule.DEFAULT_MODEL
+CLAUDE_ACCEPTED_MODELS = claude_model_rule.ACCEPTED_MODELS
 # The models the route tells not to think unless CLAUDE_THINKING is on (claude_chat.accepts_disabled_thinking).
 CLAUDE_STOPPABLE_MODELS = frozenset({"claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5"})
 # The most searches one Explorer call may run (claude_helper.ClaudeHelper.max_searches): the estimate prices them all.
@@ -360,26 +359,24 @@ def claude_route(config: EvalConfig) -> bool:
     return config.settings.get(CLAUDE_PROVIDER_SETTING, "").strip().lower() == "claude"
 
 
-def claude_models(config: EvalConfig) -> dict[str, str]:
-    """The Claude model each role of the run calls, as the route will choose them (``claude_chat.models``).
+def run_environment(config: EvalConfig) -> dict[str, str]:
+    """The environment the run's turns will read: this process's, with what ``apply_config`` writes over it."""
+    return {**os.environ, **{MODEL_SETTINGS[agent]: config.models[agent] for agent in AGENTS}, **config.settings}
 
-    The Librarian, Analyst and Critic are ``models`` (the runner sets their settings from it); the Explorer is
-    ``CLAUDE_EXPLORER_MODEL``, else ``CLAUDE_DEFAULT_MODEL``, else Haiku 5.5. ``models.explorer`` stays the grounded
-    scouts' Gemini model, which ``GROUNDING_MODEL`` gives them.
+
+def claude_models(config: EvalConfig) -> dict[str, str]:
+    """The Claude model each role of the run will call: ``core.claude_models.resolve``, the route's own rule, over the
+    environment the run will have (``run_environment``), so the estimate prices exactly what the run calls.
+
+    ``models.explorer`` is not the Claude Explorer's: it stays the grounded scouts' Gemini model (``GROUNDING_MODEL``).
 
     Raises:
         EvalInputError: Naming each role whose model the route does not run.
     """
-    default = config.settings.get(CLAUDE_DEFAULT_SETTING) or CLAUDE_DEFAULT_MODEL
-    chosen = {role: config.models[role] for role in ("librarian", "analyst", "critic")}
-    chosen["explorer"] = config.settings.get(CLAUDE_EXPLORER_SETTING) or default
-    wrong = sorted(f"{role} ({model})" for role, model in chosen.items() if model not in CLAUDE_ACCEPTED_MODELS)
-    if wrong:
-        raise EvalInputError(
-            f"the Claude route does not run these models: {', '.join(wrong)};"
-            f" it runs {', '.join(sorted(CLAUDE_ACCEPTED_MODELS))}"
-        )
-    return chosen
+    try:
+        return claude_model_rule.resolve(run_environment(config))
+    except ValueError as error:
+        raise EvalInputError(str(error)) from None
 
 
 # --- prices -----------------------------------------------------------------------------------

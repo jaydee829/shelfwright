@@ -85,7 +85,7 @@ from agentic_librarian.evals.snapshot import (
 from agentic_librarian.evals.tracing import configure_tracing
 from agentic_librarian.evals.usage_check import (
     TOLERANCE,
-    claude_rows_usd,
+    claude_rows_cost,
     compare_usage,
     read_claude_rows,
     read_usage,
@@ -1174,7 +1174,11 @@ def _claude_rows_cost(manager: DatabaseManager, config: EvalConfig, prices: Pric
         return None
     try:
         with manager.get_session() as session:
-            return claude_rows_usd(read_claude_rows(session), prices)
+            cost = claude_rows_cost(read_claude_rows(session), prices)
+        if cost.unreported:
+            logger.warning("%d Claude usage rows report no cache counts; priced as written", cost.unreported)
+            terminal.claude_rows_unreported(cost.unreported)
+        return cost.usd
     except Exception as error:  # noqa: BLE001 - the charge goes on, at the estimate
         logger.warning("could not price the Claude usage rows; charging the estimate", exc_info=True)
         terminal.claude_rows_unpriced(estimate, error)

@@ -10971,8 +10971,10 @@ turn-id column (for #192's daily cap).
   Haiku 5.5 $0.10 in / $0.125 5-minute write / $0.01 read / $0.50 out (above 100,000 input tokens $0.50 / $0.625 /
   $0.05 / $2.50); Sonnet 5.5 $2 / $2.50 / $0.10 / $10; Opus 5.5 $4 / $5 / $0.20 / $20; Opus 5 $5 / $6.25 / $0.50 /
   $25; Sonnet 5 $2 / $2.50 / $0.20 / $10; web search $10 per 1,000 searches, counted exactly. The 1-hour cache write is
-  not priced: the route never asks for it. The page names no long-context rate for these models above 200,000 input
-  tokens: such a call is refused in the cost (`max_priced_input_tokens`), never guessed.
+  not priced: the route never asks for it. Long context: the page's long-context section says Claude 4.6 and later
+  models except Haiku 5.5 bill the full 1M window at standard rates, so the four others have one rate at any size;
+  Haiku 5.5's long rate applies above 100,000 input tokens, every input token counted. (`max_priced_input_tokens`
+  stays as a mechanism for a page that names a limit without a rate; no row uses it.)
 - **The arithmetic** (`config._tokens_usd`, one function for the records and the usage rows): `input_tokens` is every
   input token, so (input - reads - writes) x input rate + reads x cached rate + writes x 5-minute write rate + output
   (thinking included) x output rate, plus searches x the model's own search price (no Google floor). Reads plus writes
@@ -10988,6 +10990,15 @@ turn-id column (for #192's daily cap).
   (`CLAUDE_EXPLORER_MODEL`, else `CLAUDE_DEFAULT_MODEL`, else Haiku 5.5), each refused by name when unpriced or not
   accepted, and the Explorer's searches (three, the helper's limit). Leaning high: every input token at the higher of
   the input and write rates with caching on, no read discount, and output x 4 on a model that may think (an assumption).
+- **One rule for the models** (review of #431): `core/claude_models.resolve`, standard library only, is what the
+  route reads when a turn opens and what the estimate reads over the environment the run will have
+  (`evals.config.run_environment`: this process's, with the configuration written over it). So the Explorer model the
+  estimate prices is the one the run calls, the silent default included, and every model is checked as priced
+  against whatever prices file is given (`--prices`).
+- **NULL is not zero**: a Claude row with a NULL cache count is priced as if every input token were written (the
+  highest input rate) and counted; the charge says so on the terminal.
+- **A report line**: `cache_write_tokens_per_model_call`, so a head that changes silently (an instruction that grows
+  with the catalog) shows as writes on every call.
 - **`evals/configs/claude.toml`**: series-order.toml's settings with `CHAT_PROVIDER = "claude"`, Haiku 5.5 named for
   every agent and as the default, thinking off, caching on, cap $1 (a smoke turn's). The config loader refuses a
   Claude configuration with `CHAT_IDEAS`, `CHAT_INTERACTIONS_API` or a model the route does not run.
