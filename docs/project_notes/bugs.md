@@ -12,6 +12,40 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - The Librarian invented a format when a reader started a book without naming one (GH #429)
+- **Issue**: "I'll start with the first one" about a book just suggested, no format named: the Librarian called
+  `update_reading_status` (reading) with `format="ebook"` in 6 of 6 repeats of the comparison `critic-1` (#347), on
+  the live Librarian and on the new cycle. The book went under Reading now as an ebook, and an ebook edition was
+  created and queued for its details (GH #304). The eval case `dislikes-no-romance-holds-and-no-save` (step 3) was
+  right to fail it; it was first read as the case's fault.
+- **Root Cause**: the tool trusted any format the model passed. Its docstring and `librarian.md` both say to pass a
+  format only when the reader said it and that the tool asks otherwise; the model supplies one to get the call through.
+- **Solution**: the tool may set a passed format aside at most once per book per server instance, and only when the reader's message says
+  nothing about a format. In a chat turn, with `format` passed: (A) the message the reader just sent holds any format
+  word (`pitches/format_match.mentions_format`: the catalog's spellings, plurals, "listen" and its forms, Kindle, Kobo,
+  Nook, Audible, Libby, "print", "physical", "hard copy"; a word inside the book's own title does not count) - the
+  model's format stands, as before; (B) the tool already told the model to ask about this book in an earlier turn of
+  this conversation (`toread/format_asks`) - the format is taken, whatever the answer's wording or language; (C)
+  otherwise the entry's format only when it equals the one passed, else nothing is written and `SET_ASIDE_FORMAT_REPLY`
+  asks for an open question, not a guess to confirm (an older format on the entry never beats the model's: the
+  recheck found "restart it as an audiobook this time" then "yes please" written as the entry's ebook). A call with no format keeps `ASK_FORMAT_REPLY`. Outside a turn (CLI, scripts) the passed format is
+  taken as before (`turn_context.in_turn`).
+  First version (PR #430, first commit) parsed WHICH format the reader named and fell back to the entry's otherwise;
+  the review found it wrote ebook for "not on Kindle this time, I'll listen" (entry at ebook, model passing audiobook)
+  where main wrote audiobook, and looped on "audiobooks", "yes", "Hörbuch". The tool does not out-read the model; it only
+  refuses a format when the reader said nothing about one, and asks once.
+- **Residuals**: after one ask, the next turn takes the model's format whatever the reader wrote ("thanks!", or a
+  turn that failed and was retried, so the reader never saw the question), which is main's behaviour. A stray format
+  word ("Listen, ...", "physical", another book's title) lets the model's format through, invented or not, as on main.
+  The memory of asks is in the process (ids and a time only, 6 h, 10,000 entries): another instance or a restart may
+  ask a second time, never write wrong data. The same book reaching the tool under another work id is asked again.
+  The lock on the memory has no test.
+- **Prevention**: a tool argument that records something about the reader is checked against the reader's own words,
+  in code, where an instruction alone did not hold (GH #282, #392, #429) - but a check that PARSES the reader's words
+  must only ever add a question, bounded, never pick a value: a word list cannot read negations, comparisons or other
+  languages, and a guard with no way past it loops. Not done here: status `read` and `add_book_to_history` still log
+  the format passed (and `add_book_to_history` defaults to "ebook"), with the same harm possible.
+
 ### 2026-12-30 - The Analyst's own refusal, which nobody gave, was applied to the search (GH #433)
 - **Issue**: the look `f712a042` (made-up readers, `CHAT_IDEAS` + `CHAT_CYCLE_CRITIC`): "Surprise me: three books I'd
   never have picked up myself". One `find_books` call, no `avoid` from the Librarian; the Analyst wrote "Psychometric
