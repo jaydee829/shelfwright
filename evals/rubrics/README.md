@@ -89,7 +89,8 @@ views are never served from the run-time evidence span, since only the trace id 
 **Where the owner reads it: local reading pages** (GH #418). MLflow 3.18.1's review pane shows neither the mark nor what
 a book was found for, and the trace tags are reachable only through "View full trace", in a pop-up card that does not
 scroll, beside the judge's verdict. So for this question `label` also writes one static HTML page per queued case and an
-index, under `~/.shelfwright-eval/label-pages/<queue name>/`, and prints the index's path. A page is built from the
+index, under `~/.shelfwright-eval/label-pages/<queue name>-<queue id>/` (the id because a queue's name repeats across
+experiments), and prints the index's path. A page is built from the
 judge's input itself, never from the stored tags: the owner's question, the case and its ★ book, then every step (the
 reader's message, the Librarian's reply, each book's block: what it was found for, reason, stored genres, tropes and
 style), the ★ book highlighted with its description directly under it and the other descriptions folded. It holds
@@ -99,6 +100,12 @@ pane through the page's link; before answering, do not open "View full trace", "
 the judge's verdict); label on a desktop browser (the review pane does not fit a phone). For a queue already made:
 `librarian-eval label <run ids> --pages-only` rewrites the pages of every queue of the runs' experiment that asks this
 question, and writes nothing to MLflow. The pages are never written inside a git repository.
+
+Both commands write the pages of every trace in the queue, not only those a call added, in order of trace id: never in
+the order the sample was chosen, which rotates over the judge's verdicts (yes, no, cannot tell), so a page's number
+says nothing of the judge's answer. A trace added later can renumber the pages. When a queued trace cannot get a view
+from the runs named (its run was left out), the command refuses, names the runs to add, and writes or removes no page
+of that queue.
 
 The view is also still written as trace tags in reading order (`eval.review.books_fit_idea`, then `.02`, `.03` ...): a
 head, one part per step, one per book's description, a part longer than MLflow serves back of a tag split into more
@@ -118,8 +125,16 @@ reading route.
   show that the judge leans against one side.
 - The owner answers in MLflow's review page, whose "View full trace", "Assess" and Traces list show the judge's
   verdicts: read the case's page and answer before opening any of them (`label` prints this for the question).
-- The pages' order is the order MLflow lists the queue's items in; the review pane may show them in another order, and
-  each page's link opens its own item.
+- The pages are in trace-id order; the review pane may list the items in another order, and each page's link opens its
+  own item (the page also shows the trace id).
+- A page shows the case id, which the judge was not shown and which can hint at what the case is about (so did every
+  earlier view of the evidence).
+- If writing the pages fails after `label` made or added to the queues, `label` stops there with the queues made: run
+  `librarian-eval label <all the queue's run ids> --pages-only` to write the pages.
+- `--pages-only` shows the question as the code words it now (`labels.OWNER_QUESTIONS`), not the text stored in MLflow's
+  label schema; they differ only if the wording changed after the queue was made.
+- A user name or password in the tracking URI is left out of the pages' links.
+- The same case can appear twice in a queue, once per side of a comparison (two traces, two pages).
 - Rewriting a view deletes the higher-numbered tags an earlier, longer view left on a queued trace.
 
 A rubric that needs `reader_profile` is not applied to a hold-out case: the case ran

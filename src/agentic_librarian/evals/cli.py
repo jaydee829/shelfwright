@@ -613,43 +613,6 @@ def _install_view(experiment_id: str) -> None:
         )
 
 
-def _write_label_pages(
-    queue_name: str,
-    queue_id: str,
-    experiment_id: str,
-    rubric_name: str,
-    trace_ids: Any,
-    book_views: Any,
-    tracking_uri: str,
-) -> tuple[Any, int, int]:
-    """Write a book-by-book queue's reading pages; returns the index's path, the pages written and the traces left out.
-
-    A trace with no view built (not of the runs given, or one the view rules give none) gets no page and is counted.
-    """
-    from agentic_librarian.evals import label_pages, labels
-
-    views = [book_views[(t, rubric_name)] for t in trace_ids if (t, rubric_name) in book_views]
-    links = {v.trace_id: label_pages.answer_link(tracking_uri, experiment_id, queue_id, v.trace_id) for v in views}
-    index = label_pages.write_pages(
-        label_pages.queue_folder(queue_name),
-        views,
-        labels.owner_question(rubric_name),
-        queue_name=queue_name,
-        links=links,
-    )
-    return index, len(views), len(list(trace_ids)) - len(views)
-
-
-def _print_pages(index: Any, written: int, missing: int) -> None:
-    print(PAGES_WHERE)
-    print(f"    Reading pages ({_plural(written, 'case')}): {index}")
-    if missing:
-        print(
-            f"    {_plural(missing, 'queued trace')} got no page: not a trace of the runs given, or no view is built"
-            " for it (a real reader's case when real_readers is none)."
-        )
-
-
 def _paged(call: Any, *args: Any, **kwargs: Any) -> list[Any]:
     found: list[Any] = []
     token = None
@@ -661,10 +624,84 @@ def _paged(call: Any, *args: Any, **kwargs: Any) -> list[Any]:
             return found
 
 
+def _runs_of(trace_ids: Any) -> list[str]:
+    """The runs the traces were logged in, as their metadata names them (run ids only, never trace content)."""
+    import mlflow
+    from mlflow.tracing.constant import TraceMetadataKey
+
+    runs = set()
+    for trace_id in trace_ids:
+        trace = mlflow.get_trace(trace_id)
+        run = trace.info.request_metadata.get(TraceMetadataKey.SOURCE_RUN) if trace is not None else None
+        runs.add(run or "a run not recorded on the trace")
+    return sorted(runs)
+
+
+def _queue_pages(
+    queue_name: str,
+    queue_id: str,
+    experiment_id: str,
+    rubric_name: str,
+    args: argparse.Namespace,
+    rubrics: Any,
+    real_readers: str,
+    tracking_uri: str,
+) -> tuple[Any, int]:
+    """Write the reading pages of every trace in a book-by-book queue; returns the index's path and the page count.
+
+    The pages are built from the queue's own items, whatever this call added, in ``label_pages.page_order`` (by trace
+    id: never the sample's order, which rotates over the judge's verdicts). A queued trace no view can be built for
+    from the runs given would lose its page, so the queue is refused, before any page of it is written, naming the
+    runs to add.
+    """
+    from mlflow.genai.review_queues import list_review_queue_items
+
+    from agentic_librarian.evals import label_pages, labels
+
+    items = label_pages.page_order(item.item_id for item in _paged(list_review_queue_items, queue_id))
+    book_views = labels.build_book_views(
+        args.run_ids,
+        {rubric_name: rubrics[rubric_name]},
+        real_readers=real_readers,
+        personas_dir=args.personas_dir,
+        only={rubric_name: set(items)},
+        allow_changed_personas=args.allow_changed_personas,
+    )
+    missing = [t for t in items if (t, rubric_name) not in book_views]
+    if missing:
+        others = [run for run in _runs_of(missing) if run not in args.run_ids]
+        where = (
+            f"name the run(s) they came from too: {', '.join(others)}"
+            if others
+            else "no review view can be built for them from these runs (a real reader's case under real_readers"
+            ' = "none")'
+        )
+        raise EvalInputError(
+            f"review queue {queue_name}: {_plural(len(missing), 'queued trace')} would get no reading page; {where}."
+            " No page of this queue was written or removed. Then run: librarian-eval label <all its run ids>"
+            " --pages-only"
+        )
+    views = [book_views[(t, rubric_name)] for t in items]
+    links = {v.trace_id: label_pages.answer_link(tracking_uri, experiment_id, queue_id, v.trace_id) for v in views}
+    index = label_pages.write_pages(
+        label_pages.queue_folder(queue_name, queue_id),
+        views,
+        labels.owner_question(rubric_name),
+        queue_name=queue_name,
+        links=links,
+    )
+    return index, len(views)
+
+
+def _print_pages(index: Any, written: int) -> None:
+    print(PAGES_WHERE)
+    print(f"    Reading pages ({_plural(written, 'case')}): {index}")
+
+
 def _pages_only(args: argparse.Namespace, rubrics: Any, real_readers: str, tracking_uri: str) -> int:
     """(Re)write the reading pages of the existing queues asked book by book; reads MLflow only, writes local files."""
     from mlflow.genai.label_schemas import list_label_schemas
-    from mlflow.genai.review_queues import list_review_queue_items, list_review_queues
+    from mlflow.genai.review_queues import list_review_queues
 
     from agentic_librarian.evals import labels
     from agentic_librarian.evals.rubrics import BOOK_BY_BOOK
@@ -679,27 +716,15 @@ def _pages_only(args: argparse.Namespace, rubrics: Any, real_readers: str, track
             continue
         rubric_name = asked[0].removeprefix(FEEDBACK_PREFIX)
         if rubric_name in BOOK_BY_BOOK and rubric_name in rubrics:
-            items = [item.item_id for item in _paged(list_review_queue_items, str(queue.queue_id))]
-            wanted.append((queue, rubric_name, items))
+            wanted.append((queue, rubric_name))
     if not wanted:
         print("No review queue of the runs' experiment asks a question asked book by book: no pages written.")
         return 0
-    only: dict[str, set[str]] = {}
-    for _, rubric_name, items in wanted:
-        only.setdefault(rubric_name, set()).update(items)
-    book_views = labels.build_book_views(
-        args.run_ids,
-        rubrics,
-        real_readers=real_readers,
-        personas_dir=args.personas_dir,
-        only=only,
-        allow_changed_personas=args.allow_changed_personas,
-    )
-    for queue, rubric_name, items in wanted:
-        print(f"  {queue.name} (judge.{rubric_name}, {_plural(len(items), 'trace')}):")
+    for queue, rubric_name in wanted:
+        print(f"  {queue.name} (judge.{rubric_name}):")
         _print_pages(
-            *_write_label_pages(
-                queue.name, str(queue.queue_id), experiment_id, rubric_name, items, book_views, tracking_uri
+            *_queue_pages(
+                queue.name, str(queue.queue_id), experiment_id, rubric_name, args, rubrics, real_readers, tracking_uri
             )
         )
     print("Nothing was written to MLflow: no queue, label or tag was changed.")
@@ -805,13 +830,14 @@ def cmd_label(args: argparse.Namespace) -> int:
         rubric_name = queue.question.removeprefix("judge.")
         if rubric_name in BOOK_BY_BOOK:
             _print_pages(
-                *_write_label_pages(
+                *_queue_pages(
                     queue.name,
                     queue.queue_id,
                     queue.experiment_id,
                     rubric_name,
-                    queue.trace_ids,
-                    views.book_views,
+                    args,
+                    rubrics,
+                    real_readers,
                     tracking_uri,
                 )
             )

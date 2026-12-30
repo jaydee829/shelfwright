@@ -11067,7 +11067,8 @@ turn-id column (for #192's daily cap).
   `prepare_judge_call`), never from tags. Now a part longer than 4,095 characters is split into more tags (never cut,
   never refused), `review.conversation_tag_limit` is the served 4,096 (which also shortens the cut of `eval.conversation`
   and of the other questions' single-tag views to what MLflow serves), and `label` writes local reading pages per case
-  under `~/.shelfwright-eval/label-pages/<queue>/`, built from the judge's input, with a link to each trace's item in the
+  under `~/.shelfwright-eval/label-pages/<queue name>-<queue id>/`, in trace-id order (never the sample's order, which
+  rotates over the verdicts), built from the judge's input, with a link to each trace's item in the
   review queue; `label --pages-only` rewrites them for queues already made, writing nothing to MLflow. The owner reads the
   page and answers in the review pane.
 - **`pick_count`**: held exactly when the reader's message names the number beside a word for books ("five books",

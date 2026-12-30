@@ -16,9 +16,10 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from html import escape
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 from agentic_librarian.evals import review
 from agentic_librarian.evals.constants import REPO_ROOT
@@ -108,10 +109,24 @@ def answer_link(tracking_uri: str, experiment_id: str, queue_id: str, trace_id: 
     """The trace's item in the review queue in the MLflow UI, or None when the tracking URI is not an HTTP server.
 
     ``review.queue_link`` with ``&selectedItemId=<trace>``, the route MLflow 3.18.1's review queue page uses for the
-    item it shows.
+    item it shows. A user name and password in the tracking URI are left out: the page is a file on disk.
     """
+    parts = urlsplit(tracking_uri)
+    if parts.username is not None or parts.password is not None:
+        host = parts.hostname or ""
+        host = f"[{host}]" if ":" in host else host
+        tracking_uri = urlunsplit(parts._replace(netloc=host + (f":{parts.port}" if parts.port else "")))
     queue = review.queue_link(tracking_uri, experiment_id, queue_id)
     return None if queue is None else f"{queue}&selectedItemId={trace_id}"
+
+
+def page_order(trace_ids: Iterable[str]) -> list[str]:
+    """The order of a queue's pages: by trace id, each once.
+
+    A function of the trace ids alone, which are random: never the order the sample was chosen in, which rotates
+    over the judge's verdicts (``labels.choose_sample``), so a page's number says nothing of the judge's answer.
+    """
+    return sorted(set(trace_ids))
 
 
 def _text(text: str | None, empty: str) -> str:
@@ -274,7 +289,7 @@ def case_page(
     head = [
         nav,
         f"<h1>{escape(owner_name(view.rubric))}: case {number} of {total}</h1>",
-        f'<p class="sub">Review queue {escape(queue_name)}</p>',
+        f'<p class="sub">Review queue {escape(queue_name)} &middot; trace {escape(view.trace_id)}</p>',
         f'<section class="box question"><h2>The question</h2><p>{escape(question)}</p>'
         f'<p class="warn">{escape(_WHERE_DESCRIBED)}</p></section>',
         f'<section class="box"><p><b>Case:</b> {escape(_one_line(data.case_id))}</p>'
@@ -315,7 +330,7 @@ def index_page(views: Sequence[BookView], question: str, *, queue_name: str, lin
         star = f" &middot; book {escape(view.star)} {STAR}" if view.star else ""
         items.append(
             f'<li><a href="{case_file(number)}">Case {number}: {escape(_one_line(view.data.case_id))}</a>'
-            f"{star}{answer_html}</li>"
+            f'{star} &middot; <span class="trace">{escape(view.trace_id)}</span>{answer_html}</li>'
         )
     body = "\n".join(
         [
@@ -331,9 +346,13 @@ def index_page(views: Sequence[BookView], question: str, *, queue_name: str, lin
     return _document(f"{owner_name(rubric) if rubric else 'Review queue'}: cases to label", body)
 
 
-def queue_folder(queue_name: str, root: Path | None = None) -> Path:
-    """Where a queue's pages go: ``<root>/<queue name>``, the name made safe for a folder."""
-    return (PAGES_DIR if root is None else root) / (_UNSAFE.sub("-", queue_name).strip(".-") or "queue")
+def queue_folder(queue_name: str, queue_id: str, root: Path | None = None) -> Path:
+    """Where a queue's pages go: ``<root>/<queue name>-<queue id>``, made safe for a folder.
+
+    The id is in it because a queue's name repeats across experiments (each has its own ``label-<date>-...``).
+    """
+    name = _UNSAFE.sub("-", f"{queue_name}-{queue_id}").strip(".-")
+    return (PAGES_DIR if root is None else root) / (name or "queue")
 
 
 def _refuse_inside_a_repository(folder: Path) -> None:
