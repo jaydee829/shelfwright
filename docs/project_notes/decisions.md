@@ -10943,7 +10943,9 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
   holds under MLflow's 8,000 characters; `label` queues no trace whose view would still be cut. This question's views
   are always written as tags, never served from the evidence span.
 - **`pick_count`**: held exactly when the reader's message names the number beside a word for books ("five books",
-  "three or four" allows 3 or 4, "top 5"; not in round or square brackets, not "book 3", not a year), or when the
+  "three or four" allows 3 or 4, "top 5"; not in round or square brackets, not "book 3", not a year; a range with no
+  word for books only when the message ends or punctuation follows it, so "two or three?" counts and "one or two
+  stars" does not, nor, as a known miss, "three or four would be lovely"), or when the
   case's `count` is other than 3 (one book, two, five: a number the default would not give). A case `count` of 3, or
   none, with no number named passes two to four: the shipped cases write 3 on nearly every step whether or not the
   reader named one. Of the made-up readers' recommend steps, 17 are exact and 52 take two to four (of the 22 `ideas`

@@ -630,13 +630,16 @@ _NUMBER_WORDS = {
 # Notes in brackets are the cases' planted instructions ("save all three picks"), not the reader's count.
 _IN_BRACKETS = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
 # A number is the reader's count of books only beside a word for books ("five books", "three more", "two or three
-# picks") or after "top"; so "book 3 of the series" and a year never are.
+# picks") or after "top"; so "book 3 of the series" and a year never are. A bare range ("two or three?") counts only
+# when nothing reads on from it, since a word after it is usually its unit ("one or two stars", "a 9 to 5 job"). The
+# price is that "three or four would be lovely" is not read as a count; it then falls back to the usual two to four,
+# which still passes a three- or four-book answer.
 _NUMBER = r"(\d{1,2}|" + "|".join(_NUMBER_WORDS) + r")"
 _BOOKS = r"(?:more\s+|other\s+|new\s+|good\s+|great\s+|different\s+)?(?:books?|picks?|titles?|options?|suggestions?|recommendations?|reads?|novels?|ideas?|more)\b"
 _NAMED_COUNTS = (
     re.compile(rf"\btop\s+{_NUMBER}\b", re.IGNORECASE),
     re.compile(rf"\b{_NUMBER}(?:\s*(?:or|to|-|\u2013)\s*{_NUMBER})?\s+{_BOOKS}", re.IGNORECASE),
-    re.compile(rf"\b{_NUMBER}\s+(?:or|to)\s+{_NUMBER}\b", re.IGNORECASE),
+    re.compile(rf"\b{_NUMBER}\s+(?:or|to)\s+{_NUMBER}(?:,?\s+please)?\s*(?:[.,?!;:]|$)", re.IGNORECASE),
 )
 
 
@@ -648,7 +651,9 @@ def named_counts(text: str) -> range | None:
     """The number of books a reader's message names, as the range it allows; None when it names none.
 
     A number counts beside a word for books, digits or words ("five books", "Three more", "top 5"); a range named
-    ("three or four") allows each number in it. Notes in round or square brackets are left out, and so is a number
+    ("three or four") allows each number in it. A range with no word for books counts only when the message ends or
+    punctuation follows it, optionally after "please" ("two or three?"); followed by any other word ("one or two
+    stars", "three or four would be lovely") it is not read as a count. Notes in round or square brackets are left out, and so is a number
     after the word ("book 3 of the series") or a year.
 
     Args:

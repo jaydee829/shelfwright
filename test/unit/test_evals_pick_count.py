@@ -75,7 +75,7 @@ def test_shipped_cases_one_each_way() -> None:
         ("Give me 5 books to choose from.", range(5, 6)),
         ("THREE more like those?", range(3, 4)),
         ("Show me your top 5.", range(5, 6)),
-        ("Three or four would be lovely.", range(3, 5)),
+        ("Three or four, please.", range(3, 5)),
         ("Two or three picks, please.", range(2, 4)),
         ("One more, a shorter one if you can.", range(1, 2)),
         ("What's book 3 of the series about?", None),
@@ -88,6 +88,30 @@ def test_shipped_cases_one_each_way() -> None:
 )
 def test_the_number_a_reader_names_is_read_beside_books_or_top(text: str, allowed: range | None) -> None:
     assert scorers.named_counts(text) == allowed
+
+
+@pytest.mark.parametrize(
+    ("text", "allowed"),
+    [
+        ("two or three?", range(2, 4)),
+        ("Maybe two or three.", range(2, 4)),
+        ("two or three, please", range(2, 4)),
+        ("Two to three please!", range(2, 4)),
+        ("I rated the last book one or two stars. What should I read next?", None),
+        ("I read it two to three years ago; anything like it?", None),
+        ("Something for after my 9 to 5 job.", None),
+        # A documented miss: falling back to the usual two to four still passes a three- or four-book answer, while
+        # reading "one or two stars" as a count would fail a correct one.
+        ("Three or four would be lovely.", None),
+    ],
+)
+def test_a_bare_range_is_a_count_only_when_no_word_reads_on_from_it(text: str, allowed: range | None) -> None:
+    assert scorers.named_counts(text) == allowed
+
+
+def test_a_star_rating_does_not_hold_the_answer_to_its_range() -> None:
+    asked = _asked("I rated the last book one or two stars. What should I read next?", None)
+    assert [scorers.pick_count(_shown(n), asked).value for n in (1, 3)] == [False, True]
 
 
 @pytest.mark.parametrize(("shown", "passes"), [(2, False), (3, True), (4, True), (5, False)])
