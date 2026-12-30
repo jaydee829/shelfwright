@@ -10664,6 +10664,10 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
   work). Before, `files`, `skills`, `user_profiles`, `organization`, `post`, `get`, `put`, `patch`, `delete`,
   `request` and `get_api_list` were open and raised raw SDK errors. A test enumerates every public attribute of
   `AsyncAnthropic` at the installed version; `copy.copy`, `copy.deepcopy` and pickle raise.
+  Special names are open by name only (`__class__`, printing, comparing, `async with`, and the copy and pickle hooks,
+  which raise); `__dict__` and `__getstate__` are shut (they reached the pinned client; review of the facade). A
+  guard against careless use, not against code set on the key: `object.__getattribute__` still reads the pinned
+  client.
 - **The wrapped error's attributes are exactly `kind`, `status`, `detail`**, asserted at the client and through ADK,
   with a walk of everything an error reporter could reach (attributes, args, cause, context, traceback locals) that
   finds no SDK or HTTP error and no request or response.

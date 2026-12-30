@@ -264,7 +264,19 @@ def test_what_adk_reads_is_open_and_holds_no_key(wire: cw.ClaudeWire) -> None:
     assert not {name.lower() for name in headers} & {"authorization", "x-api-key"}
     assert client._custom_headers == {}
     assert isinstance(client, anthropic.AsyncAnthropic) and bool(client)  # ADK's `if self.client:` must hold
-    assert cw.FAKE_KEY not in repr(client) + str(vars(client)) + str(headers)
+    assert cw.FAKE_KEY not in repr(client) + str(client) + str(headers)
+    asyncio.run(client.close())
+
+
+@pytest.mark.parametrize("name", ["__dict__", "__getstate__", "__weakref__", "__init__", "__getattribute__"])
+def test_no_special_name_hands_out_the_client_behind_the_facade(wire: cw.ClaudeWire, name: str) -> None:
+    """`__dict__` would give the pinned client, and its `api_key` the key (the review of the facade)."""
+    client = _pinned(wire)
+
+    with pytest.raises(TypeError, match="shut"):
+        getattr(client, name)
+    with pytest.raises(TypeError):
+        vars(client)
     asyncio.run(client.close())
 
 
