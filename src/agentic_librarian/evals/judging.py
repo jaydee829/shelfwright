@@ -12,7 +12,9 @@ judge's reason as the rationale (cut to ``RATIONALE_MAX_CHARS``), the source
 ``LLM_JUDGE`` / ``claude:<model>``, and metadata ``rubric_version``, ``rubric_sha256``,
 ``judge_model``, ``prompt_format`` (``rubrics.PROMPT_FORMAT_VERSION``), ``steps`` (the judged
 step numbers), ``judged_at`` (UTC, ISO 8601) and, when the persona files changed since the run
-and the operator allowed it, ``personas_changed``. A pair whose judge call kept failing (an
+and the operator allowed it, ``personas_changed``. A rubric asked book by book (``found_for``) is still
+one call per case; its verdict also carries ``books``, each book id asked about with its own verdict
+(``2.1=yes;2.2=no;3.1=cannot_tell``), which the report counts book by book (``verdicts.book_verdicts``). A pair whose judge call kept failing (an
 attempt past ``call_timeout_seconds`` is cancelled and is a failed attempt), or whose answer
 held no readable verdict, after ``max_attempts`` gets a feedback with an ``error`` (the
 exception's type and a fixed message, with the SDK's status word, or ``timeout``, when there is
@@ -106,6 +108,7 @@ from agentic_librarian.evals.rubrics import (
     Rubric,
     UnreadableVerdict,
     Verdict,
+    asked_books,
     build_prompt,
     judge_input,
     parse_verdict,
@@ -541,9 +544,13 @@ class RubricCounts:
         refused: Real readers' cases not sent (``real_readers = "none"``).
         not_applicable: Cases with no step the rubric applies to, and, for a rubric that needs
             the reader's profile, hold-out cases and cases whose profile is empty.
-        not_checkable: Cases whose applicable steps all errored or never ran (no call made).
+        not_checkable: Cases whose applicable steps all errored or never ran (no call made), and, for a rubric
+            asked book by book, cases none of whose books a search of their step handed over.
         empty_profile: Of ``not_applicable``, the cases whose reader's profile holds nothing
             to judge against (``rubrics.profile_is_empty``).
+        book_yes: For a rubric asked book by book, the books judged yes.
+        book_no: The books judged no.
+        book_cannot_tell: The books judged cannot tell.
     """
 
     judged: int = 0
@@ -556,6 +563,9 @@ class RubricCounts:
     not_applicable: int = 0
     not_checkable: int = 0
     empty_profile: int = 0
+    book_yes: int = 0
+    book_no: int = 0
+    book_cannot_tell: int = 0
 
     def line(self, name: str) -> str:
         """The rubric's counts on one line: counts only, safe to print (no reader is named)."""
@@ -568,6 +578,11 @@ class RubricCounts:
             f"{name}: judged {self.judged} (yes {self.yes}, no {self.no}, cannot tell {self.cannot_tell}),"
             f" errors {self.errors}, already judged {self.skipped}, refused as real reader {self.refused},"
             f" not applicable {self.not_applicable}{empty}, not checkable {self.not_checkable}"
+            + (
+                f"; books: yes {self.book_yes}, no {self.book_no}, cannot tell {self.book_cannot_tell}"
+                if self.book_yes or self.book_no or self.book_cannot_tell
+                else ""
+            )
         )
 
 
@@ -616,6 +631,8 @@ class _Job:
     prompt: str
     steps: tuple[int, ...]
     personas_changed: bool = False
+    # The book ids a rubric asked book by book answers for; None for any other rubric.
+    books: tuple[str, ...] | None = None
 
 
 @dataclass
@@ -724,7 +741,16 @@ def _plan_trace(
             continue
         changed = needs_profile and case.reader not in _REAL_READERS and run.personas_changed
         used_changed_persona |= changed
-        plan.jobs.append(_Job(trace.info.trace_id, rubric, prompt, tuple(step.number for step in data.judged), changed))
+        plan.jobs.append(
+            _Job(
+                trace.info.trace_id,
+                rubric,
+                prompt,
+                tuple(step.number for step in data.judged),
+                changed,
+                books=asked_books(data) if "found_for" in rubric.needs else None,
+            )
+        )
     return used_changed_persona
 
 
@@ -788,7 +814,7 @@ def cut_rationale(text: str) -> str:
     return text[: RATIONALE_MAX_CHARS - 1] + "…"
 
 
-def _metadata(job: _Job, model: str) -> dict[str, str]:
+def _metadata(job: _Job, model: str, verdict: Verdict | None = None) -> dict[str, str]:
     metadata = {
         "rubric_version": str(job.rubric.version),
         "rubric_sha256": job.rubric.sha256,
@@ -799,7 +825,17 @@ def _metadata(job: _Job, model: str) -> dict[str, str]:
     }
     if job.personas_changed:
         metadata["personas_changed"] = "true"
+    if verdict is not None and verdict.books is not None:
+        metadata["books"] = format_books(verdict.books)
     return metadata
+
+
+_BOOK_WORDS = {True: "yes", False: "no", None: "cannot_tell"}
+
+
+def format_books(books: Sequence[tuple[str, bool | None]]) -> str:
+    """Each book id with its verdict as the feedback's ``books`` metadata holds them: ``1.1=yes;1.2=cannot_tell``."""
+    return ";".join(f"{book}={_BOOK_WORDS[value]}" for book, value in books)
 
 
 def _write(job: _Job, model: str, verdict: Verdict | None, failure: BaseException | None) -> None:
@@ -815,7 +851,7 @@ def _write(job: _Job, model: str, verdict: Verdict | None, failure: BaseExceptio
             value=verdict.value,
             rationale=cut_rationale(verdict.reason),
             source=source,
-            metadata=_metadata(job, model),
+            metadata=_metadata(job, model, verdict),
         )
         return
     assert failure is not None
@@ -881,7 +917,7 @@ async def _judge(
                 failure = error
                 continue
             try:
-                verdict = parse_verdict(answer)
+                verdict = parse_verdict(answer, books=job.books)
             except UnreadableVerdict as error:
                 failure = error
                 continue
@@ -903,6 +939,10 @@ async def _judge(
                 tally.no += 1
             else:
                 tally.cannot_tell += 1
+            for _book, value in verdict.books or ():
+                tally.book_yes += value is True
+                tally.book_no += value is False
+                tally.book_cannot_tell += value is None
         progress.done += 1
         if on_progress is not None:
             on_progress(progress.done, len(jobs))

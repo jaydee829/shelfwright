@@ -509,7 +509,13 @@ _RECORDED = {
 
 def test_readers_left_with_fewer_books_read_worse_in_the_comparison() -> None:
     """The review of PR #362: with every later volume refused and nothing put in its place, the three open
-    requests fall from 24 books to 11 of 27, and `pick_count` reads "within noise"."""
+    requests fall from 24 books to 11 of 27, and the comparison must read that as worse.
+
+    Under the rule of PR #362's time (exactly 3), `pick_count` read "within noise": a case already one short failed it
+    either way, so only `wanted_count_share` saw readers left with fewer books. Under GH #418's rule (two to four pass
+    when the reader names no number; these cases set `count = 3`, the default, and their messages name none) the
+    unrefused side's two-book repeats pass and the refused side's one- and no-book repeats fail, so `pick_count` reads
+    "worse" too: both measures now see it."""
     from agentic_librarian.evals.compare import DIRECTIONS, _reading, paired_difference
 
     def values(name: str, refused: bool) -> dict[str, list[float]]:
@@ -527,7 +533,7 @@ def test_readers_left_with_fewer_books_read_worse_in_the_comparison() -> None:
     open_requests = [repeats for wanted, repeats in _RECORDED.values() if wanted == 3]
     assert sum(shown for repeats in open_requests for shown, _ in repeats) == 24
     assert sum(shown - later for repeats in open_requests for shown, later in repeats) == 11
-    assert reading("pick_count") == "within noise"
+    assert reading("pick_count") == "worse"
     assert reading("wanted_count_share") == "worse"
 
 

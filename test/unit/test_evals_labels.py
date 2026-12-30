@@ -1064,6 +1064,11 @@ def _rich_case(case_id: str = "rich", reader: str = "reader_a", *, holdout: bool
     )
 
 
+# No book of ``_rich_record`` came from a search of its step, so the question asked book by book of what each book was
+# found for (GH #418) makes no call there, and gets no view.
+NO_SEARCH_HERE = "books_fit_idea"
+
+
 def _rich_record(case_id: str = "rich", reader: str = "reader_a", marker: str = "") -> Any:
     from agentic_librarian.chat.thread_note import NOTE_FOOTER, NOTE_HEADER
     from agentic_librarian.evals.records import CaseRecord
@@ -1358,8 +1363,8 @@ def test_the_label_command_refreshes_the_views_of_runs_and_prints_counts_only(
     text = shown.out + shown.err + caplog.text
     assert code == 0
     assert set(_view_tags(t["secret_case_id"])) == {
-        f"eval.review.{name}" for name in _real_rubrics()
-    }  # every rubric applies to this case
+        f"eval.review.{name}" for name in _real_rubrics() if name != NO_SEARCH_HERE
+    }  # every rubric applies to this case; the one asked book by book has no book from a search in it
     assert "Review views written on 1 trace" in text and "judge.suits_reader: 1" in text
     for secret in (MARKER, "secret_case_id", t["secret_case_id"], "Glass Orchard", "cosy fantasy"):
         assert secret not in text
@@ -1420,7 +1425,7 @@ def test_a_trace_whose_evidence_span_is_what_the_judge_is_given_gets_no_tag(expe
     written = labels.write_review_views([run_id], _real_rubrics(), personas_dir=personas)
 
     assert _view_tags(t["rich"]) == {}
-    assert written.in_evidence == dict.fromkeys(sorted(_real_rubrics()), 1)
+    assert written.in_evidence == dict.fromkeys(sorted(set(_real_rubrics()) - {NO_SEARCH_HERE}), 1)
     assert written.evidence_differs == 0
     # A trace run before the span existed keeps the tag fallback.
     assert set(_view_tags(t["plain"])) == {
@@ -1489,7 +1494,9 @@ def test_with_changed_personas_allowed_a_differing_span_gets_the_tag_and_is_rout
     assert "suits_reader" not in written.in_evidence and written.in_evidence["matches_move"] == 1
     # Which queue each pair goes to: the custom view's only where the span is the judge's input.
     assert written.tag_traces == {"suits_reader": frozenset({t["rich"]})}
-    assert written.span_traces == {name: frozenset({t["rich"]}) for name in _real_rubrics() if name != "suits_reader"}
+    assert written.span_traces == {
+        name: frozenset({t["rich"]}) for name in _real_rubrics() if name not in ("suits_reader", NO_SEARCH_HERE)
+    }
 
 
 def test_a_span_that_differs_from_a_real_readers_template_now_is_routed_apart_with_no_flag(
