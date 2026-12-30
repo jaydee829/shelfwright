@@ -516,6 +516,63 @@ def test_no_second_try_once_the_turn_is_over(api, helper, monkeypatch) -> None:
     assert len(api.sent) == 1
 
 
+def test_a_spend_limit_or_spent_credit_is_not_tried_again(api, helper) -> None:
+    """A 429 at the tier's monthly cap passes by no waiting; nor does a spent balance (the review's mutation M23)."""
+    status, body, headers = _error(429, "rate_limit_error", "monthly limit")
+    body["error"]["details"] = {"error_code": "enforced_spend_limit_reached"}
+    api.replies = [(status, body, headers), (status, body, headers)]
+
+    answer = helpers.ask(_request(), run=helper)
+
+    assert (answer.problem, answer.detail) == ("failed", "spend_limit 429")
+    assert len(api.sent) == 1
+
+
+def test_x_should_retry_false_is_not_tried_again(api, helper) -> None:
+    status, body, headers = _error(529, "overloaded_error", "Overloaded")
+    final = (status, body, {**headers, "x-should-retry": "false"})
+    api.replies = [final, final]
+
+    answer = helpers.ask(_request(), run=helper)
+
+    assert answer.detail == "provider_busy 529" and len(api.sent) == 1
+
+
+def test_the_turn_is_checked_again_after_the_pause(api, helper, monkeypatch) -> None:
+    asked: list[bool] = []
+
+    def over() -> bool:
+        asked.append(True)
+        return len(asked) > 1
+
+    monkeypatch.setattr(turn_context, "is_turn_over", over)
+    api.replies = [_error(529, "overloaded_error", "Overloaded"), _error(529, "overloaded_error", "Overloaded")]
+
+    answer = helper(_request())
+
+    assert answer.detail == "provider_busy 529" and len(api.sent) == 1
+
+
+@pytest.mark.parametrize(
+    ("raised", "detail"),
+    [
+        (httpx2.ReadTimeout("slow"), "provider_error deadline"),
+        (httpx2.ConnectError("down"), "provider_error unreachable"),
+    ],
+)
+def test_a_failure_without_a_status_says_which(api, helper, raised, detail) -> None:
+    api.replies = [raised, raised]
+
+    assert helpers.ask(_request(), run=helper).detail == detail
+
+
+def test_the_helpers_client_is_refused_while_anthropic_log_is_set(api, monkeypatch) -> None:
+    monkeypatch.setenv("ANTHROPIC_LOG", "debug")
+
+    with pytest.raises(ValueError, match="ANTHROPIC_LOG"):
+        make_client(FAKE_KEY, http_client=_mock(api))
+
+
 # --- usage and the search line ----------------------------------------------------------------------------------
 
 

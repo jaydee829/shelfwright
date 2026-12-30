@@ -215,7 +215,10 @@ def resolve_book(session: Session, title: str, author: str, fmt: str | None = No
     # so they are ranked among themselves, as they were; a work found only by the wider rule
     # (a labelled duplicate, perhaps with more tropes) is used only when there is none.
     as_asked = [match.work_id for match in matches if match.spelled_as_asked]
-    rows = session.execute(work_rank_statement(as_asked or [match.work_id for match in matches])).all()
+    # GH #373: with none spelled as asked, a work found by its stored title goes before one found only through an
+    # alternative title, as in the lookup's own order; more tropes do not reverse that.
+    by_stored = [match.work_id for match in matches if not match.by_alternative]
+    rows = session.execute(work_rank_statement(as_asked or by_stored or [match.work_id for match in matches])).all()
     work_id = rows[0][0]
     edition_id = session.execute(edition_statement(work_id, fmt)).scalar() if fmt is not None else None
     return ResolvedBook(work_id=work_id, edition_id=edition_id, candidates=len(matches))

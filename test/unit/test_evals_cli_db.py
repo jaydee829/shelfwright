@@ -161,7 +161,9 @@ def test_admin_url_is_built_from_the_apps_postgres_settings_on_the_maintenance_d
         "postgres",
     )
     defaults = make_url(cli_db.admin_url({"POSTGRES_USER": "app", "POSTGRES_PASSWORD": "pw"}))
-    assert (defaults.host, defaults.port) == ("localhost", 5432)
+    # GH #347: 127.0.0.1, not the app's "localhost": a host that tries IPv6 first waited about 2 s for every new
+    # eval connection to be refused there. A POSTGRES_HOST that is set is used as it is.
+    assert (defaults.host, defaults.port) == ("127.0.0.1", 5432)
 
 
 def test_a_missing_setting_names_the_variable_never_a_value() -> None:

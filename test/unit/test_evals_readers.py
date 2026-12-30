@@ -504,3 +504,36 @@ def test_the_real_reader_copy_shifts_exactly_the_shifted_columns() -> None:
                 continue
             original = rows[table][0][column]
             assert getattr(row, column) == original + timedelta(days=3), (table, column)
+
+
+def test_resolve_book_ranks_a_work_found_by_its_stored_title_before_one_found_by_an_alternative_title(
+    monkeypatch,
+) -> None:
+    """GH #373: when no work is spelled as asked, a work found only through an alternative title must not take the
+    persona's book from one found by its stored title, however many tropes it has."""
+    stored, by_alternative, edition = uuid4(), uuid4(), uuid4()
+
+    def find(session: Any, title: str, author: str, *, role: str | None = None) -> list[Any]:
+        return [
+            readers.two_phase.WorkMatch(stored, False),
+            readers.two_phase.WorkMatch(by_alternative, False, by_alternative=True),
+        ]
+
+    monkeypatch.setattr(readers.two_phase, "find_work_matches", find)
+    session = _Reads({stored: 1, by_alternative: 9}, edition)
+
+    book = readers.resolve_book(session, "The Final Empire", "Brandon Sanderson", "ebook")  # type: ignore[arg-type]
+
+    assert book == ResolvedBook(work_id=stored, edition_id=edition, candidates=2)
+    assert session.ranked == [[stored]]
+
+
+def test_resolve_book_takes_an_alternative_title_match_when_it_is_all_there_is(monkeypatch) -> None:
+    only, edition = uuid4(), uuid4()
+
+    def find(session: Any, title: str, author: str, *, role: str | None = None) -> list[Any]:
+        return [readers.two_phase.WorkMatch(only, False, by_alternative=True)]
+
+    monkeypatch.setattr(readers.two_phase, "find_work_matches", find)
+    book = readers.resolve_book(_Reads({only: 0}, edition), "The Final Empire", "Brandon Sanderson", "ebook")  # type: ignore[arg-type]
+    assert book == ResolvedBook(work_id=only, edition_id=edition, candidates=1)

@@ -43,6 +43,7 @@ from agentic_librarian.evals.records import (
     Pick,
     ReaderState,
     StepRecord,
+    agent_runs_from_trace,
     calls_from_trace,
     error_kind_of,
     picks_for_turn,
@@ -50,7 +51,12 @@ from agentic_librarian.evals.records import (
     refusals_from_calls,
     with_refused_books,
 )
-from agentic_librarian.evals.tracing import record_model_facts, record_request_facts
+from agentic_librarian.evals.tracing import (
+    AFTER_MODEL_CLOCK_PLUGIN,
+    after_model_clock,
+    record_model_facts,
+    record_request_facts,
+)
 
 if TYPE_CHECKING:
     from google.adk.runners import Runner
@@ -98,12 +104,27 @@ def attach_model_facts(root: Any) -> list[Any]:
     return reached
 
 
+def attach_after_model_clock(runner: Any) -> None:
+    """Put ``tracing.after_model_clock`` first among a runner's plugins, once (GH #347).
+
+    The app's plugin list is not changed elsewhere: the eval's plugin only notes a time on the span. A
+    runner without a plugin list is left as it is.
+    """
+    plugins = getattr(getattr(runner, "plugin_manager", None), "plugins", None)
+    if not isinstance(plugins, list):
+        # A runner without ADK's plugin manager (a test's stand-in): its after-model work stays unknown.
+        return
+    if not any(getattr(p, "name", None) == AFTER_MODEL_CLOCK_PLUGIN for p in plugins):
+        plugins.insert(0, after_model_clock())
+
+
 def _eval_runner() -> Runner:
-    """A fresh metered runner (``runtime.build_runner``) with model facts on every agent."""
+    """A fresh metered runner (``runtime.build_runner``) with model facts on every agent and the after-model clock."""
     from agentic_librarian.agents import runtime
 
     runner = runtime.build_runner()
     attach_model_facts(runner.agent)
+    attach_after_model_clock(runner)
     return runner
 
 
@@ -346,11 +367,13 @@ class TraceUnreadableError(LookupError):
     """The case's trace is active but MLflow's in-memory trace manager no longer holds it."""
 
 
-def _calls_by_turn() -> list[tuple[list, list]] | None:
-    """The tool and model calls of each finished turn span of the active trace; None outside a trace.
+def _calls_by_turn() -> list[tuple[list, list, tuple]] | None:
+    """The tool calls, model calls and agent runs of each finished turn span of the active trace; None outside a trace.
 
     The trace is still open (its root is the running case span), so it is read from MLflow's
-    in-memory trace manager, an internal API; ``records.calls_from_trace`` reads the copy.
+    in-memory trace manager, an internal API; ``records.calls_from_trace`` reads the copy. The agent
+    runs (``records.agent_runs_from_trace``) only time the turn: when they cannot be read the turn
+    has none, and nothing else changes.
 
     Raises:
         TraceUnreadableError: Inside a trace the manager no longer holds (evicted).
@@ -363,7 +386,16 @@ def _calls_by_turn() -> list[tuple[list, list]] | None:
     with InMemoryTraceManager.get_instance().get_trace(mlflow.get_active_trace_id()) as trace:
         if trace is None:
             raise TraceUnreadableError("MLflow's in-memory trace manager no longer holds the case's trace")
-        return calls_from_trace(trace.to_mlflow_trace())
+        copy = trace.to_mlflow_trace()
+    calls = calls_from_trace(copy)
+    try:
+        runs = agent_runs_from_trace(copy)
+    except Exception:  # noqa: BLE001 - a timing aid; the calls still count
+        logger.warning("could not read the agents' runs from the trace", exc_info=True)
+        runs = []
+    if len(runs) != len(calls):
+        runs = [()] * len(calls)
+    return [(tools, models, agents) for (tools, models), agents in zip(calls, runs, strict=True)]
 
 
 def _step_record(case: Case, index: int, **fields: Any) -> StepRecord:
@@ -578,7 +610,8 @@ def run_case(
             steps.extend(not_run_steps(case, index, reason))
             break
         started = time.perf_counter()
-        fields: dict[str, Any] = {}
+        # On the trace's clock, so a run's first turn can be told from the rest (evals.timing).
+        fields: dict[str, Any] = {"started_ns": time.time_ns()}
         try:
             with _session() as session:
                 fields["state_before"] = reader_state(session, user_id, today=today)
@@ -670,11 +703,12 @@ def _with_calls(case_id: str, steps: list[StepRecord], message_steps: list[int])
         ]
     if turns is None:
         return steps
-    for position, (tools, models) in zip(message_steps, turns, strict=True):
+    for position, (tools, models, agents) in zip(message_steps, turns, strict=True):
         steps[position] = replace(
             steps[position],
             tool_calls=tuple(tools),
             model_calls=tuple(models),
+            agent_runs=tuple(agents),
             refusals=refusals_from_calls(tools),
         )
     return steps

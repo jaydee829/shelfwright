@@ -246,7 +246,7 @@ def test_snapshot_restore_and_run_databases_round_trip(source, tmp_path: Path) -
 # trope_digests do not exist, so a source here is a prod that is behind the branch. Nor do
 # the series tables of e1f2a3b4c5d6 (GH #300), which came later still.
 EARLIER_REVISION = "7178d520873c"
-ABSENT_AT_EARLIER_REVISION = ("series", "trope_decisions", "trope_digests", "work_series")
+ABSENT_AT_EARLIER_REVISION = ("series", "trope_decisions", "trope_digests", "work_alternative_titles", "work_series")
 
 
 @pytest.fixture()
