@@ -1419,9 +1419,12 @@ def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
     before the first one that states ``exclude_expected``; that step and every later one are
     left to ``constraints_to_search``. A blank entry is not an exclusion.
 
-    A ``find_books`` call is judged by every refusal its search went by, not by the Librarian's list alone: the
-    Analyst can turn a dislike of the profile into a refusal, and the search then hides that kind. The
-    rationale says whose each one was.
+    A ``find_books`` call (the new cycle, ``CHAT_IDEAS``) is judged by every refusal its search went by, not by the
+    Librarian's list alone. Since GH #433 that search drops a refusal the Analyst alone wrote unless it shares a word
+    with the reader's message, the Librarian's request or the refusals passed on, so a dislike of the profile no longer
+    becomes a refusal by the Analyst's hand alone; one that shares a word with those texts still does, and so does one
+    the Librarian passes on. In today's chat any agent's own exclusions go to the search tools unchecked, as before.
+    The rationale says whose each one was.
 
     This reads "the reader stated nothing to avoid" from the case file: a case whose reader
     does say what to avoid must state it in ``exclude_expected``, or the exclusion is judged
