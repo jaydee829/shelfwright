@@ -726,7 +726,7 @@ def test_chat_prompt_versions_names_every_chat_prompt_with_its_rendered_text():
 
 def test_the_texts_of_the_search_by_ideas_are_listed_for_a_run_that_names_the_catalogs_tropes():
     """The Analyst's holds the names, so without them there is no text that it was given (GH #360)."""
-    from agentic_librarian.ideas import analyst, critic, web
+    from agentic_librarian.ideas import analyst, critic, page, web
     from agentic_librarian.ideas.names import CatalogNames
 
     names = CatalogNames({"The Heist": UUID(int=1), "The Siege": UUID(int=2)}, {}, {}, {}, 9)
@@ -742,6 +742,7 @@ def test_the_texts_of_the_search_by_ideas_are_listed_for_a_run_that_names_the_ca
         analyst.PROMPT_WITH_WORDS: analyst.instructions(names, with_words=True),
         web.PROMPT: store.load(web.PROMPT).render(),
         critic.PROMPT: store.load(critic.PROMPT).render(),
+        page.PROMPT: store.load(page.PROMPT).render(),
     }
     assert versions["analyst_ideas"].text.endswith("The Heist\nThe Siege\n") and set(versions) == set(store.names())
     assert all(record.sha256 == _sha(record.text) and record.name == name for name, record in versions.items())
@@ -855,6 +856,7 @@ def test_every_chat_prompt_file_loads_through_importlib_resources():
         "librarian_genres",
         "librarian_ideas",
         "librarian_ideas_critic",
+        "page_reader",
     ]
     store = PromptStore(CHAT_PACKAGE)
     assert list(store.names()) == on_disk

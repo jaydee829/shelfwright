@@ -13,6 +13,13 @@ The row carries the answering model's name, as the chat's other rows do (ADR-089
 also the grounding model, whose rows the daily grounded budgets count (`core/budgets.py`), so a helper on it
 uses one of a reader's 300 a day although it searches nothing. The Librarian's own calls already do.
 
+With `read_url` the only tool is Google's URL context (`types.UrlContext`), the address in the text, where it
+looks for it. The answer is kept only when the candidate's `url_context_metadata` lists that address alone, every
+entry `URL_RETRIEVAL_STATUS_SUCCESS` (rule 7 of `helpers`); the detail of an `unreadable` answer is the status in a
+word (`unreadable:paywall`), `not_read` when there is no record, `other_url` when it read anything else. The page is
+billed as input (`tool_use_prompt_token_count`, counted by `gemini_token_counts`). Google, not this server, fetches
+it, and refuses private addresses itself (GH #56, ADR-137).
+
 The SDK's retry is not used (google-genai 2.34.0, `_api_client.retry_args`): it sends a request that timed out
 again, and each try has the whole limit anew, so a hung call took twice as long. Its limit is httpx's, one for each
 read. The limit on the whole call is kept by `helpers.ask`.
@@ -29,7 +36,7 @@ from typing import Any
 from google import genai
 from google.genai import types
 
-from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, T, read_answer
+from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, T, read_answer, same_address
 from agentic_librarian.core import turn_context
 from agentic_librarian.core.api_keys import GEMINI_KEY_ENV, gemini_api_key
 from agentic_librarian.core.provider_errors import status_code_of
@@ -76,9 +83,17 @@ def _config(request: HelperRequest[Any]) -> types.GenerateContentConfig:
         response_mime_type="application/json",
         response_json_schema=request.answer.model_json_schema(),
         max_output_tokens=request.max_output_tokens,
-        tools=[types.Tool(google_search=types.GoogleSearch())] if request.web_search else None,
+        tools=_tools(request),
         http_options=types.HttpOptions(timeout=int(max(request.timeout_seconds, _SHORTEST_LIMIT_SENT) * 1000)),
     )
+
+
+def _tools(request: HelperRequest[Any]) -> list[types.Tool] | None:
+    if request.read_url is not None:
+        return [types.Tool(url_context=types.UrlContext())]
+    if request.web_search:
+        return [types.Tool(google_search=types.GoogleSearch())]
+    return None
 
 
 def run(request: HelperRequest[T]) -> HelperAnswer[T]:
@@ -92,7 +107,30 @@ def run(request: HelperRequest[T]) -> HelperAnswer[T]:
     _meter(request, response)
     if request.web_search:
         _log_grounded_search(request.model, response, f"helper.{request.helper.lower()}")
+    if request.read_url is not None:
+        status = page_status(request.read_url, response)
+        if status != "success":
+            return HelperAnswer(problem="unreadable", detail=f"unreadable:{status}")
     return _read(request, response)
+
+
+_STATUS_PREFIX = "URL_RETRIEVAL_STATUS_"
+
+
+def page_status(url: str, response: types.GenerateContentResponse) -> str:
+    """What Google says of reading ``url``: ``success`` only when it read that address and nothing else."""
+    candidate = (response.candidates or [None])[0]
+    record = candidate.url_context_metadata if candidate is not None else None
+    entries = (record.url_metadata if record is not None else None) or []
+    if not entries:
+        return "not_read"
+    if not all(same_address(entry.retrieved_url, url) for entry in entries):
+        return "other_url"
+    for entry in entries:
+        status = _text(entry.url_retrieval_status)
+        if status != types.UrlRetrievalStatus.URL_RETRIEVAL_STATUS_SUCCESS.value:
+            return status.removeprefix(_STATUS_PREFIX).lower() or "unspecified"
+    return "success"
 
 
 def _send(request: HelperRequest[Any]) -> types.GenerateContentResponse:

@@ -12,6 +12,15 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-30 - GH #56 slice 1: a pasted link can be checked and read, not yet wired into the chat
+- **Status**: In review (branch `feat/56-read-a-link`). No switch, no chat wiring, no paid call made.
+- **Description**: `ideas/page.check_link` (the design's refusals from the address alone, fixed site list),
+  `read_page` through the helper interface with Gemini's URL context only, kept only on a reported read of exactly
+  that link; `scripts/read_link.py` for an operator (ADR-137).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/56
+- **Notes**: Next is slice 2, the paid trial (under $1) with our own pages in a public bucket: both need the owner's
+  go-ahead by name and price. No site's terms were read for the refused list.
+
 ### 2026-12-29 - GH #347: a look-up in the chat asks its sources at the same time
 - **Status**: In review (branch `feat/347-sources-at-once`). `CHAT_IDEAS` stays off; no new switch.
 - **Description**: `ScoutManager.collect(at_once=True)`, passed only by `ideas/finds._look_up` through `look_up_book` and
