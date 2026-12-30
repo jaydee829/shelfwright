@@ -2764,17 +2764,21 @@ rules above without raising (outside `must_answer`).
   `SOURCES_WITH_ROLES` (only Hardcover, by `source_name`; Google Books, Open Library and any
   source not known to name roles are judged, the safe default; the model scouts list no
   contributors) is stored as an Author only when:
-  - the record guard's own author check (`record_guard.author_listed`) matches it to the
-    Author asked for, and no source lists the asked spelling itself (the source's rendering
-    of a short or combined credit: "Brandon Sanderson" for "Sanderson", both names of "Terry
-    Pratchett and Neil Gaiman", which persist splits by); or
-  - Hardcover lists the person under a role that vouches: none, or one holding "author" or
-    "writer" ("Co-Author", "Writer", "author "), case and spacing ignored; or
-  - another source without roles lists them too, unless Hardcover lists them only under a
-    known non-author role: translator, narrator (`narrators.is_narrator_role`), editor, cover
-    artist, or the writer of a foreword, introduction or afterword. That role beats the
-    blanket "Author" of the two others, even when they agree. Any other Hardcover role
-    (Illustrator, Contributor, Adapter, one not seen) neither vouches nor vetoes.
+  - Hardcover lists the person under a role that vouches; this is decided FIRST, and a
+    Hardcover role that vetoes keeps the name out whatever follows (`_role_says`, whole words
+    of the role, case ignored, in this order: a foreword, introduction or afterword vetoes,
+    "Author of the Foreword"; then "author", "coauthor" or a word ending in "writer" vouches,
+    "Translator and Author", "Co-Author", "Ghostwriter"; then translator, editor, narrator or
+    cover artist vetoes, "Editor-in-Chief"; anything else, "Illustrator", "Contributor",
+    "Creditor", words in other languages, neither vouches nor vetoes; no role vouches); or
+  - it is the ONE person, among all the sources list, whom the record guard's own author
+    check (`record_guard.author_listed`) matches to the Author asked for, or to one part of a
+    joined asked credit as the author-credit repair splits it (`credit_shape`: "A and B", "A &
+    B", "A, B"), and it is not a shorter name than that part (`_the_asked_author_means`):
+    "Brandon Sanderson" for "Sanderson", both names of "Terry Pratchett and Neil Gaiman". Two
+    people matching ("Will Smith" and "Zadie Smith" for "Smith") vouch for neither, and a
+    source listing the asked spelling is one such person, so another's variant makes two; or
+  - another source without roles lists them too.
   One source listing a name several times is one source. "The same person" is the merge's
   existing comparison (`person_key` or `persist.same_author_spelling`). A name not kept is not
   stored under any role; one warning line counts them, each with its source and why ("no
@@ -2790,6 +2794,14 @@ rules above without raising (outside `must_answer`).
   every non-Author Hardcover role (the first version): it would drop a real author Hardcover
   files as "Writer", "Co-Author" or "Contributor".
 - *Residuals.* A real co-author whom only one source without roles lists is lost (accepted).
+  Hardcover listing the asked author by an initial ("D. Lunde" for "Darrin Lunde") is not the
+  asked spelling (the guard refuses that record), so another source's fuller spelling is kept
+  as a second Author. Role words in other languages ("Autor", "Traductor", "Herausgeber") are
+  neutral, as is a role of punctuation only, which counts as no role and vouches. A combined
+  role reads by the order above: "Coauthor's Editor" vouches. With a short asked credit that
+  two listed people match ("Tolkien" with "J.R.R." and "Christopher Tolkien" from one source),
+  both are dropped, the right one with them. The only listed name holding the asked words is
+  taken for the asked author even when it is a placeholder ("Various Authors" for "Various").
   A Hardcover Illustrator, Contributor or Adapter is no veto: both roleless sources listing
   that person still make them an Author. Spelling pairs the comparison does not join count
   as two people when two sources list the other spelling: "Darrin P. Lunde" / "Darrin

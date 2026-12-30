@@ -534,3 +534,163 @@ def test_residual_a_lone_roleless_source_s_fuller_spelling_of_the_asked_author_i
     merged = _merge(title, "Darrin Lunde", Source(GOOGLE, title, ["Darrin P. Lunde"]))
 
     assert _credits(merged) == [("Darrin Lunde", "Author"), ("Darrin P. Lunde", "Author")]
+
+
+# --- recheck of PR #400 ------------------------------------------------------------------------------
+
+
+def test_a_hardcover_veto_wins_over_the_asked_author_shortcut(caplog):
+    """Asked "Tolkien": the guard's author check matches "Christopher Tolkien" too, but
+    Hardcover names him the editor, and that comes first."""
+    title = "The Silmarillion"
+    hardcover = Source(HARDCOVER, title, ["J.R.R. Tolkien", "Christopher Tolkien"], roles=["Author", "Editor"])
+    google = Source(GOOGLE, title, ["J.R.R. Tolkien", "Christopher Tolkien"])
+
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        merged = _merge(title, "Tolkien", hardcover, google)
+
+    assert _credits(merged) == [
+        ("Tolkien", "Author"),
+        ("J.R.R. Tolkien", "Author"),
+        ("Christopher Tolkien", "Editor"),
+    ]
+    (line,) = _dropped_lines(caplog)
+    assert "'Christopher Tolkien' (GoogleBooksScout: Hardcover lists them as Editor)" in line
+
+
+@pytest.mark.parametrize(
+    ("asked", "answers", "expected", "dropped"),
+    [
+        pytest.param(
+            "Smith",
+            [(GOOGLE, ["Will Smith"]), (OPEN_LIBRARY, ["Zadie Smith"])],
+            ["Smith"],
+            ["Will Smith", "Zadie Smith"],
+            id="two_people_share_the_surname",
+        ),
+        pytest.param(
+            "Tolkien",
+            [(GOOGLE, ["J.R.R. Tolkien", "Christopher Tolkien"])],
+            ["Tolkien"],
+            ["J.R.R. Tolkien", "Christopher Tolkien"],
+            id="two_tolkiens_one_source",
+        ),
+        pytest.param(
+            "Neil", [(GOOGLE, ["Neil Gaiman", "Neil Smith"])], ["Neil"], ["Neil Gaiman", "Neil Smith"], id="first_name"
+        ),
+        pytest.param(
+            "J. K.",
+            [(GOOGLE, ["J. K. Rowling", "J. K. Smith"])],
+            ["J. K."],
+            ["J. K. Rowling", "J. K. Smith"],
+            id="initials",
+        ),
+        pytest.param(
+            "Terry Pratchett and Neil Gaiman",
+            [(GOOGLE, ["Neil", "Terry Pratchett"])],
+            ["Terry Pratchett and Neil Gaiman", "Terry Pratchett"],
+            ["Neil"],
+            id="a_shorter_name_than_the_asked_part",
+        ),
+    ],
+)
+def test_the_asked_author_vouches_only_for_the_one_person_it_can_mean(caplog, asked, answers, expected, dropped):
+    title = "Book"
+    sources = [Source(name, title, names) for name, names in answers]
+
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        merged = _merge(title, asked, *sources)
+
+    assert _credits(merged) == [(name, "Author") for name in expected]
+    (line,) = _dropped_lines(caplog)
+    assert f"{len(dropped)} name(s)" in line
+    for name in dropped:
+        assert f"{name!r} (" in line and UNCONFIRMED in line
+
+
+@pytest.mark.parametrize(
+    ("asked", "listed", "expected"),
+    [
+        pytest.param("Various", ["Various Authors", "Ed Itor"], ["Various", "Various Authors"], id="various_authors"),
+    ],
+)
+def test_residual_the_one_name_that_holds_the_asked_words_is_vouched_for(asked, listed, expected):
+    """Kept as main keeps them: the guard's check reads words, so the only name holding the
+    asked words is taken as the source's spelling of the asked credit."""
+    title = "Book"
+
+    assert _credits(_merge(title, asked, Source(GOOGLE, title, listed))) == [(name, "Author") for name in expected]
+
+
+def test_residual_hardcover_listing_the_asked_author_by_initial_is_not_the_asked_spelling():
+    """Hardcover's "D. Lunde" is not "Darrin Lunde" to the guard, so its record is refused and
+    Google Books' fuller spelling is the one person the asked credit can mean: a second
+    Author, as before the rule."""
+    title = "A Book"
+
+    merged = _merge(
+        title, "Darrin Lunde", Source(HARDCOVER, title, ["D. Lunde"]), Source(GOOGLE, title, ["Darrin P. Lunde"])
+    )
+
+    assert merged["source_priority"] == [GOOGLE]
+    assert _credits(merged) == [("Darrin Lunde", "Author"), ("Darrin P. Lunde", "Author")]
+
+
+@pytest.mark.parametrize(
+    ("role", "says"),
+    [
+        ("Translator and Author", md_scout.VOUCHES),
+        ("Editor and Author", md_scout.VOUCHES),
+        ("Author & Editor", md_scout.VOUCHES),
+        ("Narrator/Author", md_scout.VOUCHES),
+        ("Foreword Writer", md_scout.VETOES),
+        ("Author of the Foreword", md_scout.VETOES),
+        ("Introduction", md_scout.VETOES),
+        ("Afterword", md_scout.VETOES),
+        ("Co-Author", md_scout.VOUCHES),
+        ("coauthor", md_scout.VOUCHES),
+        ("Ghostwriter", md_scout.VOUCHES),
+        ("Screenwriter", md_scout.VOUCHES),
+        ("Writer", md_scout.VOUCHES),
+        ("Editor-in-Chief", md_scout.VETOES),
+        ("Translator", md_scout.VETOES),
+        ("Cover Artist", md_scout.VETOES),
+        ("Narrator", md_scout.VETOES),
+        ("Creditor", md_scout.NEUTRAL),
+        ("Authorized by", md_scout.NEUTRAL),
+        ("Illustrator", md_scout.NEUTRAL),
+        ("Contributor", md_scout.NEUTRAL),
+        ("Autor", md_scout.NEUTRAL),
+        ("Übersetzer", md_scout.NEUTRAL),
+        (None, md_scout.VOUCHES),
+        ("", md_scout.VOUCHES),
+    ],
+)
+def test_role_says(role, says):
+    assert md_scout._role_says(role) == says
+
+
+@pytest.mark.parametrize("role", ["Translator and Author", "Editor and Author", "Author & Editor"])
+def test_a_combined_role_with_author_keeps_the_author_credit(caplog, role):
+    title = "Book"
+    hardcover = Source(HARDCOVER, title, ["Ann Writer", "Bob Co"], roles=["Author", role])
+    google = Source(GOOGLE, title, ["Ann Writer", "Bob Co"])
+
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        merged = _merge(title, "Ann Writer", hardcover, google)
+
+    assert _credits(merged) == [("Ann Writer", "Author"), ("Bob Co", role), ("Bob Co", "Author")]
+    assert _dropped_lines(caplog) == []
+
+
+@pytest.mark.parametrize("role", ["Writer", None])
+def test_hardcover_alone_vouches_for_a_name_one_roleless_source_lists(caplog, role):
+    title = "Book"
+    hardcover = Source(HARDCOVER, title, ["Ann Writer", "Bob Co"], roles=["Author", role])
+    google = Source(GOOGLE, title, ["Ann Writer", "Bob Co"])
+
+    with caplog.at_level(logging.WARNING, logger=md_scout.logger.name):
+        merged = _merge(title, "Ann Writer", hardcover, google)
+
+    assert _credits(merged) == [("Ann Writer", "Author"), ("Bob Co", role), ("Bob Co", "Author")]
+    assert _dropped_lines(caplog) == []

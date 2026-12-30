@@ -1454,32 +1454,38 @@ class LLMTropeScout(LLMScout):
 SOURCES_WITH_ROLES = frozenset({"HardcoverScout"})
 AUTHOR_ROLE = "Author"
 # What a role-carrying source's role says about a name a source without roles lists as an
-# Author. Words matched in the role with case and spacing ignored.
+# Author. Whole words of the role, case ignored, in this order: a foreword, introduction or
+# afterword vetoes ("Foreword Writer", "Author of the Foreword"); then an author or writer
+# vouches ("Translator and Author", "Co-Author", "coauthor", "Ghostwriter": a word ending in
+# "writer"); then a translator, editor, narrator or cover artist vetoes ("Editor-in-Chief");
+# anything else is neutral ("Creditor", "Authorized by", "Illustrator", words in other
+# languages).
 VOUCHES, VETOES, NEUTRAL = "vouches", "vetoes", "neutral"
-_NOT_AUTHOR_WORDS = re.compile(r"foreword|introduction|afterword|translat|editor|cover\s*artist")
-_AUTHOR_WORDS = re.compile(r"author|writer")
+_PIECE_WORDS = frozenset({"foreword", "forewords", "introduction", "introductions", "afterword", "afterwords"})
+_AUTHOR_WORDS = frozenset({"author", "authors", "coauthor", "coauthors"})
+_NOT_AUTHOR_WORDS = frozenset(
+    {"translator", "translators", "translation", "editor", "editors", "narrator", "narrators"}
+)
 
 
 def _role_says(role: object) -> str:
-    """Whether a role-carrying source's role for a person vouches for them as an Author.
-
-    No role, or one holding "author" or "writer" ("Co-Author", "Writer", "author "): vouches.
-    A known non-author role (translator, narrator, editor, cover artist, the writer of a
-    foreword, introduction or afterword): vetoes. Any other role (Illustrator, Contributor,
-    Adapter, one not seen before): neither, so the sources without roles decide.
-    """
+    """Whether a role-carrying source's role for a person vouches for them as an Author
+    (`VOUCHES`), says they are not one (`VETOES`), or neither (`NEUTRAL`). No role, or an
+    empty one, vouches: Hardcover's convention for the main credit. See the rule above."""
     if role is None:
         return VOUCHES
     if not isinstance(role, str):
         return NEUTRAL
-    folded = " ".join(role.split()).casefold()
-    if not folded:
+    words = re.findall(r"[a-z]+", role.casefold())
+    if not words:
         return VOUCHES
-    # Before the author words: "Foreword Writer" is no author.
-    if _NOT_AUTHOR_WORDS.search(folded) or narrators.is_narrator_role(folded):
+    if _PIECE_WORDS.intersection(words):
         return VETOES
-    if _AUTHOR_WORDS.search(folded):
+    if _AUTHOR_WORDS.intersection(words) or any(word.endswith("writer") for word in words):
         return VOUCHES
+    cover_artist = any(a == "cover" and b == "artist" for a, b in zip(words, words[1:], strict=False))
+    if cover_artist or _NOT_AUTHOR_WORDS.intersection(words) or narrators.is_narrator_role(role):
+        return VETOES
     return NEUTRAL
 
 
@@ -1495,23 +1501,54 @@ def _same_person(a: str, b: str) -> bool:
     return person_key(a) == person_key(b) or same_author_spelling(a, b)
 
 
+def _asked_parts(author: str) -> tuple[str, ...]:
+    """The people a credit asked for names: each part of a joined credit ("A and B", "A & B",
+    "A, B") by the author-credit repair's own splitter (`credit_shape`), else the credit."""
+    # Imported here: etl imports the scouts package.
+    from agentic_librarian.etl.author_credit_names import COMBINED, credit_shape
+
+    shape = credit_shape(author)
+    return shape.parts if shape.kind == COMBINED else (author,)
+
+
+def _the_asked_author_means(name: str, credits: list[tuple[str, dict]], author: str) -> bool:
+    """Whether `name` is a source's spelling of (a part of) the Author asked for.
+
+    For a part of the asked credit, the people the sources list are compared to it by the
+    record guard's own check (`author_listed`). The name counts only when it is the ONE such
+    person (distinct by `_same_person`), it is not a shorter name than the part ("Neil" for
+    "Neil Gaiman" says less than the reader did). A source listing the part's own spelling is
+    one such person, so another's variant of it makes two and is not vouched for ("Darrin P.
+    Lunde" beside a listed "Darrin Lunde"). "Brandon Sanderson" for "Sanderson" counts; "Will
+    Smith" beside "Zadie Smith" for "Smith" does not.
+    """
+    for part in _asked_parts(author):
+        matching: list[str] = []
+        for _source, credit in credits:
+            listed = credit["name"]
+            if author_listed(part, [listed]) is True and not any(_same_person(listed, m) for m in matching):
+                matching.append(listed)
+        if len(matching) != 1 or not _same_person(matching[0], name):
+            continue
+        name_words, part_words = person_key(name), person_key(part)
+        if isinstance(name_words, frozenset) and isinstance(part_words, frozenset) and name_words < part_words:
+            continue
+        return True
+    return False
+
+
 def _why_not_vouched(name: str, source: str, credits: list[tuple[str, dict]], author: str) -> str | None:
     """Why a name that `source`, a source without roles, lists is NOT an Author (GH #399);
-    None when it is one.
+    None when it is one. In this order:
 
-    It is one when the record guard's own author check matches it to the Author asked for
-    (`author_listed`: the source's spelling of a short or combined credit, "Brandon Sanderson"
-    for "Sanderson") and no source lists the asked spelling itself: then the source's spelling
-    is the only rendering of the asked credit there is. Once a source lists "Darrin Lunde" as
-    asked, another's "Darrin P. Lunde" is a second name that needs a second source. Or a
-    source with roles lists the person under a role that vouches
-    (`_role_says`). It is not when such a source lists them under a known non-author role
-    only (a translator Hardcover names as one stays a translator), nor when no other source
-    without roles lists them. A neutral role counts for neither, and a name one source lists
-    twice is still one source.
+    1. A source with roles lists the person: a role that vouches makes them an Author; one
+       that vetoes (`_role_says`) keeps them out, whatever else says otherwise (Hardcover's
+       "Christopher Tolkien", Editor, for a book asked as "Tolkien"). A neutral role counts
+       for neither.
+    2. They are the source's spelling of the Author asked for (`_the_asked_author_means`).
+    3. Another source without roles lists them too. A name one source lists twice is still
+       one source.
     """
-    if author_listed(author, [name]) is True and not any(_same_person(c["name"], author) for _s, c in credits):
-        return None
     others = [(other, credit) for other, credit in credits if other != source and _same_person(credit["name"], name)]
     roles = [credit.get("role") for other, credit in others if other in SOURCES_WITH_ROLES]
     said = [_role_says(role) for role in roles]
@@ -1519,6 +1556,8 @@ def _why_not_vouched(name: str, source: str, credits: list[tuple[str, dict]], au
         return None
     if VETOES in said:
         return f"Hardcover lists them as {roles[said.index(VETOES)]}"
+    if _the_asked_author_means(name, credits, author):
+        return None
     if any(other not in SOURCES_WITH_ROLES for other, _credit in others):
         return None
     return "no second source confirms"
