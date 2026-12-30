@@ -269,7 +269,7 @@ def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
     told = sum(any(source in str(row.get("from")) for source in _OUTSIDE) for row in search.books)
     critic = did.get("critic") if isinstance(did.get("critic"), dict) else {}
     left_out = _number(critic.get("finds_left_out", critic.get("web_left_out")))
-    missing = sum(bool(idea.get("kept")) for idea in ideas) - told
+    missing = sum(bool(idea.get("kept")) + len(idea.get("also_kept") or ()) for idea in ideas) - told
     totals.untold += max(missing - left_out, 0)
     totals.left_out_beyond += left_out > max(missing, 0)
     if "critic" in did:
@@ -369,8 +369,10 @@ def _add_scouts(totals: ScoutTotals, ideas: list[dict], did: Mapping[str, Any]) 
         totals.named_by_two += _number(idea.get("named_by_two"))
         totals.not_looked_up += _number(idea.get("not_looked_up"))
         kept_from = idea.get("kept_from") if isinstance(idea.get("kept_from"), list) else []
-        totals.kept_from.update(str(source) for source in kept_from)
-        totals.kept_by_two += len(kept_from) > 1
+        also = idea.get("also_kept_from") if isinstance(idea.get("also_kept_from"), list) else []
+        for sources in [kept_from, *(entry for entry in also if isinstance(entry, list))]:
+            totals.kept_from.update(str(source) for source in sources)
+            totals.kept_by_two += len(sources) > 1
     totals.open_library_requests = totals.asked["open_library"]
     outside = (did.get("books") or {}).get("from_outside")
     if isinstance(outside, dict):
