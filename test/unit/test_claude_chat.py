@@ -229,6 +229,21 @@ def test_every_call_of_the_turn_is_a_usage_row_of_anthropics_on_the_apps_key(
             ("anthropic", explorer, 2500, 60, USER, CONVERSATION, "app"),  # the Explorer's helper call
         ]
     )
+    # Step 6: the cache reads and writes and the searches beside the input, which still counts every input token.
+    counts = sorted(
+        (r.model, r.input_tokens, r.cache_read_input_tokens, r.cache_creation_input_tokens, r.web_search_requests)
+        for r in rows
+    )
+    assert counts == sorted(
+        [
+            (librarian, 1150, 1000, 50, None),
+            (librarian, 200, None, None, None),  # the fake sent no cache counts: none reported, none stored
+            (librarian, 300, None, None, None),
+            (specialist, 11, None, None, None),
+            (specialist, 22, None, None, None),
+            (explorer, 2500, 2000, 0, 1),
+        ]
+    )
 
 
 # --- 2. One client of each kind per turn, closed after it, never shared --------------------------------------------

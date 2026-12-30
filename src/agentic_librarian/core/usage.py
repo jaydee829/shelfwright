@@ -35,9 +35,25 @@ def record_llm_call(
     output_tokens: int,
     conversation_id: UUID | None = None,
     key_source: str = "app",
+    cache_read_input_tokens: int | None = None,
+    cache_creation_input_tokens: int | None = None,
+    web_search_requests: int | None = None,
 ) -> None:
     """Write one usage row for the current context user. ``key_source`` is whose key paid: 'app' for any key
-    Shelfwright or its operator supplies, 'reader' for a reader's own (GH #190, #192). Never raises."""
+    Shelfwright or its operator supplies, 'reader' for a reader's own (GH #190, #192). Never raises.
+
+    ``input_tokens`` is every input token; the cache counts say how many of them were read from or written to the
+    prompt cache, and ``web_search_requests`` how many searches the call ran. Each is set only when given, so a row
+    without them (every Gemini row) is the INSERT it always was."""
+    counts = {
+        name: int(value)
+        for name, value in (
+            ("cache_read_input_tokens", cache_read_input_tokens),
+            ("cache_creation_input_tokens", cache_creation_input_tokens),
+            ("web_search_requests", web_search_requests),
+        )
+        if value is not None
+    }
     try:
         user_id = get_required_user_id()
         with db_manager.get_session() as session:
@@ -50,6 +66,7 @@ def record_llm_call(
                     input_tokens=int(input_tokens or 0),
                     output_tokens=int(output_tokens or 0),
                     conversation_id=conversation_id,
+                    **counts,
                 )
             )
             session.flush()

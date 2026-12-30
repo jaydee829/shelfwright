@@ -288,6 +288,9 @@ def _meter(key_source: str) -> claude_helper.Meter:
             input_tokens=usage.all_input_tokens,
             output_tokens=usage.output_tokens,
             conversation_id=metering.current_conversation_id(),
+            cache_read_input_tokens=usage.cache_read_input_tokens,
+            cache_creation_input_tokens=usage.cache_creation_input_tokens,
+            web_search_requests=usage.web_search_requests,
             **extra,
         )
 
