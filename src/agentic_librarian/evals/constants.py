@@ -45,4 +45,8 @@ AMBIENT_SETTINGS: tuple[str, ...] = (
     # The eval-only Claude route (GH #190, ADR-139): every agent on Claude, read by evals.runner alone.
     "CHAT_PROVIDER",
     "CLAUDE_EXPLORER_MODEL",
+    "CLAUDE_THINKING",
+    "CLAUDE_MAX_OUTPUT_TOKENS",
+    "CLAUDE_PROMPT_CACHE",
+    "CLAUDE_DEFAULT_MODEL",
 )
