@@ -2716,6 +2716,38 @@ rules above without raising (outside `must_answer`).
   and a search entry without an `isbns` key counts as having none; no captured fixture
   carries that key, so the live shape is not pinned by a test.
 
+**Amendment (GH #399, 2026-12-30): an accepted record's names are not all its Authors.**
+- *Context.* A record this ADR accepts gave the work every contributor it listed. Google
+  Books' `authors` and Open Library's `author_name` carry no roles, and the scouts call each
+  name an Author: translators ("Elena Grau" on "Endurance", eval of 29 Dec; "David Wyllie",
+  recorded), publishers ("Aethon", "ACTUS", "Perfection Learning Corporation", recorded), a
+  narrator ("Nicol* Williamson", recorded) and the author in a second spelling were stored as
+  co-authors. Owner's decision, 30 Dec (#347, 347-C).
+- *Decision.* In `ScoutManager.merge` (`_merge_contributors`, `_vouched_for`), a name from a
+  source without roles (`SOURCES_WITHOUT_ROLES`, by `source_name`: Google Books and Open
+  Library) is stored as an Author only when a source with roles lists the same person as an
+  Author, or a second source lists them and no source with roles gives them only other roles
+  (Hardcover's "Translator" beats the blanket "Author" of the two others, even when they
+  agree). One source listing a name twice is one source. "The same person" is the merge's
+  existing comparison (`person_key` or `persist.same_author_spelling`). A name not kept is not
+  stored under any role; one warning line counts them, with the title asked for and each name
+  with its source. Hardcover's credits are taken as before, and one with no `contribution` is
+  an Author (its scout's reading since the start; Hardcover leaves the main credit's role
+  empty). The Author asked for is the merge's first credit, not a source's, so it is never
+  dropped: with a single source answering, that name stays and the source's other names go.
+  Only new merges change; stored works are not touched (catalog audit: #230).
+- *Rejected.* Keeping single-source names under an "unknown" role: persist and every reader
+  show role "Author" only, so the row would carry a name nobody can place; and the rule
+  belongs where the sources meet, not in each scout, which cannot see the others.
+- *Residuals.* A real co-author whom only one source without roles lists is lost (accepted).
+  A second spelling, a publisher or a translator that BOTH Google Books and Open Library list,
+  with no Hardcover role to contradict it, is still stored as an Author. Spelling pairs the
+  comparison does not join count as two people: "Darrin P. Lunde" / "Darrin Lunde", "Earl W.
+  Emerson" / "Earl Emerson", "ALEXANDER SOLZHENITSYN" / "Aleksandr Solzhenitsyn" (a middle
+  initial is a separate, smaller issue). A source that gives no roles but is not in
+  `SOURCES_WITHOUT_ROLES` (a future scout, a test stand-in under another name) is trusted as
+  before. Over every recorded answer the change dropped only wrong names (PR for #399).
+
 ### ADR-076: Style tags are rows of a vocabulary; the database refuses free text and misfiled tags; one service writes them (2026-12-12)
 
 **Context:**
