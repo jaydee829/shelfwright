@@ -51,6 +51,26 @@ This file tracks important project configuration, constants, and environment det
       as `INGEST_USER_ID` (default: the operator).
 - **Interface**: Web UI (Vite/React/Next.js), FastAPI (Backend)
 - **AI/LLM**: `google-genai` (Gemini), Google AI Agent SDK, LangChain
+  - **2026-12-29 (GH #190):** `google-adk` 2.17.1 (was 2.14.1) and `anthropic` 2.25.0 as a base dependency, the
+    ground for Claude models through ADK (`google.adk.models.anthropic_llm.AnthropicLlm`). No agent uses Claude
+    yet. ADK 2.15+ needs watchdog 7, which is why Dagster went first (ADR-134).
+  - **Nested agent state is not isolated (checked 2026-12-29 in 2.17.1).** The 2.15.0 changelog line "isolate nested
+    AgentTool state" is scoped to the BigQuery analytics plugin. `tools/agent_tool.py` still forwards a nested run's
+    `state_delta` to the parent (now inside a `try/finally` that always closes the child runner), so the Analyst's
+    `output_key="targets"` and the Explorer's `output_key="discoveries"` reach the parent's state as before.
+  - **Sessions are deep-copied (from ADK 2.15.0, noted 2026-12-29).** `InMemorySessionService` deep-copies every
+    appended event and state delta (`_copy_event`, `append_event`, `_copy_state`). Every session we run is in memory
+    (`agents/runtime.py` ~56, `agents/backends/adk.py` ~25, and every nested AgentTool run), so each turn costs some
+    extra CPU and memory; not measured. ADK's opt-out is the work-in-progress feature flag
+    `IN_MEMORY_SESSION_SERVICE_LIGHT_COPY` (off by default). Watch instance memory after the deploy.
+  - **Private ADK couplings to re-check at every ADK upgrade** (both intact in 2.17.1, 2026-12-29):
+    `agents/services.py` ~290 `_raised_by_schema_check` reads the traceback for a frame named `validate_schema` in
+    `google.adk.utils._schema_utils` with a local `schema`; `agents/metering.py` ~67 reads
+    `callback_context._invocation_context`.
+  - **The wire is pinned** by `test/unit/test_gemini_wire_requests.py` (snapshot `test/data/chat/gemini_wire_requests.json`,
+    taken on ADK 2.14.1 and unchanged on 2.17.1): each agent's first request as ADK's real `Gemini` class hands it to
+    google-genai. On Cloud Run (`K_SERVICE` set) ADK 2.17.1 adds `+cloud_run` to the `user-agent` and
+    `x-goog-api-client` headers; the snapshot is taken without it.
 - **Protocols**: MCP (Data Access), A2A (Agent Mesh)
   - **Data Access Strategy**: Hybrid (Direct ORM for Flow 1 Ingest; Coarse-Grained MCP for Flow 2 Agents).
   - **Agent Mesh**: 4-Agent Specialist Model (Librarian, Analyst, Explorer, Critic).
@@ -918,7 +938,8 @@ anywhere else (the web service included) it is ignored with one warning, because
 and this switch makes Google retain what is sent. The eval's opener keeps each conversation's newest
 Librarian interaction id in the eval process's memory only (`chat/interactions.py`, no table, no
 migration) and seeds it on the last replayed Librarian reply, which is where ADK 2.14.1 looks for it
-(`flows/llm_flows/context/_interactions.py`); ADK then sends only the current turn. The eval records
+(`flows/llm_flows/context/_interactions.py`; unchanged in 2.17.1 apart from skipping rewound turns, checked
+2026-12-29); ADK then sends only the current turn. The eval records
 each model call's request-side `previous_interaction_id` (a before-model callback, eval path only), and
 the report's "Chained Librarian turns" line counts turns whose first Librarian request continued the
 previous turn's interaction (0 for every run with the switch off). Configuration:
@@ -933,7 +954,7 @@ the baseline therefore mix a transport effect with a context effect and cannot b
 transport alone.
 
 **Retention.** An Interactions run sends every selected case to Google to be retained there: ADK 2.14.1
-sends no `store` field and cannot set one (checked in the installed source), so the API default
+sends no `store` field and cannot set one (checked in the installed source; still so in 2.17.1, 2026-12-29), so the API default
 applies, which google-genai 2.34.0 documents as `store=True`; the retention period is Google's default,
 per Google's documentation (55 days as of the plan; not re-verified). **The owner approved on
 2026-12-17 sending both consenting real readers' eval cases in Interactions runs**, retained at Google
@@ -1646,6 +1667,16 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
      `right_year_asked` and `new_books_are_new` are levels (five cases ask for new books). No share of finds by source is a
      mark (`docs/purpose.md`).
 
+
+## Trope clean-up (ADR-135, GH #377)
+- **Tool**: `scripts/trope_cleanup.py` / `python -m agentic_librarian.etl.trope_cleanup`; runbook `docs/runbooks/trope-cleanup.md`.
+  `plan --rule genre-mood-words [--min-works 10]` or `plan --list <file>`; `apply --report --expect-report-sha256
+  --backup-id`; `undo --report --expect-report-sha256`. Advisory-lock namespace 377. Reports beside: `.md`, `.applied.json`,
+  `.undone.json`, never overwritten.
+- **The decision reason** of each removal is `GH #377 trope clean-up, report <fingerprint[:16]>: ...`; the undo goes by it.
+- **Local plan of 2026-12-29** (`eval_base_20261229`, read-only): 46 tropes, 771 links (410 justified, 447 on works carrying
+  the word, 284 justified on works that do not), 0 works left without an approved trope; the same 46 as the issue's
+  measurement. Production's list comes from production's own plan, on the owner's word. Nothing is applied anywhere.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

@@ -473,6 +473,20 @@ def test_a_book_the_web_found_is_held_against_the_readers_side_and_the_request(c
     ]
 
 
+def test_a_removed_story_element_of_a_found_book_never_refuses_it(catalog) -> None:
+    """GH #377: a trope the owner removed keeps its links, unread; its name must not get a book refused."""
+    _fill(catalog)
+    catalog.trope("Gore", 2.0, status=TROPE_REJECTED)
+    catalog.trope("Carnage", 2.5)
+    catalog.book("Grim", ["Gore"], genres=["Thriller"])
+    catalog.book("Grimmer", ["Carnage"], genres=["Thriller"])
+    names.for_turn()
+
+    assert _check(catalog, "Grimmer", avoid=["carnage"]) == "to_avoid"
+    grim = _check(catalog, "Grim", avoid=["gore"])
+    assert grim != "to_avoid" and grim.shares == ()
+
+
 # --- the Analyst's call ------------------------------------------------------------------------------------------------------------
 
 
