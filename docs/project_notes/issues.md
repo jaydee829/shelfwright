@@ -1497,6 +1497,16 @@ This file tracks work history and ticket references.
   the built client's credential, headers, address and transport, and forbids `copy()`/`with_options()` (they merge
   `ANTHROPIC_CUSTOM_HEADERS` anew). How a request is asked and read: key_facts.md.
 
+### 2026-12-30 - GH #190: the ADK route's pinned async Claude client (slice 3, first part)
+- **Status**: In review (branch `feat/190-claude-via-adk`); nothing builds the client, production unchanged.
+- **Description**: `agents/claude_client.py`: `make_async_client` (pinned like the helper's client, no copy, one guarded
+  door), every error wrapped as `ClaudeCallError` with no link back, sorted kinds (spent credit and spend limit apart
+  from other 400s), one capped retry, a deadline for the whole call, no stream, `ANTHROPIC_LOG` refused and the
+  content-bearing DEBUG lines of the SDK and ADK filtered. The helper's two open findings settled (ADR-139).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: Next: one client per turn closed after it, the mesh on a provider, the Claude Explorer wired, metering
+  with vendor and key source (a whole offline turn). Then thinking and caching; then usage columns (migration, owner).
+
 ### 2026-12-29 - GH #377: a tool takes tropes out of use as one reviewed list
 - **Status**: In review (branch `feat/377-trope-cleanup-tool`). Nothing is applied anywhere; the owner approves a list first.
 - **Description**: `plan` (the genre-and-mood rule or the owner's list), `apply` exactly the reviewed rows through the
