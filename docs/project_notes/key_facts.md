@@ -535,6 +535,15 @@ This file tracks important project configuration, constants, and environment det
     names, `display.read_links` the links.
   - `import_rows.raw_title` keeps the reader's own words. `suggestions.because_title` keeps the title a card named,
     in either form.
+- **Alternative titles** (ADR-136, GH #373 slice 1): `work_alternative_titles` (migration `b4c5d6e7f8a9`) holds other
+  titles a book is known under ("The Final Empire" for "Mistborn"), added only by the owner through `also` lines of
+  `scripts/retitle_works.py` (runbook `retitle-works.md` section 6; NONE in production as of 2026-12-30). The lookup
+  (`two_phase.find_work_matches`) compares them exactly like the stored title; a stored-title match ranks first; each
+  match through one writes an `alternative_title_match` stdout line (work id, title asked). The shown title is always
+  the stored one.
+  - Read it only after `enrichment/alternative_titles.readable(session)`, column-explicit; no relationship from `Work`.
+  - A new reader of titles (chat checks, library search, works merge) treats an alternative title as a title, by the
+    same rule (slices 2 and 3), never a rule of its own; no source's list of other titles is evidence.
 - **Sources**: Hardcover's `book_series` block in the scout's book request (every link; the
   canonical series of a duplicate row); the title's Goodreads-style label; Open Library only
   to settle a disagreement (its search's `series_name`/`series_position`, its editions'

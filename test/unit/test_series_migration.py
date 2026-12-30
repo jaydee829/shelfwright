@@ -44,8 +44,10 @@ def test_it_sits_on_top_of_the_trope_review_status_and_only_the_rulings_follow_i
     script = ScriptDirectory.from_config(config)
     assert (migration.revision, migration.down_revision) == ("e1f2a3b4c5d6", "a4ff97e8b8da")
     # The series rulings (f2a3b4c5d6e7, ADR-110) add three columns to `series` on top of it; the
-    # skip mark of the rating screen (a3b4c5d6e7f8, ADR-121) comes after and is not about series.
+    # skip mark of the rating screen (a3b4c5d6e7f8, ADR-121) and the alternative titles (b4c5d6e7f8a9,
+    # ADR-136) come after and are not about series.
     assert [revision.revision for revision in script.walk_revisions("e1f2a3b4c5d6", "heads")][:-1] == [
+        "b4c5d6e7f8a9",
         "a3b4c5d6e7f8",
         "f2a3b4c5d6e7",
     ]

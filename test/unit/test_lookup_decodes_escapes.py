@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import pytest
 
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import alternative_titles, two_phase
 
 BACKSLASH = chr(92)
 TYPED_TITLE = "Caf~u00e9 Stories".replace("~", BACKSLASH)
@@ -33,6 +33,9 @@ class _Session:
 
     def __init__(self, work_id) -> None:
         self.work_id = work_id
+        # A database without the table of alternative titles (GH #373): the lookup as before it; the table's
+        # rows are test_alternative_titles_lookup.py's.
+        self.info = {alternative_titles.READABLE: False}
         self.calls = 0
 
     def execute(self, statement, *args, **kwargs):
@@ -46,7 +49,7 @@ class _Session:
 def seen(monkeypatch) -> dict:
     found: dict = {}
 
-    def matching_works(rows, title, author):
+    def matching_works(rows, title, author, alternatives=()):
         found["asked"] = (title, author)
         found["rows"] = rows
         return [two_phase.WorkMatch(rows[0][0], True, by_asked_label=False)] if rows else []

@@ -1139,3 +1139,46 @@ class WorkSeries(Base):
         Index("ix_work_series_series_position", "series_id", "position"),
         *(CheckConstraint(sql, name=name) for name, sql in WORK_SERIES_CHECKS.items()),
     )
+
+
+# Where an alternative title came from (GH #373, ADR-136): the owner's reviewed list, a works merge he
+# promoted (the loser's title), a rename he ordered (the old title). Only the first is written yet; the
+# migration b4c5d6e7f8a9 declares the same list, compared by test_alternative_titles_migration.py.
+ALTERNATIVE_TITLE_SOURCES = ("owner_list", "works_merge", "rename")
+ALTERNATIVE_TITLE_CHECKS = {
+    "ck_work_alternative_titles_title": "char_length(title) BETWEEN 1 AND 500",
+    "ck_work_alternative_titles_title_key": "char_length(title_key) BETWEEN 1 AND 500",
+    "ck_work_alternative_titles_source": _in_sql("source", ALTERNATIVE_TITLE_SOURCES),
+    "ck_work_alternative_titles_report_sha256": "report_sha256 ~ '^[0-9a-f]{64}$'",
+}
+
+
+class WorkAlternativeTitle(Base):
+    """Another title a work is known under ("The Final Empire" for the stored "Mistborn"), added by the owner
+    (GH #373, ADR-136). The catalog lookup compares it exactly like the stored title; the stored title stays
+    the one shown.
+
+    `title` is as written; `title_key` is its fold under the lookup's rule (`two_phase._title_keys(...).full`),
+    and the primary key makes it one row per folded title per work. `report_sha256` and `report_location` name
+    the reviewed report the row was applied from: the undo removes exactly the rows of its report.
+
+    NO RELATIONSHIP FROM `Work` MAY POINT HERE, and no column on `works` stands for it (CLAUDE.md rule 11): the
+    works merge deletes a work through the ORM, which loads every collection declared on `Work`, and it runs
+    against databases that do not have this table yet. Every reader asks first whether the table exists
+    (`enrichment/alternative_titles.readable`) and names its columns. The foreign key has no ON DELETE action:
+    a row goes only by a tool that names it in its plan."""
+
+    __tablename__ = "work_alternative_titles"
+
+    work_id: Mapped[UUID] = mapped_column(
+        ForeignKey("works.id", name="fk_work_alternative_titles_work_id"), primary_key=True
+    )
+    title: Mapped[str] = mapped_column(Text, nullable=False)
+    title_key: Mapped[str] = mapped_column(Text, primary_key=True)
+    source: Mapped[str] = mapped_column(String, nullable=False)
+    reason: Mapped[str] = mapped_column(Text, nullable=False)
+    report_sha256: Mapped[str] = mapped_column(String, nullable=False)
+    report_location: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = tuple(CheckConstraint(sql, name=name) for name, sql in ALTERNATIVE_TITLE_CHECKS.items())
