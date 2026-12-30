@@ -6,7 +6,8 @@ import os
 from collections.abc import Callable
 from typing import Any, Literal
 
-from google.adk.agents import LlmAgent
+from google.adk.agents import BaseAgent, LlmAgent
+from google.adk.models.base_llm import BaseLlm
 from google.adk.models.google_llm import Gemini
 from google.adk.tools import AgentTool, BaseTool, FunctionTool, ToolContext
 from google.adk.tools.google_search_tool import GoogleSearchTool
@@ -156,6 +157,15 @@ def _gemini(model_name: str) -> Gemini:
     return Gemini(model=model_name, retry_options=RETRY_OPTIONS)
 
 
+ModelFactory = Callable[[str], BaseLlm]
+"""Builds an agent's model from its model id: `_gemini` unless the mesh is given another provider's (GH #190)."""
+
+
+def _model(model_factory: ModelFactory | None, model_name: str) -> BaseLlm:
+    """The agent's model: from the given factory, else from `_gemini`, looked up when called so tests can patch it."""
+    return (model_factory or _gemini)(model_name)
+
+
 def _interactions_gemini(model_name: str) -> Gemini:
     """``_gemini`` on Gemini's Interactions API: the Librarian's model with CHAT_INTERACTIONS_API on.
 
@@ -176,9 +186,11 @@ class AnalystAgent(LlmAgent):
 
     With ``CHAT_GENRE_SEARCH`` on as well (GH #334, ADR-112) the profile rates its genres, and
     the Analyst also names the genres to look for, from the catalog's list.
+
+    ``model_factory`` builds its model from its model id; None is Gemini (`_gemini`).
     """
 
-    def __init__(self):
+    def __init__(self, model_factory: ModelFactory | None = None):
         reader_profile = switches.reader_profile_on()
         genre_search = switches.genre_search_on()
         if genre_search:
@@ -188,7 +200,7 @@ class AnalystAgent(LlmAgent):
         else:
             taste_tool = FunctionTool(make_async_tool(get_user_trope_preferences))
         super().__init__(
-            model=_gemini(model_for("analyst")),
+            model=_model(model_factory, model_for("analyst")),
             name="Analyst",
             description="Specializes in extracting structured book attributes and analyzing user taste.",
             instruction=style_tags.analyst_instruction(
@@ -244,9 +256,15 @@ class CriticAgent(LlmAgent):
 
     With ``CHAT_GENRE_SEARCH`` on (GH #334) both of its search tools take genres. With
     ``CHAT_AGENT_BRIEF`` on (GH #182) both also leave out what the Librarian's searches of the turn
-    left out."""
+    left out. ``model_factory`` builds its model from its model id; None is Gemini (`_gemini`)."""
 
-    def __init__(self, output_key: str | None = None, output_schema: type[BaseModel] | None = None):
+    def __init__(
+        self,
+        output_key: str | None = None,
+        output_schema: type[BaseModel] | None = None,
+        *,
+        model_factory: ModelFactory | None = None,
+    ):
         if switches.genre_search_on():
             instruction = prompts.CRITIC_GENRES_INSTRUCTION
             search_tool = FunctionTool(make_async_tool(search_internal_database_with_genres))
@@ -261,7 +279,7 @@ class CriticAgent(LlmAgent):
         if output_schema is not None:
             instruction += prompts.CRITIC_VERDICT_INSTRUCTION
         super().__init__(
-            model=_gemini(model_for("critic")),
+            model=_model(model_factory, model_for("critic")),
             name="Critic",
             description="Ranks book candidates using vector similarity and ensures no duplicates in history.",
             instruction=instruction,
@@ -354,9 +372,14 @@ class LibrarianAgent(LlmAgent):
     ``CHAT_SERIES_ORDER`` on (GH #300) its presenting tool refuses volumes past the reader's next.
     With ``CHAT_IDEAS`` on (GH #347) it finds books with ``find_books``, and holds neither the Analyst
     nor the candidate search; with ``CHAT_CYCLE_CRITIC`` on as well (GH #360) nor the Critic, which is then a
-    step of that tool. Whatever the switches, what the Explorer is asked carries today's date."""
+    step of that tool. Whatever the switches, what the Explorer is asked carries today's date.
 
-    def __init__(self, analyst, explorer, critic):
+    ``explorer`` is the Explorer agent, held as an AgentTool, or on a provider whose models cannot run ADK's Explorer
+    a plain function named ``Explorer`` (``agents/claude_explorer.py``, GH #190), held as a function tool of the same
+    name and argument. ``model_factory`` builds the Librarian's model from its model id; None is Gemini (`_gemini`),
+    or Gemini's Interactions API with that switch on."""
+
+    def __init__(self, analyst, explorer, critic, *, model_factory: ModelFactory | None = None):
         if switches.cycle_critic_on():
             instruction = prompts.ADK_LIBRARIAN_IDEAS_CRITIC_INSTRUCTION
             candidates_tool = None
@@ -382,15 +405,17 @@ class LibrarianAgent(LlmAgent):
             around_tools["after_tool_callback"] = _note_the_answer
         if candidates_tool is None:
             helpers = [explorer] if switches.cycle_critic_on() else [explorer, critic]
-            finding_tools = [FunctionTool(make_async_tool(find_books)), *map(AgentTool, helpers)]
+            finding_tools = [FunctionTool(make_async_tool(find_books)), *map(_helper_tool, helpers)]
         else:
-            finding_tools = [AgentTool(analyst), AgentTool(explorer), AgentTool(critic), candidates_tool]
+            finding_tools = [AgentTool(analyst), _helper_tool(explorer), AgentTool(critic), candidates_tool]
+        if model_factory is not None:
+            model = model_factory(model_for("librarian"))
+        elif librarian_uses_interactions_api():
+            model = _interactions_gemini(model_for("librarian"))
+        else:
+            model = _gemini(model_for("librarian"))
         super().__init__(
-            model=(
-                _interactions_gemini(model_for("librarian"))
-                if librarian_uses_interactions_api()
-                else _gemini(model_for("librarian"))
-            ),
+            model=model,
             name="Librarian",
             description="The entry point for users. Orchestrates the recommendation process.",
             instruction=instruction,
@@ -411,17 +436,39 @@ class LibrarianAgent(LlmAgent):
         )
 
 
+def _helper_tool(helper: BaseAgent | Callable[..., Any]) -> BaseTool:
+    """A specialist as the Librarian's tool: an agent as an AgentTool, a plain function as a function tool."""
+    if isinstance(helper, BaseAgent):
+        return AgentTool(helper)
+    return FunctionTool(make_async_tool(helper))
+
+
 # --- THE MESH FACTORY ---
 
 
-def create_agent_mesh():
-    """Initializes and connects the agents using the AgentTool delegation pattern."""
-    analyst = AnalystAgent()
-    explorer = ExplorerAgent()
+def create_agent_mesh(
+    model_factory: ModelFactory | None = None, explorer: Callable[[str], dict[str, Any]] | None = None
+) -> dict[str, Any]:
+    """Initializes and connects the agents using the AgentTool delegation pattern.
+
+    Args:
+        model_factory: Builds every agent's model from its model id. None, which is what the web chat runs, is
+            Gemini, exactly as before; another provider's (GH #190) runs the whole mesh on it.
+        explorer: The Explorer as a plain function, in place of ADK's Explorer agent, whose built-in Google search
+            only Gemini can run (`agents/claude_explorer.py`). None builds the agent.
+
+    Returns:
+        The agents by role; ``explorer`` is the agent or the function given.
+    """
+    analyst = AnalystAgent(model_factory=model_factory)
+    explorer_helper = explorer if explorer is not None else ExplorerAgent()
     # CHAT_CRITIC_VERDICT=on (evaluation only): the Librarian then receives the verdict JSON.
-    critic = CriticAgent(output_schema=CriticVerdict if switches.switched_on("CHAT_CRITIC_VERDICT") else None)
+    critic = CriticAgent(
+        output_schema=CriticVerdict if switches.switched_on("CHAT_CRITIC_VERDICT") else None,
+        model_factory=model_factory,
+    )
 
     # The Librarian is initialized with its staff of specialists
-    librarian = LibrarianAgent(analyst=analyst, explorer=explorer, critic=critic)
+    librarian = LibrarianAgent(analyst=analyst, explorer=explorer_helper, critic=critic, model_factory=model_factory)
 
-    return {"librarian": librarian, "analyst": analyst, "explorer": explorer, "critic": critic}
+    return {"librarian": librarian, "analyst": analyst, "explorer": explorer_helper, "critic": critic}

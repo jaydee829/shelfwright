@@ -74,11 +74,22 @@ def _requested_model(callback_context: CallbackContext) -> str:
     return os.environ.get("GEMINI_MODEL") or _FALLBACK_MODEL
 
 
-class UsageMeteringPlugin(BasePlugin):
-    """Writes one usage row per model call made in the runner tree it is installed on."""
+def current_conversation_id() -> UUID | None:
+    """The conversation `metering_conversation` attributes calls to here, for a meter outside ADK (GH #190)."""
+    return _current_conversation_id.get()
 
-    def __init__(self) -> None:
+
+class UsageMeteringPlugin(BasePlugin):
+    """Writes one usage row per model call made in the runner tree it is installed on.
+
+    Every agent of a mesh runs on one provider for a turn, on one key (GH #190), so the vendor and the key source
+    are the plugin's, given when the runner is built: Gemini on the app's key unless told otherwise.
+    """
+
+    def __init__(self, *, vendor: str = "gemini", key_source: str = "app") -> None:
         super().__init__(name="usage_metering")
+        self._vendor = vendor
+        self._key_source = key_source
 
     async def after_model_callback(
         self, *, callback_context: CallbackContext, llm_response: LlmResponse
@@ -101,22 +112,32 @@ class UsageMeteringPlugin(BasePlugin):
             model = response_model_version(llm_response) or _requested_model(callback_context)
             # INF-030: the INSERT is synchronous; to_thread keeps it off the event loop and
             # copies the context, so the user and conversation id still resolve.
+            # Passed only when it is not the app's, so the Gemini path's call is what it was.
+            key_source = {} if self._key_source == "app" else {"key_source": self._key_source}
             await asyncio.to_thread(
                 record_llm_call,
-                vendor="gemini",
+                vendor=self._vendor,
                 model=model,
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 conversation_id=_current_conversation_id.get(),
+                **key_source,
             )
         except Exception:  # noqa: BLE001
             logger.warning("usage metering failed (turn continues)", exc_info=True)
         return None
 
 
-def metered_runner(agent: BaseAgent, app_name: str, session_service: BaseSessionService) -> Runner:
+def metered_runner(
+    agent: BaseAgent,
+    app_name: str,
+    session_service: BaseSessionService,
+    *,
+    vendor: str = "gemini",
+    key_source: str = "app",
+) -> Runner:
     """A Runner for ``agent`` with usage metering installed (the only way runners should be
     built for app traffic). Plugins go through an App: Runner's ``plugins`` argument is
-    deprecated in ADK 2.x."""
-    app = App(name=app_name, root_agent=agent, plugins=[UsageMeteringPlugin()])
+    deprecated in ADK 2.x. ``vendor`` and ``key_source`` go on every row (GH #190)."""
+    app = App(name=app_name, root_agent=agent, plugins=[UsageMeteringPlugin(vendor=vendor, key_source=key_source)])
     return Runner(app=app, session_service=session_service)
