@@ -573,6 +573,35 @@ def test_the_helpers_client_is_refused_while_anthropic_log_is_set(api, monkeypat
         make_client(FAKE_KEY, http_client=_mock(api))
 
 
+def test_the_helpers_client_sends_no_trace_context_even_with_a_span_current(api) -> None:
+    """With a real span current, a sync client with tracing on sends `traceparent` (the control); the helper's does
+    not (the recheck: its OTel option was untested)."""
+    from opentelemetry import trace
+    from opentelemetry.sdk.trace import TracerProvider
+
+    provider = TracerProvider()
+    tracer = provider.get_tracer("test")
+    control = anthropic.Anthropic(
+        api_key=FAKE_KEY,
+        base_url="https://api.anthropic.com",
+        default_headers={},
+        max_retries=0,
+        open_telemetry={"tracer_provider": provider, "traces": True},
+        http_client=_mock(api),
+    )
+    pinned = make_client(FAKE_KEY, http_client=_mock(api))
+    api.replies = [_message([_text('{"words": []}')]), _message([_text('{"words": []}')])]
+
+    with trace.use_span(tracer.start_span("turn"), end_on_exit=True):
+        control.messages.create(model=MODEL, max_tokens=10, messages=[{"role": "user", "content": "x"}])
+        pinned.messages.create(model=MODEL, max_tokens=10, messages=[{"role": "user", "content": "x"}])
+    control.close()
+    pinned.close()
+
+    assert "traceparent" in api.sent[0].headers
+    assert "traceparent" not in api.sent[1].headers
+
+
 # --- usage and the search line ----------------------------------------------------------------------------------
 
 
