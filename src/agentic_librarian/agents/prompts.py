@@ -18,7 +18,8 @@ without the steps that code has taken over, and with how to use ``find_books``. 
 tool have ``analyst_ideas`` and ``explorer_ideas``, which are not rendered here (``ideas/analyst.py``,
 ``ideas/web.py``). With ``CHAT_CYCLE_CRITIC`` on as well (GH #360, ADR-130) the Librarian's text is
 ``librarian_ideas_critic``, a copy without the checking that the Critic then does, and the Critic behind the tool has
-``critic_ideas`` (``ideas/critic.py``).
+``critic_ideas`` (``ideas/critic.py``). ``page_reader`` is the text of the helper that reads a link a reader
+pasted (GH #56, ADR-137, ``ideas/page.py``), which no chat uses yet.
 
 The Librarian is ONE file for both backends. Its text is the ADK (web chat) instruction; the
 few words that name the specialists are placeholders, filled with ``LIBRARIAN_TERMS[backend]``:
@@ -245,7 +246,7 @@ def chat_prompt_versions(
     ``librarian`` (the ADK rendering); then ``analyst_profile_genres``, ``critic_genres`` and
     ``librarian_genres``, which take the places of ``analyst_profile``, ``critic`` and
     ``librarian`` when ``CHAT_GENRE_SEARCH`` is on as well. With ``trope_names`` also ``librarian_ideas``,
-    ``librarian_ideas_critic``, ``analyst_ideas``, ``analyst_ideas_words``, ``explorer_ideas`` and ``critic_ideas``. The one-shot pipeline's Critic sends ``critic`` followed
+    ``librarian_ideas_critic``, ``analyst_ideas``, ``analyst_ideas_words``, ``explorer_ideas``, ``critic_ideas`` and ``page_reader`` (the reading helper of GH #56, not yet in the chat). The one-shot pipeline's Critic sends ``critic`` followed
     by ``critic_verdict``. Both Analyst texts are always listed, whichever the Analyst is
     given: ``analyst_profile`` when ``CHAT_READER_PROFILE`` is on, ``analyst`` otherwise. This
     record does not say which. An eval run records the switch only when its configuration's
@@ -271,6 +272,7 @@ def chat_prompt_versions(
             "analyst_ideas_words": analyst_ideas_instruction(trope_names, with_words=True),
             "explorer_ideas": CHAT_PROMPTS.load("explorer_ideas").render(),
             "critic_ideas": CHAT_PROMPTS.load("critic_ideas").render(),
+            "page_reader": CHAT_PROMPTS.load("page_reader").render(),
         }
     return {
         name: PromptVersion(
