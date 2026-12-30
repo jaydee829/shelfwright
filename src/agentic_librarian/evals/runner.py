@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 import time
 from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping
@@ -28,6 +29,7 @@ from agentic_librarian.chat.backend import Opener, TurnRequest
 from agentic_librarian.chat.interactions import InteractionStore
 from agentic_librarian.evals import helper_calls, terminal
 from agentic_librarian.evals.cases import Case, Step
+from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.holdout import read_holdout_truth, template_key
 from agentic_librarian.evals.readers import clone_reader
 from agentic_librarian.evals.records import (
@@ -122,9 +124,18 @@ def _eval_runner() -> Runner:
     from agentic_librarian.agents import runtime
 
     runner = runtime.build_runner()
+    instrument(runner)
+    return runner
+
+
+def instrument(runner: Runner) -> None:
+    """What the eval adds to every runner it opens a turn on: model facts on every agent and the after-model clock.
+
+    Shared by the Gemini runner and the Claude route's (GH #190), so a configuration's timing diagnostics do not depend
+    on its provider (Codex, PR #425).
+    """
     attach_model_facts(runner.agent)
     attach_after_model_clock(runner)
-    return runner
 
 
 # The list ``_load_genre_list`` last loaded. Compared by identity with what the cache serves.
@@ -173,6 +184,26 @@ def _pin_catalog_names() -> None:
         names._CACHE.install(_names_loaded[1])  # anew for each turn: what is young is not loaded again
 
 
+# The one switch to the Claude route (GH #190, ADR-139). Read here and nowhere else: the API process never imports
+# this module, and `chat.turn.plan_turn` gives every web turn Gemini's route.
+PROVIDER_SETTING = "CHAT_PROVIDER"
+
+
+def claude_selected() -> bool:
+    """Whether this eval run puts every agent on Claude (`CHAT_PROVIDER=claude`).
+
+    Returns:
+        True only for the word ``claude``; anything else, or nothing, is Gemini.
+
+    Raises:
+        EvalInputError: For a provider this eval does not know, so a typo cannot run Gemini as if it were Claude.
+    """
+    chosen = os.environ.get(PROVIDER_SETTING, "").strip().lower()
+    if chosen not in ("", "gemini", "claude"):
+        raise EvalInputError(f"{PROVIDER_SETTING}={chosen!r}: the eval knows gemini and claude")
+    return chosen == "claude"
+
+
 async def open_eval_conversation(request: TurnRequest) -> Any:
     """The web chat's opener (``api.main._open_conversation``) plus the model-facts callback.
 
@@ -212,6 +243,13 @@ async def open_eval_conversation(request: TurnRequest) -> Any:
         await asyncio.to_thread(_load_genre_list)
     if switches.ideas_on():
         await asyncio.to_thread(_pin_catalog_names)
+    if claude_selected():
+        if librarian_uses_interactions_api():
+            raise EvalInputError(f"{PROVIDER_SETTING}=claude and CHAT_INTERACTIONS_API=on cannot run together")
+        from agentic_librarian.agents.claude_chat import CLAUDE_APP_ROUTE, ClaudeChatBackend
+
+        backend = ClaudeChatBackend(on_runner=instrument)
+        return await backend.open(replace(request, route=CLAUDE_APP_ROUTE))
     if not librarian_uses_interactions_api():
         return await GeminiChatBackend(build_runner=_eval_runner).open(request)
 

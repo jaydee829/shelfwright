@@ -10900,6 +10900,53 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
   stops waiting at the request's time limit, and the turn closes the client when it ends (step 4), which ends a
   request still out; until the turn ends, a dripping server can hold that thread.
 
+**Step 4 (PR stacked on #423, 2026-12-30): one whole turn on Claude, offline.**
+- **`agents/claude_chat.py`, `ClaudeChatBackend`.** `open` checks the route (`Route("claude", "app")`), the key
+  (`CLAUDE_CHAT_API_KEY`, server configuration, read when a turn opens; not an `ANTHROPIC_*` name) and the models (the
+  agents' own `LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL` and `CLAUDE_EXPLORER_MODEL`, each must start
+  `claude-`), and refuses `CHAT_IDEAS` (its helpers ask Gemini). It builds nothing that needs closing.
+- **One client of each kind per turn** (`turn_clients`): inside `asend`, an async client for ADK and a sync one for
+  the Explorer's helper, closed in a `finally` (the async close shielded), so also when the turn fails or is
+  cancelled mid-call. The backend object holds only the key and settings; two turns on one backend build four clients.
+  Tests count them (`Built`: open after the turn == 0 on success, failure and cancellation; two concurrent turns share
+  no client and every agent of a turn holds that turn's client; parallel Analyst and Explorer calls in one reply use
+  the turn's one client of each kind).
+- **The mesh takes a provider**: `create_agent_mesh(model_factory=None, explorer=None)`; each agent's model is
+  `(model_factory or _gemini)(model id)`, the Librarian's Interactions-API branch kept for the default. With `explorer`
+  (a function) the Librarian holds it as a function tool named `Explorer` with the agent's one `request` argument and
+  ADK's Explorer agent is not built. The default renders as before (declaration snapshots, golden turn, wire
+  requests unchanged).
+- **Usage**: `metered_runner(..., vendor=, key_source=)` and `UsageMeteringPlugin(vendor=, key_source=)` (defaults
+  `gemini`, `app`; the Gemini call to `record_llm_call` is unchanged), `record_llm_call(key_source=)`; the Explorer's
+  helper meters through `metering.current_conversation_id()`. Rows: vendor `anthropic`, input every input token (cache
+  reads and writes included, as ADK counts and the spec asks), existing columns only.
+- **Errors**: `ClaudeCallError` becomes `ChatBackendError(kind, tools_ran=a tool was called)`, raised outside the
+  handler: neither cause nor context. The reader sees `chat.stream`'s one fixed sentence for any failed turn, as on
+  Gemini. Other exceptions pass as they came (the eval's call-ceiling detection reads ADK's).
+- **Selection**: eval only. `evals.runner.open_eval_conversation` with `CHAT_PROVIDER=claude` (a known eval setting;
+  `gemini`, empty or `claude`, anything else refused) opens `ClaudeChatBackend` on a copy of the request with the Claude
+  route. `CHAT_PROVIDER` is read in `evals/runner.py` alone; `chat.backend`'s registry (what the API opens) still
+  names only `gemini`; `plan_turn` gives every web turn `GEMINI_APP_ROUTE`; no API module imports `evals` or
+  `claude_chat` (pinned by a source test).
+
+**Residuals of step 4:**
+- "Tools ran" is "the Librarian called a tool", read from the turn's events before the tool runs; a tool that failed
+  before writing anything still counts. That errs on the side of no fallback.
+- Closing the sync client at the end of a turn does NOT stop a helper request still out (the review of #425). On Linux
+  (production and CI) a `recv` blocked in another thread goes on until its own read timeout after the socket is
+  closed, or until the server's next byte; on Windows it aborts at once. So a hung Explorer request can outlive the
+  turn by up to its per-read timeout (the time its call had left, up to 45 s). It is billed (the request was sent),
+  and as its answer is never read no usage row is written: the meter undercounts such a call.
+- The Claude Explorer is not in the tool registry (`agents/tool_registry.py`): its declaration comes from the function's
+  signature, the same name and argument as the AgentTool's (pinned), but rule 2's single source does not cover it yet.
+- The reply joins every text part, thinking included; thinking is not switched on (no agent sets it). Before it is:
+  step 5. No prompt caching on this route yet (step 5). An eval run on Claude also needs Claude prices (slice 5) and is
+  a paid run (the owner's word).
+- The key lives in the conversation object (`_api_key`, out of its `repr`) for one turn, and in both clients' fields.
+- "No Claude eval can pass the estimate before Claude has prices" is true of the default prices file only: `run
+  --prices <file>` takes any file, so an operator's file that priced Claude ids would pass. Slice 5 closes it by
+  checking every model the run will call against whatever file is given.
+
 ### ADR-140: The third mark is decided by a judge question asked book by book, of what each book was found for; `pick_count` passes two to four books when no number is named (GH #418, 2026-12-30)
 
 **Context:**

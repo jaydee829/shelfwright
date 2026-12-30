@@ -511,3 +511,23 @@ def test_a_critics_call_without_a_usage_row_is_charged_at_the_critics_size_not_t
 
     assert cost.assumed and cost.agent == "Critic"
     assert (cost.input_tokens, cost.output_tokens) == (3_400, 670)
+
+
+def test_a_question_asked_with_its_own_run_is_noted_too() -> None:
+    """The Claude Explorer hands `helpers.ask` its run itself (GH #190): the recorder notes that question as it notes
+    a registered provider's, so its cost is charged and the usage table agrees (Codex, PR #425)."""
+    turn_id = uuid4()
+
+    def run(request):
+        return HelperAnswer(data=None, problem="failed", detail="offline")
+
+    request = helpers.HelperRequest(
+        helper="Explorer", model="claude-haiku-5-5", instructions="i", text="t", answer=Case
+    )
+    before = helpers.observe_explicit
+    with helper_calls.recording_helper_calls() as recorder, turn_context.as_turn(uuid4(), turn_id):
+        helpers.ask(request, provider="claude", run=run)
+        taken = recorder.take(str(turn_id), wait=1.0)
+
+    assert [(one.helper, one.model, one.problem) for one in taken] == [("Explorer", "claude-haiku-5-5", "failed")]
+    assert helpers.observe_explicit is before  # put back afterwards
