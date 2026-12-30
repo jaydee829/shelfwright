@@ -129,6 +129,19 @@ def test_reader_message_reaches_to_thread():
     assert asyncio.run(_inside()) == "the one with the clockwork city"
 
 
+def test_in_turn_is_true_only_inside_a_turn_and_reaches_to_thread():
+    """GH #429: a start in a turn takes a format only from the reader's message; outside one there is none."""
+    tool = make_async_tool(turn_context.in_turn)
+
+    async def _inside():
+        with as_turn(None, None):
+            return await tool()
+
+    assert turn_context.in_turn() is False
+    assert asyncio.run(_inside()) is True
+    assert turn_context.in_turn() is False
+
+
 # GH #293: the rows a turn re-pitched stay under the reply that shows them until this turn's
 # own reply is stored. The turn keeps the moves it owes; nothing else knows them.
 

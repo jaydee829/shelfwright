@@ -5,9 +5,11 @@ frame as `as_user`), and read by the Librarian's tools so a pitch can be tied to
 it was made in. Like the user id it is never a tool parameter: the model cannot supply or
 forge it.
 
-Unlike the user id it is optional. The CLI, the one-shot pipeline and the Claude backend
-run tools with no turn, and `get_turn` then returns `(None, None)` instead of raising: a
-pitch recorded there simply has no chat row.
+Unlike the user id it is optional. The CLI (whichever backend it drives) and the one-shot
+pipeline run tools with no turn, and `get_turn` then returns `(None, None)` instead of
+raising: a pitch recorded there simply has no chat row. The web chat and the eval run every
+turn through `chat/turn.py`, on either backend, so their tools always run inside one
+(`in_turn`).
 
 The turn also carries the reader's own text of this turn (GH #282): it is stored only after
 the reply, and present_recommendations needs it to check that the reader named a book.
@@ -153,6 +155,12 @@ def get_today() -> date:
 def turn_over() -> Future[None] | None:
     """Done when the running turn has ended, however it ended; None outside a turn."""
     return current_turn_over.get()
+
+
+def in_turn() -> bool:
+    """Whether this code runs inside a chat turn (`as_turn`), the web chat's and the eval's; the CLI,
+    scripts and the one-shot pipeline run outside one."""
+    return turn_over() is not None
 
 
 def is_turn_over() -> bool:
