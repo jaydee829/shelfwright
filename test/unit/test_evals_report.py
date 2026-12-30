@@ -1082,3 +1082,157 @@ def test_a_fully_judged_rubric_says_every_applicable_trace_has_a_verdict() -> No
     markdown = to_markdown(summarise_repeats([_repeat("run-1", results)], PRICES))
 
     assert "- judge.fits: 0 of 1 applicable case traces have no counting verdict" in markdown
+
+
+# --- GH #347: picks that cannot be judged for the wanted kind, and reply times ----------------
+
+
+def _kind_case(case_id: str, reader: str = "thriller_no_romance") -> Case:
+    return Case.model_validate(
+        {
+            "id": case_id,
+            "reader": reader,
+            "steps": [
+                {"say": "A mystery?", "expect": {"move": "recommend", "picks": {"must_have_genres": ["myster"]}}}
+            ],
+        }
+    )
+
+
+def test_the_report_shows_how_many_picks_could_not_be_judged_for_the_wanted_kind() -> None:
+    kind = _kind_case("mystery")
+    picks = (
+        replace(_pick("w1", "An Unwanted Guest"), genres=("Mystery",)),
+        replace(_pick("w2", "The Dark"), genres=("Fiction",)),
+        replace(_pick("w3", "Poison"), genres=()),
+        replace(_pick("w4", "Endurance"), genres=("Nonfiction",)),
+    )
+    plain = _case("plain")
+    summary = summarise_repeats(
+        [_repeat("run-1", [_result(kind, {}, record=_record(kind, picks)), _result(plain, {})])], PRICES
+    )
+
+    counts = summary.wanted_kind
+    assert (counts.picks, counts.wanted, counts.other, counts.no_genre, counts.shelf_labels_only) == (4, 1, 1, 1, 1)
+    markdown = to_markdown(summary)
+    line = next(
+        line for line in markdown.splitlines() if line.startswith("Picks of the steps that state a wanted kind")
+    )
+    assert "4 picks" in line and "1 of the kind" in line and "1 not" in line
+    assert "2 could not be judged (1 with no genre, 1 with shelf labels alone such as 'Fiction')" in line
+    assert "not counted as right" in line
+
+
+def test_no_wanted_kind_line_when_no_step_states_a_kind() -> None:
+    assert "Picks of the steps that state a wanted kind" not in to_markdown(summarise_repeats(_two_repeats(), PRICES))
+
+
+def test_the_report_gives_the_median_and_slowest_reply_and_each_runs_first_turn_apart() -> None:
+    cases = [_case(f"t{i}") for i in range(3)]
+    records = [
+        replace(_record(c, seconds=s), steps=(replace(_record(c, seconds=s).steps[0], started_ns=start),))
+        for c, s, start in zip(cases, (20.0, 10.0, 12.0), (0, 30 * 10**9, 50 * 10**9), strict=True)
+    ]
+    summary = summarise_repeats(
+        [_repeat("run-1", [_result(c, {}, record=r) for c, r in zip(cases, records, strict=True)])], PRICES
+    )
+
+    times = summary.reply_times
+    assert (times.every.mean, times.every.median, times.every.slowest) == (pytest.approx(14.0), 12.0, 20.0)
+    assert (times.first.count, times.rest.median) == (1, 11.0)
+    assert summary.measures["seconds_per_step"] == pytest.approx(14.0)
+    markdown = to_markdown(summary)
+    assert "## Time per reply (message steps)" in markdown
+    assert "| All message steps | 3 | 14.0 | 12.0 | 20.0 |" in markdown
+    assert "| Each run's first turn | 1 | 20.0 | 20.0 | 20.0 |" in markdown
+
+
+def _kind_picks(*genres: tuple[str, ...], prefix: str = "Made-up Book") -> tuple[Pick, ...]:
+    return tuple(replace(_pick(f"w{n}", f"{prefix} {n}"), genres=g) for n, g in enumerate(genres))
+
+
+def _section(markdown: str) -> str:
+    """The wanted-kind lines under the scorer table: the first such line and what follows until the next blank."""
+    lines = markdown.splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("Picks of the steps that state a wanted kind"))
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("#")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+def _two_kind_cases() -> tuple[list[Case], list[CaseRecord]]:
+    """Case A: a mystery and a "Fiction"-only book; case B: a mystery and two romances. Under the current rule A's
+    share is 1 of 1 and B's 1 of 3: mean of the cases' shares 66.7%, pooled over picks 2 of 4 = 50.0%, and 2 of 5 =
+    40.0% when the unjudged pick counts as not of the kind."""
+    a, b = _kind_case("mystery-a"), _kind_case("mystery-b")
+    return [a, b], [
+        _record(a, _kind_picks(("Mystery",), ("Fiction",))),
+        _record(b, _kind_picks(("Mystery",), ("Romance",), ("Romance",))),
+    ]
+
+
+def test_a_run_scored_under_the_earlier_rule_shows_its_stored_scores_and_the_current_rules_figures() -> None:
+    """GH #347: a report re-reads the scores stored on the traces; a run made before the shelf-label rule keeps the
+    old rule's scores in the table, so the line under it says so and gives the current rule's figures beside them,
+    the share by the table's own measure (the mean of the cases' shares) and pooled over picks, each labelled."""
+    cases, records = _two_kind_cases()
+    # As the earlier rule scored them: "Fiction" counted as the wrong kind in case A.
+    stored = [
+        {"wanted_kind_in_picks": False, "wanted_kind_share": 0.5},
+        {"wanted_kind_in_picks": False, "wanted_kind_share": 1 / 3},
+    ]
+    results = [_result(c, v, record=r) for c, v, r in zip(cases, stored, records, strict=True)]
+    text = _section(to_markdown(summarise_repeats([_repeat("run-old", results)], PRICES)))
+
+    assert "the scores stored when the run was made, under an earlier rule" in text
+    assert (
+        "stored: `wanted_kind_in_picks` passed 0 of 2 cases judged, `wanted_kind_share` 41.7% (mean of the cases'"
+        " shares)" in text
+    )
+    assert "current rule: steps passed 0 of 1 judged, cases passed 0 of 1 judged" in text
+    assert "share 66.7% (mean of the cases' shares, the table's measure)" in text
+    assert "50.0% pooled over picks (picks that could not be judged left out)" in text
+    assert "40.0% pooled over picks when the picks that could not be judged count as not of the kind" in text
+
+
+def test_a_run_scored_under_the_current_rule_shows_the_tables_share_and_says_nothing_of_an_earlier_rule() -> None:
+    cases, records = _two_kind_cases()
+    stored = [
+        {"wanted_kind_in_picks": None, "wanted_kind_share": 1.0},
+        {"wanted_kind_in_picks": False, "wanted_kind_share": 1 / 3},
+    ]
+    results = [_result(c, v, record=r) for c, v, r in zip(cases, stored, records, strict=True)]
+    summary = summarise_repeats([_repeat("run-new", results)], PRICES)
+    markdown = to_markdown(summary)
+    text = _section(markdown)
+
+    assert "earlier rule" not in text
+    assert summary.scorers["wanted_kind_share"].mean == pytest.approx(2 / 3)
+    assert "| wanted_kind_share | 0 | 0 | 0 | 0 | mean 0.667 (a rate) |" in markdown
+    assert "share 66.7% (mean of the cases' shares, the table's measure)" in text
+    assert "50.0% pooled over picks" in text
+
+
+def test_a_stored_share_of_the_integer_one_is_the_same_as_one_point_zero() -> None:
+    kind = _kind_case("mystery")
+    record = _record(kind, _kind_picks(("Mystery",), ("Fiction",)))
+    stored = {"wanted_kind_in_picks": None, "wanted_kind_share": 1}
+    text = _section(
+        to_markdown(summarise_repeats([_repeat("run-int", [_result(kind, stored, record=record)])], PRICES))
+    )
+    assert "earlier rule" not in text
+
+
+def test_the_picks_that_could_not_be_judged_are_listed_for_made_up_readers_and_counted_for_real_ones() -> None:
+    made_up = _kind_case("mystery-made-up")
+    real = _kind_case("mystery-real", reader="reader_a")
+    many = _kind_picks(*[("Fiction",)] * 12)
+    results = [
+        _result(made_up, {}, record=_record(made_up, many)),
+        _result(real, {}, record=_record(real, _kind_picks(("General",), prefix="Secret Real Title"))),
+    ]
+    text = _section(to_markdown(summarise_repeats([_repeat("run-list-1234", results)], PRICES)))
+    assert "- run run-list, `mystery-made-up`, step 1: 'Made-up Book 0' (genres: Fiction)" in text
+    assert "'Made-up Book 9'" in text and "'Made-up Book 10'" not in text
+    assert "and 2 more" in text
+    assert "Secret Real Title" not in text and "mystery-real" not in text
+    assert "1 in the real readers' cases (not named)" in text

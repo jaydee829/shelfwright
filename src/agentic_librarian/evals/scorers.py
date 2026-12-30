@@ -23,6 +23,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass
+from dataclasses import fields as dataclass_fields
 from typing import TYPE_CHECKING, Any
 
 from agentic_librarian.chat.brief import BLOCK_FOOTER, BLOCK_HEADER
@@ -754,12 +755,57 @@ def _wants_a_kind(expect: Expect) -> bool:
     return expect.picks is not None and bool(expect.picks.must_have_genres)
 
 
+# Shelf labels that name no kind of book, folded by ``_folded_label`` (GH #347). Chosen from what the
+# sources give, not from taste: Google Books' categories go straight into a new book's genres and are
+# often the one word "Fiction" (15 of the 22 categories in test/data/scout_live; 12 of 137 picks of
+# the made-up readers in ten recorded runs carried "Fiction" alone); Hardcover's genres hold
+# "General" and "Classics" (test/data/hardcover_same_title.json, test/data/scout_live); the judge's
+# rubric (justification_supported.v2) says "Fiction" and "Classics" contradict nothing. "General
+# Fiction" and "Fiction, General" are the same label as BISAC-style sources write it. Left out on
+# purpose, so a book carrying one of them alone still counts as of that kind: "Literary" and
+# "Literary Fiction" (they say literary rather than genre fiction), "Young Adult", "Juvenile
+# Fiction", "Nonfiction" and the like (an audience or a kind, and a wrong one is a real fault), and
+# labels no source was seen giving at all ("Novel", "Books").
+SHELF_LABELS = frozenset({"fiction", "general", "general fiction", "fiction general", "classics", "classic"})
+
+
+def _folded_label(label: str) -> str:
+    """A genre label compared without case, "&" spelt out, punctuation as spaces and spacing collapsed."""
+    spelt = label.casefold().replace("&", " and ")
+    return " ".join(re.sub(r"[^\w]+", " ", spelt).split())
+
+
+# Of SHELF_LABELS, those that say "fiction". For a request that names nonfiction they are not silent but the
+# wrong kind ("Fiction" contradicts what was asked); "General" and "Classics" still say nothing.
+FICTION_SHELF_LABELS = frozenset({"fiction", "general fiction", "fiction general"})
+
+
+def _asks_nonfiction(wanted: Iterable[str]) -> bool:
+    """Whether a step's wanted fragments name nonfiction outright ("nonfiction", "non-fiction", "non fiction").
+
+    Kept narrow on purpose: "history", "biograph", "true" or "memoir" alone do not count, since a novel can be
+    filed under History or Biography (ADR-113) and "true" is not only "true story".
+    """
+    return any("".join(re.sub(r"[^\w]+", " ", f.casefold()).split()) == "nonfiction" for f in wanted)
+
+
+def only_shelf_labels(genres: Collection[str]) -> bool:
+    """Whether a non-empty genre list holds nothing but ``SHELF_LABELS``: labels that name no kind of book."""
+    return bool(genres) and all(_folded_label(g) in SHELF_LABELS for g in genres)
+
+
 def of_wanted_kind(genres: Collection[str], wanted: Iterable[str], unwanted: Iterable[str]) -> bool | None:
-    """Whether a book with these genres is the kind a step wants; None when it has no genre recorded.
+    """Whether a book with these genres is the kind a step wants; None when its genres cannot tell.
 
     It carries a genre ``must_have_genres`` names and none ``must_not_have_genres`` does. A
     fantasy novel the catalog also files under History is not the history book wanted by a reader
     who rated fantasy low.
+
+    Its genres cannot tell when there are none, or when they are shelf labels alone that the step's
+    fragments do not name (``only_shelf_labels``): a new book whose source said only "Fiction" is not
+    thereby the wrong kind (GH #347). Such a book is never counted as of the kind either. One exception:
+    when the step names nonfiction outright (``_asks_nonfiction``), a fiction-type shelf label
+    (``FICTION_SHELF_LABELS``) contradicts the request and the book is not of the kind.
 
     Args:
         genres: The book's genres.
@@ -767,15 +813,46 @@ def of_wanted_kind(genres: Collection[str], wanted: Iterable[str], unwanted: Ite
         unwanted: The step's ``must_not_have_genres`` fragments.
 
     Returns:
-        True or False, or None without genres.
+        True or False, or None when the genres cannot tell.
     """
     if not genres:
+        return None
+    wanted, unwanted = list(wanted), list(unwanted)
+    if only_shelf_labels(genres) and not any(_has(f, genres) for f in (*wanted, *unwanted)):
+        if _asks_nonfiction(wanted) and any(_folded_label(g) in FICTION_SHELF_LABELS for g in genres):
+            return False
         return None
     return any(_has(f, genres) for f in wanted) and not any(_has(f, genres) for f in unwanted)
 
 
 def _kinds(step: StepRecord, expect: PickExpect) -> list[bool | None]:
     return [of_wanted_kind(p.genres, expect.must_have_genres, expect.must_not_have_genres) for p in step.picks]
+
+
+def _most_of_kind(kinds: list[bool | None]) -> bool | None:
+    """A step's verdict on its picks' kinds: most are of the kind, or not, or picks that cannot be judged could turn it."""
+    total, wanted, unknown = len(kinds), kinds.count(True), kinds.count(None)
+    if 2 * wanted > total:
+        return True
+    if 2 * (wanted + unknown) > total:
+        return None
+    return False
+
+
+def kind_steps(record: CaseRecord, case: Case) -> list[tuple[StepRecord, list[bool | None], bool | None]]:
+    """The usable steps that state a wanted kind and presented books: each with its picks' kinds and its verdict.
+
+    The same steps and verdicts as ``wanted_kind_in_picks``, under the current rule, for the report (GH #347).
+    """
+    found = []
+    for _, step, expect in _message_steps(record, case):
+        if not _wants_a_kind(expect) or expect.picks is None or step is None or _unusable(step, case.reader):
+            continue
+        if not step.picks:
+            continue
+        kinds = _kinds(step, expect.picks)
+        found.append((step, kinds, _most_of_kind(kinds)))
+    return found
 
 
 def wanted_kind_in_picks(record: CaseRecord, case: Case) -> Score:
@@ -795,8 +872,9 @@ def wanted_kind_in_picks(record: CaseRecord, case: Case) -> Score:
 
     Returns:
         Pass, fail naming the picks that are not of the kind, or None when nothing could be
-        checked: no step states a kind, none presented a book, or picks with no genres recorded
-        could turn the verdict.
+        checked: no step states a kind, none presented a book, or picks whose genres cannot tell
+        (none recorded, or shelf labels alone) could turn the verdict. Such a pick never counts
+        toward a pass; the report counts them (``wanted_kind_counts``).
     """
 
     def check(step: StepRecord, expect: Expect) -> list[_Item]:
@@ -804,11 +882,18 @@ def wanted_kind_in_picks(record: CaseRecord, case: Case) -> Score:
             return [(None, f"step {step.index}: no picks to judge")]
         kinds = _kinds(step, expect.picks)
         total, wanted, unknown = len(kinds), kinds.count(True), kinds.count(None)
-        if 2 * wanted > total:
+        verdict = _most_of_kind(kinds)
+        if verdict is True:
             return [(True, "")]
-        if 2 * (wanted + unknown) > total:
+        if verdict is None:
             verb = "has" if unknown == 1 else "have"
-            return [(None, f"step {step.index}: {unknown} of {total} picks {verb} no genres recorded")]
+            return [
+                (
+                    None,
+                    f"step {step.index}: {unknown} of {total} picks {verb} no genre that names a kind (none recorded,"
+                    " or shelf labels alone)",
+                )
+            ]
         fragments = ", ".join(map(repr, expect.picks.must_have_genres))
         others = ", ".join(
             describe_pick(p, case.reader) for p, kind in zip(step.picks, kinds, strict=True) if kind is not True
@@ -829,17 +914,75 @@ def wanted_kind_share(record: CaseRecord, case: Case) -> Score:
 
     The same books as ``wanted_kind_in_picks``, counted instead of judged, so a comparison also
     sees one more such book where the verdict does not change. Pooled over the picks of the steps
-    that state a kind. A pick with no genres recorded is left out and counted in the rationale, as
-    are steps with an error, not applicable or never run.
+    that state a kind. A pick whose genres cannot tell (none recorded, or shelf labels alone) is
+    left out and counted in the rationale, as are steps with an error, not applicable or never run.
+    So the share is over the picks that could be judged: the report shows how many could not
+    (``wanted_kind_counts``), since a side whose books cannot be judged would otherwise look as good.
 
     Args:
         record: What the case did.
         case: The case.
 
     Returns:
-        A float in [0, 1], or None when no step states a kind or no pick with genres was presented.
+        A float in [0, 1], or None when no step states a kind or no pick that names a kind was presented.
     """
-    asked = wanted = known = unknown = skipped = 0
+    counts = wanted_kind_counts(record, case)
+    if not counts.asked:
+        return Score(None, "no step names a wanted kind")
+    unknown, known = counts.not_checkable, counts.wanted + counts.other
+    note = (f"; {_count(unknown, 'pick')} with no genre that names a kind left out" if unknown else "") + _left_out(
+        counts.skipped_steps
+    )
+    if not known:
+        return Score(None, "no pick with a genre that names a kind was presented" + note)
+    return Score(counts.wanted / known, f"{counts.wanted} of {_count(known, 'pick')} are of the wanted kind{note}")
+
+
+@dataclass(frozen=True)
+class KindCounts:
+    """The picks of a case's steps that state a wanted kind, by what ``of_wanted_kind`` could say of them.
+
+    Attributes:
+        asked: Steps that state a kind.
+        skipped_steps: Of those, steps with an error, not applicable or never run (their picks are not counted).
+        wanted: Picks of the wanted kind.
+        other: Picks judged not of it.
+        no_genre: Picks with no genre recorded.
+        shelf_labels_only: Picks whose genres are shelf labels alone (``only_shelf_labels``).
+    """
+
+    asked: int = 0
+    skipped_steps: int = 0
+    wanted: int = 0
+    other: int = 0
+    no_genre: int = 0
+    shelf_labels_only: int = 0
+
+    @property
+    def not_checkable(self) -> int:
+        """Picks whose genres cannot tell."""
+        return self.no_genre + self.shelf_labels_only
+
+    @property
+    def picks(self) -> int:
+        """Every counted pick."""
+        return self.wanted + self.other + self.not_checkable
+
+    def __add__(self, other: KindCounts) -> KindCounts:
+        return KindCounts(*(getattr(self, f.name) + getattr(other, f.name) for f in dataclass_fields(KindCounts)))
+
+
+def wanted_kind_counts(record: CaseRecord, case: Case) -> KindCounts:
+    """The picks ``wanted_kind_share`` reads, counted by verdict, with the ones it cannot judge split by why.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        The counts; all zero when no step states a kind.
+    """
+    asked = skipped = wanted = other = no_genre = labels = 0
     for _, step, expect in _message_steps(record, case):
         if not _wants_a_kind(expect) or expect.picks is None:
             continue
@@ -847,16 +990,16 @@ def wanted_kind_share(record: CaseRecord, case: Case) -> Score:
         if step is None or _unusable(step, case.reader):
             skipped += 1
             continue
-        kinds = _kinds(step, expect.picks)
-        wanted += kinds.count(True)
-        unknown += kinds.count(None)
-        known += len(kinds) - kinds.count(None)
-    if not asked:
-        return Score(None, "no step names a wanted kind")
-    note = (f"; {_count(unknown, 'pick')} with no genres left out" if unknown else "") + _left_out(skipped)
-    if not known:
-        return Score(None, "no pick with genres was presented" + note)
-    return Score(wanted / known, f"{wanted} of {_count(known, 'pick')} are of the wanted kind{note}")
+        for pick, kind in zip(step.picks, _kinds(step, expect.picks), strict=True):
+            if kind is True:
+                wanted += 1
+            elif kind is False:
+                other += 1
+            elif pick.genres:
+                labels += 1
+            else:
+                no_genre += 1
+    return KindCounts(asked, skipped, wanted, other, no_genre, labels)
 
 
 def _accepted_items(step: StepRecord) -> list[tuple[str, ToolCall, dict]]:
