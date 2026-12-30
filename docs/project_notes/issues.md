@@ -1463,4 +1463,14 @@ This file tracks work history and ticket references.
   `Authorization` line in it replaces the key; `make_client` empties the merged headers), and the SDK logs request
   bodies at DEBUG (filtered). For slice 3: a `_PROVIDERS` entry or a per-turn client, the models in the `MODELS` maps,
   a meter that writes cache reads, cache writes, searches and the key source, and the eval's recording of helper calls
-  (it wraps `helpers._registered`, so a `run=` passed in is not recorded). How a request is asked and read: key_facts.md.
+  (it wraps `helpers._registered`, so a `run=` passed in is not recorded). Also for slice 3, from the PR's review:
+  - a spent credit balance comes as a 400 and reads `provider_error 400`; tell it apart (its error message) as
+    `no_credit`;
+  - httpx's timeout is per phase (connect, each read), so the helper's thread can outlive the turn by several
+    seconds and a server that drips bytes has no upper limit: needs a deadline on the whole request;
+  - if `max_uses` is not carried across `pause_turn` continuations, one call can run up to 9 billed searches
+    (3 requests x 3); the docs say it is, unverified against the real API;
+  - ADK's `AnthropicLlm` logs the full Claude response at DEBUG on the ADK route: production must not run ADK at DEBUG.
+  `make_client` now also refuses an HTTP client that reads the environment (proxies, certificates, key log), checks
+  the built client's credential, headers, address and transport, and forbids `copy()`/`with_options()` (they merge
+  `ANTHROPIC_CUSTOM_HEADERS` anew). How a request is asked and read: key_facts.md.

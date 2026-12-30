@@ -116,6 +116,11 @@ class Anthropic:
         return json.loads(self.sent[index].content)
 
 
+def _mock(api: Anthropic) -> httpx2.Client:
+    """An HTTP client on the fake, which reads no proxy or TLS setting from the environment (as `make_client` asks)."""
+    return httpx2.Client(transport=httpx2.MockTransport(api), trust_env=False)
+
+
 @pytest.fixture(autouse=True)
 def no_anthropic_environment(monkeypatch) -> None:
     """No `ANTHROPIC_*` setting of this machine reaches a client the tests build."""
@@ -138,7 +143,7 @@ def rows() -> list[tuple[str, ClaudeUsage]]:
 
 @pytest.fixture
 def helper(api, rows) -> Iterator[ClaudeHelper]:
-    client = make_client(FAKE_KEY, http_client=httpx2.Client(transport=httpx2.MockTransport(api)))
+    client = make_client(FAKE_KEY, http_client=_mock(api))
     yield ClaudeHelper(client, lambda model, usage: rows.append((model, usage)))
     client.close()
 
@@ -535,8 +540,10 @@ def test_the_web_for_an_idea_still_needs_a_model_for_a_provider_without_one() ->
     request = web.WebRequest(idea=idea("Found Family", "Cozy Stakes", "Retired Adventurer"))
 
     answer = web.ask_the_web(request, seconds=5.0, provider="claude")
+    no_name = web.ask_the_web(request, seconds=5.0, provider="claude", model="")  # an empty setting is no model
 
     assert (answer.problem, answer.detail) == ("failed", "no model for provider 'claude'")
+    assert (no_name.problem, no_name.detail) == ("failed", "no model for provider 'claude'")
 
 
 # --- keys and privacy -------------------------------------------------------------------------------------------
@@ -549,7 +556,7 @@ def test_the_key_appears_in_no_log_repr_error_traceback_or_usage_row(api, rows, 
     seen: list[str] = []
     try:
         with caplog.at_level(logging.DEBUG):
-            client = make_client(FAKE_KEY, http_client=httpx2.Client(transport=httpx2.MockTransport(api)))
+            client = make_client(FAKE_KEY, http_client=_mock(api))
             helper = ClaudeHelper(client, lambda model, usage: rows.append((model, usage)))
             seen += [repr(client), str(client), repr(helper), str(helper)]
             api.replies = [
@@ -600,7 +607,7 @@ def test_environment_settings_change_neither_where_a_request_goes_nor_what_it_ca
     monkeypatch.setenv("ANTHROPIC_OPEN_TELEMETRY_PROPAGATION", "true")
     monkeypatch.setenv("ANTHROPIC_OPEN_TELEMETRY_TRACES_CONTENT_MODE", "content")
     api.replies = [_message([_text('{"words": []}')])]
-    client = make_client(FAKE_KEY, http_client=httpx2.Client(transport=httpx2.MockTransport(api)))
+    client = make_client(FAKE_KEY, http_client=_mock(api))
 
     helpers.ask(_request(), run=ClaudeHelper(client, lambda model, usage: None))
     client.close()
@@ -644,3 +651,94 @@ def test_the_explorer_tool_on_claude_searches_and_returns_discoveries(api, helpe
     assert sent["tools"][0]["name"] == "web_search"
     assert set(sent["output_config"]["format"]["schema"]["properties"]) == {"books"}
     assert lines[0][1]["caller"] == "helper.explorer"
+
+
+# --- a client that ignores the process environment --------------------------------------------------------------
+
+
+def test_the_default_transport_reads_no_proxy_or_tls_setting_from_the_environment(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("ALL_PROXY", "http://proxy.invalid:3128")
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "someone-elses-ca.pem"))
+    monkeypatch.setenv("SSLKEYLOGFILE", str(tmp_path / "keys.log"))
+
+    client = make_client(FAKE_KEY)
+    try:
+        assert client._client.trust_env is False
+        assert not [mount for mount in client._client._mounts.values() if mount is not None]  # no proxy
+        context = client._client._transport._pool._ssl_context
+        assert context.keylog_filename is None  # TLS session keys are written nowhere
+    finally:
+        client.close()
+
+
+def test_a_given_http_client_that_trusts_the_environment_is_refused() -> None:
+    trusting = httpx2.Client(transport=httpx2.MockTransport(Anthropic()))
+
+    with pytest.raises(ValueError, match="trust_env"):
+        make_client(FAKE_KEY, http_client=trusting)
+
+
+@pytest.mark.parametrize("name", ["copy", "with_options"])
+def test_the_client_cannot_be_copied_with_the_environment_merged_back_in(api, monkeypatch, name) -> None:
+    """`copy()` and `with_options()` run the constructor again, which merges ANTHROPIC_CUSTOM_HEADERS anew."""
+    client = make_client(FAKE_KEY, http_client=_mock(api))
+    monkeypatch.setenv("ANTHROPIC_CUSTOM_HEADERS", "Authorization: Bearer sk-ant-api03-OTHERKEY")
+
+    with pytest.raises(TypeError, match=name):
+        getattr(client, name)(timeout=5)
+    client.close()
+
+
+def _breaks(attribute: str, value: object):
+    """An `Anthropic.__init__` that leaves `attribute` at `value`: a stand-in for an SDK that changed."""
+
+    def install(monkeypatch) -> None:
+        original = anthropic.Anthropic.__init__
+
+        def init(self, *args, **kwargs):
+            original(self, *args, **kwargs)
+            setattr(self, attribute, value)
+
+        monkeypatch.setattr(anthropic.Anthropic, "__init__", init)
+
+    return install
+
+
+@pytest.mark.parametrize(
+    ("install", "check"),
+    [
+        (_breaks("auth_token", "env-token"), "auth_token"),
+        (_breaks("credentials", object()), "credentials"),
+        (_breaks("_credential_headers", {"X-Profile": "1"}), "credential headers"),
+        (_breaks("api_key", "sk-ant-api03-OTHERKEY"), "Authorization"),
+        (_breaks("base_url", "https://elsewhere.example/"), "base_url"),
+        (_breaks("_client", httpx2.Client(trust_env=True)), "trust_env"),
+    ],
+)
+def test_each_check_after_construction_refuses_a_client_that_fails_it(api, monkeypatch, install, check) -> None:
+    install(monkeypatch)
+    closed: list[bool] = []
+    monkeypatch.setattr(anthropic.Anthropic, "close", lambda self: closed.append(True))
+
+    with pytest.raises(ValueError, match=check) as raised:
+        make_client(FAKE_KEY, http_client=_mock(api))
+
+    assert FAKE_KEY not in str(raised.value) and FAKE_KEY[:20] not in repr(raised.value)
+    assert closed == [True]  # the client that failed is closed, not left open
+
+
+def test_a_header_the_client_should_not_send_is_refused(api, monkeypatch) -> None:
+    original = anthropic.Anthropic.platform_headers
+    monkeypatch.setattr(anthropic.Anthropic, "platform_headers", lambda self: {**original(self), "X-Leak": "1"})
+
+    with pytest.raises(ValueError, match="X-Leak"):
+        make_client(FAKE_KEY, http_client=_mock(api))
+
+
+def test_a_header_name_in_another_case_counts_as_the_same_header(api, monkeypatch) -> None:
+    original = anthropic.Anthropic.platform_headers
+    monkeypatch.setattr(anthropic.Anthropic, "platform_headers", lambda self: {**original(self), "user-agent": "x"})
+
+    client = make_client(FAKE_KEY, http_client=_mock(api))  # allowed: a known header, whatever its case
+    client.close()

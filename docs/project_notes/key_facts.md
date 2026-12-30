@@ -1689,7 +1689,9 @@ source and the API documentation of 2026-12-29:
   `model_context_window_exceeded` and `schema_enforcement_failed` map onto `helpers.Problem`.
 - **Client rules beyond the slice 1 note:** `ANTHROPIC_CUSTOM_HEADERS` is merged in the constructor even under explicit
   headers and an `Authorization` line in it replaces the key, so `make_client` empties `client._custom_headers` after
-  construction (private, pinned by a test). The SDK logs every request body at DEBUG ("Request options"); a filter on
+  construction (private, pinned by a test), and refuses the client unless its credential, headers, address and
+  transport (`trust_env=False`: no proxy, certificate or key-log variable) are ours; `copy()` and `with_options()` raise,
+  since they merge the variable anew. The SDK logs every request body at DEBUG ("Request options"); a filter on
   `anthropic._base_client` drops that line. `max_retries=0`: the SDK sleeps any `retry-after`, uncapped.
 
 ## Security Guidelines

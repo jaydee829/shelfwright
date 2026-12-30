@@ -40,11 +40,12 @@ writes the `grounded_search` line with the API's own count of searches (complete
 
 from __future__ import annotations
 
+import functools
 import logging
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, T, read_answer
 from agentic_librarian.core import turn_context
@@ -85,45 +86,112 @@ def make_client(
     timeout: float = 30.0,
     http_client: httpx2.Client | None = None,
 ) -> anthropic.Anthropic:
-    """A client that sends exactly what our code gives it, whatever the process's environment holds.
+    """A client whose requests carry our key, our address and the SDK's own headers, whatever the environment holds.
 
-    An explicit key keeps the SDK from looking for one in `ANTHROPIC_*` variables and profile files. The address is
-    always passed, so `ANTHROPIC_BASE_URL` cannot send a reader's request elsewhere. `ANTHROPIC_CUSTOM_HEADERS` is
-    merged into the headers by the constructor even when headers are given (anthropic 2.25.0, `_client.py`), and
-    could even replace `Authorization`, so they are emptied after construction. No OpenTelemetry spans and no trace
-    context sent to Anthropic: whether the eval's tracing should see these calls is the owner's to decide. The SDK's
-    own retries are off: the helper retries once itself, within its time limit.
+    What is guaranteed, and checked on the client before it is returned (anthropic 2.25.0):
 
-    Never log the client, `vars()` of it, or an error's `request`: the key is in `client.api_key` and in the headers.
+    - The credential is `api_key` and nothing else: an explicit key keeps the SDK from reading `ANTHROPIC_API_KEY`,
+      `ANTHROPIC_AUTH_TOKEN`, profiles, the config directory and the federation variables; the client is refused
+      unless `auth_token` and `credentials` are None, the credential headers are empty and `Authorization` is
+      `Bearer <api_key>`.
+    - The address is `base_url`, so `ANTHROPIC_BASE_URL` cannot move a request.
+    - The headers are the SDK's own (`Accept`, `Content-Type`, `User-Agent`, `anthropic-version`, `Authorization`,
+      `X-Stainless-*`). `ANTHROPIC_CUSTOM_HEADERS` is merged in by the constructor even under explicit headers, and an
+      `Authorization` line in it replaces the key (`_client.py`), so the merged headers are emptied after construction.
+    - The transport reads no proxy, certificate or key-log setting from the environment (`HTTPS_PROXY`, `ALL_PROXY`,
+      `SSL_CERT_FILE`, `SSLKEYLOGFILE`...): it is the SDK's `DefaultHttpxClient(trust_env=False)`, and a client given
+      in its place is refused unless its `trust_env` is False.
+    - The client cannot be copied: `copy()` and `with_options()` run the constructor again, which merges
+      `ANTHROPIC_CUSTOM_HEADERS` anew, so on this client both raise `TypeError`.
+    - No OpenTelemetry spans and no trace context sent to Anthropic; the SDK's own retries are off (the helper retries
+      once itself, within its time limit).
+
+    Not guaranteed: anything the SDK sends that these checks do not see, such as a future SDK version adding a header
+    under another name in the request itself rather than in `default_headers`; `ANTHROPIC_LOG` still sets the SDK's
+    log level (the request bodies are filtered out of its log). Never log the client, `vars()` of it, or an error's
+    `request`: the key is in `client.api_key` and in the headers.
 
     Args:
         api_key: The key that pays: the app's or the reader's. Never empty.
         base_url: Where requests go.
         timeout: The SDK's limit for one request; each request also gets the time its call has left.
-        http_client: An HTTP client of the SDK's `httpx2`, for tests (a mock transport) or connection settings.
+        http_client: An HTTP client of the SDK's `httpx2` with `trust_env=False`, for tests (a mock transport).
 
     Returns:
         The client. The caller closes it (`client.close()`) when the turn is over.
 
     Raises:
-        ValueError: When the key is empty.
+        ValueError: When the key is empty, the given HTTP client trusts the environment, or the client built fails a
+            check. The message never holds the key.
     """
     if not api_key:
         raise ValueError("a Claude helper needs an explicit API key")
+    if http_client is not None and http_client.trust_env is not False:
+        raise ValueError("the HTTP client must not read the environment: build it with trust_env=False")
     import anthropic  # noqa: PLC0415 - lazily: the service does not load the SDK until a Claude call is made
 
-    client = anthropic.Anthropic(
+    client = _pinned_client_class()(
         api_key=api_key,
         base_url=base_url,
         default_headers={},
         max_retries=0,
         timeout=timeout,
         open_telemetry={"traces": False, "propagation": False},
-        http_client=http_client,
+        http_client=http_client if http_client is not None else anthropic.DefaultHttpxClient(trust_env=False),
     )
     client._custom_headers = {}  # noqa: SLF001 - the one way to drop what ANTHROPIC_CUSTOM_HEADERS put in
+    try:
+        _check_pinned(client, api_key=api_key, base_url=base_url)
+    except BaseException:
+        client.close()
+        raise
     _keep_request_bodies_out_of_the_sdks_log()
     return client
+
+
+# The SDK's own headers, compared case-insensitively; `X-Stainless-*` (its platform headers) are allowed by prefix.
+_ALLOWED_HEADERS = frozenset({"accept", "content-type", "user-agent", "anthropic-version", "authorization"})
+
+
+def _check_pinned(client: anthropic.Anthropic, *, api_key: str, base_url: str) -> None:
+    """Raise `ValueError` when the client could send anything but our key, our address and the SDK's own headers."""
+    # Private fields of anthropic 2.25.0 (`_client.py`, `_base_client.py`): a newer SDK that renames one fails here.
+    if client.auth_token is not None:
+        raise ValueError("the Claude client has an auth_token besides its key")
+    if client.credentials is not None:
+        raise ValueError("the Claude client has credentials besides its key")
+    if client._credential_headers:  # noqa: SLF001
+        raise ValueError("the Claude client has credential headers from a profile or config")
+    headers = client.default_headers
+    extra = sorted(
+        name for name in headers if name.lower() not in _ALLOWED_HEADERS and not name.lower().startswith("x-stainless-")
+    )
+    if extra:
+        raise ValueError(f"the Claude client would send headers it should not: {', '.join(extra)}")
+    authorization = [value for name, value in headers.items() if name.lower() == "authorization"]
+    if authorization != [f"Bearer {api_key}"]:
+        raise ValueError("the Claude client's Authorization header is not its own key")
+    if str(client.base_url).rstrip("/") != base_url.rstrip("/"):
+        raise ValueError("the Claude client's base_url is not the address it was given")
+    if client._client.trust_env is not False:  # noqa: SLF001
+        raise ValueError("the Claude client's transport reads the environment (trust_env)")
+
+
+@functools.cache
+def _pinned_client_class() -> type[anthropic.Anthropic]:
+    """`anthropic.Anthropic` without `copy` and `with_options`, which would merge the environment back in."""
+    import anthropic  # noqa: PLC0415
+
+    class PinnedAnthropic(anthropic.Anthropic):
+        def copy(self, *args: Any, **kwargs: Any) -> NoReturn:
+            raise TypeError("copy() would merge ANTHROPIC_CUSTOM_HEADERS anew; build another client with make_client")
+
+        def with_options(self, *args: Any, **kwargs: Any) -> NoReturn:
+            raise TypeError(
+                "with_options() would merge ANTHROPIC_CUSTOM_HEADERS anew; pass per-request options to the call"
+            )
+
+    return PinnedAnthropic
 
 
 class _NoRequestBodies(logging.Filter):

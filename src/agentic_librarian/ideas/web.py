@@ -113,7 +113,7 @@ def ask_the_web(
     Returns:
         The finds, at most `FINDS_PER_IDEA`, or a problem to carry on without.
     """
-    if model is None and provider not in MODELS:
+    if not model and provider not in MODELS:
         return HelperAnswer(problem="failed", detail=f"no model for provider {provider!r}")
     question = HelperRequest(
         helper=HELPER,
