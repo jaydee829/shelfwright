@@ -1268,6 +1268,12 @@ def test_a_word_that_only_begins_or_ends_like_avoid_refuses_nothing(said) -> Non
         ("romance", [], ["", "   "], False),  # nothing was said
         ("romance", ["like Romance"], ["Something else"], False),  # a wish that compares is none
         ("romance", ["romance"], ["Something without gore"], False),  # a refusing word, and the thing unnamed
+        # The last recheck of PR #422: a word `_SAME` makes one with the wish is still another thing. No Analyst error.
+        ("satire", ["funny"], ["Something funny, no satire"], False),
+        ("satire", ["funny"], ["Something funny, but not satire"], False),
+        ("romance novels", ["love story"], ["A love story, no romance novels"], False),
+        ("comics", ["funny"], ["Something funny, no comics"], False),
+        ("satire", ["funny"], ["Something funny"], False),  # no wish for satire, whatever the words mean
     ],
 )
 def test_an_avoid_entry_that_is_the_request_itself(entry, asked_for, said, dropped) -> None:

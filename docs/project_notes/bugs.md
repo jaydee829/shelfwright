@@ -41,8 +41,10 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   message or the Librarian's words, a refusing word (`_NO`, a "non-") stands anywhere before the thing's first mention,
   or anywhere at all when the text never names it, or the text is longer than the Analyst reads (2,000 characters);
   otherwise it may be dropped. One pass over each text, no sentence split; comparing words ("like") count only in a
-  wish, so "I'd like some science fiction" drops it and "More science fiction, less fantasy" does too. One the
-  Librarian passed on is asked about as before. `_NO` takes "avoids" and "avoiding".
+  wish, so "I'd like some science fiction" drops it and "More science fiction, less fantasy" does too. Words are
+  compared as written and without `_SAME` (the last recheck: "Something funny, no satire" had lost "satire", since
+  satire and funny are one there; "A love story, no romance novels" its "romance novels"). One the Librarian passed on
+  is asked about as before. `_NO` takes "avoids" and "avoiding".
 - **Prevention**: a copy of an instruction must keep the field a rule is computed from ("from its 're_read'"), never
   a template the model can copy; a rule that only one section says is missed where the reply is composed. Residuals:
   a refusal that merely contains the request ("dark romance" beside "a romance") is kept on purpose (PR #388), so a
@@ -52,9 +54,10 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   exactly the default number. From the reviews of PR #422: the #416 fault stays when a refusing word for ANOTHER thing
   comes before the wish ("Less fantasy please, I'm in a science fiction mood", critic-1's own step 2: the wrong
   refusal is kept, held and asked about); `find_books`'s `re_read` can disagree with the one
-  `present_recommendations` returns, and the tag line reads both; a refusal after its thing is not seen ("Romance? No.",
-  "Romance - nope"), nor wordings `_NO` does not know ("dont want", "sick of", "done with", "over ... for now"), and
-  things `_SAME` makes one (satire and funny) count as the same; "avoiding" over-matches in a wish or a title ("a book
+  `present_recommendations` returns, and the tag line reads both; a refusal that comes after its thing in the same
+  message is lost when the Librarian also leaves it out of `avoid` ("Romance? No.", "I loved the romance in the last
+  one, but no romance this time"); wordings `_NO` does not know ("dont want", "sick of", "done with", "over ... for
+  now") refuse nothing there; "avoiding" over-matches in a wish or a title ("a book
   about avoiding burnout") as "avoid", "not" and "without" already do; the Librarian has no closeness signal for two
   or four books, only the order; a dropped refusal is never shown to the Librarian. The model's behaviour under v3 is
   unmeasured: one small look is due before it is used.
