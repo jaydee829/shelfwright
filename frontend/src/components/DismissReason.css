@@ -1,0 +1,36 @@
+/* #372 mock-up: the optional reason line under a dismissed chat row. Existing tokens and the
+   shared `.choice` buttons only. It is a line of its own, last in the row, and it does not fade
+   with the dismissed title: it is what the reader can still act on. */
+.dismiss-reason {
+  order: 2; flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center;
+  gap: var(--space-2) var(--space-3); padding: 2px 0 6px;
+  font-size: var(--fs-sm); color: var(--text-muted);
+}
+.dismiss-reason__q { font-weight: 600; color: var(--text); }
+.dismiss-reason__noted { color: var(--text); }
+.dismiss-reason .choices { align-items: center; }
+.dismiss-reason__chip { display: contents; }
+/* Compact, like the row's own Save: these sit under a one-line row, not in a card's step */
+.dismiss-reason .choice { position: relative; min-height: 30px; padding: 0 12px; font-size: .8125rem; }
+.dismiss-reason .link-btn { position: relative; padding: 4px 2px; }
+.dismiss-reason .choice::after, .dismiss-reason .link-btn::after {
+  content: ""; position: absolute; left: -2px; right: -2px; top: 50%; height: 44px; transform: translateY(-50%);
+}
+.dismiss-reason__error { flex-basis: 100%; margin: 0; color: var(--danger); }
+/* "Why?" on a dismissed row that has no reason yet: after Undo on the title line */
+.book-row .book-row__why { margin-left: calc(var(--space-4) - var(--space-3)); }
+.book-row .finish-step { order: 3; flex: 1 1 100%; margin: 0 0 var(--space-2); }
+
+/* Phones: a third line, full width; chips wrap and are 44px to the finger as drawn */
+@media (max-width: 767px) {
+  .dismiss-reason { order: 6; padding: 4px 0 0; }
+  .dismiss-reason__q { flex-basis: 100%; }
+  .dismiss-reason .choices { display: flex; flex-wrap: wrap; flex-basis: 100%; }
+  .dismiss-reason .choice { min-height: 44px; padding: 0 14px; font-size: var(--fs-sm); }
+  .dismiss-reason .choice::after { content: none; }
+  .dismiss-reason .link-btn { padding: 12px 4px; }
+  .book-row .finish-step { order: 7; }
+  /* three controls do not fit beside a title on a phone: "Why?" moves to the author's line */
+  .book-row.has-why .book-row__author { flex: 1 1 0; min-width: 5.5em; }
+  .book-row .book-row__why { order: 3; margin-left: auto; padding: 12px 2px 4px; }
+}

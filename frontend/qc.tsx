@@ -18,6 +18,7 @@ import HistoryView from './src/views/HistoryView'
 import ImportView from './src/views/ImportView'
 import RateView from './src/views/RateView'
 import ToReadView from './src/views/ToReadView'
+import NotForMeMock from './qc-not-for-me'
 import { CLOUD_SHAPES, EVEN_SHAPE, HEAVY_SHAPE, type CloudShape } from './src/test/cloudShapes'
 import { RatingShelf } from './src/test/ratingShelf'
 import { SERIES_CHAT, SERIES_READS, SERIES_TO_READ } from './src/test/seriesShelf'
@@ -414,7 +415,7 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AuthProvider>
       {/* `#/history` (any route) opens the harness there; the default is the To Read tab */}
-      <MemoryRouter initialEntries={[location.hash.slice(1) || '/to-read']}>
+      <MemoryRouter initialEntries={[location.hash.slice(1) || (params.get('mock') === 'not-for-me' ? '/not-for-me' : '/to-read')]}>
         <Routes>
           <Route element={<AppShell />}>
             <Route index element={<ChatView />} />
@@ -425,6 +426,8 @@ createRoot(document.getElementById('root')!).render(
             <Route path="analysis" element={<AnalysisView />} />
             <Route path="add" element={<AddBookView />} />
             <Route path="import" element={<ImportView />} />
+            {/* #372 mock-up only: `?mock=not-for-me` (see qc-not-for-me.tsx) */}
+            <Route path="not-for-me" element={<NotForMeMock />} />
           </Route>
         </Routes>
       </MemoryRouter>
