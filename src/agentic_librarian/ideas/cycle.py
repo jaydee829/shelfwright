@@ -71,6 +71,8 @@ from agentic_librarian.ideas.phrases import (
     Dictionary,
     Tags,
     ToCheck,
+    _singular,
+    fold,
     held_beside_a_wish,
     idea_is_refused,
     names_the_request,
@@ -415,9 +417,19 @@ class _Search:
         that whenever in doubt the refusal is applied, as before. Residuals: a refusal the Analyst put wholly in words of
         its own ("graphic violence" for "nothing gory") is dropped when the Librarian did not pass the reader's own on;
         an invented one that happens to share a word with any of these is applied.
+
+        A refusal of words that say little by themselves ("novels") is read by its letters (`refused_thing`), which no
+        word of a text is: it stands when a word of the message or the request is written so, singular or plural.
         """
-        given = set().union(*(words(text) for text in (message, self.request)), *map(refused_thing, self.limits))
-        kept = [limit for limit in answer.avoid if refused_thing(plain_refusal(limit)) & given]
+        texts = (message, self.request)
+        given = set().union(*map(words, texts), *map(refused_thing, self.limits))
+        written = {_singular(fold(word)) for text in texts for word in text.split()}
+
+        def stands(limit: str) -> bool:
+            thing = refused_thing(plain_refusal(limit))
+            return bool(thing & given) or {_singular(letters) for letters in thing} <= written
+
+        kept = [limit for limit in answer.avoid if stands(limit)]
         # A count only: the entries are model text that can repeat the reader's words.
         self.record.request["avoid_nobody_gave"] = len(answer.avoid) - len(kept)
         return answer.model_copy(update={"avoid": kept})

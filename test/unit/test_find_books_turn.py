@@ -485,6 +485,26 @@ def test_a_refusal_the_analyst_wrote_stands_when_somebody_gave_it(look, lines, m
     assert lines()[0]["request"]["avoid_nobody_gave"] == 0
 
 
+@pytest.mark.parametrize("message", ["No novels this time, please", "Nothing but true stories, no novel"])
+def test_a_refusal_of_words_that_say_little_by_themselves_stands_when_the_reader_made_it(look, lines, message) -> None:
+    """ "Novels" is read by its letters, not its words (`refused_thing`): the message's words alone never hold it."""
+    world = World(Library([UNRELATED]), brainstorm(CLOSE, OTHER, STRETCH, avoid=["novels"]))
+
+    answer = look(world, message=message)
+
+    assert [entry["words"] for entry in answer["to_avoid"]] == ["novels"]
+    assert all("MUST NOT HAVE\n- novels" in asked.text for asked in world.requests_to("Explorer"))
+    assert lines()[0]["request"]["avoid_nobody_gave"] == 0
+
+
+def test_a_refusal_of_novels_that_nobody_gave_is_dropped(look, lines) -> None:
+    world = World(Library([UNRELATED]), brainstorm(CLOSE, OTHER, STRETCH, avoid=["novels"]))
+
+    answer = look(world, message="Surprise me")
+
+    assert answer["to_avoid"] == [] and lines()[0]["request"]["avoid_nobody_gave"] == 1
+
+
 def test_a_dislike_of_the_profile_does_not_make_the_analysts_refusal_stand(look, lines) -> None:
     """A kind of book the reader rated low may steer the ideas, never leave books out (GH #258)."""
     world = _mind_world()
