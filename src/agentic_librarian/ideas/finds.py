@@ -337,39 +337,49 @@ class _OneIdea:
 
     def lane(self, idea: Idea) -> None:
         """Take the next find and look it up, until one is kept or none is left."""
-        reader, result, time_left = self.reader, self.result, self.time_left
+        reader, time_left = self.reader, self.time_left
         while (taken := self._take(time_left)) is not None:
             place, find, name = taken
             reader.state.at_step(STEP)
             started = time.monotonic()
             try:
                 came = _look_up(find, idea, reader, time_left, self, place)
-            finally:
+                outcome = self._record(place, find, came, round(time.monotonic() - started, 2))
+            finally:  # on an exception; `_record` has done it otherwise
                 with self._changed:
                     self._under_way.discard(place)
                     self._writing.discard(place)
                     self._changed.notify_all()
-            with result._lock:
-                if place in self._late:
-                    return  # counted as late when the idea's wait ended; the reply has gone without it
-            seconds = round(time.monotonic() - started, 2)
-            named_by = {"from": list(find.sources)} if isinstance(find, ScoutBook) else {}
-            if isinstance(came, Kept):
-                what = {"came_to": "new", "genres": len(came.book.genres)} if came.new else {"came_to": "known"}
-                with result._lock:
-                    result.each.append({"seconds": seconds, **what, **named_by})
-                    if result.holds(came):
-                        # Two spellings of one book, one per lane: the catalog's creation lock gave both one work.
-                        result.dropped["same_book"] += 1
-                        continue
-                    result.keep(place, came)
-                reader.seeking.settled(self.number)
+            if outcome in ("kept", "late"):
                 return
-            with result._lock:
+            if outcome == "fell" and came in _FALLS_AGAIN:
+                reader.state.fell(name, came)
+
+    def _record(self, place: int, find: Find, came: Kept | Dropped, seconds: float) -> str:
+        """What came of one look-up, in the record, and the find no longer under way, in one step: a lane waiting for a
+        place never sees the find gone and its book not kept yet (Codex, PR #424), and the idea's wait never counts a
+        recorded find as late. Returns "late" (counted when the idea's wait ended), "kept", "same_book" (two spellings
+        of one book, one per lane: the catalog's creation lock gave both one work) or "fell"."""
+        result = self.result
+        named_by = {"from": list(find.sources)} if isinstance(find, ScoutBook) else {}
+        with result._lock, self._changed:  # the house order: the record's lock, then `changed`
+            self._under_way.discard(place)
+            self._writing.discard(place)
+            self._changed.notify_all()
+            if place in self._late:
+                return "late"  # the reply has gone without it
+            if not isinstance(came, Kept):
                 result.each.append({"seconds": seconds, "came_to": came, **named_by})
                 result.dropped[came] += 1
-            if came in _FALLS_AGAIN:
-                reader.state.fell(name, came)
+                return "fell"
+            what = {"came_to": "new", "genres": len(came.book.genres)} if came.new else {"came_to": "known"}
+            result.each.append({"seconds": seconds, **what, **named_by})
+            if result.holds(came):
+                result.dropped["same_book"] += 1
+                return "same_book"
+            result.keep(place, came)
+            self.reader.seeking.settled(self.number)
+            return "kept"
 
     def _take(self, time_left: TimeLeft) -> tuple[int, Find, BookName] | None:
         """The next find to look up, claimed for the turn; None when there is none, the most is reached, the time is up

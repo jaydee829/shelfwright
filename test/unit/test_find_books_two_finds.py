@@ -438,7 +438,7 @@ def test_an_idea_whose_web_failed_holds_no_place_open(look) -> None:
 def test_the_wait_for_a_place_ends_with_the_ideas_time_when_another_idea_looks_past_it(look, lines) -> None:
     def hooks(what: str, detail: str) -> None:
         if (what, detail) == ("sources", "Siege Slow"):
-            time.sleep(3)
+            time.sleep(6)  # far past the heist's limit: a wait that ran to it would take this long
         elif (what, detail) == ("sources", "Second"):
             time.sleep(0.2)
 
@@ -454,7 +454,8 @@ def test_the_wait_for_a_place_ends_with_the_ideas_time_when_another_idea_looks_p
 
     answer = look(world)
 
-    assert time.monotonic() - started < 2.5
+    # The heist's limit (1 s) and a wide margin for a busy host; well short of the siege's 6 s.
+    assert time.monotonic() - started < 1.0 + 2.5
     assert titles(answer["books"]) == ["First"] and world.stored == ["First"]
     heist = lines()[0]["ideas"][0]
     assert (heist["kept"], heist["also_kept"], heist["dropped"]) == ("new", [], {"late": 1})  # late, not no_room
@@ -929,3 +930,51 @@ def test_an_earlier_idea_with_its_first_write_under_way_keeps_its_turn_for_a_fur
     look(world)
 
     assert sorted(world.stored) == stored and time.monotonic() - started < 3
+
+
+def test_a_known_first_find_is_kept_before_its_look_up_stops_holding_back_the_second(look, lines, monkeypatch) -> None:
+    """Codex, PR #424: between the known first find's look-up ending and its being kept, the second lane must not read
+    "nothing kept, no place, nothing earlier under way" and take a first place. The second is made to wait for its place
+    behind the first, and the gap is held open until the second has answered, so that it is tested, not hoped for."""
+    known = Book("Known", ("War",), authors=("Wil Webb",))
+    second_asked = threading.Event()
+    world = World(
+        Library([UNRELATED, known]),
+        THREE,
+        web={"heist novel": [web_book("Known"), web_book("Heist New")], "siege story": [web_book("Siege New")]},
+        sources=_new("Heist New", "Siege New"),
+        before=lambda what, detail: time.sleep(1.0) if (what, detail) == ("sources", "Siege New") else None,
+    )
+    real_existing = world.find_existing
+
+    def existing(session, title: str, author: str):
+        if title == "Known":
+            assert second_asked.wait(5), "the second never asked for its place"
+        return real_existing(session, title, author)
+
+    world.find_existing = existing
+    answered = threading.Event()
+    real_place, real_keep = finds._OneIdea.take_place, finds.LookedUp.keep
+
+    def place(self, at: int) -> bool:
+        if self.number == 0:
+            second_asked.set()
+        try:
+            return real_place(self, at)
+        finally:
+            if self.number == 0:
+                answered.set()
+
+    def keep(self, at: int, kept) -> None:
+        if kept.book.title == "Known":
+            answered.wait(1.0)  # a second that took a place in the gap has answered by now
+        real_keep(self, at, kept)
+
+    monkeypatch.setattr(finds._OneIdea, "take_place", place)
+    monkeypatch.setattr(finds.LookedUp, "keep", keep)
+    with look.turn(world) as state:
+        state._new_books = 2  # one place left in the turn, which the siege's only find needs
+        answer = cycle.find_books("Their next book.")
+
+    assert world.stored == ["Siege New"] and titles(answer["books"]) == ["Known", "Siege New"]
+    assert lines()[0]["ideas"][0]["dropped"] == {"no_room": 1}
