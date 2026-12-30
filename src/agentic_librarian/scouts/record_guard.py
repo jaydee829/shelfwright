@@ -31,7 +31,8 @@ Lunar Chronicles").
   name in front of a colon has the first shape ("Dune" / "Dune: House Atreides"), so this
   weaker match is accepted only when ALL of:
     * the source's own results held no direct match (`direct_candidate` is False; selection
-      prefers a direct match, and a source that does not say gets no weaker match);
+      prefers a direct match, and a source that does not say gets no weaker match). Not asked
+      of an "OR" ALTERNATIVE below;
     * the record lists contributors and one of them is the author;
     * the two titles hold the same numbers ("Saga: Volume 2" is not "Saga");
     * when the record's title is the longer one and the record is past position 1 of a
@@ -45,6 +46,13 @@ Lunar Chronicles").
   and the source lists the part before it as one of the record's series ("Orris and Timble:
   The Beginning" for "The Beginning"). A subtitle match, under every condition above that is
   not about which title is longer. A source with no series data gets no match this way.
+- "OR" ALTERNATIVE (eval 2026-12-29): the record's title is the title asked for, a ":", ";" or
+  ",", then an alternative title whose first word is "or" ("Cast Away: or, the Surprising
+  Adventures of Alexander Selkirk", "Twelfth Night, or What You Will", "Frankenstein; or, The
+  Modern Prometheus"; `is_or_alternative`). One work under its full title, so a subtitle match
+  under every condition above EXCEPT the first: a same-titled record among the source's
+  results (often one that lists nobody) does not refuse it. The semicolon form was another
+  book's title before.
 - Anything else is another book.
 
 AUTHORS are compared by `author_listed`: one name's words contain the other's, or the two
@@ -71,6 +79,16 @@ RESIDUALS, by design of a check on titles, names and what the source says about 
   (asked "Hazelthorn" by "CG Drews": hits "Hazelthorn" listing nobody and "Don't Let the
   Forest In" by "C.G. Drews").
 - Two books with the same title and a matching author name pass as DIRECT.
+- A same-titled result that lists nobody still refuses the author's own subtitled record when
+  the subtitle does not begin with "or" ("X: A Subtitle" of the same book): the source then
+  gives no record, the safe side. Selection ranks the author's record first, so it is the one
+  refused.
+- An author-listed "X, or Y" that is a DIFFERENT book ("Cast Away: Or Else", "Fear, or Love")
+  is accepted beside a same-titled hit that lists nobody, unless digits or a series named as
+  asked say otherwise; "or" titles with number words or a ": Book N" label pass the digits check.
+- The numbers check reads digits only: "Saga: Volume Two" and "Dune: Part Two" hold no number.
+  And the later-volume check needs a series named like the title asked for: "The Mistborn Saga"
+  does not fold to "Mistborn".
 - Google Books gives no series data. Asked for a short title that is also a series name,
   with only a later volume "Series: Volume Title" by the same author among its results and
   no direct match, the weaker match passes.
@@ -235,6 +253,32 @@ def _shared_lead_and_subtitle(record: str, asked: str) -> bool:
     record_words = title_match.fold_title(record_parts[1]).split()
     asked_words = title_match.fold_title(asked_parts[1]).split()
     return _phrase_within(asked_words, record_words) or _phrase_within(record_words, asked_words)
+
+
+# "Cast Away: or, the Surprising Adventures of ...", "Twelfth Night, or What You Will",
+# "Frankenstein; or, The Modern Prometheus": the word "or" first after the cut, never "Orphans".
+# Matched at each cut rather than as one pattern over the title: a lead of any length followed by
+# optional whitespace backtracked quadratically on a long run of spaces (PR #387 review).
+_OR_CUT = re.compile(r"[:;,]")
+_OR_AFTER_CUT = re.compile(r"\s*or\b,?\s+\S", re.IGNORECASE)
+
+
+def is_or_alternative(record: str | None, asked: str) -> bool:
+    """Whether a record's title is the title asked for followed by an alternative title that
+    begins with "or": one work under its full old-style title, not a sequel or an edition of
+    another book. The cut is the first ":", ";" or "," that "or" follows. A title longer than
+    `MAX_LABEL_TITLE_CHARS` is not looked at (no real title is; `strip_labels` leaves one as
+    written)."""
+    from agentic_librarian.pitches import title_match
+
+    if not record or not isinstance(asked, str) or len(record) > MAX_LABEL_TITLE_CHARS:
+        return False
+    title = strip_labels(record, series_label=True)
+    for cut in _OR_CUT.finditer(title):
+        if _OR_AFTER_CUT.match(title, cut.end()):
+            lead = title[: cut.start()].strip()
+            return bool(lead) and title_match.match_strength(lead, strip_labels(asked)) == title_match.DIRECT
+    return False
 
 
 def title_tier(record: str | None, asked: str) -> tuple[int, str | None]:
@@ -405,11 +449,12 @@ def candidate_rank(
         asked, alternative_titles=alternative_titles, series_names=series_names, series_position=series_position
     ):
         tier = DIRECT
-    if tier == NO_MATCH and _series_in_front(full_title, asked, series_names):
+    if tier == NO_MATCH and (_series_in_front(full_title, asked, series_names) or is_or_alternative(full_title, asked)):
         tier = SUBTITLE
     listed = author_listed(author, names)
     plain = bool(full_title) and strip_labels(full_title, series_label=True) == full_title
-    plain = plain and not _TRAILING_BRACKET.search(full_title or "")
+    # Not searched past the cap: on a long run of spaces the pattern is quadratic (PR #387 review).
+    plain = plain and (len(full_title) > MAX_LABEL_TITLE_CHARS or not _TRAILING_BRACKET.search(full_title))
     return (
         not is_derivative(full_title, asked, compilation=compilation),
         {True: 2, None: 1, False: 0}[listed],
@@ -437,10 +482,14 @@ def _folded_series(record: dict) -> set[str] | None:
     return {folded for folded in (fold_title(name) for name in series if isinstance(name, str)) if folded}
 
 
-def _subtitle_refusal(record: dict, *, full_title: str, title: str, longer: str | None) -> str | None:
+def _subtitle_refusal(
+    record: dict, *, full_title: str, title: str, longer: str | None, or_alternative: bool = False
+) -> str | None:
     from agentic_librarian.pitches.title_match import fold_title
 
-    if record.get("direct_candidate") is not False:
+    # An "or" alternative title names the same work, so a plain record of the title among the
+    # results is no sign of another book; every other check below still runs.
+    if not or_alternative and record.get("direct_candidate") is not False:
         return "the source had a direct title match among its results, or does not say"
     if _numbers(strip_labels(full_title, series_label=True)) != _numbers(strip_labels(title)):
         return "the two titles hold different numbers"
@@ -493,6 +542,9 @@ def judge_record(record: dict, *, title: str, author: str) -> str | None:
     # cross-check reads as a refutation (PR #331 review).
     if tier == NO_MATCH and _series_in_front(full_title, title, record.get("series_names")):
         tier, longer = SUBTITLE, SERIES_IN_FRONT
+    or_alternative = tier != DIRECT and is_or_alternative(full_title, title)
+    if or_alternative:
+        tier, longer = SUBTITLE, "record"
     if tier == NO_MATCH:
         return "title: it is another book's"
     listed = author_listed(author, contributor_names(record))
@@ -502,7 +554,7 @@ def judge_record(record: dict, *, title: str, author: str) -> str | None:
         return None
     if listed is None:
         return "subtitle match: the record lists no author to confirm it"
-    reason = _subtitle_refusal(record, full_title=full_title, title=title, longer=longer)
+    reason = _subtitle_refusal(record, full_title=full_title, title=title, longer=longer, or_alternative=or_alternative)
     return f"subtitle match: {reason}" if reason else None
 
 
