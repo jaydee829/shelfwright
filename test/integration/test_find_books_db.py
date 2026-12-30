@@ -136,8 +136,9 @@ def test_the_statements_of_a_search_do_not_grow_with_what_it_finds(world) -> Non
     assert "Known" in titles(answer["books"])
     # The profile of a reader without a history is one; the search eleven, behind two that limit it.
     assert len(without) == 1 + 2 + 11
-    # A find that we hold: two to know it by its title, and nine to check it, behind two that limit them.
-    assert len(with_one) - len(without) == 2 + 2 + 9
+    # A find that we hold: four to know it by its title (the authors, their works, whether the table of alternative
+    # titles is there, their alternative titles: GH #373), and nine to check it, behind two that limit them.
+    assert len(with_one) - len(without) == 4 + 2 + 9
     assert not [text for text in (*without, *with_one) if text.lstrip().startswith(("INSERT", "UPDATE", "DELETE"))]
 
 

@@ -47,6 +47,10 @@ Each line is one JSON object on stdout, which Cloud Run and Cloud Run jobs parse
   the site's domain, the status (``read``, ``unreadable:<status>`` or ``link_refused:<rule>``), how many entries came
   back, how many the page has, where the read started and the seconds. Never the full address (it may be private to
   the reader), the page's text or a title.
+* ``alternative_title_match`` (INFO), one per catalog lookup that found a work through one of its
+  alternative titles (GH #373, ADR-136): the work id and the title asked, nothing else (no reader, no
+  conversation). A wrong alternative title attaches books to the wrong work and no tool moves them
+  back; these lines are how its matches are counted and found.
 
 The lines are written directly, not through ``logging``: the app configures no logging, and
 a later ``basicConfig`` or ``dictConfig`` (which disables existing loggers) must neither
@@ -69,6 +73,7 @@ SERIES_ORDER = "series_order"
 SCOUT_REQUEST_FAILED = "scout_request_failed"
 FIND_BOOKS = "find_books"
 PAGE_READ = "page_read"
+ALTERNATIVE_TITLE_MATCH = "alternative_title_match"
 
 _write_lock = threading.Lock()
 
@@ -160,6 +165,17 @@ def log_series_order(*, series_id: object, status: str, reason: str | None = Non
         if reason is not None:
             fields["reason"] = reason
         _emit("INFO", SERIES_ORDER, fields)
+
+
+def log_alternative_title_match(*, work_id: object, title_asked: str) -> None:
+    """Write one ``alternative_title_match`` line. Never raises.
+
+    Args:
+        work_id: The work the lookup found through an alternative title.
+        title_asked: The title the lookup was asked for, as given.
+    """
+    with contextlib.suppress(Exception):  # the line must not fail the lookup it describes
+        _emit("INFO", ALTERNATIVE_TITLE_MATCH, {"work_id": str(work_id), "title_asked": title_asked})
 
 
 def log_scout_request_failed(*, source: str, kind: str, status: int | None) -> None:

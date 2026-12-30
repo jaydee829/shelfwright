@@ -22,6 +22,12 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Prevention**: a script's `main()` runs inside the test process: any global it changes (a logger, a module
   attribute) is restored in `finally`, and a test checks it.
 
+### 2026-12-30 - The eval judged a new book whose only genre was "Fiction" as the wrong kind, and gave reply time as a mean only (#347)
+- **Issue**: In the look of 29 Dec (run `c1d6d6b6`, made-up readers) two plain mysteries new to the catalog, "The Final Problem" and "The Dark", failed `wanted_kind_in_picks` for the mystery request: Google Books had given each the one category "Fiction". The same run's reply times were read as a mean, which one 9-second silent stall after a model call and the first turn's cold start (about 2 s per new database connection on this host: `localhost` tried over IPv6 first and refused) moved.
+- **Root Cause**: `scorers.of_wanted_kind` read an empty genre list as "cannot tell" but any non-empty one as evidence, so a shelf label that names no kind counted as a genre. It biased a comparison against books from outside the catalog, the very thing the project wants. On time: the report had only `seconds_per_step` (a mean), no span covers the time after a tool or after the last model call, and the eval's database host defaulted to the app's `localhost`.
+- **Solution**: A non-empty genre list made only of `scorers.SHELF_LABELS` ("Fiction", "General", "General Fiction", "Fiction, General", "Classics"), compared after folding case, "&", punctuation and spacing, and not named by the step's own fragments, is "cannot tell": a verdict may move only from fail to not checkable, never to pass. The run report and each side of `compare` now say how many picks of the wanted-kind steps could not be judged, split into no genre and shelf labels alone. The report's new "Time per reply" section gives mean, median and slowest, each run's first turn on its own row, and lists every pause over 2 s between a tool's end and the next model call or between an agent's last model call and the end of its run, plus the after-model work per call (`evals/timing.py`, from new timings on the records, and a plugin of the eval's own put first in the runner's plugin list, read against the eval's agent callback; the model span is no reference, since ADK 2.17 ends it only after the response was handled, tools included). The eval's `POSTGRES_HOST` defaults to `127.0.0.1`.
+- **Prevention**: A check that stops failing after a change is suspect: the table test (`test_a_genre_list_of_shelf_labels_alone_is_unknown_and_nothing_else_moves`) pins which lists may move and in which direction, and the not-judged count keeps a side that returns unjudgeable books from looking good. Read timing as a median beside the slowest, never as a mean alone.
+
 ### 2026-12-30 - Translators, publishers and narrators stored as co-authors from sources that give no roles (GH #399, from #347 point 5)
 - **Issue**: Evaluation run of 29 Dec, made-up readers: "Endurance" by Alfred Lansing was stored with a second Author, "Elena Grau", probably a translator. The recorded source answers show the same pattern: publishers ("Aethon", "ACTUS" on Dungeon Crawler Carl volumes; "Perfection Learning Corporation" on a Cinder volume), a narrator ("Nicol* Williamson" on a Hobbit cassette set), a translator ("David Wyllie" on an Open Library work of Kafka), and the author again in another spelling.
 - **Root Cause**: Google Books' `authors` and Open Library's `author_name` list every name on a volume with no role, and the scouts call each one an Author. `ScoutManager.merge` stored every name any accepted record listed.
@@ -80,6 +86,22 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   "non-war books" under MUST HAVE, as on main, beside "war" under MUST NOT HAVE. `holds_a_refusal` and `wishes_naming`
   take any "non-" for a refusal. The app reads "anything but horror", "light on gore", "free of war", "less violence"
   as refusals and the eval's copy does not.
+- **Follow-up for #407 (2026-12-30), the automated review's three findings on a refusal held beside a wish:**
+  1. *The refused story element's tags not loaded:* not real on main. The squash of PR #388 already reads `entry.held`
+     in `Reading.tropes()`; the review had seen an earlier head. A test through the real search now guards it
+     ("non-found family fantasy" leaves the Found Family fantasy out, keeps the other). Genres and moods are loaded
+     whole for every candidate, so they never had the gap.
+  2. *Not carried to the next search:* real. "Non-romance fantasy" held romance in its own search only; the next one,
+     asked for fantasy, offered the romance, and `to_avoid` never listed it (so the eval's `went_by` missed it too).
+     `_settle` now writes each held name under `avoid` as a plain refusal is written, which carries it through
+     `TurnState.hold_to`. No change to the eval was needed: it reads `to_avoid`.
+  3. *A withdrawn limit compared before it is resolved:* real. With war taken back, the Analyst's "non-war fiction"
+     ({war, fiction}) survived the `gone` filter and was then read as war. `_settle` now compares the refused thing as
+     the names read it (`refused_said`). A "non-" beside a wish whose names were all taken back is replaced by its wish
+     ("fantasy"). The same unresolved comparison counted the Librarian's "war" as put back beside "non-war fiction" and
+     listed war twice (`refusals_missing`, `_settle`): mended too.
+  Residuals: a "non-" entry kept or rewritten shows the lower-cased, rewritten words ("sciencefiction"); a carried held
+  name is put in doubt only as a plain one is (never by the same search's other wishes).
 - **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
 - **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
   fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good
