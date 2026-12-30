@@ -39,7 +39,7 @@ def _idea(words: list[str] | None = None, *, kind: str = "dark fantasy", tropes=
 
 
 def test_the_analysts_words_are_groups_of_alternatives_that_must_all_be_there() -> None:
-    words = scouts.words_for(_idea(["fantasy", "assassin / killer", "empire / throne"]))
+    words = scouts.words_for(_idea(["fantasy", "assassin / killer", "empire / throne"]), None)
 
     assert words.origin == "analyst" and words.any_of == ()
     assert words.required == (
@@ -51,10 +51,10 @@ def test_the_analysts_words_are_groups_of_alternatives_that_must_all_be_there() 
 
 def test_what_the_model_got_wrong_in_its_words_is_cut_to_what_code_can_use() -> None:
     long = "a very long phrase of many words that no blurb has"
-    words = scouts.words_for(_idea(["", "  ", "x", "one / two / three / four / five / six", long, "fifth"]))
+    words = scouts.words_for(_idea(["", "  ", "x", "one / two / three / four / five / six", long, "fifth"]), None)
 
     assert words.required == (("one", "ones", "two", "twos", "three", "threes", "four", "fours"), ("fifth", "fifths"))
-    assert scouts.words_for(_idea(["fantasy", "elves", "dwarves", "orcs"])).required == (
+    assert scouts.words_for(_idea(["fantasy", "elves", "dwarves", "orcs"]), None).required == (
         ("fantasy",),
         ("elves",),
         ("dwarves",),
@@ -66,33 +66,54 @@ def test_what_the_model_got_wrong_in_its_words_is_cut_to_what_code_can_use() -> 
     ["thief` || genres:=[x", 'heist") OR (subject:*', "con:man && users_count:>0", "a]b[c,d", "élan / naïve"],
 )
 def test_no_word_can_change_the_request_it_is_put_into(said: str) -> None:
-    (group,) = scouts.words_for(_idea([said])).required
+    (group,) = scouts.words_for(_idea([said]), None).required
     allowed = re.compile(r"^[\w' -]+$")
 
     assert all(allowed.match(word) for word in group), group
-    built = scouts.hardcover_filter(scouts.words_for(_idea([said])), kind="fantasy", asked_for=())
+    built = scouts.hardcover_filter(scouts.words_for(_idea([said]), None), kind="fantasy", asked_for=())
     assert built.count("`") % 2 == 0 and "users_count:>0" not in built and "genres:=[x" not in built
-    asked = scouts.open_library_query(scouts.words_for(_idea([said])), kind="fantasy")
+    asked = scouts.open_library_query(scouts.words_for(_idea([said]), None), kind="fantasy")
     assert asked.count('"') % 2 == 0 and "subject:*" not in asked and "users_count" not in asked
 
 
 @pytest.mark.parametrize("refusal", ["no romance", "not gory", "without gore / blood", "nothing sad"])
 def test_a_refusal_written_as_a_search_word_is_dropped(refusal: str) -> None:
     """It would be a required phrase that no blurb has, and the request would find nothing."""
-    words = scouts.words_for(_idea(["fantasy", refusal]))
+    words = scouts.words_for(_idea(["fantasy", refusal]), None)
 
     assert words.required == (("fantasy",),)
 
 
+@pytest.mark.parametrize(
+    ("said", "dropped"),
+    [
+        ("non-war books", True),
+        ("away from war", True),
+        ("non-human narrator", False),
+        ("non-linear narrative", False),
+        ("non-fiction about whales", False),
+        ("away from home", True),
+        ("runaways from home", False),
+    ],
+)
+def test_a_search_word_is_dropped_only_when_the_phrases_read_it_as_a_refusal(said: str, dropped: bool) -> None:
+    """Review of PR #388: the first version dropped every phrase that began with "non-"."""
+    from test.unit.test_ideas_phrases import MORE_NAMES
+
+    words = scouts.words_for(_idea(["fantasy", said]), MORE_NAMES)
+
+    assert len(words.required) == (1 if dropped else 2) and words.required[0] == ("fantasy",)
+
+
 def test_when_only_refusals_were_written_the_fixed_rule_takes_over() -> None:
-    words = scouts.words_for(_idea(["no romance", "not gory"]))
+    words = scouts.words_for(_idea(["no romance", "not gory"]), None)
 
     assert words.origin == "rules" and words.required == (("dark fantasy", "fantasy"),)
 
 
 def test_without_words_of_the_analysts_fixed_rules_take_the_kind_and_any_one_of_the_story_elements() -> None:
     words = scouts.words_for(
-        _idea(kind="Cosy fantasy novel", tropes=("The Road Trip / Open Road", "Found Family", "X"))
+        _idea(kind="Cosy fantasy novel", tropes=("The Road Trip / Open Road", "Found Family", "X")), None
     )
 
     assert words.origin == "rules"
@@ -101,7 +122,7 @@ def test_without_words_of_the_analysts_fixed_rules_take_the_kind_and_any_one_of_
 
 
 def test_an_idea_with_nothing_to_search_by_asks_nobody() -> None:
-    assert scouts.words_for(_idea([], kind="book", tropes=("A", "B", "C"))) is None
+    assert scouts.words_for(_idea([], kind="book", tropes=("A", "B", "C")), None) is None
 
 
 # --- Hardcover, for an idea --------------------------------------------------------------------------------------------
@@ -238,7 +259,7 @@ def test_a_new_release_that_shows_nothing_of_the_ideas_kind_is_not_its_find() ->
         }
         for n in range(25)
     ]
-    words = scouts.words_for(_idea(["science fiction / sci-fi", "alien"]))
+    words = scouts.words_for(_idea(["science fiction / sci-fi", "alien"]), None)
 
     assert scouts.rank_new(romances, words) == []
     merged = scouts.merge({WEB: [_web("Real SF")], HARDCOVER: scouts.rank_new(romances, words)}, recent=True)
@@ -263,7 +284,7 @@ def test_a_genre_that_names_the_kind_in_its_own_words_counts(kind: str, genre: s
     cleaning of genres (`etl.tag_cleaning.clean_genres`) says which genre is that kind."""
     book = _new("Quiet Hours", "A gripping tale of a family over one summer.", genre)
 
-    assert [found.title for found in scouts.rank_new([book], scouts.words_for(_idea([kind, "summer"])))] == [
+    assert [found.title for found in scouts.rank_new([book], scouts.words_for(_idea([kind, "summer"]), None))] == [
         "Quiet Hours"
     ]
 
@@ -272,7 +293,9 @@ def test_a_book_whose_blurb_shows_two_of_the_ideas_other_words_counts_without_it
     book = _new("The Keeper", "A keeper is found dead in a lonely lighthouse, and the island holds its breath.")
     one_only = _new("The Island", "An island summer of first love.")
 
-    ranked = scouts.rank_new([book, one_only], scouts.words_for(_idea(["mystery", "lighthouse", "island", "dead"])))
+    ranked = scouts.rank_new(
+        [book, one_only], scouts.words_for(_idea(["mystery", "lighthouse", "island", "dead"]), None)
+    )
 
     assert [found.title for found in ranked] == ["The Keeper"]
 
@@ -280,7 +303,10 @@ def test_a_book_whose_blurb_shows_two_of_the_ideas_other_words_counts_without_it
 def test_romances_still_are_no_finds_for_a_science_fiction_idea_by_any_of_the_rules() -> None:
     romances = [_new(f"Love {n}", "A romance in a small town.", "Romance", "Contemporary") for n in range(5)]
 
-    assert scouts.rank_new(romances, scouts.words_for(_idea(["science fiction / sci-fi", "alien", "starship"]))) == []
+    assert (
+        scouts.rank_new(romances, scouts.words_for(_idea(["science fiction / sci-fi", "alien", "starship"]), None))
+        == []
+    )
 
 
 def test_a_new_book_without_labels_counts_by_its_blurb_or_title_and_without_either_it_cannot_match() -> None:
@@ -296,7 +322,7 @@ def test_a_new_book_without_labels_counts_by_its_blurb_or_title_and_without_eith
         {"title": "Sci-Fi Nights", "description": None, "genres": [], "contributions": [{"author": {"name": "N"}}]},
     ]
 
-    ranked = scouts.rank_new(books, scouts.words_for(_idea(["science fiction / sci-fi"])))
+    ranked = scouts.rank_new(books, scouts.words_for(_idea(["science fiction / sci-fi"]), None))
 
     assert [book.title for book in ranked] == ["Stars", "Sci-Fi Nights"]
 
@@ -338,7 +364,7 @@ def test_without_a_hardcover_key_nothing_is_sent(monkeypatch) -> None:
     monkeypatch.setattr(HardcoverScout, "_graphql", lambda *args, **kwargs: sent.append(args) or {})
 
     with pytest.raises(ScoutError) as raised:
-        scouts.ask_hardcover(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"])), asked_for=(), send=None)
+        scouts.ask_hardcover(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"]), None), asked_for=(), send=None)
     assert raised.value.kind == "not_asked" and sent == []
 
 
@@ -350,7 +376,7 @@ def test_a_source_that_does_not_answer_is_a_problem_of_its_own_kind(error, kind)
         raise error
 
     with pytest.raises(ScoutError) as raised:
-        scouts.ask_open_library(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"])), send=refuse)
+        scouts.ask_open_library(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"]), None), send=refuse)
     assert raised.value.kind == kind
 
 
@@ -360,7 +386,7 @@ def test_hardcover_is_asked_no_more_than_its_share_of_the_keys_minute(monkeypatc
     monkeypatch.setattr(scouts, "_HARDCOVER_MINUTE", scouts._Minute(scouts.HARDCOVER_PER_MINUTE, lambda: clock[0]))
     sent: list = []
     send = lambda query, variables: sent.append(variables) or _recorded("hardcover_ideas")  # noqa: E731
-    words = scouts.words_for(_idea(["fantasy"]))
+    words = scouts.words_for(_idea(["fantasy"]), None)
 
     for _ in range(scouts.HARDCOVER_PER_MINUTE):
         scouts.ask_hardcover(_idea(["fantasy"]), words, asked_for=(), send=send)
@@ -445,7 +471,7 @@ def _open_library_answers(monkeypatch, error: Exception | None = None, seconds: 
 def test_a_slow_finding_request_does_not_pause_open_library_for_the_imports(monkeypatch, error, seconds) -> None:
     """A search's three subject queries share the process-wide pace with the imports; their slowness pauses nobody."""
     gate = _open_library_answers(monkeypatch, error, seconds)
-    words = scouts.words_for(_idea(["fantasy"]))
+    words = scouts.words_for(_idea(["fantasy"]), None)
 
     if error is None:
         assert scouts.ask_open_library(_idea(["fantasy"]), words)
@@ -466,7 +492,7 @@ def test_a_read_timeout_wrapped_by_the_retries_does_not_pause_it_either(monkeypa
     gate = _open_library_answers(monkeypatch, wrapped, 5.0)
 
     with pytest.raises(ScoutError):
-        scouts.ask_open_library(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"])))
+        scouts.ask_open_library(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"]), None))
 
     assert gate._paused_until == 0.0
 
@@ -475,7 +501,7 @@ def test_a_refusal_of_open_library_still_pauses_it_for_everyone(monkeypatch) -> 
     gate = _open_library_answers(monkeypatch, requests.ConnectionError("refused"))
 
     with pytest.raises(ScoutError):
-        scouts.ask_open_library(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"])))
+        scouts.ask_open_library(_idea(["fantasy"]), scouts.words_for(_idea(["fantasy"]), None))
 
     assert gate._paused_until > 0
 

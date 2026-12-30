@@ -100,6 +100,10 @@ def test_excluded_work_ids_latest_verdict_wins(session, work_id, rows, expected)
         _pitch(session, work_id, status=status, days_ago=days_ago)
     assert (work_id in _excluded(session)) is expected
     assert (service.block_reason(session, user_id=ME, work_id=work_id, now=NOW) == "dismissed") is expected
+    # GH #392: the hold reader_asked checks is the same rule, locked or not
+    assert service.dismissal_holds(session, user_id=ME, work_id=work_id) is expected
+    assert service.dismissal_holds(session, user_id=ME, work_id=work_id, lock=True) is expected
+    session.rollback()
 
 
 def test_latest_verdict_ties_on_suggested_at_break_by_id(session, work_id):
@@ -108,6 +112,8 @@ def test_latest_verdict_ties_on_suggested_at_break_by_id(session, work_id):
     second = _pitch(session, work_id, status="Cleared", days_ago=200)
     dismissed_is_latest = first > second
     assert (work_id in _excluded(session)) is dismissed_is_latest
+    assert service.dismissal_holds(session, user_id=ME, work_id=work_id, lock=True) is dismissed_is_latest
+    session.rollback()
 
 
 @pytest.mark.parametrize("days_ago,expected", [(59, True), (60, True), (61, False)])
@@ -154,6 +160,8 @@ def test_active_entry_beats_a_dismissal_for_presenting(session, work_id):
     session.add(ToRead(user_id=ME, work_id=work_id, source="reader", state="saved"))
     session.commit()
     assert service.block_reason(session, user_id=ME, work_id=work_id, now=NOW) is None
+    assert service.dismissal_holds(session, user_id=ME, work_id=work_id, lock=True) is False
+    session.rollback()
     assert work_id in _excluded(session)  # on the list, so not a fresh candidate either way
 
 
@@ -975,6 +983,50 @@ def test_save_racing_a_dismiss_ends_with_the_book_kept(manager, session, work_id
     assert "error" not in outcome, outcome.get("error")
     assert _row(session, pitch_id)["status"] == "Suggested"
     assert session.execute(select(ToRead.state)).scalars().all() == ["saved"]
+
+
+def test_a_not_for_me_after_the_locked_hold_check_waits_and_is_never_taken_back(manager, session, work_id):
+    """GH #392. present_recommendations judges a reader_asked pick with `dismissal_holds(lock=True)`
+    and then calls `clear_dismissal`. A Not for me given in between must not land there and be
+    taken back unjudged: it waits on the locked row, and lands after the presenting call."""
+    pitch_id = _pitch(session, work_id, days_ago=1)  # on cooldown, not dismissed
+    before = _row(session, pitch_id)
+
+    presenter = Session(manager.engine)
+    assert service.dismissal_holds(presenter, user_id=ME, work_id=work_id, lock=True) is False
+
+    outcome: dict = {}
+
+    def _dismiss():
+        s = Session(manager.engine)
+        try:
+            service.dismiss(s, user_id=ME, pitch_id=pitch_id, now=NOW)
+            s.commit()
+        except Exception as e:  # noqa: BLE001 - the assertion below reports it
+            outcome["error"] = e
+            s.rollback()
+        finally:
+            s.close()
+
+    thread = threading.Thread(target=_dismiss)
+    thread.start()
+    try:
+        _wait_until_blocked(manager, thread, presenter)
+        # what the presenting call does next, still holding the row
+        outcome["cleared"] = service.clear_dismissal(presenter, user_id=ME, work_id=work_id, now=NOW)
+        presenter.commit()
+    finally:
+        presenter.close()
+        thread.join(timeout=_BLOCK_TIMEOUT_S)
+
+    assert not thread.is_alive()
+    assert "error" not in outcome, outcome.get("error")
+    assert outcome["cleared"] is False
+    after = _row(session, pitch_id)
+    assert _changed(before, after) == {"status", "verdict_at"}
+    assert (after["status"], after["verdict_at"]) == ("Dismissed", NOW)  # the reader's verdict stands
+    assert session.execute(select(Suggestions.id)).scalars().all() == [pitch_id]
+    assert count(session, ToRead) == 0 and history_count(session) == 0
 
 
 def test_dismiss_racing_a_save_is_refused(manager, session, work_id):

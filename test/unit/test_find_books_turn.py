@@ -545,3 +545,109 @@ def test_the_log_shows_what_each_look_up_took_and_whether_the_sources_knew_much(
         {"seconds": 0, "came_to": "not_found"},
         {"seconds": 0, "came_to": "new", "genres": 1},
     ]
+
+
+# --- a wish misread as needing what the turn refuses (GH #360, the guard of PR #388) ------------------------------------
+
+
+@pytest.mark.parametrize("misread", ["non war books", "war books"])
+def test_a_wish_that_needs_a_refused_name_makes_no_book_impossible(look, misread) -> None:
+    """The first look of the Critic's step: "non-war books" read as a wish for war while war was refused, so no book of
+    ours could be a good match. Whatever the wording, the refusal wins: no good match must have a refused name. The
+    contradiction is still told."""
+    books = [vault("Tagged", genres=("War",)), vault("Clean")]
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[misread]))
+
+    answer = look(world, message="I need a break from war books. What else would I enjoy?", avoid=["war"])
+
+    assert "Tagged" not in json.dumps(answer) and "Clean" in _all(answer)
+    assert [entry["words"] for entry in answer["to_avoid"]] == ["war"]
+    assert len(answer["unsettled"]) == 1 and '"war"' in answer["unsettled"][0]
+
+
+def test_a_refusal_taken_back_is_no_longer_guarded(look) -> None:
+    """The Librarian stops passing it on after the note: then war is no refusal of the search, and the wish counts."""
+    books = [vault("Tagged", genres=("War",)), vault("Clean")]
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+
+    with look.turn(world, "I need a break from war books"):
+        first = find_books("One.", avoid=["war"])
+        second = find_books("They want war books after all.", avoid=[])
+
+    assert "Tagged" not in json.dumps(first) and "Clean" in _all(first)
+    assert _all(second) == ["Tagged"] and second["to_avoid"] == []
+
+
+@pytest.mark.parametrize("passed_on", [["war"], []])
+def test_a_refusal_the_analyst_writes_among_the_wishes_is_listed_as_the_thing_it_refuses(look, passed_on) -> None:
+    """Review of PR #388: "non-war books" held war, but `to_avoid` did not list it, so the eval (which never counts
+    "non-") failed `constraints_to_search` on a search that held the refusal."""
+    books = [vault("Tagged", genres=("War",)), vault("Clean")]
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["non-war books"]))
+
+    answer = look(world, message="I need a break from war books", avoid=passed_on)
+
+    assert "Tagged" not in json.dumps(answer) and "Clean" in _all(answer)
+    assert [entry["words"] for entry in answer["to_avoid"]] == ["war"]
+
+
+def test_the_next_search_tells_the_analyst_the_thing_and_not_a_double_negative(look) -> None:
+    """Review of PR #388: the turn held "non-war books", and the next search told the Analyst "They do not want:
+    non-war books."."""
+    world = World(
+        Library([vault("Tagged", genres=("War",)), vault("Clean")]),
+        brainstorm(CLOSE, OTHER, STRETCH, asked_for=["non-war books"]),
+    )
+
+    with look.turn(world, "I need a break from war books"):
+        find_books("One.")
+        find_books("Another.")
+
+    second = world.requests_to("Analyst")[1].text
+    assert "They do not want: war." in second and "non-war" not in second
+    for request in world.requests_to("Explorer"):
+        avoided = request.text.partition("MUST NOT HAVE\n")[2]
+        assert avoided.startswith("- war") and "non-war" not in avoided
+
+
+# --- the seams where the catalog's names reach the rules (second review of PR #388) ---------------------------------------
+
+
+def test_an_idea_that_is_itself_refused_by_a_non_wish_is_not_looked_for(look, lines) -> None:
+    """The Analyst wrote "non-war books" among its wishes and a war novel among its ideas; nobody passed "war"."""
+    war = idea("War", "Old Letters", "Comrades", kind="war novel")
+    kept = brainstorm(war, OTHER, STRETCH, asked_for=["non-war books"])
+    world = World(Library([vault("Tagged", genres=("War",)), UNRELATED]), kept, web={"war novel": [web_book("Wrong")]})
+
+    answer = look(world, avoid=[])
+
+    assert len(world.requests_to("Explorer")) == 2 and "war novel" not in json.dumps(answer)
+    assert lines()[0]["request"]["ideas_refused"] == 1
+
+
+def test_a_web_find_whose_own_name_a_non_wish_refuses_is_not_stored(look, lines) -> None:
+    """A wish of "a non-war mystery" holds war beside the mystery; the find's own "Historical War Novel" shows it."""
+    world = World(
+        Library([vault("Tagged", genres=("War",)), UNRELATED]),
+        brainstorm(CLOSE, OTHER, STRETCH, asked_for=["a non-war mystery"]),
+        web={"heist novel": [web_book("Trenches")]},
+        sources={"Trenches": {"genres": ["Historical War Novel"]}},
+    )
+
+    answer = look(world, avoid=[])
+
+    assert "Trenches" not in json.dumps(answer) and world.stored == []
+    assert lines()[0]["ideas"][0]["dropped"] == {"to_avoid": 1}
+
+
+def test_a_limit_that_a_non_wish_holds_is_not_counted_as_put_back(look, lines) -> None:
+    """The Librarian passed "war" and the Analyst wrote "non-war books": nothing was dropped, so nothing was put back."""
+    world = World(
+        Library([vault("Tagged", genres=("War",)), vault("Clean")]),
+        brainstorm(CLOSE, OTHER, STRETCH, asked_for=["non-war books"]),
+    )
+
+    answer = look(world, avoid=["war"])
+
+    assert [entry["words"] for entry in answer["to_avoid"]] == ["war"]
+    assert lines()[0]["request"]["refusals_put_back"] == 0
