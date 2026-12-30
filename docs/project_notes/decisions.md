@@ -10668,6 +10668,9 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
   which raise); `__dict__` and `__getstate__` are shut (they reached the pinned client; review of the facade). A
   guard against careless use, not against code set on the key: `object.__getattribute__` still reads the pinned
   client.
+  The open `messages` is guarded the same way (the recheck of #423): slots, no `__dict__`, `create` alone, nothing
+  set or deleted, no copy or pickle; the SDK resource lives only in the closure of `create` (code set on it can read
+  a closure). Setting or deleting any name on the facade raises too (tested; a mutation opening it was unkilled).
 - **The wrapped error's attributes are exactly `kind`, `status`, `detail`**, asserted at the client and through ADK,
   with a walk of everything an error reporter could reach (attributes, args, cause, context, traceback locals) that
   finds no SDK or HTTP error and no request or response.
@@ -10679,8 +10682,9 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
 
 **Residuals named by the review:**
 - A retry after a 5xx, or after a dropped connection once the request was sent, can be billed twice.
-- A `CancelledError` from outside is not wrapped; its traceback's frames hold httpx request objects whose `.headers`
-  hold the key (their repr hides them). The SDK's "Encountered Exception" DEBUG record carries the request.
+- A `CancelledError` from outside is not wrapped. Cancelled while a request is out, its traceback's frames hold httpx
+  request objects whose `.headers` hold the key (their repr hides them). Cancelled during the retry pause, they hold
+  only the kind and status: the SDK error is dropped before the pause (tested). The SDK's "Encountered Exception" DEBUG record carries the request.
 - `ClaudeCallError`'s own traceback frame holds `params` (the reader's words); its attributes hold none of them.
 - The helper's sync client has no whole-call deadline of its own: the SDK's timeout is per phase. `helpers.ask`
   stops waiting at the request's time limit, and the turn closes the client when it ends (step 4), which ends a
