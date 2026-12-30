@@ -185,3 +185,11 @@ def test_an_old_records_first_turn_ends_where_its_last_span_ends_not_its_stand_i
     assert (times.first.count, times.rest.count, times.every.count) == (1, 1, 3)
     assert times.unplaced_steps == 1
     assert "1 turn with no known start" in "\n".join(timing.reply_time_lines(times))
+
+
+def test_a_tool_inside_the_previous_model_span_still_counts_as_waited_after() -> None:
+    # ADK 2.17 ends a model span only after its response was handled, tools included: find_books runs from 2.5 s
+    # to 10 s inside the first span (1 s to 10.2 s), and the next model call starts at 16.8 s.
+    s = step(tools=(tool("find_books", 2.5, 10.0),), models=(model(1.0, 10.2), model(16.8, 18.0)))
+    after_tool = [p for p in timing.pauses(s) if p.kind == timing.AFTER_TOOL]
+    assert [(p.after, p.seconds) for p in after_tool] == [("find_books", pytest.approx(6.8))]

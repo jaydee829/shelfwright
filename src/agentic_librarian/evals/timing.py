@@ -75,15 +75,17 @@ def pauses(step: StepRecord) -> list[Pause]:
         if m.started_ns is not None and m.ended_ns is not None
     ]
     for agent in {t[0] for t in timed}:
-        calls = sorted((start, end) for who, start, end in timed if who == agent)
+        starts = sorted(start for who, start, _end in timed if who == agent)
         tools = [(t.ended_ns, t.name) for t in step.tool_calls if t.agent == agent and t.ended_ns is not None]
+        # Measured from the previous call's start, not its end: ADK 2.17 ends a model span only after its
+        # response was handled, so the tools it asked for end inside it.
         since: int | None = None
-        for start, end in calls:
+        for start in starts:
             waited = [(ended, name) for ended, name in tools if ended <= start and (since is None or ended >= since)]
             if waited:
                 ended, name = max(waited)
                 found.append(Pause(AFTER_TOOL, agent, name, (start - ended) / _NS))
-            since = end
+            since = start
     for run in step.agent_runs:
         if run.last_model_ended_ns is not None:
             found.append(
