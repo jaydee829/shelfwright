@@ -12,6 +12,21 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - A test failed when CI crossed midnight UTC between import and the test
+- **Issue**: `test_genre_search.py::test_books_read_too_recently_are_held_back_from_both_arms_by_the_one_reread_rule`
+  failed in CI run 52639511203 with `assert [True, True] == [False, True]`. The other run of the same commit, done
+  before midnight, passed.
+- **Root Cause**: the module set `TODAY = date.today()` at import (23:47 UTC); the re-read rule it tests,
+  `reread_eligibility`, reads the date when called (00:03 UTC, the next day). "730 days ago" had become 731, past
+  the boundary the test sits on. `test_budgets_db.py` had the same fault: rows stamped at noon of the import day,
+  counted from the real clock's midnight, would read as yesterday's.
+- **Solution**: the modules pin a fixed day and pin the clock the code reads to it, by patching the module's `date`
+  or `datetime` name as the turn-date tests do: `search_harness.pin_today` for `pitches.service` (the genre search
+  unit and database tests), a clock on `budgets` and `tiers` for the budgets test. The eval runner test already
+  hands its day to the runner and now pins it too. No application code changed.
+- **Prevention**: a module-level "today" is a fixed date handed to the code, or to the clock the code reads, never
+  the real clock read at import.
+
 ### 2026-12-29 - A decade in a marketing subtitle refused the right book as "different numbers" (the rule of #145, ADR-075)
 - **Issue**: Evaluation run, made-up readers: Google Books' "Murder on the Cornish Cliffs: A Completely Unputdownable 1920s Cozy Murder Mystery" by the asked author was discarded as "subtitle match: the two titles hold different numbers" for the asked "Murder on the Cornish Cliffs".
 - **Root Cause**: The subtitle tier's numbers check (`record_guard._subtitle_refusal`) compares every run of digits in the two titles, so "1920s" in descriptive words counted as a volume number.

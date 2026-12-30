@@ -15,12 +15,17 @@ import pytest
 
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.mcp import server
-from test.unit.search_harness import READER, FakeCatalog, LinkedCatalog, install, work_id
+from test.unit.search_harness import READER, FakeCatalog, LinkedCatalog, install, pin_today, work_id
 
-TODAY = date.today()
+TODAY = date(2026, 12, 28)
 YESTERDAY = TODAY - timedelta(days=1)
 LONG_AGO = TODAY - timedelta(days=4000)
 A, B, C, D, E, F = (work_id(n) for n in range(1, 7))
+
+
+@pytest.fixture(autouse=True)
+def _today(monkeypatch: pytest.MonkeyPatch) -> None:
+    pin_today(monkeypatch, TODAY)
 
 
 def _search(**arguments: object) -> server.CatalogSearch:
