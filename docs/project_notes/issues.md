@@ -12,6 +12,15 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-30 - GH #377: the trope clean-up can move a genre row's real links to a properly named trope
+- **Status**: In review (branch `feat/377-trope-moves`). Nothing applied anywhere; each apply needs the owner's word.
+- **Description**: `plan --moves` / `--leave`: the justified links of "Slow Paced", "Dystopian", "Action & Adventure"
+  are added to "Slow-Burn Romance", "Oppressive Society", "Globe-Trotting Adventure", then the source is removed as
+  before. Per-link report operations, the apply half of #405. Undo takes back exactly the added links.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/377
+- **Notes**: Executed locally: the two clean-up unit files and mutations in a copy of src. The db_integration round
+  trip runs only in CI. Runbook section 6; ADR-135 amendment.
+
 ### 2026-12-29 - GH #347: a look-up in the chat asks its sources at the same time
 - **Status**: In review (branch `feat/347-sources-at-once`). `CHAT_IDEAS` stays off; no new switch.
 - **Description**: `ScoutManager.collect(at_once=True)`, passed only by `ideas/finds._look_up` through `look_up_book` and

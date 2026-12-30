@@ -46,6 +46,40 @@ re-approved in one transaction; the "undone" record names both, so it says exact
 With nothing to re-approve the undo refuses. ``undo --dry-run`` prints the same lists from a read-only
 snapshot, takes no lock and writes nothing, so a partial undo is seen before it commits.
 
+MOVES (``plan --moves <file> [--leave <file>]``, the ADR-135 amendment of 30 Dec 2026). A genre-named row that
+holds one real trope ("Dystopian": an oppressive society) is not renamed in place: the genre word would be free to
+come back as a new trope, and its unjustified links (the book's genre word stored a second time) would be relabelled.
+It is MOVED, a line ``Source name => Target name [| description]``:
+
+1. the target is an approved trope: an existing one used as it is, or one this apply creates (description from
+   the line, else the source's; embedding from its NAME, see `embed_name`, made before any session opens);
+2. every justified link of the source (justification non-empty after trim) is added to the target with its
+   justification and score, unless the leave file (``source name<TAB or |>work id``) names it or the target links
+   that work already (left, and reported with why);
+3. the source is removed as any report removes a trope (`service.remove`): its links, the moved ones too, stay
+   stored and unread, so its undo and its history stay whole.
+
+The report states one operation per LINK (work, source, target id or new target name, its text, ``move`` or
+``leave`` and why), the shape GH #405's reassigning of single links will reuse. A plan refuses as a whole,
+naming every problem: a malformed or repeated line; a source that does not resolve to one approved trope or is
+named twice; a target that is rejected or proposed, that folds to its source, to another line's target spelled
+otherwise or to an existing trope spelled otherwise, that another line removes, whose name the trope cleaner would
+change, or whose folded name is a genre or mood on ``--min-works`` or more works (the rule would select it again);
+a description for a target that exists; a leave line for a work the source does not link. The apply rebuilds the
+whole plan from the database under the locks and refuses on any difference in a row, a target or a link; it
+creates each new target ``proposed`` and approves it through `service.decide` (an ``accept`` by the owner: its
+creation is in the decisions log, with no new decision kind and no migration), inserts the moved links, removes
+the sources, and reads back every link of the table (before plus exactly the moved ones) before the commit. The
+applied record lists the tropes created, with their ids, and the links added.
+
+The undo of a move report takes a link off its target only while that (work, target) link holds the justification
+and score the apply wrote: (work, target) is the table's key and the apply refused a work the target already
+linked, so such a link is the one the apply added; the applied record, when readable, is cross-checked against
+the report and the database and never widens what is taken. It re-approves each source as the removal undo does,
+and takes a target this report created out of use (`service.remove`: rejected, kept, its decisions kept) when
+nothing else is left on it; one that gained links since is left approved and said. A move whose source or target
+fails a structural fact is left whole and listed.
+
 An error at COMMIT leaves the state unknown: the tool says so (exit 2) and how to tell from the decisions
 log for that operation (a fresh plan tells only for an apply of a --rule report). The backup id and the fingerprint are printed before the apply starts
 and again after it, so they are on screen if the record cannot be written.
@@ -55,7 +89,7 @@ data; the house tools check only the report's SHA-256. This tool also refuses to
 ``--backup-id`` and writes it into the applied record, so the record says where to go back to. It is
 recorded, not checked against Cloud SQL.
 
-SCHEMA (rule 11). This branch alters no model: the tool runs at head and is no migration gate, so
+SCHEMA (rule 11). Neither this tool's first branch nor the moves alter a model: the tool runs at head and is no migration gate, so
 there is no earlier schema it must tolerate. Every statement names its columns.
 
 Residuals:
@@ -63,6 +97,9 @@ Residuals:
   cache's age (`ideas/names.py`, five minutes) in each process.
 - A work whose only real tropes were removed shows no trope and is not re-enriched: the deep-pass
   check counts links of every status (`api/internal.py`, ADR-088). The plan counts such works.
+- Moves: the plan makes no embedding call, so it cannot say how near a new name is to an approved trope; the
+  owner judges the name. A target taken out of use by an undo is an owner's removal: a scout's proposal spelled
+  like it is then rejected without a model call, as for any removed trope.
 """
 
 from __future__ import annotations
@@ -73,13 +110,13 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, fields, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Select, select, text
+from sqlalchemy import Delete, Select, delete, insert, select, text, tuple_
 from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.orm import Session
 
@@ -99,6 +136,7 @@ from agentic_librarian.etl.merge_repair import (
     read_text,
 )
 from agentic_librarian.etl.style_rescout import database_label
+from agentic_librarian.etl.tag_cleaning import clean_trope_name
 from agentic_librarian.ideas.phrases import fold
 from agentic_librarian.trope_vocab import service
 
@@ -110,8 +148,34 @@ OPERATIONS = {REMOVE: "Status rejected, no alias, links kept: unread until the o
 
 GENRE_MOOD_RULE = "genre_mood_words"
 LIST_RULE = "list"
+MOVES_RULE = "moves"
 RULE_CHOICES = {"genre-mood-words": GENRE_MOOD_RULE}
 DEFAULT_MIN_WORKS = 10
+
+# A move report's per-link operations (the shape GH #405's reassigning reuses: one link, one target).
+MOVE, LEAVE = "move", "leave"
+UNJUSTIFIED = "unjustified"
+ON_THE_LEAVE_LIST = "on_the_leave_list"
+ALREADY_ON_THE_TARGET = "already_on_the_target"
+ALREADY_MOVED_HERE = "already_moved_here_by_this_plan"
+LINK_ACTIONS: dict[str, tuple[str | None, ...]] = {
+    MOVE: (None,),
+    LEAVE: (UNJUSTIFIED, ON_THE_LEAVE_LIST, ALREADY_ON_THE_TARGET, ALREADY_MOVED_HERE),
+}
+LINK_FIELDS = (
+    "action",
+    "why",
+    "work_id",
+    "title",
+    "source_trope_id",
+    "source_name",
+    "target_trope_id",
+    "target_name",
+    "justification",
+    "relevance_score",
+)
+TARGET_FIELDS = ("name", "trope_id", "new", "status", "description", "has_embedding", "links")
+_ARROW = "=>"
 
 # Advisory-lock class of this tool's apply and undo (204 is the decisions', 301-303 the series tools').
 LOCK_NAMESPACE = 377
@@ -137,6 +201,17 @@ class TropeFacts:
 
 
 @dataclass(frozen=True)
+class LinkDetail:
+    """One link with what a move carries over and the owner reads: its score, its text, the book's title."""
+
+    trope_id: UUID
+    work_id: UUID
+    relevance_score: float
+    justification: str | None
+    title: str | None
+
+
+@dataclass(frozen=True)
 class Catalog:
     """The rows a plan is made from.
 
@@ -144,11 +219,13 @@ class Catalog:
         tropes: Every trope, in any status, by id.
         works: Every work's (genres, moods), by id.
         links: (trope id, work id, has a justification) of every link.
+        details: For a move plan only, every link of the tropes its files name (`add_details`), by trope id.
     """
 
     tropes: Mapping[UUID, TropeFacts]
     works: Mapping[UUID, tuple[Sequence[str], Sequence[str]]]
     links: Sequence[tuple[UUID, UUID, bool]]
+    details: Mapping[UUID, Sequence[LinkDetail]] = field(default_factory=dict)
 
 
 # --- the row --------------------------------------------------------------------------------------------
@@ -232,6 +309,15 @@ class Plan:
     rows: list[Row]
     catalog_size: dict[str, int]
     left_without_trope: tuple[str, ...] = ()
+    # A move plan only: each target (TARGET_FIELDS) and every link of each source (LINK_FIELDS).
+    targets: list[dict[str, Any]] = field(default_factory=list)
+    links: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _min_works(min_works: int) -> int:
+    if isinstance(min_works, bool) or not isinstance(min_works, int) or min_works < 1:
+        raise PlanError(f"--min-works must be a whole number of at least 1, not {min_works!r}")
+    return min_works
 
 
 def genre_mood_inputs(min_works: int = DEFAULT_MIN_WORKS, exceptions: Sequence[str] = ()) -> dict[str, Any]:
@@ -241,9 +327,7 @@ def genre_mood_inputs(min_works: int = DEFAULT_MIN_WORKS, exceptions: Sequence[s
     Raises:
         PlanError: The threshold is below 1.
     """
-    if isinstance(min_works, bool) or not isinstance(min_works, int) or min_works < 1:
-        raise PlanError(f"--min-works must be a whole number of at least 1, not {min_works!r}")
-    inputs: dict[str, Any] = {"rule": GENRE_MOOD_RULE, "min_works": min_works}
+    inputs: dict[str, Any] = {"rule": GENRE_MOOD_RULE, "min_works": _min_works(min_works)}
     if exceptions:
         inputs["except"] = list(exceptions)
     return inputs
@@ -258,6 +342,105 @@ def parse_list(content: str) -> tuple[str, ...]:
     """The list file: a trope id or an exact name a line. Lines that begin with ``#`` and blank lines
     are skipped; a name may hold a ``#`` elsewhere."""
     return tuple(line.strip() for line in content.splitlines() if line.strip() and not line.strip().startswith("#"))
+
+
+def _lines(content: str) -> Iterable[tuple[int, str]]:
+    for number, raw in enumerate(content.splitlines(), start=1):
+        line = raw.strip()
+        if line and not line.startswith("#"):
+            yield number, line
+
+
+def _refuse_file(what: str, problems: Sequence[str]) -> None:
+    if problems:
+        raise PlanError(f"the {what} cannot be read; nothing was planned:\n  " + "\n  ".join(problems))
+
+
+def parse_moves(content: str) -> tuple[dict[str, Any], ...]:
+    """The moves file: ``Source name => Target name`` a line, optionally `` | description`` for a new target.
+    Lines that begin with ``#`` and blank lines are skipped.
+
+    Raises:
+        PlanError: Naming every malformed or repeated line, or a file that names no move.
+    """
+    moves: list[dict[str, Any]] = []
+    problems: list[str] = []
+    seen: dict[tuple, int] = {}
+    for number, line in _lines(content):
+        arrows = line.count(_ARROW)
+        if arrows != 1:
+            problems.append(
+                f"line {number}: more than one '=>': {line!r}"
+                if arrows
+                else f"line {number}: not 'Source name => Target name': {line!r}"
+            )
+            continue
+        source, rest = (part.strip() for part in line.split(_ARROW))
+        target, bar, description = (part.strip() for part in rest.partition("|"))
+        if not source:
+            problems.append(f"line {number}: no source name")
+        elif not target:
+            problems.append(f"line {number}: no target name")
+        elif bar and not description:
+            problems.append(f"line {number}: an empty description after '|'")
+        else:
+            entry = {"source": source, "target": target, "description": description if bar else None}
+            key = tuple(entry.values())
+            if key in seen:
+                problems.append(f"line {number}: the same as line {seen[key]}")
+            else:
+                seen[key] = number
+                moves.append(entry)
+    _refuse_file("moves file", problems)
+    if not moves:
+        raise PlanError("the moves file names no move (only comments or blank lines)")
+    return tuple(moves)
+
+
+def parse_leave(content: str) -> tuple[dict[str, str], ...]:
+    """The leave file: ``source name<TAB or |>work id`` a line, a link the owner keeps off the target.
+
+    Raises:
+        PlanError: Naming every malformed or repeated line.
+    """
+    entries: list[dict[str, str]] = []
+    problems: list[str] = []
+    seen: dict[tuple[str, str], int] = {}
+    for number, line in _lines(content):
+        separator = "\t" if "\t" in line else "|" if "|" in line else None
+        source, _, work = (part.strip() for part in line.rpartition(separator)) if separator else ("", "", "")
+        if not source:
+            problems.append(f"line {number}: not 'source name<TAB or |>work id': {line!r}")
+            continue
+        try:
+            work_id = str(UUID(work))
+        except ValueError:
+            problems.append(f"line {number}: {work!r} is not a work id")
+            continue
+        if (source, work_id) in seen:
+            problems.append(f"line {number}: the same as line {seen[source, work_id]}")
+            continue
+        seen[source, work_id] = number
+        entries.append({"source": source, "work_id": work_id})
+    _refuse_file("leave file", problems)
+    return tuple(entries)
+
+
+def moves_inputs(
+    moves: Sequence[Mapping[str, Any]], leave: Sequence[Mapping[str, str]] = (), min_works: int = DEFAULT_MIN_WORKS
+) -> dict[str, Any]:
+    """A move plan's inputs: the moves and the leave list as parsed, and the genre rule's threshold (a target
+    the rule would select is refused).
+
+    Raises:
+        PlanError: The threshold is below 1.
+    """
+    return {
+        "rule": MOVES_RULE,
+        "min_works": _min_works(min_works),
+        "moves": [dict(move) for move in moves],
+        "leave": [dict(entry) for entry in leave],
+    }
 
 
 def word_counts(catalog: Catalog) -> dict[str, WordCount]:
@@ -354,16 +537,206 @@ def _select_list(catalog: Catalog, entries: Sequence[str]) -> dict[UUID, dict[st
     return chosen
 
 
-def select_tropes(catalog: Catalog, inputs: Mapping[str, Any]) -> dict[UUID, dict[str, Any]]:
-    """The tropes the inputs select, each with why.
+def _shape_problem(name: str) -> str | None:
+    """Why a name is not one the house would store as a trope name, or None."""
+    if " ".join(name.split()) != name:
+        return "spaces at its ends or doubled inside"
+    if _ARROW in name or "|" in name:
+        return "it holds '=>' or '|'"
+    cleaned = clean_trope_name(name)
+    if cleaned != [name]:
+        return f"the trope cleaner would make it {cleaned!r}"
+    return None
+
+
+def _move_problems(
+    catalog: Catalog, inputs: Mapping[str, Any], sources: Mapping[str, UUID], min_works: int
+) -> tuple[list[str], set[tuple[UUID, UUID]]]:
+    """What the catalog refuses in a move plan's targets and leave list, and the (source, work) links to leave."""
+    by_name = {trope.name: trope for trope in catalog.tropes.values()}
+    by_fold: dict[str, list[TropeFacts]] = defaultdict(list)
+    for trope in catalog.tropes.values():
+        by_fold[fold(trope.name)].append(trope)
+    counts = word_counts(catalog)
+    moves = inputs["moves"]
+    source_folds = {fold(move["source"]): number for number, move in enumerate(moves, start=1)}
+    spellings: dict[str, tuple[str, int]] = {}
+    descriptions: dict[str, tuple[str, int]] = {}
+    problems: list[str] = []
+    for number, move in enumerate(moves, start=1):
+        source = catalog.tropes.get(sources[move["source"]]) if move["source"] in sources else None
+        if source is not None and source.status != service.APPROVED:
+            problems.append(f"move {number}: {source.name!r} is {source.status}; only an approved trope can be moved")
+        target, folded = move["target"], fold(move["target"])
+        if shape := _shape_problem(target):
+            problems.append(f"move {number}: target {target!r} is not a clean trope name ({shape})")
+        if folded == fold(move["source"]):
+            problems.append(f"move {number}: target {target!r} is the same as its source after folding")
+        count = counts.get(folded)
+        if count and count.works_with_the_word >= min_works:
+            problems.append(
+                f"move {number}: target {target!r} is a genre or mood on {count.works_with_the_word} works "
+                f"(at least {min_works}: the genre rule would select it again)"
+            )
+        if (other := source_folds.get(folded)) not in (None, number):
+            problems.append(f"move {number}: target {target!r} is itself moved by move {other}")
+        first = spellings.setdefault(folded, (target, number))
+        if first[0] != target:
+            problems.append(
+                f"move {number}: target {target!r} is the same target as move {first[1]} spelled another way "
+                f"({first[0]!r}); spell it the same"
+            )
+        existing = by_name.get(target)
+        if existing is not None:
+            if existing.status != service.APPROVED:
+                problems.append(
+                    f"move {number}: target {target!r} is {existing.status}; only an approved trope can take links "
+                    "(choose another name, or decide that trope first)"
+                )
+            if move["description"] is not None:
+                problems.append(
+                    f"move {number}: target {target!r} already exists and is used as it is; drop the description"
+                )
+        else:
+            if near := sorted(by_fold.get(folded, ()), key=lambda t: (t.name, str(t.id))):
+                listed = "; ".join(f"{t.name!r} ({t.id}, {t.status})" for t in near)
+                problems.append(
+                    f"move {number}: target {target!r} differs from the existing trope {listed} in case or "
+                    "punctuation only; name it exactly"
+                )
+            if move["description"] is not None:
+                given = descriptions.setdefault(target, (move["description"], number))
+                if given[0] != move["description"]:
+                    problems.append(f"move {number}: target {target!r} has another description in move {given[1]}")
+    leave: set[tuple[UUID, UUID]] = set()
+    named = {move["source"] for move in moves}
+    for number, entry in enumerate(inputs.get("leave") or (), start=1):
+        if entry.get("source") not in named:
+            problems.append(f"leave {number}: {entry.get('source')!r} is not a source of the moves file")
+            continue
+        if entry["source"] not in sources:
+            continue  # its source is refused above
+        try:
+            work_id = UUID(entry.get("work_id"))
+        except (TypeError, ValueError, AttributeError):
+            problems.append(f"leave {number}: {entry.get('work_id')!r} is not a work id")
+            continue
+        source_id = sources[entry["source"]]
+        if not any(link.work_id == work_id for link in catalog.details.get(source_id, ())):
+            problems.append(f"leave {number}: {entry['source']!r} links no work {work_id}")
+            continue
+        leave.add((source_id, work_id))
+    return problems, leave
+
+
+def _build_moves(
+    catalog: Catalog, inputs: Mapping[str, Any]
+) -> tuple[dict[UUID, dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """A move plan: (the sources, by id, with why; the targets; every link of every source with its operation).
 
     Raises:
-        PlanError: Inputs of no known rule, or a list that does not resolve.
+        PlanError: Naming every problem: a source that does not resolve to one approved trope or is named twice,
+            a target that is not approved, that the genre rule would select, that equals its source or another
+            target spelled otherwise, that another move removes, or whose name is not clean; a leave line for a
+            work the source does not link.
+    """
+    moves = list(inputs.get("moves") or ())
+    if not moves:
+        raise PlanError("the moves file names no move")
+    resolved, problems = _resolve(catalog, [move["source"] for move in moves])
+    sources = {entry: trope_id for trope_id, entry in resolved.items()}
+    more, leave = _move_problems(catalog, inputs, sources, inputs["min_works"])
+    problems += more
+    if problems:
+        raise PlanError("the moves cannot be planned; nothing was planned:\n  " + "\n  ".join(problems))
+
+    by_name = {trope.name: trope for trope in catalog.tropes.values()}
+    targets: dict[str, dict[str, Any]] = {}
+    for move in moves:
+        name = move["target"]
+        if name in targets:
+            continue
+        existing = by_name.get(name)
+        if existing is not None:
+            targets[name] = {
+                "name": name,
+                "trope_id": str(existing.id),
+                "new": False,
+                "status": existing.status,
+                "description": existing.description,
+                "has_embedding": existing.has_embedding,
+                "links": len(catalog.details.get(existing.id, ())),
+            }
+        else:
+            given = next((m["description"] for m in moves if m["target"] == name and m["description"]), None)
+            targets[name] = {
+                "name": name,
+                "trope_id": None,
+                "new": True,
+                "status": None,
+                "description": given if given is not None else catalog.tropes[sources[move["source"]]].description,
+                "has_embedding": False,
+                "links": 0,
+            }
+
+    links: list[dict[str, Any]] = []
+    moved_here: dict[str, set[UUID]] = defaultdict(set)
+    # Sorted, so that of two sources moving the same book into one target the same one always wins.
+    for move in sorted(moves, key=lambda m: (m["target"], m["source"])):
+        source_id, target = sources[move["source"]], targets[move["target"]]
+        on_target = (
+            {link.work_id for link in catalog.details.get(UUID(target["trope_id"]), ())}
+            if target["trope_id"]
+            else set()
+        )
+        for link in sorted(catalog.details.get(source_id, ()), key=lambda d: str(d.work_id)):
+            if not (link.justification or "").strip():
+                why = UNJUSTIFIED
+            elif (source_id, link.work_id) in leave:
+                why = ON_THE_LEAVE_LIST
+            elif link.work_id in on_target:
+                why = ALREADY_ON_THE_TARGET
+            elif link.work_id in moved_here[target["name"]]:
+                why = ALREADY_MOVED_HERE
+            else:
+                why = None
+                moved_here[target["name"]].add(link.work_id)
+            links.append(
+                {
+                    "action": LEAVE if why else MOVE,
+                    "why": why,
+                    "work_id": str(link.work_id),
+                    "title": link.title or "",
+                    "source_trope_id": str(source_id),
+                    "source_name": move["source"],
+                    "target_trope_id": target["trope_id"],
+                    "target_name": target["name"],
+                    "justification": link.justification,
+                    "relevance_score": link.relevance_score,
+                }
+            )
+    links.sort(key=lambda x: (x["source_name"].casefold(), x["source_trope_id"], x["title"].casefold(), x["work_id"]))
+    chosen = {sources[move["source"]]: {"moved_to": move["target"]} for move in moves}
+    return chosen, sorted(targets.values(), key=lambda t: t["name"]), links
+
+
+def moved_works(links: Iterable[Mapping[str, Any]]) -> set[UUID]:
+    """The works a move plan adds a link to."""
+    return {UUID(link["work_id"]) for link in links if link["action"] == MOVE}
+
+
+def select_tropes(catalog: Catalog, inputs: Mapping[str, Any]) -> dict[UUID, dict[str, Any]]:
+    """The tropes the inputs select (for moves: the sources), each with why.
+
+    Raises:
+        PlanError: Inputs of no known rule, or a list or moves that do not resolve.
     """
     if inputs.get("rule") == GENRE_MOOD_RULE:
         return _select_rule(catalog, inputs)
     if inputs.get("rule") == LIST_RULE:
         return _select_list(catalog, inputs.get("entries") or ())
+    if inputs.get("rule") == MOVES_RULE:
+        return _build_moves(catalog, inputs)[0]
     raise PlanError(f"unknown rule {inputs.get('rule')!r}")
 
 
@@ -414,7 +787,12 @@ def make_plan(catalog: Catalog, inputs: Mapping[str, Any]) -> Plan:
     Raises:
         PlanError: The inputs do not resolve, or a selected trope has no embedding.
     """
-    chosen = select_tropes(catalog, inputs)
+    targets: list[dict[str, Any]] = []
+    links: list[dict[str, Any]] = []
+    if inputs.get("rule") == MOVES_RULE:
+        chosen, targets, links = _build_moves(catalog, inputs)
+    else:
+        chosen = select_tropes(catalog, inputs)
     counts = _link_counts(catalog)
     rows = _sorted(build_row(catalog, trope_id, why, counts) for trope_id, why in chosen.items())
     if bare := [f"{row.name!r} ({row.trope_id})" for row in rows if not row.has_embedding]:
@@ -432,15 +810,18 @@ def make_plan(catalog: Catalog, inputs: Mapping[str, Any]) -> Plan:
             "approved_tropes": len(approved),
             "links": len(catalog.links),
         },
-        works_left_without(catalog, chosen),
+        works_left_without(catalog, chosen, moved_works(links)),
+        targets,
+        links,
     )
 
 
-def works_left_without(catalog: Catalog, removed: Iterable[UUID]) -> tuple[str, ...]:
-    """The works that link an approved trope now and would link none once ``removed`` are removed."""
+def works_left_without(catalog: Catalog, removed: Iterable[UUID], gained: Iterable[UUID] = ()) -> tuple[str, ...]:
+    """The works that link an approved trope now and would link none once ``removed`` are removed; a work in
+    ``gained`` gets a link to an approved trope (a move's target) and so is never left bare."""
     approved = {t.id for t in catalog.tropes.values() if t.status == service.APPROVED}
     kept = approved - set(removed)
-    before, after = set(), set()
+    before, after = set(), set(gained)
     for trope_id, work_id, _justified in catalog.links:
         if trope_id in approved:
             before.add(work_id)
@@ -503,7 +884,10 @@ def check_apply(report: Report, catalog: Catalog) -> list[Row]:
         for trope_id in sorted(reviewed - fresh, key=str):
             name = catalog.tropes[trope_id].name if trope_id in catalog.tropes else "?"
             lines.append(f"in the report, no longer selected: {name!r} ({trope_id})")
-    left = works_left_without(catalog, [UUID(row.trope_id) for row in report.rows])
+        if report.inputs.get("rule") == MOVES_RULE:
+            _chosen, targets, links = _build_moves(catalog, report.inputs)
+            lines += _move_differences(report, targets, links)
+    left = works_left_without(catalog, [UUID(row.trope_id) for row in report.rows], moved_works(report.links))
     if left != report.left_without_trope:
         lines.append(
             f"works left with no approved trope: {len(report.left_without_trope)} in the report, {len(left)} now "
@@ -511,6 +895,42 @@ def check_apply(report: Report, catalog: Catalog) -> list[Row]:
         )
     _refuse(lines)
     return list(report.rows)
+
+
+def _changes(was: Mapping[str, Any], now: Mapping[str, Any], names: Sequence[str]) -> str:
+    return "; ".join(f"{name}: {was[name]!r} -> {now[name]!r}" for name in names if was[name] != now[name])
+
+
+def _link_key(link: Mapping[str, Any]) -> tuple[str, str]:
+    return str(link.get("source_trope_id")), str(link.get("work_id"))
+
+
+def _move_differences(
+    report: Report, targets: Sequence[Mapping[str, Any]], links: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """Every target and link of a move report that the database no longer gives, named."""
+    lines: list[str] = []
+    was_targets, now_targets = {t["name"]: t for t in report.targets}, {t["name"]: t for t in targets}
+    for name in sorted(was_targets.keys() | now_targets.keys()):
+        was, now = was_targets.get(name), now_targets.get(name)
+        if was is None or now is None:
+            lines.append(f"target {name!r}: {'not in the report' if was is None else 'no longer planned'}")
+        elif changed := _changes(was, now, TARGET_FIELDS):
+            lines.append(f"target {name!r}: {changed}")
+    was_links, now_links = {_link_key(x): x for x in report.links}, {_link_key(x): x for x in links}
+    for key in sorted(now_links.keys() - was_links.keys()):
+        link = now_links[key]
+        lines.append(
+            f"link now planned, not in the report: {link['source_name']!r} on {link['work_id']} ({link['title']!r})"
+        )
+    for key in sorted(was_links.keys() - now_links.keys()):
+        link = was_links[key]
+        lines.append(f"link in the report, gone now: {link['source_name']!r} on {link['work_id']} ({link['title']!r})")
+    for key in sorted(was_links.keys() & now_links.keys()):
+        if changed := _changes(was_links[key], now_links[key], LINK_FIELDS):
+            link = was_links[key]
+            lines.append(f"link {link['source_name']!r} on {link['work_id']} ({link['title']!r}): {changed}")
+    return lines
 
 
 @dataclass(frozen=True)
@@ -551,26 +971,12 @@ def check_undo(report: Report, catalog: Catalog, last: Mapping[UUID, tuple[str, 
     for row in report.rows:
         trope_id = UUID(row.trope_id)
         now = build_row(catalog, trope_id, row.why, counts)
-        decided = last.get(trope_id)
-        if now is None:
-            plan.left.append((row, "no longer exists"))
-        elif now.name != row.name:
-            plan.left.append((row, f"renamed to {now.name!r}"))
-        elif decided != (service.REMOVE, service.OWNER, reason):
-            what = "none" if decided is None else f"{decided[0]} by {decided[1]}"
-            plan.left.append((row, f"its last decision is not this report's removal (it is: {what})"))
-        elif now.status != service.REJECTED or now.alias_to is not None:
-            plan.left.append((row, f"is {now.status} with alias {now.alias_to} since the apply"))
+        if why := _not_as_applied(row, now, last.get(trope_id), reason):
+            plan.left.append((row, why))
         else:
             plan.rows.append(row)
-            was, is_ = row.facts(), now.facts()
-            changed = [
-                f"{name}: {was[name]!r} -> {is_[name]!r}"
-                for name in was
-                if name not in ("status", "alias_to") and was[name] != is_[name]
-            ]
-            if changed:
-                plan.grown.append(f"{row.name!r} ({row.trope_id}): {'; '.join(changed)}")
+            if grown := _grown(row, now):
+                plan.grown.append(grown)
     if not plan.rows:
         lines = [f"{row.name!r} ({row.trope_id}): {why}" for row, why in plan.left]
         raise RepairRefusedError(
@@ -579,13 +985,190 @@ def check_undo(report: Report, catalog: Catalog, last: Mapping[UUID, tuple[str, 
     return plan
 
 
+def _not_as_applied(row: Row, now: Row | None, decided: tuple[str, str, str] | None, reason: str) -> str | None:
+    """Why a removed trope is no longer as this report's apply left it in its structure, or None."""
+    if now is None:
+        return "no longer exists"
+    if now.name != row.name:
+        return f"renamed to {now.name!r}"
+    if decided != (service.REMOVE, service.OWNER, reason):
+        what = "none" if decided is None else f"{decided[0]} by {decided[1]}"
+        return f"its last decision is not this report's removal (it is: {what})"
+    if now.status != service.REJECTED or now.alias_to is not None:
+        return f"is {now.status} with alias {now.alias_to} since the apply"
+    return None
+
+
+def _grown(row: Row, now: Row) -> str | None:
+    changed = _changes(row.facts(), now.facts(), [n for n in row.facts() if n not in ("status", "alias_to")])
+    return f"{row.name!r} ({row.trope_id}): {changed}" if changed else None
+
+
+@dataclass(frozen=True)
+class MoveUndoPlan:
+    """What the undo of a move report does.
+
+    Attributes:
+        sources: The removed sources it re-approves.
+        links: The links it takes off their target: exactly the report's moved links that are still on the target
+            with the justification and score the apply wrote (``target_trope_id`` filled in for a new target).
+        targets_removed: (name, id) of the targets this report created that hold nothing else: taken out of use.
+        targets_kept: (name, id, why) of the targets this report created that it leaves approved.
+        left: (what, why) of the moves and links it leaves as they are.
+        grown: What changed on a re-approved source since the apply, as `UndoPlan.grown`.
+    """
+
+    sources: list[Row]
+    links: list[dict[str, Any]]
+    targets_removed: list[tuple[str, str]]
+    targets_kept: list[tuple[str, str, str]]
+    left: list[tuple[str, str]]
+    grown: list[str]
+
+
+def move_target_ids(report: Report, catalog: Catalog) -> dict[str, UUID | None]:
+    """Each target's id now: an existing one's from the report, a new one's by its exact name (None: none)."""
+    by_name = {trope.name: trope.id for trope in catalog.tropes.values()}
+    return {
+        target["name"]: UUID(target["trope_id"]) if target["trope_id"] else by_name.get(target["name"])
+        for target in report.targets
+    }
+
+
+def applied_moves_record(report: Report, created: Mapping[str, UUID]) -> dict[str, Any]:
+    """What a move apply adds to its applied record: the tropes it created, with their ids, and the links it added."""
+    return {
+        "targets_created": [{"name": name, "trope_id": str(created[name])} for name in sorted(created)],
+        "links_added": [
+            {"work_id": link["work_id"], "source_trope_id": link["source_trope_id"], "target_name": link["target_name"]}
+            for link in sorted(report.links, key=_link_key)
+            if link["action"] == MOVE
+        ],
+    }
+
+
+def _check_record(report: Report, record: Mapping[str, Any], ids: Mapping[str, UUID | None]) -> None:
+    """The applied record must say what the report says was added, and name the tropes the database holds."""
+    problems = []
+    if record.get("fingerprint", report.fingerprint) != report.fingerprint:
+        problems.append(f"its fingerprint is {record.get('fingerprint')!r}, the report's {report.fingerprint!r}")
+    expected = applied_moves_record(report, {})
+    if record.get("links_added") != expected["links_added"]:
+        problems.append("its links_added are not the report's moved links")
+    created = {t.get("name"): t.get("trope_id") for t in record.get("targets_created") or () if isinstance(t, dict)}
+    new = {target["name"] for target in report.targets if target["new"]}
+    if set(created) != new:
+        problems.append(f"it names the new tropes {sorted(created)}, the report {sorted(new)}")
+    problems += [
+        f"it names {name!r} as {trope_id}, the database holds {ids.get(name)}"
+        for name, trope_id in sorted(created.items())
+        if name in new and trope_id != str(ids.get(name))
+    ]
+    if problems:
+        raise RepairRefusedError(
+            "the applied record beside the report does not match it or the database; nothing was changed:\n  "
+            + "\n  ".join(problems)
+        )
+
+
+def check_undo_moves(
+    report: Report,
+    catalog: Catalog,
+    last: Mapping[UUID, tuple[str, str, str]],
+    record: Mapping[str, Any] | None = None,
+) -> MoveUndoPlan:
+    """What the undo of a move report does. Structural facts decide, per move: the source as `check_undo` requires
+    it; the target with the same id and name, approved with no alias, and, for one this report created, its last
+    decision this report's creation. A moved link is taken off its target only while that target link holds the
+    justification and score the apply wrote: (work, target) is the table's key and the apply refused a work the
+    target already linked, so such a link is the one the apply added. A move that fails a fact is left whole; a
+    link that changed is left; a created target is taken out of use only when nothing else is left on it.
+
+    Args:
+        report: The applied move report.
+        catalog: The catalog now, with the details of the sources and targets (`add_details`).
+        last: The last logged decision of each source and target.
+        record: The applied record, when it could be read: cross-checked, never widening what is taken.
+
+    Raises:
+        RepairRefusedError: The record differs from the report or the database, or nothing can be undone.
+    """
+    ids = move_target_ids(report, catalog)
+    if record is not None:
+        _check_record(report, record, ids)
+    counts = _link_counts(catalog)
+    removed, created = removal_reason(report), creation_reason(report)
+    target_why: dict[str, str | None] = {}
+    for target in report.targets:
+        name, trope_id = target["name"], ids[target["name"]]
+        now = catalog.tropes.get(trope_id) if trope_id else None
+        decided = last.get(trope_id) if trope_id else None
+        if now is None:
+            target_why[name] = f"the target {name!r} no longer exists"
+        elif now.name != name:
+            target_why[name] = f"the target {name!r} was renamed to {now.name!r}"
+        elif now.status != service.APPROVED or now.alias_to is not None:
+            target_why[name] = f"the target {name!r} is {now.status} since the apply"
+        elif target["new"] and decided != (service.ACCEPT, service.OWNER, created):
+            what = "none" if decided is None else f"{decided[0]} by {decided[1]}"
+            target_why[name] = f"the target {name!r}'s last decision is not this report's creation (it is: {what})"
+        else:
+            target_why[name] = None
+    plan = MoveUndoPlan([], [], [], [], [], [])
+    taken: dict[str, set[UUID]] = defaultdict(set)
+    for row in report.rows:
+        target = row.why["moved_to"]
+        now = build_row(catalog, UUID(row.trope_id), row.why, counts)
+        if why := _not_as_applied(row, now, last.get(UUID(row.trope_id)), removed) or target_why[target]:
+            plan.left.append((f"the move {row.name!r} => {target!r}", why))
+            continue
+        plan.sources.append(row)
+        if grown := _grown(row, now):
+            plan.grown.append(grown)
+        on_target = {link.work_id: link for link in catalog.details.get(ids[target], ())}
+        for link in report.links:
+            if link["source_trope_id"] != row.trope_id or link["action"] != MOVE:
+                continue
+            what = f"the link {row.name!r} => {target!r} on {link['work_id']} ({link['title']!r})"
+            held = on_target.get(UUID(link["work_id"]))
+            if held is None:
+                plan.left.append((what, "gone from the target since the apply"))
+                continue
+            now_link = {"justification": held.justification, "relevance_score": held.relevance_score}
+            if changed := _changes(link, now_link, ("justification", "relevance_score")):
+                plan.left.append((what, f"changed since the apply: {changed}"))
+                continue
+            plan.links.append({**link, "target_trope_id": str(ids[target])})
+            taken[target].add(held.work_id)
+    for target in report.targets:
+        name, trope_id = target["name"], ids[target["name"]]
+        if not target["new"] or target_why[name]:
+            continue
+        remaining = len(catalog.details.get(trope_id, ())) - len(taken[name])
+        if remaining:
+            plan.targets_kept.append((name, str(trope_id), f"it holds {remaining} links this undo does not take"))
+        else:
+            plan.targets_removed.append((name, str(trope_id)))
+    if not plan.sources:
+        lines = [f"{what}: {why}" for what, why in plan.left]
+        raise RepairRefusedError("nothing of the report can be undone; nothing was changed:\n  " + "\n  ".join(lines))
+    return plan
+
+
 def removal_reason(report: Report) -> str:
     """The reason each removal logs: it names the report, so its undo knows its own removals."""
     if report.inputs.get("rule") == GENRE_MOOD_RULE:
         why = f"a genre or mood word on {report.inputs['min_works']} or more works"
+    elif report.inputs.get("rule") == MOVES_RULE:
+        why = "its justified links moved to a properly named trope by the owner's list"
     else:
         why = "listed by the owner"
     return f"GH #377 trope clean-up, report {report.fingerprint[:16]}: {why}."
+
+
+def creation_reason(report: Report) -> str:
+    """The reason the accept of a trope a move report creates logs: its undo knows the tropes it created."""
+    return f"GH #377 trope clean-up, report {report.fingerprint[:16]}: created by the owner's list to take moved links."
 
 
 def undo_reason(report: Report) -> str:
@@ -605,19 +1188,32 @@ class Report:
     rows: tuple[Row, ...]
     fingerprint: str
     left_without_trope: tuple[str, ...] = ()
+    targets: tuple[dict[str, Any], ...] = ()
+    links: tuple[dict[str, Any], ...] = ()
 
 
-def fingerprint(inputs: Mapping[str, Any], rows: Iterable[Row], left_without_trope: Iterable[str] = ()) -> str:
+def fingerprint(
+    inputs: Mapping[str, Any],
+    rows: Iterable[Row],
+    left_without_trope: Iterable[str] = (),
+    targets: Iterable[Mapping[str, Any]] = (),
+    links: Iterable[Mapping[str, Any]] = (),
+) -> str:
     """SHA-256 over the inputs, every row (``why`` included) and the works the plan leaves with no approved
-    trope, in a canonical form."""
+    trope, in a canonical form; for a move report also every target and link. A removal report's canonical form
+    is the one it had before moves existed, so the reports applied then still verify."""
     import hashlib
 
+    canonical_form: dict[str, Any] = {
+        "inputs": inputs,
+        "rows": [row.to_json() for row in _sorted(rows)],
+        "works_left_without_an_approved_trope": sorted(left_without_trope),
+    }
+    if inputs.get("rule") == MOVES_RULE:
+        canonical_form["targets"] = sorted(targets, key=lambda target: str(target.get("name")))
+        canonical_form["links"] = sorted(links, key=_link_key)
     canonical = json.dumps(
-        {
-            "inputs": inputs,
-            "rows": [row.to_json() for row in _sorted(rows)],
-            "works_left_without_an_approved_trope": sorted(left_without_trope),
-        },
+        canonical_form,
         separators=(",", ":"),
         sort_keys=True,
         ensure_ascii=False,
@@ -635,11 +1231,28 @@ def _summary(plan: Plan) -> dict[str, Any]:
             row.justified_links_on_works_without_the_word for row in plan.rows
         ),
         "works_left_without_an_approved_trope": len(plan.left_without_trope),
+        **(
+            {
+                "links_moved": sum(link["action"] == MOVE for link in plan.links),
+                "links_left": sum(link["action"] == LEAVE for link in plan.links),
+                "new_targets": sum(bool(target["new"]) for target in plan.targets),
+            }
+            if plan.inputs.get("rule") == MOVES_RULE
+            else {}
+        ),
     }
+
+
+MOVE_OPERATIONS = {
+    **OPERATIONS,
+    MOVE: "The link is added to the target with its justification and score; the source keeps its own, unread.",
+    LEAVE: "The link stays on the source only, stored and unread.",
+}
 
 
 def serialize_report(plan: Plan, *, generated_at: str, database: str) -> str:
     """Render the report the owner reviews and ``apply`` reads back."""
+    moves = plan.inputs.get("rule") == MOVES_RULE
     payload = {
         "tool": TOOL_NAME,
         "format_version": FORMAT_VERSION,
@@ -648,12 +1261,55 @@ def serialize_report(plan: Plan, *, generated_at: str, database: str) -> str:
         "inputs": plan.inputs,
         "catalog": plan.catalog_size,
         "summary": _summary(plan),
-        "operations": OPERATIONS,
+        "operations": MOVE_OPERATIONS if moves else OPERATIONS,
         "works_left_without_an_approved_trope": list(plan.left_without_trope),
-        "fingerprint": fingerprint(plan.inputs, plan.rows, plan.left_without_trope),
+        "fingerprint": fingerprint(plan.inputs, plan.rows, plan.left_without_trope, plan.targets, plan.links),
         "rows": [row.to_json() for row in plan.rows],
+        **({"targets": plan.targets, "links": plan.links} if moves else {}),
     }
     return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+
+
+def _target_from_json(item: Any) -> dict[str, Any]:
+    if not isinstance(item, dict) or set(item) != set(TARGET_FIELDS):
+        raise ReportError(f"a target is malformed: {item!r}")
+    if (
+        not isinstance(item["name"], str)
+        or not isinstance(item["new"], bool)
+        or (item["trope_id"] is None) != item["new"]
+    ):
+        raise ReportError(f"a target is malformed: {item!r}")
+    if item["trope_id"] is not None:
+        _uuid(item["trope_id"], "a target's trope id")
+    if not isinstance(item["links"], int) or isinstance(item["links"], bool):
+        raise ReportError(f"a target's link count is malformed: {item!r}")
+    return item
+
+
+def _link_from_json(item: Any, targets: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+    if not isinstance(item, dict) or set(item) != set(LINK_FIELDS):
+        raise ReportError(f"a link is malformed: {item!r}")
+    if item["action"] not in LINK_ACTIONS or item["why"] not in LINK_ACTIONS[item["action"]]:
+        raise ReportError(
+            f"a link has action {item['action']!r} with why {item['why']!r}; this tool only does "
+            f"{', '.join(LINK_ACTIONS)}. The report was edited: run a new plan."
+        )
+    _uuid(item["work_id"], "a link's work id")
+    _uuid(item["source_trope_id"], "a link's source id")
+    target = targets.get(item["target_name"])
+    if target is None or item["target_trope_id"] != target["trope_id"]:
+        raise ReportError(f"a link names a target the report does not: {item!r}")
+    score = item["relevance_score"]
+    if not isinstance(score, int | float) or isinstance(score, bool):
+        raise ReportError(f"a link's score is malformed: {item!r}")
+    return item
+
+
+def _uuid(value: Any, what: str) -> None:
+    try:
+        UUID(value)
+    except (TypeError, ValueError, AttributeError) as error:
+        raise ReportError(f"{what} is not a UUID: {value!r}") from error
 
 
 def parse_report(report_text: str) -> Report:
@@ -689,11 +1345,31 @@ def parse_report(report_text: str) -> Report:
     left = payload["works_left_without_an_approved_trope"]
     if not all(isinstance(work_id, str) for work_id in left):
         raise ReportError("the report's 'works_left_without_an_approved_trope' is malformed")
-    if payload["fingerprint"] != fingerprint(payload["inputs"], rows, left):
+    targets: list[dict[str, Any]] = []
+    links: list[dict[str, Any]] = []
+    if payload["inputs"].get("rule") == MOVES_RULE:
+        targets, links = payload.get("targets"), payload.get("links")
+        if not isinstance(targets, list) or not isinstance(links, list):
+            raise ReportError("a move report has no valid 'targets' and 'links'")
+        if not all(isinstance(item, dict) for item in (*targets, *links)):
+            raise ReportError("a move report's targets or links are malformed")
+    if payload["fingerprint"] != fingerprint(payload["inputs"], rows, left, targets, links):
         raise ReportError(
-            "the rows, inputs or works left bare do not match the report's own fingerprint: the report was edited after it was "
-            "written. Run a new plan and review that report."
+            "the rows, inputs, works left bare, targets or links do not match the report's own fingerprint: the "
+            "report was edited after it was written. Run a new plan and review that report."
         )
+    by_name = {target["name"]: _target_from_json(target) for target in targets}
+    if len(by_name) != len(targets):
+        raise ReportError("a target is listed more than once")
+    links = [_link_from_json(link, by_name) for link in links]
+    if len({_link_key(link) for link in links}) != len(links):
+        raise ReportError("a link is listed more than once")
+    if payload["inputs"].get("rule") == MOVES_RULE:
+        sources = {row.trope_id for row in rows}
+        if any(link["source_trope_id"] not in sources for link in links) or any(
+            row.why.get("moved_to") not in by_name for row in rows
+        ):
+            raise ReportError("a move report's links, rows and targets do not name one another")
     if payload["summary"].get("operations") != len(rows):
         raise ReportError(f"summary.operations is {payload['summary'].get('operations')!r}, not {len(rows)}")
     return Report(
@@ -703,6 +1379,8 @@ def parse_report(report_text: str) -> Report:
         tuple(rows),
         payload["fingerprint"],
         tuple(sorted(left)),
+        tuple(targets),
+        tuple(links),
     )
 
 
@@ -713,6 +1391,8 @@ def _cell(value: object) -> str:
 def reading_list(plan: Plan, *, generated_at: str, database: str, report_sha256: str = "") -> str:
     """The same rows for a person to read: one line a trope. Its first lines name the SHA-256 of the report
     it was written with, which is what an apply pins."""
+    if plan.inputs["rule"] == MOVES_RULE:
+        return _moves_reading_list(plan, generated_at=generated_at, database=database, report_sha256=report_sha256)
     if plan.inputs["rule"] == GENRE_MOOD_RULE:
         rule = f"the trope's name is a genre or mood on {plan.inputs['min_works']} or more works"
         if plan.inputs.get("except"):
@@ -762,6 +1442,93 @@ def reading_list(plan: Plan, *, generated_at: str, database: str, report_sha256:
             row.trope_id,
         )
         lines.append(f"| {' | '.join(_cell(value) for value in cells)} |")
+    return "\n".join(lines) + "\n"
+
+
+def _table(head: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
+    return [
+        f"| {' | '.join(head)} |",
+        f"|{'|'.join(['---'] * len(head))}|",
+        *(f"| {' | '.join(_cell(value) for value in row)} |" for row in rows),
+    ]
+
+
+def _moves_reading_list(plan: Plan, *, generated_at: str, database: str, report_sha256: str) -> str:
+    """A move plan for the owner: every target, every source and what removing it does, every link with its book
+    and its text, so a line can be struck into the leave file."""
+    summary = _summary(plan)
+    new = {target["name"] for target in plan.targets if target["new"]}
+    lines = [
+        "# Genre rows whose real links move to a properly named trope (GH #377)",
+        "",
+        f"Report SHA-256: `{report_sha256}` (the JSON beside this table; an apply pins it).",
+        "",
+        f"Plan of {generated_at} against `{database}`. Nothing was changed.",
+        "",
+        "Each source's justified links are added to its target with their justification and score. Then the source "
+        "is removed as the clean-up removes a trope: rejected, no alias, every link of it kept, unread. To keep a "
+        "link off the target, add `source name<TAB>work id` to a --leave file and plan again.",
+        "",
+        f"{summary['links_moved']} links move, {summary['links_left']} stay behind. New tropes: "
+        f"{summary['new_targets']}. Works left with no approved trope: {summary['works_left_without_an_approved_trope']}. "
+        f"Catalog: {plan.catalog_size['works']} works, {plan.catalog_size['approved_tropes']} approved tropes.",
+        "",
+        "## Targets",
+        "",
+        *_table(
+            ("Target", "New or existing", "Links now", "Description", "Trope id"),
+            (
+                (t["name"], "new" if t["new"] else "existing", t["links"], t["description"] or "", t["trope_id"] or "")
+                for t in plan.targets
+            ),
+        ),
+        "",
+        "## Sources, removed after the move",
+        "",
+        *_table(
+            (
+                "Source",
+                "Moves to",
+                "Works linking it",
+                "Justified",
+                "On works with the word",
+                "Justified, work lacks the word",
+                "Description",
+                "Trope id",
+            ),
+            (
+                (
+                    row.name,
+                    row.why.get("moved_to", ""),
+                    row.links,
+                    row.justified_links,
+                    row.links_on_works_with_the_word,
+                    row.justified_links_on_works_without_the_word,
+                    (row.description or "")[:90],
+                    row.trope_id,
+                )
+                for row in plan.rows
+            ),
+        ),
+        "",
+        "## Links",
+        "",
+        *_table(
+            ("Source", "Target", "Book", "Justification", "Action", "Why", "Work id"),
+            (
+                (
+                    link["source_name"],
+                    f"{link['target_name']} (new)" if link["target_name"] in new else link["target_name"],
+                    link["title"],
+                    (link["justification"] or "").strip(),
+                    link["action"],
+                    (link["why"] or "").replace("_", " "),
+                    link["work_id"],
+                )
+                for link in plan.links
+            ),
+        ),
+    ]
     return "\n".join(lines) + "\n"
 
 
@@ -852,6 +1619,78 @@ def load_catalog(session: Session) -> Catalog:
     return Catalog(tropes, works, links)
 
 
+def link_details_select(trope_ids: Sequence[UUID]) -> Select:
+    """Every link of these tropes with its score, its text and the book's title."""
+    return (
+        select(WorkTrope.trope_id, WorkTrope.work_id, WorkTrope.relevance_score, WorkTrope.justification, Work.title)
+        .join(Work, Work.id == WorkTrope.work_id)
+        .where(WorkTrope.trope_id.in_(list(trope_ids)))
+    )
+
+
+def add_details(session: Session, catalog: Catalog, inputs: Mapping[str, Any]) -> Catalog:
+    """For a move plan, the catalog with every link of each trope its files name (by exact name or id); any
+    other catalog as it is, unread."""
+    if inputs.get("rule") != MOVES_RULE:
+        return catalog
+    names = {move[key] for move in inputs.get("moves") or () for key in ("source", "target")}
+    ids = sorted((t.id for t in catalog.tropes.values() if t.name in names or str(t.id) in names), key=str)
+    details: dict[UUID, list[LinkDetail]] = defaultdict(list)
+    if ids:
+        for row in session.execute(link_details_select(ids)):
+            details[row[0]].append(LinkDetail(*row))
+    return replace(catalog, details={trope_id: tuple(links) for trope_id, links in details.items()})
+
+
+def load_link_rows(session: Session) -> set[tuple[UUID, UUID, float, str | None]]:
+    """Every link as (trope id, work id, score, justification): what a move's read-back compares."""
+    statement = select(WorkTrope.trope_id, WorkTrope.work_id, WorkTrope.relevance_score, WorkTrope.justification)
+    return {tuple(row) for row in session.execute(statement)}
+
+
+def delete_links_statement(pairs: Sequence[tuple[UUID, UUID]]) -> Delete:
+    """Delete exactly these (work id, trope id) links."""
+    return delete(WorkTrope).where(tuple_(WorkTrope.work_id, WorkTrope.trope_id).in_(list(pairs)))
+
+
+def embed_name(name: str) -> list[float]:
+    """A new trope's embedding, made as every trope's is: from its name alone, by the application's shared embed
+    function (`scouts.utils.get_cached_embedding`, the model `EMBED_MODEL`), which needs ``GEMINI_API_KEY``. The
+    scout lookup (`TropeManager.standardize_trope`) and the fallback writer embed the name, never the description,
+    and matching compares a scout's name with those vectors: the source's vector is the genre word's, not the
+    new name's, so it is not copied."""
+    from agentic_librarian.scouts.utils import EMBED_MODEL, get_cached_embedding
+
+    return [float(value) for value in get_cached_embedding(EMBED_MODEL, name)]
+
+
+def embed_new_targets(report: Report) -> dict[str, list[float]]:
+    """The embedding of each target the report creates, made before any session opens: a failure refuses the
+    apply with nothing written, and no lock is held across a network call.
+
+    Raises:
+        RepairRefusedError: An embedding could not be made, or is not of the stored size.
+    """
+    vectors: dict[str, list[float]] = {}
+    for target in report.targets:
+        if not target["new"]:
+            continue
+        name = target["name"]
+        try:
+            vector = list(embed_name(name))
+        except Exception as error:  # noqa: BLE001 - any failure of the call refuses the run before a write
+            raise RepairRefusedError(
+                f"the embedding of the new trope {name!r} could not be made, so nothing was changed: {error}"
+            ) from error
+        if len(vector) != service.EMBEDDING_DIMENSIONS:
+            raise RepairRefusedError(
+                f"the embedding of the new trope {name!r} has {len(vector)} dimensions, not "
+                f"{service.EMBEDDING_DIMENSIONS}; nothing was changed"
+            )
+        vectors[name] = vector
+    return vectors
+
+
 def _require_schema(session: Session) -> None:
     if not service.has_review_columns(session):
         raise RepairRefusedError(f"tropes have no review columns (migration {service.MIGRATION}); nothing was read")
@@ -888,26 +1727,134 @@ def _read_back(session: Session, rows: Sequence[Row], status: str, before: Catal
         raise RepairRefusedError(f"these do not read back as written: {', '.join(wrong)}; rolled back")
 
 
-def apply_report(session: Session, report: Report) -> list[service.DecisionResult]:
-    """Remove exactly the reviewed tropes, or refuse. The caller commits on return.
+def _create_targets(session: Session, report: Report, embeddings: Mapping[str, Sequence[float]]) -> dict[str, UUID]:
+    """Create each new target and approve it through the service, so its creation is in the decisions log
+    (inserted ``proposed`` for a moment of this transaction, under the decision lock: no discriminator sees it)."""
+    created: dict[str, UUID] = {}
+    reason = creation_reason(report)
+    for target in report.targets:
+        if not target["new"]:
+            continue
+        name = target["name"]
+        if name not in embeddings:
+            raise RepairRefusedError(f"no embedding was made for the new trope {name!r}; nothing was changed")
+        trope_id = session.execute(
+            insert(Trope)
+            .values(
+                name=name,
+                description=target["description"],
+                embedding=list(embeddings[name]),
+                status=service.PROPOSED,
+            )
+            .returning(Trope.id)
+        ).scalar_one()
+        service.decide(session, trope_id, service.ACCEPT, decided_by=service.OWNER, reason=reason)
+        created[name] = trope_id
+    return created
+
+
+def _target_ids(report: Report, created: Mapping[str, UUID]) -> dict[str, UUID]:
+    return {t["name"]: UUID(t["trope_id"]) if t["trope_id"] else created[t["name"]] for t in report.targets}
+
+
+def _added_rows(report: Report, ids: Mapping[str, UUID]) -> set[tuple[UUID, UUID, float, str | None]]:
+    return {
+        (ids[link["target_name"]], UUID(link["work_id"]), link["relevance_score"], link["justification"])
+        for link in report.links
+        if link["action"] == MOVE
+    }
+
+
+def _add_links(session: Session, report: Report, ids: Mapping[str, UUID]) -> None:
+    rows = [
+        {"trope_id": trope_id, "work_id": work_id, "relevance_score": score, "justification": justification}
+        for trope_id, work_id, score, justification in sorted(
+            _added_rows(report, ids), key=lambda r: (str(r[0]), str(r[1]))
+        )
+    ]
+    if rows:
+        session.execute(insert(WorkTrope), rows)
+
+
+def _read_back_moves(
+    session: Session,
+    report: Report,
+    before: Catalog,
+    before_links: set[tuple[UUID, UUID, float, str | None]],
+    created: Mapping[str, UUID],
+) -> None:
+    """Every link as before plus exactly the moved ones, the sources removed, the targets approved as the report
+    says, and no other trope changed."""
+    after = load_catalog(session)
+    after_links = load_link_rows(session)
+    ids = _target_ids(report, created)
+    expected = before_links | _added_rows(report, ids)
+    wrong = []
+    if after_links != expected:
+        wrong.append(f"the links ({len(after_links - expected)} not expected, {len(expected - after_links)} missing)")
+    for row in report.rows:
+        trope = after.tropes.get(UUID(row.trope_id))
+        if trope is None or trope.status != service.REJECTED or trope.alias_to is not None:
+            wrong.append(row.name)
+    for target in report.targets:
+        trope = after.tropes.get(ids[target["name"]])
+        if (
+            trope is None
+            or trope.name != target["name"]
+            or trope.status != service.APPROVED
+            or trope.alias_to is not None
+            or not (trope.has_embedding or not target["new"])
+            or (target["new"] and trope.description != target["description"])
+        ):
+            wrong.append(f"the target {target['name']}")
+    # An existing target is compared whole with the others: the move adds links to it and changes nothing on it.
+    touched = {UUID(row.trope_id) for row in report.rows} | set(created.values())
+    if {k: v for k, v in after.tropes.items() if k not in touched} != {
+        k: v for k, v in before.tropes.items() if k not in touched
+    }:
+        wrong.append("other tropes")
+    if wrong:
+        raise RepairRefusedError(f"these do not read back as written: {', '.join(wrong)}; rolled back")
+
+
+def apply_report(
+    session: Session, report: Report, *, embeddings: Mapping[str, Sequence[float]] | None = None
+) -> tuple[list[service.DecisionResult], dict[str, UUID]]:
+    """Carry out exactly the reviewed report, or refuse. The caller commits on return.
+
+    For a move report, after the drift check: create each new target (with ``embeddings``, made before the
+    session by `embed_new_targets`), add the moved links, then remove each source as any report does.
+
+    Returns:
+        The removals, and the targets created, by name (empty for a removal report).
 
     Raises:
         RepairRefusedError: Another apply is running, a lock was not had in time, the catalog has drifted
-            from the report (`DriftError`), the service refused a removal, or the result did not read back.
+            from the report (`DriftError`), the service refused a decision, or the result did not read back.
             Nothing was changed.
     """
     _take_locks(session)
-    catalog = load_catalog(session)
+    catalog = add_details(session, load_catalog(session), report.inputs)
     rows = check_apply(report, catalog)
     reason = removal_reason(report)
-    results = []
+    moves = report.inputs.get("rule") == MOVES_RULE
+    results: list[service.DecisionResult] = []
+    created: dict[str, UUID] = {}
+    before_links: set[tuple[UUID, UUID, float, str | None]] = set()
     try:
+        if moves:
+            before_links = load_link_rows(session)
+            created = _create_targets(session, report, embeddings or {})
+            _add_links(session, report, _target_ids(report, created))
         for row in rows:
             results.append(service.remove(session, UUID(row.trope_id), reason=reason))
     except service.DecisionError as error:
-        raise RepairRefusedError(f"the removal was refused; nothing was changed: {error}") from error
-    _read_back(session, rows, service.REJECTED, catalog)
-    return results
+        raise RepairRefusedError(f"a decision was refused; nothing was changed: {error}") from error
+    if moves:
+        _read_back_moves(session, report, catalog, before_links, created)
+    else:
+        _read_back(session, rows, service.REJECTED, catalog)
+    return results, created
 
 
 def apply_undo(session: Session, report: Report) -> UndoPlan:
@@ -930,11 +1877,72 @@ def apply_undo(session: Session, report: Report) -> UndoPlan:
     return plan
 
 
+def _move_decisions(session: Session, report: Report, catalog: Catalog) -> dict[UUID, tuple[str, str, str]]:
+    ids = [UUID(row.trope_id) for row in report.rows]
+    ids += [trope_id for trope_id in move_target_ids(report, catalog).values() if trope_id is not None]
+    return load_last_decisions(session, ids)
+
+
+def apply_undo_moves(session: Session, report: Report, record: Mapping[str, Any] | None) -> MoveUndoPlan:
+    """Undo a move report as `check_undo_moves` decides: take its links off their targets, take out of use a
+    target it created that holds nothing else (the owner's removal, as the clean-up removes a trope: the row and
+    its decisions stay), and re-approve its sources. The caller commits on return.
+
+    Raises:
+        RepairRefusedError: As `apply_undo`, or the applied record differs. Nothing was changed.
+    """
+    _take_locks(session)
+    catalog = add_details(session, load_catalog(session), report.inputs)
+    plan = check_undo_moves(report, catalog, _move_decisions(session, report, catalog), record)
+    before_links = load_link_rows(session)
+    pairs = [(UUID(link["work_id"]), UUID(link["target_trope_id"])) for link in plan.links]
+    reason = undo_reason(report)
+    try:
+        if pairs and (deleted := session.execute(delete_links_statement(pairs)).rowcount) != len(pairs):
+            raise RepairRefusedError(f"{deleted} links were deleted, not {len(pairs)}; rolled back")
+        for _name, trope_id in plan.targets_removed:
+            service.remove(session, UUID(trope_id), reason=reason)
+        for row in plan.sources:
+            service.decide(session, UUID(row.trope_id), service.ACCEPT, decided_by=service.OWNER, reason=reason)
+    except service.DecisionError as error:
+        raise RepairRefusedError(f"a decision was refused; nothing was changed: {error}") from error
+    after = load_catalog(session)
+    taken = {
+        (UUID(link["target_trope_id"]), UUID(link["work_id"]), link["relevance_score"], link["justification"])
+        for link in plan.links
+    }
+    wrong = []
+    if load_link_rows(session) != before_links - taken or not taken <= before_links:
+        wrong.append("the links")
+    wrong += [
+        row.name
+        for row in plan.sources
+        if (trope := after.tropes.get(UUID(row.trope_id))) is None or trope.status != service.APPROVED
+    ]
+    wrong += [
+        name
+        for name, trope_id in plan.targets_removed
+        if (trope := after.tropes.get(UUID(trope_id))) is None
+        or trope.status != service.REJECTED
+        or trope.alias_to is not None
+    ]
+    if wrong:
+        raise RepairRefusedError(f"these do not read back as written: {', '.join(wrong)}; rolled back")
+    return plan
+
+
 # --- CLI ------------------------------------------------------------------------------------------------
 
 
 def _plan(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
-    if args.list:
+    if args.leave and not args.moves:
+        raise RepairRefusedError("--leave goes with --moves")
+    if args.moves:
+        if args.exceptions:
+            raise RepairRefusedError("--except goes with --rule; --moves names its tropes itself")
+        leave = parse_leave(read_text(args.leave, "leave file")) if args.leave else ()
+        inputs = moves_inputs(parse_moves(read_text(args.moves, "moves file")), leave, args.min_works)
+    elif args.list:
         if args.exceptions:
             raise RepairRefusedError("--except goes with --rule; a --list names its tropes itself")
         inputs = list_inputs(parse_list(read_text(args.list, "list file")))
@@ -951,7 +1959,7 @@ def _plan(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         if session.execute(TRANSACTION_READ_ONLY).scalar() != "on":
             raise RepairRefusedError("the plan's transaction is not READ ONLY; nothing was read")
         _require_schema(session)
-        catalog = load_catalog(session)
+        catalog = add_details(session, load_catalog(session), inputs)
         session.rollback()
     plan = make_plan(catalog, inputs)
     said = {"generated_at": datetime.now(UTC).isoformat(), "database": database_label(db_manager.engine)}
@@ -963,8 +1971,14 @@ def _plan(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     print(f"Tropes to remove: {summary['operations']} ({summary['links']} links, all kept)")
     for row in plan.rows:
         print(f"  {row.name!r}  links {row.links}  justified {row.justified_links}  {row.trope_id}")
+    if plan.inputs.get("rule") == MOVES_RULE:
+        for target in plan.targets:
+            moved = sum(link["action"] == MOVE and link["target_name"] == target["name"] for link in plan.links)
+            kind = "new" if target["new"] else f"existing, {target['links']} links now"
+            print(f"  target {target['name']!r} ({kind}): {moved} links move to it")
+        print(f"Links that move: {summary['links_moved']}; that stay behind: {summary['links_left']}")
     print(f"Works left with no approved trope: {summary['works_left_without_an_approved_trope']}")
-    print(f"Fingerprint: {fingerprint(plan.inputs, plan.rows, plan.left_without_trope)}")
+    print(f"Fingerprint: {fingerprint(plan.inputs, plan.rows, plan.left_without_trope, plan.targets, plan.links)}")
     print(f"Report written to: {where}")
     print(f"The same as a table to read: {_beside(where, '.md')}")
     print(f"Report SHA-256: {report_store.sha256(data)}")
@@ -1013,6 +2027,19 @@ class CommitUnknownError(Exception):
 def _unknown_how_to_tell(what: str, report: Report) -> str:
     """How to tell whether a run whose COMMIT failed landed: by the decisions log, which holds for every
     operation and input (a fresh plan tells only for a landed apply of a --rule report)."""
+    if report.inputs.get("rule") == MOVES_RULE:
+        if what == "undo":
+            return (
+                f"It landed if the report's sources are approved again with a last decision `accept` whose reason is "
+                f"{undo_reason(report)!r}; `undo --dry-run` then refuses with nothing to undo. If their last decision "
+                "is still this report's `remove`, it did not, and the moved links are still on their targets."
+            )
+        return (
+            f"It landed if the report's sources are rejected with a last decision `remove` whose reason holds "
+            f"'report {report.fingerprint[:16]}:', and each new target exists with an `accept` of reason "
+            f"{creation_reason(report)!r}; if the sources are still approved and no new target exists, it did not. "
+            "A fresh plan of the same files refuses once it landed (the sources are no longer approved)."
+        )
     if what == "undo":
         return (
             f"It landed if the report's tropes are approved again and their last decision is an `accept` with the "
@@ -1052,9 +2079,19 @@ def _apply(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     # Said before anything is written, so the backup is on the operator's screen whatever happens next.
     print(f"Backup id: {backup}")
     print(f"Fingerprint: {report.fingerprint}")
+    moves = report.inputs.get("rule") == MOVES_RULE
+    # Made before any session: an embedding that fails refuses here, and no lock waits on the network.
+    embeddings = embed_new_targets(report) if moves else {}
     with _committing(db_manager, "apply", report) as session:
-        results = apply_report(session, report)
-    print(f"APPLIED, and read back as written: {len(results)} tropes removed, their links kept.")
+        results, created = apply_report(session, report, embeddings=embeddings)
+    if moves:
+        added = sum(link["action"] == MOVE for link in report.links)
+        print(
+            f"APPLIED, and read back as written: {added} links added to {len(report.targets)} tropes "
+            f"({len(created)} new), then {len(results)} tropes removed, their links kept."
+        )
+    else:
+        print(f"APPLIED, and read back as written: {len(results)} tropes removed, their links kept.")
     print(f"Backup id: {backup}")
     print(f"Fingerprint: {report.fingerprint}")
     _record(
@@ -1069,6 +2106,7 @@ def _apply(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
             "applied_at": datetime.now(UTC).isoformat(),
             "reason": removal_reason(report),
             "tropes": [{"trope_id": row.trope_id, "name": row.name} for row in report.rows],
+            **({"creation_reason": creation_reason(report), **applied_moves_record(report, created)} if moves else {}),
         },
     )
 
@@ -1085,9 +2123,109 @@ def _print_undo(plan: UndoPlan) -> None:
         print(f"  {row.name!r} ({row.trope_id}): {why}")
 
 
+def _print_undo_moves(plan: MoveUndoPlan) -> None:
+    """The lists a move undo and its dry run both print, line for line."""
+    for row in plan.sources:
+        print(f"  approved again: {row.name!r} ({row.trope_id})")
+    for link in plan.links:
+        print(
+            f"  taken off {link['target_name']!r}: {link['title']!r} ({link['work_id']}), moved from {link['source_name']!r}"
+        )
+    for name, trope_id in plan.targets_removed:
+        print(f"  new trope taken out of use (removed by the owner, its row and decisions kept): {name!r} ({trope_id})")
+    for name, trope_id, why in plan.targets_kept:
+        print(f"  new trope kept, approved: {name!r} ({trope_id}): {why}")
+    for line in plan.grown:
+        print(f"  changed since the apply (approved with it): {line}")
+    if plan.left:
+        print(f"LEFT AS THEY ARE: {len(plan.left)}:")
+    for what, why in plan.left:
+        print(f"  {what}: {why}")
+
+
+def _applied_record(args: argparse.Namespace) -> dict[str, Any] | None:
+    """The applied record beside a move report, or None (said on screen) when it cannot be read."""
+    where = _beside(location(args.report), ".applied.json")
+    try:
+        record = json.loads(report_store.read(where).decode("utf-8"))
+    except (report_store.ReportStoreError, UnicodeDecodeError, json.JSONDecodeError) as error:
+        print(
+            f"NOTE: the applied record {where} cannot be read ({error}); the undo goes by the report and the database."
+        )
+        return None
+    if not isinstance(record, dict):
+        raise RepairRefusedError(f"the applied record {where} is not a record of this tool; nothing was changed")
+    return record
+
+
+def _undo_moves_dry_run(db_manager: DatabaseManager, report: Report, record: Mapping[str, Any] | None) -> None:
+    with db_manager.get_session() as session:
+        session.execute(READ_ONLY_SNAPSHOT)
+        if session.execute(TRANSACTION_READ_ONLY).scalar() != "on":
+            raise RepairRefusedError("the dry run's transaction is not READ ONLY; nothing was read")
+        _require_schema(session)
+        catalog = add_details(session, load_catalog(session), report.inputs)
+        last = _move_decisions(session, report, catalog)
+        session.rollback()
+    plan = check_undo_moves(report, catalog, last, record)
+    print(
+        f"UNDO DRY RUN (nothing was changed): {len(plan.links)} links would be taken off their targets and "
+        f"{len(plan.sources)} tropes approved again."
+    )
+    _print_undo_moves(plan)
+    print("The undo itself may differ if the catalog changes before it runs; it decides again under its locks.")
+
+
+def _undo_moves(db_manager: DatabaseManager, args: argparse.Namespace, report: Report, sha: str) -> None:
+    record_in = _applied_record(args)
+    if args.dry_run:
+        _undo_moves_dry_run(db_manager, report, record_in)
+        return
+    record = _beside(location(args.report), ".undone.json")
+    _refuse_taken(record)
+    print(f"Fingerprint: {report.fingerprint}")
+    with _committing(db_manager, "undo", report) as session:
+        plan = apply_undo_moves(session, report, record_in)
+    print(
+        f"UNDONE: {len(plan.links)} links taken off their targets, {len(plan.targets_removed)} new tropes taken out "
+        f"of use, {len(plan.sources)} tropes approved again, with their links."
+    )
+    _print_undo_moves(plan)
+    _record(
+        record,
+        {
+            "tool": TOOL_NAME,
+            "undone": True,
+            "report_sha256": sha,
+            "fingerprint": report.fingerprint,
+            "database": report.database,
+            "undone_at": datetime.now(UTC).isoformat(),
+            "reason": undo_reason(report),
+            "tropes": [{"trope_id": row.trope_id, "name": row.name} for row in plan.sources],
+            "links_removed": [
+                {
+                    "work_id": link["work_id"],
+                    "source_trope_id": link["source_trope_id"],
+                    "target_trope_id": link["target_trope_id"],
+                }
+                for link in plan.links
+            ],
+            "targets_taken_out_of_use": [
+                {"name": name, "trope_id": trope_id} for name, trope_id in plan.targets_removed
+            ],
+            "targets_kept": [{"name": n, "trope_id": t, "why": why} for n, t, why in plan.targets_kept],
+            "changed_since_the_apply": list(plan.grown),
+            "left": [{"what": what, "why": why} for what, why in plan.left],
+        },
+    )
+
+
 def _undo_dry_run(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
     """What the undo would do now, in a read-only snapshot: no lock taken, nothing written, no record."""
-    report, _sha = _reviewed(db_manager, args)
+    report, sha = _reviewed(db_manager, args)
+    if report.inputs.get("rule") == MOVES_RULE:
+        _undo_moves(db_manager, args, report, sha)
+        return
     with db_manager.get_session() as session:
         session.execute(READ_ONLY_SNAPSHOT)
         if session.execute(TRANSACTION_READ_ONLY).scalar() != "on":
@@ -1107,6 +2245,9 @@ def _undo(db_manager: DatabaseManager, args: argparse.Namespace) -> None:
         _undo_dry_run(db_manager, args)
         return
     report, sha = _reviewed(db_manager, args)
+    if report.inputs.get("rule") == MOVES_RULE:
+        _undo_moves(db_manager, args, report, sha)
+        return
     record = _beside(location(args.report), ".undone.json")
     _refuse_taken(record)
     print(f"Fingerprint: {report.fingerprint}")
@@ -1139,7 +2280,18 @@ def build_parser() -> argparse.ArgumentParser:
     source = plan.add_mutually_exclusive_group(required=True)
     source.add_argument("--rule", choices=sorted(RULE_CHOICES), help="select by a named rule")
     source.add_argument("--list", help="a file (local or gs://) of trope ids or exact names, one a line")
-    plan.add_argument("--min-works", type=int, default=DEFAULT_MIN_WORKS, help="genre-mood-words: the threshold")
+    source.add_argument(
+        "--moves",
+        help="a file (local or gs://) of 'Source name => Target name [| description]' lines: move the source's "
+        "justified links to the target, then remove the source",
+    )
+    plan.add_argument("--leave", help="with --moves: a file of 'source name<TAB or |>work id' links to leave behind")
+    plan.add_argument(
+        "--min-works",
+        type=int,
+        default=DEFAULT_MIN_WORKS,
+        help="genre-mood-words: the threshold; --moves: a target the rule would select at it is refused",
+    )
     plan.add_argument(
         "--except",
         dest="exceptions",

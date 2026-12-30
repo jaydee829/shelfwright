@@ -10319,3 +10319,47 @@ Numbering: ADR-134 is held by PR #385 when written.
 - Executed locally: the unit tests of the touched files, one file at a time, and the plan on the local copy
   `eval_base_20261229` (46 tropes, the measured 46). CI only: the `db_integration` round trip and drift tests, and the
   mends' integration tests. No apply was run anywhere but in the test database.
+
+**Amendment (GH #377, 2026-12-30): a genre row's real links are moved, never renamed in place.**
+- **Context:** the owner approved three "renames" ("Slow Paced" → "Slow-Burn Romance", "Dystopian" → "Oppressive
+  Society", "Action & Adventure" → "Globe-Trotting Adventure"). An UPDATE of the name would relabel each row's
+  unjustified links (the book's genre word stored again) as the specific trope and free the genre word to return as a
+  new trope.
+- **Decision:** `plan --moves <file> [--leave <file>]`, lines `Source => Target [| description]`. The target is an
+  approved trope (existing, used as it is; or created by the apply). Every justified link of the source
+  (justification non-empty after trim) is added to the target with its justification and score, except those the
+  leave file names and books the target already links; the source is then removed through `service.remove` exactly as
+  a removal report does (links kept, unread; the word refused to scouts). The report states one operation per LINK
+  (work, source, target id or new name, its text, `move`/`leave` and why): the shape #405's reassigning reuses. The
+  fingerprint covers targets and links for a move report only, so the removal reports already applied still verify.
+- **Refusals (whole plan, every problem named):** malformed or repeated lines; a source not resolving to one approved
+  trope, or named twice; a target rejected or proposed, equal after folding to its source, to another line's target
+  spelled otherwise or to an existing trope spelled otherwise, removed by another line, failing the trope cleaner
+  (`clean_trope_name(name) != [name]`, doubled spaces, `=>`/`|`), or a genre or mood on `--min-works` or more works
+  (the rule's own `word_counts`); a description for an existing target; a leave line for a work the source does not
+  link; a source without an embedding.
+- **Apply:** the same locks in the same order (tool 377, decision lock, table locks); the whole plan is rebuilt from
+  the database and any difference in a row, a target or a link refuses. A new target is inserted `proposed` and
+  accepted by the owner through `service.decide` in the same transaction under the decision lock, so its creation is
+  logged with the existing `accept` kind (the decisions log's CHECK allows accept/alias/reject/remove/deferred: no new
+  kind, no migration; the service's invariant docstring names this second creation path). Then the links (ORM bulk
+  INSERT), then the removals; every link of the table is read back (before plus exactly the moved ones) before the
+  commit. The applied record lists the created tropes' ids and the links added.
+- **Embedding:** every trope's vector is of its NAME (`standardize_trope`, the fallback writer, the backfill), and
+  matching compares a scout's name with those vectors; the source's vector is the genre word's, so it is not copied.
+  The apply calls the app's `get_cached_embedding` once per new name before any session opens (no lock across the
+  network); a failure, or a vector not of 1536 dimensions, refuses with nothing written. The plan makes no call.
+- **Undo:** a (work, target) link is taken only while it holds the justification and score the apply wrote: (work,
+  target) is the table's key and the apply refused a book the target already linked, so such a link is the apply's.
+  The applied record, when readable, is cross-checked against the report and the database (refusal on any mismatch)
+  and never widens what is taken. Sources are re-approved as before; a created target with nothing else left on it is
+  taken out of use by `service.remove` (rows are never deleted: the decisions log references them,
+  `cleanup_held_trope_ids`); one that gained links stays approved, said. A move failing a structural fact is left whole.
+- **Seen by readers without change:** the new trope is approved with links and a vector, so the book chips, Analysis
+  page, search, `nearest_approved` and the scout's semantic match see it at once; the Analyst's names list within the
+  cache's five minutes; the discriminator decides proposed tropes only and never sees it.
+- **Consequences / residuals:** a target an undo took out of use is an owner's removal: scouts' spellings of it are
+  refused and a new plan to that name refuses until the owner re-approves it. The plan cannot say how near a new name
+  sits to an approved trope (it makes no embedding call). A score that does not survive a JSON round trip exactly
+  would read as drift (none seen: Python floats round-trip). Executed locally: unit tests and mutations; the
+  db_integration round trip runs in CI only.

@@ -3,7 +3,9 @@
 INVARIANT: this module is the only writer of `tropes.status`, `alias_to`, `decided_by`,
 `decided_at` and `reason` after creation, of `trope_decisions` and of `trope_digests`. The
 one other writer of a status is creation: `TropeManager.standardize_trope` inserts a new
-scout trope as `proposed`; every other insert takes the server default, `approved`.
+scout trope as `proposed`, and the trope clean-up's move (`etl/trope_cleanup.py`, GH #377)
+inserts its new target as `proposed` and accepts it here in the same transaction, under the
+decision lock, so its creation is logged; every other insert takes the server default, `approved`.
 
 What a reader sees: approved tropes only. A `proposed` trope is linked at once and invisible
 until decided; a `rejected` one keeps its links unread (an owner's re-approval makes them

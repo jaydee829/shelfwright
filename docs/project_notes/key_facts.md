@@ -1703,6 +1703,12 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 - **Local plan of 2026-12-29** (`eval_base_20261229`, read-only): 46 tropes, 771 links (410 justified, 447 on works carrying
   the word, 284 justified on works that do not), 0 works left without an approved trope; the same 46 as the issue's
   measurement. Production's list comes from production's own plan, on the owner's word. Nothing is applied anywhere.
+- **Moves (the "renames", ADR-135 amendment, 2026-12-30)**: `plan --moves <file> [--leave <file>]`, lines
+  `Source => Target [| description]`; apply/undo as above. A new target's embedding is made from its NAME by
+  `scouts.utils.get_cached_embedding` (`gemini-embedding-001`, 1536 dims, needs `GEMINI_API_KEY`), one call per new name,
+  before the session; the source's vector is not copied. The new trope is inserted `proposed` and accepted by the owner
+  (reason `... report <F16>: created by the owner's list to take moved links.`); no new decision kind, no migration.
+  The undo takes a (work, target) link only while it holds the justification and score the apply wrote.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

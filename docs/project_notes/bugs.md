@@ -12,6 +12,16 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - A "rename" of a genre-named trope by UPDATE would have relabelled its genre links (#377, prevented)
+- **Issue**: Three genre rows hold one real trope ("Dystopian": an oppressive society). Renaming the row in place
+  would carry its unjustified links (the book's genre word stored again) onto the specific name, and free the genre
+  word to come back as a new trope through a scout or the fallback writer.
+- **Root Cause**: a trope row mixes two kinds of link; only the justified ones are the real trope (structural:
+  justification non-empty after trim; the row's name never decides).
+- **Solution**: a move instead (`trope_cleanup plan --moves`): justified links added to the target, the source then
+  removed through the owner's removal, so the word stays refused and every link stays stored for the undo.
+- **Prevention**: any "rename" of a vocabulary row with mixed links is a move of the links that carry evidence.
+
 ### 2026-12-30 - A test failed when CI crossed midnight UTC between import and the test
 - **Issue**: `test_genre_search.py::test_books_read_too_recently_are_held_back_from_both_arms_by_the_one_reread_rule`
   failed in CI run 52639511203 with `assert [True, True] == [False, True]`. The other run of the same commit, done

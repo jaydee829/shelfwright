@@ -3,13 +3,15 @@
 Genre and mood words stored as tropes ("Romance", "Dark", "Fantasy") are removed: status `rejected`, no alias, links
 kept. Readers stop seeing them at once; re-approving one brings it back with every link it had.
 
-Operator-run. It writes `tropes` (status and the decision columns) and `trope_decisions` in prod, and nothing else:
-no link is added, moved or deleted. The owner reads the whole list and approves the report by its SHA-256 before any
+Operator-run. A removal writes `tropes` (status and the decision columns) and `trope_decisions` in prod, and nothing
+else: no link is added, moved or deleted. A move (section 6, the three "renames") also adds the source's justified
+links to a properly named trope, and may create that trope. The owner reads the whole list and approves the report by its SHA-256 before any
 apply.
 
 - Tool: `scripts/trope_cleanup.py` (in the image: `python -m agentic_librarian.etl.trope_cleanup`). Rules, gate and
   limits: `src/agentic_librarian/etl/trope_cleanup.py`.
-- It needs `DATABASE_URL` and nothing else. It asks no model and no embedder, costs nothing, and takes seconds.
+- It needs `DATABASE_URL` and nothing else. It asks no model and no embedder, costs nothing, and takes seconds. The
+  one exception: the apply of a move that creates a trope makes one embedding call per new name (section 6.1).
 - No migration.
 
 > **NOT REHEARSED on a database that was written to.** The plan was run on 2026-12-29 on the local copy of the catalog
@@ -174,6 +176,177 @@ hand, renamed, removed again) is left and printed under `LEFT AS THEY ARE`, and 
 ```bash
 $RUN python scripts/trope_vocabulary.py decide --name "<trope>" accept --reason "<why>"
 ```
+
+## 6. Move a genre row's real links to a properly named trope (a "rename")
+
+For a row that holds one real trope under a genre name: "Slow Paced" (a slow-burn romance), "Dystopian" (an
+oppressive society), "Action & Adventure" (a globe-trotting chase). It is **not** renamed in place: the genre word
+would be free to come back as a new trope, and the links with no justification (the book's genre word stored a
+second time) would be relabelled. It is moved:
+
+1. the target becomes an approved trope (created by the apply, or an existing approved one used as it is);
+2. each **justified** link of the source (justification not empty after trimming) is added to the target with its
+   justification and score, except a link the leave file names or a book the target already links;
+3. the source is then removed exactly as in sections 2-3: rejected, no alias, every link of it kept (the moved ones
+   too), unread. A scout proposing the genre word again is refused without a model call.
+
+It writes `tropes` (one new row a new target), `work_tropes` (the moved links, added) and `trope_decisions` (an
+`accept` for each created trope, a `remove` for each source). No link is deleted or changed. No migration.
+
+> **NOT REHEARSED on a database that was written to.** The plan, apply and undo run in CI against Postgres
+> (`test/integration/test_trope_cleanup_moves_db.py`), driving this command line. None has been run by hand.
+
+### 6.1 Set up
+
+As section 1, plus the Gemini key: **creating a target costs one embedding call per new name** (its vector is made
+from its name, as every trope's is; the source's vector is the genre word's and is not copied). The call is made
+before the apply opens the database; if it fails the apply refuses and nothing is written. An apply whose targets
+all exist makes no call.
+
+```bash
+export GEMINI_API_KEY="$(gcloud secrets versions access latest --secret=librarian-gemini-key --project=agentic-librarian-prod)"
+RUN='docker run --rm -v '"$PWD"':/app -w /app --add-host=host.docker.internal:host-gateway -v '"$ADC"':/home/appuser/.config/gcloud/application_default_credentials.json:ro -e GOOGLE_CLOUD_PROJECT=agentic-librarian-prod -e PYTHONPATH=/app/src -e PYTHONIOENCODING=utf-8 -e DATABASE_URL='"$PROD_DB_URL"' -e GEMINI_API_KEY agentic_librarian-app:latest'
+R=gs://agentic-librarian-prod-style-reports/trope-cleanup/moves-$(date -u +%Y%m%dT%H%M%SZ).json
+```
+
+Never echo `GEMINI_API_KEY` or `PROD_DB_URL`.
+
+### 6.2 Plan
+
+The moves file, one line a move (`#` lines and blank lines skipped). A ` | description` after the target gives a
+new trope its description; without it the new trope takes the source's:
+
+```text
+# the owner's three renames (#377)
+Slow Paced => Slow-Burn Romance
+Dystopian => Oppressive Society
+Action & Adventure => Globe-Trotting Adventure
+```
+
+```bash
+$RUN python scripts/trope_cleanup.py plan --moves <moves file> --report "$R"
+```
+
+Read-only, one transaction, no embedding call. It writes the report and the table beside it, and prints each
+source, each target (new, or existing with its link count), how many links move and stay, works left with no
+approved trope, the fingerprint and the report's SHA-256.
+
+**What the owner reads in the table:** the targets; the sources with what removing them does (the counts of
+section 2); and **every link** of every source with the book's title, the link's justification, `move` or `leave`,
+and why a link stays (`unjustified`, `on the leave list`, `already on the target`, `already moved here by this
+plan` when two sources move the same book into one target). `Works left with no approved trope` counts the moved
+links as present; it must be 0, or you know which.
+
+**To keep a link off the target**, write its source name and work id (both in the table) into a leave file, a tab
+or `|` between them, and plan again under a new name:
+
+```text
+Dystopian	4b1f0c2e-...-work-id
+```
+
+```bash
+$RUN python scripts/trope_cleanup.py plan --moves <moves file> --leave <leave file> --report "$R"
+```
+
+**The plan refuses as a whole, naming every problem** (nothing is written):
+
+| It says | Do |
+|---|---|
+| `line N: not 'Source name => Target name'`, `more than one '=>'`, `no source name`, `no target name`, `an empty description`, `the same as line M` | Mend the moves file. |
+| `no trope is named`, `differs from ... in case or punctuation only`, `ambiguous`, `listed twice` | Name the source exactly as stored, once. |
+| `'X' is rejected` / `proposed` (a source) | Only an approved trope can be moved. |
+| `target 'X' is rejected` / `proposed` | The name belongs to a trope that is out of use or waiting for a decision. Choose another name, or decide that trope first (a target an earlier undo took out of use is such a trope). |
+| `target 'X' is a genre or mood on N works` | The genre rule would select the new name again. Choose a more specific name. |
+| `is the same as its source after folding` | A rename of spelling only is not a move. |
+| `differs from the existing trope ... in case or punctuation only` | Use the existing trope's exact name (it is then used as it is), or another name. |
+| `is the same target as move M spelled another way` | Spell one target one way. |
+| `is itself moved by move M` | A target cannot be a source of the same plan. |
+| `is not a clean trope name` | The house trope cleaner would change the name (a lowercase name, doubled spaces, a genre alias). Write it as it should be stored. |
+| `already exists and is used as it is; drop the description` | An existing target keeps its description. |
+| `has another description in move M` | Give a new target one description. |
+| `leave N: ... is not a source`, `links no work`, `not a work id`, `line N: the same as line M` | Mend the leave file from the table's work ids. |
+| `have no embedding` | A source without a vector cannot be re-approved by the undo: remove it by hand or leave it out. |
+
+### 6.3 Apply
+
+With the owner's go-ahead for this report's SHA-256, a backup as in section 3, then:
+
+```bash
+$RUN python scripts/trope_cleanup.py apply --report "$R" --expect-report-sha256 <the SHA-256> --backup-id <the ID>
+```
+
+It prints the backup id and fingerprint, makes the embedding of each new target (before the database), then in one
+transaction takes this tool's lock, the decision lock and the table locks (section 3's order) and makes the whole
+plan again from the database: it refuses on **any** difference: a link added to or gone from a source, a
+justification or score changed, a target created by someone else meanwhile, an existing target's links,
+description or status changed, a source renamed or no longer approved, a different set of works left bare. Then it
+creates each new target (inserted `proposed` and accepted by the owner through the trope service, so the creation
+is a logged `accept`), adds the moved links, removes each source, reads back every link of the table (before plus
+exactly the moved ones) and every touched trope, and commits. Expect `APPLIED, and read back as written: N links
+added to T tropes (C new), then S tropes removed, their links kept.` `<report>.applied.json` names the backup id,
+the tropes created with their ids, and the links added.
+
+Refusals: as section 3, plus:
+
+| It says | Do |
+|---|---|
+| `the embedding of the new trope 'X' could not be made, so nothing was changed` | The key is missing or the call failed. Set `GEMINI_API_KEY` (6.1) and run again; the report is still good. |
+| `the database has drifted from the report` naming `link now planned`, `link ... gone now`, `justification: ... -> ...`, `target 'X': new: True -> False` | Plan again under a new name; the owner reads the new table and approves its SHA-256. |
+| `UNKNOWN: the database failed at COMMIT` | Landed if the sources are rejected with a last decision `remove` whose reason holds `report <F16>:` and each new target exists with an `accept` whose reason holds `report <F16>: created`; not landed if the sources are still approved and no new target exists. A fresh plan of the same files refuses once it landed. |
+
+### 6.4 Read back
+
+Read-only, through the proxy (pre-approved):
+
+```sql
+BEGIN READ ONLY;
+SELECT name, status, decided_by FROM tropes WHERE reason LIKE '%report <F16>:%' ORDER BY name;
+SELECT decision, count(*) FROM trope_decisions WHERE reason LIKE '%report <F16>:%' GROUP BY decision;
+SELECT t.name, count(*) FROM work_tropes wt JOIN tropes t ON t.id = wt.trope_id
+ WHERE t.name IN ('Slow-Burn Romance', 'Oppressive Society', 'Globe-Trotting Adventure') GROUP BY t.name;
+ROLLBACK;
+```
+
+The sources rejected by the owner and the new targets approved; one `remove` a source and one `accept` a new
+target; each target's link count its count before (0 for a new one) plus the report's moved links. In the app: a
+book that had "Dystopian" shows "Oppressive Society" (the Analyst's names list within five minutes).
+
+### 6.5 Undo
+
+Dry run first (read-only, no lock, no record), then the undo; they print the same lists:
+
+```bash
+$RUN python scripts/trope_cleanup.py undo --report "$R" --expect-report-sha256 <the SHA-256> --dry-run
+$RUN python scripts/trope_cleanup.py undo --report "$R" --expect-report-sha256 <the SHA-256>
+```
+
+The undo needs no Gemini key. In one transaction it:
+
+- **takes off each target exactly the links this report added**: a (book, target) link is taken only if it still
+  holds the justification and score the apply wrote. (Book, target) is the table's key and the apply refused a book
+  the target already linked, so such a link is the apply's; a link the target had before is never in the report,
+  and one it gained since from another source is on another book. The applied record is read and cross-checked
+  (its fingerprint, links and the ids of the tropes it created must match the report and the database, or the
+  undo refuses); it never adds to what is taken. If the record cannot be read the undo says so and goes by the
+  report and the database alone;
+- **re-approves each source** as section 5 does (same id and name, still rejected with no alias, last decision this
+  report's removal), with every link it holds;
+- **a target this report created**: if nothing else is left on it, it is taken out of use the way the clean-up
+  removes a trope (removed by the owner: rejected, no alias; the row and its decisions stay, the decisions log
+  references it). If it gained links since, it stays approved with them and the undo says `new trope kept`. An
+  existing target is left as it is, less the moved links.
+
+A move whose source or target fails a structural fact (accepted, renamed or removed by hand since) is left whole and
+printed under `LEFT AS THEY ARE`; a moved link whose text changed on the target is left and printed. With nothing to
+undo it refuses. `<report>.undone.json` names what it took off, re-approved, took out of use, kept and left.
+
+**After an undo, the created name is an owner's removal:** a scout's proposal spelled like it is rejected, and a new
+plan with the same target refuses (`target 'X' is rejected`). To move to that name again, re-approve the trope first
+(`trope_vocabulary.py decide --name "<target>" accept --reason "<why>"`), then plan.
+
+`UNKNOWN: the database failed at COMMIT` on an undo: landed if the sources are approved again with a last decision
+`accept` whose reason is `GH #377 trope clean-up undone, report <F16>.` (the dry run then refuses); not landed if
+their last decision is still this report's `remove`.
 
 **Restoring the backup is the last resort.** It is a restore of the whole instance (`rollback.md` section 5): every
 reader's writes since the backup are lost (reads logged, To Read entries, chats, imports). Use it only for damage the
