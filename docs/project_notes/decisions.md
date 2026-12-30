@@ -9038,34 +9038,39 @@ the number lifts it too, ADR-128.)
   keeps one, as before. The eval found 19 of 29 short replies with too few books and an empty reserve. No second web
   search: the web names three anyway, and a second find costs one more look-up, its fast sources and, when new, a stored
   work, its queued deep pass (about 2 cents plus the style scout it requests, key_facts) and one place of the turn's
-  three. The idea's look-ups run in two lanes side by side under its one limit, each in a thread of its own (each takes
-  the next untaken find and stops at one kept), so no look-up waits for another to finish. **Places go in the web's
-  order:** a find takes its idea's first place only when no earlier find of the idea is still being looked up, so which
-  find holds it does not depend on which sources answered first; a place given back is taken at once by a find that
-  waits. A further place waits until no other idea of the search may still need one for its first find, so a second
-  find never takes another idea's first; a known book needs no place. What is still a matter of timing is only lateness
-  against a limit, as everywhere in the search. **Time:** the idea's thread waits for both lanes, so an idea takes as
-  long as the slower of the two, within the same limits as before. Once it has its first book and every other idea is
-  settled, the second lane has `SECOND_FIND_GRACE` (1.5 s) more, then the idea's look-ups are closed: nothing more is
-  taken or stored, and a look-up still under way is counted late once. So a reply can wait up to 1.5 s longer than on
-  main for a second find, and more only while another idea is still being looked up anyway. **Pool:** a lane holds at
-  most one session at a time and never across a source (`two_phase.enrich_fast`: the existence check, the write under
-  the creation lock; `finds`: the series check in `may_store`, the check after storing), so a search's lanes hold at
-  most as many sessions as it has lanes. At most `SECOND_LANES_AT_ONCE` (2) second lanes run at once in a search: three
-  first lanes, two second ones, the catalog's search and the Critic's reading of the record make 7, the pool's 5 + 2
-  (`db/session.py`). In the reply a second find is its idea's second book (`reply._in_order`, `spread`): behind every
-  idea's best, so it fills the asked count only where another idea found nothing, and stands in the reserve otherwise;
-  the Critic sees it like any other. Two spellings of one book that the creation lock resolves to one work are kept
-  once (`same_book`).
-  *Residuals:* the catalog's answer is read as it stands, so a good match already given earlier in the turn, or one that
-  is the very book the web named, still counts as a match and the idea keeps one. A second search of the turn more
-  often finds the three places taken by the first's second finds (the wait guards only the ideas of one search). Another
-  idea that holds a place and then gives it back (a write that fails) may find it taken meanwhile by a second find. The
-  pool is the process's: other requests at the same moment, and a names, profile or catalog thread that is stuck past
-  its wait (as on main), share it, and a checkout that finds it empty waits up to SQLAlchemy's 30 s, which no time limit
-  of the search cuts short. **For comparing eval runs with main:** `late` in the record now also counts an idea that
-  kept a book and whose second find was late, and an idea's look-up seconds may be the slower lane's. The eval report's
-  row "ideas with a find" counts ideas, not finds; `also_kept` in the record says how many second finds there were.
+  three. The idea's look-ups run in two lanes, each in a thread of its own, under its one limit; each takes the next
+  untaken find and stops at one kept. **The rules of places and of being settled** (`finds._OneIdea`): (1) while an idea
+  has kept nothing and holds no place, its place goes to the find the web named first among those under way; (2) any
+  other place is a further one, taken only when no other idea may still need a place for its first find and no idea
+  before it may still want one for its second; (3) an idea is settled when it has kept a find or its look-ups end, and a
+  lane that waits for anything but a source gives up as soon as its idea has no find left; (4) every wait ends when the
+  idea is closed or its time is up, and a place given back wakes every wait. So the same finds give the same books and
+  places; only lateness against a limit is still a matter of timing, as everywhere in the search. A known book needs no
+  place. **Time:** an idea takes as long as the slower of its lanes, within the same limits as before. Once it has its
+  first book and every other idea is settled, the second lane has `SECOND_FIND_GRACE` (1.5 s) more; then the idea's
+  look-ups are closed, nothing more is taken or stored, and a look-up still under way is counted late once. A find past
+  its last `may_store` (being written or checked) is waited for within the idea's limit and offered. **Pool:** a lane
+  holds at most one session at a time and never across a source or a wait (`two_phase.enrich_fast`: the existence check,
+  the write under the creation lock; `finds`: the series check in `may_store`, the check after storing). The lanes of a
+  search share `LANE_SESSIONS` (5): `db.session.sessions_within` gives each lane's sessions a share of the search's
+  semaphore, held only while a session is open (`DatabaseManager.get_session`, which honours the share of the context
+  that opens a session; a session opened inside another takes none). 5 lane sessions, the catalog's search and the
+  Critic's reading of the record make 7, the pool's 5 + 2. In the reply a second find is its idea's second book
+  (`reply._in_order`, `spread`): behind every idea's best, so it fills the asked count only where another idea found
+  nothing, and stands in the reserve otherwise; the Critic sees it like any other. Two spellings that the creation
+  lock resolves to one work are kept once (`same_book`). With the finding scouts on, a second find counts for the
+  sources that named it (`also_kept_from`, `Record.scouts`).
+  *Residuals:* the grace costs up to 1.5 s when the second find has no chance (measured 1.61 s against about 0.1 s on
+  main). The catalog's answer is read as it stands, so a good match already given earlier in the turn, or one that is
+  the very book the web named, still counts as a match and the idea keeps one. A second search of the turn more often
+  finds the three places taken by the first's second finds. Another idea that holds a place and then gives it back (a
+  failed write) may find it taken meanwhile by a second find. A write that has begun when an idea's TIME is up is
+  finished and its book is in the catalog without being offered, as on main. The pool is the process's: other requests,
+  and a names, profile or catalog thread stuck past its wait (as on main), share it beside the search's 7, and a
+  checkout from a full pool waits up to SQLAlchemy's 30 s, which no time limit of the search cuts short. **For
+  comparing eval runs with main:** `late` in the record now also counts an idea that kept a book and whose second find
+  was late, and an idea's look-up seconds may be its slower lane's. The eval report's row "ideas with a find" counts
+  ideas, not finds; `also_kept` in the record says how many second finds there were.
 - **At most three new books enter the catalog in a TURN,** not in a search, counted right before each is stored.
 - **`two_phase.enrich_fast` takes `may_store`,** asked twice: when the sources have answered, and right before the write,
   when the links of the book's series are known too. So a new book that the reader refuses, a later volume

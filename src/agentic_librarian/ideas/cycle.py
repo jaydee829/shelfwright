@@ -586,7 +586,7 @@ class _Search:
                 one.looked_up,
                 number=number,
                 most=most,
-                second=lambda: ours.do_not_meet(number, time_left),
+                second=lambda: ours.do_not_meet(number, TimeLeft(0.1, within=time_left)),
             ),
             "find-books-look-up",
         )
@@ -717,6 +717,7 @@ class _Search:
             "named_by_two": one.named_by_two,
             "not_looked_up": came.not_looked_up,
             "kept_from": list(kept.sources) if isinstance(kept, ScoutBook) else None,
+            "also_kept_from": [list(also.find.sources) for also in came.also if isinstance(also.find, ScoutBook)],
         }
 
     def _tell_what_the_scouts_missed(self, ideas: Sequence[Mapping[str, Mapping[str, Any]]]) -> None:
@@ -1104,15 +1105,15 @@ class _Ours:
     answer: Future[CatalogAnswer]
     time_left: TimeLeft
 
-    def do_not_meet(self, number: int, look_up: TimeLeft) -> bool:
+    def do_not_meet(self, number: int, wait: TimeLeft) -> bool | None:
         """Whether the catalog's search found no good match for an idea, so that it may keep a second find (GH #414).
 
-        It waits for the catalog's answer no longer than the search does, nor than the idea's look-ups may take; the
-        catalog answers in a fraction of the web's time, so it seldom waits at all. Not there in time: one find, as
-        before. Failed: no book of ours is offered, and the idea has only what the web named.
+        It waits for the catalog's answer no longer than ``wait``: None when it is not there yet, so that the asking lane
+        can give up meanwhile (`finds._OneIdea.second_lane`). Not there when the search stops waiting for it: one find,
+        as before. Failed: no book of ours is offered, and the idea has only what the web named.
         """
-        if not TimeLeft(self.time_left.seconds(), within=look_up).wait(self.answer):
-            return False
+        if not TimeLeft(self.time_left.seconds(), within=wait).wait(self.answer):
+            return False if self.time_left.is_up() else None
         return self.answer.exception() is not None or not self.answer.result().ideas[number].good
 
 
@@ -1121,8 +1122,9 @@ def _scouts_in_all(ideas: Sequence[Mapping[str, Mapping[str, Any]]], looked_up: 
     kept = Counter(
         source
         for came in looked_up
-        if came.kept and isinstance(came.kept.find, ScoutBook)
-        for source in came.kept.find.sources
+        for one in ((came.kept, *came.also) if came.kept else ())
+        if isinstance(one.find, ScoutBook)
+        for source in one.find.sources
     )
     summary = {}
     for source in (WEB, HARDCOVER, OPEN_LIBRARY):

@@ -6,14 +6,16 @@ another web search. Whole searches over the made-up world of `find_books_harness
 
 from __future__ import annotations
 
+import random
 import threading
 import time
 from datetime import date
 
 import pytest
 
+from agentic_librarian.core.user_context import as_user
 from agentic_librarian.ideas import cycle, finds
-from agentic_librarian.ideas.finds import MOST_KEPT_WITHOUT_CATALOG, SECOND_FIND_GRACE, SECOND_LANES_AT_ONCE
+from agentic_librarian.ideas.finds import LANE_SESSIONS, MOST_KEPT_WITHOUT_CATALOG, SECOND_FIND_GRACE
 from agentic_librarian.ideas.turn_state import MAX_NEW_BOOKS
 from test.unit.find_books_harness import (
     SOURCE,
@@ -29,7 +31,7 @@ from test.unit.find_books_harness import (
     wait_for,
     web_book,
 )
-from test.unit.ideas_harness import Book, Library, key
+from test.unit.ideas_harness import READER, Book, Library, key
 
 
 @pytest.fixture
@@ -481,22 +483,8 @@ def test_once_the_rest_is_settled_a_slow_second_find_has_only_its_grace(look, li
     assert record["late"] == ["look_up_1"]  # an idea that kept a book counts as late for its second (unlike main)
 
 
-def test_at_most_two_second_lanes_run_at_once_for_the_databases_pool(look) -> None:
-    """Three ideas that our catalog does not meet: three first lanes and two second ones look up at once, not six."""
-    together: list[int] = []
-    now = [0]
-    lock = threading.Lock()
-
-    def counted(what: str, _detail: str) -> None:
-        if what != "sources":
-            return
-        with lock:
-            now[0] += 1
-            together.append(now[0])
-        time.sleep(0.3)
-        with lock:
-            now[0] -= 1
-
+def test_the_lanes_of_a_search_hold_at_most_their_share_of_the_pool(look) -> None:
+    """Six lanes, each with a session at the same moment: they hold no more than `LANE_SESSIONS` at once."""
     world = World(
         Library([UNRELATED]),
         THREE,
@@ -505,13 +493,15 @@ def test_at_most_two_second_lanes_run_at_once_for_the_databases_pool(look) -> No
             for kind in ("heist novel", "siege story", "garden memoir")
         },
         sources=_new(*(f"{kind} {n}" for kind in ("heist novel", "siege story", "garden memoir") for n in (1, 2))),
-        before=counted,
+        before=lambda what, detail: (
+            time.sleep(0.2) if what == "session" and detail.startswith("find-books-look-up") else None
+        ),
     )
 
     look(world)
 
-    assert SECOND_LANES_AT_ONCE == 2 and max(together) == 3 + SECOND_LANES_AT_ONCE
-    assert len(world.looked_up) == 6  # the third second lane ran when one was free
+    assert LANE_SESSIONS == 5 and world.most_lane_sessions == LANE_SESSIONS
+    assert len(world.looked_up) == 6
 
 
 def test_two_spellings_of_one_book_in_two_lanes_are_kept_once(look, lines) -> None:
@@ -568,3 +558,269 @@ def test_a_catalog_whose_search_failed_leaves_the_idea_two_finds(look, monkeypat
         answer = cycle.find_books("One.")
 
     assert titles(answer["books"]) == ["First", "Second"] and sorted(world.stored) == ["First", "Second"]
+
+
+# --- recheck of PR #424: an idea that is settled, the order of further places, the grace, the share of the pool ---------
+
+
+def test_an_idea_whose_finds_all_fall_does_not_hold_the_others_seconds_for_the_whole_limit(look, lines) -> None:
+    """The garden's finds are found by no source. It is settled once both have fallen, so the heist's and the siege's
+    seconds do not wait for it; the third place goes to the heist's second, the idea before (on main: 0.02 s)."""
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={
+            "heist novel": [web_book("A1"), web_book("A2")],
+            "siege story": [web_book("B1"), web_book("B2")],
+            "garden memoir": [web_book("C1"), web_book("C2")],
+        },
+        sources=_new("A1", "A2", "B1", "B2"),
+    )
+    started = time.monotonic()
+
+    answer = look(world)
+
+    assert time.monotonic() - started < 3
+    assert sorted(world.stored) == ["A1", "A2", "B1"]
+    assert titles(answer["books"]) == ["A1", "B1", "A2"] and "in_reserve" not in answer
+    heist, siege, stretch = lines()[0]["ideas"]
+    assert (heist["also_kept"], heist["dropped"]) == (["new"], {})
+    assert (siege["also_kept"], siege["dropped"]) == ([], {"no_room": 1})
+    assert (stretch["kept"], stretch["dropped"]) == (None, {"not_found": 2})
+
+
+def test_a_second_lane_waiting_for_a_slow_catalog_gives_up_when_its_idea_has_nothing_left(look, lines) -> None:
+    """The heist's one find falls while its second lane still waits for the catalog's answer: the idea is settled and
+    its look-ups end then, not when the catalog answers."""
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("Nowhere")]},
+        before=lambda what, detail: time.sleep(2.0) if (what, detail) == ("session", "find-books-catalog") else None,
+    )
+
+    look(world)
+
+    (record,) = lines()
+    assert record["seconds"]["look_up"] < 1.0 and record["ideas"][0]["dropped"] == {"not_found": 1}
+
+
+def test_a_second_find_after_a_known_first_does_not_take_another_ideas_only_place(look, lines) -> None:
+    """One place left in the turn. The heist keeps a book of ours first; its second, new, waits as a further place and
+    leaves the place to the siege's only find."""
+    known = Book("Known", ("War",), authors=("Wil Webb",))
+    world = World(
+        Library([UNRELATED, known]),
+        THREE,
+        web={"heist novel": [web_book("Known"), web_book("Heist New")], "siege story": [web_book("Siege New")]},
+        sources=_new("Heist New", "Siege New"),
+        before=lambda what, detail: time.sleep(0.5) if (what, detail) == ("sources", "Siege New") else None,
+    )
+    with look.turn(world) as state:
+        state._new_books = 2
+        answer = cycle.find_books("Their next book.")
+
+    assert world.stored == ["Siege New"] and titles(answer["books"]) == ["Known", "Siege New"]
+    assert lines()[0]["ideas"][0]["dropped"] == {"no_room": 1}
+
+
+def test_a_second_find_being_checked_when_the_grace_ends_is_waited_for_and_offered(look) -> None:
+    stored = threading.Event()
+
+    def hooks(what: str, detail: str) -> None:
+        if (what, detail) == ("stored", "Second"):
+            stored.set()
+        elif what == "session" and "second" in detail and stored.is_set():
+            time.sleep(3)  # the check after the write
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")]},
+        sources=_new("First", "Second"),
+        before=hooks,
+    )
+
+    answer = look(world)
+
+    shown = titles(answer["books"]) + titles(answer.get("in_reserve", []))
+    assert sorted(world.stored) == sorted(shown)
+
+
+def test_the_reply_waits_at_most_the_grace_for_a_second_whose_sources_are_slow(look) -> None:
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Slow")]},
+        sources=_new("First", "Slow"),
+        before=lambda what, detail: time.sleep(6) if (what, detail) == ("sources", "Slow") else None,
+    )
+    started = time.monotonic()
+
+    answer = look(world)
+
+    assert titles(answer["books"]) == ["First"] and time.monotonic() - started < SECOND_FIND_GRACE + 0.8
+
+
+def test_the_grace_begins_only_once_the_other_ideas_are_settled(look) -> None:
+    """The siege's find takes 2 s, the heist's second 3 s: the grace runs from the siege's, so the second is kept."""
+
+    def hooks(what: str, detail: str) -> None:
+        if (what, detail) == ("sources", "Siege Find"):
+            time.sleep(2.0)
+        elif (what, detail) == ("sources", "Second"):
+            time.sleep(3.0)
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")], "siege story": [web_book("Siege Find")]},
+        sources=_new("First", "Second", "Siege Find"),
+        before=hooks,
+    )
+
+    answer = look(world)
+
+    assert sorted(world.stored) == ["First", "Second", "Siege Find"]
+    assert titles(answer["books"]) == ["First", "Siege Find", "Second"]
+
+
+def test_the_close_stops_a_second_find_between_its_two_questions(look, monkeypatch) -> None:
+    """The grace ends while the second find's series are planned, after its place was taken: it is not stored."""
+    from agentic_librarian.enrichment import two_phase
+
+    planned = two_phase._plan_series
+
+    def slow_for_second(row: dict) -> None:
+        if row.get("Title") == "Second":
+            time.sleep(3)
+        planned(row)
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")]},
+        sources=_new("First", "Second"),
+    )
+    look.install(world)  # outside a chat no turn ends with the reply, so only the close can stop it
+    monkeypatch.setattr(two_phase, "_plan_series", slow_for_second)
+    with as_user(READER):
+        answer = cycle.find_books("One.")
+
+    assert titles(answer["books"]) == ["First"]
+    assert wait_for(lambda: not [t for t in threading.enumerate() if t.name.startswith("find-books")])
+    assert world.stored == ["First"] and world.queued == [str(key("First"))]
+
+
+def test_a_place_given_back_puts_its_idea_back_among_those_that_need_one(look, lines) -> None:
+    """Two places left. The heist's first write fails and gives its place back; the siege's second, asking then, must
+    wait for the heist's next find instead of taking the place."""
+
+    def hooks(what: str, detail: str) -> None:
+        if (what, detail) == ("stored", "Bad"):
+            time.sleep(0.3)
+            raise RuntimeError("the write failed")
+        if (what, detail) == ("sources", "Good"):
+            time.sleep(1.0)
+        if (what, detail) == ("sources", "B2"):
+            time.sleep(0.6)
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("Bad"), web_book("Good")], "siege story": [web_book("B1"), web_book("B2")]},
+        sources=_new("Bad", "Good", "B1", "B2"),
+        before=hooks,
+    )
+    with look.turn(world) as state:
+        state._new_books = 1
+        answer = cycle.find_books("One.")
+
+    assert sorted(world.stored) == ["B1", "Good"] and titles(answer["books"]) == ["Good", "B1"]
+    assert lines()[0]["ideas"][1]["dropped"] == {"no_room": 1}
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_the_same_finds_give_the_same_books_whatever_the_latencies(look, seed) -> None:
+    rng = random.Random(seed)
+    delays = {title: rng.uniform(0, 0.4) for title in ("A1", "A2", "A3", "S1", "G1")}
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={
+            "heist novel": [web_book("A1"), web_book("A2"), web_book("A3")],
+            "siege story": [web_book("S1")],
+            "garden memoir": [web_book("G1")],
+        },
+        sources=_new(*delays),
+        before=lambda what, detail: time.sleep(delays[detail]) if what == "sources" and detail in delays else None,
+    )
+
+    answer = look(world)
+
+    assert titles(answer["books"]) == ["A1", "G1", "S1"], delays
+    assert sorted(world.stored) == ["A1", "G1", "S1"]
+
+
+@pytest.mark.parametrize("seed", range(8))
+def test_the_third_place_goes_to_the_earlier_ideas_second_whatever_the_latencies(look, seed) -> None:
+    rng = random.Random(100 + seed)
+    delays = {title: rng.uniform(0, 0.4) for title in ("A1", "A2", "B1", "B2", "C1", "C2")}
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={
+            "heist novel": [web_book("A1"), web_book("A2")],
+            "siege story": [web_book("B1"), web_book("B2")],
+            "garden memoir": [web_book("C1"), web_book("C2")],
+        },
+        sources=_new("A1", "A2", "B1", "B2"),
+        before=lambda what, detail: time.sleep(delays[detail]) if what == "sources" and detail in delays else None,
+    )
+
+    look(world)
+
+    assert sorted(world.stored) == ["A1", "A2", "B1"], delays
+
+
+def test_three_seconds_after_books_of_ours_all_end_in_time(look) -> None:
+    known = [Book(f"K{n}", ("War",), authors=("Wil Webb",)) for n in "ABC"]
+    world = World(
+        Library([UNRELATED, *known]),
+        THREE,
+        web={
+            "heist novel": [web_book("KA"), web_book("NA")],
+            "siege story": [web_book("KB"), web_book("NB")],
+            "garden memoir": [web_book("KC"), web_book("NC")],
+        },
+        sources=_new("NA", "NB", "NC"),
+        before=lambda what, _detail: time.sleep(0.3) if what == "sources" else None,
+    )
+    started = time.monotonic()
+
+    look(world)
+
+    assert time.monotonic() - started < 4 and sorted(world.stored) == ["NA", "NB", "NC"]
+    assert wait_for(lambda: not [t for t in threading.enumerate() if t.name.startswith("find-books")])
+
+
+def test_the_share_of_the_pool_is_given_back_when_a_session_fails() -> None:
+    """`DatabaseManager.get_session` holds the share for the session alone, also when the work inside it raises, and a
+    session inside another takes none of its own."""
+    from unittest.mock import MagicMock
+
+    from agentic_librarian.db.session import DatabaseManager, sessions_within
+
+    manager = DatabaseManager.__new__(DatabaseManager)
+    manager._initialize = lambda: None
+    manager._SessionFactory = MagicMock
+    share = threading.BoundedSemaphore(1)
+
+    with sessions_within(share):
+        with pytest.raises(RuntimeError), manager.get_session():
+            assert not share.acquire(blocking=False)
+            raise RuntimeError("the statement failed")
+        with manager.get_session(), manager.get_session():  # the inner one would block on a share of one
+            pass
+
+    assert share.acquire(blocking=False)
