@@ -45,16 +45,19 @@ from uuid import UUID
 
 from sqlalchemy import ScalarSelect, Select, Update, and_, case, exists, func, select, text, tuple_, update
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, aliased
+from sqlalchemy.orm import Session, aliased, undefer
 
 from agentic_librarian.db.get_or_create import advisory_xact_lock, insert_or_requery
 from agentic_librarian.db.models import (
+    DISMISS_ABOUT_KINDS,
+    DISMISS_REASONS,
     TO_READ_ACTIVE_STATES,
     TROPE_APPROVED,
     Author,
     Conversation,
     Edition,
     Message,
+    Narrator,
     ReadingHistory,
     Suggestions,
     ToRead,
@@ -62,6 +65,7 @@ from agentic_librarian.db.models import (
     Work,
     WorkContributor,
     WorkTrope,
+    edition_narrators,
 )
 from agentic_librarian.enrichment.two_phase import (
     _normalize,
@@ -100,6 +104,23 @@ MAX_BECAUSE_TITLE_CHARS = 300
 
 BecauseKind = Literal["loved", "read", "saved"]
 
+# GH #372 (ADR-138): the optional reason of a Not for me. The migration that stores it, named by the startup guard's
+# error and the tests that pin its place in the chain.
+DISMISS_REASON_MIGRATION = "c5d6e7f8a9b0"
+# The card's "something about this one" row: up to three story elements and two authors, the narrator, "Too long".
+MAX_REASON_TROPES = 3
+MAX_REASON_AUTHORS = 2
+TOO_LONG = "Too long"
+LENGTH_CHOICE: About = {"what": "length", "name": TOO_LONG}
+# Longer than any real trope, author or narrator name: a longer string is not one of the book's.
+MAX_ABOUT_NAME_CHARS = 300
+
+UNKNOWN_REASON = "That is not one of the reasons on the card."
+ABOUT_MISSING = "Say what it was about this book."
+ABOUT_NOT_ALLOWED = "Only “something about this one” names a thing about the book."
+ABOUT_BAD_SHAPE = "That is not something the card offers about a book."
+ABOUT_NOT_ON_BOOK = "That is not one of this book’s story elements, authors or narrators."
+
 ROW_STATES = ("none", "saved", "reading", "finished", "dismissed")
 
 # What the app note tells the Librarian about each row state.
@@ -120,6 +141,21 @@ class PitchOnList(Exception):  # noqa: N818 - as above
     """The pitched book is on the reader's To Read list, so it cannot be dismissed."""
 
 
+class PitchNotDismissed(Exception):  # noqa: N818 - as above
+    """A reason was given for a pitch row that is not a Not for me (an Undo, a Save or the Librarian came first)."""
+
+
+class ReasonRefused(ValueError):  # noqa: N818 - as above
+    """A reason the card does not offer, or a thing that is not on the book. The message is a sentence for the reader."""
+
+
+class About(TypedDict):
+    """What "something about this one" was: `what` one of DISMISS_ABOUT_KINDS, `name` as the catalog spells it."""
+
+    what: str
+    name: str
+
+
 class RecItem(TypedDict):
     """One book row under a chat reply."""
 
@@ -133,6 +169,10 @@ class RecItem(TypedDict):
     # day it was pitched, judged when the row is read; the row then shows it as a re-read
     # (GH #282). None when they had not: a book finished after the pitch was new when offered.
     finished_on: str | None
+    # GH #372: the reason of a row shown as Not for me (`reason_of`), None for no reason given or another state; and
+    # the card's "something about this one" choices (`reason_choices`), [] unless the row is shown as Not for me.
+    reason: dict | None
+    reason_choices: list[About]
 
 
 def _now() -> datetime:
@@ -195,11 +235,16 @@ def dismissed_work_ids(session: Session, *, user_id: UUID) -> set[UUID]:
 
 
 def dismissed_books_select(user_id: UUID, limit: int) -> Select:
-    """(title, genres) of the books whose latest verdict is Not for me, the last ones first."""
+    """(title, genres, reason, about) of the books whose latest verdict is Not for me, the last ones first.
+
+    A book marked "I've read it" is left out before the limit (GH #372): it stays out of suggestions, but it says
+    nothing against similar books, so it takes none of the places.
+    """
     return (
         _latest_dismissed_select(user_id)
+        .where(Suggestions.dismiss_reason.is_distinct_from("read_elsewhere"))
         .join(Work, Work.id == Suggestions.work_id)
-        .with_only_columns(Work.title, Work.genres)
+        .with_only_columns(Work.title, Work.genres, Suggestions.dismiss_reason, Suggestions.dismiss_about)
         .order_by(Suggestions.suggested_at.desc(), Suggestions.id.desc())
         .limit(limit)
     )
@@ -795,7 +840,14 @@ def _take_back(session: Session, row: Suggestions, when: datetime) -> None:
     """Reverse a dismissal on `row`: back to 'Suggested', or to the inert 'Cleared' when
     the reader already has another 'Suggested' row for the work. The savepoint turns a
     concurrent insert of such a row (which trips uq_suggestions_active at flush) into
-    'Cleared' rather than an error."""
+    'Cleared' rather than an error.
+
+    The reason of the Not for me goes with it, in the same UPDATE (GH #372): `undismiss`,
+    `clear_dismissal` and every caller of them (Save, Add a book, an import, the Librarian
+    lifting it) take it back here, so a later Not for me starts with no reason. The
+    database refuses a reason on any row that is not 'Dismissed'
+    (ck_suggestions_dismiss_reason_only_dismissed), so a path that forgot this would fail.
+    """
     other = session.execute(
         select(Suggestions.id).where(
             Suggestions.user_id == row.user_id,
@@ -807,15 +859,21 @@ def _take_back(session: Session, row: Suggestions, when: datetime) -> None:
     if other is None:
         try:
             with session.begin_nested():
-                row.status = "Suggested"
-                row.verdict_at = when
+                _set_verdict(row, "Suggested", when)
                 session.flush()
             return
         except IntegrityError:
             session.refresh(row)
-    row.status = "Cleared"
-    row.verdict_at = when
+    _set_verdict(row, "Cleared", when)
     session.flush()
+
+
+def _set_verdict(row: Suggestions, status: str, when: datetime) -> None:
+    # Assigned even when not loaded (the columns are deferred): an assignment is always written.
+    row.status = status
+    row.verdict_at = when
+    row.dismiss_reason = None
+    row.dismiss_about = None
 
 
 def clear_dismissal(session: Session, *, user_id: UUID, work_id: UUID, now: datetime | None = None) -> bool:
@@ -896,6 +954,156 @@ def undismiss(session: Session, *, user_id: UUID, pitch_id: UUID, now: datetime 
     row = _get(session, user_id=user_id, pitch_id=pitch_id)
     if row.status == "Dismissed":
         _take_back(session, row, now or _now())
+    return row
+
+
+# --- the reason of a Not for me (GH #372, ADR-138) -----------------------------------------------
+#
+# One optional reason per Not for me, stored on the dismissed row itself: 'kind' (not my kind of
+# book), 'one_thing' (something about this one, with what it was) or 'read_elsewhere' (I've read it).
+# It counts only while the row is 'Dismissed'; every take-back clears it (`_take_back`). Giving one
+# changes neither the verdict nor its time: the book was already turned down.
+
+
+class BookThings(NamedTuple):
+    """What "something about this one" can name on one book, as the catalog spells it.
+
+    Attributes:
+        tropes: Its approved tropes, most relevant first (then by name).
+        authors: Its authors (role Author), by name.
+        narrators: The narrators of its audiobook editions, by name.
+    """
+
+    tropes: list[str]
+    authors: list[str]
+    narrators: list[str]
+
+
+def book_things(session: Session, work_ids: Collection[UUID]) -> dict[UUID, BookThings]:
+    """`BookThings` of each given work, in three statements however many works; a work with nothing has empty lists."""
+    things = {work_id: BookThings([], [], []) for work_id in work_ids}
+    if not things:
+        return things
+    for work_id, name in session.execute(
+        select(WorkTrope.work_id, Trope.name)
+        .join(Trope, Trope.id == WorkTrope.trope_id)
+        .where(WorkTrope.work_id.in_(things), Trope.status == TROPE_APPROVED)
+        .order_by(WorkTrope.work_id, WorkTrope.relevance_score.desc(), Trope.name)
+    ):
+        things[work_id].tropes.append(name)
+    for work_id, names in _authors_by_work(session, set(things)).items():
+        things[work_id].authors.extend(names)
+    for work_id, name in session.execute(
+        select(Edition.work_id, Narrator.name)
+        .join(edition_narrators, edition_narrators.c.edition_id == Edition.id)
+        .join(Narrator, Narrator.id == edition_narrators.c.narrator_id)
+        .where(Edition.work_id.in_(things), Edition.format == "audiobook")
+        .distinct()
+        .order_by(Edition.work_id, Narrator.name)
+    ):
+        things[work_id].narrators.append(name)
+    return things
+
+
+def reason_choices(because_tropes: Any, things: BookThings) -> list[About]:
+    """The card's "something about this one" choices for one book (the design, section 1).
+
+    Up to MAX_REASON_TROPES story elements: those the Librarian gave as its reason for this pick first, while they are
+    still on the book, then the book's most relevant ones; one choice per author, at most MAX_REASON_AUTHORS; the
+    narrator, only when the catalog knows exactly one (the button reads "The narrator", which a full cast could not
+    say); and "Too long", always. Every choice is accepted back by `about_on_book`.
+    """
+    on_book = {_normalize(name): name for name in things.tropes}
+    tropes: list[str] = []
+    for name in [*(because_tropes if isinstance(because_tropes, list) else []), *things.tropes]:
+        spelled = on_book.get(_normalize(name)) if isinstance(name, str) else None
+        if spelled is not None and spelled not in tropes:
+            tropes.append(spelled)
+    choices: list[About] = [{"what": "trope", "name": name} for name in tropes[:MAX_REASON_TROPES]]
+    choices += [{"what": "author", "name": name} for name in things.authors[:MAX_REASON_AUTHORS]]
+    if len(things.narrators) == 1:
+        choices.append({"what": "narrator", "name": things.narrators[0]})
+    choices.append(dict(LENGTH_CHOICE))  # type: ignore[arg-type]
+    return choices
+
+
+def parse_reason(reason: Any, about: Any) -> tuple[str, About | None]:
+    """The reason of a request, checked for shape only (`about_on_book` checks the book).
+
+    Raises:
+        ReasonRefused: The reason is not one of DISMISS_REASONS; `about` is missing for 'one_thing' or given for
+            another reason; or `about` is not exactly {"what": one of DISMISS_ABOUT_KINDS, "name": a non-blank string
+            of at most MAX_ABOUT_NAME_CHARS characters without a NUL}.
+    """
+    if not isinstance(reason, str) or reason not in DISMISS_REASONS:
+        raise ReasonRefused(UNKNOWN_REASON)
+    if reason != "one_thing":
+        if about is not None:
+            raise ReasonRefused(ABOUT_NOT_ALLOWED)
+        return reason, None
+    if about is None:
+        raise ReasonRefused(ABOUT_MISSING)
+    if not isinstance(about, dict) or set(about) != {"what", "name"}:
+        raise ReasonRefused(ABOUT_BAD_SHAPE)
+    what, name = about["what"], about["name"]
+    if what not in DISMISS_ABOUT_KINDS or not _is_lookup_text(name) or len(name) > MAX_ABOUT_NAME_CHARS:
+        raise ReasonRefused(ABOUT_BAD_SHAPE)
+    if not name.strip():
+        raise ReasonRefused(ABOUT_BAD_SHAPE)
+    return reason, {"what": what, "name": name}
+
+
+def about_on_book(about: About, things: BookThings) -> About:
+    """The thing as stored: one of the book's own story elements, authors or narrators (any of them, not only those
+    the card offers), matched ignoring case and spacing and spelled as the catalog spells it; or the length.
+
+    Raises:
+        ReasonRefused: It is not on this book.
+    """
+    if about["what"] == "length":
+        if _normalize(about["name"]) == _normalize(TOO_LONG):
+            return dict(LENGTH_CHOICE)  # type: ignore[return-value]
+        raise ReasonRefused(ABOUT_NOT_ON_BOOK)
+    names = {"trope": things.tropes, "author": things.authors, "narrator": things.narrators}[about["what"]]
+    wanted = _normalize(about["name"])
+    for name in names:
+        if _normalize(name) == wanted:
+            return {"what": about["what"], "name": name}
+    raise ReasonRefused(ABOUT_NOT_ON_BOOK)
+
+
+def reason_of(pitch: Any) -> dict | None:
+    """The row's reason in the card's shape: {"reason": r}, with "about" for 'one_thing'; None for no reason given or a
+    row that is not 'Dismissed'."""
+    reason = getattr(pitch, "dismiss_reason", None)
+    if pitch.status != "Dismissed" or reason is None:
+        return None
+    if reason == "one_thing":
+        return {"reason": reason, "about": dict(pitch.dismiss_about)}
+    return {"reason": reason}
+
+
+def set_dismiss_reason(session: Session, *, user_id: UUID, pitch_id: UUID, reason: Any, about: Any) -> Suggestions:
+    """Give, or change, the reason of a Not for me. A new reason replaces the old one, its `about` with it.
+
+    Writes only `dismiss_reason` and `dismiss_about`: not the status, not `verdict_at`, nothing else. Takes the row
+    lock `dismiss` and `undismiss` take, so an Undo at the same moment either comes first (and this refuses) or
+    waits and clears what this wrote.
+
+    Raises:
+        ReasonRefused: The reason or `about` has the wrong shape (before any read), or `about` is not on the book.
+        PitchNotFound: Not this user's pitch.
+        PitchNotDismissed: The row is not 'Dismissed'; nothing is changed.
+    """
+    reason, about = parse_reason(reason, about)
+    row = _get(session, user_id=user_id, pitch_id=pitch_id)
+    if row.status != "Dismissed":
+        raise PitchNotDismissed(str(pitch_id))
+    if about is not None:
+        about = about_on_book(about, book_things(session, [row.work_id])[row.work_id])
+    row.dismiss_reason = reason
+    row.dismiss_about = about
+    session.flush()
     return row
 
 
@@ -986,6 +1194,7 @@ def rec_item(session: Session, pitch: Suggestions, *, history: dict[UUID, list[d
     entry = _entries_by_work(session, pitch.user_id, work_ids).get(pitch.work_id)
     state, entry_id = _state_and_entry_id(pitch, entry)
     title = session.execute(select(Work.title).where(Work.id == pitch.work_id)).scalar_one()
+    things = book_things(session, work_ids) if state == "dismissed" else {}
     return {
         "pitch_id": str(pitch.id),
         "work_id": str(pitch.work_id),
@@ -994,6 +1203,18 @@ def rec_item(session: Session, pitch: Suggestions, *, history: dict[UUID, list[d
         "state": state,
         "entry_id": entry_id,
         "finished_on": _finished_by_pitch(history, pitch),
+        **_reason_fields(pitch, state, things),
+    }
+
+
+def _reason_fields(pitch: Suggestions, state: str, things: Mapping[UUID, BookThings]) -> dict:
+    """`reason` and `reason_choices` of one row. Only a row SHOWN as Not for me carries them: a dismissed row of a book
+    now on the list shows the list's state, and its reason does not count."""
+    if state != "dismissed":
+        return {"reason": None, "reason_choices": []}
+    return {
+        "reason": reason_of(pitch),
+        "reason_choices": reason_choices(pitch.because_tropes, things.get(pitch.work_id, BookThings([], [], []))),
     }
 
 
@@ -1010,15 +1231,21 @@ def recommendations_for_turns(session: Session, *, user_id: UUID, turn_ids: list
         .join(Work, Work.id == Suggestions.work_id)
         .where(Suggestions.user_id == user_id, Suggestions.turn_id.in_(wanted))
         .order_by(Suggestions.turn_position.asc().nulls_last(), Suggestions.suggested_at, Suggestions.id)
+        # The reason rides in the same statement, not one lazy load per row.
+        .options(undefer(Suggestions.dismiss_reason), undefer(Suggestions.dismiss_about))
         .execution_options(populate_existing=True)
     ).all()
     work_ids = {pitch.work_id for pitch, _title in rows}
     authors = _authors_by_work(session, work_ids)
     entries = _entries_by_work(session, user_id, work_ids)
     history = completion_dates(session, user_id, list(work_ids))
+    states = {pitch.id: _state_and_entry_id(pitch, entries.get(pitch.work_id)) for pitch, _title in rows}
+    # One lookup for every row shown as Not for me, never one per row; none when there is no such row.
+    shown_dismissed = {pitch.work_id for pitch, _title in rows if states[pitch.id][0] == "dismissed"}
+    things = book_things(session, shown_dismissed) if shown_dismissed else {}
     by_turn: dict[UUID, list[RecItem]] = {}
     for pitch, title in rows:
-        state, entry_id = _state_and_entry_id(pitch, entries.get(pitch.work_id))
+        state, entry_id = states[pitch.id]
         by_turn.setdefault(pitch.turn_id, []).append(
             {
                 "pitch_id": str(pitch.id),
@@ -1028,6 +1255,7 @@ def recommendations_for_turns(session: Session, *, user_id: UUID, turn_ids: list
                 "state": state,
                 "entry_id": entry_id,
                 "finished_on": _finished_by_pitch(history, pitch),
+                **_reason_fields(pitch, state, things),
             }
         )
     return by_turn

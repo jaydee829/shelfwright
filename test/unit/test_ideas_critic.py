@@ -572,7 +572,10 @@ def test_not_for_me_is_read_for_one_reader_by_named_columns_newest_first() -> No
     statement = pitches.dismissed_books_select(reader, 10).compile(dialect=postgresql.dialect())
     text = " ".join(str(statement).split())
 
-    assert text.startswith("SELECT works.title, works.genres FROM suggestions JOIN works ON works.id =")
+    assert text.startswith(
+        "SELECT works.title, works.genres, suggestions.dismiss_reason, suggestions.dismiss_about FROM suggestions"
+        " JOIN works ON works.id ="
+    )
     assert "suggestions.status = " in text and "NOT (EXISTS" in text
     assert text.count("ORDER BY suggestions.suggested_at DESC, suggestions.id DESC") == 1 and "LIMIT" in text
     assert reader in statement.params.values() and 10 in statement.params.values()

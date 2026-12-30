@@ -197,7 +197,12 @@ def test_dismiss_then_undismiss_round_trip(client, manager):
 
     dismissed = client.post(f"/api/pitches/{pitch_id}/dismiss")
 
-    assert (dismissed.status_code, dismissed.json()) == (200, {"pitch_id": pitch_id, "state": "dismissed"})
+    # The card's choices come with it (GH #372), so the reason row needs no second call.
+    choices = [{"what": "author", "name": "Piranesi Author"}, {"what": "length", "name": "Too long"}]
+    assert (dismissed.status_code, dismissed.json()) == (
+        200,
+        {"pitch_id": pitch_id, "state": "dismissed", "reason": None, "reason_choices": choices},
+    )
     row = _pitch_row(manager, pitch_id)
     assert row["status"] == "Dismissed" and row["verdict_at"] is not None
     assert {k for k in before if before[k] != row[k]} == {"status", "verdict_at"}
@@ -207,7 +212,10 @@ def test_dismiss_then_undismiss_round_trip(client, manager):
 
     undone = client.post(f"/api/pitches/{pitch_id}/undismiss")
 
-    assert (undone.status_code, undone.json()) == (200, {"pitch_id": pitch_id, "state": "none"})
+    assert (undone.status_code, undone.json()) == (
+        200,
+        {"pitch_id": pitch_id, "state": "none", "reason": None, "reason_choices": []},
+    )
     assert _pitch_row(manager, pitch_id)["status"] == "Suggested"
     assert _entries(manager) == []
 
@@ -235,7 +243,10 @@ def test_undismiss_with_other_suggested_row_sets_cleared(client, manager):
 
     resp = client.post(f"/api/pitches/{dismissed}/undismiss")
 
-    assert (resp.status_code, resp.json()) == (200, {"pitch_id": dismissed, "state": "none"})
+    assert (resp.status_code, resp.json()) == (
+        200,
+        {"pitch_id": dismissed, "state": "none", "reason": None, "reason_choices": []},
+    )
     assert _pitch_row(manager, dismissed)["status"] == "Cleared"
     assert _pitch_row(manager, suggested)["status"] == "Suggested"
 

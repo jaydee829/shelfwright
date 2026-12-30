@@ -66,7 +66,8 @@ def test_blank_title_and_author_beside_a_pitch_id_is_still_one_shape():
 
 
 def test_a_verdict_answers_the_state_without_a_history_lookup(monkeypatch):
-    """GH #282: the routes answer only `state`, so rec_item must not run the re-read lookup."""
+    """GH #282: the routes answer the live state, so rec_item must not run the re-read lookup. A row that is not
+    shown as Not for me answers no reason and no choices, and costs no lookup for them (GH #372)."""
     from types import SimpleNamespace
     from unittest.mock import MagicMock
     from uuid import uuid4
@@ -79,11 +80,11 @@ def test_a_verdict_answers_the_state_without_a_history_lookup(monkeypatch):
     db = MagicMock()
     monkeypatch.setattr(api, "db_manager", db)
     session = db.get_session.return_value.__enter__.return_value
-    pitch = SimpleNamespace(id=uuid4(), user_id=uuid4(), work_id=uuid4(), status="Dismissed", suggested_at=None)
+    pitch = SimpleNamespace(id=uuid4(), user_id=uuid4(), work_id=uuid4(), status="Suggested", suggested_at=None)
 
     out = api._verdict(pitch.user_id, pitch.id, lambda s: pitch)
 
-    assert out == {"pitch_id": str(pitch.id), "state": "dismissed"}
+    assert out == {"pitch_id": str(pitch.id), "state": "none", "reason": None, "reason_choices": []}
     lookup.assert_not_called()
-    # the title, the authors and the list entry: three statements, none of them history
+    # the title, the authors and the list entry: three statements, none of them history or the card's choices
     assert session.execute.call_count == 3

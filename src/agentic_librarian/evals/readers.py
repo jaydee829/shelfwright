@@ -494,7 +494,9 @@ READER_EMAIL_ENV: dict[str, str] = dict(zip(REAL_READERS, (EVAL_READER_A_EMAIL, 
 # What is read from prod, by name (CLAUDE.md rule 11: never entity-load a prod row). Left
 # out on purpose: ids and user_id (the copy gets new ones), the free text user_notes and
 # context, and conversation_id/turn_id, which point at prod conversations the template
-# does not have; and rating_skipped_at, which only the rating screen reads (GH #334).
+# does not have; rating_skipped_at, which only the rating screen reads (GH #334); and the
+# reason of a Not for me (dismiss_reason, dismiss_about; GH #372), which the eval does not
+# use until its own slice of #372 decides how a reason enters the template.
 _PROD_COLUMNS: dict[type, tuple[Any, ...]] = {
     ReadingHistory: (
         ReadingHistory.edition_id,

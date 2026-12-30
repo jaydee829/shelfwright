@@ -117,7 +117,8 @@ class Taste(NamedTuple):
 
     Attributes:
         record: Their likes and dislikes by their ratings.
-        not_for_me: (title, genres) of the books they marked "Not for me", newest first. No reason: none is stored.
+        not_for_me: (title, genres) of the books they marked "Not for me", newest first, "I've read it" left out. The
+            reason (GH #372) is stored but not told here until the Critic's own slice.
     """
 
     record: ReaderRecord
@@ -128,7 +129,9 @@ def read_taste(session: Session, user_id: UUID) -> Taste:
     """The reader's likes, dislikes and "Not for me". Read-only: the profile's statements and one more."""
     record = ReaderRecord(load_inputs(session, user_id))
     rows = session.execute(pitches.dismissed_books_select(user_id, NOT_FOR_ME_LISTED))
-    return Taste(record, [(title, tuple(genres or ())) for title, genres in rows])
+    # The reason rides along (GH #372) but is not told to the Critic until its own slice; "I've read it" is already
+    # left out by the select.
+    return Taste(record, [(title, tuple(genres or ())) for title, genres, _reason, _about in rows])
 
 
 @dataclass(frozen=True)

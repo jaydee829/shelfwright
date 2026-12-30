@@ -54,6 +54,29 @@ WEB_FALLBACK_OUTCOMES = (
 )
 WEB_FALLBACK_OUTCOME_CHECK_SQL = "outcome IN ({})".format(", ".join(f"'{value}'" for value in WEB_FALLBACK_OUTCOMES))
 
+# GH #372 / ADR-138: the one optional reason of a Not for me, and for "one thing" what it was. The CHECKs migration
+# c5d6e7f8a9b0 adds, pinned to its text by test_dismiss_reason_migration.py (autogenerate does not compare CHECKs).
+# A CHECK passes on NULL, so no deciding comparison below has an operand that can be NULL.
+DISMISS_REASONS = ("kind", "one_thing", "read_elsewhere")
+DISMISS_ABOUT_KINDS = ("trope", "author", "narrator", "length")
+SUGGESTION_DISMISS_CHECKS = {
+    "ck_suggestions_dismiss_reason": "dismiss_reason IS NULL OR dismiss_reason IN ({})".format(
+        ", ".join(f"'{value}'" for value in DISMISS_REASONS)
+    ),
+    # A forgotten clear on a take-back fails loudly instead of leaving a stale reason (the design, section 2).
+    "ck_suggestions_dismiss_reason_only_dismissed": "dismiss_reason IS NULL OR status = 'Dismissed'",
+    "ck_suggestions_dismiss_about_with_one_thing": (
+        "(dismiss_about IS NOT NULL) = (dismiss_reason IS NOT DISTINCT FROM 'one_thing')"
+    ),
+    "ck_suggestions_dismiss_about_shape": (
+        "dismiss_about IS NULL OR ("
+        "jsonb_typeof(dismiss_about) = 'object'"
+        " AND COALESCE(dismiss_about ->> 'what', '') IN ({})"
+        " AND COALESCE(jsonb_typeof(dismiss_about -> 'name'), '') = 'string'"
+        " AND COALESCE(btrim(dismiss_about ->> 'name'), '') <> '')"
+    ).format(", ".join(f"'{value}'" for value in DISMISS_ABOUT_KINDS)),
+}
+
 
 class Base(DeclarativeBase):
     pass
@@ -314,6 +337,12 @@ class Suggestions(Base):
     because_title: Mapped[str | None] = mapped_column(Text, nullable=True)
     verdict_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     turn_position: Mapped[int | None] = mapped_column(SmallInteger, nullable=True)
+    # GH #372: the one optional reason of a Not for me (DISMISS_REASONS) and, for "one_thing", what it was
+    # ({"what": one of DISMISS_ABOUT_KINDS, "name": ...}). NULL = no reason given. Deferred (ADR-121, CLAUDE.md rule
+    # 11): an entity load does not select them, so the works merge and the dedup gate run on a database without
+    # migration c5d6e7f8a9b0. An ORM INSERT of a pitch does name them: the app needs the migration.
+    dismiss_reason: Mapped[str | None] = mapped_column(Text, nullable=True, deferred=True)
+    dismiss_about: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True), nullable=True, deferred=True)
 
     work: Mapped["Work"] = relationship(back_populates="suggestions")
 
@@ -328,6 +357,7 @@ class Suggestions(Base):
             unique=True,
             postgresql_where=text("status = 'Suggested'"),
         ),
+        *(CheckConstraint(condition, name=name) for name, condition in SUGGESTION_DISMISS_CHECKS.items()),
     )
 
 

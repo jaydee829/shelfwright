@@ -86,7 +86,12 @@ SCRUBBED_COLUMNS: dict[str, tuple[str, ...]] = {
 
 # Text columns of the copied tables kept as they are, each with the reason it cannot name a book.
 KEPT_TEXT_COLUMNS: dict[str, dict[str, str]] = {
-    "suggestions": {"status": "a closed set of verdicts (Suggested, Dismissed, ...)"},
+    # dismiss_about (JSONB, GH #372) is kept too: a story element, author or narrator of the dismissed (copied,
+    # not held-out) book, or the length; never a title.
+    "suggestions": {
+        "status": "a closed set of verdicts (Suggested, Dismissed, ...)",
+        "dismiss_reason": "a closed set of three reasons, CHECK ck_suggestions_dismiss_reason",
+    },
     "to_read": {
         "source": "a closed set, CHECK ck_to_read_source",
         "state": "a closed set, CHECK ck_to_read_state",

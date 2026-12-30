@@ -10438,3 +10438,66 @@ Numbering: ADR-134 is held by PR #385 when written.
 - Executed locally: the unit tests of the touched files, one file at a time, and the plan on the local copy
   `eval_base_20261229` (46 tropes, the measured 46). CI only: the `db_integration` round trip and drift tests, and the
   mends' integration tests. No apply was run anywhere but in the test database.
+
+### ADR-138: A Not for me carries one optional reason on its own pitch row: a closed set the database enforces, any take-back clears it, the card's choices come with the row, and "I've read it" leaves the Critic's list (2026-12-30)
+
+Numbering: ADR-136 is held by PR #402 and ADR-137 by PR #412 when written.
+
+**Context:**
+- GH #372, slice 1 of the design on the issue (30 Dec), the owner's answer "all six as recommended", and the card's
+  mock-up approved on draft PR #411 (its seven choices; among them "Change" replaces a reason and "Undo" removes the
+  Not for me and its reason together, with no way to remove only the reason). This slice is the store and the API; no
+  screen changes.
+- A Not for me is the newest `suggestions` row for the book with status 'Dismissed' (#163, #315). Production held one on
+  the count recorded on #392; nothing is backfilled.
+
+**Decision:**
+- **Two nullable columns on `suggestions`, migration `c5d6e7f8a9b0`** (child of `a3b4c5d6e7f8`): `dismiss_reason` text,
+  one of 'kind', 'one_thing', 'read_elsewhere'; `dismiss_about` jsonb, for 'one_thing' only, `{"what": trope | author |
+  narrator | length, "name": ...}`. NULL is "no reason given". Both mapped `deferred` (ADR-121, rule 11).
+- **Four CHECKs, by name:** `ck_suggestions_dismiss_reason` (the three values),
+  `ck_suggestions_dismiss_reason_only_dismissed` (a reason only on a 'Dismissed' row: a take-back that forgot to clear
+  it fails instead of leaving a stale reason), `ck_suggestions_dismiss_about_with_one_thing` (the thing exactly when the reason is 'one_thing'),
+  `ck_suggestions_dismiss_about_shape`. Each is written so no deciding operand can be NULL, since a CHECK passes on NULL.
+- **Every take-back clears both, in the same UPDATE as the status** (`_take_back`): `undismiss`, `clear_dismissal` and
+  so Save, Add a book, an import and the Librarian's lift (PR #393). A later Not for me starts with none; a second tap on
+  Not for me keeps it.
+- **`set_dismiss_reason`** under the row lock `dismiss`/`undismiss` take: shape first (`parse_reason`, before any read),
+  then 404 for another reader's pitch, 409 (`PitchNotDismissed`) for a row that is not 'Dismissed', 422 (`ReasonRefused`)
+  for a thing not on the book. "On the book" is any approved trope of the work, any author (role Author), any narrator of
+  an audiobook edition, matched ignoring case and spacing and stored as the catalog spells it; the length is the one
+  value `{"what": "length", "name": "Too long"}`. It writes the two columns only: not the status, not `verdict_at`.
+- **The route** `POST /api/pitches/{id}/dismiss-reason`, body `{"reason", "about"}` loosely typed so every refusal is a
+  plain sentence (the FinishRequest pattern). It, `dismiss` and `undismiss` answer `{pitch_id, state, reason,
+  reason_choices}`: the card gets its choices with the Not for me itself, so the real card needs no second API change.
+- **The chat rows** (`rec_item`, `recommendations_for_turns`) carry `reason` (the mock-up's `DismissReasonValue` or
+  null) and `reason_choices` (`DismissAbout[]`), only for a row SHOWN as Not for me; one batched lookup for all such rows,
+  none when there is none. The choices: the Librarian's `because_tropes` still on the book first, then the most relevant
+  approved tropes, three at most; up to two authors; the narrator only when exactly one is known; "Too long".
+- **The Critic's read** (`dismissed_books_select`) returns the reason and leaves "I've read it" out before its limit (the
+  design: no signal against similar books, takes none of the ten places). The Critic is not told the reason yet.
+
+**Alternatives:**
+- A separate reasons table: rejected by the design; a column pair on the row makes "Undo removes it" one UPDATE and lets
+  a CHECK hold "only while dismissed".
+- Validating a thing against the offered choices only: rejected; the chat slice must accept any of the book's own story
+  elements, authors or narrators, so the server has one rule for both.
+- Bumping `verdict_at` on a reason: rejected; the verdict did not change, and the Librarian's "changed since" note would
+  report a reason it cannot yet see.
+
+**Consequences:**
+- Migrate first (ADR-058): every ORM insert of a pitch names the new columns, so the startup guard refuses this code on
+  a database without them. The previous revision runs unchanged on the migrated schema (it never sees a reason, and can
+  never meet one: none exists before the new code). Runbook: `docs/runbooks/not-for-me-reason-rollout.md`.
+- Rule 11: no code of this change runs against the pre-migration schema by design. The works merge and the dedup gate
+  (which may) load pitches only through `_SUGGESTION_PRE_STATE`; a fixture test drops to `a3b4c5d6e7f8` and runs the
+  merge's CLI round trip and the gate's plan there.
+- Left for later slices: the card (slice 2); the Critic told the reason (slice 3); the Librarian's note and a reason given
+  in chat (slice 4); "Add it to your History" (slice 5); the eval's reasons, including whether the real-reader copy takes
+  the reason (it is left out of `_PROD_COLUMNS` until then; the hold-out copy keeps it), and check 2 (slice 6).
+- Residuals: a reason can be given to an OLDER dismissed row while a newer row exists (the module's existing residual):
+  it is stored and shown on that row, but counts nowhere, since only the newest row decides. With a full cast the card
+  offers no narrator. A thing stored by name stays as spelled if the catalog later renames it; a works merge moves the
+  dismissed row and its reason with it.
+- Executed locally: the touched unit test files, one at a time (counts in the PR). CI only: every `db_integration`
+  test, among them the CHECKs executed, the take-backs, the two races and the pre-state fixture.

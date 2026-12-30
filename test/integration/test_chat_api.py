@@ -788,6 +788,8 @@ def test_a_turn_that_only_saves_a_book_gives_it_a_row_and_a_reason(pitching):
             "state": "saved",
             "entry_id": str(entry.id),
             "finished_on": None,
+            "reason": None,
+            "reason_choices": [],
         }
     (_, assistant) = client.get("/api/conversations/current").json()["messages"]
     assert assistant["recommendations"] == [item]

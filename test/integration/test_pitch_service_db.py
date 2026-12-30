@@ -1098,6 +1098,8 @@ def test_recommendations_for_turns_order_and_scope(session):
             "state": "none",
             "entry_id": None,
             "finished_on": None,
+            "reason": None,
+            "reason_choices": [],
         },
         {
             "pitch_id": str(p_second),
@@ -1107,6 +1109,8 @@ def test_recommendations_for_turns_order_and_scope(session):
             "state": "none",
             "entry_id": None,
             "finished_on": None,
+            "reason": None,
+            "reason_choices": [],
         },
     ]
     assert [i["pitch_id"] for i in result[turn_b]] == [str(p_else)]

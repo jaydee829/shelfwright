@@ -328,7 +328,7 @@ def test_every_reader_column_is_copied_or_deliberately_left_out() -> None:
     # may be copied into the template.
     left_out = {
         "reading_history": {"id", "user_id", "user_notes", "rating_skipped_at"},
-        "suggestions": {"user_id", "context", "conversation_id", "turn_id"},
+        "suggestions": {"user_id", "context", "conversation_id", "turn_id", "dismiss_reason", "dismiss_about"},
         "to_read": {"id", "user_id"},
     }
     for model in (ReadingHistory, Suggestions, ToRead):
