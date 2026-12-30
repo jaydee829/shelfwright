@@ -85,6 +85,7 @@ from agentic_librarian.ideas.phrases import (
     refusals_missing,
     refused_said,
     refused_thing,
+    refused_things,
     wishes_naming,
     words,
 )
@@ -292,6 +293,21 @@ def _without_names_taken_back(entry: str, gone: Collection[frozenset[str]], dict
     return entry if len(kept) == len(names) else " ".join([*(f"non-{name}" for name in kept), wish])
 
 
+def _without_things_taken_back(refusal: str, gone: Collection[frozenset[str]], dictionary: Dictionary) -> str | None:
+    """A refusal without the things in it that the Librarian took back: "romance" for "romance or war" once war is
+    gone, which refuses {romance, war} as a whole and so was never let go (GH #409). None when all of it was taken
+    back; a wish ("nothing but horror") and any refusal that keeps all its things as it is."""
+    if refused_thing(refusal) in gone:
+        return None
+    if plain_wish(refusal) != refusal.strip():
+        return refusal
+    things = refused_things(refusal, dictionary)
+    kept = [thing.strip() for thing in things if refused_thing(thing) not in gone]
+    if len(kept) == len(things):
+        return refusal
+    return " or ".join(kept) or None
+
+
 @dataclass
 class _Search:
     """One search for books."""
@@ -468,14 +484,23 @@ class _Search:
         """
         passed_on, decided = set(map(refused_thing, self.limits)), self.state.in_doubt()
         gone = decided - passed_on
-        read = [limit for limit in map(plain_refusal, answer.avoid) if refused_thing(limit) not in gone]
         dictionary = names.dictionary
-        # Compared as the catalog's names read it: "non-war fiction" refuses war, not {war, fiction} (GH #407).
-        asked_for = [
-            said
-            for said in (_without_names_taken_back(said, gone, dictionary) for said in answer.asked_for)
-            if not plain_refusals([said], dictionary) or refused_thing(refused_said(said, dictionary)) not in gone
+        read = [
+            left
+            for limit in map(plain_refusal, answer.avoid)
+            if (left := _without_things_taken_back(limit, gone, dictionary)) is not None
         ]
+        # Compared as the catalog's names read it: "non-war fiction" refuses war, not {war, fiction} (GH #407); and
+        # thing by thing: "no romance or war" is "no romance" once war is taken back (GH #409).
+        asked_for = []
+        for said in (_without_names_taken_back(said, gone, dictionary) for said in answer.asked_for):
+            if plain_refusals([said], dictionary):
+                refused = refused_said(said, dictionary)
+                left = _without_things_taken_back(refused, gone, dictionary)
+                if left is None:
+                    continue
+                said = said if left == refused else f"no {left}"
+            asked_for.append(said)
         put_back = refusals_missing(self.limits, asked_for, read, dictionary)
         avoid = []
         for limit in dict.fromkeys([*read, *put_back]):
@@ -499,9 +524,14 @@ class _Search:
         plain += [name for entry in asked_for for name in held_beside_a_wish(entry, dictionary)[0]]
         held = {refused_thing(limit) for limit in avoid}
         for said in plain:
-            if refused_thing(said) not in held:
+            thing = refused_thing(said)
+            if thing not in held:
                 avoid.append(said)
-                held.add(refused_thing(said))
+                held.add(thing)
+                # Another wish of this search that names it ("a romance or a mystery") is questioned as one beside a
+                # refusal in avoid is (GH #409).
+                if thing not in decided and wishes_naming(said, asked_for):
+                    self._hold_in_doubt(said)
         self.record.request["refusals_put_back"] = len(put_back)
         self.record.request["unsettled"] = len(self.unsettled)
         self.state.hold_to(avoid)

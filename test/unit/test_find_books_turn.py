@@ -975,3 +975,89 @@ def test_a_refusal_taken_back_lets_go_only_its_own_name_beside_a_wish(
     assert sorted(_all(second)) == offered and refused_book not in json.dumps(second)
     assert [entry["words"] for entry in second["to_avoid"]] == [kept]
     assert second["asked_for"] == [{"words": wish, "our_tags_can_tell": "all"}]
+
+
+# --- a refusal among the wishes, let go and questioned (GH #409, review of PR #408) -------------------------------------
+
+
+@pytest.mark.parametrize("where", ["asked_for", "avoid"])
+@pytest.mark.parametrize("refusal", ["romance or war", "war or romance"])
+@pytest.mark.parametrize("romance_passed_on", [True, False], ids=["romance passed on", "romance not passed on"])
+def test_a_refusal_taken_back_is_not_brought_back_by_an_entry_that_refuses_it_beside_another(
+    look, where, refusal, romance_passed_on
+) -> None:
+    """GH #409, gap 1: war in doubt and left out by the Librarian; the Analyst wrote "no romance or war". It refuses
+    {romance, war}, which is not what was taken back ({war}), so it stayed whole and the war book was left out again
+    against the Librarian's word. Only the thing taken back is let go; romance is still refused."""
+    books = [vault("Tagged", genres=("War",)), vault("Stolen Hearts", genres=("Romance",)), vault("Clean")]
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+    entry = {"asked_for": [f"no {refusal}"]} if where == "asked_for" else {"avoid": [refusal]}
+
+    with look.turn(world, "I need a break from war books and from romance"):
+        first = find_books("One.", avoid=["war", "romance"])
+        world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, **entry)
+        second = find_books("They want war books after all.", avoid=["romance"] if romance_passed_on else [])
+
+    assert "Tagged" not in json.dumps(first) and "Stolen Hearts" not in json.dumps(first)
+    assert len(first["unsettled"]) == 1 and '"war"' in first["unsettled"][0]
+    assert _all(second) == ["Tagged"] and "Stolen Hearts" not in json.dumps(second)  # Clean was given by the first
+    assert [entry["words"] for entry in second["to_avoid"]] == ["romance"] and "unsettled" not in second
+    assert second.get("asked_for", []) == (
+        [{"words": "no romance", "our_tags_can_tell": "all"}] if where == "asked_for" else []
+    )
+
+
+def test_an_entry_whose_every_thing_was_taken_back_goes_whole(look) -> None:
+    """GH #409: as before, an entry that refuses only what was taken back is dropped."""
+    books = [vault("Tagged", genres=("War",)), vault("Stolen Hearts", genres=("Romance",)), vault("Clean")]
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books", "romance"]))
+
+    with look.turn(world, "I need a break from war books and from romance"):
+        first = find_books("One.", avoid=["war", "romance"])
+        world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["no romance or war"])
+        second = find_books("They want both after all.", avoid=[])
+
+    assert _all(first) == ["Clean"] and len(first["unsettled"]) == 2
+    assert sorted(_all(second)) == ["Stolen Hearts", "Tagged"]
+    assert second["to_avoid"] == [] and second.get("asked_for", []) == [] and "unsettled" not in second
+
+
+@pytest.mark.parametrize("refusal", ["non-romance fantasy", "no romance"])
+def test_a_refusal_among_the_wishes_that_another_wish_names_is_put_in_doubt(look, lines, refusal) -> None:
+    """GH #409, gap 2: with "non-romance fantasy" and "a romance or a mystery", the second wish was cut to mystery and
+    the Librarian was not told: the doubt check covered only the lists' refusals, not those carried from the wishes.
+    Now it is held to and told, as a refusal in avoid is; and let go if the Librarian does not pass it on."""
+    books = [
+        vault("Stolen Hearts", genres=("Fantasy", "Romance", "Mystery")),
+        vault("Dragons", genres=("Fantasy", "Mystery")),
+    ]
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[refusal, "a romance or a mystery"]))
+
+    with look.turn(world, "Something new, please"):
+        first = find_books("One.")
+        world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["a romance or a mystery"])
+        second = find_books("They want romance after all.", avoid=[])
+
+    assert "Stolen Hearts" not in json.dumps(first) and [entry["words"] for entry in first["to_avoid"]] == ["romance"]
+    assert first["unsettled"] == [
+        '"romance" is both asked for and refused: every book that shows it was left out. If the reader has taken the'
+        " refusal back, search again without it in avoid."
+    ]
+    assert lines()[0]["request"]["unsettled"] == 1
+    assert _all(second) == ["Stolen Hearts"] and second["to_avoid"] == [] and "unsettled" not in second
+
+
+@pytest.mark.parametrize("refusal", ["non-romance fantasy", "no romance"])
+def test_a_refusal_among_the_wishes_put_in_doubt_holds_when_the_librarian_passes_it_on(look, refusal) -> None:
+    books = [
+        vault("Stolen Hearts", genres=("Fantasy", "Romance", "Mystery")),
+        vault("Dragons", genres=("Fantasy", "Mystery")),
+    ]
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[refusal, "a romance or a mystery"]))
+
+    with look.turn(world, "Something new, please"):
+        find_books("One.")
+        second = find_books("They still refuse romance.", avoid=["romance"])
+
+    assert "Stolen Hearts" not in json.dumps(second) and [entry["words"] for entry in second["to_avoid"]] == ["romance"]
+    assert "unsettled" not in second

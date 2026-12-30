@@ -218,6 +218,17 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
      listed war twice (`refusals_missing`, `_settle`): mended too.
   Residuals: a "non-" entry kept or rewritten shows the lower-cased, rewritten words ("sciencefiction"); a carried held
   name is put in doubt only as a plain one is (never by the same search's other wishes).
+- **Follow-up for #409 (2026-12-30), the two gaps the review of PR #408 found:**
+  1. *"No romance or war" brought a taken-back war back:* real, in both lists. It refuses {romance, war}, never equal
+     to what was taken back ({war}), so it stayed whole. `_settle` now lets go thing by thing
+     (`_without_things_taken_back`, which splits as `read_request` refuses: `phrases.refused_things`): "no romance"
+     stays; an entry whose every thing was taken back goes, as before.
+  2. *A refusal carried from the wishes was never questioned:* real. With "non-romance fantasy" (or "no romance") and
+     "a romance or a mystery", romance was held and the wish cut to mystery with no word to the Librarian. Those
+     carried refusals now go through the same doubt check as the lists' refusals (`_hold_in_doubt`).
+  Residuals: a refusal carried from the wishes and put in doubt is let go in the next search unless the Librarian
+  passes it on, as the Analyst's own avoid entries already were; a wish that only contains the word in another sense
+  ("about a romance novelist") puts it in doubt, as for avoid. The odd spacing of a rewritten wish is not touched.
 - **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
 - **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
   fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good
