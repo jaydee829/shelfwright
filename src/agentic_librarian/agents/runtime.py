@@ -97,7 +97,9 @@ class LibrarianConversation:
                         if name:
                             self.on_event("tool", name)
                 if event.is_final_response() and event.content and event.content.parts:
-                    parts_text = [p.text for p in event.content.parts if p.text]
+                    # A thought part is the model's thinking (Claude's thinking blocks; Gemini's only with
+                    # include_thoughts, which nothing sets): never the reader's reply (GH #190).
+                    parts_text = [p.text for p in event.content.parts if p.text and not p.thought]
                     if parts_text:
                         final = "".join(parts_text)
         return final or "(no response)"

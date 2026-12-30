@@ -29,6 +29,7 @@ from uuid import UUID
 
 from google.adk.agents import BaseAgent
 from google.adk.agents.callback_context import CallbackContext
+from google.adk.agents.context_cache_config import ContextCacheConfig
 from google.adk.agents.llm_agent import LlmAgent
 from google.adk.apps import App
 from google.adk.models.llm_response import LlmResponse
@@ -135,9 +136,17 @@ def metered_runner(
     *,
     vendor: str = "gemini",
     key_source: str = "app",
+    context_cache: ContextCacheConfig | None = None,
 ) -> Runner:
     """A Runner for ``agent`` with usage metering installed (the only way runners should be
     built for app traffic). Plugins go through an App: Runner's ``plugins`` argument is
-    deprecated in ADK 2.x. ``vendor`` and ``key_source`` go on every row (GH #190)."""
-    app = App(name=app_name, root_agent=agent, plugins=[UsageMeteringPlugin(vendor=vendor, key_source=key_source)])
+    deprecated in ADK 2.x. ``vendor`` and ``key_source`` go on every row (GH #190).
+    ``context_cache`` is the app's cache config: None, as the Gemini path has always run; the Claude route's
+    marks its requests' reusable prefix (GH #190)."""
+    app = App(
+        name=app_name,
+        root_agent=agent,
+        plugins=[UsageMeteringPlugin(vendor=vendor, key_source=key_source)],
+        context_cache_config=context_cache,
+    )
     return Runner(app=app, session_service=session_service)
