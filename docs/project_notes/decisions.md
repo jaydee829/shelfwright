@@ -10947,3 +10947,8 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
   the smoke turn against the console.
 - The 20-block lookback: a call that adds more than twenty blocks (nine or more tool calls at once) writes its
   conversation cache again; tools and system stay cached.
+- The thinking-text refusal reads each agent's `generate_content_config` and its planner (a planner's own
+  `ThinkingConfig` is refused too, review of #426); any other way ADK might set thinking is not checked.
+- ADK's `_OutputSchemaTool` forces tool use for an agent with an output schema and NO tools, which Sonnet 5.5 and Opus
+  5.5 refuse on every request with thinking on. No agent has that shape today (every one with a schema has tools).
+- The Explorer's helper follows `CLAUDE_PROMPT_CACHE` (Codex on #426): off, its instructions are not marked either.
