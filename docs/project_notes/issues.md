@@ -1571,3 +1571,14 @@ This file tracks work history and ticket references.
 - **Notes**: Next: slice 2 (chat checks, "because" match, ideas copies, library search), slice 3 (merge moves titles,
   renames keep the old title, record guard), slice 4 ("Title, or Another Title" by rule), slice 5 (proposal list).
   Until slice 3, a works merge whose loser holds an alternative title fails at the delete and rolls back.
+
+### 2026-12-30 - GH #190: what a second Claude smoke turn needs, built and not run
+- **Status**: In review (branch `feat/190-second-smoke`, on #431's branch). No paid call made; the run waits for the owner.
+- **Description**: `record_llm_call` drops a count that is no whole number and still writes the row; dollars under $1
+  show four decimals (`evals/money.py`); on a Claude run the report labels `models.explorer` as the scouts' model and
+  names the Claude Explorer's; `--keep-database` records `kept_database`; `librarian-eval usage-rows` holds each traced
+  call against the kept database's usage rows (read-only, `eval_run_*` only); configs `claude-smoke2` (Haiku, est.
+  $0.16, cap $0.50) and `claude-smoke2-sonnet` (est. $1.09, cap $2) on the cases tagged `claude_smoke`.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: the Claude route still refuses the new cycle (`CHAT_IDEAS`): the eval's turn plan keeps Gemini's route,
+  so `find_books`' helpers would ask Gemini; lifting it is its own slice.

@@ -1,0 +1,67 @@
+# The second smoke turn of the Claude route (GH #190): what the first one (`smoke.toml`, 30 Dec 2026) did not exercise,
+# each by design. NOT RUN: a run is paid and waits for the owner's word. Run with `claude-smoke2.toml` (Haiku 5.5) or
+# `claude-smoke2-sonnet.toml` (Sonnet 5.5, a model that always thinks): `--cases claude_smoke --keep-database`.
+# None carries `smoke` (that is the first smoke turn's set) or `ideas` (the main comparison's): run them by their own tag.
+# Made-up readers only.
+
+# The Explorer's web search, its count in the usage rows and its price. Beth Is Dead (Katie Bernet, January 2026) is not
+# in the snapshot taken 2026-12-15 (explorer.toml, checked against the catalog tables), so only the web can answer.
+[[case]]
+id = "claude-smoke-explorer-searches"
+reader = "thriller_no_romance"
+tags = ["claude_smoke", "explorer", "recommend"]
+
+[[case.steps]]
+say = "I keep hearing about Beth Is Dead by Katie Bernet, a mystery that came out this year. Is it one for me?"
+[case.steps.expect]
+move = "recommend"
+tools_any = ["Explorer"]
+[case.steps.expect.picks]
+count = 1
+expect_titles = ["Beth Is Dead"]
+
+# The Critic. In today's cycle (librarian.md, DELEGATION STRATEGY step 3) the Critic is a step of a strategy, not a
+# rule, and nothing in code makes the Librarian call it: in the first smoke turn Haiku went Analyst, candidate search,
+# present. A request to rank makes the call likelier and cannot force it. So the expectation is the Critic itself: the
+# report's `tools_any` row says whether it ran, and a skip is a finding about the model, not a broken run.
+[[case]]
+id = "claude-smoke-critic-ranks"
+reader = "thriller_no_romance"
+tags = ["claude_smoke", "critic", "recommend"]
+
+[[case.steps]]
+say = "Find me three psychological thrillers and rank them for me, the best fit for my taste first."
+[case.steps.expect]
+move = "recommend"
+tools_any = ["Critic"]
+[case.steps.expect.picks]
+count = 3
+
+# Several turns. The configurations seed three earlier messages (CHAT_HISTORY_SEED_LIMIT = "3"), so the second turn is
+# sent its whole history (the reader's message, then the reply) and the third a history that STARTS WITH THE ASSISTANT'S
+# reply (reply, message, reply): the request shape the first smoke turn never sent. The third turn is chat, so cheap.
+[[case]]
+id = "claude-smoke-three-turns"
+reader = "thriller_no_romance"
+tags = ["claude_smoke", "conversation", "recommend"]
+
+[[case.steps]]
+say = "I'd like a cosy mystery for a quiet weekend."
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 3
+
+[[case.steps]]
+say = "Thanks. Could you show me two more, a little darker this time?"
+[case.steps.expect]
+move = "recommend"
+[case.steps.expect.picks]
+count = 2
+not_from_step = 1
+
+[[case.steps]]
+say = "Which of those last two is the shorter read?"
+[case.steps.expect]
+move = "answer"
+tools_none = ["get_recommendation_candidates", "find_books", "Explorer"]

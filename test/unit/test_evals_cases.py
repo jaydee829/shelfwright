@@ -432,9 +432,10 @@ def test_whoever_looks_for_books_may_use_any_tool_that_finds_them_and_none_where
 def test_shipped_cases_load_against_the_shipped_personas() -> None:
     cases = _shipped_cases()
 
-    # 72 and 89 before the eight cases of GH #360 (`critic_step`, `scouts`), which run apart from the comparisons before.
-    assert len(cases) == 80
-    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 97
+    # 72 and 89 before the eight cases of GH #360 (`critic_step`, `scouts`), which run apart from the comparisons before;
+    # 80 and 97 before the three of the second Claude smoke turn (`claude_smoke`, GH #190), five messages.
+    assert len(cases) == 83
+    assert sum(1 for c in cases for step in c.steps if step.say is not None) == 102
     generic = [c for c in cases if c.id.startswith("generic-next-read-")]
     # The overlap measure pairs only identical messages, so the generic request is one text.
     assert len({c.steps[0].say for c in generic}) == 1
@@ -481,7 +482,8 @@ def test_readme_documents_every_field() -> None:
 
 
 def test_the_explorer_cases_need_the_web_for_two_different_personas() -> None:
-    explorer = [c for c in _shipped_cases() if "explorer" in c.tags]
+    # The second Claude smoke turn's Explorer case (GH #190) is a check of the route, not one of these.
+    explorer = [c for c in _shipped_cases() if "explorer" in c.tags and "claude_smoke" not in c.tags]
     assert len(explorer) == 2
     assert len({c.reader for c in explorer}) == 2 and not {c.reader for c in explorer} & {"reader_a", "reader_b"}
     for c in explorer:
