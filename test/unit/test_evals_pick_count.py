@@ -109,6 +109,23 @@ def test_a_bare_range_is_a_count_only_when_no_word_reads_on_from_it(text: str, a
     assert scorers.named_counts(text) == allowed
 
 
+@pytest.mark.parametrize(
+    ("text", "allowed"),
+    [
+        ("I have read one book by this author; recommend three books by someone new.", None),
+        ("Recommend three books; I have read one book of hers.", None),
+        ("Three books, please: three more like the last one.", range(3, 4)),
+    ],
+)
+def test_a_message_naming_two_different_counts_names_none(text: str, allowed: range | None) -> None:
+    assert scorers.named_counts(text) == allowed
+
+
+def test_two_different_counts_fall_back_to_two_to_four() -> None:
+    asked = _asked("I have read one book by this author; recommend three books by someone new.", None)
+    assert [scorers.pick_count(_shown(n), asked).value for n in (1, 3)] == [False, True]
+
+
 def test_a_star_rating_does_not_hold_the_answer_to_its_range() -> None:
     asked = _asked("I rated the last book one or two stars. What should I read next?", None)
     assert [scorers.pick_count(_shown(n), asked).value for n in (1, 3)] == [False, True]

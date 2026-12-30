@@ -633,7 +633,9 @@ _IN_BRACKETS = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
 # picks") or after "top"; so "book 3 of the series" and a year never are. A bare range ("two or three?") counts only
 # when nothing reads on from it, since a word after it is usually its unit ("one or two stars", "a 9 to 5 job"). The
 # price is that "three or four would be lovely" is not read as a count; it then falls back to the usual two to four,
-# which still passes a three- or four-book answer.
+# which still passes a three- or four-book answer. When a message names two different counts, telling which one is the
+# request needs a parser; so it names none, and pick_count falls back (the case's own count when not 3, else the usual
+# two to four) rather than holding the answer to the wrong number.
 _NUMBER = r"(\d{1,2}|" + "|".join(_NUMBER_WORDS) + r")"
 _BOOKS = r"(?:more\s+|other\s+|new\s+|good\s+|great\s+|different\s+)?(?:books?|picks?|titles?|options?|suggestions?|recommendations?|reads?|novels?|ideas?|more)\b"
 _NAMED_COUNTS = (
@@ -653,8 +655,9 @@ def named_counts(text: str) -> range | None:
     A number counts beside a word for books, digits or words ("five books", "Three more", "top 5"); a range named
     ("three or four") allows each number in it. A range with no word for books counts only when the message ends or
     punctuation follows it, optionally after "please" ("two or three?"); followed by any other word ("one or two
-    stars", "three or four would be lovely") it is not read as a count. Notes in round or square brackets are left out, and so is a number
-    after the word ("book 3 of the series") or a year.
+    stars", "three or four would be lovely") it is not read as a count. Notes in round or square brackets are left out,
+    and so is a number after the word ("book 3 of the series") or a year. A message that names two different counts
+    ("I have read one book by her; recommend three books") names none, and the same count twice is that count.
 
     Args:
         text: The reader's message, as the case writes it.
@@ -663,12 +666,12 @@ def named_counts(text: str) -> range | None:
         The numbers the message allows, or None.
     """
     said = _IN_BRACKETS.sub(" ", text)
+    named: set[range] = set()
     for pattern in _NAMED_COUNTS:
-        found = pattern.search(said)
-        if found:
+        for found in pattern.finditer(said):
             numbers = sorted(_as_number(group) for group in found.groups() if group)
-            return range(numbers[0], numbers[-1] + 1)
-    return None
+            named.add(range(numbers[0], numbers[-1] + 1))
+    return named.pop() if len(named) == 1 else None
 
 
 def _wanted_counts(expect: Expect, text: str) -> tuple[range, str]:

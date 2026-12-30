@@ -10992,8 +10992,9 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
 - **`pick_count`**: held exactly when the reader's message names the number beside a word for books ("five books",
   "three or four" allows 3 or 4, "top 5"; not in round or square brackets, not "book 3", not a year; a range with no
   word for books only when the message ends or punctuation follows it, so "two or three?" counts and "one or two
-  stars" does not, nor, as a known miss, "three or four would be lovely"), or when the
-  case's `count` is other than 3 (one book, two, five: a number the default would not give). A case `count` of 3, or
+  stars" does not, nor, as a known miss, "three or four would be lovely"; and only when it names one count: "I have
+  read one book by her; recommend three books" names two different counts and so none, the price being that such a
+  message falls back to two to four unless the case pins its count), or when the case's `count` is other than 3 (one book, two, five: a number the default would not give). A case `count` of 3, or
   none, with no number named passes two to four: the shipped cases write 3 on nearly every step whether or not the
   reader named one. Of the made-up readers' recommend steps, 17 are exact and 52 take two to four (of the 22 `ideas`
   cases: 6 and 23). The report sets the earlier rule's figure beside the current one for runs scored under it.
