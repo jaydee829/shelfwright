@@ -175,9 +175,11 @@ def recording_helper_calls(held: Callable[[], bool] = lambda: False) -> Iterator
 
     global _recorder
     helpers = importlib.import_module("agentic_librarian.agents.helpers")
-    original, emit = helpers._registered, search_log._emit
+    original, explicit, emit = helpers._registered, helpers.observe_explicit, search_log._emit
     noted = HelperCallRecorder()
     helpers._registered = lambda provider: noted.noting(original(provider))
+    # A run handed to `ask` itself (the Claude Explorer's, GH #190) is noted the same way.
+    helpers.observe_explicit = noted.noting
     search_log._emit = _noting_searches(emit)
     event.listen(Usage, "after_insert", _note_usage)
     _recorder = noted
@@ -185,7 +187,7 @@ def recording_helper_calls(held: Callable[[], bool] = lambda: False) -> Iterator
         yield noted
     finally:
         if not held():
-            helpers._registered, search_log._emit = original, emit
+            helpers._registered, helpers.observe_explicit, search_log._emit = original, explicit, emit
             event.remove(Usage, "after_insert", _note_usage)
             _recorder = None
 

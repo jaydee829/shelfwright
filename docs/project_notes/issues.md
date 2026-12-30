@@ -1513,6 +1513,16 @@ This file tracks work history and ticket references.
   the built client's credential, headers, address and transport, and forbids `copy()`/`with_options()` (they merge
   `ANTHROPIC_CUSTOM_HEADERS` anew). How a request is asked and read: key_facts.md.
 
+### 2026-12-30 - GH #190: one whole turn on Claude, offline (slice 3, step 4)
+- **Status**: In review (branch `feat/190-claude-turn`, stacked on `feat/190-claude-via-adk`); eval only, production unchanged.
+- **Description**: `agents/claude_chat.py`: `ClaudeChatBackend` (one async and one sync client per turn, closed however
+  the turn ends; the mesh on a model factory; the Claude Explorer as a function tool; usage rows `anthropic` with the
+  key source; `ChatBackendError` with `tools_ran`). Selected only by the eval's `CHAT_PROVIDER=claude` (ADR-139).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: Next: thinking kept out of the reply, the thinking token budget, prompt caching (step 5); usage columns
+  for cache counts and searches (step 6, a migration on the owner's word); Claude prices and an eval configuration
+  (slice 5); the paid smoke turn (slice 6, the owner's word).
+
 ### 2026-12-30 - GH #190: the ADK route's pinned async Claude client (slice 3, first part)
 - **Status**: In review (branch `feat/190-claude-via-adk`); nothing builds the client, production unchanged.
 - **Description**: `agents/claude_client.py`: `make_async_client` (pinned like the helper's client, no copy, one guarded

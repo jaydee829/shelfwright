@@ -42,4 +42,7 @@ AMBIENT_SETTINGS: tuple[str, ...] = (
     "CHAT_CYCLE_CRITIC",
     "CRITIC_IDEAS_MODEL",
     "CHAT_FINDING_SCOUTS",
+    # The eval-only Claude route (GH #190, ADR-139): every agent on Claude, read by evals.runner alone.
+    "CHAT_PROVIDER",
+    "CLAUDE_EXPLORER_MODEL",
 )
