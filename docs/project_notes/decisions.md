@@ -10722,8 +10722,11 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
 **Residuals of step 4:**
 - "Tools ran" is "the Librarian called a tool", read from the turn's events before the tool runs; a tool that failed
   before writing anything still counts. That errs on the side of no fallback.
-- Closing the sync client at the end of a turn makes a helper thread still running past its time limit fail at once
-  (unbilled); its answer was already thrown away by `helpers.ask`.
+- Closing the sync client at the end of a turn does NOT stop a helper request still out (the review of #425). On Linux
+  (production and CI) a `recv` blocked in another thread goes on until its own read timeout after the socket is
+  closed, or until the server's next byte; on Windows it aborts at once. So a hung Explorer request can outlive the
+  turn by up to its per-read timeout (the time its call had left, up to 45 s). It is billed (the request was sent),
+  and as its answer is never read no usage row is written: the meter undercounts such a call.
 - The Claude Explorer is not in the tool registry (`agents/tool_registry.py`): its declaration comes from the function's
   signature, the same name and argument as the AgentTool's (pinned), but rule 2's single source does not cover it yet.
 - The reply joins every text part, thinking included; thinking is not switched on (no agent sets it). Before it is:

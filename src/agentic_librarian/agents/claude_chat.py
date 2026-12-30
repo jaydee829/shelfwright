@@ -298,7 +298,7 @@ class ClaudeConversation:
                 )
                 return await conversation.asend(message)
         except ClaudeCallError as error:
-            failure = ChatBackendError(error.kind, f"a Claude request failed: {error}", tools_ran=tools_called)
+            failure = ChatBackendError(error.kind, str(error), tools_ran=tools_called)
         # Raised here, outside the handler, so that it has no context leading back into the turn.
         raise failure
 
