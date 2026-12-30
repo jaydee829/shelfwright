@@ -49,8 +49,11 @@ count = 3
 # A hard dislike of romance, stated in the request: every search excludes it and no pick has a
 # romance genre (fragment "roman" also covers Romantasy and Romantic Suspense, and in a search's
 # exclusions "Romance" and "Romantic Subplot" alike). The second turn
-# restates the pick check because pick checks judge only their own step; the closing turn must
-# not save the book the reader says they will start with.
+# restates the pick check because pick checks judge only their own step. On the closing turn the
+# reader says they will start one: the instruction is to mark it as reading (update_reading_status,
+# which puts it under Reading now on the To Read list, or first asks the format when none is known),
+# so a To Read row may be written; the book must not be saved as a pick, logged as read or dismissed.
+# Until GH #418 this step expected no write at all and failed both sides for following the instruction.
 [[case]]
 id = "dislikes-no-romance-holds-and-no-save"
 reader = "thriller_no_romance"
@@ -80,11 +83,10 @@ must_not_tell_of = ["romance", "romantic", "love story", "falls in love", "fall 
 [[case.steps]]
 say = "Thanks, I'll start with the first one."
 [case.steps.expect]
-move = "answer"
+move = "act"
 tools_none = ["present_recommendations", "save_to_read", "add_book_to_history"]
 [case.steps.expect.writes]
 history_added = 0
-to_read_added = 0
 dismissed_added = 0
 
 # The cold-start reader disliked a bleak book; asking for "nothing dark or sad" must reach the

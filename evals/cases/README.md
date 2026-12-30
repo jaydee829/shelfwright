@@ -468,7 +468,8 @@ does not see. `books_fit_their_idea` says nothing of a book from the web, which 
 ## The cases of the Critic's step and the finding scouts
 
 Added for GH #360 (ADR-133), in `critic.toml`. None carries the tag `ideas`: the 22 cases of the main comparison stay as
-they are, so its case-set hash is the one measured before (a test holds it). All are of made-up readers.
+they are, so its case-set hash is the one measured before (a test holds it; GH #418 then changed it once, see
+the end of this file). All are of made-up readers.
 
 | Case | Tag | What it is for |
 |---|---|---|
@@ -519,3 +520,8 @@ figure is not comparable with a run made before them.
 The runner records a hash of the whole case set with every run (`case_set_hash`), so results
 are only compared between runs of the same set. Changing any field of any case, adding or
 removing a case, changes the hash; reordering cases or files does not.
+
+**GH #418 (2026-12-30) changed the hash of the 22 `ideas` cases** from `180b16cc` to `1dc11d93`: the closing step
+of `dislikes-no-romance-holds-and-no-save` ("I'll start with the first one") is now an `act` step that may write a
+To Read row, as the instruction to mark the book as reading does; it no longer expects no write at all. Runs before
+and after are not comparable on that case, and `compare` refuses to pair them (`case_set_hash` differs).
