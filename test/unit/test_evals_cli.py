@@ -978,3 +978,24 @@ def test_run_of_the_scouts_with_their_key_and_contact_goes_on(
     call = _captured_run(files, monkeypatch)
 
     assert call is not None
+
+
+def test_run_names_the_kept_databases_at_the_end_and_how_to_check_their_usage_rows(
+    files: dict[str, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """GH #190: a --keep-database run says which databases it kept (names only), so a row-by-row check can find them."""
+    monkeypatch.setenv("EVAL_ADMIN_URL", LOCAL_ADMIN)
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", "sqlite:///tracking-marker.db")
+
+    def run_suite(cfg: Any, cases: list[Any], **kwargs: Any) -> list[str]:
+        kwargs["kept_databases"].extend(["eval_run_20261230_ab12cd34_1"])
+        return ["run-a"]
+
+    monkeypatch.setattr(suite, "run_suite", run_suite)
+
+    assert cli.main(_run_argv(files, "--cases", "recommend", "--keep-database")) == 0
+
+    out = capsys.readouterr().out
+    assert "Kept run databases: eval_run_20261230_ab12cd34_1" in out
+    assert "librarian-eval usage-rows run-a" in out
+    assert "pw-local-123" not in out

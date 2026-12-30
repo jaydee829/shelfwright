@@ -44,7 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 from urllib.parse import urlparse
 
-from agentic_librarian.evals import review
+from agentic_librarian.evals import money, review
 from agentic_librarian.evals.cases import Case, case_set_hash, load_cases, read_case_file
 from agentic_librarian.evals.cli_db import (
     RefusedError,
@@ -189,15 +189,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     cap = min(config.max_usd, COMPARISON_CAP_USD)
     steps = _message_steps(cases)
     print(f"Plan: {len(cases)} cases, {steps} message steps per repeat, {config.repeats} repeats.")
-    print(f"Estimate: ${estimate:.2f} (this run's cap ${cap:.2f}; ${cap - estimate:.2f} left under it).")
     print(
-        f"Spent this month: ${spent:.2f} of ${MONTH_CAP_USD:.2f}; ${MONTH_CAP_USD - spent - estimate:.2f} left"
+        f"Estimate: {money.usd(estimate)} (this run's cap {money.usd(cap)}; {money.usd(cap - estimate)} left under it)."
+    )
+    print(
+        f"Spent this month: {money.usd(spent)} of {money.usd(MONTH_CAP_USD)}; {money.usd(MONTH_CAP_USD - spent - estimate)} left"
         " after this estimate."
     )
     pending = ledger.pending(today)
     if pending:
         print(
-            f"Of that, ${sum(float(e['usd']) for e in pending):.2f} is {len(pending)} pending entr"
+            f"Of that, {money.usd(sum(float(e['usd']) for e in pending))} is {len(pending)} pending entr"
             f"{'y' if len(pending) == 1 else 'ies'} from today at the estimate: a run under way, or one that"
             " was killed before it was charged."
         )
@@ -217,6 +219,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     in_flight = suite.InFlight()
     experiments: dict[str, str] = {}
+    kept: list[str] = []
     with run_logging(args.experiment, held=in_flight) as log:
         print(f"Log file: {log.path}", file=log.terminal, flush=True)
         run_ids = suite.run_suite(
@@ -235,8 +238,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             comparison=args.comparison,
             role=role,
             experiment_ids=experiments,
+            kept_databases=kept,
         )
     print(f"MLflow runs: {' '.join(run_ids)}")
+    if kept:
+        # Names only: the row-by-row usage check reads them (GH #190).
+        print(f"Kept run databases: {' '.join(kept)}")
+        print(f"Check their usage rows: librarian-eval usage-rows {' '.join(run_ids)}")
     for run_id in run_ids:
         link = review.run_link(tracking_uri, experiments[run_id], run_id) if run_id in experiments else None
         if link is not None:
@@ -338,6 +346,40 @@ def run_logging(experiment: str, held: Callable[[], bool] = lambda: False) -> It
             app.setLevel(saved[3])
             app.propagate = saved[4]
             log_stream.close()
+
+
+def cmd_usage_rows(args: argparse.Namespace) -> int:
+    """Hold each traced model call of the runs against the usage rows of each run's kept database (GH #190).
+
+    Reads only: the tracking store, and each run's own kept database (its ``kept_database`` parameter, which must
+    name an ``eval_run_...`` database) in sessions that are read-only at the server. Prints one table per run and
+    exits 1 when any run shows a difference. Calls no model.
+    """
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    import mlflow
+    from mlflow.exceptions import MlflowException
+
+    from agentic_librarian.evals import report, usage_rows
+
+    mlflow.set_tracking_uri(tracking_uri)
+    admin = admin_url()
+    differences = 0
+    for run_id in args.run_ids:
+        try:
+            repeat = report.read_repeat(run_id, None)
+        except MlflowException:
+            raise RefusedError(
+                f"MLflow could not read run {run_id!r}: check the run id and MLFLOW_TRACKING_URI"
+            ) from None
+        database = usage_rows.kept_database(repeat.params)
+        calls, assumed = usage_rows.traced_calls(result.record for result in repeat.cases)
+        with usage_rows.kept_session(admin, database) as session:
+            rows = usage_rows.read_rows(session)
+        check = usage_rows.compare(calls, rows)
+        differences += check.differences
+        print(*usage_rows.markdown(run_id, database, check, assumed=assumed), sep="\n")
+        print()
+    return 1 if differences else 0
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -965,6 +1007,15 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_argument(
         "--rubrics-dir", type=Path, default=RUBRICS_DIR, help="the rubric files that decide which judge verdicts count"
     )
+
+    sub = add(
+        commands,
+        "usage-rows",
+        cmd_usage_rows,
+        "hold each traced model call against the usage rows of the run's kept database (--keep-database; read-only,"
+        " no model call)",
+    )
+    sub.add_argument("run_ids", nargs="+", metavar="run_id")
 
     sub = add(commands, "compare", cmd_compare, "compare a base and a candidate set of runs, case by case")
     sides = sub.add_mutually_exclusive_group(required=True)
