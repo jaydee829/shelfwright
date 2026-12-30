@@ -12,6 +12,16 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - A "rename" of a genre-named trope by UPDATE would have relabelled its genre links (#377, prevented)
+- **Issue**: Three genre rows hold one real trope ("Dystopian": an oppressive society). Renaming the row in place
+  would carry its unjustified links (the book's genre word stored again) onto the specific name, and free the genre
+  word to come back as a new trope through a scout or the fallback writer.
+- **Root Cause**: a trope row mixes two kinds of link; only the justified ones are the real trope (structural:
+  justification non-empty after trim; the row's name never decides).
+- **Solution**: a move instead (`trope_cleanup plan --moves`): justified links added to the target, the source then
+  removed through the owner's removal, so the word stays refused and every link stays stored for the undo.
+- **Prevention**: any "rename" of a vocabulary row with mixed links is a move of the links that carry evidence.
+
 ### 2026-12-30 - The eval judged a new book whose only genre was "Fiction" as the wrong kind, and gave reply time as a mean only (#347)
 - **Issue**: In the look of 29 Dec (run `c1d6d6b6`, made-up readers) two plain mysteries new to the catalog, "The Final Problem" and "The Dark", failed `wanted_kind_in_picks` for the mystery request: Google Books had given each the one category "Fiction". The same run's reply times were read as a mean, which one 9-second silent stall after a model call and the first turn's cold start (about 2 s per new database connection on this host: `localhost` tried over IPv6 first and refused) moved.
 - **Root Cause**: `scorers.of_wanted_kind` read an empty genre list as "cannot tell" but any non-empty one as evidence, so a shelf label that names no kind counted as a genre. It biased a comparison against books from outside the catalog, the very thing the project wants. On time: the report had only `seconds_per_step` (a mean), no span covers the time after a tool or after the last model call, and the eval's database host defaulted to the app's `localhost`.
