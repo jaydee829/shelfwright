@@ -19,11 +19,17 @@ import pytest
 
 from agentic_librarian.core.user_context import as_user
 from agentic_librarian.mcp import server
-from test.unit.search_harness import READER, LinkedCatalog, SearchHarness, Statement, install, work_id
+from test.unit.search_harness import READER, LinkedCatalog, SearchHarness, Statement, install, pin_today, work_id
 
-TODAY = date.today()
+TODAY = date(2026, 12, 28)
 YESTERDAY = TODAY - timedelta(days=1)
 LONG_AGO = TODAY - timedelta(days=4000)
+
+
+@pytest.fixture(autouse=True)
+def _today(monkeypatch: pytest.MonkeyPatch) -> None:
+    pin_today(monkeypatch, TODAY)
+
 
 BOTH_STYLES = ["Dry", "Fast-Paced"]
 
