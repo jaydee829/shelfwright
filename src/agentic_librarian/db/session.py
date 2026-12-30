@@ -1,6 +1,9 @@
 import os
 import sys
+import threading
+from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from getpass import getpass
 
 from dotenv import load_dotenv
@@ -9,6 +12,38 @@ from sqlalchemy.orm import Session, sessionmaker
 
 # Load environment variables from .env file
 load_dotenv()
+
+# A share of the pool that the code running in this context holds while it has a session open (`ideas.finds`, GH
+# #414), and whether this context holds it already: a session opened inside another takes no second share.
+_pool_share: ContextVar[threading.Semaphore | None] = ContextVar("pool_share", default=None)
+_holds_share: ContextVar[bool] = ContextVar("holds_share", default=False)
+
+
+@contextmanager
+def sessions_within(share: threading.Semaphore) -> Iterator[None]:
+    """Let every session opened in this context (and in threads it starts) hold a place of ``share`` while open."""
+    token = _pool_share.set(share)
+    try:
+        yield
+    finally:
+        _pool_share.reset(token)
+
+
+@contextmanager
+def pool_share_held() -> Iterator[None]:
+    """Hold this context's share of the pool, if it has one, for the time of a session. Blocks while the share is
+    taken: every session it is held for is short, and none is open while a source or a model is asked."""
+    share = _pool_share.get()
+    if share is None or _holds_share.get():
+        yield
+        return
+    share.acquire()
+    token = _holds_share.set(True)
+    try:
+        yield
+    finally:
+        _holds_share.reset(token)
+        share.release()
 
 
 def resolve_database_url(db_url: str | None = None) -> str:
@@ -89,12 +124,13 @@ class DatabaseManager:
     def get_session(self) -> Session:
         """Context manager for database sessions."""
         self._initialize()
-        session = self._SessionFactory()
-        try:
-            yield session
-            session.commit()
-        except Exception:
-            session.rollback()
-            raise
-        finally:
-            session.close()
+        with pool_share_held():
+            session = self._SessionFactory()
+            try:
+                yield session
+                session.commit()
+            except Exception:
+                session.rollback()
+                raise
+            finally:
+                session.close()

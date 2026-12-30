@@ -137,3 +137,24 @@ def test_every_find_is_told_with_its_pages_whichever_idea_has_it_too() -> None:
         told = [*books, *reserve]
         assert finds == {pick.book.work_id for pick in told if pick.find is not None}, (close, stretch, webs)
         assert len({pick.book.work_id for pick in told}) == len(told)
+
+
+@pytest.mark.parametrize(
+    ("number", "expected"),
+    [
+        (CLOSE, ["ours 0.0", "web 0", "ours 0.1", "second 0"]),
+        (STRETCH, ["web 2", "ours 2.0", "ours 2.1", "second 2"]),
+    ],
+)
+def test_a_second_find_comes_behind_every_other_book_of_its_idea(number, expected) -> None:
+    """Without a Critic (GH #414). Only an idea that our catalog does not meet keeps a second, so with books of ours this
+    is the rule's edge: the second never stands before a book of ours nor the first find."""
+    ideas = _ideas((0, 0, 0), web=(False, False, False))
+    one = replace(
+        _ideas((2, 2, 2))[number], more_web=(Kept(_book(f"second {number}"), web_book(f"second {number}"), True),)
+    )
+    ideas[number] = one
+
+    books, reserve = _titles(ideas, 10)
+
+    assert books == expected and reserve == []

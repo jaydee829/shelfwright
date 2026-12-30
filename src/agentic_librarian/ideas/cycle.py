@@ -8,7 +8,8 @@ says what the reader means; everything after that is fixed:
    itself something they refuse is dropped.
 2. **Side by side:** the catalog is searched for all three (`search`), and the web is asked for each of them
    (`web`), always: the owner's decision of 2026-12-28.
-3. **What the web named is looked up** as soon as its idea's answer is there (`finds`), until one book may be offered.
+3. **What the web named is looked up** as soon as its idea's answer is there (`finds`), until one book may be offered,
+   or two for an idea that the catalog does not meet (GH #414).
    With ``CHAT_FINDING_SCOUTS`` on, Hardcover and Open Library are asked for each idea beside the web (`scouts`, GH #360,
    ADR-131), and what the three name is looked up as one list.
 4. **The Critic** (`critic`), with `CHAT_CYCLE_CRITIC` on: every book that may be offered is held against what the
@@ -64,7 +65,7 @@ from agentic_librarian.ideas import names as catalog_names
 from agentic_librarian.ideas.analyst import IdeasRequest, think_up_ideas
 from agentic_librarian.ideas.answer import Brainstorm, Idea, goes_far_enough, without_ideas
 from agentic_librarian.ideas.critic import CriticRequest
-from agentic_librarian.ideas.finds import LookedUp, Reader, look_up_the_first
+from agentic_librarian.ideas.finds import LookedUp, Reader, Seeking, look_up_finds
 from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
 from agentic_librarian.ideas.phrases import (
     Dictionary,
@@ -344,13 +345,17 @@ class _Search:
                 lambda: _timed(lambda: ask_hardcover_new_releases(self.today), role="scouts"), "hardcover"
             )
         catalog = self._start(lambda: self._search_catalog(brainstorm, names), "catalog")
-        reader = Reader(self.user_id, self.today, brainstorm, names, self.state, self.record.call)
+        for_the_catalog = TimeLeft(LIMITS.catalog, within=self.whole)
+        seeking = Seeking.all_of(len(brainstorm.ideas))
+        reader = Reader(
+            self.user_id, self.today, brainstorm, names, self.state, seeking=seeking, search=self.record.call
+        )
         on_the_web = [_OnTheWeb() for _ in brainstorm.ideas]
+        ours = _Ours(catalog, for_the_catalog)
         asked = [
-            self._start(lambda n=n, one=one: self._ask_the_web(n, one, reader), "web")
+            self._start(lambda n=n, one=one: self._ask_the_web(n, one, reader, ours), "web")
             for n, one in enumerate(on_the_web)
         ]
-        for_the_catalog = TimeLeft(LIMITS.catalog, within=self.whole)
         # Each of them keeps to its own two limits. This one is for a thread that is stuck between them.
         TimeLeft(LIMITS.web + LIMITS.look_up, within=self.whole).wait(*asked)
         for_the_catalog.wait(catalog)
@@ -524,9 +529,15 @@ class _Search:
         self.record.seconds["catalog"] = round(time.monotonic() - started, 2)
         return found
 
-    def _ask_the_web(self, number: int, one: _OnTheWeb, reader: Reader) -> None:
+    def _ask_the_web(self, number: int, one: _OnTheWeb, reader: Reader, ours: _Ours) -> None:
         """One idea on the web, and with the finding scouts at the book sources beside it; then its finds in the
         catalog."""
+        try:
+            self._ask_the_web_for(number, one, reader, ours)
+        finally:
+            reader.seeking.settled(number)  # also when nothing was looked up: no other idea waits for it
+
+    def _ask_the_web_for(self, number: int, one: _OnTheWeb, reader: Reader, ours: _Ours) -> None:
         brainstorm = reader.brainstorm
         idea = brainstorm.ideas[number]
         started = time.monotonic()
@@ -567,7 +578,17 @@ class _Search:
         time_left = TimeLeft(LIMITS.look_up, within=self.whole)
         most = None if scouting is None else MAX_LOOK_UPS
         looking = background.start(
-            lambda: look_up_the_first(finds, idea, reader, time_left, one.looked_up, most=most), "find-books-look-up"
+            lambda: look_up_finds(
+                finds,
+                idea,
+                reader,
+                time_left,
+                one.looked_up,
+                number=number,
+                most=most,
+                second=lambda: ours.do_not_meet(number, TimeLeft(0.1, within=time_left)),
+            ),
+            "find-books-look-up",
         )
         if not time_left.wait(looking):
             one.problem = "late"
@@ -653,7 +674,7 @@ class _Search:
             problem = self._web_problem(number, one, came, thread)
             result = ours.ideas[number - 1] if ours else None
             kept = came.kept
-            ideas.append(ForIdea(number, idea, result, kept))
+            ideas.append(ForIdea(number, idea, result, kept, tuple(came.also)))
             looked_up.append(came)
             self.record.ideas[number - 1] |= {
                 "good": result.good_count if result else None,
@@ -666,6 +687,7 @@ class _Search:
                 "look_ups": came.each,
                 "dropped": dict(came.dropped),
                 "kept": None if kept is None else "new" if kept.new else "known",
+                "also_kept": ["new" if also.new else "known" for also in came.also],
             }
             if self.with_scouts:
                 self.record.ideas[number - 1] |= self._scouted(number, one, came)
@@ -695,6 +717,7 @@ class _Search:
             "named_by_two": one.named_by_two,
             "not_looked_up": came.not_looked_up,
             "kept_from": list(kept.sources) if isinstance(kept, ScoutBook) else None,
+            "also_kept_from": [list(also.find.sources) for also in came.also if isinstance(also.find, ScoutBook)],
         }
 
     def _tell_what_the_scouts_missed(self, ideas: Sequence[Mapping[str, Mapping[str, Any]]]) -> None:
@@ -732,11 +755,13 @@ class _Search:
             stage, problem = one.stage, "failed"
         elif one.problem:
             stage, problem = one.stage, one.problem
-        elif came.kept is None and (came.dropped["late"] or came.dropped["failed"]):
+        elif came.dropped["late"] or (came.kept is None and came.dropped["failed"]):
             stage, problem = one.stage, "late" if came.dropped["late"] else "failed"
         else:
             return None
         self.record.missed(f"{stage}_{number}", late=problem == "late")
+        if came.kept is not None:
+            return f"{stage} {problem}"  # only a second find was left out: the idea has its book, nothing to tell
         how = "in time" if problem == "late" else "this time"
         named = "the books found outside our catalog" if self.with_scouts else "the web named books that"
         self.missing.append(
@@ -1073,13 +1098,33 @@ def _tags_tell(entry: ToCheck, names: CatalogNames) -> bool:
     return all(one.names_say == "all" for one in read_request([wish], [], names.dictionary).to_check)
 
 
+@dataclass(frozen=True)
+class _Ours:
+    """The catalog's search, which the ideas' look-ups may ask about, and how long it is waited for."""
+
+    answer: Future[CatalogAnswer]
+    time_left: TimeLeft
+
+    def do_not_meet(self, number: int, wait: TimeLeft) -> bool | None:
+        """Whether the catalog's search found no good match for an idea, so that it may keep a second find (GH #414).
+
+        It waits for the catalog's answer no longer than ``wait``: None when it is not there yet, so that the asking lane
+        can give up meanwhile (`finds._OneIdea.second_lane`). Not there when the search stops waiting for it: one find,
+        as before. Failed: no book of ours is offered, and the idea has only what the web named.
+        """
+        if not TimeLeft(self.time_left.seconds(), within=wait).wait(self.answer):
+            return False if self.time_left.is_up() else None
+        return self.answer.exception() is not None or not self.answer.result().ideas[number].good
+
+
 def _scouts_in_all(ideas: Sequence[Mapping[str, Mapping[str, Any]]], looked_up: Sequence[LookedUp]) -> dict[str, Any]:
     """What each source that finds books did in the whole search (`Record.scouts`)."""
     kept = Counter(
         source
         for came in looked_up
-        if came.kept and isinstance(came.kept.find, ScoutBook)
-        for source in came.kept.find.sources
+        for one in ((came.kept, *came.also) if came.kept else ())
+        if isinstance(one.find, ScoutBook)
+        for source in one.find.sources
     )
     summary = {}
     for source in (WEB, HARDCOVER, OPEN_LIBRARY):
