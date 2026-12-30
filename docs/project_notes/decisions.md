@@ -10440,3 +10440,86 @@ Numbering: ADR-134 is held by PR #385 when written.
 - Executed locally: the unit tests of the touched files, one file at a time, and the plan on the local copy
   `eval_base_20261229` (46 tropes, the measured 46). CI only: the `db_integration` round trip and drift tests, and the
   mends' integration tests. No apply was run anywhere but in the test database.
+
+### ADR-136: A book can carry alternative titles that only the owner adds, through a reviewed list; the catalog lookup compares each exactly like the stored title, by its one rule (GH #373 slice 1, 2026-12-30)
+
+**Context:**
+- "Mistborn" is also published as *The Final Empire* and *Mistborn: The Final Empire*. The lookup takes two titles for
+  one book only when they fold alike or differ by a series label or ": A Novel" (GH #285); it cuts no subtitle. So a
+  request for *The Final Empire* would store a second work, and a reader who read "Mistborn" is told it is unread.
+- The sources' lists of other titles were tried as evidence twice and taken out twice (PR #306, ADR-120): they hold
+  translations, box sets, the series, other volumes and other books (*Failing Test* under *Ender's Shadow*).
+- The owner approved the design on 2026-12-30 ("all six as recommended"; issue #373).
+
+**Decision:**
+- **Who may add one: only the owner.** Through a reviewed list now; through a works merge he promoted and a rename he
+  ordered later (slice 3). No source's list is evidence, and none becomes evidence by agreeing with another.
+- **The shown title stays the stored title.** An alternative title is never shown to a reader.
+- **One rule everywhere.** An alternative title is compared exactly like the stored title, under the lookup's existing
+  rule (fold, series label, ": A Novel"): never a rule of its own, never a cut subtitle. The volume check holds for it.
+  A match by the stored title ranks before one by an alternative title. `other_works_titled` counts it as a title, and
+  so do the rename tool's refusals (`_SameTitle`) for every operation. Later readers of titles (slices 2 and 3) use the
+  same rule, not a second one.
+- **Storage:** a new table `work_alternative_titles` (migration `b4c5d6e7f8a9`): the title as written, its fold
+  (`title_key`), the source (`owner_list`; `works_merge` and `rename` are reserved), the reason, the report's SHA-256 and
+  location, when. Primary key (work_id, title_key): one row per folded title per work. No column on `works`, no
+  relationship from `Work`, no ON DELETE (rule 11 and ADR-082, as `work_series`).
+- **Before the migration nothing changes**: every reader asks `alternative_titles.readable` (once a session) and names
+  its columns. The rename tool's title operations run on that schema as before; only "also" lines need the table.
+- **The tool is the rename tool** (`etl/retitle.py`, ADR-129): an `also <work_id> <title>  # why` line in the same file,
+  the same dry run, table, SHA-256 pin, re-plan under locks with refusal on any difference, and an undo that removes
+  exactly the rows of its report. Refused, each with its reason: another work of a credited contributor answers to the
+  title (stored or alternative, or would by the plan); the title is a colon- or dash-separated part of such a work's
+  title, or that work's whole title is a part of it (`part_of_another_title`: the lookup cuts no subtitle, so "The Well
+  of Ascension" beside a stored "Mistborn: The Well of Ascension" would otherwise send volume 2's requests to volume
+  1; the book's own parts stay allowed); a set, box, part or adaptation word (`record_guard.is_derivative`, a part
+  pattern, and a tool-side list: trilogy, duology, quartet, complete, collection, collected, omnibus, anthology, saga,
+  box set; kept out of the shared check because the lookup's kind-label rule and the scouts read it); a series label;
+  other digits; a volume in words or roman numerals ("Volume One", "Mistborn II") that the stored title does not say,
+  unless the book's links put it at that place, or nothing stored says its place, no other work of the contributor is
+  linked there and it is written as a place in a series ("Book One of Mistborn"): then planned with a flag; letters of
+  another script; the lookup finds the book under it already; the name of a series the book is a later volume of. A
+  title that is only another book by structure no rule sees (a translation in Latin letters, "Mistborn: Secret
+  History" with that novella not in the catalog) is the owner's to catch. A work id that does not exist, the same title listed
+  twice for a work, and a work with both a title line and an also line refuse the whole file. The name of one of the
+  book's series is planned and flagged for the owner ("Mistborn" is both).
+- **The creation lock**: unchanged for requests. The apply takes `two_phase._creation_lock_keys` of every title with
+  every credited name, sorted, after its tool locks and before its table locks; so an apply and a creation under that
+  title wait for each other, and the creation's second check sees the new title. No deadlock pair: only the fast pass
+  takes creation locks besides it, and before any table lock; the deep pass, persist and the other operations take none.
+- **The log line**: a lookup whose first-ranked match (the one callers use) was made through an alternative title
+  writes one `alternative_title_match` line on stdout (`core/search_log.py`): the work id and the title asked, nothing
+  about the reader. The eval's `resolve_book` likewise ranks stored-title matches before alternative-title ones.
+- **The works merge** (until slice 3): its dry run and its apply refuse, before any write, when a work it would delete
+  holds an alternative title, naming the work and its titles (`dedup_backfill.refuse_if_losers_hold_alternative_titles`,
+  behind `alternative_titles.readable`, column-explicit).
+
+**Alternatives Considered:**
+- Trust or vote on the sources' lists -> PR #306 and ADR-120: every round of guards left a way to attach a request to
+  another book.
+- A column on `works` -> fails every pre-migration entity load of a work (the works merge).
+- Cut subtitles by rule ("Mistborn: The Final Empire" -> "Mistborn") -> "Mistborn" is not "Mistborn: Secret History".
+- A new tool -> a second gate to keep in step with the rename tool's.
+
+**Consequences:**
+- Nothing changes for a reader until the owner applies a list. Then *The Final Empire* finds "Mistborn" in chat,
+  imports, To Read, adding a book, history checks and the deep pass's write (all through `find_work_matches`).
+- **Residual, the main one:** books attached to a work through a wrong alternative title (reads, To Read entries,
+  cards) are not moved back by the undo or any tool. The `alternative_title_match` lines name the work and the title
+  asked, so those requests can be found and repaired by a separate reviewed operation.
+- Residuals: a works merge whose loser holds an alternative title is refused until slice 3 moves the titles; every
+  apply of the rename tool holds five catalog tables against writers while it plans, so the runbook applies with the
+  enrichment queue empty and no import running; a series label naming a series the book is not linked to ("(Mistborn, #2)" against a link to
+  "Mistborn Era 1") is not checked, as for stored titles; two requests at once under two titles of a book the catalog
+  does not hold yet still make two works (the "same series volume" list shows the pair); `title_key` is the fold of
+  the day: a later change to `fold_title` leaves old keys as they were. They then keep the rule "one row a title" by the
+  old fold only (two spellings that the new fold makes one could both be held); nothing reads them to match (the lookup
+  folds `title` itself, and the undo finds its rows by work, title as written and the report's SHA-256); a
+  report lists every planned change of every kind, so a dry run for "also" lines shows pending label and space changes
+  too, and its apply makes them all as reviewed.
+- Not in this slice: the chat's "the reader named this book", the title-with-id check, the "because" match, the ideas
+  search's copies and the library search box (slice 2); the works merge moving titles, renames keeping the old title,
+  and the record guard given alternative titles (slice 3); "Title, or Another Title" by rule (slice 4); the proposal
+  list from the sources (slice 5).
+- Executed locally: the touched unit test files, one at a time, and mutations of the lookup, the tool and the
+  migration. CI only: the `db_integration` suites (`test_alternative_titles_db.py`, the migration chain).

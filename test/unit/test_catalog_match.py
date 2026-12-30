@@ -13,7 +13,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy.dialects import postgresql
 
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import alternative_titles, two_phase
 
 FIRST = UUID("00000000-0000-0000-0000-00000000000a")
 SECOND = UUID("00000000-0000-0000-0000-00000000000b")
@@ -444,6 +444,9 @@ class _Session:
 
     def __init__(self, authors=(), works=()):
         self._authors, self._works = authors, works
+        # A database without the table of alternative titles (GH #373): the lookup as before it; the table's
+        # rows are test_alternative_titles_lookup.py's.
+        self.info = {alternative_titles.READABLE: False}
         self.statements = []
         self.lock_keys = []
         self.writes = []

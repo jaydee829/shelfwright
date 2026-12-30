@@ -36,6 +36,9 @@ CATALOG_TABLES: frozenset[str] = frozenset(
         # and positions from Hardcover, Open Library and title labels; no reader column).
         "series",
         "work_series",
+        # GH #373: other titles a book is known under, added by the owner. Catalog data only (titles,
+        # a reason, the report they came from; no reader column). The eval's lookup reads them as prod's.
+        "work_alternative_titles",
     }
 )
 
