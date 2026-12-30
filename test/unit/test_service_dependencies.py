@@ -152,3 +152,35 @@ def test_adks_claude_model_class_imports():
     from google.adk.models.base_llm import BaseLlm
 
     assert issubclass(AnthropicLlm, BaseLlm)
+
+
+# The web service and the queue's endpoints, and the Claude helper's own modules, which load the SDK only when a call
+# is made (GH #190): `anthropic` is a production dependency, but nothing may import it at start-up.
+_NO_ANTHROPIC_PROBE = """
+import importlib, sys
+
+for module in sys.argv[1:]:
+    importlib.import_module(module)
+loaded = sorted(m for m in sys.modules if m == "anthropic" or m.startswith("anthropic."))
+assert not loaded, loaded[:5]
+"""
+
+
+def test_the_service_does_not_import_the_anthropic_client_at_start_up():
+    modules = [
+        "agentic_librarian.api.main",
+        "agentic_librarian.api.internal",
+        "agentic_librarian.api.imports",
+        "agentic_librarian.imports.worker",
+        "agentic_librarian.agents.claude_helper",
+        "agentic_librarian.agents.claude_explorer",
+    ]
+    result = subprocess.run(
+        [sys.executable, "-c", _NO_ANTHROPIC_PROBE, *modules],
+        cwd=REPO_ROOT,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(REPO_ROOT / "src"), os.environ.get("PYTHONPATH", "")])},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )
+    assert result.returncode == 0, result.stderr[-4000:]

@@ -1451,3 +1451,16 @@ This file tracks work history and ticket references.
     process-wide variable can redirect or add to a reader's request; keep clients out of logs and `vars()` dumps and
     scrub `exc.request.headers`; decide `open_telemetry=` explicitly; import `anthropic_llm` lazily (it is not imported
     at start-up today and must stay so).
+
+### 2026-12-29 - GH #190: a Claude helper for web search and structured answers (slice 4)
+- **Status**: In review (branch `feat/190-claude-helper`); nothing selects it, production unchanged.
+- **Description**: `agents/claude_helper.py` runs a `helpers.HelperRequest` on the Messages API (schema enforced,
+  adaptive thinking, optional web search, `pause_turn` continued in time, errors as `chat.backend` kinds, one retry);
+  `agents/claude_explorer.py` is the Explorer as a function tool; `ideas/web.ask_the_web` takes a `model`. Offline
+  tests through a real client on an `httpx2.MockTransport`.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: Corrects the slice 1 note above: `default_headers` does not keep `ANTHROPIC_CUSTOM_HEADERS` out (an
+  `Authorization` line in it replaces the key; `make_client` empties the merged headers), and the SDK logs request
+  bodies at DEBUG (filtered). For slice 3: a `_PROVIDERS` entry or a per-turn client, the models in the `MODELS` maps,
+  a meter that writes cache reads, cache writes, searches and the key source, and the eval's recording of helper calls
+  (it wraps `helpers._registered`, so a `run=` passed in is not recorded). How a request is asked and read: key_facts.md.
