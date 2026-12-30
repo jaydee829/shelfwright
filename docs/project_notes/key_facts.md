@@ -586,12 +586,12 @@ This file tracks important project configuration, constants, and environment det
   and role: the one asked for.
 - **Which names the merge stores** (GH #399, ADR-075 amendment): the Author asked for always;
   Hardcover's credits with their roles (no role = Author); a name from any other source
-  (judged as giving no roles: `SOURCES_WITH_ROLES` holds Hardcover alone) only when the
-  guard's `author_listed` matches it to the asked author and no source lists the asked
-  spelling, or Hardcover gives the person an author-like role ("author", "writer"), or the
-  other roleless source lists them and Hardcover does not call them translator, narrator,
-  editor, cover artist or foreword/introduction/afterword writer. A blank asked author: no
-  judging. The rest are dropped and counted, with the reason, in a
+  (judged as giving no roles: `SOURCES_WITH_ROLES` holds Hardcover alone) by, in order:
+  Hardcover's role first (author/coauthor/...writer vouches; foreword/introduction/afterword,
+  then translator/editor/narrator/cover artist veto; others neutral); then being the one
+  listed person the guard's `author_listed` matches to the asked author (or a part of a
+  joined asked credit), no shorter than it; then the other roleless source listing them too.
+  A blank asked author: no judging. The rest are dropped and counted, with the reason, in a
   `... left out of the credits ... (GH #399)` warning.
 - **Locks**: the apply holds `series` and `work_series` in SHARE ROW EXCLUSIVE for a few
   statements (bulk inserts, 500 rows each). The live write path's series writes wait at most
