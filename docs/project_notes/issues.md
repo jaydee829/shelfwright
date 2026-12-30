@@ -1473,3 +1473,12 @@ This file tracks work history and ticket references.
   6. Thinking: set `thinking_budget=-1` (adaptive) on the Claude agents; `max_tokens` is AnthropicLlm's 8192 unless set.
   For slice 4: the Explorer cannot run on Claude as it is (ADK raises at its first call and the turn fails); it needs
   the helper over the Messages API. The eval's `CHAT_EXPLORER_LIST` schema would be ignored by AnthropicLlm.
+
+### 2026-12-29 - GH #377: a tool takes tropes out of use as one reviewed list
+- **Status**: In review (branch `feat/377-trope-cleanup-tool`). Nothing is applied anywhere; the owner approves a list first.
+- **Description**: `plan` (the genre-and-mood rule or the owner's list), `apply` exactly the reviewed rows through the
+  owner's removal, `undo` through the owner's re-approval, each refusing on any drift (ADR-135). Three readers of a trope
+  mended on the way (bugs.md 2026-12-29).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/377
+- **Notes**: the local plan selects the same 46 tropes as the measurement. Next: production's plan, the owner's reading,
+  backup, apply; then lists for the 34 rarer words and the 29 joined slash tropes.
