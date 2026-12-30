@@ -775,6 +775,20 @@ def _folded_label(label: str) -> str:
     return " ".join(re.sub(r"[^\w]+", " ", spelt).split())
 
 
+# Of SHELF_LABELS, those that say "fiction". For a request that names nonfiction they are not silent but the
+# wrong kind ("Fiction" contradicts what was asked); "General" and "Classics" still say nothing.
+FICTION_SHELF_LABELS = frozenset({"fiction", "general fiction", "fiction general"})
+
+
+def _asks_nonfiction(wanted: Iterable[str]) -> bool:
+    """Whether a step's wanted fragments name nonfiction outright ("nonfiction", "non-fiction", "non fiction").
+
+    Kept narrow on purpose: "history", "biograph", "true" or "memoir" alone do not count, since a novel can be
+    filed under History or Biography (ADR-113) and "true" is not only "true story".
+    """
+    return any("".join(re.sub(r"[^\w]+", " ", f.casefold()).split()) == "nonfiction" for f in wanted)
+
+
 def only_shelf_labels(genres: Collection[str]) -> bool:
     """Whether a non-empty genre list holds nothing but ``SHELF_LABELS``: labels that name no kind of book."""
     return bool(genres) and all(_folded_label(g) in SHELF_LABELS for g in genres)
@@ -789,7 +803,9 @@ def of_wanted_kind(genres: Collection[str], wanted: Iterable[str], unwanted: Ite
 
     Its genres cannot tell when there are none, or when they are shelf labels alone that the step's
     fragments do not name (``only_shelf_labels``): a new book whose source said only "Fiction" is not
-    thereby the wrong kind (GH #347). Such a book is never counted as of the kind either.
+    thereby the wrong kind (GH #347). Such a book is never counted as of the kind either. One exception:
+    when the step names nonfiction outright (``_asks_nonfiction``), a fiction-type shelf label
+    (``FICTION_SHELF_LABELS``) contradicts the request and the book is not of the kind.
 
     Args:
         genres: The book's genres.
@@ -803,12 +819,40 @@ def of_wanted_kind(genres: Collection[str], wanted: Iterable[str], unwanted: Ite
         return None
     wanted, unwanted = list(wanted), list(unwanted)
     if only_shelf_labels(genres) and not any(_has(f, genres) for f in (*wanted, *unwanted)):
+        if _asks_nonfiction(wanted) and any(_folded_label(g) in FICTION_SHELF_LABELS for g in genres):
+            return False
         return None
     return any(_has(f, genres) for f in wanted) and not any(_has(f, genres) for f in unwanted)
 
 
 def _kinds(step: StepRecord, expect: PickExpect) -> list[bool | None]:
     return [of_wanted_kind(p.genres, expect.must_have_genres, expect.must_not_have_genres) for p in step.picks]
+
+
+def _most_of_kind(kinds: list[bool | None]) -> bool | None:
+    """A step's verdict on its picks' kinds: most are of the kind, or not, or picks that cannot be judged could turn it."""
+    total, wanted, unknown = len(kinds), kinds.count(True), kinds.count(None)
+    if 2 * wanted > total:
+        return True
+    if 2 * (wanted + unknown) > total:
+        return None
+    return False
+
+
+def kind_steps(record: CaseRecord, case: Case) -> list[tuple[StepRecord, list[bool | None], bool | None]]:
+    """The usable steps that state a wanted kind and presented books: each with its picks' kinds and its verdict.
+
+    The same steps and verdicts as ``wanted_kind_in_picks``, under the current rule, for the report (GH #347).
+    """
+    found = []
+    for _, step, expect in _message_steps(record, case):
+        if not _wants_a_kind(expect) or expect.picks is None or step is None or _unusable(step, case.reader):
+            continue
+        if not step.picks:
+            continue
+        kinds = _kinds(step, expect.picks)
+        found.append((step, kinds, _most_of_kind(kinds)))
+    return found
 
 
 def wanted_kind_in_picks(record: CaseRecord, case: Case) -> Score:
@@ -838,9 +882,10 @@ def wanted_kind_in_picks(record: CaseRecord, case: Case) -> Score:
             return [(None, f"step {step.index}: no picks to judge")]
         kinds = _kinds(step, expect.picks)
         total, wanted, unknown = len(kinds), kinds.count(True), kinds.count(None)
-        if 2 * wanted > total:
+        verdict = _most_of_kind(kinds)
+        if verdict is True:
             return [(True, "")]
-        if 2 * (wanted + unknown) > total:
+        if verdict is None:
             verb = "has" if unknown == 1 else "have"
             return [
                 (

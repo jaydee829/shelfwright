@@ -34,6 +34,7 @@ from agentic_librarian.evals import report, review
 from agentic_librarian.evals.config import SERIES_ORDER_SWITCH, Prices, load_prices, switched_on, text_sha256
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.labels import Agreement
+from agentic_librarian.evals.records import NOT_RUN
 from agentic_librarian.evals.report import RepeatResult, RunSummary, Tally
 from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, cost_and_speed
 from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX, RETIRED, JudgeContext
@@ -634,9 +635,14 @@ def _case_measures(repeats: Sequence[RepeatResult], prices: Prices) -> dict[str,
 
 
 def _median_seconds(repeats: Sequence[RepeatResult]) -> float | None:
-    """The median over the message steps ``seconds_per_step`` is the mean of."""
+    """The median over the message steps that ran: a step recorded as never run (a stopped run) is no reply (GH #347)."""
     records = [result.record for repeat in repeats for result in repeat.cases if result.record is not None]
-    seconds = [step.seconds for record in records for step in record.steps if step.kind == "message"]
+    seconds = [
+        step.seconds
+        for record in records
+        for step in record.steps
+        if step.kind == "message" and step.error_kind != NOT_RUN
+    ]
     return statistics.median(seconds) if seconds else None
 
 
@@ -1208,7 +1214,15 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
     for name in c.dropped_judges:
         lines.append(f"- left out: {name} (see the warnings under What each side ran)")
     for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
-        lines += report.wanted_kind_lines(summary.wanted_kind, label)
+        lines += report.wanted_kind_lines(summary.wanted_kind_rule, label)
+    unjudged = (c.base.wanted_kind.not_checkable, c.candidate.wanted_kind.not_checkable)
+    if unjudged[1] > unjudged[0]:
+        lines += [
+            "",
+            f"The candidate side has more picks that could not be judged ({unjudged[1]} against {unjudged[0]}): its"
+            " wanted-kind share and verdicts rest on fewer books, and a wrong-kind book with only a shelf label reads"
+            " as not checkable there. Read each side's share with those picks counted as not of the kind (above).",
+        ]
 
     lines += [
         "",

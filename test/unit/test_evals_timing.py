@@ -193,3 +193,33 @@ def test_a_tool_inside_the_previous_model_span_still_counts_as_waited_after() ->
     s = step(tools=(tool("find_books", 2.5, 10.0),), models=(model(1.0, 10.2), model(16.8, 18.0)))
     after_tool = [p for p in timing.pauses(s) if p.kind == timing.AFTER_TOOL]
     assert [(p.after, p.seconds) for p in after_tool] == [("find_books", pytest.approx(6.8))]
+
+
+def test_steps_that_never_ran_are_not_zero_second_replies() -> None:
+    # A run stopped at its cost cap records the rest of its steps as not run, 0.0 s, with no start.
+    from dataclasses import replace
+
+    from agentic_librarian.evals.records import NOT_RUN
+
+    not_run = replace(step(2, seconds=0.0, started=None), error="not run: the run was stopped", error_kind=NOT_RUN)
+    ran = record(step(1, seconds=20.0, started=0.0), not_run, case_id="a")
+    stopped = record(replace(not_run, index=1), case_id="b")
+    times = timing.reply_times([("run-1", [ran, stopped])])
+    assert (times.every.count, times.every.median, times.every.mean) == (1, 20.0, 20.0)
+    assert times.unplaced_steps == 0 and times.not_run_steps == 2
+    assert "2 steps that never ran" in "\n".join(timing.reply_time_lines(times))
+
+
+def test_a_pause_between_two_and_five_seconds_is_listed() -> None:
+    s = step(tools=(tool("find_books", 1.0, 4.0),), models=(model(0.0, 4.5), model(7.0, 8.0)))
+    times = timing.reply_times([("run-1", [record(s, case_id="short-wait")])])
+    assert [(p.pause.kind, round(p.pause.seconds, 1)) for p in times.long_pauses] == [(timing.AFTER_TOOL, 3.0)]
+    assert "`short-wait`, step 1: 3.0 s between the end of find_books" in "\n".join(timing.reply_time_lines(times))
+
+
+def test_a_model_call_with_no_tool_before_it_does_not_pick_up_an_earlier_tools_end() -> None:
+    # Call 1 asks for find_books (ends at 3 s); call 2 starts at 4 s (a 1 s pause). Call 3 starts at 20 s with no
+    # tool since call 2: it must not count 17 s since find_books.
+    s = step(tools=(tool("find_books", 1.0, 3.0),), models=(model(0.0, 3.5), model(4.0, 5.0), model(20.0, 21.0)))
+    after_tool = [(p.after, round(p.seconds, 1)) for p in timing.pauses(s) if p.kind == timing.AFTER_TOOL]
+    assert after_tool == [("find_books", 1.0)]

@@ -338,6 +338,10 @@ Every one of the six carries two checks on the picks:
     for each side, say how many picks of these steps could not be judged, so a set-up whose books
     nobody can judge does not read as good as one whose books are of the kind. The two mystery
     requests of `evals/cases/ideas.toml` use the same checks.
+  - A request that names nonfiction outright counts a book labelled only "Fiction" (or "General Fiction")
+    as the wrong kind. The line under the report's scorer table gives the wanted-kind figures under the
+    current rule, computed from the records, says when the stored scores of an older run differ, and lists
+    the picks that could not be judged.
 
 Three counts say whether the genres arrived. A comparison shows them as higher or lower, never
 better or worse. Which genres were named is in the rationale, for made-up readers only.

@@ -2151,3 +2151,33 @@ def test_the_look_of_30_december_two_fiction_only_mysteries_are_not_checkable_an
     assert "2 of 3 picks have no genre that names a kind" in verdict.rationale
     counts = scorers.wanted_kind_counts(r, c)
     assert (counts.wanted, counts.other, counts.shelf_labels_only) == (3, 0, 2)
+
+
+_WANTS_TRUE_STORY = ["history", "nonfiction", "biograph", "true", "maritime", "disaster", "survival"]
+_NOT_WAR = ["=war", "military"]
+
+# (genres, wanted, unwanted, verdict). A request that names nonfiction: "Fiction" contradicts it, so a book labelled
+# only with a fiction-type shelf label is the wrong kind; "General" and "Classics" still say nothing.
+_NONFICTION_TABLE = [
+    (("Fiction",), _WANTS_TRUE_STORY, _NOT_WAR, False),
+    (("General Fiction",), _WANTS_TRUE_STORY, _NOT_WAR, False),
+    (("Fiction, General",), _WANTS_TRUE_STORY, _NOT_WAR, False),
+    (("Fiction", "General"), _WANTS_TRUE_STORY, _NOT_WAR, False),
+    (("General",), _WANTS_TRUE_STORY, _NOT_WAR, None),
+    (("Classics",), _WANTS_TRUE_STORY, _NOT_WAR, None),
+    (("Nonfiction",), _WANTS_TRUE_STORY, _NOT_WAR, True),
+    (("Non-fiction",), ["non-fiction"], [], True),
+    (("Fiction",), ["non fiction"], [], False),
+    (("Fiction",), ["=nonfiction"], [], False),
+    # Not a nonfiction request: "history" or "biograph" alone can be met by a novel filed there (ADR-113).
+    (("Fiction",), ["history", "biograph"], [], None),
+    # The reverse: a fiction request and a book labelled only "Nonfiction" is judged as any genre, the wrong kind.
+    (("Nonfiction",), _WANTS_MYSTERY, [], False),
+]
+
+
+@pytest.mark.parametrize(("genres", "wanted", "unwanted", "verdict"), _NONFICTION_TABLE)
+def test_a_fiction_shelf_label_is_the_wrong_kind_for_a_request_that_names_nonfiction(
+    genres: tuple[str, ...], wanted: list[str], unwanted: list[str], verdict: bool | None
+) -> None:
+    assert scorers.of_wanted_kind(genres, wanted, unwanted) is verdict

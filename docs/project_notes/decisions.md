@@ -7775,6 +7775,20 @@ rows as shipped; a unit test holds the first two):
   to not checkable lets another step's pass decide the case: in the look of 30 Dec (run `2833d685`) the
   mystery case moved from fail to pass this way, its step 1 holding two "Fiction"-only murder mysteries.
   Whether a case should pass while one of its steps cannot be judged is the owner's call; a test pins it.
+  **Review of PR #403, same day:**
+  - A request that names nonfiction outright (a wanted fragment that is "nonfiction", "non-fiction" or
+    "non fiction") makes a fiction-type shelf label ("Fiction", "General Fiction", "Fiction, General") the
+    wrong kind, not "cannot tell"; "General" and "Classics" alone still cannot tell. Narrow on purpose:
+    "history", "biograph", "true" or "memoir" alone do not count, since a novel can be filed under History
+    or Biography. A fiction request and a book labelled only "Nonfiction" is judged as before: the wrong kind.
+  - A report re-reads the scores stored on the traces, so a run made before this rule keeps the earlier
+    rule's scores in its table. The line under the table now computes the wanted-kind figures under the
+    current rule from the records at report time (steps and cases passed of those judged, the share, and
+    the share with every unjudged pick counted as not of the kind) and, when the stored scores differ,
+    says the table shows the scores stored under an earlier rule and gives both. It lists the picks that
+    could not be judged (made-up readers by run, case, step and title, at most ten, the rest counted; the
+    real readers' counted only), in the report and for each side of `compare`, and `compare` says so when
+    the candidate has more of them than the base.
 
 ### ADR-114: When a search names genres, at least half of the list comes from them if there are enough such books; a list short of that gives its last places to the best of the other wanted books (2026-12-27)
 
@@ -10282,6 +10296,9 @@ show ("nothing dark or sad").
   (`agents/metering.py`, `asyncio.to_thread(record_llm_call)`) and any other plugin alike. To name the cause
   the app would need a span or a timed log line around `UsageMeteringPlugin.after_model_callback` and the
   usage write; that is app code and not changed here.
+  **Review of PR #403, same day:** steps recorded as never run (a run stopped at its cap) are no replies:
+  they are left out of the "Time per reply" rows, counted on a line of their own, and left out of
+  `compare`'s median time, the time mark's figure.
 
 ### ADR-134: Dagster is retired; the one-off CSV script runs the three steps itself, and the server keeps uvicorn's `standard` extra (2026-12-29)
 

@@ -24,7 +24,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
 from agentic_librarian.evals.constants import REAL_READERS
-from agentic_librarian.evals.records import CaseRecord, StepRecord
+from agentic_librarian.evals.records import NOT_RUN, CaseRecord, StepRecord
 
 PAUSE_SECONDS = 2.0
 # After-model work over this is counted on its own line: the app writes one usage row there.
@@ -155,6 +155,7 @@ class ReplyTimes:
         long_after_model: After-model work over ``PAUSE_SECONDS``, listed like the pauses.
         timed_steps: Message steps with a timed model call or agent run, so that their pauses could be measured.
         unplaced_steps: Message steps of split runs whose start is not known: in ``every`` only.
+        not_run_steps: Message steps recorded as never run (a stopped run): no reply, so in no row.
     """
 
     every: Stats | None
@@ -168,6 +169,7 @@ class ReplyTimes:
     long_after_model: tuple[LongPause, ...]
     timed_steps: int = 0
     unplaced_steps: int = 0
+    not_run_steps: int = 0
 
 
 def _first_turns(steps: Sequence[tuple[StepRecord, int | None]]) -> set[int] | None:
@@ -211,13 +213,16 @@ def reply_times(runs: Iterable[tuple[str, Sequence[CaseRecord]]]) -> ReplyTimes:
     long_pauses: list[LongPause] = []
     work: list[float] = []
     long_work: list[LongPause] = []
-    timed = unplaced = 0
+    timed = unplaced = never = 0
     for run_id, records in runs:
         steps: list[tuple[StepRecord, int | None]] = []
         for record in records:
             name = None if record.reader in REAL_READERS else record.case_id
             for step in record.steps:
                 if step.kind != "message":
+                    continue
+                if step.error_kind == NOT_RUN:
+                    never += 1
                     continue
                 steps.append((step, step_start_ns(step)))
                 timed += bool(step.agent_runs or any(m.ended_ns is not None for m in step.model_calls))
@@ -250,6 +255,7 @@ def reply_times(runs: Iterable[tuple[str, Sequence[CaseRecord]]]) -> ReplyTimes:
         long_after_model=tuple(long_work),
         timed_steps=timed,
         unplaced_steps=unplaced,
+        not_run_steps=never,
     )
 
 
@@ -307,6 +313,9 @@ def reply_time_lines(times: ReplyTimes) -> list[str]:
             f"\n{times.unsplit_runs} run(s) could not be split: no step says when it began (records stored before"
             " steps carried their start and with no timed span). Their turns are in the first row only."
         )
+    if times.not_run_steps:
+        plural = "" if times.not_run_steps == 1 else "s"
+        lines.append(f"\n{times.not_run_steps} step{plural} that never ran (a stopped run) left out of every row.")
     if times.unplaced_steps:
         plural = "" if times.unplaced_steps == 1 else "s"
         lines.append(

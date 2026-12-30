@@ -41,7 +41,15 @@ from agentic_librarian.evals.ideas_report import ideas_markdown
 from agentic_librarian.evals.labels import Agreement, agreement_by_name
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import applies_to_case
-from agentic_librarian.evals.scorers import SCORER_FUNCTIONS, KindCounts, cost_and_speed, wanted_kind_counts
+from agentic_librarian.evals.scorers import (
+    SCORER_FUNCTIONS,
+    KindCounts,
+    cost_and_speed,
+    kind_steps,
+    wanted_kind_counts,
+    wanted_kind_in_picks,
+    wanted_kind_share,
+)
 from agentic_librarian.evals.timing import ReplyTimes, reply_time_lines, reply_times
 from agentic_librarian.evals.verdicts import (
     FEEDBACK_PREFIX,
@@ -248,6 +256,8 @@ class RunSummary:
         behind_tools: Model calls that code made behind a tool: how many, and their dollars.
         wanted_kind: The picks of the steps that state a wanted kind, by what could be said of them
             (``scorers.wanted_kind_counts``), over every repeat: how many could not be judged.
+        wanted_kind_rule: The wanted-kind figures under the current rule, computed at report time, against the
+            stored scores (``WantedKindRule``).
         reply_times: Seconds per reply: mean, median, slowest, each run's first turn apart, and the
             pauses no span covers (``timing.reply_times``); None for summaries built without records.
     """
@@ -278,6 +288,7 @@ class RunSummary:
     searches: tuple[str, ...] = ()
     behind_tools: tuple[int, float] = (0, 0.0)
     wanted_kind: KindCounts = field(default_factory=KindCounts)
+    wanted_kind_rule: WantedKindRule = field(default_factory=lambda: WantedKindRule())
     reply_times: ReplyTimes | None = None
 
     @property
@@ -683,7 +694,8 @@ def summarise_repeats(
         judge_coverage=judge_coverage(r for repeat in cases for r in repeat),
         searches=tuple(ideas_markdown(records, {r.case.id: r.case for repeat in cases for r in repeat})),
         behind_tools=_behind_tools(records, prices),
-        wanted_kind=_wanted_kind([r for repeat in cases for r in repeat]),
+        wanted_kind=(rule := _wanted_kind_rule(repeats)).counts,
+        wanted_kind_rule=rule,
         reply_times=reply_times(
             (repeat.run_id, [r.record for r in repeat.cases if r.record is not None]) for repeat in repeats
         ),
@@ -948,45 +960,190 @@ def _parameter_rows(params: Sequence[Mapping[str, str]]) -> list[str]:
     return rows
 
 
-def _wanted_kind(results: Iterable[CaseResult]) -> KindCounts:
-    """``wanted_kind_counts`` added up over the cases that state a kind; a record the case cannot read is skipped,
-    as its scorers report it as a scorer error."""
-    total = KindCounts()
-    for result in results:
-        states = any(
-            s.expect is not None and s.expect.picks is not None and s.expect.picks.must_have_genres
-            for s in result.case.steps
-        )
-        if result.record is None or not states:
-            continue
-        try:
-            total += wanted_kind_counts(result.record, result.case)
-        except EvalInputError:
-            continue
-    return total
+# The wanted-kind scorers, whose stored values the report sets against the current rule.
+_KIND_VERDICT = "wanted_kind_in_picks"
+_KIND_SHARE = "wanted_kind_share"
+# How many picks that could not be judged are named under the wanted-kind line; the rest are counted.
+UNJUDGED_LISTED = 10
 
 
-def wanted_kind_lines(counts: KindCounts, side: str | None = None) -> list[str]:
-    """Under the scorer table: how many picks of the steps that state a wanted kind could not be judged.
+@dataclass(frozen=True)
+class UnjudgedPick:
+    """A pick of a wanted-kind step whose genres cannot tell its kind (case id None for a real reader's case)."""
 
-    ``wanted_kind_in_picks`` and ``wanted_kind_share`` leave such picks out, so a set-up whose books
-    nobody can judge would read as well as one whose books are of the kind; this line shows them.
-    Nothing when no step stated a kind. ``side`` names a comparison's side.
+    run_id: str
+    case_id: str | None
+    step: int
+    title: str
+    genres: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class WantedKindRule:
+    """The wanted-kind figures under the CURRENT rule, computed from the records at report time (GH #347).
+
+    The scorer table shows what was stored on the traces when the run was made; for a run made before the
+    shelf-label rule that is the earlier rule. ``stale`` says whether the stored scores differ from these.
+
+    Attributes:
+        counts: The picks, by what could be said of them.
+        steps_passed: Steps with most picks of the kind.
+        steps_judged: Steps with a verdict (pass or fail).
+        cases_passed: Cases ``wanted_kind_in_picks`` passes under the current rule.
+        cases_judged: Cases it passes or fails.
+        stored_cases_passed: Cases whose stored ``wanted_kind_in_picks`` passed.
+        stored_cases_judged: Cases with a stored pass or fail.
+        stored_share: The mean of the stored ``wanted_kind_share`` values; None without any.
+        stale: Some stored value differs from the current rule's.
+        unjudged: The picks that could not be judged.
     """
+
+    counts: KindCounts = field(default_factory=KindCounts)
+    steps_passed: int = 0
+    steps_judged: int = 0
+    cases_passed: int = 0
+    cases_judged: int = 0
+    stored_cases_passed: int = 0
+    stored_cases_judged: int = 0
+    stored_share: float | None = None
+    stale: bool = False
+    unjudged: tuple[UnjudgedPick, ...] = ()
+
+    @property
+    def share(self) -> float | None:
+        """Of the picks that could be judged, the share of the wanted kind."""
+        judged = self.counts.wanted + self.counts.other
+        return self.counts.wanted / judged if judged else None
+
+    @property
+    def pessimistic_share(self) -> float | None:
+        """The share when every pick that could not be judged counts as not of the kind."""
+        return self.counts.wanted / self.counts.picks if self.counts.picks else None
+
+
+def _states_a_kind(case: Case) -> bool:
+    return any(
+        s.expect is not None and s.expect.picks is not None and s.expect.picks.must_have_genres for s in case.steps
+    )
+
+
+def _wanted_kind_rule(repeats: Sequence[RepeatResult]) -> WantedKindRule:
+    """The current rule's wanted-kind figures over the cases that state a kind; a record the case cannot read is
+    skipped, as its scorers report it as a scorer error."""
+    counts = KindCounts()
+    steps_passed = steps_judged = cases_passed = cases_judged = 0
+    stored_passed = stored_judged = 0
+    stored_shares: list[float] = []
+    stale = False
+    unjudged: list[UnjudgedPick] = []
+    for repeat in repeats:
+        for result in repeat.cases:
+            if result.record is None or not _states_a_kind(result.case):
+                continue
+            try:
+                found = wanted_kind_counts(result.record, result.case)
+                steps = kind_steps(result.record, result.case)
+                verdict = wanted_kind_in_picks(result.record, result.case).value
+                share = wanted_kind_share(result.record, result.case).value
+            except EvalInputError:
+                continue
+            counts += found
+            steps_judged += sum(1 for _, _, v in steps if v is not None)
+            steps_passed += sum(1 for _, _, v in steps if v is True)
+            cases_judged += verdict is not None
+            cases_passed += verdict is True
+            name = None if result.case.reader in REAL_READERS else result.case.id
+            unjudged += [
+                UnjudgedPick(repeat.run_id, name, step.index, pick.title, tuple(pick.genres))
+                for step, kinds, _ in steps
+                for pick, kind in zip(step.picks, kinds, strict=True)
+                if kind is None
+            ]
+            for scorer, current in ((_KIND_VERDICT, verdict), (_KIND_SHARE, share)):
+                if scorer not in result.scores or scorer in result.errors:
+                    continue
+                stored = result.scores[scorer]
+                if scorer == _KIND_VERDICT and isinstance(stored, bool):
+                    stored_judged += 1
+                    stored_passed += stored
+                if scorer == _KIND_SHARE and isinstance(stored, (int, float)) and not isinstance(stored, bool):
+                    stored_shares.append(float(stored))
+                same = (
+                    stored is current
+                    if not isinstance(stored, float) or current is None
+                    else abs(stored - float(current)) < 1e-9
+                )
+                stale = stale or not same
+    return WantedKindRule(
+        counts=counts,
+        steps_passed=steps_passed,
+        steps_judged=steps_judged,
+        cases_passed=cases_passed,
+        cases_judged=cases_judged,
+        stored_cases_passed=stored_passed,
+        stored_cases_judged=stored_judged,
+        stored_share=sum(stored_shares) / len(stored_shares) if stored_shares else None,
+        stale=stale,
+        unjudged=tuple(unjudged),
+    )
+
+
+def wanted_kind_lines(rule: WantedKindRule, side: str | None = None) -> list[str]:
+    """Under the scorer table: the picks of the wanted-kind steps, the current rule's figures, and those not judged.
+
+    True for every run, also one made before the current rule: the figures here are computed now from the records,
+    and when the stored scores in the table differ, this says so and gives both. Nothing when no step stated a kind.
+    ``side`` names a comparison's side.
+    """
+    counts = rule.counts
     if not counts.asked:
         return []
-    return [
+    where = f", the {side} side" if side else ""
+    current = (
+        f"current rule: steps passed {rule.steps_passed} of {rule.steps_judged} judged, cases passed"
+        f" {rule.cases_passed} of {rule.cases_judged} judged, share {_percent(rule.share)} (picks that could not be"
+        f" judged left out), {_percent(rule.pessimistic_share)} when the picks that could not be judged count as not"
+        " of the kind"
+    )
+    if rule.stale:
+        stored = (
+            f"stored: `{_KIND_VERDICT}` passed {rule.stored_cases_passed} of {rule.stored_cases_judged} cases judged,"
+            f" `{_KIND_SHARE}` {_percent(rule.stored_share)}"
+        )
+        rows = (
+            f"The scorer table above shows the scores stored when the run was made, under an earlier rule ({stored});"
+            f" computed now from the records under the {current}."
+        )
+    else:
+        rows = f"`{_KIND_VERDICT}` and `{_KIND_SHARE}` in the table above follow the {current}."
+    lines = [
         "",
-        f"Picks of the steps that state a wanted kind{f', the {side} side' if side else ''}: {counts.picks} picks, {counts.wanted} of the kind, {counts.other}"
-        f" not, {counts.not_checkable} could not be judged ({counts.no_genre} with no genre, {counts.shelf_labels_only}"
-        " with shelf labels alone such as 'Fiction'). `wanted_kind_in_picks` and `wanted_kind_share` leave those out;"
-        " a pick that could not be judged is not counted as right."
+        f"Picks of the steps that state a wanted kind{where}: {counts.picks} picks, {counts.wanted} of the kind,"
+        f" {counts.other} not, {counts.not_checkable} could not be judged ({counts.no_genre} with no genre,"
+        f" {counts.shelf_labels_only} with shelf labels alone such as 'Fiction'). A pick that could not be judged is"
+        " not counted as right."
         + (
             f" Steps not counted (errored, not applicable or never run): {counts.skipped_steps}."
             if counts.skipped_steps
             else ""
         ),
+        "",
+        rows,
     ]
+    named = [p for p in rule.unjudged if p.case_id is not None]
+    withheld = len(rule.unjudged) - len(named)
+    if rule.unjudged:
+        lines += ["", "Picks that could not be judged:", ""]
+        lines += [
+            f"- run {p.run_id[:8]}, `{p.case_id}`, step {p.step}: {p.title!r}"
+            f" (genres: {', '.join(p.genres) if p.genres else 'none'})"
+            for p in named[:UNJUDGED_LISTED]
+        ]
+        if len(named) > UNJUDGED_LISTED:
+            lines.append(f"- and {len(named) - UNJUDGED_LISTED} more")
+        if withheld:
+            lines.append(f"- {withheld} in the real readers' cases (not named)")
+    return lines
 
 
 def to_markdown(summary: RunSummary) -> str:
@@ -1048,7 +1205,7 @@ def to_markdown(summary: RunSummary) -> str:
         "",
     ]
     lines += _scorer_table(summary.scorers)
-    lines += wanted_kind_lines(summary.wanted_kind)
+    lines += wanted_kind_lines(summary.wanted_kind_rule)
     lines += _agreement_lines(summary)
     for tag, tallies in summary.by_tag.items():
         lines += ["", f"## Tag: {tag}", ""]
