@@ -116,6 +116,11 @@ def test_split_keeps_every_character_in_order_and_lines_whole_where_it_can(text:
     assert all(piece for piece in pieces) or pieces == [""]
 
 
+def test_split_refuses_a_limit_too_small_to_split_into_with_the_packages_own_error() -> None:
+    with pytest.raises(EvalInputError, match="at least two characters"):
+        labels.split_for_tags("abc", 1)
+
+
 def test_split_breaks_after_a_line_not_inside_it() -> None:
     assert labels.split_for_tags("aaaa\nbbbb\ncccc", 11) == ["aaaa\nbbbb\n", "cccc"]
 
@@ -216,10 +221,15 @@ def test_the_pages_and_index_are_written_in_queue_order_and_an_older_longer_writ
 
 def test_no_page_is_ever_written_inside_the_repository_or_a_git_repository(tmp_path: Path) -> None:
     view = _view(_hostile_record())
+    import shutil
+
     inside = REPO_ROOT / "evals" / "label-pages-should-not-exist"
-    with pytest.raises(EvalInputError, match="never written inside"):
-        label_pages.write_pages(inside, [view], QUESTION, queue_name="q", links={})
-    assert not inside.exists()
+    try:
+        with pytest.raises(EvalInputError, match="never written inside"):
+            label_pages.write_pages(inside, [view], QUESTION, queue_name="q", links={})
+        assert not inside.exists()
+    finally:
+        shutil.rmtree(inside, ignore_errors=True)  # a broken guard must not leave reader text in the repository
     other = tmp_path / "another"
     (other / ".git").mkdir(parents=True)
     with pytest.raises(EvalInputError, match="git repository"):

@@ -12,6 +12,15 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-30 - GH #433: a refusal only the Analyst wrote, which nobody gave, is not applied
+- **Status**: In review (branch `fix/433-invented-refusal`). No paid call, no eval run.
+- **Description**: `cycle._without_refusals_nobody_gave` keeps an Analyst refusal only when it shares a word with the
+  reader's message, the Librarian's request or the turn's passed-on refusals, not counting refusing words like "no"; a
+  profile dislike is no source (GH #258). See bugs.md of the same date for the cause and the residuals (another form
+  of the reader's word is dropped when the Librarian did not pass it on; a wished-for or everyday word can keep an
+  invented one).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/433
+
 ### 2026-12-30 - GH #56: generic shorteners are refused before anything is sent
 - **Status**: In review (branch `feat/56-refuse-shorteners`). Not wired into the chat; no paid call.
 - **Description**: `core/links.SHORTENERS` (ten hosts) is refused by name, with the refusal `shortener`. The owner

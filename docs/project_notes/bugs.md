@@ -26,6 +26,32 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Prevention**: a limit of a store is checked by a round trip through the path the reader uses (here
   `TraceInfo.to_proto`), not by the column. A labelling route is walked in the browser before it is handed over.
 
+### 2026-12-30 - The Analyst's own refusal, which nobody gave, was applied to the search (GH #433)
+- **Issue**: the look `f712a042` (made-up readers, `CHAT_IDEAS` + `CHAT_CYCLE_CRITIC`): "Surprise me: three books I'd
+  never have picked up myself". One `find_books` call, no `avoid` from the Librarian; the Analyst wrote "Psychometric
+  Magic System" into its avoid, one book was left out for it, and `no_unasked_exclusions` failed for that step.
+- **Root Cause**: no hold existed for it. `cycle._settle` holds a refusal and tells the Librarian (`unsettled`) only
+  when a wish names the same thing; every other Analyst refusal was applied and held for the turn. Not a Librarian
+  confirmation: there was no second call and no `unsettled` in the result.
+- **Solution**: `cycle._without_refusals_nobody_gave` drops an Analyst refusal unless it shares a word (as
+  `refused_thing` reads it) with the reader's message, the Librarian's request, or the refusals passed on or held by
+  an earlier search of the turn. A DISLIKED profile entry is no source (GH #258: a dislike may steer the ideas, never
+  become an exclusion), so in the new cycle a profile dislike can no longer become a refusal by the Analyst's hand
+  alone. A count goes to the log (`avoid_nobody_gave`), never the words. On the newest 30 local runs the rule (in its
+  stricter all-words form) would have dropped 3 refusals, all in this case, none a refusal the case expects.
+  Refusing words (`phrases._NO`: "no", "nothing", ...) are no shared words. An entry of words that say little by
+  themselves ("novels") stands when a text has it as written, singular or plural.
+- **Prevention**: residuals. (1) A refusal the Analyst writes in another form of the reader's word, or in another word,
+  is dropped when the Librarian did not pass the reader's on: "gore" for "nothing gory", "violence" for "nothing too
+  violent", "spice" for "nothing too spicy", "insta-love" for "no instalove", "grimdark" for "nothing grim dark",
+  "horror" for "nothing scary", "tragedy" for "nothing sad", "military fiction" for "no more war stuff", and "story
+  collections" (both words say little by themselves). Main applied all of these. What still protects the reader: the
+  Librarian's instruction to pass every refusal in `avoid` (69 of 75 refusals in the local records came that way) and
+  the Critic's check against the request. (2) An invented refusal can stand on a word the reader asked FOR ("something
+  cosy" keeps an invented "cozy mysteries"). (3) The Librarian's request can carry the profile ("something outside the
+  fantasy they usually read"), and the Analyst's "fantasy" then stands on it. (4) Everyday words ("same", "always",
+  "usual", "thing") count as shared. (5) Plain refusals the Analyst writes among the wishes ("no gore") are not checked.
+
 ### 2026-12-30 - Both sides marked a book as reading with an invented format; the case's zero-write expectation was right (#418)
 - **Issue**: In the comparison `critic-1` (#347), `writes_expected` failed `dislikes-no-romance-holds-and-no-save` step 3 on both sides, 6 of 6: on "Thanks, I'll start with the first one" the Librarian called `update_reading_status` (reading) with the format "ebook", which the reader never named, and the book was put under Reading now on the To Read list. The issue first blamed the case.
 - **Root Cause**: Not the case. With no format known, `update_reading_status` (reading) writes nothing and replies "Ask the reader which format ..." (`mcp/server.py` `_start_reading`, `ASK_FORMAT_REPLY`), and both Librarian instructions say to pass a format only "if the reader said it; if the tool asks for one, ask the reader and call again". So the right turn was to ask, with zero writes, as the case expects. Both sides invented the format instead.

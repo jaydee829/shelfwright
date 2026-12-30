@@ -851,7 +851,7 @@ def split_for_tags(text: str, limit: int) -> list[str]:
     than that is cut where it must be.
     """
     if limit < 2:
-        raise ValueError("a piece needs room for at least one character")
+        raise EvalInputError(f"a trace tag must hold at least two characters to be split into; got a limit of {limit}")
     pieces = []
     while len(text) >= limit:
         end = text.rfind("\n", 0, limit - 1) + 1 or limit - 1
