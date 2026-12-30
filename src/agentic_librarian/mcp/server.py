@@ -44,6 +44,7 @@ from agentic_librarian.enrichment.tasks import enqueue_enrichment
 from agentic_librarian.etl.genre_match import AskedGenre, asked_genres
 from agentic_librarian.etl.trope_predicate import is_fallback_trope_name
 from agentic_librarian.pitches import service as pitches
+from agentic_librarian.pitches.format_match import mentions_format
 from agentic_librarian.pitches.title_match import (
     DIRECT,
     NO_MATCH,
@@ -61,6 +62,7 @@ from agentic_librarian.series import place as series_place
 from agentic_librarian.series.stored_title import series_names
 from agentic_librarian.style_vocab import reads as style_reads
 from agentic_librarian.style_vocab import tag_embeddings
+from agentic_librarian.toread import format_asks
 from agentic_librarian.toread import service as toread
 from mcp.server.mcpserver import MCPServer
 
@@ -1184,6 +1186,14 @@ def get_recommendation_candidates_with_genres(
 
 _READING_STATUSES = ("read", "reading")
 ASK_FORMAT_REPLY = "Ask the reader which format (ebook, audiobook, paperback, hardcover), then call again with format."
+# GH #429: the model guessed a format and would offer the same guess for a yes. An open question
+# gets the reader's own answer, which the next call may carry in any wording (`format_asks`).
+SET_ASIDE_FORMAT_REPLY = (
+    "Nothing was written: the reader has not said which format they are reading this book in. Ask them an open"
+    " question that names the four formats (ebook, audiobook, paperback, hardcover); do not offer a guess for them"
+    " to confirm. Then call again with the format they name."
+)
+_ASK_REPLIES = (ASK_FORMAT_REPLY, SET_ASIDE_FORMAT_REPLY)
 
 
 def _as_year(value: object) -> int | None:
@@ -1203,11 +1213,54 @@ def _valid_name(value, max_len: int = 500) -> bool:
     return isinstance(value, str) and bool(value.strip()) and len(value) <= max_len
 
 
-def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None) -> tuple[str, str | None]:
+def _reader_format(
+    passed: str | None, titles: Sequence[str], *, user_id: UUID, work_id: UUID
+) -> tuple[str | None, str | None]:
+    """The format a start may take from the call (GH #429).
+
+    The model passed a format nobody named to get the call through. In a chat turn the tool sets
+    a passed format aside only when the message the reader just sent (`_dismissal_texts`) says
+    nothing about a format (`format_match.mentions_format`) and the tool has not already told the
+    model to ask the reader the format of this book in an earlier turn of this conversation
+    (`format_asks.asked_before`): it asks at most once per book per server instance. When the reader's message does
+    mention a format, the model's reading of it stands, as before. Outside a turn (the CLI,
+    scripts) there is no reader message, and the format passed is taken as before.
+
+    Args:
+        passed: The canonical format the model passed, or None.
+        titles: The book's title as the model sent it and as the catalog has it; a format word
+            inside it is not the reader speaking of a format.
+        user_id: The reader.
+        work_id: The book being started.
+
+    Returns:
+        (the format to use, or None when it was set aside or none was passed; the format that was
+        set aside, or None).
+    """
+    if passed is None or not turn_context.in_turn():
+        return passed, None
+    texts = _dismissal_texts()
+    if texts and mentions_format(texts[0], titles):
+        return passed, None
+    conversation_id, turn_id = turn_context.get_turn()
+    if format_asks.asked_before(user_id=user_id, conversation_id=conversation_id, turn_id=turn_id, work_id=work_id):
+        return passed, None
+    return None, passed
+
+
+def _start_reading(
+    session, *, user_id: UUID, work_id: UUID, title: str, fmt: str | None, set_aside: str | None = None
+) -> tuple[str, str | None]:
     """Move the reader's entry for a work to 'reading', putting the book on the list first
     if it is not there. Writes nothing when no format is known. Never writes history.
 
     GH #304: the work gets an edition in the chosen format in the same transaction.
+
+    Args:
+        set_aside: The format that was passed and set aside (`_reader_format`). The entry's format
+            is used only when it is that same one: an older format on the entry ("restart it as an
+            audiobook this time", then "yes please") must not beat the one the model read from the
+            reader, so with any other the reader is asked (`SET_ASIDE_FORMAT_REPLY`), once.
 
     Returns:
         (the reply, the format whose edition this call created or None). The caller queues
@@ -1216,7 +1269,10 @@ def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: st
     entry = toread.active_entry(session, user_id=user_id, work_id=work_id)
     if entry is not None and entry.state == "reading":
         return f"'{title}' is already marked as reading.", None
-    chosen = fmt or (canonical_format(entry.format) if entry is not None else None)
+    on_entry = canonical_format(entry.format) if entry is not None else None
+    if set_aside is not None and on_entry != set_aside:
+        return SET_ASIDE_FORMAT_REPLY, None
+    chosen = fmt or on_entry
     if chosen is None:
         return ASK_FORMAT_REPLY, None
     if entry is None:
@@ -1228,6 +1284,16 @@ def _start_reading(session, *, user_id: UUID, work_id: UUID, title: str, fmt: st
     edition_created = edition_fill.ensure(session, work_id=work_id, fmt=chosen)
     reply = f"Marked '{title}' as reading ({chosen}). It is under Reading now on the To Read list."
     return reply, chosen if edition_created else None
+
+
+def _note_format_ask(reply: str, *, user_id: UUID, work_id: UUID) -> None:
+    """After a start in a chat turn: remember that the model was told to ask the reader the format of this
+    book (`format_asks`), or forget it once the book is under Reading. Ids only, never the reader's words."""
+    conversation_id, turn_id = turn_context.get_turn()
+    if reply in _ASK_REPLIES:
+        format_asks.note_asked(user_id=user_id, conversation_id=conversation_id, turn_id=turn_id, work_id=work_id)
+    elif reply.startswith("Marked "):
+        format_asks.forget(user_id=user_id, conversation_id=conversation_id, work_id=work_id)
 
 
 @mcp.tool()
@@ -1320,7 +1386,10 @@ def update_reading_status(
             # The replies carry the catalog title, so the model sees which book it marked.
             stored_title = work.title
             if canonical == "reading":
-                started = _start_reading(session, user_id=user_id, work_id=work_id, title=stored_title, fmt=chosen_fmt)
+                fmt, set_aside = _reader_format(chosen_fmt, (title, stored_title), user_id=user_id, work_id=work_id)
+                started = _start_reading(
+                    session, user_id=user_id, work_id=work_id, title=stored_title, fmt=fmt, set_aside=set_aside
+                )
             else:
                 # Format for the history row: what the reader said, else what they chose at
                 # Start reading, else the work's own edition format when it is unambiguous
@@ -1339,6 +1408,7 @@ def update_reading_status(
                     return f"Error: nothing was logged for '{stored_title}'. {ASK_FORMAT_REPLY}"
         if started is not None:
             reply, created_fmt = started
+            _note_format_ask(reply, user_id=user_id, work_id=work_id)
             # GH #304: below the `with`, so the edition is committed and no session is open.
             if created_fmt is not None:
                 edition_fill.request(work_id, created_fmt, user_id=user_id)
@@ -1680,7 +1750,8 @@ def _dismissal_texts() -> list[str]:
     """The reader's messages that may name a Not for me book for reader_asked (GH #392): only the
     message they just sent (the owner, 29 Dec 2026: "only the latest message"), from the turn
     context, with or without a stored conversation. A title typed earlier, even while turning
-    the book down, never lifts it. With no message in the context, nothing names the book."""
+    the book down, never lifts it. With no message in the context, nothing names the book.
+    The same window decides whether the reader spoke of the format of a start (`_reader_format`)."""
     current = turn_context.get_reader_message()
     return [current] if current else []
 
