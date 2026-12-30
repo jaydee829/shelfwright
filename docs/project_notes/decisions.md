@@ -10899,14 +10899,28 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
 **Alternatives considered:**
 - *One call per book* -> about 440 calls a pass instead of 132, each repeating the conversation, for no accuracy the
   case-level call lacks: the books of a step are judged against their own ideas either way.
-- *Per-book labels* -> MLflow 3.18.1's review queues ask one fixed set of questions of every trace; a label per book
-  would need a question per book position. Left for later (below).
+- *A label question per book position* -> MLflow 3.18.1's review queues ask one fixed set of questions of every trace;
+  one marked book per trace asks the same question everywhere, so it was chosen instead.
 - *Score again once the new books have tags* -> the tags come from background analysis of books new to the catalog,
   so the mark would wait on it, and the bar would still differ between the sides.
 - *Show the base side the Analyst's targets* -> without ideas the Analyst's list is not what the search used; the
   search's own arguments are.
 
 **Consequences:**
+- Today's side's books carry the very tags its catalog search ranked them on, so its story elements are often shown by
+  the stored data; the new cycle's books, mostly new to the catalog, have only a description. A low share with many
+  "could not be told" means "not shown", not "does not fit". Read the rows "fit among the books decided" and "could
+  not be told" beside the share.
+- An idea always names three story elements, a catalog search one to five: the bar is "more than half" on both, but
+  the mix differs; the rows by number of story elements show it.
+- In `pick_count`, "another" or "a few more" names no number, so two to four pass.
+- About twelve labels of one book each show broad agreement only (10 of 12 agreeing is roughly 55 to 95%); they cannot
+  show that the judge leans against one side.
+- The owner labels in MLflow's review page, whose assessments pane shows the judge's verdicts: answer before opening it
+  (`label` prints this for the question).
+- Traces whose view would still be cut are queued nowhere, and those are the long cases: read the printed count.
+- Rewriting a view deletes the higher-numbered tags an earlier, longer view left on a queued trace; a trace refused as
+  too long keeps whatever tags an earlier write left.
 - The owner's labels check one book per case: ten labels check ten books, not every book of ten cases. The sample is
   still drawn by case and spread over the marked books' verdicts.
 - `pick_count` now sees readers left with fewer books where it did not (the later-volume test of PR #362 reads

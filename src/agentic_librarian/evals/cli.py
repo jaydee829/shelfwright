@@ -627,7 +627,7 @@ def cmd_label(args: argparse.Namespace) -> int:
     """
     from agentic_librarian.evals import labels
     from agentic_librarian.evals.review import check_comparison
-    from agentic_librarian.evals.rubrics import JUDGE_SETTINGS_FILE, load_judge_settings
+    from agentic_librarian.evals.rubrics import BOOK_BY_BOOK, JUDGE_SETTINGS_FILE, load_judge_settings
 
     tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
     comparison = None if args.comparison is None else check_comparison(args.comparison)
@@ -692,6 +692,11 @@ def cmd_label(args: argparse.Namespace) -> int:
         link = queue.link or "no link (the tracking store is not an HTTP server)"
         where = "; evidence in the trace tag, not blind" if queue.tag else ""
         print(f"  {queue.name} ({queue.question}, {_plural(queue.queued, 'trace')}{where}): {link}")
+        if queue.question.removeprefix("judge.") in BOOK_BY_BOOK:
+            print(
+                "    One marked book per trace: read its view in the trace tags eval.review.<question>, .02, .03 ... in"
+                " order, and answer before opening the assessments pane, which shows the judge's verdicts."
+            )
     if labelling.left_out:
         print(
             f"{_plural(labelling.left_out, 'trace-question pair')} of the sample went into no queue: the judge would"

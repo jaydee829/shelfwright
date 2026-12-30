@@ -89,6 +89,22 @@ is marked, one part per step (each book's id, what it was found for, reason and 
 part per book's description; `label` queues no trace whose view would still be cut, and prints how many. This
 question's views are never served from the run-time evidence span, since only the trace id chooses the mark.
 
+**Caveats of `books_fit_idea`, in plain words** (the review of PR #428):
+- Today's side's books carry the very tags its catalog search ranked them on, so its story elements are often shown by
+  the stored data; the new cycle's books, mostly new to the catalog, have only a description. A low share with many
+  "could not be told" means "not shown", not "does not fit". Read the rows "fit among the books decided" and "could
+  not be told" beside the share.
+- An idea always names three story elements, a catalog search one to five: the bar is "more than half" on both, but
+  the mix differs; the rows by number of story elements show it.
+- In `pick_count`, "another" or "a few more" names no number, so two to four pass.
+- About twelve labels of one book each show broad agreement only (10 of 12 agreeing is roughly 55 to 95%); they cannot
+  show that the judge leans against one side.
+- The owner labels in MLflow's review page, whose assessments pane shows the judge's verdicts: answer before opening it
+  (`label` prints this for the question).
+- Traces whose view would still be cut are queued nowhere, and those are the long cases: read the printed count.
+- Rewriting a view deletes the higher-numbered tags an earlier, longer view left on a queued trace; a trace refused as
+  too long keeps whatever tags an earlier write left.
+
 A rubric that needs `reader_profile` is not applied to a hold-out case: the case ran
 against a variant of the reader without their held-out favourites, so judging it against the
 full profile would hold the Librarian to books it could not know the reader liked. The judge

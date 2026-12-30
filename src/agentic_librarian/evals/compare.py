@@ -1127,8 +1127,10 @@ def book_fit_section(c: Comparison) -> list[str]:
         " search's target tropes and its exclusions. The kind of book, the idea's sentence and a search's genres and"
         " style are context only, and a story element counts only when the description or the stored data show it,"
         " never the reason alone. So a side whose books are new to the catalog, with less stored, has more that could"
-        " not be told, counted as not fitting in the second row. Compare the not-applicable rows and the rows by number"
-        " of story elements before reading the shares.",
+        " not be told, counted as not fitting in the second row. A low share with many 'could not be told' means 'not"
+        " shown by the description or the stored data', not 'does not fit': today's side's books carry the very tags"
+        " its search matched on, while the new cycle's books mostly have only a description. Compare the"
+        " not-applicable rows and the rows by number of story elements before reading the shares.",
     ]
 
 

@@ -539,6 +539,11 @@ def found_for(step: StepRecord) -> dict[str, tuple[FoundFor, ...]]:
     return linked
 
 
+# The rubrics asked book by book (their files need ``found_for``): read by name where only a feedback name is at hand
+# (a label's agreement); a test holds it to the rubric files.
+BOOK_BY_BOOK = frozenset({"books_fit_idea"})
+
+
 # Why a presented book at a step the question applies to is not asked about. The report counts each apart.
 NOT_ASKED = {
     "no_elements": "the search that handed it over looked for no story element",

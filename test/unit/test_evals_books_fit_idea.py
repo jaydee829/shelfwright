@@ -483,9 +483,21 @@ def test_agreement_compares_the_label_with_the_marked_books_verdict_not_the_case
     # The owner says yes to the marked book 1.1: that agrees, although the case's verdict is no.
     agreement = labels.agreement_by_name([labelled(yes_trace, True), labelled(no_trace, True)])[name]
     assert (agreement.labelled, agreement.agreed, agreement.confusion) == (2, 1, {(True, True): 1, (True, False): 1})
-    # A verdict without its books (an older pass) is compared as a case, as before.
-    plain = CaseResult(case=_case("recommend"), record=None, scores={name: True}, labels={name: True}, trace_id="t")
-    assert labels.compared_verdict(plain, name) == (True, True)
+    # A verdict of this question without readable books has no verdict for the marked book: never the case's instead.
+    bare = CaseResult(case=_case("recommend"), record=None, scores={name: True}, labels={name: True}, trace_id="t")
+    assert labels.compared_verdict(bare, name) == (False, None)
+    counted = labels.agreement_by_name([bare])[name]
+    assert (counted.no_verdict, counted.labelled) == (1, 0)
+    # Another question's verdict is compared as a case, as before.
+    other = CaseResult(
+        case=_case("recommend"), record=None, scores={"judge.x": True}, labels={"judge.x": True}, trace_id="t"
+    )
+    assert labels.compared_verdict(other, "judge.x") == (True, True)
+
+
+def test_the_questions_asked_book_by_book_are_named_as_the_rubric_files_say() -> None:
+    files = load_rubrics(_REPO / "evals" / "rubrics")
+    assert {name for name, rubric in files.items() if "found_for" in rubric.needs} == rubrics.BOOK_BY_BOOK
 
 
 def test_the_evidence_span_keeps_what_each_book_was_found_for() -> None:
@@ -626,7 +638,8 @@ def test_the_report_counts_books_at_later_steps_left_out_steps_and_each_reason_a
     assert (fit.yes, fit.no, fit.cannot_tell, fit.judged, fit.not_judged) == (2, 1, 1, 4, 4)
     assert fit.not_applicable == {"no_elements": 2, "no_search": 2}
     assert fit.by_elements == {3: 4, 2: 2, 1: 2}
-    assert (fit.share, fit.share_of_all) == (0.5, 0.2)
+    assert (fit.share, fit.share_of_all, fit.share_of_presented) == (0.5, 0.2, 2 / 12)
+    assert fit.share_decided == 2 / 3
     assert fit.per_case == {"c-fit": (0.5,)}
 
 
@@ -637,8 +650,11 @@ def test_the_report_prints_every_row_with_its_count_and_says_what_a_gap_means() 
     text = to_markdown(_summary(judged))
     for row in (
         "| Books judged fit (fit / judged) | 2 of 4 (50.0%) |",
+        "| Fit among the books decided (yes of yes + no) | 2 of 3 (66.7%) |",
         "| Books judged fit, of all books at the steps asked about (not asked, not judged and cannot tell count as"
         " not fitting) | 2 of 5 (40.0%) |",
+        "| Fit of all books presented at recommend steps (every book not judged yes counts as not fitting) | 2 of 6"
+        " (33.3%) |",
         "| Judged not to fit | 1 |",
         "| Could not be told (counted as not fitting) | 1 |",
         "| Not judged yet (no counting verdict, or it errored) | 0 |",
@@ -697,6 +713,11 @@ def test_the_label_views_are_written_in_parts_and_a_trace_still_cut_is_queued_no
         return '{"books": {' + books + '}, "verdict": "yes", "reason": "All fit."}'
 
     _judge([run_id], [_rubric()], FakeJudge(answer, clock), clock)
+    from mlflow import MlflowClient
+
+    traces = mlflow.search_traces(locations=[mlflow.get_run(run_id).info.experiment_id], return_type="list")
+    for trace in traces:  # a view written earlier in more parts
+        MlflowClient().set_trace_tag(trace.info.trace_id, labels.review_part_tag(NAME, 20), "stale")
     views = labels.write_review_views([run_id], {NAME: _rubric()})
 
     assert views.refused_cut == {NAME: 1} and views.cut == 0
@@ -704,6 +725,7 @@ def test_the_label_views_are_written_in_parts_and_a_trace_still_cut_is_queued_no
     tags = mlflow.get_trace(queued).info.tags
     parts = [tags[labels.review_part_tag(NAME, n)] for n in range(1, 9)]
     assert labels.review_part_tag(NAME, 9) not in tags
+    assert labels.review_part_tag(NAME, 20) not in tags
     assert all(len(part) <= 8_000 for part in parts) and labels.STAR in parts[0]
     assert NAME not in views.span_traces
 
@@ -737,6 +759,7 @@ def test_compare_shows_both_sides_in_one_table_and_reads_the_gap_over_cases() ->
     assert "| Books judged fit (fit / judged) | 6 of 9 (66.7%) | 3 of 6 (50.0%) |" in text
     assert "| Not applicable: from no search at all (an agent asked directly, such as the Explorer) | 0 | 2 |" in text
     assert "6 cases judged on both sides" in text and ": better." in text
+    assert "not shown by the description or the stored data', not 'does not fit'" in text
     none = SimpleNamespace(base=SimpleNamespace(book_fit=BookFit()), candidate=SimpleNamespace(book_fit=BookFit()))
     assert book_fit_section(none) == []  # type: ignore[arg-type]
 
@@ -769,3 +792,35 @@ def test_the_whole_comparison_holds_the_book_fit_table() -> None:
     assert "| Books | Base | Candidate |" in markdown
     assert "| Books judged fit (fit / judged) | 0 of 12 (0.0%) | 12 of 12 (100.0%) |" in markdown
     assert "6 cases judged on both sides" in markdown and "same question" in markdown
+
+
+def test_a_book_two_searches_returned_is_shown_both_and_counted_by_the_larger() -> None:
+    both = (
+        _candidates("a", target_tropes=["Heist"]),
+        _candidates("a", target_tropes=["Heist", "Found Family", "Masquerade"], exclude_tropes=["Gore"]),
+    )
+    record = _record(step(1, tool_calls=both, picks=(_book("a"),)))
+    data = judge_input(record, _case("recommend"), _rubric(), {}, "send")
+    (book,) = data.steps[0].picks
+    assert [len(target.tropes) for target in book.found_for] == [1, 3]
+    prompt = build_prompt(_rubric(), data)
+    assert prompt.count("Found for: a search of the catalog") == 2
+    assert "judged against the one it fits best" in _rubric().instructions
+    fit = _summary(_fit_result(record, {"1.1": True}, _case("recommend"))).book_fit
+    assert fit.by_elements == {3: 1}
+
+
+def test_an_errored_step_that_presented_books_is_left_out_of_what_the_judge_and_the_report_count() -> None:
+    broken = step(
+        1,
+        tool_calls=(search(books=(handed("a", 1),)),),
+        picks=(_book("a"),),
+        error="RuntimeError: boom",
+        error_kind="crashed",
+    )
+    fine = step(2, tool_calls=(search(books=(handed("b", 1),)),), picks=(_book("b"),))
+    data = judge_input(_record(broken, fine), _case("recommend", "recommend"), _rubric(), {}, "send")
+    assert [s.number for s in data.steps] == [2] and data.left_out == ("step 1: errored",)
+    assert rubrics.asked_books(data) == ("2.1",)
+    fit = _summary(_fit_result(_record(broken, fine), {"2.1": True})).book_fit
+    assert (fit.presented, fit.yes) == (1, 1)

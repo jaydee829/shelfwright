@@ -55,6 +55,7 @@ from agentic_librarian.evals.constants import DEFAULT_PERSONAS, REAL_READERS
 from agentic_librarian.evals.errors import EvalInputError
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.rubrics import (
+    BOOK_BY_BOOK,
     JudgeInput,
     JudgePick,
     JudgeStep,
@@ -1060,6 +1061,19 @@ def write_review_views(
     client = MlflowClient()
     for trace_id, _, tag, view in views:
         client.set_trace_tag(trace_id, tag, view)
+    # A view written earlier in more parts would keep its higher-numbered tags and show them after the new ones.
+    parted: dict[tuple[str, str], set[str]] = {}
+    for trace_id, name, tag, _ in views:
+        if "found_for" in rubrics[name].needs:
+            parted.setdefault((trace_id, name), set()).add(tag)
+    for (trace_id, name), written_tags in parted.items():
+        stale = [
+            tag
+            for tag in client.get_trace(trace_id).info.tags
+            if tag.startswith(review_tag(name) + ".") and tag not in written_tags
+        ]
+        for tag in stale:
+            client.delete_trace_tag(trace_id, tag)
     return ReviewViews(
         written=dict(sorted(Counter(name for name, traces in tag_traces.items() for _ in traces).items())),
         traces=len({trace_id for trace_id, _, _, _ in views}),
@@ -1162,7 +1176,8 @@ def compared_verdict(result: CaseResult, feedback_name: str) -> tuple[bool, bool
     """The verdict an owner's label on this trace is compared with, and whether there is one.
 
     For a question asked book by book the label is about the one book its view marks (``rubrics.starred_book`` over
-    the books of the counting verdict), so it is compared with that book's own verdict, never the case's.
+    the books of the counting verdict), so it is compared with that book's own verdict, never the case's; when that
+    verdict holds no readable books, there is no verdict (counted as such by ``_tally``).
 
     Args:
         result: The case, read with the judge context.
@@ -1175,7 +1190,13 @@ def compared_verdict(result: CaseResult, feedback_name: str) -> tuple[bool, bool
         return False, None
     books = result.judge_books.get(feedback_name)
     if books is None:
-        return True, result.scores[feedback_name]
+        # A label of a question asked book by book is about the marked book: with no readable books there is no verdict
+        # to set it against, and the case's whole verdict must never stand in for it.
+        return (
+            (False, None)
+            if feedback_name.removeprefix(FEEDBACK_PREFIX) in BOOK_BY_BOOK
+            else (True, result.scores[feedback_name])
+        )
     star = starred_book(result.trace_id, books)
     if star is None:
         return False, None

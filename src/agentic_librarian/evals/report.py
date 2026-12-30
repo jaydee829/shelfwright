@@ -1317,6 +1317,17 @@ class BookFit:
         return self.yes / self.judged if self.judged else None
 
     @property
+    def share_decided(self) -> float | None:
+        """Of the books the judge decided (yes or no), the share that fit; None when it decided none."""
+        return self.yes / (self.yes + self.no) if self.yes + self.no else None
+
+    @property
+    def share_of_presented(self) -> float | None:
+        """Of every book presented at a recommend step that ran, the share judged to fit; every other book counts as not
+        fitting, those at steps where nothing was asked about (an all-Explorer step) included."""
+        return self.yes / self.presented if self.presented else None
+
+    @property
     def share_of_all(self) -> float | None:
         """Of every book at the steps asked about, the share judged to fit: books not asked about, not judged or
         cannot tell all count as not fitting."""
@@ -1391,9 +1402,17 @@ def book_fit_rows(fit: BookFit) -> list[tuple[str, str]]:
     rows = [
         ("Books judged fit (fit / judged)", f"{fit.yes} of {fit.judged} ({_percent(fit.share)})"),
         (
+            "Fit among the books decided (yes of yes + no)",
+            f"{fit.yes} of {fit.yes + fit.no} ({_percent(fit.share_decided)})",
+        ),
+        (
             "Books judged fit, of all books at the steps asked about (not asked, not judged and cannot tell count as"
             " not fitting)",
             f"{fit.yes} of {fit.at_judged_steps} ({_percent(fit.share_of_all)})",
+        ),
+        (
+            "Fit of all books presented at recommend steps (every book not judged yes counts as not fitting)",
+            f"{fit.yes} of {fit.presented} ({_percent(fit.share_of_presented)})",
         ),
         ("Judged not to fit", str(fit.no)),
         ("Could not be told (counted as not fitting)", str(fit.cannot_tell)),
