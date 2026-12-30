@@ -83,11 +83,28 @@ step none of whose books is asked about is context only, and a case with no such
 
 **The owner labels one book a case.** A book's share decides the mark, so each queued trace's view marks one book
 with ★, chosen among the books asked about by a hash of the trace id (`rubrics.starred_book`), and the question asks
-about that book alone; `agreement` compares the answer with that book's own verdict from `books`. The view is written
-as several trace tags in reading order (`eval.review.books_fit_idea`, then `.02`, `.03` ...): a head saying which book
-is marked, one part per step (each book's id, what it was found for, reason and stored tags, in that order), and one
-part per book's description; `label` queues no trace whose view would still be cut, and prints how many. This
-question's views are never served from the run-time evidence span, since only the trace id chooses the mark.
+about that book alone; `agreement` compares the answer with that book's own verdict from `books`. This question's
+views are never served from the run-time evidence span, since only the trace id chooses the mark.
+
+**Where the owner reads it: local reading pages** (GH #418). MLflow 3.18.1's review pane shows neither the mark nor what
+a book was found for, and the trace tags are reachable only through "View full trace", in a pop-up card that does not
+scroll, beside the judge's verdict. So for this question `label` also writes one static HTML page per queued case and an
+index, under `~/.shelfwright-eval/label-pages/<queue name>/`, and prints the index's path. A page is built from the
+judge's input itself, never from the stored tags: the owner's question, the case and its ★ book, then every step (the
+reader's message, the Librarian's reply, each book's block: what it was found for, reason, stored genres, tropes and
+style), the ★ book highlighted with its description directly under it and the other descriptions folded. It holds
+nothing of the judge's answer, loads nothing from elsewhere, and links to that trace's item in the review queue ("Answer
+in MLflow") and to the previous and next case. To use it: open the index, read a case's page, answer in MLflow's review
+pane through the page's link; before answering, do not open "View full trace", "Assess" or the Traces list (they show
+the judge's verdict); label on a desktop browser (the review pane does not fit a phone). For a queue already made:
+`librarian-eval label <run ids> --pages-only` rewrites the pages of every queue of the runs' experiment that asks this
+question, and writes nothing to MLflow. The pages are never written inside a git repository.
+
+The view is also still written as trace tags in reading order (`eval.review.books_fit_idea`, then `.02`, `.03` ...): a
+head, one part per step, one per book's description, a part longer than MLflow serves back of a tag split into more
+tags. MLflow 3.18.1 stores 8,000 characters of a tag but serves 4,096 (`MAX_CHARS_IN_TRACE_INFO_TAGS_VALUE`, applied by
+`TraceInfo.to_proto`); until GH #418 six queued views had a step part cut there when read. The tags are no longer the
+reading route.
 
 **Caveats of `books_fit_idea`, in plain words** (the review of PR #428):
 - Today's side's books carry the very tags its catalog search ranked them on, so its story elements are often shown by
@@ -99,11 +116,11 @@ question's views are never served from the run-time evidence span, since only th
 - In `pick_count`, "another" or "a few more" names no number, so two to four pass.
 - About twelve labels of one book each show broad agreement only (10 of 12 agreeing is roughly 55 to 95%); they cannot
   show that the judge leans against one side.
-- The owner labels in MLflow's review page, whose assessments pane shows the judge's verdicts: answer before opening it
-  (`label` prints this for the question).
-- Traces whose view would still be cut are queued nowhere, and those are the long cases: read the printed count.
-- Rewriting a view deletes the higher-numbered tags an earlier, longer view left on a queued trace; a trace refused as
-  too long keeps whatever tags an earlier write left.
+- The owner answers in MLflow's review page, whose "View full trace", "Assess" and Traces list show the judge's
+  verdicts: read the case's page and answer before opening any of them (`label` prints this for the question).
+- The pages' order is the order MLflow lists the queue's items in; the review pane may show them in another order, and
+  each page's link opens its own item.
+- Rewriting a view deletes the higher-numbered tags an earlier, longer view left on a queued trace.
 
 A rubric that needs `reader_profile` is not applied to a hold-out case: the case ran
 against a variant of the reader without their held-out favourites, so judging it against the

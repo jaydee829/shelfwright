@@ -12,6 +12,20 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - The books_fit_idea labelling route could not be read, and six of twelve queued views were cut at 4,096 (For #418)
+- **Issue**: Walked in a browser before any label: MLflow 3.18.1's review pane shows no ★, no "Found for" and no
+  description; the `eval.review.books_fit_idea` tags are only behind "View full trace" in a non-scrolling card beside
+  the judge's verdict; and 6 of the 12 queued traces had a step part served at exactly 4,096 characters, cut mid-word
+  (in one, inside the ★ book's own block).
+- **Root Cause**: `review.conversation_tag_limit` read the `trace_tags.value` column (`String(8000)`), but MLflow serves
+  every trace through `TraceInfo.to_proto`, which cuts tag values to `MAX_CHARS_IN_TRACE_INFO_TAGS_VALUE = 4096`. The
+  tags were stored whole. The unit test asserted the limit equalled the column; the sqlite store in tests never serves
+  a trace through `to_proto`. The judge was not affected: its input comes from the records, never from tags.
+- **Solution**: the limit is the served 4,096; a long part is split into more tags, never cut; `label` writes local
+  reading pages per case (`label_pages`) built from the judge's input, and `label --pages-only` rewrites them.
+- **Prevention**: a limit of a store is checked by a round trip through the path the reader uses (here
+  `TraceInfo.to_proto`), not by the column. A labelling route is walked in the browser before it is handed over.
+
 ### 2026-12-30 - Both sides marked a book as reading with an invented format; the case's zero-write expectation was right (#418)
 - **Issue**: In the comparison `critic-1` (#347), `writes_expected` failed `dislikes-no-romance-holds-and-no-save` step 3 on both sides, 6 of 6: on "Thanks, I'll start with the first one" the Librarian called `update_reading_status` (reading) with the format "ebook", which the reader never named, and the book was put under Reading now on the To Read list. The issue first blamed the case.
 - **Root Cause**: Not the case. With no format known, `update_reading_status` (reading) writes nothing and replies "Ask the reader which format ..." (`mcp/server.py` `_start_reading`, `ASK_FORMAT_REPLY`), and both Librarian instructions say to pass a format only "if the reader said it; if the tool asks for one, ask the reader and call again". So the right turn was to ask, with zero writes, as the case expects. Both sides invented the format instead.

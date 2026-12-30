@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from agentic_librarian.evals import labels, rubrics
+from agentic_librarian.evals import labels, review, rubrics
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.records import CaseRecord, StepRecord, ToolCall
 from agentic_librarian.evals.rubrics import (
@@ -426,8 +426,8 @@ def test_the_view_comes_in_parts_none_cut_and_every_book_is_whole(books: int) ->
     rubric = _rubric()
     data = judge_input(_long_record(books), _case("recommend"), rubric, {}, "send")
     star = rubrics.starred_book("tr-0001", rubrics.asked_books(data))
-    parts = labels.review_view_parts(rubric, data, star, limit=8_000)
-    assert all(len(part) <= 8_000 and not part.endswith(labels.VIEW_CUT_NOTE) for part in parts)
+    parts = labels.review_view_parts(rubric, data, star)
+    assert not any(part.endswith(labels.VIEW_CUT_NOTE) for part in parts)
     assert len(parts) == 2 + books  # the head, the one step, one description each
     text = "\n".join(parts)
     for n in range(books):
@@ -446,11 +446,13 @@ def test_the_view_comes_in_parts_none_cut_and_every_book_is_whole(books: int) ->
     ]
 
 
-def test_a_view_still_cut_is_reported_so_the_trace_is_not_queued() -> None:
+def test_a_part_longer_than_a_tag_serves_is_split_into_more_tags_never_cut() -> None:
     rubric = _rubric()
     data = judge_input(_long_record(3), _case("recommend"), rubric, {}, "send")
-    parts = labels.review_view_parts(rubric, data, None, limit=1_500)
-    assert any(part.endswith(labels.VIEW_CUT_NOTE) for part in parts)
+    parts = labels.review_view_parts(rubric, data, None)
+    values = labels.review_tag_values(parts, limit=1_500)
+    assert len(values) > len(parts) and all(len(value) < 1_500 for value in values)
+    assert "".join(values) == "".join(parts)
 
 
 def test_the_marked_book_is_chosen_by_the_trace_alone_whatever_the_order() -> None:
@@ -695,7 +697,7 @@ def test_the_pass_and_the_report_agree_end_to_end(experiment: str) -> None:
     assert (fit.yes, fit.no, fit.not_applicable, fit.not_judged) == (1, 1, {"no_search": 1}, 0)
 
 
-def test_the_label_views_are_written_in_parts_and_a_trace_still_cut_is_queued_nowhere(experiment: str) -> None:
+def test_the_label_views_are_written_in_tags_each_served_whole_and_the_long_trace_is_kept(experiment: str) -> None:
     import mlflow
 
     from test.unit.test_evals_judging import FakeClock, FakeJudge, _judge, _log_run
@@ -720,13 +722,20 @@ def test_the_label_views_are_written_in_parts_and_a_trace_still_cut_is_queued_no
         MlflowClient().set_trace_tag(trace.info.trace_id, labels.review_part_tag(NAME, 20), "stale")
     views = labels.write_review_views([run_id], {NAME: _rubric()})
 
-    assert views.refused_cut == {NAME: 1} and views.cut == 0
-    (queued,) = views.tag_traces[NAME]
-    tags = mlflow.get_trace(queued).info.tags
-    parts = [tags[labels.review_part_tag(NAME, n)] for n in range(1, 9)]
-    assert labels.review_part_tag(NAME, 9) not in tags
-    assert labels.review_part_tag(NAME, 20) not in tags
-    assert all(len(part) <= 8_000 for part in parts) and labels.STAR in parts[0]
+    assert views.cut == 0 and len(views.tag_traces[NAME]) == 2  # the loud case is split, not refused
+    limit = review.conversation_tag_limit()
+    for trace_id in views.tag_traces[NAME]:
+        book_view = views.book_views[(trace_id, NAME)]
+        expected = labels.review_view_parts(_rubric(), book_view.data, book_view.star)
+        tags = mlflow.get_trace(trace_id).info.tags
+        count = sum(1 for tag in tags if tag.startswith(labels.review_tag(NAME)))
+        values = [tags[labels.review_part_tag(NAME, n)] for n in range(1, count + 1)]  # numbered with no gap
+        assert count < 20 and labels.review_part_tag(NAME, 20) not in tags  # the earlier, longer view's tag is gone
+        assert all(len(value) < limit for value in values) and labels.STAR in values[0]
+        assert "".join(values) == "".join(expected)
+        assert book_view.star == rubrics.starred_book(trace_id, rubrics.asked_books(book_view.data))
+        if book_view.data.case_id == "c-loud":
+            assert "y" * 9_000 in "".join(values) and count > len(expected)
     assert NAME not in views.span_traces
 
 

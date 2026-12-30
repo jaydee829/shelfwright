@@ -25,9 +25,13 @@ supported API rewrites them on a finished trace. What the judge was shown (the n
 steps and which of them the question is about, each pick's stored genres, tropes and style
 tags, the case note, the reader's profile) therefore goes onto the trace as a tag per rubric,
 ``eval.review.<rubric>`` (``review_view``, ``write_review_views``): a trace tag can be set on a
-finished trace and holds 8000 characters. The pane does not show it; the trace view does
-("View full trace"), and that view also shows the judge's feedback. The pane itself never
-shows the judge's feedback: it pre-fills only the reviewer's own HUMAN answers.
+finished trace. MLflow stores 8,000 characters of it but serves back 4,096
+(``review.conversation_tag_limit``), so a longer view is cut or, for a question asked book by
+book, split into more tags. The pane does not show tags; the trace view does ("View full
+trace"), in a pop-up card too small to read a long view in, and that view also shows the judge's
+feedback. For a question asked book by book the owner reads local pages instead
+(``label_pages``). The pane itself never shows the judge's feedback: it pre-fills only the
+reviewer's own HUMAN answers.
 
 The feedback rules (which verdict counts, which label is the latest, which label is stale)
 live in ``verdicts``. Answer in the queue, not by overriding the judge's feedback in the trace
@@ -840,25 +844,49 @@ def review_part_tag(rubric_name: str, number: int) -> str:
     return review_tag(rubric_name) if number == 1 else f"{review_tag(rubric_name)}.{number:02d}"
 
 
-def review_view_parts(rubric: Rubric, data: JudgeInput, star: str | None, limit: int | None = None) -> list[str]:
-    """The review view of a question asked book by book, in parts that each fit a trace tag, in reading order.
+def split_for_tags(text: str, limit: int) -> list[str]:
+    """``text`` in pieces each shorter than ``limit``, which joined give ``text`` back exactly.
 
-    One trace tag holds 8,000 characters, and three books with long descriptions do not fit in one (GH #418 review).
-    So: a first part (what the label is about, the steps left out), one part per step (the conversation, and each
-    book's id, what it was found for, reason and stored tags), and one part per book's description. A cut can then
-    only lose text of one reply or one description, and ``write_review_views`` refuses to queue a trace whose view
-    was still cut.
+    A piece ends after the last line break that keeps it under ``limit``, so lines stay whole; a single line longer
+    than that is cut where it must be.
+    """
+    if limit < 2:
+        raise ValueError("a piece needs room for at least one character")
+    pieces = []
+    while len(text) >= limit:
+        end = text.rfind("\n", 0, limit - 1) + 1 or limit - 1
+        pieces.append(text[:end])
+        text = text[end:]
+    return [*pieces, text] if text or not pieces else pieces
+
+
+def review_tag_values(parts: Sequence[str], limit: int | None = None) -> list[str]:
+    """The tag values of a view in parts, in reading order: each part split by ``split_for_tags``.
+
+    Args:
+        parts: ``review_view_parts``.
+        limit: Every value is shorter than this; MLflow's served trace-tag limit
+            (``review.conversation_tag_limit``) when None.
+    """
+    limit = review.conversation_tag_limit() if limit is None else limit
+    return [piece for part in parts for piece in split_for_tags(part, limit)]
+
+
+def review_view_parts(rubric: Rubric, data: JudgeInput, star: str | None) -> list[str]:
+    """The review view of a question asked book by book, in reading order: a head, one part per step, one per description.
+
+    The head says which book the label is about and the steps left out; a step part holds the conversation and each
+    book's id, what it was found for, reason and stored tags; a description part holds one book's description. Nothing
+    is cut: ``review_tag_values`` splits a part longer than a trace tag serves back into more tags (GH #418).
 
     Args:
         rubric: The rubric (it needs ``found_for``).
         data: ``judge_input``'s input for it.
         star: The book id the owner's label is about (``rubrics.starred_book``).
-        limit: The most characters of a part, its cut note included; MLflow's trace-tag limit when None.
 
     Returns:
-        The parts; a part longer than ``limit`` ends in ``VIEW_CUT_NOTE``.
+        The parts.
     """
-    limit = review.conversation_tag_limit() if limit is None else limit
     about = (
         f"**Your answer is about one book: the one marked {STAR}, book {star}.** The other books are shown because the"
         " judge was shown them."
@@ -887,9 +915,7 @@ def review_view_parts(rubric: Rubric, data: JudgeInput, star: str | None, limit:
                 f"### Step {step.number}, book {position}{mark}: {_one_line(pick.title)}\n\n"
                 f"Description stored: {description_text(pick)}"
             )
-    return [
-        text if len(text) <= limit else text[: limit - len(VIEW_CUT_NOTE)].rstrip() + VIEW_CUT_NOTE for text in parts
-    ]
+    return parts
 
 
 def _judged_input(
@@ -902,6 +928,25 @@ def _judged_input(
         return None
     record = result.record or CaseRecord(case_id=case.id, reader=case.reader, steps=())
     return prepare_judge_call(record, case, rubric, profiles, real_readers).data
+
+
+@dataclass(frozen=True)
+class BookView:
+    """What a question asked book by book shows the owner on one trace: the judge's input and the marked book.
+
+    Local use only: it holds conversation text and titles.
+
+    Attributes:
+        trace_id: The case's trace.
+        rubric: The rubric's name.
+        data: The judge's input, rebuilt as the judge pass builds it (``rubrics.prepare_judge_call``).
+        star: The book id the owner's label is about (``rubrics.starred_book``); None when none is asked about.
+    """
+
+    trace_id: str
+    rubric: str
+    data: JudgeInput = field(repr=False)
+    star: str | None
 
 
 @dataclass(frozen=True)
@@ -922,8 +967,8 @@ class ReviewViews:
             the judge had cannot be told here, so they never go to the custom view's queue.
         span_traces: Per rubric, the traces counted in ``in_evidence``. Local use only.
         tag_traces: Per rubric, the traces given its view as a tag. Local use only.
-        refused_cut: Per rubric asked book by book, the traces given no view and queued nowhere, because a part of
-            their view would still be cut: the owner would be asked about a book he cannot see whole.
+        book_views: Each (trace, rubric) pair of a question asked book by book given its view, with what the view was
+            built from, for the reading pages (``label_pages``). Local use only.
     """
 
     written: dict[str, int]
@@ -933,7 +978,125 @@ class ReviewViews:
     evidence_differs: int = 0
     span_traces: Mapping[str, frozenset[str]] = field(default_factory=dict, repr=False)
     tag_traces: Mapping[str, frozenset[str]] = field(default_factory=dict, repr=False)
-    refused_cut: dict[str, int] = field(default_factory=dict)
+    book_views: Mapping[tuple[str, str], BookView] = field(default_factory=dict, repr=False)
+
+
+@dataclass
+class _Built:
+    """The views ``_build_views`` made, none written yet."""
+
+    views: list[tuple[str, str, str, str]] = field(default_factory=list)
+    in_evidence: Counter[str] = field(default_factory=Counter)
+    span_traces: dict[str, set[str]] = field(default_factory=dict)
+    differs: int = 0
+    book_views: dict[tuple[str, str], BookView] = field(default_factory=dict)
+
+
+def _build_views(
+    run_ids: Sequence[str],
+    rubrics: Mapping[str, Rubric],
+    *,
+    real_readers: str,
+    personas_dir: Path,
+    real_profile: Callable[[str, str], str] | None,
+    only: Mapping[str, Collection[str]] | None,
+    allow_changed_personas: bool,
+) -> _Built:
+    """Every review view ``write_review_views`` would write, built and checked, nothing written (its docstring)."""
+    from agentic_librarian.evals import evidence, judging, report
+
+    source = judging._ProfileSource(Path(personas_dir), real_profile or judging.template_profile_loader())
+    built = _Built()
+    changed_runs: list[str] = []
+    for run_id in run_ids:
+        repeat = report.read_repeat(run_id)
+        profiles = source.for_run(repeat.params.get(judging.TEMPLATE_PARAM))
+        recorded = repeat.params.get(judging.PERSONAS_PARAM)
+        changed_here = False
+        for result in repeat.cases:
+            for name, rubric in rubrics.items():
+                if only is not None and result.trace_id not in only.get(name, ()):
+                    continue
+                try:
+                    data = _judged_input(result, rubric, profiles, real_readers)
+                except EvalInputError as error:
+                    # Its message can name the case and the reader; the type is enough here.
+                    raise EvalInputError(
+                        f"run {run_id}: a case could not be prepared for its review view ({type(error).__name__})"
+                    ) from None
+                if data is None:
+                    continue
+                if (
+                    not changed_here
+                    and "reader_profile" in rubric.needs
+                    and result.case.reader not in REAL_READERS
+                    and recorded != source.personas_sha256()
+                ):
+                    changed_here = True
+                if "found_for" in rubric.needs:
+                    # Asked book by book: the view marks the one book the label is about, which only the trace id
+                    # chooses, so it is always written here, as tags in parts; never served from the evidence span.
+                    star = starred_book(result.trace_id, asked_books(data))
+                    built.book_views[(result.trace_id, name)] = BookView(result.trace_id, name, data, star)
+                    built.views += [
+                        (result.trace_id, name, review_part_tag(name, number), value)
+                        for number, value in enumerate(review_tag_values(review_view_parts(rubric, data, star)), 1)
+                    ]
+                    continue
+                if evidence.matches_judge(result.evidence, name, data):
+                    built.in_evidence[name] += 1
+                    built.span_traces.setdefault(name, set()).add(result.trace_id)
+                    continue
+                built.differs += result.evidence is not None
+                built.views.append((result.trace_id, name, review_tag(name), review_view(rubric, data)))
+        if changed_here:
+            changed_runs.append(run_id)
+    if changed_runs and not allow_changed_personas:
+        raise EvalInputError(
+            f"the persona files differ from those of run(s) {', '.join(changed_runs)} (or the run recorded none):"
+            " a persona's profile would be shown as today's files give it, not as the run and the judge had it."
+            " Pass --allow-changed-personas only if the judge pass judged these runs with today's persona files"
+        )
+    return built
+
+
+def build_book_views(
+    run_ids: Sequence[str],
+    rubrics: Mapping[str, Rubric],
+    *,
+    real_readers: str = "send",
+    personas_dir: Path = DEFAULT_PERSONAS,
+    real_profile: Callable[[str, str], str] | None = None,
+    only: Mapping[str, Collection[str]] | None = None,
+    allow_changed_personas: bool = False,
+) -> dict[tuple[str, str], BookView]:
+    """What the questions asked book by book show on each trace, rebuilt as ``write_review_views`` does; nothing written.
+
+    For the reading pages of traces already queued (``label --pages-only``): the same rules decide which traces get a
+    view (a real reader's case under ``real_readers = "none"`` gets none), and the same persona guard refuses.
+
+    Args:
+        run_ids: The runs.
+        rubrics: The rubrics by name; only those asked book by book are built.
+        real_readers: ``"send"`` or ``"none"`` (``JudgeSettings.real_readers``).
+        personas_dir: Where the persona files are.
+        real_profile: As for ``write_review_views``.
+        only: Per rubric, the only traces to build; every applicable trace when None.
+        allow_changed_personas: As for ``write_review_views``.
+
+    Returns:
+        Each (trace, rubric) pair to what its view is built from.
+    """
+    asked = {name: rubric for name, rubric in rubrics.items() if "found_for" in rubric.needs}
+    return _build_views(
+        run_ids,
+        asked,
+        real_readers=real_readers,
+        personas_dir=personas_dir,
+        real_profile=real_profile,
+        only=only,
+        allow_changed_personas=allow_changed_personas,
+    ).book_views
 
 
 def write_review_views(
@@ -994,67 +1157,16 @@ def write_review_views(
     """
     from mlflow import MlflowClient
 
-    from agentic_librarian.evals import evidence, judging, report
-
-    source = judging._ProfileSource(Path(personas_dir), real_profile or judging.template_profile_loader())
-    views: list[tuple[str, str, str, str]] = []
-    refused_cut: Counter[str] = Counter()
-    in_evidence: Counter[str] = Counter()
-    span_traces: dict[str, set[str]] = {}
-    differs = 0
-    changed_runs: list[str] = []
-    for run_id in run_ids:
-        repeat = report.read_repeat(run_id)
-        profiles = source.for_run(repeat.params.get(judging.TEMPLATE_PARAM))
-        recorded = repeat.params.get(judging.PERSONAS_PARAM)
-        changed_here = False
-        for result in repeat.cases:
-            for name, rubric in rubrics.items():
-                if only is not None and result.trace_id not in only.get(name, ()):
-                    continue
-                try:
-                    data = _judged_input(result, rubric, profiles, real_readers)
-                except EvalInputError as error:
-                    # Its message can name the case and the reader; the type is enough here.
-                    raise EvalInputError(
-                        f"run {run_id}: a case could not be prepared for its review view ({type(error).__name__})"
-                    ) from None
-                if data is None:
-                    continue
-                if (
-                    not changed_here
-                    and "reader_profile" in rubric.needs
-                    and result.case.reader not in REAL_READERS
-                    and recorded != source.personas_sha256()
-                ):
-                    changed_here = True
-                if "found_for" in rubric.needs:
-                    # Asked book by book: the view marks the one book the label is about, which only the trace id
-                    # chooses, so it is always written here, as tags in parts; never served from the evidence span.
-                    star = starred_book(result.trace_id, asked_books(data))
-                    parts = review_view_parts(rubric, data, star)
-                    if any(part.endswith(VIEW_CUT_NOTE) for part in parts):
-                        refused_cut[name] += 1
-                        continue
-                    views += [
-                        (result.trace_id, name, review_part_tag(name, number), part)
-                        for number, part in enumerate(parts, start=1)
-                    ]
-                    continue
-                if evidence.matches_judge(result.evidence, name, data):
-                    in_evidence[name] += 1
-                    span_traces.setdefault(name, set()).add(result.trace_id)
-                    continue
-                differs += result.evidence is not None
-                views.append((result.trace_id, name, review_tag(name), review_view(rubric, data)))
-        if changed_here:
-            changed_runs.append(run_id)
-    if changed_runs and not allow_changed_personas:
-        raise EvalInputError(
-            f"the persona files differ from those of run(s) {', '.join(changed_runs)} (or the run recorded none):"
-            " a persona's profile would be shown as today's files give it, not as the run and the judge had it."
-            " Pass --allow-changed-personas only if the judge pass judged these runs with today's persona files"
-        )
+    built = _build_views(
+        run_ids,
+        rubrics,
+        real_readers=real_readers,
+        personas_dir=personas_dir,
+        real_profile=real_profile,
+        only=only,
+        allow_changed_personas=allow_changed_personas,
+    )
+    views = built.views
     tag_traces: dict[str, set[str]] = {}
     for trace_id, name, _, _ in views:
         tag_traces.setdefault(name, set()).add(trace_id)
@@ -1078,11 +1190,11 @@ def write_review_views(
         written=dict(sorted(Counter(name for name, traces in tag_traces.items() for _ in traces).items())),
         traces=len({trace_id for trace_id, _, _, _ in views}),
         cut=sum(view.endswith(VIEW_CUT_NOTE) for _, _, _, view in views),
-        refused_cut=dict(sorted(refused_cut.items())),
-        in_evidence=dict(sorted(in_evidence.items())),
-        evidence_differs=differs,
-        span_traces={name: frozenset(traces) for name, traces in sorted(span_traces.items())},
+        in_evidence=dict(sorted(built.in_evidence.items())),
+        evidence_differs=built.differs,
+        span_traces={name: frozenset(traces) for name, traces in sorted(built.span_traces.items())},
         tag_traces={name: frozenset(traces) for name, traces in sorted(tag_traces.items())},
+        book_views=dict(built.book_views),
     )
 
 
@@ -1396,6 +1508,7 @@ __all__ = [
     "TRUST_MIN_LABELS",
     "VIEW_CUT_NOTE",
     "Agreement",
+    "BookView",
     "Candidate",
     "LabelPlan",
     "LabelQueue",
@@ -1405,6 +1518,7 @@ __all__ = [
     "agreement",
     "agreement_by_name",
     "agreement_from_results",
+    "build_book_views",
     "choose_sample",
     "create_queues",
     "ensure_label_schemas",
@@ -1415,7 +1529,10 @@ __all__ = [
     "queue_for_labelling",
     "queue_name",
     "review_tag",
+    "review_tag_values",
     "review_view",
+    "review_view_parts",
+    "split_for_tags",
     "steps_phrase",
     "write_review_views",
 ]
