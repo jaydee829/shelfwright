@@ -199,11 +199,21 @@ def test_the_configuration_loads_and_names_its_models(prices) -> None:
     assert config.models["explorer"].startswith("gemini-")  # GROUNDING_MODEL: the scouts' model, not the Explorer
 
 
-def test_its_settings_reach_the_backend(monkeypatch) -> None:
+@pytest.fixture
+def isolated_environ(monkeypatch):
+    """A copy of the environment for tests that call `apply_config`, which writes `os.environ` directly: a name that
+    was absent would otherwise stay set after the test (monkeypatch.delenv on an absent name records nothing)."""
+    import os
+
+    monkeypatch.setattr(os, "environ", dict(os.environ))
+    return os.environ
+
+
+def test_its_settings_reach_the_backend(isolated_environ) -> None:
     """What the runner puts in the environment is what the Claude route reads: Haiku everywhere, not thinking, caching."""
     config = load_config(CONFIG)
     for name in [*cfg.MODEL_SETTINGS.values(), *config.settings]:
-        monkeypatch.delenv(name, raising=False)
+        isolated_environ.pop(name, None)
 
     cfg.apply_config(config)
 
@@ -333,7 +343,9 @@ def test_the_eval_writes_each_calls_cache_writes_on_its_span() -> None:
     ],
     ids=["explorer set", "default set", "both unset", "set only in the environment"],
 )
-def test_the_estimate_prices_exactly_the_models_the_run_calls(monkeypatch, config_settings, ambient, explorer) -> None:
+def test_the_estimate_prices_exactly_the_models_the_run_calls(
+    isolated_environ, config_settings, ambient, explorer
+) -> None:
     """One rule (`core.claude_models.resolve`) for the route and the estimate, over the environment the run will have."""
     raw = load_config(CONFIG).model_dump()
     for name, value in config_settings.items():
@@ -342,9 +354,8 @@ def test_the_estimate_prices_exactly_the_models_the_run_calls(monkeypatch, confi
         else:
             raw["settings"][name] = value
     for name in [*cfg.MODEL_SETTINGS.values(), *raw["settings"], "CLAUDE_EXPLORER_MODEL", "CLAUDE_DEFAULT_MODEL"]:
-        monkeypatch.delenv(name, raising=False)
-    for name, value in ambient.items():
-        monkeypatch.setenv(name, value)
+        isolated_environ.pop(name, None)
+    isolated_environ.update(ambient)
     config = cfg.EvalConfig.model_validate(raw)
 
     estimated = cfg.claude_models(config)
@@ -457,3 +468,10 @@ def test_the_cli_refuses_the_smoke_turn_before_anything_when_the_key_is_missing(
     out = capsys.readouterr()
     assert code != 0
     assert "CLAUDE_CHAT_API_KEY" in out.err + out.out and "MLFLOW_TRACKING_URI" not in out.err + out.out
+
+
+def test_no_test_here_leaves_the_claude_route_switched_on() -> None:
+    """The CI failure of #431: a test's apply_config left CHAT_PROVIDER=claude for every later test of the process."""
+    import os
+
+    assert os.environ.get("CHAT_PROVIDER", "") != "claude"

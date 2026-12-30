@@ -3007,7 +3007,7 @@ def cost_and_speed(record: CaseRecord, prices: Prices) -> dict[str, float]:
     costs = [price_call(m, prices) for m in model_calls]
     searches = sum(c.searches for c in costs)
     n = len(steps)
-    return {
+    out = {
         "message_steps": float(n),
         "explorer_calls_without_search_count": float(
             sum(1 for m in model_calls if m.agent == "Explorer" and m.search_queries is None)
@@ -3019,13 +3019,16 @@ def cost_and_speed(record: CaseRecord, prices: Prices) -> dict[str, float]:
         "input_tokens_per_step": sum(m.input_tokens for m in model_calls) / n,
         "output_tokens_per_step": sum(m.output_tokens for m in model_calls) / n,
         "search_queries_per_step": searches / n,
-        # A head that changes silently (an instruction that grows with the catalog) shows as writes on every call.
-        "cache_write_tokens_per_model_call": (
-            sum(m.cache_write_input_tokens for m in model_calls) / len(model_calls) if model_calls else 0.0
-        ),
         "cost_usd_per_step": calls_usd(model_calls, prices) / n,
         "seconds_per_step": sum(s.seconds for s in steps) / n,
     }
+    if any(m.model.startswith("claude-") for m in model_calls):
+        # Claude's prompt-cache writes (GH #190): a head that changes silently (an instruction that grows with the
+        # catalog) shows as writes on every call. Only for runs that call Claude, so other reports are unchanged.
+        out["cache_write_tokens_per_model_call"] = sum(m.cache_write_input_tokens for m in model_calls) / len(
+            model_calls
+        )
+    return out
 
 
 # --- MLflow -----------------------------------------------------------------------------------
