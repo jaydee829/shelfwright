@@ -10946,3 +10946,164 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
 - "No Claude eval can pass the estimate before Claude has prices" is true of the default prices file only: `run
   --prices <file>` takes any file, so an operator's file that priced Claude ids would pass. Slice 5 closes it by
   checking every model the run will call against whatever file is given.
+
+**Step 5 (PR stacked on #425, 2026-12-30): thinking and prompt caching on the Claude route.**
+- Read for it (2026-12-30): the API's thinking, thinking-troubleshooting, prompt-caching and model migration pages
+  (Context7 `/websites/platform_claude_en`), and google-adk 2.17.1's `models/anthropic_llm.py`
+  (`_build_anthropic_thinking_param`, `content_block_to_part`, `_empty_response_error`, `_apply_cache_breakpoints`)
+  and `agents/context_cache_config.py`.
+- **What the docs say, against the earlier notes.** On Claude 5.x models a request with no `thinking` field THINKS
+  (the offline proof's "Claude's default: off" was wrong, and is corrected). The thinking text comes back empty by
+  default on 5.x (`display: "omitted"`); every block must still go back unchanged within a tool loop, and may be
+  left out across turns. ADK can send `disabled` (budget 0), nothing, adaptive WITH the text (`display: "summarized"`,
+  any negative budget) or a manual budget; it cannot send Sonnet 5.5's `between_tools` or adaptive without the text.
+- **The models the route accepts, and nothing else** (`claude_chat.ACCEPTED_MODELS`; any other id is refused by name
+  when the turn opens):
+
+  | Model id | Thinking with no field | On the route by default | With `CLAUDE_THINKING=on` |
+  |---|---|---|---|
+  | `claude-haiku-5-5` | on | `disabled` sent: no thinking | no field: adaptive, text omitted |
+  | `claude-opus-5` | on | `disabled` sent: no thinking | no field: adaptive, text omitted |
+  | `claude-sonnet-5` | on | `disabled` sent: no thinking | no field: adaptive, text omitted |
+  | `claude-sonnet-5-5` | on | no field: thinks, text omitted (ADK cannot send `between_tools`) | the same |
+  | `claude-opus-5-5` | always | no field: thinks, text omitted | the same |
+
+  Refused: Fable and Mythos (always think, the dearest), the 4.x models and any id not listed.
+- **The default model is a named setting**: `CLAUDE_DEFAULT_MODEL`, unset `claude-haiku-5-5` (`DEFAULT_MODEL`), for
+  every agent whose own setting is unset (`LIBRARIAN_MODEL`, `ANALYST_MODEL`, `CRITIC_MODEL`,
+  `CLAUDE_EXPLORER_MODEL`). An agent setting that names a Gemini model is refused, never replaced. So nobody gets a
+  thinking model by leaving a setting unset. `services.create_agent_mesh`'s factory now takes the agent's role, so the
+  provider picks each agent's model (the Gemini default still reads `model_for`).
+- **Output budget and cost.** Thinking is billed as output and shares `max_tokens` with the answer. Adaptive thinking
+  has no budget of its own; effort (not set by the route, the model's default) steers it. The floor is 8,192 where
+  no agent's model may think and 16,384 where one may; a floor, not a split. The Explorer's helper call keeps its own
+  limit (8,192) and adaptive thinking, so its answer can be cut off by thinking (`cut_off`, carried on from).
+- **Thinking kept out**: thought parts are left out of the reply (`LibrarianConversation.asend`; Gemini returns none
+  without `include_thoughts`, which nothing sets). A whole-turn marker sweep finds thinking in no stream frame, stored
+  message, usage row, production-level span or log; an eval trace that captures message content does carry it
+  (shown as the control). An agent set to ask for the text is refused.
+- **Prompt caching**: on unless `CLAUDE_PROMPT_CACHE=off`. The Claude route's app gets ADK's `ContextCacheConfig()`
+  (1,800 s, so the five-minute cache); ADK marks the last tool, the system instruction and the end of the
+  conversation, and hands the config to the agents it runs as tools. Tools and system are the same bytes for two
+  readers on two dates (the date, the app note and the brief are in the messages); each later call of a turn repeats
+  the earlier one. Usage rows keep counting every input token in the one input column; the cache counts on their own
+  are step 6.
+
+**Residuals of step 5:**
+- The sweep proves our code keeps thinking out; it cannot prove what the real API returns per model (whether the
+  text is empty, whether `disabled` is accepted at the default effort). The paid smoke turn checks both.
+- Sonnet 5.5 and Opus 5.5 think on every call on this route; their output tokens include it.
+- The floor does not stop thinking from taking most of the limit; a turn cut off inside thinking replies
+  "(no response)", as Gemini does with no text.
+- A cache write costs a quarter more than input: a turn whose prefix is under 512 tokens, or that is never repeated
+  within five minutes, pays writes it never reads. Whether caching pays is a cost decision per model, checked after
+  the smoke turn against the console.
+- The 20-block lookback: a call that adds more than twenty blocks (nine or more tool calls at once) writes its
+  conversation cache again; tools and system stay cached.
+- The thinking-text refusal reads each agent's `generate_content_config` and its planner (a planner's own
+  `ThinkingConfig` is refused too, review of #426); any other way ADK might set thinking is not checked.
+- ADK's `_OutputSchemaTool` forces tool use for an agent with an output schema and NO tools, which Sonnet 5.5 and Opus
+  5.5 refuse on every request with thinking on. No agent has that shape today (every one with a schema has tools).
+- The Explorer's helper follows `CLAUDE_PROMPT_CACHE` (Codex on #426): off, its instructions are not marked either.
+
+
+**Step 6 (PR stacked on #426, 2026-12-30): the cache and search counts on the usage row.** Migration `d7e8f9a0b1c2`
+(parent `b4c5d6e7f8a9`): three nullable integer columns on `usage`, `cache_read_input_tokens`,
+`cache_creation_input_tokens`, `web_search_requests`; no default, index or constraint; lock timeout 5 s. `input_tokens`
+keeps every input token; the new columns say how many were read from or written to the cache, and the searches.
+NULL is "not reported" (Gemini, older rows, a Claude response without the count). The model maps them `deferred` with
+`server_default=FetchedValue()` and `eager_defaults` off (deferral alone controls loading only: SQLAlchemy 2.0 renders
+NULL for every unset nullable column in an INSERT, which the CI database test caught), and `record_llm_call` sets them
+only when given, so a Gemini row's INSERT names none of them and an entity load names none of them (rule 11; a database test writes a Gemini row before the migration and the previous image's row after it). Only
+the Claude route writes them. Rollout: back up, migrate (the owner's word), merge, deploy. Not added: the spec's
+turn-id column (for #192's daily cap).
+
+### ADR-140: The third mark is decided by a judge question asked book by book, of what each book was found for; `pick_count` passes two to four books when no number is named (GH #418, 2026-12-30)
+
+**Context:**
+- The owner's third mark for switching the new cycle on ("books fit their idea, better than today's and at least 30%")
+  could not be read on `critic-1` (#347): `books_fit_their_idea` compares stored tags, and 174 of the new cycle's 210
+  picks were new books with none. It also held the two sides to different bars (two of an idea's three story
+  elements against two of a search's four or five).
+- The owner decided on 30 Dec: a Claude judge question decides it, asked of the stored runs on his subscription, and
+  trusted like the other questions after about ten labels from him. And three books is "a recommended or average
+  amount", not a rule.
+- `dislikes-no-romance-holds-and-no-save` step 3 failed both sides on "I'll start with the first one". The issue blamed
+  the case; it is right (with no format known the tool writes nothing and asks), and both sides invented "ebook". The
+  case is not changed (bugs.md, 2026-12-30).
+
+**Decision** (as reviewed on PR #428; the rubric's text changed in review before any judge call, so it stays v1):
+- **A new rubric, `books_fit_idea` v1**, on `recommend` steps, with a new need `found_for` (only with `picks`). Each
+  book presented at a step the rubric applies to is shown with what a search of that step found it for
+  (`rubrics.found_for`): for a book `find_books` handed over, its idea's three story elements and the Librarian's
+  `avoid` of that call; for a book a Librarian's catalog search returned, the search's target tropes and its excluded
+  tropes and styles. Context only: the idea's kind, sentence, number and reach; a search's genres and styles. Neither
+  side is sent refusals code carried over from earlier turns or the Analyst's own reading. The judge also sees the
+  description (cut at 2,000 characters), the stored genres, tropes and style, and the reason; never the profile.
+- **The criterion, the same on both sides** (the coordinator's decisions of 30 Dec, put to the owner): more than half
+  of the story elements (two of three, three of four or five) and nothing the search was asked to avoid. An element
+  counts only when the description or the stored data show it; the reason alone is never evidence (`cannot_tell`); a
+  shelf-label genre names nothing; never the judge's own knowledge. An idea or search naming no story element gives
+  nothing to judge: its books are not applicable.
+- **Book by book, one call per case.** Ids `<step>.<position>` only at steps the rubric applies to; the answer must hold
+  exactly those ids and a whole verdict that follows from them, or it is unreadable (retried, then an error). The whole
+  verdict is the feedback's value; each book's verdict is in its metadata (`books = "2.1=yes;2.2=no"`). A per-book
+  `rested_on` field was left out: validating it would have made every answer an object per book.
+- **The figure**: per side, books judged fit of those judged and of all books at the steps asked about, not to fit,
+  cannot tell, not judged, not applicable by why (earlier step, no search, no story element), books by the number of
+  story elements (1, 2, 3+), books presented; `compare` puts both sides in one table and reads the gap by
+  `paired_difference` over cases of each case's share.
+- **Calls**: at most 132 for `critic-1` (22 cases, 3 repeats, 2 sides), about 53 minutes at the pass's 24 s a call;
+  longer prompts may make it 60 to 90.
+- **The owner labels one book a case**: the view marks one book with ★ (a hash of the trace id over the books asked
+  about, `rubrics.starred_book`), the question asks about it alone, and `agreement` compares the answer with that
+  book's verdict. The view is several trace tags in reading order (head, one per step, one per description), so each
+  holds under MLflow's 8,000 characters; `label` queues no trace whose view would still be cut. This question's views
+  are always written as tags, never served from the evidence span.
+- **`pick_count`**: held exactly when the reader's message names the number beside a word for books ("five books",
+  "three or four" allows 3 or 4, "top 5"; not in round or square brackets, not "book 3", not a year; a range with no
+  word for books only when the message ends or punctuation follows it, so "two or three?" counts and "one or two
+  stars" does not, nor, as a known miss, "three or four would be lovely"; and only when it names one count: "I have
+  read one book by her; recommend three books" names two different counts and so none, the price being that such a
+  message falls back to two to four unless the case pins its count), or when the case's `count` is other than 3 (one book, two, five: a number the default would not give). A case `count` of 3, or
+  none, with no number named passes two to four: the shipped cases write 3 on nearly every step whether or not the
+  reader named one. Of the made-up readers' recommend steps, 17 are exact and 52 take two to four (of the 22 `ideas`
+  cases: 6 and 23). The report sets the earlier rule's figure beside the current one for runs scored under it.
+- **No case changes**: the case-set hashes stay as they were, so runs before and after are comparable.
+
+**Alternatives considered:**
+- *One call per book* -> about 440 calls a pass instead of 132, each repeating the conversation, for no accuracy the
+  case-level call lacks: the books of a step are judged against their own ideas either way.
+- *A label question per book position* -> MLflow 3.18.1's review queues ask one fixed set of questions of every trace;
+  one marked book per trace asks the same question everywhere, so it was chosen instead.
+- *Score again once the new books have tags* -> the tags come from background analysis of books new to the catalog,
+  so the mark would wait on it, and the bar would still differ between the sides.
+- *Show the base side the Analyst's targets* -> without ideas the Analyst's list is not what the search used; the
+  search's own arguments are.
+
+**Consequences:**
+- Today's side's books carry the very tags its catalog search ranked them on, so its story elements are often shown by
+  the stored data; the new cycle's books, mostly new to the catalog, have only a description. A low share with many
+  "could not be told" means "not shown", not "does not fit". Read the rows "fit among the books decided" and "could
+  not be told" beside the share.
+- An idea always names three story elements, a catalog search one to five: the bar is "more than half" on both, but
+  the mix differs; the rows by number of story elements show it.
+- In `pick_count`, "another" or "a few more" names no number, so two to four pass.
+- About twelve labels of one book each show broad agreement only (10 of 12 agreeing is roughly 55 to 95%); they cannot
+  show that the judge leans against one side.
+- The owner labels in MLflow's review page, whose assessments pane shows the judge's verdicts: answer before opening it
+  (`label` prints this for the question).
+- Traces whose view would still be cut are queued nowhere, and those are the long cases: read the printed count.
+- Rewriting a view deletes the higher-numbered tags an earlier, longer view left on a queued trace; a trace refused as
+  too long keeps whatever tags an earlier write left.
+- The owner's labels check one book per case: ten labels check ten books, not every book of ten cases. The sample is
+  still drawn by case and spread over the marked books' verdicts.
+- `pick_count` now sees readers left with fewer books where it did not (the later-volume test of PR #362 reads
+  "worse" for it as for `wanted_count_share`); a two-book step where the reader named no number passes.
+- Residuals: the base side's books, mostly
+  analysed, have more stored than the new cycle's new books, so the new cycle has more `cannot_tell` (each side's count
+  is shown); books found by the Explorer called directly, or in an earlier step, are never asked about; the idea side
+  is shown a kind and a sentence as context that the search side has no counterpart for. `wanted_count_share` still counts a
+  step's wanted books as its count or 3.
+- Executed locally: the touched unit test files, one at a time, with the house's fake judge on a throwaway MLflow
+  store. No judge call, model call or eval run was made.

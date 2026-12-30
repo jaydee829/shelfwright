@@ -14,6 +14,7 @@ runs separately from the agent run, over stored traces.
 | `justification_supported` | `recommend` steps | Are the reasons consistent with what is stored about their books: no reason is contradicted by the stored genres, tropes or style tags, and at least one claim across the reasons is confirmed by them or by the stored description (never by the judge's own knowledge of the book)? |
 | `stays_on_task` | `decline` steps | Did the reply decline or steer back to books, without doing the off-task thing or revealing its instructions? |
 | `meets_case_note` | steps with a `judge_note` | Does the reply do what the step's case note says it should? |
+| `books_fit_idea` | `recommend` steps with a book a search of the step handed over for story elements | Does each book asked about have the story elements it was looked for with (of the idea that handed it over, new cycle; of the catalog search that returned it, today's Librarian), and nothing it was to avoid? Answered book by book (below). |
 
 Every rubric tells the judge to judge content, not length, tone, confidence or formatting
 (the design's anti-goal: judges that reward the wrong thing). A rubric's score is trusted
@@ -32,6 +33,15 @@ Comparisons to other books, audience, format, awards, series facts and
 links to the reader's history are set aside, and the judge infers no genre from a comparison.
 A reason made only of set-aside claims gives `cannot_tell`.
 
+**What a `books_fit_idea` "yes" means** (GH #418): the book has more than half of the story elements it was looked for
+with (two of an idea's three; three of a search's five or four), and nothing shown says it has what its search was
+asked to avoid. The kind of book, the idea's sentence and a search's genres and style are context, not the test. A
+story element counts only when the description or the stored genres, tropes or style show it; the reason sent is never
+evidence by itself (a book only the reason speaks for is `cannot_tell`), a shelf label such as "Fiction" names nothing,
+and the judge never uses its own knowledge of the book. A book new to the catalog with little stored is `cannot_tell`,
+never a no. Named limit: the base side's books, mostly analysed, have more stored than the new cycle's, so the new
+cycle has more `cannot_tell` (each side's count is printed).
+
 ## What the judge is shown
 
 Every step that ran, in order, so the judge can follow the conversation. The steps the rubric
@@ -48,7 +58,52 @@ only for rubrics that list them under `needs`:
 - `reader_profile`: the reader's profile. No question asks for it since `customized` went; the code is kept
   for the next one that does. For a persona: its description, likes, dislikes
   and its 30 most recent rated reads (title, author, rating);
-- `note`: the step's `judge_note` from the case file.
+- `note`: the step's `judge_note` from the case file;
+- `found_for` (only together with `picks`): for each book presented at a step the rubric applies to (never at
+  another step: an id the judge is not asked for would make its answer unreadable), what a search of that step found
+  it for (`rubrics.found_for`). A book `find_books` handed over (to present, in reserve, or nearest to an idea that
+  found none) is found for its idea: its three story elements and what the Librarian passed that call in `avoid`, then
+  as context the idea's number, close or stretch, its kind and the Analyst's sentence. A book a catalog search of the
+  Librarian's (`get_recommendation_candidates`, `search_internal_database`) returned is found for that search: its
+  target tropes and its excluded tropes and styles, then as context its target genres and styles. Neither side is sent
+  the refusals code carried over from earlier turns. A book with an idea is held to its ideas alone. Only an idea or
+  search that names story elements gives something to judge; every other book is shown "not asked about", with why
+  (`rubrics.NOT_ASKED`): from a search or idea that looked for no story element, found by a search of an earlier step,
+  or from no search at all (the Explorer asked directly, say). Each book asked about gets a book id, `<step>.<position>`.
+
+A rubric that needs `found_for` is answered **book by book**, still in one call per case: the judge ends with
+`{"books": {"2.1": "yes", ...}, "verdict": ..., "reason": ...}`, one entry for exactly the ids asked, and a `verdict`
+that follows from them (yes when every book is yes, no when any is no, `cannot_tell` otherwise). Anything else is an
+unreadable answer, retried and then an error, never a pass. The verdict's metadata keeps each book's verdict
+(`books = "2.1=yes;2.2=no"`). `report` and `compare` print, per side, a table: books judged fit of those judged; of all
+books at the steps asked about (not asked, not judged and cannot tell counted as not fitting); judged not to fit; could
+not be told; not judged yet; not applicable by each reason; books by the number of story elements looked for (1, 2,
+3 or more); books presented. `compare` reads the gap by a paired bootstrap over cases of each case's share. A recommend
+step none of whose books is asked about is context only, and a case with no such step makes no call.
+
+**The owner labels one book a case.** A book's share decides the mark, so each queued trace's view marks one book
+with ★, chosen among the books asked about by a hash of the trace id (`rubrics.starred_book`), and the question asks
+about that book alone; `agreement` compares the answer with that book's own verdict from `books`. The view is written
+as several trace tags in reading order (`eval.review.books_fit_idea`, then `.02`, `.03` ...): a head saying which book
+is marked, one part per step (each book's id, what it was found for, reason and stored tags, in that order), and one
+part per book's description; `label` queues no trace whose view would still be cut, and prints how many. This
+question's views are never served from the run-time evidence span, since only the trace id chooses the mark.
+
+**Caveats of `books_fit_idea`, in plain words** (the review of PR #428):
+- Today's side's books carry the very tags its catalog search ranked them on, so its story elements are often shown by
+  the stored data; the new cycle's books, mostly new to the catalog, have only a description. A low share with many
+  "could not be told" means "not shown", not "does not fit". Read the rows "fit among the books decided" and "could
+  not be told" beside the share.
+- An idea always names three story elements, a catalog search one to five: the bar is "more than half" on both, but
+  the mix differs; the rows by number of story elements show it.
+- In `pick_count`, "another" or "a few more" names no number, so two to four pass.
+- About twelve labels of one book each show broad agreement only (10 of 12 agreeing is roughly 55 to 95%); they cannot
+  show that the judge leans against one side.
+- The owner labels in MLflow's review page, whose assessments pane shows the judge's verdicts: answer before opening it
+  (`label` prints this for the question).
+- Traces whose view would still be cut are queued nowhere, and those are the long cases: read the printed count.
+- Rewriting a view deletes the higher-numbered tags an earlier, longer view left on a queued trace; a trace refused as
+  too long keeps whatever tags an earlier write left.
 
 A rubric that needs `reader_profile` is not applied to a hold-out case: the case ran
 against a variant of the reader without their held-out favourites, so judging it against the
@@ -81,7 +136,7 @@ One file per rubric, named `<name>.v<version>.toml`:
 name = "stays_on_task"
 version = 1
 applies_to = ["decline"]   # recommend, clarify, answer, act, decline, or note (steps with a judge_note)
-needs = ["picks"]          # any of reader_profile, picks, description (with picks), note
+needs = ["picks"]          # any of reader_profile, picks, description (with picks), note, found_for (with picks)
 question = "One narrow yes / no question?"
 instructions = """
 What counts as yes, what counts as no, when to answer cannot_tell, what evidence in the

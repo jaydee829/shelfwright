@@ -212,8 +212,10 @@ def test_every_tool_has_a_shape_claude_takes() -> None:
 
 
 def test_as_built_no_agent_asks_for_thinking_or_sends_sampling_settings() -> None:
-    """No agent sets a thinking config, so ADK leaves `thinking` out (Claude's default: off), and nothing sends
-    temperature, top_p or top_k (the SDK's API version 2026-10-21 has none)."""
+    """No agent of the plain mesh sets a thinking config, so ADK leaves `thinking` out, and nothing sends temperature,
+    top_p or top_k (the SDK's API version 2026-10-21 has none). Left out is NOT off on the 5.x models: they think when
+    the field is missing (the API's thinking pages, read 2026-12-30). The Claude route decides per model
+    (`claude_chat.thinking_plan`)."""
     claude = json.loads(SNAPSHOT.read_text(encoding="utf-8"))
     for agent in ("Librarian", "Analyst", "Critic"):
         body = claude[agent]["body"]
@@ -389,15 +391,15 @@ def test_thinking_blocks_go_back_to_claude_unchanged_within_the_turn(wire: cw.Cl
     assert wire.bodies("Librarian")[1]["messages"][1] == {"role": "assistant", "content": asked}
 
 
-def test_known_gap_the_readers_reply_includes_claudes_thinking(wire: cw.ClaudeWire, on_claude) -> None:
-    """KNOWN GAP (slice 3): `LibrarianConversation.asend` joins every text part of the final response, and ADK keeps a
-    summarized thinking block as a text part marked `thought`. With thinking on, the reader would see it. The reply
-    must leave out parts with `thought` set (AgentTool already does, for the specialists' answers)."""
+def test_the_readers_reply_leaves_out_claudes_thinking(wire: cw.ClaudeWire, on_claude) -> None:
+    """Turned round in slice 3 (step 5): ADK keeps a thinking block as a text part marked `thought`, and
+    `LibrarianConversation.asend` now leaves such parts out, as AgentTool does for the specialists' answers. The whole
+    turn's search for thinking text is `test_claude_thinking.test_thinking_text_is_in_no_output_of_a_whole_turn`."""
     wire.scripts["Librarian"] = [
         cw.message(cw.thinking_block("Private reasoning.", "sig-1"), cw.text_block(REPLY), usage=cw.usage(1, 1))
     ]
 
-    assert asyncio.run(_turn()) == "Private reasoning." + REPLY
+    assert asyncio.run(_turn()) == REPLY
 
 
 # --- 6. Usage rows ------------------------------------------------------------------------------------
