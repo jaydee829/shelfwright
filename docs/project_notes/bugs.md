@@ -18,6 +18,56 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 - **Solution**: None in #418: the case stays as it is (its hash too). The invented format goes to its own issue.
 - **Prevention**: Before blaming a case for a check both sides fail, read what the tool does in that exact state; a check failing 6 of 6 can be a shared slip.
 
+### 2026-12-30 - The new cycle's Librarian named books it never presented, tagged re-reads from nothing, and the reader's own request landed in "avoid" (GH #415, GH #416)
+- **Issue**: the comparison `critic-1` (#347, made-up readers), all on the switched-off path (`CHAT_IDEAS` +
+  `CHAT_CYCLE_CRITIC`). Under `librarian_ideas_critic` v2: two replies named books with no `present_recommendations`
+  call (no Save buttons); three false "[Re-read ...]" tags, two with a literal "YYYY"; a request for one re-read
+  searched without `rereads` in 3 of 3 repeats; seven steps went straight to the Explorer, among them all six "new
+  this month / this year" steps; the reserve went unused and a short set was never said to be short. Behind the tool:
+  once the Analyst wrote "science fiction" into avoid beside a wish for it (`heavy-less-fantasy-holds-next-turn`, step
+  3), so the search left out every book of what was asked; and "avoiding fantasy" read as a wish for fantasy.
+- **Root Cause**: the instruction. v2 dropped today's "from its read_status/last_read" and kept the template "[Re-read:
+  last read YYYY]", never named `rereads`, mentioned the reserve only for a refusal check, said "Fewer books than asked
+  for is fine", and allowed the Explorer for one named book without saying it is never the way to find books to choose
+  from. In code: nothing compared the Analyst's refusals with the request, and `phrases._NO` knew "avoid" alone.
+  The stale `avoid=["fantasy"]` of step 4 is the Librarian's own argument: `TurnState` is per turn and nothing carries
+  a refusal across turns; the third repeat's `avoid=["science fiction"]` was step 3's wrong refusal, read back from
+  `to_avoid`.
+- **Solution**: `librarian_ideas_critic` v3 (v2 kept in `history/`): the tag only from a `re_read` (the one
+  `find_books` gives, or the one `present_recommendations` returns); `rereads` true for a re-read request; one
+  `present_recommendations` call for the set, again only for a refused or noted pick, and no book recommended that it
+  does not list; any book left out
+  replaced by the next of `in_reserve` that suits; a named number holds, three otherwise usual and not a rule (the
+  owner, 30 Dec: two or four on close ratings; no rating reaches the Librarian, so it goes by the order); a short set
+  is said; the Explorer never for books to choose from, new ones included; a book shown earlier in the chat is no
+  `because_title`; asking for a refused thing again takes it back. In code: `cycle._without_the_request` drops a
+  refusal the Analyst alone wrote that `phrases.names_the_request` finds to be the request itself (a plain wish's
+  thing, or the whole message's or the Librarian's request). The rule, after two reviews of PR #422 (a sentence split
+  dropped refusals in line-break shapes and took 47 s on a long message): a refusal is kept when, in the reader's
+  message or the Librarian's words, a refusing word (`_NO`, a "non-") stands anywhere before the thing's first mention,
+  or anywhere at all when the text never names it, or the text is longer than the Analyst reads (2,000 characters);
+  otherwise it may be dropped. One pass over each text, no sentence split; comparing words ("like") count only in a
+  wish, so "I'd like some science fiction" drops it and "More science fiction, less fantasy" does too. Words are
+  compared as written and without `_SAME` (the last recheck: "Something funny, no satire" had lost "satire", since
+  satire and funny are one there; "A love story, no romance novels" its "romance novels"). One the Librarian passed on
+  is asked about as before. `_NO` takes "avoids" and "avoiding".
+- **Prevention**: a copy of an instruction must keep the field a rule is computed from ("from its 're_read'"), never
+  a template the model can copy; a rule that only one section says is missed where the reply is composed. Residuals:
+  a refusal that merely contains the request ("dark romance" beside "a romance") is kept on purpose (PR #388), so a
+  wrong broader-than-wish refusal is not caught; "skipping" and "avoided" are not read as refusals ("Skipping
+  Christmas" is a title); "new this month" is served at the search's year grain (`NEW_FOR_YEARS`, Hardcover's 62
+  days with the scouts) and nothing tells the Librarian to check a book's year; the eval's `pick_count` still expects
+  exactly the default number. From the reviews of PR #422: the #416 fault stays when a refusing word for ANOTHER thing
+  comes before the wish ("Less fantasy please, I'm in a science fiction mood", critic-1's own step 2: the wrong
+  refusal is kept, held and asked about); `find_books`'s `re_read` can disagree with the one
+  `present_recommendations` returns, and the tag line reads both; a refusal that comes after its thing in the same
+  message is lost when the Librarian also leaves it out of `avoid` ("Romance? No.", "I loved the romance in the last
+  one, but no romance this time"); wordings `_NO` does not know ("dont want", "sick of", "done with", "over ... for
+  now") refuse nothing there; "avoiding" over-matches in a wish or a title ("a book
+  about avoiding burnout") as "avoid", "not" and "without" already do; the Librarian has no closeness signal for two
+  or four books, only the order; a dropped refusal is never shown to the Librarian. The model's behaviour under v3 is
+  unmeasured: one small look is due before it is used.
+
 ### 2026-12-30 - The eval judged a new book whose only genre was "Fiction" as the wrong kind, and gave reply time as a mean only (#347)
 - **Issue**: In the look of 29 Dec (run `c1d6d6b6`, made-up readers) two plain mysteries new to the catalog, "The Final Problem" and "The Dark", failed `wanted_kind_in_picks` for the mystery request: Google Books had given each the one category "Fiction". The same run's reply times were read as a mean, which one 9-second silent stall after a model call and the first turn's cold start (about 2 s per new database connection on this host: `localhost` tried over IPv6 first and refused) moved.
 - **Root Cause**: `scorers.of_wanted_kind` read an empty genre list as "cannot tell" but any non-empty one as evidence, so a shelf label that names no kind counted as a genre. It biased a comparison against books from outside the catalog, the very thing the project wants. On time: the report had only `seconds_per_step` (a mean), no span covers the time after a tool or after the last model call, and the eval's database host defaulted to the app's `localhost`.

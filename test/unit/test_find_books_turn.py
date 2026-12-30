@@ -420,17 +420,99 @@ def test_a_refusal_in_doubt_goes_when_the_librarian_does_not_repeat_it(look) -> 
     assert [entry["words"] for entry in second["to_avoid"]] == ["gore"]  # nobody was told to doubt that one
 
 
-@pytest.mark.parametrize(("passed_on", "found"), [(["romance"], ["Stolen Hearts"]), ([], [])])
-def test_a_refusal_the_analyst_lists_as_well(look, passed_on, found) -> None:
-    """It was told the Librarian's list, so its own says nothing new against the reader's plain wish. A refusal that the
-    Analyst alone reads comes out of this very message, and is held to."""
+def test_a_refusal_the_analyst_lists_as_well(look) -> None:
+    """It was told the Librarian's list, so its own says nothing new against the reader's plain wish."""
     world = _romance_world()
     world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["romance"], avoid=["romance"])
 
-    answer = look(world, message="A romance, please", avoid=passed_on)
+    answer = look(world, message="A romance, please", avoid=["romance"])
 
-    assert _all(answer) == found and len(answer["unsettled"]) == 1
-    assert [entry["words"] for entry in answer["to_avoid"]] == ([] if found else ["romance"])
+    assert _all(answer) == ["Stolen Hearts"] and len(answer["unsettled"]) == 1 and answer["to_avoid"] == []
+
+
+# --- a refusal that is the request itself (GH #416) -------------------------------------------------------------------
+
+STARS = {"genres": ("Science Fiction",)}
+
+
+@pytest.mark.parametrize(
+    ("message", "meant", "asked_for"),
+    [
+        # The comparison critic-1, heavy-less-fantasy-holds-next-turn, step 3.
+        ("Nice. Can I see a few more options?", "More science fiction, as before.", ["science fiction"]),
+        ("Science fiction, please", "Science fiction.", []),
+        ("A romance, please", "A romance.", ["romance"]),
+    ],
+)
+def test_a_refusal_the_analyst_alone_writes_of_the_request_itself_is_dropped(
+    look, lines, message, meant, asked_for
+) -> None:
+    """Held to, it left out every book of what the reader asked for."""
+    thing = asked_for[0] if asked_for else "science fiction"
+    tagged = vault("Asked For", **(ROMANCE if thing == "romance" else STARS))
+    world = World(Library([tagged]), brainstorm(CLOSE, OTHER, STRETCH, asked_for=asked_for, avoid=[thing, "gore"]))
+
+    with look.turn(world, message):
+        answer = find_books(meant, avoid=["fantasy"])
+        again = find_books("Another.")
+
+    assert _all(answer) == ["Asked For"] and "unsettled" not in answer
+    assert [entry["words"] for entry in answer["to_avoid"]] == ["gore", "fantasy"]
+    assert [entry["words"] for entry in again["to_avoid"]] == ["gore", "fantasy"]  # the turn does not hold it either
+    sent = [asked.text.partition("MUST NOT HAVE")[2] for asked in world.requests_to("Explorer")]
+    assert sent and all(f"- {thing}" not in text and "- gore" in text for text in sent)
+    first = lines()[0]["request"]
+    assert first["avoid_of_the_request"] == 1 and thing not in json.dumps(first)
+
+
+def test_a_refusal_of_the_request_itself_stands_when_the_librarian_passed_it(look, lines) -> None:
+    """The Librarian knows the chat: what it passes is asked about, as before, never dropped."""
+    world = World(
+        Library([vault("Asked For", **STARS)]),
+        brainstorm(CLOSE, OTHER, STRETCH, asked_for=["science fiction"], avoid=["science fiction"]),
+    )
+
+    answer = look(world, message="Something else, please", avoid=["science fiction"])
+
+    assert _all(answer) == [] and [entry["words"] for entry in answer["to_avoid"]] == ["science fiction"]
+    assert "search again without it in avoid" in answer["unsettled"][0]
+    # Kept by the Analyst's own list, not dropped and then put back from the Librarian's.
+    noted = lines()[0]["request"]
+    assert (noted["avoid_of_the_request"], noted["refusals_put_back"]) == (0, 0)
+
+
+@pytest.mark.parametrize(
+    ("meant", "message", "asked_for", "refused", "left_out"),
+    [
+        # Only the Librarian's words refuse it: the reader's message says nothing of romance.
+        ("Fantasy, no romance.", "Same again", ["fantasy", "romance"], "romance", True),
+        # Only the Librarian's words ask for it: the reader's message says nothing of fantasy.
+        ("Fantasy.", "Something different", [], "fantasy", False),
+    ],
+)
+def test_the_librarians_words_for_the_request_decide_as_the_readers_do(
+    look, meant, message, asked_for, refused, left_out
+) -> None:
+    tagged = vault("Tagged", genres=(refused.title(),))
+    world = World(Library([tagged]), brainstorm(CLOSE, OTHER, STRETCH, asked_for=asked_for, avoid=[refused]))
+
+    with look.turn(world, message):
+        answer = find_books(meant)
+
+    assert ("Tagged" not in _all(answer)) is left_out
+    assert [entry["words"] for entry in answer["to_avoid"]] == ([refused] if left_out else [])
+
+
+def test_a_refusal_the_message_makes_is_no_request_and_holds(look) -> None:
+    world = World(
+        Library([vault("Asked For", **ROMANCE)]),
+        brainstorm(CLOSE, OTHER, STRETCH, asked_for=["romance"], avoid=["romance"]),
+    )
+
+    answer = look(world, message="No romance. Or well, a romance with dragons.")
+
+    assert _all(answer) == [] and [entry["words"] for entry in answer["to_avoid"]] == ["romance"]
+    assert len(answer["unsettled"]) == 1
 
 
 def test_without_the_analyst_a_wish_takes_nothing_back_and_the_librarian_is_told(look) -> None:
