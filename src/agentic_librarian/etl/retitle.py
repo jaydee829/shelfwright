@@ -441,13 +441,13 @@ class _SameTitle:
         """The other works of its contributors whose title, stored, planned or alternative, has `title` as one of its
         parts (`_parts`), or is in full one of the parts of `title`: "The Well of Ascension" and "Mistborn: The Well of
         Ascension". The lookup never cuts a subtitle, so `others` does not see them (PR #402 review)."""
-        whole, pieces = fold_title(title), _pieces(title)
+        wholes, pieces = _wholes(title), _pieces(title)
         return tuple(
             sorted(
                 (
                     o
                     for o in self.near(work_id)
-                    if any(whole in _parts(t) or pieces & _wholes(t) for t in self._titles[o])
+                    if any(wholes & _parts(t) or pieces & _wholes(t) for t in self._titles[o])
                 ),
                 key=str,
             )
@@ -459,8 +459,9 @@ _SEPARATOR = re.compile(r"\s*:\s*|\s+[-\u2013\u2014]\s+")
 
 
 def _wholes(title: str) -> set[str]:
-    """A title in full, folded, and without its series label."""
-    return {fold_title(t) for t in (title, without_series_label(title) or "") if t and fold_title(t)}
+    """Every form the lookup compares a title on (`two_phase._TitleKeys.forms`): in full, folded, and without its series
+    label and its kind-of-book label, so that "The Well of Ascension: A Novel" is "The Well of Ascension" here as there."""
+    return set(two_phase._title_keys(title).forms())
 
 
 def _pieces(title: str) -> set[str]:
@@ -469,7 +470,11 @@ def _pieces(title: str) -> set[str]:
     for t in {title, without_series_label(title) or title}:
         segments = [segment for segment in _SEPARATOR.split(t) if segment.strip()]
         if len(segments) > 1:
-            found |= {fold_title(segment) for segment in segments if fold_title(segment)}
+            # A kind-of-book label ("A Novel") names no book.
+            kept = [
+                segment for segment in segments if " ".join(segment.casefold().split()) not in two_phase._KIND_LABELS
+            ]
+            found |= {fold_title(segment) for segment in kept if fold_title(segment)}
     return found
 
 

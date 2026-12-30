@@ -189,6 +189,10 @@ def _refusal(plan: rt.Plan, n: int = 1) -> rt.LeftAlone:
                      id="a part of another work's alternative title"),
         pytest.param("Mistborn", "Mistborn: The Well of Ascension (Mistborn, #2)", {}, "The Well of Ascension",
                      id="another work's title with its series cut"),
+        pytest.param("Mistborn", "Mistborn: The Well of Ascension", {}, "The Well of Ascension: A Novel",
+                     id="the line with a kind label the lookup drops"),
+        pytest.param("Mistborn", "The Well of Ascension: A Novel", {}, "Mistborn: The Well of Ascension",
+                     id="another work's title with a kind label the lookup drops"),
     ],
 )  # fmt: skip
 def test_a_title_that_is_part_of_another_works_title_is_refused_naming_it(stored, other, held, line):
