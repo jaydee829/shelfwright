@@ -56,11 +56,11 @@ def no_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(transcript, "turn_recommendations", lambda turn_id: [])
 
 
-def _turn_as(backend, reader: UUID, today: date, message: str) -> None:
-    """A whole turn as the web chat runs it, for `reader` on `today`, with that day's app note."""
+def _turn_as(backend, reader: UUID, today: date, message: str, history: list[dict] | None = None) -> None:
+    """A whole turn as the web chat runs it, for `reader` on `today`, with that day's app note and earlier turns."""
     conversation = UUID(int=reader.int + 1)
     plan = TurnPlan(
-        ctx=TurnContext(conversation_id=conversation, history=[]),
+        ctx=TurnContext(conversation_id=conversation, history=history or []),
         note=build_note([], today),
         turn_id=UUID(int=reader.int + 2),
         route=claude_chat.CLAUDE_APP_ROUTE,
@@ -200,3 +200,32 @@ def test_caching_changes_nothing_but_the_marks(built: Built, tools_recorded, mon
 
     assert normalised(on.sent) == normalised(off.sent)
     assert REPLY and TARGETS  # the scripted turn is the whole one (Analyst, Explorer, Critic, reply)
+
+
+def test_one_readers_history_is_in_no_head_and_the_heads_match_across_histories(built: Built, tools_recorded) -> None:
+    """The review's question for #426: two readers with different earlier turns. Their tools and system prompt are the
+    same bytes; each reader's history is only in their own messages, after the head. The prompt cache matches exact
+    prefixes only, so a messages breakpoint holding one reader's words can never be read by another's request."""
+    histories = [
+        [
+            {"role": "user", "content": "I loved a book about grief and orchards"},
+            {"role": "assistant", "content": "Try The Quiet Orchard."},
+        ],
+        [
+            {"role": "user", "content": "Heists, please, nothing sad"},
+            {"role": "assistant", "content": "Try Six of Crows."},
+        ],
+    ]
+    wires = [cw.ClaudeWire(), cw.ClaudeWire()]
+    for each in wires:
+        _script_whole_turn(each)
+    _turn_as(_backend(wires[0].handle), READER_A, date(2026, 12, 30), "more like that", histories[0])
+    _turn_as(_backend(wires[1].handle), READER_B, date(2026, 12, 30), "more like that", histories[1])
+
+    first, second = wires[0].bodies("Librarian")[0], wires[1].bodies("Librarian")[0]
+    assert _head(first) == _head(second)
+    assert "grief and orchards" in json.dumps(first["messages"]) and "grief and orchards" not in json.dumps(second)
+    assert "Heists" in json.dumps(second["messages"]) and "Heists" not in json.dumps(first)
+    for each in wires:
+        heads = "".join(_head(s.body) for s in each.sent)
+        assert "grief and orchards" not in heads and "Heists" not in heads
