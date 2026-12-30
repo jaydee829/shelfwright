@@ -603,3 +603,14 @@ def test_no_more_than_four_times_the_limit_of_a_field_is_ever_looked_at(monkeypa
     page._field(("word " * 50_000) + "x" * 100_000, page.MAX_ABOUT_CHARS)
 
     assert 0 < sum(looked_at) <= 4 * page.MAX_ABOUT_CHARS
+
+
+def test_a_short_link_is_never_sent_and_is_logged_as_a_shortener(lines) -> None:
+    def run(_request: HelperRequest) -> HelperAnswer:
+        raise AssertionError("a short link was sent")
+
+    answer = read_page("https://bit.ly/abc", ["https://bit.ly/abc"], run=run)
+
+    assert (answer.data, answer.problem, answer.detail) == (None, "unreadable", "link_refused:shortener")
+    (line,) = lines()["page_read"]
+    assert (line["domain"], line["status"], line["entries"]) == ("bit.ly", "link_refused:shortener", 0)
