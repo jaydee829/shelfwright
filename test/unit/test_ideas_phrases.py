@@ -5,6 +5,7 @@ The phrases are the ones the model wrote in the trial of 2026-12-28, and the nam
 
 from __future__ import annotations
 
+import time
 from uuid import UUID
 
 import pytest
@@ -1260,21 +1261,72 @@ def test_a_word_that_only_begins_or_ends_like_avoid_refuses_nothing(said) -> Non
         ("dark romance", ["romance"], ["A romance"], False),
         ("dark romance", ["romance"], ["A romance, but no dark romance"], False),
         ("romance", ["romance"], ["I said no romance, but a romance is fine now"], False),  # refused in a clause
-        ("romance", ["romance"], ["Tense.", "A romance, no wait, no romance"], False),
         ("romance", ["no romance"], ["Something tense"], False),  # the wish itself refuses
         ("romance", ["like Pride and Prejudice"], ["Something else"], False),
         ("romance", ["a slow romance"], ["Something slow"], False),  # the wish says more
         ("gore", ["horror"], ["Horror, please"], False),
         ("romance", [], ["", "   "], False),  # nothing was said
         ("romance", ["like Romance"], ["Something else"], False),  # a wish that compares is none
-        # A refusal word before the thing in the same sentence keeps it, whatever list punctuation stands between.
-        ("romance", ["romance"], ["Please avoid:\nromance"], False),  # the Codex review of PR #422
-        ("gore", ["gore"], ["Avoid: romance, gore, war"], False),
-        ("romance", ["romance"], ["No romance.\nA romance with dragons?"], False),
-        # The thing before the refusal word: critic-1's own request is still dropped.
-        ("science fiction", ["science fiction"], ["More science fiction, less fantasy"], True),
-        ("science fiction", ["science fiction"], ["Less fantasy.\nScience fiction"], True),
+        ("romance", ["romance"], ["Something without gore"], False),  # a refusing word, and the thing unnamed
     ],
 )
 def test_an_avoid_entry_that_is_the_request_itself(entry, asked_for, said, dropped) -> None:
     assert names_the_request(entry, asked_for, said) is dropped
+
+
+# The recheck of PR #422: a refusing word anywhere before the thing's first mention keeps the refusal. Kept is main's
+# behaviour (held, and the Librarian asked); a real refusal dropped is the harm.
+KEPT = [
+    ("war", "Avoid:\nromance\ngore\nwar"),
+    ("war", "Avoid:\r\nwar"),
+    ("war", "Avoid: \nwar"),
+    ("war", "Avoid:\n\nwar"),
+    ("romance", "Please avoid:\nromance"),  # the Codex review of PR #422
+    ("romance", "Avoid: romance, gore, war"),
+    ("gore", "Avoid: romance, gore, war"),
+    ("war", "Avoid: romance, gore, war"),
+    ("romance", "No romance.\nA romance with dragons?"),
+    ("romance", "I said no romance, but a romance is fine now"),
+    ("dark romance", "A romance, but no dark romance"),
+    # Residuals: a refusal of ANOTHER thing before the wish keeps the wrong refusal (critic-1's own step 2).
+    ("science fiction", "Less fantasy please, I'm in a science fiction mood."),
+    ("science fiction", "Not sure what I want, maybe science fiction"),
+]
+DROPPED = [
+    ("science fiction", "More science fiction, less fantasy"),  # the thing before the refusing word
+    ("romance", "A romance, please"),
+    ("science fiction", "I'd like some science fiction"),  # "like" compares, and refuses nothing
+    ("fantasy", "Fantasy. Not romance."),
+    ("science fiction", "Nice. Can I see a few more options?"),  # critic-1, step 3, beside a wish for it
+    ("romance", "A romance, no wait, no romance"),  # residual: a refusal after its thing
+]
+
+
+@pytest.mark.parametrize(("entry", "message"), KEPT)
+def test_a_refusing_word_before_the_things_first_mention_keeps_the_refusal(entry, message) -> None:
+    assert names_the_request(entry, [entry], [message, "Their next book."]) is False
+
+
+@pytest.mark.parametrize(("entry", "message"), DROPPED)
+def test_a_refusal_the_request_does_not_hold_back_is_dropped(entry, message) -> None:
+    assert names_the_request(entry, [entry], [message, "Their next book."]) is True
+
+
+def test_a_text_longer_than_the_analyst_reads_keeps_the_refusal() -> None:
+    """A refusing word may stand past what is read: kept, as on main."""
+    from agentic_librarian.ideas.analyst import MAX_MESSAGE_CHARS
+    from agentic_librarian.ideas.phrases import MAX_REQUEST_CHARS
+
+    assert MAX_REQUEST_CHARS == MAX_MESSAGE_CHARS
+    long = "science fiction " + "and more " * (MAX_REQUEST_CHARS // 9 + 1)
+    assert names_the_request("science fiction", ["science fiction"], [long]) is False
+    assert names_the_request("science fiction", ["science fiction"], [long[:MAX_REQUEST_CHARS]]) is True
+
+
+@pytest.mark.parametrize("message", ["not a " * 4000, "a quiet science fiction book " * 900])
+def test_a_long_message_is_read_in_linear_time(message) -> None:
+    """The chat message has no cap of its own: the recheck timed 47 s for "not a " * 4000 with a rule per match."""
+    started = time.perf_counter()
+    for entry in ("science fiction", "romance", "war"):
+        names_the_request(entry, [entry], [message, message[:1999]])
+    assert (time.perf_counter() - started) / 3 < 0.5

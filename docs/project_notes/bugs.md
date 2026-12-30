@@ -36,17 +36,23 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   is said; the Explorer never for books to choose from, new ones included; a book shown earlier in the chat is no
   `because_title`; asking for a refused thing again takes it back. In code: `cycle._without_the_request` drops a
   refusal the Analyst alone wrote that `phrases.names_the_request` finds to be the request itself (a plain wish's
-  thing, or the whole message's or the Librarian's request), unless, in a sentence of either, a word that refuses or
-  compares stands before the thing (sentences end at `.!?` and at a line break not right after a colon, so "Please
-  avoid:\nromance" and "Avoid: romance, gore, war" keep theirs, and "More science fiction, less fantasy" still drops
-  science fiction); one the Librarian passed on is asked about as before. `_NO` takes "avoids" and "avoiding".
+  thing, or the whole message's or the Librarian's request). The rule, after two reviews of PR #422 (a sentence split
+  dropped refusals in line-break shapes and took 47 s on a long message): a refusal is kept when, in the reader's
+  message or the Librarian's words, a refusing word (`_NO`, a "non-") stands anywhere before the thing's first mention,
+  or anywhere at all when the text never names it, or the text is longer than the Analyst reads (2,000 characters);
+  otherwise it may be dropped. One pass over each text, no sentence split; comparing words ("like") count only in a
+  wish, so "I'd like some science fiction" drops it and "More science fiction, less fantasy" does too. One the
+  Librarian passed on is asked about as before. `_NO` takes "avoids" and "avoiding".
 - **Prevention**: a copy of an instruction must keep the field a rule is computed from ("from its 're_read'"), never
   a template the model can copy; a rule that only one section says is missed where the reply is composed. Residuals:
   a refusal that merely contains the request ("dark romance" beside "a romance") is kept on purpose (PR #388), so a
   wrong broader-than-wish refusal is not caught; "skipping" and "avoided" are not read as refusals ("Skipping
   Christmas" is a title); "new this month" is served at the search's year grain (`NEW_FOR_YEARS`, Hardcover's 62
   days with the scouts) and nothing tells the Librarian to check a book's year; the eval's `pick_count` still expects
-  exactly the default number. From the review of PR #422: a refusal after its thing is not seen ("Romance? No.",
+  exactly the default number. From the reviews of PR #422: the #416 fault stays when a refusing word for ANOTHER thing
+  comes before the wish ("Less fantasy please, I'm in a science fiction mood", critic-1's own step 2: the wrong
+  refusal is kept, held and asked about); `find_books`'s `re_read` can disagree with the one
+  `present_recommendations` returns, and the tag line reads both; a refusal after its thing is not seen ("Romance? No.",
   "Romance - nope"), nor wordings `_NO` does not know ("dont want", "sick of", "done with", "over ... for now"), and
   things `_SAME` makes one (satire and funny) count as the same; "avoiding" over-matches in a wish or a title ("a book
   about avoiding burnout") as "avoid", "not" and "without" already do; the Librarian has no closeness signal for two

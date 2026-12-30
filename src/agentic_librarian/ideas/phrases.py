@@ -648,33 +648,48 @@ def plainly_asks_for(message: str, refusal: str) -> bool:
     return bool(clauses) and not any(map(_refuses_or_compares, clauses))
 
 
-# A sentence ends at ".", "!", "?" or a line break, but not at one right after a colon: "Please avoid:\nromance" is one.
-# Commas, semicolons and colons separate a list ("Avoid: romance, gore, war"), never its refusal word from its things.
-_SENTENCE = re.compile(r"[.!?]+|(?<!:)\n")
-# A word that refuses or compares, and what may come after it in its sentence.
-_HOLDS_BACK = re.compile(rf"{_NO.pattern}|{_NON.pattern}|{_NOT_A_WISH.pattern}")
+# As much of the reader's message as the Analyst reads (`ideas.analyst.MAX_MESSAGE_CHARS`): a longer text may hold a
+# refusing word past it, and is read as holding one. It also bounds the work on a message that has no cap of its own.
+MAX_REQUEST_CHARS = 2000
+_REFUSING = re.compile(rf"{_NO.pattern}|{_NON.pattern}")
+_WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
 
-def _refused_in(sentence: str, thing: frozenset[str]) -> bool:
-    """Whether a word that refuses or compares stands before the thing in the sentence: "avoid: romance, gore" holds
-    gore back; "more science fiction, less fantasy" does not hold science fiction back."""
-    text = _prepared(sentence)
-    return any(thing <= frozenset(words(text[found.end() :])) for found in _HOLDS_BACK.finditer(text))
+def _held_back(text: str, thing: frozenset[str]) -> bool:
+    """Whether a refusing word stands anywhere before the thing's first mention in a text, or anywhere at all when the
+    text never names the thing; and whether the text is too long to tell. One pass: no sentence is split ("Avoid:" and
+    "war" on two lines, "Avoid: romance, gore, war" keep theirs), and "more science fiction, less fantasy" holds
+    nothing back."""
+    if len(text) > MAX_REQUEST_CHARS:
+        return True
+    text = _prepared(text)
+    for pattern, rewritten in _REWRITTEN:
+        text = pattern.sub(rewritten, text)
+    refusing = _REFUSING.search(text)
+    if refusing is None:
+        return False
+    seen: set[str] = set()
+    for found in _WORD.finditer(text):
+        seen.add(_singular(_SAME.get(found[0].replace("'", ""), found[0].replace("'", ""))))
+        if thing <= seen:
+            return refusing.start() < found.start()
+    return True
 
 
 def names_the_request(entry: str, asked_for: Iterable[str], said: Iterable[str]) -> bool:
     """Whether an entry of the Analyst's refusals is what the request itself asks for (GH #416).
 
-    It is when its thing is that of a plain wish ("science fiction" beside a wish for science fiction), or of a whole
-    text of the request that refuses and compares nothing ("romance" for "A romance, please"). Never when, in a
-    sentence of the message or the request, a word that refuses or compares stands before the thing ("I said no
-    romance, but a romance is fine now", "Avoid: romance, gore"): the reader may mean it, and the Librarian is asked.
-    "More science fiction, less fantasy" names science fiction before its refusal word, and is a request for it. A
-    refusal that holds more words than the request is no request: "dark romance" beside "a romance" stands (PR #388),
-    so an entry that merely contains the request is kept.
+    It is when its thing is that of a plain wish, or of a whole text of the request ("romance" for "A romance,
+    please"), and no refusing word stands before the thing's first mention in the reader's message or the Librarian's
+    words, nor in one that never names it. Comparing words ("like") count only in a wish ("like Romance" is no wish for
+    romance), so "I'd like some science fiction" drops a refusal of science fiction; a refusal that holds more words
+    than the request ("dark romance" beside "a romance", PR #388) is kept.
 
-    Residuals (review of PR #422): a refusal after its thing ("Romance? No.", "Romance - nope"), wordings `_NO` does not
-    know ("dont want", "sick of", "done with"), and things `_SAME` makes one (satire and funny) are not told apart.
+    Kept, as on main (held, and the Librarian asked), whenever in doubt. Residuals (review of PR #422): a refusing word
+    for ANOTHER thing before the wish keeps the wrong refusal ("Less fantasy please, I'm in a science fiction mood", the
+    comparison critic-1's own step 2); a refusal after its thing is not seen ("Romance? No."); wordings `_NO` does not
+    know ("dont want", "sick of", "done with") refuse nothing here; things `_SAME` makes one (satire and funny) count as
+    the same.
 
     Args:
         entry: The refusal.
@@ -682,12 +697,11 @@ def names_the_request(entry: str, asked_for: Iterable[str], said: Iterable[str])
         said: The texts of the request: the reader's own message and the Librarian's words for it.
     """
     thing = refused_thing(entry)
-    texts = [text for text in said if words(text)]
-    if any(_refused_in(sentence, thing) for text in texts for sentence in _SENTENCE.split(text)):
+    texts = [text for text in said if text.strip()]
+    if any(_held_back(text, thing) for text in texts):
         return False
     wishes = [frozenset(words(wish)) for wish in asked_for if not _refuses_or_compares(wish)]
-    plain = [frozenset(words(text)) for text in texts if not _refuses_or_compares(text)]
-    return thing in wishes or thing in plain
+    return thing in wishes or thing in [frozenset(words(text)) for text in texts]
 
 
 def _refuses_or_compares(text: str) -> bool:
