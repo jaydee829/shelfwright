@@ -480,6 +480,15 @@ def _select_rule(catalog: Catalog, inputs: Mapping[str, Any]) -> dict[UUID, dict
     return chosen
 
 
+def _entry_trope_id(catalog: Catalog, entry: Any) -> UUID | None:
+    """The trope an entry names: an id in any spelling `UUID` reads (case, hyphens), else an exact name; None."""
+    try:
+        trope_id = UUID(entry)
+    except (TypeError, ValueError, AttributeError):
+        return next((trope.id for trope in catalog.tropes.values() if trope.name == entry), None)
+    return trope_id if trope_id in catalog.tropes else None
+
+
 def _resolve(catalog: Catalog, entries: Sequence[str]) -> tuple[dict[UUID, str], list[str]]:
     """Trope ids or exact names to tropes, by id: (resolved, what does not resolve). An unknown id or name, a
     name that differs only in case or punctuation, a name another trope shares by the folding rule and an
@@ -623,17 +632,18 @@ def _move_problems(
     named = {move["source"]: sources.get(move["source"]) for move in moves}
     named.update({trope.name: trope.id for trope in resolved.values() if trope.name not in named})
     for number, entry in enumerate(inputs.get("leave") or (), start=1):
-        if entry.get("source") not in named:
+        if entry.get("source") in named:
+            source_id = named[entry["source"]]
+            if source_id is None:
+                continue  # its source is refused above
+        elif (source_id := _entry_trope_id(catalog, entry.get("source"))) not in source_ids:
             problems.append(f"leave {number}: {entry.get('source')!r} is not a source of the moves file")
             continue
-        if named[entry["source"]] is None:
-            continue  # its source is refused above
         try:
             work_id = UUID(entry.get("work_id"))
         except (TypeError, ValueError, AttributeError):
             problems.append(f"leave {number}: {entry.get('work_id')!r} is not a work id")
             continue
-        source_id = named[entry["source"]]
         if not any(link.work_id == work_id for link in catalog.details.get(source_id, ())):
             problems.append(f"leave {number}: {entry['source']!r} links no work {work_id}")
             continue
@@ -807,6 +817,10 @@ def make_plan(catalog: Catalog, inputs: Mapping[str, Any]) -> Plan:
         chosen = select_tropes(catalog, inputs)
     counts = _link_counts(catalog)
     rows = _sorted(build_row(catalog, trope_id, why, counts) for trope_id, why in chosen.items())
+    if unread := _unread_links(rows, links) if inputs.get("rule") == MOVES_RULE else []:
+        raise PlanError(
+            "the links read for a move are not every link of its source; nothing was planned:\n  " + "\n  ".join(unread)
+        )
     if bare := [f"{row.name!r} ({row.trope_id})" for row in rows if not row.has_embedding]:
         raise PlanError(
             "these tropes have no embedding, so an undo could not re-approve them without an embedding call: "
@@ -826,6 +840,17 @@ def make_plan(catalog: Catalog, inputs: Mapping[str, Any]) -> Plan:
         targets,
         links,
     )
+
+
+def _unread_links(rows: Iterable[Row], links: Iterable[Mapping[str, Any]]) -> list[str]:
+    """Each source whose links read for the move (`add_details`) are not as many as the catalog stores for it: a
+    move that silently read none would remove the source and move nothing (review of b7dc6774)."""
+    read = Counter(link["source_trope_id"] for link in links)
+    return [
+        f"{row.name!r} ({row.trope_id}): {row.links} links stored, {read[row.trope_id]} read for the move"
+        for row in rows
+        if read[row.trope_id] != row.links
+    ]
 
 
 def works_left_without(catalog: Catalog, removed: Iterable[UUID], gained: Iterable[UUID] = ()) -> tuple[str, ...]:
@@ -1469,6 +1494,14 @@ def _table(head: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
     ]
 
 
+def _moved_and_left(links: Iterable[Mapping[str, Any]], source_id: str) -> tuple[int, str]:
+    """A source's moved links, and its left ones with why: "3: 2 unjustified, 1 on the leave list"."""
+    own = [link for link in links if link["source_trope_id"] == source_id]
+    why = Counter(link["why"] for link in own if link["action"] == LEAVE)
+    left = ", ".join(f"{count} {reason.replace('_', ' ')}" for reason in LINK_ACTIONS[LEAVE] if (count := why[reason]))
+    return sum(link["action"] == MOVE for link in own), f"{sum(why.values())}: {left}" if why else "0"
+
+
 def _moves_reading_list(plan: Plan, *, generated_at: str, database: str, report_sha256: str) -> str:
     """A move plan for the owner: every target, every source and what removing it does, every link with its book
     and its text, so a line can be struck into the leave file."""
@@ -1507,6 +1540,8 @@ def _moves_reading_list(plan: Plan, *, generated_at: str, database: str, report_
                 "Moves to",
                 "Works linking it",
                 "Justified",
+                "Moved",
+                "Left, and why",
                 "On works with the word",
                 "Justified, work lacks the word",
                 "Description",
@@ -1518,6 +1553,7 @@ def _moves_reading_list(plan: Plan, *, generated_at: str, database: str, report_
                     row.why.get("moved_to", ""),
                     row.links,
                     row.justified_links,
+                    *_moved_and_left(plan.links, row.trope_id),
                     row.links_on_works_with_the_word,
                     row.justified_links_on_works_without_the_word,
                     (row.description or "")[:90],
@@ -1649,8 +1685,10 @@ def add_details(session: Session, catalog: Catalog, inputs: Mapping[str, Any]) -
     other catalog as it is, unread."""
     if inputs.get("rule") != MOVES_RULE:
         return catalog
-    names = {move[key] for move in inputs.get("moves") or () for key in ("source", "target")}
-    ids = sorted((t.id for t in catalog.tropes.values() if t.name in names or str(t.id) in names), key=str)
+    entries = {move[key] for move in inputs.get("moves") or () for key in ("source", "target")}
+    # Resolved as `_resolve` resolves a source: an id in any spelling UUID() reads (review of b7dc6774: an
+    # uppercase id loaded no links, and the plan removed the source moving none).
+    ids = sorted({trope_id for entry in entries if (trope_id := _entry_trope_id(catalog, entry))}, key=str)
     details: dict[UUID, list[LinkDetail]] = defaultdict(list)
     if ids:
         for row in session.execute(link_details_select(ids)):

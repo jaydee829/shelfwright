@@ -232,7 +232,7 @@ source, each target (new, or existing with its link count), how many links move 
 approved trope, the fingerprint and the report's SHA-256.
 
 **What the owner reads in the table:** the targets; the sources with what removing them does (the counts of
-section 2); and **every link** of every source with the book's title, the link's justification, `move` or `leave`,
+section 2, plus per source how many links move and how many stay, and why); and **every link** of every source with the book's title, the link's justification, `move` or `leave`,
 and why a link stays (`unjustified`, `on the leave list`, `already on the target`, `already moved here by this
 plan` when two sources move the same book into one target). `Works left with no approved trope` counts the moved
 links as present; it must be 0, or you know which.
@@ -266,6 +266,7 @@ $RUN python scripts/trope_cleanup.py plan --moves <moves file> --leave <leave fi
 | `has another description in move M` | Give a new target one description. |
 | `leave N: ... is not a source`, `links no work`, `not a work id`, `line N: the same as line M` | Mend the leave file from the table's work ids. |
 | `have no embedding` | A source without a vector cannot be re-approved by the undo: remove it by hand or leave it out. |
+| `the links read for a move are not every link of its source` | A fault of the tool, not of the files: the plan read fewer links for a source than the table stores, and would have removed it moving none. Do not work around it; report it. |
 
 ### 6.3 Apply
 

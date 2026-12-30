@@ -932,3 +932,82 @@ def test_a_new_target_is_approved_through_the_service_so_its_creation_is_logged(
     assert decided == [
         (UUID(int=99), "accept", {"decided_by": "owner", "reason": tc.creation_reason(report)}),
     ]
+
+
+# --- review of b7dc6774: a source id in another case or without hyphens is the same source ------------------
+
+
+class _DetailSession:
+    """Answers `link_details_select` from a shelf, for the trope ids the statement asked for."""
+
+    def __init__(self, shelf: Shelf, monkeypatch) -> None:
+        self.shelf, self.asked = shelf, []
+        monkeypatch.setattr(tc, "link_details_select", lambda ids: self.asked.append(set(ids)) or "details")
+
+    def execute(self, statement, params=None):
+        wanted = self.asked[-1]
+        return [
+            (d.trope_id, d.work_id, d.relevance_score, d.justification, d.title)
+            for d in self.shelf.details
+            if d.trope_id in wanted
+        ]
+
+
+def _id_forms(trope_id: UUID) -> list[str]:
+    return [str(trope_id), str(trope_id).upper(), trope_id.hex, trope_id.hex.upper()]
+
+
+def _plan_from_db(shelf: Shelf, monkeypatch, moves: str, leave: str = "") -> tc.Plan:
+    inputs = _inputs(moves, leave)
+    bare = replace(shelf.catalog(), details={})
+    return tc.make_plan(tc.add_details(_DetailSession(shelf, monkeypatch), bare, inputs), inputs)
+
+
+def _without_entries(plan: tc.Plan) -> tuple:
+    return [row.facts() for row in plan.rows], plan.targets, plan.links, plan.left_without_trope
+
+
+@pytest.mark.parametrize("form", range(4), ids=["lower", "upper", "hex", "hex-upper"])
+def test_a_source_by_id_in_any_spelling_plans_what_the_source_by_name_plans(monkeypatch, form):
+    shelf, ids, works = _dystopian()
+    by_name = _plan_from_db(shelf, monkeypatch, "Dystopian => Oppressive Society")
+    entry = _id_forms(ids["Dystopian"])[form]
+    by_id = _plan_from_db(shelf, monkeypatch, f"{entry} => Oppressive Society")
+    assert sum(link["action"] == "move" for link in by_id.links) == 3
+    assert _without_entries(by_id) == _without_entries(by_name)
+    assert by_id.inputs["moves"][0]["source"] == entry  # the entry as written; the rows and links name the trope
+
+
+@pytest.mark.parametrize("form", range(4), ids=["lower", "upper", "hex", "hex-upper"])
+def test_a_leave_line_names_its_source_by_id_in_any_spelling_and_its_work_in_any_case(monkeypatch, form):
+    shelf, ids, works = _dystopian()
+    entry = _id_forms(ids["Dystopian"])[form]
+    plan = _plan_from_db(shelf, monkeypatch, "Dystopian => Oppressive Society", f"{entry}\t{str(works[0]).upper()}")
+    struck = next(link for link in plan.links if link["work_id"] == str(works[0]))
+    assert struck["why"] == "on_the_leave_list"
+
+
+def test_the_apply_rebuilds_the_same_plan_for_a_source_by_an_uppercase_id(monkeypatch):
+    shelf, ids, works = _dystopian()
+    plan = _plan_from_db(shelf, monkeypatch, f"{str(ids['Dystopian']).upper()} => Oppressive Society")
+    report = tc.parse_report(tc.serialize_report(plan, generated_at=GENERATED, database=DATABASE))
+    rebuilt = tc.add_details(_DetailSession(shelf, monkeypatch), replace(shelf.catalog(), details={}), report.inputs)
+    assert [row.name for row in tc.check_apply(report, rebuilt)] == ["Dystopian"]
+    assert sum(link["action"] == "move" for link in report.links) == 3
+
+
+def test_a_plan_whose_links_for_a_source_differ_from_its_stored_count_refuses():
+    """The guard for the class of b7dc6774's finding: links read for a source must be every link it has."""
+    shelf, ids, _works = _dystopian()
+    catalog = shelf.catalog()
+    details = dict(catalog.details)
+    del details[ids["Dystopian"]]
+    with pytest.raises(PlanError, match=r"'Dystopian' .* 5 links stored, 0 read for the move"):
+        tc.make_plan(replace(catalog, details=details), _inputs("Dystopian => Oppressive Society"))
+
+
+def test_the_table_counts_per_source_its_links_the_moved_and_the_left_with_why():
+    shelf, ids, works = _dystopian()
+    plan = _plan(shelf, "Dystopian => Oppressive Society", f"Dystopian\t{works[0]}")
+    text = tc.reading_list(plan, generated_at=GENERATED, database=DATABASE, report_sha256="f" * 64)
+    assert "| Dystopian | Oppressive Society | 5 | 4 | 2 | 3: 2 unjustified, 1 on the leave list |" in text
