@@ -350,6 +350,95 @@ def test_a_platform_header_is_allowed_only_by_its_exact_name(wire: cw.ClaudeWire
         asyncio.run(make_async_client(cw.FAKE_KEY, http_client=_http(wire.handle)))
 
 
+def test_nothing_reachable_from_the_open_messages_attribute_holds_the_key(wire: cw.ClaudeWire) -> None:
+    """A walk that STARTS at `client.messages` and enters everything it reaches by attribute (no stop types) finds no
+    SDK client, resource or HTTP object and no key (the recheck of the facade)."""
+    import anthropic.resources.messages as sdk_messages
+
+    client = _pinned(wire)
+    guarded = client.messages
+    seen: dict[int, object] = {}
+    todo: list[object] = [guarded]
+    while todo:
+        found = todo.pop()
+        if id(found) in seen:
+            continue
+        seen[id(found)] = found
+        with contextlib.suppress(TypeError):
+            todo += [v for v in vars(found).values() if v is not None]
+        for name in ("create", "_create", "_messages", "_seconds"):
+            with contextlib.suppress(TypeError, AttributeError):
+                todo.append(getattr(found, name))
+    reached = list(seen.values())
+    assert not [o for o in reached if isinstance(o, anthropic.AsyncAnthropic | sdk_messages.AsyncMessages)]
+    assert not [o for o in reached if isinstance(o, httpx2.AsyncClient | httpx2.Request)]
+    assert cw.FAKE_KEY not in " ".join(repr(o) for o in reached)
+    with pytest.raises(TypeError):
+        vars(guarded)
+    asyncio.run(client.close())
+
+
+@pytest.mark.parametrize("name", ["messages", "close", "_pinned", "_guarded", "create", "_create", "anything"])
+def test_no_name_can_be_set_or_deleted_on_the_client_or_its_messages(wire: cw.ClaudeWire, name: str) -> None:
+    """Setting `messages` to a raw resource would reopen the door (a mutation the review found unkilled)."""
+    client = _pinned(wire)
+    for target in (client, client.messages):
+        with pytest.raises(TypeError):
+            setattr(target, name, object())
+        with pytest.raises(TypeError):
+            delattr(target, name)
+    asyncio.run(client.close())
+
+
+@pytest.mark.parametrize("duplicate", [copy.copy, copy.deepcopy, pickle.dumps], ids=["copy", "deepcopy", "pickle"])
+def test_the_guarded_messages_cannot_be_copied(wire: cw.ClaudeWire, duplicate) -> None:
+    client = _pinned(wire)
+
+    with pytest.raises(TypeError):
+        duplicate(client.messages)
+    asyncio.run(client.close())
+
+
+def test_a_cancellation_during_the_pause_finds_no_sdk_error_in_any_frame(wire: cw.ClaudeWire, monkeypatch) -> None:
+    """The reader leaves while the guard waits to try again: the cancellation's frames hold only words."""
+    monkeypatch.setattr(claude_client, "_PAUSE_SECONDS", 5.0)
+    monkeypatch.setattr(claude_client, "_WORTH_TRYING_SECONDS", 0.0)
+    wire.scripts["?"] = [cw.error(529, "overloaded_error", "Overloaded")] * 2
+    client = _pinned(wire)
+    caught: list[BaseException] = []
+
+    async def leave_during_the_pause() -> None:
+        task = asyncio.create_task(
+            client.messages.create(model=cw.LIBRARIAN_MODEL, max_tokens=10, messages=[{"role": "user", "content": "x"}])
+        )
+        while not wire.sent:
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.2)  # into the pause
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError as cancelled:
+            caught.append(cancelled)
+
+    asyncio.run(leave_during_the_pause())
+    asyncio.run(client.close())
+
+    (cancelled,) = caught
+    assert len(wire.sent) == 1
+    locals_seen = []
+    tb = cancelled.__traceback__
+    while tb is not None:
+        locals_seen += list(tb.tb_frame.f_locals.values())
+        tb = tb.tb_next
+    assert locals_seen  # the frames were there to look at
+    assert not [v for v in locals_seen if isinstance(v, anthropic.APIError | httpx2.Request | httpx2.Response)]
+    assert not _chain_has_sdk(cancelled)
+
+
+def _chain_has_sdk(error: BaseException) -> bool:
+    return bool([e for e in _chain(error) if isinstance(e, anthropic.APIError | httpx2.HTTPError)])
+
+
 # --- 1b. Logging: nothing on this route writes a key, a request or a response ---------------------------------------
 
 

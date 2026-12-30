@@ -594,3 +594,92 @@ def test_the_default_mesh_is_still_built_on_gemini_with_adks_explorer(monkeypatc
 
     assert type(mesh["explorer"]).__name__ == "ExplorerAgent"
     assert {type(a.model).__name__ for a in mesh.values()} == {"Gemini"}
+
+
+# --- 6. The review of #425 ---------------------------------------------------------------------------------------
+
+
+def test_every_row_carries_the_key_source_it_was_built_with(wire: cw.ClaudeWire, tools_recorded, monkeypatch) -> None:
+    """A reader's key (#192) will rest on this: the ADK plugin and the Explorer's meter both write the key source."""
+    from google.adk.sessions import InMemorySessionService
+
+    from agentic_librarian.agents import metering, runtime, services
+    from agentic_librarian.core.user_context import as_user as user
+
+    rows = capture_usage(monkeypatch)
+    cw.seat_claude(monkeypatch, _pinned_on(wire))
+    wire.scripts["Librarian"] = [
+        cw.message(cw.tool_use_block("toolu_1", "Analyst", {"request": "gentle"}), usage=cw.usage(1, 1)),
+        cw.message(cw.text_block(REPLY), usage=cw.usage(1, 1)),
+    ]
+    wire.scripts["Analyst"] = [
+        cw.message(cw.tool_use_block("toolu_A1", "set_model_response", TARGETS), usage=cw.usage(1, 1))
+    ]
+    runner = metering.metered_runner(
+        services.create_agent_mesh()["librarian"],
+        runtime.APP_NAME,
+        InMemorySessionService(),
+        vendor="anthropic",
+        key_source="reader",
+    )
+
+    async def turn() -> str:
+        with user(USER):
+            conversation = await runtime.astart_conversation(user_id=str(USER), runner=runner)
+            return await conversation.asend("hello")
+
+    assert asyncio.run(turn()) == REPLY
+    with user(USER):
+        claude_chat._meter("reader")("claude-haiku-5-5", claude_helper.ClaudeUsage(input_tokens=5, output_tokens=1))
+
+    assert len(rows) == 4  # the Librarian twice, the Analyst, the Explorer's meter
+    assert {(r.vendor, r.key_source) for r in rows} == {("anthropic", "reader")}
+
+
+def _pinned_on(wire: cw.ClaudeWire):
+    return asyncio.run(claude_client.make_async_client(cw.FAKE_KEY, http_client=_http_pair(wire.handle)[0]))
+
+
+def test_the_web_app_loads_nothing_of_the_claude_route_in_a_fresh_process() -> None:
+    """The measurement, not the source text: the API imported in a fresh process, with the eval's switch set, holds
+    no eval module, no Claude module of ours and no Anthropic SDK."""
+    import subprocess
+    import sys
+
+    code = "; ".join(
+        [
+            "import os, sys",
+            "os.environ['CHAT_PROVIDER'] = 'claude'",
+            "import agentic_librarian.api.main",
+            "print(sorted(m for m in sys.modules if m.startswith(('agentic_librarian.evals', 'anthropic',"
+            " 'agentic_librarian.agents.claude'))))",
+        ]
+    )
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300, check=False)
+
+    assert done.returncode == 0, done.stderr[-3000:]
+    assert done.stdout.strip().splitlines()[-1] == "[]"
+
+
+def test_the_claude_eval_runner_gets_the_after_model_clock_too(monkeypatch) -> None:
+    """Codex on PR #425: the Claude route's runner is instrumented as the Gemini one is."""
+    from agentic_librarian.evals import runner as eval_runner
+
+    made: list[dict] = []
+
+    class Capturing:
+        def __init__(self, **kwargs) -> None:
+            made.append(kwargs)
+
+        async def open(self, request):
+            return request
+
+    monkeypatch.setattr(claude_chat, "ClaudeChatBackend", Capturing)
+    monkeypatch.setenv(eval_runner.PROVIDER_SETTING, "claude")
+    from agentic_librarian.agents import style_tags as tags
+
+    monkeypatch.setattr(tags, "load_strict", lambda: None)
+
+    asyncio.run(eval_runner.open_eval_conversation(_request()))
+
+    assert made == [{"on_runner": eval_runner.instrument}]

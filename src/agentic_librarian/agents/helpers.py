@@ -94,6 +94,14 @@ class HelperAnswer(Generic[T]):
 
 Run = Callable[[HelperRequest[Any]], HelperAnswer[Any]]
 
+
+# What a run handed to `ask` explicitly (the Claude Explorer's, GH #190) is wrapped in: itself, except while the eval
+# notes every question asked (`evals.helper_calls`, which wraps the registered providers through `_registered`).
+def observe_explicit(run: Run) -> Run:
+    """The run as it is; the eval replaces this function while it notes questions."""
+    return run
+
+
 # Named, not imported, so that asking one provider never loads another's SDK.
 _PROVIDERS: dict[str, tuple[str, str]] = {"gemini": ("agentic_librarian.agents.gemini_helper", "run")}
 
@@ -113,7 +121,7 @@ def ask(request: HelperRequest[T], *, provider: str = "gemini", run: Run | None 
         answer: HelperAnswer[T] = HelperAnswer(problem="failed", detail=f"no helper calls for provider {provider!r}")
     else:
         try:
-            answer = _in_time(run or _registered(provider), request)
+            answer = _in_time(observe_explicit(run) if run is not None else _registered(provider), request)
         except Exception as error:  # noqa: BLE001 - rule 4: nothing a provider does may end the reader's turn
             answer = HelperAnswer(problem="failed", detail=type(error).__name__)
     if answer.problem is not None:
