@@ -193,6 +193,17 @@ class EvalConfig(_Strict):
                 f"{GENRE_SEARCH_SWITCH} has no effect with {IDEAS_SWITCH} on: a run of both would name a change that"
                 " the chat did not make"
             )
+        if claude_route(self):
+            if ideas:
+                raise EvalInputError(
+                    f'{IDEAS_SWITCH} cannot run with {CLAUDE_PROVIDER_SETTING} = "claude": the Claude route refuses it'
+                    " (its helpers ask Gemini)"
+                )
+            if switched_on(self.settings, "CHAT_INTERACTIONS_API"):
+                raise EvalInputError(
+                    f'CHAT_INTERACTIONS_API is Gemini\'s and cannot run with {CLAUDE_PROVIDER_SETTING} = "claude"'
+                )
+            claude_models(self)
         if ideas and not self.settings.get(IDEAS_MODEL_SETTING, "").strip():
             raise EvalInputError(
                 f"{IDEAS_SWITCH} needs {IDEAS_MODEL_SETTING} in the same configuration: the run has to say which model"
@@ -323,6 +334,54 @@ def apply_config(config: EvalConfig) -> None:
     os.environ.update(config.settings)
 
 
+# --- the Claude route (GH #190) -----------------------------------------------------------------
+# Named here, not imported: this module may not import the agents package. Tests tie each to agents/claude_chat.py.
+CLAUDE_PROVIDER_SETTING = "CHAT_PROVIDER"
+CLAUDE_EXPLORER_SETTING = "CLAUDE_EXPLORER_MODEL"
+CLAUDE_DEFAULT_SETTING = "CLAUDE_DEFAULT_MODEL"
+CLAUDE_THINKING_SETTING = "CLAUDE_THINKING"
+CLAUDE_CACHE_SETTING = "CLAUDE_PROMPT_CACHE"
+CLAUDE_DEFAULT_MODEL = "claude-haiku-5-5"
+CLAUDE_ACCEPTED_MODELS = frozenset(
+    {"claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5"}
+)
+# The models the route tells not to think unless CLAUDE_THINKING is on (claude_chat.accepts_disabled_thinking).
+CLAUDE_STOPPABLE_MODELS = frozenset({"claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5"})
+# The most searches one Explorer call may run (claude_helper.ClaudeHelper.max_searches): the estimate prices them all.
+CLAUDE_SEARCHES_PER_EXPLORER_CALL = 3
+# AN ASSUMPTION, NOT A MEASUREMENT: a model that may think writes this many times the output the spike measured on
+# Gemini (thinking bills as output). The paid smoke turn measures it; until then the estimate leans high.
+CLAUDE_THINKING_OUTPUT_FACTOR = 4.0
+CLAUDE_ROLES: tuple[str, ...] = ("librarian", "analyst", "critic", "explorer")
+
+
+def claude_route(config: EvalConfig) -> bool:
+    """Whether the configuration runs every agent on Claude (``CHAT_PROVIDER = "claude"``)."""
+    return config.settings.get(CLAUDE_PROVIDER_SETTING, "").strip().lower() == "claude"
+
+
+def claude_models(config: EvalConfig) -> dict[str, str]:
+    """The Claude model each role of the run calls, as the route will choose them (``claude_chat.models``).
+
+    The Librarian, Analyst and Critic are ``models`` (the runner sets their settings from it); the Explorer is
+    ``CLAUDE_EXPLORER_MODEL``, else ``CLAUDE_DEFAULT_MODEL``, else Haiku 5.5. ``models.explorer`` stays the grounded
+    scouts' Gemini model, which ``GROUNDING_MODEL`` gives them.
+
+    Raises:
+        EvalInputError: Naming each role whose model the route does not run.
+    """
+    default = config.settings.get(CLAUDE_DEFAULT_SETTING) or CLAUDE_DEFAULT_MODEL
+    chosen = {role: config.models[role] for role in ("librarian", "analyst", "critic")}
+    chosen["explorer"] = config.settings.get(CLAUDE_EXPLORER_SETTING) or default
+    wrong = sorted(f"{role} ({model})" for role, model in chosen.items() if model not in CLAUDE_ACCEPTED_MODELS)
+    if wrong:
+        raise EvalInputError(
+            f"the Claude route does not run these models: {', '.join(wrong)};"
+            f" it runs {', '.join(sorted(CLAUDE_ACCEPTED_MODELS))}"
+        )
+    return chosen
+
+
 # --- prices -----------------------------------------------------------------------------------
 
 
@@ -342,6 +401,21 @@ class ModelPrice(_Strict):
     cached_input_per_million_usd: float | None = Field(default=None, gt=0)
     source: str = Field(min_length=1)
     read_on: date
+    # Claude (GH #190). The 5-minute cache write; the route never asks for the 1-hour one.
+    cache_write_per_million_usd: float | None = Field(default=None, gt=0)
+    # The model's own price per search, counted exactly by the API; without it, the file's Google Search price and
+    # its floor of searches per Explorer call (``billed_searches``) apply.
+    search_per_1000_usd: float | None = Field(default=None, gt=0)
+    search_source: str | None = None
+    search_read_on: date | None = None
+    # A call above this many input tokens has no price read from a source: refused, never guessed.
+    max_priced_input_tokens: int | None = Field(default=None, gt=0)
+    # A higher rate for a call above ``long_over_input_tokens`` (Haiku 5.5 above 100,000).
+    long_over_input_tokens: int | None = Field(default=None, gt=0)
+    long_input_per_million_usd: float | None = Field(default=None, gt=0)
+    long_output_per_million_usd: float | None = Field(default=None, gt=0)
+    long_cached_input_per_million_usd: float | None = Field(default=None, gt=0)
+    long_cache_write_per_million_usd: float | None = Field(default=None, gt=0)
 
     @property
     def cached_rate(self) -> float:
@@ -386,13 +460,55 @@ def load_prices(path: Path) -> Prices:
         return Prices.model_validate(tomllib.load(handle))
 
 
-def _tokens_usd(input_tokens: float, output_tokens: float, price: ModelPrice, cached_input_tokens: float = 0) -> float:
-    """Dollars for a call's tokens; ``cached_input_tokens`` is the cached part of ``input_tokens``."""
-    cached = min(max(cached_input_tokens, 0), input_tokens)
+class ImpossibleUsageError(ValueError):
+    """A call's counts cannot be priced: cache reads and writes above its input, or a count below zero."""
+
+
+def _tokens_usd(
+    input_tokens: float,
+    output_tokens: float,
+    price: ModelPrice,
+    cached_input_tokens: float = 0,
+    cache_write_input_tokens: float = 0,
+    *,
+    model: str = "?",
+) -> float:
+    """Dollars for a call's tokens.
+
+    ``input_tokens`` is every input token; ``cached_input_tokens`` (read from the cache) and
+    ``cache_write_input_tokens`` (written to it) are parts of it. So: (input - reads - writes) at the input rate,
+    reads at the cached rate, writes at the 5-minute write rate, output (thinking included) at the output rate. A call
+    above ``long_over_input_tokens`` takes the long rates.
+
+    Raises:
+        ImpossibleUsageError: When reads and writes exceed the input, or a count is below zero.
+        MissingPriceError: For writes on a model with no write price, or a call above ``max_priced_input_tokens``.
+    """
+    if min(input_tokens, output_tokens, cached_input_tokens, cache_write_input_tokens) < 0:
+        raise ImpossibleUsageError(f"a call of {model} has a count below zero")
+    if cached_input_tokens + cache_write_input_tokens > input_tokens:
+        raise ImpossibleUsageError(
+            f"a call of {model} read {cached_input_tokens:g} and wrote {cache_write_input_tokens:g} cached tokens of"
+            f" {input_tokens:g} input"
+        )
+    if price.max_priced_input_tokens is not None and input_tokens > price.max_priced_input_tokens:
+        raise MissingPriceError(
+            f"no price for a call of {input_tokens:g} input tokens on {model}: the file prices up to"
+            f" {price.max_priced_input_tokens}"
+        )
+    long = price.long_over_input_tokens is not None and input_tokens > price.long_over_input_tokens
+    input_rate = price.long_input_per_million_usd if long else price.input_per_million_usd
+    output_rate = price.long_output_per_million_usd if long else price.output_per_million_usd
+    cached_rate = price.long_cached_input_per_million_usd if long else price.cached_rate
+    write_rate = price.long_cache_write_per_million_usd if long else price.cache_write_per_million_usd
+    if cache_write_input_tokens and write_rate is None:
+        raise MissingPriceError(f"no cache-write price for {model} in the prices file")
+    uncached = input_tokens - cached_input_tokens - cache_write_input_tokens
     return (
-        (input_tokens - cached) * price.input_per_million_usd
-        + cached * price.cached_rate
-        + output_tokens * price.output_per_million_usd
+        uncached * input_rate
+        + cached_input_tokens * cached_rate
+        + cache_write_input_tokens * (write_rate or 0.0)
+        + output_tokens * output_rate
     ) / 1e6
 
 
@@ -410,6 +526,8 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
     Raises:
         MissingPriceError: If a configured model has no price.
     """
+    if claude_route(config):
+        return _claude_step_estimate_usd(step, config, prices)
     configured = [prices.price_of(config.models[agent]) for agent in AGENTS]
     for setting in (IDEAS_MODEL_SETTING, CRITIC_MODEL_SETTING):
         if config.settings.get(setting):
@@ -444,6 +562,44 @@ def step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
     if EXPLORER_AGENT_NAME not in step.expect.tools_none:
         usd += search_usd
     return usd
+
+
+def _claude_step_estimate_usd(step: Step, config: EvalConfig, prices: Prices) -> float:
+    """One step on the Claude route, before any call (see ``estimate_usd``): every role's own model, priced high.
+
+    - Every input token at the higher of the input and the 5-minute write rate when caching is on (any token may be
+      written), else at the input rate: no cache read discount.
+    - Output times ``CLAUDE_THINKING_OUTPUT_FACTOR`` on a model that may think (an assumption).
+    - A ``recommend`` step: the Librarian's share at its model, the rest at the dearer of the Analyst's and the
+      Critic's, and, unless the step lists the Explorer in ``tools_none``, one Explorer call (``HELPER_TOKENS``) at the
+      Explorer's model with ``CLAUDE_SEARCHES_PER_EXPLORER_CALL`` searches at its own search price.
+    """
+    chosen = claude_models(config)
+    price = {role: prices.price_of(model) for role, model in chosen.items()}
+    thinking = switched_on(config.settings, CLAUDE_THINKING_SETTING)
+    caching = config.settings.get(CLAUDE_CACHE_SETTING, "").strip().lower() != "off"
+
+    def usd(role: str, tokens: tuple[float, float], share: float = 1.0) -> float:
+        p = price[role]
+        rate_in = (
+            max(p.input_per_million_usd, p.cache_write_per_million_usd or 0.0) if caching else p.input_per_million_usd
+        )
+        factor = 1.0 if (not thinking and chosen[role] in CLAUDE_STOPPABLE_MODELS) else CLAUDE_THINKING_OUTPUT_FACTOR
+        return share * (tokens[0] * rate_in + tokens[1] * factor * p.output_per_million_usd) / 1e6
+
+    if step.expect is None:
+        return 0.0
+    if step.expect.move != "recommend":
+        return max(usd(role, OTHER_TURN_TOKENS) for role in ("librarian", "analyst", "critic"))
+    total = usd("librarian", RECOMMEND_TURN_TOKENS, RECOMMEND_LIBRARIAN_SHARE)
+    total += max(usd(role, RECOMMEND_TURN_TOKENS, 1 - RECOMMEND_LIBRARIAN_SHARE) for role in ("analyst", "critic"))
+    if EXPLORER_AGENT_NAME not in step.expect.tools_none:
+        explorer = price["explorer"]
+        if explorer.search_per_1000_usd is None:
+            raise MissingPriceError(f"no search price for {chosen['explorer']} in the prices file")
+        total += usd("explorer", HELPER_TOKENS[EXPLORER_AGENT_NAME])
+        total += CLAUDE_SEARCHES_PER_EXPLORER_CALL * explorer.search_per_1000_usd / 1000
+    return total
 
 
 def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float:
@@ -488,6 +644,9 @@ def estimate_usd(cases: list[Case], config: EvalConfig, prices: Prices) -> float
     """
     for agent in AGENTS:
         prices.price_of(config.models[agent])
+    if claude_route(config):  # every model the Claude route calls, the Explorer's included (Codex, PR #425)
+        for model in claude_models(config).values():
+            prices.price_of(model)
     per_repeat = sum(step_estimate_usd(step, config, prices) for case in cases for step in case.steps)
     return per_repeat * config.repeats
 
@@ -511,6 +670,8 @@ class CallCost:
     priced_as: str | None
     rerouted: bool
     unpriced: bool
+    # The searches' dollars: at the model's own search price when it has one, else at Google Search's.
+    search_usd: float = 0.0
 
 
 def billed_searches(call: ModelCall) -> int:
@@ -525,8 +686,14 @@ def billed_searches(call: ModelCall) -> int:
     return max(call.search_queries or 0, SEARCHES_PER_GROUNDED_REQUEST)
 
 
-def _dearest(prices: Prices) -> ModelPrice:
-    return max(prices.models.values(), key=lambda p: p.input_per_million_usd + p.output_per_million_usd)
+def _dearest(prices: Prices, model: str = "") -> ModelPrice:
+    """The dearest listed model of the call's own family (Claude's for a ``claude-`` name, else the others'), so an
+    unpriced Gemini call is never priced, or refused, by a Claude row's rules."""
+    claude = model.startswith("claude-")
+    family = [p for name, p in prices.models.items() if name.startswith("claude-") == claude] or list(
+        prices.models.values()
+    )
+    return max(family, key=lambda p: p.input_per_million_usd + p.output_per_million_usd)
 
 
 def _priced_name(model: str, prices: Prices) -> str | None:
@@ -553,20 +720,34 @@ def price_call(call: ModelCall, prices: Prices) -> CallCost:
     """
     rerouted = bool(call.model and call.model_version) and is_rerouted(call.model, call.model_version or "")
     name = _priced_name(call.model_version or "", prices) if rerouted else _priced_name(call.model, prices)
-    price = prices.models[name] if name is not None else _dearest(prices)
+    price = prices.models[name] if name is not None else _dearest(prices, call.model_version or call.model)
+    if price.search_per_1000_usd is not None:  # counted exactly by the API (Claude): no floor
+        searches = call.search_queries or 0
+        search_rate = price.search_per_1000_usd
+    else:
+        searches = billed_searches(call)
+        search_rate = prices.search_per_1000_usd
     return CallCost(
-        usd=_tokens_usd(call.input_tokens, call.output_tokens, price, call.cached_input_tokens),
-        searches=billed_searches(call),
+        usd=_tokens_usd(
+            call.input_tokens,
+            call.output_tokens,
+            price,
+            call.cached_input_tokens,
+            call.cache_write_input_tokens,
+            model=name or call.model,
+        ),
+        searches=searches,
         priced_as=name,
         rerouted=rerouted,
         unpriced=name is None,
+        search_usd=searches * search_rate / 1000,
     )
 
 
 def calls_usd(calls: Iterable[ModelCall], prices: Prices) -> float:
     """What a set of model calls cost: their tokens (``price_call``) plus their billed searches."""
     costs = [price_call(call, prices) for call in calls]
-    return sum(c.usd for c in costs) + sum(c.searches for c in costs) * prices.search_per_1000_usd / 1000
+    return sum(c.usd + c.search_usd for c in costs)
 
 
 def measured_usd(records: Iterable[CaseRecord], prices: Prices) -> float:

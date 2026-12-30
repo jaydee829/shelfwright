@@ -21,6 +21,7 @@ import subprocess
 import threading
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -48,6 +49,7 @@ from agentic_librarian.evals.config import (
     SpendLedger,
     apply_config,
     check_budget,
+    claude_route,
     crlf_to_lf,
     estimate_usd,
     load_prices,
@@ -81,7 +83,13 @@ from agentic_librarian.evals.snapshot import (
     read_manifest,
 )
 from agentic_librarian.evals.tracing import configure_tracing
-from agentic_librarian.evals.usage_check import compare_usage, read_usage
+from agentic_librarian.evals.usage_check import (
+    TOLERANCE,
+    claude_rows_usd,
+    compare_usage,
+    read_claude_rows,
+    read_usage,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1052,6 +1060,7 @@ def run_suite(
                         # Nothing below may run while a case is still mid-turn on this database.
                         _wait_for_cases(control, config, records, by_id, prices, ledger, pending, database, today)
                         charged = True
+                        rows_usd = _claude_rows_cost(manager, config, prices, repeat_estimate)
                         # Whatever ran was paid for, finished or not.
                         cost = _charge(
                             records,
@@ -1065,6 +1074,7 @@ def run_suite(
                             pending=pending,
                             estimate=repeat_estimate,
                             repeat=repeat,
+                            rows_usd=rows_usd,
                         )
                         _check_usage(manager, records)
                 run_ids.append(run.info.run_id)
@@ -1151,6 +1161,36 @@ def _unmeasured_diagnosis(cost: RunCost) -> str:
             f" {', '.join(cost.trace_unreadable_case_ids)})"
         )
     return "; ".join(parts)
+
+
+def _claude_rows_cost(manager: DatabaseManager, config: EvalConfig, prices: Prices, estimate: float) -> float | None:
+    """What a Claude repeat's own usage rows cost (GH #190); None on Gemini.
+
+    The rows hold every count a Claude call is billed for, the Explorer's helper calls and the cache writes that ADK's
+    spans leave out included. When they cannot be read or priced, the repeat's estimate stands in their place, so the
+    charge never falls to a low figure. Never raises.
+    """
+    if not claude_route(config):
+        return None
+    try:
+        with manager.get_session() as session:
+            return claude_rows_usd(read_claude_rows(session), prices)
+    except Exception as error:  # noqa: BLE001 - the charge goes on, at the estimate
+        logger.warning("could not price the Claude usage rows; charging the estimate", exc_info=True)
+        terminal.claude_rows_unpriced(estimate, error)
+        return estimate
+
+
+def _charged_usd(traced_usd: float, rows_usd: float | None) -> float:
+    """The repeat's charge: its traced cost, or on Claude the higher of that and its usage rows', said when they
+    differ by more than ``usage_check.TOLERANCE``."""
+    if rows_usd is None:
+        return traced_usd
+    charged = max(traced_usd, rows_usd)
+    if abs(rows_usd - traced_usd) > TOLERANCE * max(traced_usd, rows_usd, 1e-9):
+        logger.warning("Claude usage rows $%.4f against traces $%.4f; charging $%.4f", rows_usd, traced_usd, charged)
+        terminal.claude_rows_disagree(rows_usd, traced_usd, charged)
+    return charged
 
 
 def _check_usage(manager: DatabaseManager, records: list[CaseRecord]) -> None:
@@ -1271,6 +1311,7 @@ def _charge(
     pending: str,
     estimate: float,
     repeat: int = 0,
+    rows_usd: float | None = None,
 ) -> RunCost | None:
     """Settle a repeat's pending ledger entry at its cost, then log the cost to its MLflow run.
 
@@ -1300,6 +1341,7 @@ def _charge(
         if failed:
             return None
         raise
+    cost = replace(cost, usd=_charged_usd(cost.usd, rows_usd))
     if cost.unmeasured_steps:
         logger.warning("%s; charged at the estimate", _unmeasured_diagnosis(cost))
         if cost.untraced_steps or cost.failed_early_steps:

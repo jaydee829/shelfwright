@@ -61,6 +61,7 @@ _SEARCH_QUERIES_ATTRIBUTE = "shelfwright.search_queries"
 _INTERACTION_ID_ATTRIBUTE = "shelfwright.interaction_id"
 _PREVIOUS_INTERACTION_ID_ATTRIBUTE = "shelfwright.previous_interaction_id"
 _TOTAL_TOKENS_ATTRIBUTE = "shelfwright.total_tokens"
+_CACHE_WRITE_ATTRIBUTE = "shelfwright.cache_write_input_tokens"
 _AFTER_MODEL_WORK_ATTRIBUTE = "shelfwright.after_model_work_ns"
 AGENT_OPERATION = "invoke_agent"
 
@@ -140,6 +141,9 @@ class ModelCall:
     output_tokens: int
     search_queries: int | None
     cached_input_tokens: int = 0
+    # The part of ``input_tokens`` written to the provider's prompt cache (Claude, GH #190); 0 when none was, or on
+    # records stored before the field existed.
+    cache_write_input_tokens: int = 0
     # The Interactions API interaction of this call (None when it has none, or on records
     # stored before the field existed).
     interaction_id: str | None = None
@@ -535,8 +539,8 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                     )
                 )
             elif operation == MODEL_OPERATION:
-                version, queries, interaction_id, previous_id, total, after_model = facts.get(
-                    span.span_id, (None, None, None, None, None, None)
+                version, queries, interaction_id, previous_id, total, after_model, written = facts.get(
+                    span.span_id, (None, None, None, None, None, None, 0)
                 )
                 models.append(
                     ModelCall(
@@ -547,6 +551,7 @@ def calls_from_trace(trace: Any) -> list[tuple[list[ToolCall], list[ModelCall]]]
                         output_tokens=int(_attr(span, "gen_ai.usage.output_tokens") or 0),
                         search_queries=queries,
                         cached_input_tokens=int(_attr(span, CACHED_INPUT_ATTRIBUTE) or 0),
+                        cache_write_input_tokens=written,
                         interaction_id=interaction_id,
                         previous_interaction_id=previous_id,
                         total_tokens=total,
@@ -630,7 +635,7 @@ def _args(value: Any) -> dict:
     return value if isinstance(value, dict) else {"_raw": value}
 
 
-_Facts = tuple[str | None, int | None, str | None, str | None, int | None, int | None]
+_Facts = tuple[str | None, int | None, str | None, str | None, int | None, int | None, int]
 
 
 def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, list[Any]]) -> dict[str, _Facts]:
@@ -651,6 +656,7 @@ def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, lis
                 _PREVIOUS_INTERACTION_ID_ATTRIBUTE,
                 _TOTAL_TOKENS_ATTRIBUTE,
                 _AFTER_MODEL_WORK_ATTRIBUTE,
+                _CACHE_WRITE_ATTRIBUTE,
             )
         }
         if any(v is not None and not isinstance(v, (list, tuple)) for v in optional.values()):
@@ -688,8 +694,9 @@ def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, lis
         previous = optional[_PREVIOUS_INTERACTION_ID_ATTRIBUTE] or none
         totals = optional[_TOTAL_TOKENS_ATTRIBUTE] or none
         after_model = optional[_AFTER_MODEL_WORK_ATTRIBUTE] or none
-        for call, version, count, interaction_id, previous_id, total, after in zip(
-            calls, versions, queries, ids, previous, totals, after_model, strict=True
+        written = optional[_CACHE_WRITE_ATTRIBUTE] or none
+        for call, version, count, interaction_id, previous_id, total, after, wrote in zip(
+            calls, versions, queries, ids, previous, totals, after_model, written, strict=True
         ):
             facts[call.span_id] = (
                 version or None,
@@ -698,6 +705,7 @@ def _model_facts_by_span(spans: Sequence[Any], children: Mapping[str | None, lis
                 previous_id or None,
                 total if isinstance(total, int) and total >= 0 else None,
                 after if isinstance(after, int) and after >= 0 else None,
+                wrote if isinstance(wrote, int) and wrote >= 0 else 0,
             )
     return facts
 

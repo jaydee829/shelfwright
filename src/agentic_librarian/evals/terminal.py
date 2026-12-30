@@ -48,6 +48,11 @@ USAGE_UNDER_TRACED = (
     "%d model(s) show fewer tokens in the app's usage table than in the records (largest gap %.0f%%; -1 when"
     " the table has none): a call was counted twice, or its row was not written; see the run's usage_table_* metrics"
 )
+CLAUDE_ROWS_DISAGREE = (
+    "this Claude repeat costs $%.4f by the app's usage rows and $%.4f by its traces: $%.4f, the higher, is charged;"
+    " a call is missing from one of them"
+)
+CLAUDE_ROWS_UNPRICED = "the Claude usage rows of this repeat could not be priced (%s): its estimate $%.2f is charged"
 PENDING_ENTRIES = (
     "the ledger holds %d pending entries from today ($%.2f at their estimates): another run is under way, or"
     " one was killed before it was charged; they count as spent"
@@ -66,6 +71,8 @@ MESSAGES = (
     TRACE_UNREADABLE,
     USAGE_OVER_TRACED,
     USAGE_UNDER_TRACED,
+    CLAUDE_ROWS_DISAGREE,
+    CLAUDE_ROWS_UNPRICED,
     PENDING_ENTRIES,
 )
 
@@ -143,6 +150,16 @@ def usage_over_traced(models: int, largest_percent: float) -> None:
 def usage_under_traced(models: int, largest_percent: float) -> None:
     """The usage table shows fewer tokens than the records for some models (counts and a percentage only)."""
     _terminal.warning(USAGE_UNDER_TRACED, models, largest_percent)
+
+
+def claude_rows_disagree(rows_usd: float, traced_usd: float, charged_usd: float) -> None:
+    """A Claude repeat's usage rows and its traces price it differently: the higher is charged (GH #190)."""
+    _terminal.warning(CLAUDE_ROWS_DISAGREE, rows_usd, traced_usd, charged_usd)
+
+
+def claude_rows_unpriced(estimate_usd: float, error: BaseException) -> None:
+    """A Claude repeat's usage rows could not be read or priced: the repeat's estimate stands in their place."""
+    _terminal.warning(CLAUDE_ROWS_UNPRICED, _type(error), estimate_usd)
 
 
 def pending_entries(count: int, usd: float) -> None:

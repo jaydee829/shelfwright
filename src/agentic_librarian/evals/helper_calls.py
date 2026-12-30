@@ -63,8 +63,9 @@ class _Asked:
     seconds: float | None = None
     answer: dict | None = None
     problem: str | None = None
-    # (model that answered, input tokens, output tokens) of each usage row written meanwhile.
-    rows: list[tuple[str, int, int]] = field(default_factory=list)
+    # (model that answered, input tokens, output tokens, cache reads, cache writes) of each usage row written meanwhile;
+    # the cache counts are 0 on a row without them (every Gemini row).
+    rows: list[tuple[str, int, int, int, int]] = field(default_factory=list)
     # The searches of each web answer, as the app logs them after its row.
     searches: list[int] = field(default_factory=list)
     done: threading.Event = field(default_factory=threading.Event)
@@ -128,7 +129,17 @@ class HelperCallRecorder:
 def _note_usage(_mapper: Any, _connection: Any, row: Any) -> None:
     asked = _asking.get()
     if asked is not None:
-        asked.rows.append((str(row.model), int(row.input_tokens or 0), int(row.output_tokens or 0)))
+        # Read from the instance's own state: the columns are deferred, and loading one inside a flush would query.
+        given = row.__dict__
+        asked.rows.append(
+            (
+                str(row.model),
+                int(row.input_tokens or 0),
+                int(row.output_tokens or 0),
+                int(given.get("cache_read_input_tokens") or 0),
+                int(given.get("cache_creation_input_tokens") or 0),
+            )
+        )
 
 
 def _noting_searches(emit: Callable[..., None]) -> Callable[..., None]:
@@ -235,7 +246,9 @@ _ANSWERED_BADLY = frozenset({"refused", "cut_off", "wrong_format"})
 def _model_calls(asked: _Asked) -> list[ModelCall]:
     """What a question cost: one call for each usage row; an assumed one when it was answered and no row says so."""
 
-    def call(answered: str | None, tokens: tuple[int, int], *, assumed: bool, searches: int | None) -> ModelCall:
+    def call(
+        answered: str | None, tokens: tuple[int, int], *, assumed: bool, searches: int | None, cache: tuple[int, int]
+    ) -> ModelCall:
         return ModelCall(
             agent=asked.helper,
             model=asked.model,
@@ -243,18 +256,30 @@ def _model_calls(asked: _Asked) -> list[ModelCall]:
             input_tokens=tokens[0],
             output_tokens=tokens[1],
             search_queries=searches,
+            cached_input_tokens=cache[0],
+            cache_write_input_tokens=cache[1],
             behind=FIND_BOOKS_TOOL,
             assumed=assumed,
         )
 
     if asked.rows:
         return [
-            call(model, (given, written), assumed=False, searches=searches)
-            for (model, given, written), searches in zip_longest(asked.rows, asked.searches[: len(asked.rows)])
+            call(model, (given, written), assumed=False, searches=searches, cache=(read, wrote))
+            for (model, given, written, read, wrote), searches in zip_longest(
+                asked.rows, asked.searches[: len(asked.rows)]
+            )
         ]
     if asked.done.is_set() and asked.answer is None and asked.problem not in _ANSWERED_BADLY:
         return []  # no answer came, so there is nothing to bill
-    return [call(None, HELPER_TOKENS.get(asked.helper, max(HELPER_TOKENS.values())), assumed=True, searches=None)]
+    return [
+        call(
+            None,
+            HELPER_TOKENS.get(asked.helper, max(HELPER_TOKENS.values())),
+            assumed=True,
+            searches=None,
+            cache=(0, 0),
+        )
+    ]
 
 
 __all__ = ["HelperCallRecorder", "recorder", "recording_helper_calls", "with_helper_calls"]
