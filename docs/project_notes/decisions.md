@@ -10889,3 +10889,6 @@ error and log the tests search; the per-turn lifecycle and the mesh wiring build
   step 5. No prompt caching on this route yet (step 5). An eval run on Claude also needs Claude prices (slice 5) and is
   a paid run (the owner's word).
 - The key lives in the conversation object (`_api_key`, out of its `repr`) for one turn, and in both clients' fields.
+- "No Claude eval can pass the estimate before Claude has prices" is true of the default prices file only: `run
+  --prices <file>` takes any file, so an operator's file that priced Claude ids would pass. Slice 5 closes it by
+  checking every model the run will call against whatever file is given.

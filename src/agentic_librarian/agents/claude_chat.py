@@ -168,6 +168,7 @@ def build_runner(clients: TurnClients, *, chosen: dict[str, str], key_source: st
     """
     from google.adk.models.anthropic_llm import AnthropicLlm  # noqa: PLC0415 - imports the SDK: only on this route
     from google.adk.sessions import InMemorySessionService  # noqa: PLC0415
+    from google.adk.tools import FunctionTool  # noqa: PLC0415
 
     # ADK builds a plain AsyncAnthropic from the environment when its client is None or falsy; anything but the
     # guarded facade would also skip the wrapping, the deadline and the allowlist.
@@ -177,7 +178,8 @@ def build_runner(clients: TurnClients, *, chosen: dict[str, str], key_source: st
         ClaudeHelper(clients.helper, _meter(key_source)), model=chosen["explorer"], seconds=EXPLORER_SECONDS
     )
     mesh = services.create_agent_mesh(
-        model_factory=lambda name: AnthropicLlm(model=name, client=clients.adk), explorer=explorer
+        model_factory=lambda name: AnthropicLlm(model=name, client=clients.adk),
+        explorer=FunctionTool(services.make_async_tool(explorer)),
     )
     return metering.metered_runner(
         mesh["librarian"], runtime.APP_NAME, InMemorySessionService(), vendor=VENDOR, key_source=key_source
