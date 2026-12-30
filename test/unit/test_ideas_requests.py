@@ -58,18 +58,25 @@ def request_books(monkeypatch: pytest.MonkeyPatch):
     # An idea of a novel's kind would leave out the true stories by itself, and the other way round.
     monkeypatch.setattr(search, "read_kind", lambda *_: SimpleNamespace(of=lambda _genres: "unknown"))
     ask = searcher(monkeypatch)
+    left_out: dict = {}
 
-    def run(shelf: dict[str, tuple[str, ...]] = SHELF, *, moods: dict | None = None, **request) -> Outcome:
-        books = [Book(title, (HEIST, CREW), genres=genres) for title, genres in shelf.items()]
+    def run(
+        shelf: dict[str, tuple[str, ...]] = SHELF, *, moods: dict | None = None, tropes: dict | None = None, **request
+    ) -> Outcome:
+        books = [
+            Book(title, (HEIST, CREW, *(tropes or {}).get(title, ())), genres=genres) for title, genres in shelf.items()
+        ]
         for book in books:
             book.moods = (moods or {}).get(book.title, ())
         answer = ask(Library(books), brainstorm(idea(HEIST, CREW, MASK), **request))
         result = answer.ideas[0]
+        left_out.update(result.left_out)
         offered = {book.title for book in result.good}
         near = {book.title for book in result.nearest}
         assert all(book.not_known for book in result.nearest)
         return Outcome(offered, set(shelf) - offered - near, answer.to_check)
 
+    run.why = left_out  # the reasons the search gave for the books it left out, by count
     return run
 
 
@@ -530,3 +537,15 @@ def test_a_part_of_a_refused_phrase_still_counts_in_a_wish(
     outcome = request_books(shelf, moods=moods, asked_for=[asked], avoid=[avoid])
 
     assert outcome.offered == offered and outcome.left_out == left_out
+
+
+def test_a_story_element_held_beside_a_wish_leaves_its_books_out_of_the_search(request_books) -> None:
+    """GH #407, finding 1 of the automated review of PR #388: the search loads only the story elements of
+    `Reading.tropes()`, so a refused one held beside a wish would never be loaded and its books would come through."""
+    shelf = {"Kin": ("Fantasy",), "Alone": ("Fantasy",), "Case": ("Mystery",)}
+
+    outcome = request_books(shelf, tropes={"Kin": ("Found Family",)}, asked_for=["non-found family fantasy"])
+
+    assert outcome.offered == {"Alone"} and outcome.left_out == {"Kin"}
+    assert request_books.why == {"to_avoid": 1}
+    assert outcome.to_check == (ToCheck("non-found family fantasy", True, "all"),)
