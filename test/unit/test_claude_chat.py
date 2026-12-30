@@ -582,7 +582,9 @@ def test_a_mistyped_provider_is_refused_by_the_eval(monkeypatch) -> None:
 
     monkeypatch.setenv(runner.PROVIDER_SETTING, "claud")
 
-    with pytest.raises(ValueError, match="claud"):
+    from agentic_librarian.evals.errors import EvalInputError
+
+    with pytest.raises(EvalInputError, match="claud"):
         runner.claude_selected()
 
 
@@ -683,3 +685,18 @@ def test_the_claude_eval_runner_gets_the_after_model_clock_too(monkeypatch) -> N
     asyncio.run(eval_runner.open_eval_conversation(_request()))
 
     assert made == [{"on_runner": eval_runner.instrument}]
+
+
+def test_the_claude_explorer_is_a_tool_the_eval_knows_by_name(wire: cw.ClaudeWire, built: Built) -> None:
+    """The eval's scorers key on tool names (`evals.cases.KNOWN_TOOL_NAMES`): the Claude Explorer's tool is named as
+    ADK's Explorer agent is, and the mesh holds it as given."""
+    from agentic_librarian.evals.cases import KNOWN_TOOL_NAMES
+
+    wire.scripts["Librarian"] = [cw.message(cw.text_block(REPLY), usage=cw.usage(1, 1))]
+    asyncio.run(_turn(_backend(wire.handle)))
+
+    (_, runner) = built.runners[0]
+    names = [getattr(tool, "name", None) for tool in runner.agent.tools]
+    assert "Explorer" in names and "Explorer" in KNOWN_TOOL_NAMES
+    explorer = next(tool for tool in runner.agent.tools if getattr(tool, "name", None) == "Explorer")
+    assert type(explorer).__name__ == "FunctionTool"

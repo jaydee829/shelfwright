@@ -382,3 +382,21 @@ def test_an_answer_cut_off_inside_its_thinking_is_no_reply(wire: cw.ClaudeWire, 
     reply = asyncio.run(_turn(_backend(wire.handle)))
 
     assert reply == "(no response)" and MARKER not in reply
+
+
+def test_an_agent_with_a_planner_that_sets_thinking_is_refused(wire: cw.ClaudeWire, built: Built, monkeypatch) -> None:
+    """The review of #426: an ADK planner applies its own ThinkingConfig past the agent's config."""
+    from google.adk.planners import BuiltInPlanner
+
+    make_mesh = services.create_agent_mesh
+
+    def mesh_with_a_planner(*args, **kwargs):
+        mesh = make_mesh(*args, **kwargs)
+        mesh["critic"].planner = BuiltInPlanner(thinking_config=types.ThinkingConfig(thinking_budget=-1))
+        return mesh
+
+    monkeypatch.setattr(services, "create_agent_mesh", mesh_with_a_planner)
+
+    with pytest.raises(ValueError, match="planner"):
+        asyncio.run(_turn(_backend(wire.handle)))
+    assert wire.sent == [] and built.open_after() == []
