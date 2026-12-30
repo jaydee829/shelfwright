@@ -730,15 +730,28 @@ def test_the_label_views_are_written_in_parts_and_a_trace_still_cut_is_queued_no
     assert NAME not in views.span_traces
 
 
-def test_compare_shows_both_sides_in_one_table_and_reads_the_gap_over_cases() -> None:
+def _book_fit_comparison(labelled: int | None) -> object:
+    """Six cases where the candidate's books fit better; the case-level judge row has ``labelled`` agreeing labels a side.
+
+    None leaves the case-level row out, as when no case score for the judge was read.
+    """
     from types import SimpleNamespace
 
-    from agentic_librarian.evals.compare import book_fit_section
+    from agentic_librarian.evals.labels import Agreement
     from agentic_librarian.evals.report import BookFit
+    from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX
 
+    name = FEEDBACK_PREFIX + NAME
+    agreement = None if labelled is None else Agreement(rubric=name, labelled=labelled, agreed=labelled)
+    scorers = (
+        ()
+        if labelled is None
+        else (SimpleNamespace(name=name, base_agreement=agreement, candidate_agreement=agreement),)
+    )
     per_base = {f"c{n}": (0.5, 0.5) for n in range(6)}
     per_candidate = {f"c{n}": (1.0, 0.9) for n in range(6)}
-    both = SimpleNamespace(
+    return SimpleNamespace(
+        scorers=scorers,
         base=SimpleNamespace(
             book_fit=BookFit(presented=10, at_judged_steps=9, yes=6, no=2, cannot_tell=1, per_case=per_base)
         ),
@@ -754,6 +767,15 @@ def test_compare_shows_both_sides_in_one_table_and_reads_the_gap_over_cases() ->
             )
         ),
     )
+
+
+def test_compare_shows_both_sides_in_one_table_and_reads_the_gap_over_cases() -> None:
+    from types import SimpleNamespace
+
+    from agentic_librarian.evals.compare import book_fit_section
+    from agentic_librarian.evals.report import BookFit
+
+    both = _book_fit_comparison(10)
     text = "\n".join(book_fit_section(both))  # type: ignore[arg-type]
     assert "| Books | Base | Candidate |" in text
     assert "| Books judged fit (fit / judged) | 6 of 9 (66.7%) | 3 of 6 (50.0%) |" in text
@@ -762,6 +784,18 @@ def test_compare_shows_both_sides_in_one_table_and_reads_the_gap_over_cases() ->
     assert "not shown by the description or the stored data', not 'does not fit'" in text
     none = SimpleNamespace(base=SimpleNamespace(book_fit=BookFit()), candidate=SimpleNamespace(book_fit=BookFit()))
     assert book_fit_section(none) == []  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(("labelled", "qualifier"), [(10, ""), (3, " (judge unchecked)"), (None, " (judge unchecked)")])
+def test_the_book_by_book_gap_is_qualified_as_the_case_level_judge_row_is(labelled: int | None, qualifier: str) -> None:
+    # The per-book reading must not read as confirmed where the case-level row of the same judge says unchecked.
+    from agentic_librarian.evals.compare import book_fit_section
+
+    (gap,) = [line for line in book_fit_section(_book_fit_comparison(labelled)) if line.startswith("Per case")]  # type: ignore[arg-type]
+    assert gap == (
+        "Per case (each case's share of its books that fit, the mean over repeats; 6 cases judged on both sides): base"
+        " 50.0%, candidate 95.0%, difference +45.0 pts, 95% interval [+45.0, +45.0] pts: better" + qualifier + "."
+    )
 
 
 def test_the_whole_comparison_holds_the_book_fit_table() -> None:
