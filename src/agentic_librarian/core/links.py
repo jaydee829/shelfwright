@@ -176,9 +176,13 @@ _LISTED_INSIDE = re.compile(
     rf"(?<!{_NAME})(?:{'|'.join(re.escape(site) for site in sorted(REFUSED_SITES, key=len, reverse=True))})"
     rf"(?!{_NAME}|\.{_NAME})"
 )
-# A host after "//" (with or without a scheme before it), after "@", or at the start of a query value.
-_HOST_AFTER_SLASHES = re.compile(r"//\[?([^/?#&@\s\]]*)")
-_HOST_AFTER_AT_OR_VALUE = re.compile(r"(?:@|[?&;][^=&#/]*=)([^/?#&@\s:]*)")
+# A host after "//" (with or without a scheme before it), after "@", or at the start of a query value. A bracketed
+# host is taken whole, up to its closing bracket (an IPv6 address is full of colons), before any port; an unclosed
+# one up to where a host would end. A query key stops at the next separator, so no search starts over from each one.
+_BRACKETED = r"\[[^\]/?#&@\s]*\]?"
+_HOST_AFTER_SLASHES = re.compile(rf"//({_BRACKETED}|[^/?#&@\s\[]*)")
+_HOST_AFTER_AT_OR_VALUE = re.compile(rf"(?:@|[?&;][^=&#/?;]*=)({_BRACKETED}|[^/?#&@\s:\[]*)")
+_ADDRESS_CHARS = frozenset("0123456789abcdef:.")
 _OTHER_DOTS = str.maketrans({"\u3002": ".", "\uff61": "."})
 
 
@@ -297,9 +301,15 @@ def _private_host(found: str, *, strict: bool) -> bool:
     single label included. After "@" or at the start of a query value it may be any word ("@someone", "page=2"), so
     only a dotted or bracketed address or a never-public name with its own suffix counts there.
     """
-    if _is_ip(found.split("%", 1)[0]):  # an IPv6 address, colons and all
+    if found.startswith("["):
+        closed = "]" in found
+        inner = found[1:].split("]", 1)[0].split("%", 1)[0]
+        # Any IP literal is refused, as `check_link` refuses one for the host itself; an unclosed bracket that holds
+        # nothing but address characters is refused too, the safe side. "[draft]" or "[1,2]" is no address.
+        return _is_ip(inner) or (not closed and ":" in inner and set(inner) <= _ADDRESS_CHARS)
+    if _is_ip(found.split("%", 1)[0]):
         return True
-    host = found.split(":", 1)[0].strip(".").rstrip("]")
+    host = found.split(":", 1)[0].strip(".")
     if not host:
         return False
     if _is_ip(host):

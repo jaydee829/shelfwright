@@ -10634,7 +10634,11 @@ Numbering: ADR-136 is held by PR #402 when written.
   are refused, and `/amazon-best-sellers`, `index.com.html` pass); or (b) a private place: after `//` (with or
   without a scheme) any host `check_link` would refuse for itself as an IP address in any spelling or a name never
   public, a single label included; after `@` or at the start of a query value only a dotted or bracketed address
-  or a never-public name with its suffix (there "@someone" and "page=2" are words). A second `http(s)://` or `www.`
+  or a never-public name with its suffix (there "@someone" and "page=2" are words). A bracketed host is taken whole, up to
+  its closing bracket and before any port (`[::1]:8080`, `[fe80::1%25eth0]`, `%5B::1%5D` after decoding), and any IP
+  literal in it is refused, public ones too, as an embedded IPv4 literal always was; an unclosed bracket holding only
+  address characters is refused, the safe side; `[draft]` or `[1,2]` in a query is no address (Codex on #412).
+  A second `http(s)://` or `www.`
   of an unlisted site is allowed: `https://web.archive.org/web/2024/https://blog.example/list`,
   `?utm_source=www.google.com`, `https://www.example.com/www.list`.
 - **`REFUSED_SITES`**, matched by exact name or as a suffix after a dot, every name listed outright (no wildcard

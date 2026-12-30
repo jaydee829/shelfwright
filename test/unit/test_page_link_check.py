@@ -621,3 +621,68 @@ def test_the_other_bookshops_the_owner_named_are_refused_as_shops(url: str) -> N
 def test_google_books_is_still_read() -> None:
     """Owner's decision of 30 Dec 2026: Google Books is a catalogue, not a shop; it stays readable."""
     assert _checked("https://books.google.com/books?id=abc").allowed
+
+
+# --- a bracketed IPv6 address inside the link (Codex on #412, thread 5098603332) ----------------------------------
+
+_IPV6_PRIVATE = ["[::1]", "[fe80::1]", "[fd00::1]", "[::ffff:127.0.0.1]", "[::ffff:10.0.0.1]", "[::]", "[FE80::1]"]
+_IPV6_SPELLINGS = [
+    "[::1]:8080",  # with a port
+    "[fe80::1%25eth0]",  # with a zone, its % encoded
+    "%5B::1%5D",  # the brackets percent-encoded: decoded before the search
+    "%5b::ffff:127.0.0.1%5d",
+    "[::1",  # an unclosed bracket that holds an address: refused, the safe side
+]
+
+
+def _at_each_place(host: str) -> list[str]:
+    """``host`` after "//", after "@", and at the start of a query value."""
+    return [f"{B}?u=//{host}/x", f"{B}?u=http://user.example@{host}/x", f"{B}?u={host}"]
+
+
+@pytest.mark.parametrize(
+    "url", [url for host in _IPV6_PRIVATE + _IPV6_SPELLINGS for url in _at_each_place(host)] + [B + "go//[::1]:8080/"]
+)
+def test_a_bracketed_private_ipv6_address_inside_the_link_is_refused_like_a_private_ipv4_one(url: str) -> None:
+    from agentic_librarian.core.links import address_refusal
+
+    assert _checked(url).refusal == "embedded_link" == address_refusal(url), url
+    assert _checked(url.replace("[::1]", "127.0.0.1")).refusal == "embedded_link"  # the IPv4 twin, for comparison
+
+
+@pytest.mark.parametrize("host", ["[2001:4860:4860::8888]", "8.8.8.8"])
+def test_an_embedded_public_ip_address_is_refused_like_any_ip_literal_ipv4_or_ipv6_deliberately(host: str) -> None:
+    """`check_link` refuses an IP address in any form for the host itself, public ones included (the design's
+    section 3), and the embedded rule has always refused an embedded IPv4 literal the same way: an IPv6 one now
+    goes with it. A public *name* inside the link stays allowed."""
+    for url in _at_each_place(host):
+        assert _checked(url).refusal == "embedded_link", url
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        B + "?t=12:30",
+        B + "?q=a:b",
+        B + "?time=10:15:00",
+        B + "?range=[1,2]",
+        B + "?tags[]=fantasy&tags[]=sf",
+        B + "?q=[draft]",
+        B + "wiki/Category:Novels",
+        B + "?v=1:2:3:4",
+        B + "?a=1;b=[x]",
+    ],
+)
+def test_colons_and_brackets_in_an_ordinary_query_still_pass(url: str) -> None:
+    assert _checked(url).allowed, url
+
+
+def test_finding_hosts_inside_a_long_link_stays_linear() -> None:
+    """Many separators and no "=" must not make the search start over from each one."""
+    import time
+
+    tail = "?" + ";" * 1900 + "x"
+    began = time.monotonic()
+    _checked(B + tail)
+    _checked(B + "?u=[" + ":" * 1900)
+    assert time.monotonic() - began < 0.5
