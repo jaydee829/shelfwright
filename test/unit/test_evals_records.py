@@ -686,6 +686,22 @@ def test_malformed_refused_entries_are_skipped_or_blank() -> None:
     )
 
 
+def test_a_refusal_of_a_book_taken_for_a_mistyped_id_keeps_the_title_sent() -> None:
+    # GH #420: the tool reports the handed book's id and the id the model sent for it.
+    call = ToolCall(
+        agent="Librarian",
+        name="present_recommendations",
+        tool_type="FunctionTool",
+        args={"picks": [{"work_id": "w1-typo", "title": "Whiteout"}]},
+        result={
+            "presented": [],
+            "refused": [{"work_id": "w1", "work_id_sent": "w1-typo", "reason": "cooldown"}],
+        },
+    )
+
+    assert refusals_from_calls([call]) == (Refusal(title="Whiteout", reason="cooldown", work_id="w1"),)
+
+
 def test_refusals_survive_arguments_that_are_not_a_dict() -> None:
     # A ToolCall built by hand (or by an older record) can still carry a non-dict.
     call = ToolCall(

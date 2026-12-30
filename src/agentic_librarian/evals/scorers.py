@@ -1007,17 +1007,22 @@ def _accepted_items(step: StepRecord) -> list[tuple[str, ToolCall, dict]]:
 
     A call accepted a work when its result lists the work under ``presented``; a call that
     refused it stored nothing from it, so its reasons are not read. Calls are in trace order.
+    A work the tool took in place of a mistyped id (GH #420) is listed with the id that was sent.
     """
     accepted: list[tuple[str, ToolCall, dict]] = []
     for tool_call in step.tool_calls:
         if tool_call.name != PRESENT_TOOL or not isinstance(tool_call.result, dict) or "_raw" in tool_call.args:
             continue
-        presented = {str(p.get("work_id")) for p in tool_call.result.get("presented") or [] if isinstance(p, dict)}
+        presented: dict[str, str] = {}  # {id sent: id presented}
+        for shown in tool_call.result.get("presented") or []:
+            if isinstance(shown, dict):
+                work_id = str(shown.get("work_id"))
+                presented[str(shown.get("work_id_sent", work_id))] = work_id
         picks = tool_call.args.get("picks")
         picks = [picks] if isinstance(picks, dict) else picks if isinstance(picks, list) else []
         for item in picks:
             if isinstance(item, dict) and str(item.get("work_id")) in presented:
-                accepted.append((str(item.get("work_id")), tool_call, item))
+                accepted.append((presented[str(item.get("work_id"))], tool_call, item))
     return accepted
 
 

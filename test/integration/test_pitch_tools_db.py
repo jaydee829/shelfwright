@@ -10,7 +10,7 @@ import json
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -33,6 +33,7 @@ from agentic_librarian.db.models import (
 )
 from agentic_librarian.db.session import DatabaseManager
 from agentic_librarian.enrichment import two_phase
+from agentic_librarian.ideas.turn_state import Given, TurnState
 from agentic_librarian.mcp import server as mcp_server
 from agentic_librarian.mcp.server import RecommendationPick
 from agentic_librarian.pitches import service as pitches_service
@@ -383,6 +384,33 @@ def test_present_mixed_batch(manager):
     assert set(rows) == {valid, cooled}
     assert rows[cooled] == cooled_before
     assert rows[valid]["turn_position"] == 0  # refused picks do not consume a position
+    _no_side_effects(manager)
+
+
+def test_present_takes_the_handed_book_for_a_mistyped_id_with_its_title(manager):
+    """GH #420: an id with one character wrong, sent with the title of a book find_books handed over in the
+    turn, presents that book; an unknown id with any other title is still refused, and nothing else changes."""
+    whiteout, other = _work(manager, "Whiteout"), _work(manager, "Strike Me Down")
+    state = TurnState()
+    state.hand_over(
+        lambda _before: [
+            Given(UUID(whiteout), "Whiteout", ("Whiteout Author",)),
+            Given(UUID(other), "Strike Me Down", ()),
+        ]
+    )
+    mistyped, unknown = str(uuid4()), str(uuid4())
+
+    with as_turn(uuid4(), uuid4(), search_state=state):
+        out = mcp_server.present_recommendations(
+            [_pick(mistyped, title="Whiteout"), _pick(unknown, title="The Paris Vendetta")]
+        )
+
+    assert [(p["work_id"], p["title"], p.get("work_id_sent")) for p in out["presented"]] == [
+        (whiteout, "Whiteout", mistyped)
+    ]
+    assert [(r["work_id"], r["reason"]) for r in out["refused"]] == [(unknown, "unknown_work")]
+    rows = _pitches(manager)
+    assert [(str(r["work_id"]), r["turn_position"], r["justification"]) for r in rows] == [(whiteout, 0, _WHY)]
     _no_side_effects(manager)
 
 

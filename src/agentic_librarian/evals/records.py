@@ -706,7 +706,8 @@ def refusals_from_calls(tool_calls: Iterable[ToolCall]) -> tuple[Refusal, ...]:
     """The ``refused`` entries of every ``present_recommendations`` result, in order.
 
     The tool reports a refused book by work id; its title is the one the model sent for
-    that id, or the id itself when the model sent none.
+    that id, or the id itself when the model sent none. A book the tool took in place of a
+    mistyped id (GH #420) also carries the id that was sent, under which its title is.
     """
     refusals: list[Refusal] = []
     for call in tool_calls:
@@ -720,11 +721,8 @@ def refusals_from_calls(tool_calls: Iterable[ToolCall]) -> tuple[Refusal, ...]:
                 continue
             work_id = str(refused.get("work_id"))
             reason = refused.get("reason")
-            refusals.append(
-                Refusal(
-                    title=titles.get(work_id) or work_id, reason="" if reason is None else str(reason), work_id=work_id
-                )
-            )
+            title = titles.get(work_id) or titles.get(str(refused.get("work_id_sent"))) or work_id
+            refusals.append(Refusal(title=title, reason="" if reason is None else str(reason), work_id=work_id))
     return tuple(refusals)
 
 
