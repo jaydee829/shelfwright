@@ -20,14 +20,15 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   when a wish names the same thing; every other Analyst refusal was applied and held for the turn. Not a Librarian
   confirmation: there was no second call and no `unsettled` in the result.
 - **Solution**: `cycle._without_refusals_nobody_gave` drops an Analyst refusal unless it shares a word (as
-  `refused_thing` reads it) with the reader's message, the Librarian's request, the refusals passed on or held by an
-  earlier search of the turn, or a profile entry marked DISLIKED. A count goes to the log (`avoid_nobody_gave`), never
-  the words. On the newest 30 local runs the rule (in its stricter all-words form) would have dropped 3 refusals, all
-  in this case, none a refusal the case expects.
+  `refused_thing` reads it) with the reader's message, the Librarian's request, or the refusals passed on or held by
+  an earlier search of the turn. A DISLIKED profile entry is no source (GH #258: a dislike may steer the ideas, never
+  become an exclusion), so in the new cycle a profile dislike can no longer become a refusal by the Analyst's hand
+  alone. A count goes to the log (`avoid_nobody_gave`), never the words. On the newest 30 local runs the rule (in its
+  stricter all-words form) would have dropped 3 refusals, all in this case, none a refusal the case expects.
 - **Prevention**: residuals: an Analyst refusal put wholly in its own words ("graphic violence" for "nothing gory") is
   dropped when the Librarian did not pass the reader's on; an invented one sharing any word with those texts is still
-  applied; plain refusals the Analyst writes among the wishes ("no gore") are not checked; the profile part is
-  untested against a real run (the record holds no profile).
+  applied (also a dislike whose name shares one); plain refusals the Analyst writes among the wishes ("no gore") are
+  not checked.
 
 ### 2026-12-30 - An operator command left a logger's level changed for the rest of the test run
 - **Issue**: CI run 52699415572 on PR #412: `test_usage_recorder.py` found no "usage metering failed" warning in

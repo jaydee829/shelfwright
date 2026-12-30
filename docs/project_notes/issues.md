@@ -14,7 +14,9 @@ This file tracks work history and ticket references.
 
 ### 2026-12-30 - GH #433: a refusal only the Analyst wrote, which nobody gave, is not applied
 - **Status**: In review (branch `fix/433-invented-refusal`). No paid call, no eval run.
-- **Description**: `cycle._without_refusals_nobody_gave`; see bugs.md of the same date for the cause and residuals.
+- **Description**: `cycle._without_refusals_nobody_gave` keeps an Analyst refusal only when it shares a word with the
+  reader's message, the Librarian's request or the turn's passed-on refusals; a profile dislike is no source (GH #258).
+  See bugs.md of the same date for the cause and residuals.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/433
 
 ### 2026-12-30 - GH #56: generic shorteners are refused before anything is sent

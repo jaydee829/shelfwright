@@ -463,29 +463,18 @@ def test_a_refusal_that_only_the_analyst_wrote_and_nobody_gave_is_not_applied(lo
     assert MIND not in json.dumps(lines()) and "gore" not in json.dumps(lines())
 
 
-DISLIKED_MIND = {"trope": MIND, "books": 6, "liked": 0, "rated_low": 5, "disliked": True}
-
-
 @pytest.mark.parametrize(
-    ("message", "meant", "avoid", "tropes"),
+    ("message", "meant", "avoid"),
     [
-        ("Nothing with a psychometric magic system, please", "Their next book.", [], []),
-        ("No magic, please", "Their next book.", [], []),  # in doubt, it stands
-        ("What next?", "No psychometric magic system.", [], []),
-        ("What next?", "Their next book.", ["psychometric magic systems"], []),
-        ("What next?", "Their next book.", [], [DISLIKED_MIND]),
+        ("Nothing with a psychometric magic system, please", "Their next book.", []),
+        ("No magic, please", "Their next book.", []),  # in doubt, it stands
+        ("What next?", "No psychometric magic system.", []),
+        ("What next?", "Their next book.", ["psychometric magic systems"]),
     ],
-    ids=[
-        "the reader's message",
-        "one word of the message",
-        "the Librarian's words",
-        "the Librarian's avoid",
-        "a dislike of their profile",
-    ],
+    ids=["the reader's message", "one word of the message", "the Librarian's words", "the Librarian's avoid"],
 )
-def test_a_refusal_the_analyst_wrote_stands_when_somebody_gave_it(look, lines, message, meant, avoid, tropes) -> None:
+def test_a_refusal_the_analyst_wrote_stands_when_somebody_gave_it(look, lines, message, meant, avoid) -> None:
     world = _mind_world()
-    world.profile["tropes"] = [*world.profile["tropes"], *tropes]
 
     with look.turn(world, message):
         answer = find_books(meant, avoid=avoid)
@@ -496,12 +485,18 @@ def test_a_refusal_the_analyst_wrote_stands_when_somebody_gave_it(look, lines, m
     assert lines()[0]["request"]["avoid_nobody_gave"] == 0
 
 
-def test_a_dislike_that_is_not_marked_so_gives_no_refusal(look) -> None:
-    """Rated low alone is no dislike (ADR-117), and the Analyst is told so."""
+def test_a_dislike_of_the_profile_does_not_make_the_analysts_refusal_stand(look, lines) -> None:
+    """A kind of book the reader rated low may steer the ideas, never leave books out (GH #258)."""
     world = _mind_world()
-    world.profile["tropes"] = [{**DISLIKED_MIND, "disliked": False}]
+    world.profile["tropes"] = [{"trope": MIND, "books": 6, "liked": 0, "rated_low": 5, "disliked": True}]
 
-    assert "Mind Reader" in _all(look(world))
+    with look.turn(world):
+        answer = find_books("Their next book.")
+
+    assert "Mind Reader" in _all(answer) and "avoid" not in json.dumps(answer.get("left_out", {}))
+    assert answer["to_avoid"] == [] and "unsettled" not in answer
+    assert all("MUST NOT HAVE" not in asked.text for asked in world.requests_to("Explorer"))
+    assert lines()[0]["request"]["avoid_nobody_gave"] == 1
 
 
 # --- a refusal that is the request itself (GH #416) -------------------------------------------------------------------
