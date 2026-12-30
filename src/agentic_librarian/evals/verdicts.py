@@ -204,6 +204,30 @@ def read_judge_feedback(assessments: Iterable[Any], context: JudgeContext | None
     )
 
 
+_BOOK_VALUES: Mapping[str, bool | None] = {"yes": True, "no": False, "cannot_tell": None}
+
+
+def book_verdicts(raw: Any) -> dict[str, bool | None] | None:
+    """Each book's verdict from a book-by-book verdict's ``books`` metadata (``judging.format_books``).
+
+    Args:
+        raw: The metadata value, e.g. ``"1.1=yes;1.2=cannot_tell"``.
+
+    Returns:
+        Book id to True (yes), False (no) or None (cannot tell); None when there is no such value or it cannot be
+        read whole (an empty one, a book twice, a word that is not a verdict), so that no book is counted from it.
+    """
+    if not isinstance(raw, str) or not raw:
+        return None
+    books: dict[str, bool | None] = {}
+    for entry in raw.split(";"):
+        book, equals, word = entry.partition("=")
+        if not equals or not book or book in books or word not in _BOOK_VALUES:
+            return None
+        books[book] = _BOOK_VALUES[word]
+    return books
+
+
 def label_value(raw: Any) -> bool | str | None:
     """The owner's answer as a value: yes True, no False, cannot tell None; other text as written.
 

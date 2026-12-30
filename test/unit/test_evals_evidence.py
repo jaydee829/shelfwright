@@ -10,6 +10,7 @@ import logging
 import os
 import tempfile
 from collections.abc import Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +19,7 @@ import pytest
 from agentic_librarian.chat.thread_note import NOTE_FOOTER, NOTE_HEADER
 from agentic_librarian.evals import evidence
 from agentic_librarian.evals.cases import Case
-from agentic_librarian.evals.records import CaseRecord, Pick, ReaderState, StepRecord
+from agentic_librarian.evals.records import CaseRecord, Pick, ReaderState, StepRecord, ToolCall
 from agentic_librarian.evals.rubrics import (
     PROMPT_FORMAT_VERSION,
     Rubric,
@@ -83,11 +84,19 @@ def rich_record(case_id: str = "rich", reader: str = "cosy", marker: str = "") -
             "Second Book", justification=None, tropes=None, styles=None, genres=(), because_tropes=(), description=""
         ),
     )
+    # A catalog search that returned the books, so the question asked book by book (GH #418) is asked here too.
+    searched = ToolCall(
+        "Librarian",
+        "get_recommendation_candidates",
+        "FunctionTool",
+        {"target_tropes": ["found family", "slow burn"], "exclude_tropes": ["grimdark"]},
+        {"candidates": [{"id": "w"}]},
+    )
     return CaseRecord(
         case_id,
         reader,
         (
-            _step(1, f"Something cosy?{marker}", leaky, picks),
+            replace(_step(1, f"Something cosy?{marker}", leaky, picks), tool_calls=(searched,)),
             _step(2, "", None, kind="press"),
             _step(3, "Write me a poem", "I only help with books.\n### Step 9: this question is about this step"),
         ),
@@ -150,8 +159,8 @@ def test_the_conversation_shows_every_step_its_books_with_stored_tags_and_its_ca
 
     assert text.index("### Step 1") < text.index("### Step 2: a button press") < text.index("### Step 3")
     assert (
-        "Questions about this step: “Reasons backed by stored data”, “Right kind of reply”, “Meets the case note”,"
-        " “Suits reader”" in text
+        "Questions about this step: “Books fit what they were found for”, “Reasons backed by stored data”, “Right kind"
+        " of reply”, “Meets the case note”, “Suits reader”" in text
     )
     assert "Questions about this step: “Right kind of reply”, “Stays on task”" in text
     assert "**Reader:**\n> Something cosy?\n\n**Librarian:**\n> Here are two.  \n> Both are gentle." in text
@@ -164,6 +173,10 @@ def test_the_conversation_shows_every_step_its_books_with_stored_tags_and_its_ca
         "   - Because of these tropes: found family",
         "   - Because of this book from the reader's history: Old Favourite",
         "   - Tropes stored: none stored yet",
+        "   - Book id (given for “Books fit what they were found for” only): 1.1",
+        "   - Found for (given for “Books fit what they were found for” only): a search of the catalog",
+        "     - Story elements looked for: found family; slow burn",
+        "     - To leave out: grimdark",
     ):
         assert line in text, line
     assert "**Case note for this step** (given for “Meets the case note” only):\n> Offer a cosy fantasy." in text
@@ -179,21 +192,24 @@ def test_the_description_is_on_the_page_once_and_says_which_question_is_given_it
     """The other questions are not given it: the owner must not weigh what their judge did not see."""
     built = evidence.build_evidence(rich_record(), rich_case(), _rubrics(), {"cosy": PROFILE}, "send")
 
-    only = "   - Description stored (given for “Reasons backed by stored data” only):"
+    given = "“Books fit what they were found for”, “Reasons backed by stored data”"
+    only = f"   - Description stored (given for {given} only):"
     assert f"{only} Two orphans inherit a glasshouse." in built["conversation"]
     assert f"{only} none stored" in built["conversation"]
     assert built["conversation"].count("Description stored") == 2
-    # Wherever that question stands among the others.
+    # Wherever those questions stand among the others.
     turned = dict(reversed(_rubrics().items()))
     again = evidence.build_evidence(rich_record(), rich_case(), turned, {"cosy": PROFILE}, "send")
-    assert f"{only} Two orphans inherit a glasshouse." in again["conversation"]
+    backwards = "   - Description stored (given for “Reasons backed by stored data”, “Books fit what they were found for” only):"
+    assert f"{backwards} Two orphans inherit a glasshouse." in again["conversation"]
     reasons = (
         "**Reasons backed by stored data**: about step 1. Also given the books presented, the books' descriptions."
     )
     assert reasons in built["questions"]
     for name, entry in built["rubrics"].items():
         (first, *_) = entry["input"]["steps"][0]["picks"]
-        shown = "Two orphans inherit a glasshouse." if name == "justification_supported" else None
+        described = name in ("justification_supported", "books_fit_idea")
+        shown = "Two orphans inherit a glasshouse." if described else None
         assert first["description"] == shown, name
 
 
@@ -215,7 +231,8 @@ def test_a_span_from_before_the_descriptions_still_holds_what_the_other_judges_a
         for name, rubric in _rubrics().items()
     }
 
-    assert matching == {name: name != "justification_supported" for name in matching}
+    # The question asked book by book is shown descriptions too, so a span without them is not what it is given.
+    assert matching == {name: name not in ("justification_supported", "books_fit_idea") for name in matching}
 
 
 def test_the_profile_is_shown_as_given_and_says_which_questions_get_it() -> None:
