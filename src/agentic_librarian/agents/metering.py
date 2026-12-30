@@ -114,7 +114,12 @@ class UsageMeteringPlugin(BasePlugin):
             # INF-030: the INSERT is synchronous; to_thread keeps it off the event loop and
             # copies the context, so the user and conversation id still resolve.
             # Passed only when it is not the app's, so the Gemini path's call is what it was.
-            key_source = {} if self._key_source == "app" else {"key_source": self._key_source}
+            extra: dict = {} if self._key_source == "app" else {"key_source": self._key_source}
+            # Claude's cache reads and writes, as ADK keeps them on the usage (models/anthropic_llm.py); never for
+            # Gemini, whose rows stay as they were.
+            if self._vendor == "anthropic":
+                extra["cache_read_input_tokens"] = usage_metadata.cached_content_token_count
+                extra["cache_creation_input_tokens"] = getattr(usage_metadata, "cache_creation_input_tokens", None)
             await asyncio.to_thread(
                 record_llm_call,
                 vendor=self._vendor,
@@ -122,7 +127,7 @@ class UsageMeteringPlugin(BasePlugin):
                 input_tokens=input_tokens,
                 output_tokens=output_tokens,
                 conversation_id=_current_conversation_id.get(),
-                **key_source,
+                **extra,
             )
         except Exception:  # noqa: BLE001
             logger.warning("usage metering failed (turn continues)", exc_info=True)

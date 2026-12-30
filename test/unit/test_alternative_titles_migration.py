@@ -36,10 +36,11 @@ def _body(part: str) -> str:
     return {"upgrade": upgrade, "downgrade": downgrade}[part]
 
 
-def test_it_is_the_single_head_on_top_of_the_rating_skip(migration):
+def test_it_sits_on_top_of_the_rating_skip_under_the_usage_cache_counts(migration):
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["b4c5d6e7f8a9"]
+    later = [r.revision for r in ScriptDirectory.from_config(config).walk_revisions("b4c5d6e7f8a9", "heads")][:-1]
+    assert later == ["d7e8f9a0b1c2"]  # the usage cache counts (ADR-139)
     assert (migration.revision, migration.down_revision) == ("b4c5d6e7f8a9", "a3b4c5d6e7f8")
     assert migration.revision == alternative_titles.MIGRATION
     # Migrate, then deploy (ADR-058): the code is safe before it, but the startup guard still asks for it.
