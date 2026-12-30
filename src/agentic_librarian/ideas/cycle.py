@@ -73,6 +73,7 @@ from agentic_librarian.ideas.phrases import (
     ToCheck,
     held_beside_a_wish,
     idea_is_refused,
+    names_the_request,
     plain_refusal,
     plain_refusals,
     plain_wish,
@@ -399,7 +400,23 @@ class _Search:
         if answer.data is None:
             self.record.missed("analyst", late=answer.detail == "TimeoutError")
             return None
-        return self._settle(answer.data, message, names)
+        return self._settle(self._without_the_request(answer.data, message), message, names)
+
+    def _without_the_request(self, answer: Brainstorm, message: str) -> Brainstorm:
+        """The Analyst's answer without a refusal of its own that is what the request asks for (GH #416). Held to, it
+        left out every book of what was asked ("science fiction" in avoid beside a wish for science fiction). One that
+        the Librarian passed on is kept: it knows the chat, and `_settle` asks it."""
+        passed_on = set(map(refused_thing, self.limits))
+        said = (message, self.request)
+        kept = [
+            limit
+            for limit in answer.avoid
+            if refused_thing(plain_refusal(limit)) in passed_on
+            or not names_the_request(plain_refusal(limit), answer.asked_for, said)
+        ]
+        # A count only: the entries are the reader's words.
+        self.record.request["avoid_of_the_request"] = len(answer.avoid) - len(kept)
+        return answer.model_copy(update={"avoid": kept})
 
     def _settle(self, answer: Brainstorm, message: str, names: CatalogNames) -> Brainstorm:
         """The Analyst's reading with every refusal of the turn in it. The Analyst writes the two lists that everything

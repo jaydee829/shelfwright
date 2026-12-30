@@ -7820,6 +7820,40 @@ rows as shipped; a unit test holds the first two):
   recorded traces of that made-up reader. The replays and the simulation were done again after an
   independent review of the PR found that the first ones left searches out. CI only: the preflight's
   statements (`test_reader_profile_db.py`). Not executed anywhere: any run with genre search on.
+- **Amended 2026-12-30 (GH #347): a genre list of shelf labels alone cannot tell the kind.**
+  `of_wanted_kind`, which both checks of this ADR read, judged a book with any genre at all, so a new
+  book whose source (Google Books' categories) said only "Fiction" was "not of the kind": two plain
+  mysteries failed the mystery request in the look of 29 Dec. A non-empty list made only of
+  `scorers.SHELF_LABELS` ("Fiction", "General", "General Fiction", "Fiction, General", "Classics",
+  compared without case, "&", punctuation and spacing) that the step's own fragments do not name now
+  reads like an empty list: not checkable. Labels that name a kind or an audience still count,
+  "Nonfiction", "Biography & Autobiography", "Juvenile Fiction", "Young Adult" among them, and so do
+  "Literary" and "Literary Fiction" (they say literary rather than genre fiction; the judge's rubric
+  treats "Literary" as contradicting nothing, the scorer does not). A verdict can move only from fail
+  to not checkable, a share only by leaving such picks out of its count; a table test pins it. In the
+  recorded runs read (ten, 137 picks of made-up readers) exactly three picks moved, all "Fiction"
+  alone. **Residual:** a pick that cannot be judged is never counted as right, but a side whose books
+  cannot be judged gets a share over fewer books; so the run report and each side of `compare` now
+  say how many picks of the wanted-kind steps could not be judged, by why. `constraints_in_picks`
+  still reads a "Fiction"-only book as free of a refused genre (unchanged).
+  **Residual, case level:** by the module's rule (fail > pass > not checkable) a step that moves from fail
+  to not checkable lets another step's pass decide the case: in the look of 30 Dec (run `2833d685`) the
+  mystery case moved from fail to pass this way, its step 1 holding two "Fiction"-only murder mysteries.
+  Whether a case should pass while one of its steps cannot be judged is the owner's call; a test pins it.
+  **Review of PR #403, same day:**
+  - A request that names nonfiction outright (a wanted fragment that is "nonfiction", "non-fiction" or
+    "non fiction") makes a fiction-type shelf label ("Fiction", "General Fiction", "Fiction, General") the
+    wrong kind, not "cannot tell"; "General" and "Classics" alone still cannot tell. Narrow on purpose:
+    "history", "biograph", "true" or "memoir" alone do not count, since a novel can be filed under History
+    or Biography. A fiction request and a book labelled only "Nonfiction" is judged as before: the wrong kind.
+  - A report re-reads the scores stored on the traces, so a run made before this rule keeps the earlier
+    rule's scores in its table. The line under the table now computes the wanted-kind figures under the
+    current rule from the records at report time (steps and cases passed of those judged, the share, and
+    the share with every unjudged pick counted as not of the kind) and, when the stored scores differ,
+    says the table shows the scores stored under an earlier rule and gives both. It lists the picks that
+    could not be judged (made-up readers by run, case, step and title, at most ten, the rest counted; the
+    real readers' counted only), in the report and for each side of `compare`, and `compare` says so when
+    the candidate has more of them than the base.
 
 ### ADR-114: When a search names genres, at least half of the list comes from them if there are enough such books; a list short of that gives its last places to the best of the other wanted books (2026-12-27)
 
@@ -10336,6 +10370,40 @@ show ("nothing dark or sad").
   both switches on through the eval's recorder, a whole search with the fake Google API and the app's metering, and
   28 deliberate faults, 27 caught at once and the 28th (a source without `asked` counted as asked) after a test was added. CI only: the full suite and `db_integration`. No model, embedding, web, book source or judge call was
   made.
+- **Amended 2026-12-30 (GH #347): the time of a reply.** The look of 29 Dec showed a 9-second silent stall
+  after the Librarian's last model call, a 6.8-second one after a search in an earlier run, and a cold first
+  turn (on this host every new eval connection waited about 2 s: `localhost` is tried over IPv6 first and
+  refused). `seconds_per_step` is a mean, which one stall moves. Now:
+  - The run report has a section "Time per reply": mean (as `seconds_per_step`), median and slowest of all
+    message steps, of each run's first turn (with any turn that started before it ended) and of the other
+    turns. The first turn is shown apart and kept in the first row, so earlier reports stay comparable.
+  - `compare`'s line of the owner's marks gives the slowest reply beside the median ("no turn over 60 s"),
+    and says that the `seconds_per_step` row is a mean; the time mark reads on the median it already gave.
+  - The same section lists every pause over 2 s between a tool's end and the agent's next model call, and
+    between an agent's last model call and the end of its run, and gives the after-model work per model
+    call (median, longest, how many over 1 s). From new timings on the records: model calls carry their span
+    times and how long the app's after-model plugins held them, and steps carry their start and the agents'
+    runs. The after-model figure comes from a plugin of the eval's own (`tracing.after_model_clock`) put first
+    in the runner's plugin list, which notes a time on the span; the eval's agent callback, which ADK 2.17
+    runs after every plugin, appends the difference. Not from the model span: ADK 2.17 ends that span only
+    after its response was handled, tools included (found by the ADK probe: a Librarian model span held the
+    whole Critic run). So the pause after an agent's last model call is what follows that handling. Records
+    stored before have none and say "not recorded".
+  - The eval's `POSTGRES_HOST` defaults to `127.0.0.1` (the app's stays `localhost`); every eval connection,
+    the run database's included, comes from that URL unless `EVAL_ADMIN_URL` is set.
+  **Residual:** what a pause was spent on is not visible from the eval: no span of the app covers it. The
+  after-model figure is every plugin's after-model work together, the usage row's write
+  (`agents/metering.py`, `asyncio.to_thread(record_llm_call)`) and any other plugin alike. To name the cause
+  the app would need a span or a timed log line around `UsageMeteringPlugin.after_model_callback` and the
+  usage write; that is app code and not changed here.
+  **Review of PR #403, same day:** steps recorded as never run (a run stopped at its cap) are no replies:
+  they are left out of the "Time per reply" rows, counted on a line of their own, and left out of
+  `compare`'s median time, the time mark's figure.
+  `seconds_per_step` itself is unchanged (recorded comparisons depend on it) and still counts such steps as
+  0 seconds, so the section says its mean is `seconds_per_step` only when no step was skipped, and otherwise
+  says that `seconds_per_step` counts them as zero and the section does not. The wanted-kind line labels its
+  shares: the mean of the cases' shares (the table's measure, set beside the stored one) and the share pooled
+  over picks, with and without the unjudged picks counted as not of the kind.
 
 ### ADR-134: Dagster is retired; the one-off CSV script runs the three steps itself, and the server keeps uvicorn's `standard` extra (2026-12-29)
 

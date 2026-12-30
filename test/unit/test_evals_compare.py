@@ -1067,3 +1067,108 @@ def test_the_change_in_cost_and_the_median_time_are_printed_as_the_owners_marks_
     text = comparison_markdown(risen, None)
     assert "cost $0.0010 to $0.0011 a step (+9.8%); median time 2.0 s to 4.5 s (+2.5 s)" in text
     assert compare.COST_NOISE in text  # and why neither is a verdict
+    # GH #347: the slowest reply beside it ("no turn over 60 s"), so one stall shows without deciding the mark.
+    assert "slowest reply 2.0 s to 40.0 s" in comparison_markdown(outlier, None)
+    assert "the time per reply in each side's report" in comparison_markdown(outlier, None)
+
+
+def test_each_side_shows_how_many_picks_could_not_be_judged_for_the_wanted_kind() -> None:
+    """GH #347: a side whose new books carry only "Fiction" must not read as good as one whose books are judged."""
+    from agentic_librarian.evals.records import Pick
+
+    def kind_case(case_id: str) -> Case:
+        return Case.model_validate(
+            {
+                "id": case_id,
+                "reader": "cosy",
+                "steps": [
+                    {"say": "A mystery?", "expect": {"move": "recommend", "picks": {"must_have_genres": ["myster"]}}}
+                ],
+            }
+        )
+
+    def with_picks(case: Case, *genres: tuple[str, ...]) -> CaseRecord:
+        picks = tuple(
+            Pick(f"p{n}", f"w{n}", f"Book {n}", n, "shown", None, (), None, (), {}, g) for n, g in enumerate(genres)
+        )
+        record = _record(case)
+        return replace(record, steps=(replace(record.steps[0], picks=picks),))
+
+    cases = [kind_case(f"k{i}") for i in range(5)]
+    base = [_repeat("b-run-0", [_result(c, {}, f"b-{c.id}", record=with_picks(c, ("Mystery",))) for c in cases])]
+    candidate = [
+        _repeat(
+            "c-run-0", [_result(c, {}, f"c-{c.id}", record=with_picks(c, ("Mystery",), ("Fiction",))) for c in cases]
+        )
+    ]
+
+    text = comparison_markdown(_compare(base, candidate), None)
+
+    assert (
+        "Picks of the steps that state a wanted kind, the base side: 5 picks, 5 of the kind, 0 not, 0 could not" in text
+    )
+    assert (
+        "the candidate side: 10 picks, 5 of the kind, 0 not, 5 could not be judged (0 with no genre, 5 with shelf"
+        in text
+    )
+
+
+def test_steps_that_never_ran_do_not_pull_the_median_time_down() -> None:
+    """GH #347: a run stopped at its cap records its remaining steps as not run, at 0.0 s; they are no replies."""
+    from agentic_librarian.evals.records import NOT_RUN
+
+    base = _side("b", {f"c{i}": [True] for i in range(6)})
+    candidate = _side("c", {f"c{i}": [True] for i in range(6)})
+    stopped = [
+        replace(
+            r,
+            record=replace(
+                r.record,
+                steps=(replace(r.record.steps[0], seconds=0.0, error="not run: stopped", error_kind=NOT_RUN),),
+            ),
+        )
+        for r in candidate[0].cases[3:]
+    ]
+    candidate[0] = replace(candidate[0], cases=(*candidate[0].cases[:3], *stopped))
+    assert _compare(base, candidate).median_seconds == (2.0, 2.0)
+
+
+def test_compare_warns_when_the_candidate_brings_more_picks_that_could_not_be_judged() -> None:
+    """GH #347: a side can read better only by bringing more books with "Fiction" alone; compare says so."""
+    from agentic_librarian.evals.records import Pick
+
+    def kind_case(case_id: str) -> Case:
+        return Case.model_validate(
+            {
+                "id": case_id,
+                "reader": "cosy",
+                "steps": [
+                    {"say": "A mystery?", "expect": {"move": "recommend", "picks": {"must_have_genres": ["myster"]}}}
+                ],
+            }
+        )
+
+    def with_picks(case: Case, *genres: tuple[str, ...]) -> CaseRecord:
+        picks = tuple(
+            Pick(f"p{n}", f"w{n}", f"Made-up {n}", n, "shown", None, (), None, (), {}, g) for n, g in enumerate(genres)
+        )
+        record = _record(case)
+        return replace(record, steps=(replace(record.steps[0], picks=picks),))
+
+    cases = [kind_case(f"k{i}") for i in range(5)]
+    base = [
+        _repeat(
+            "b-run-0", [_result(c, {}, f"b-{c.id}", record=with_picks(c, ("Mystery",), ("Thriller",))) for c in cases]
+        )
+    ]
+    candidate = [
+        _repeat(
+            "c-run-0", [_result(c, {}, f"c-{c.id}", record=with_picks(c, ("Mystery",), ("Fiction",))) for c in cases]
+        )
+    ]
+    text = comparison_markdown(_compare(base, candidate), None)
+    assert "The candidate side has more picks that could not be judged (5 against 0)" in text
+    assert "Picks that could not be judged:" in text and "`k0`, step 1: 'Made-up 1'" in text
+    assert "50.0% pooled over picks when the picks that could not be judged count as not of the kind" in text
+    same = comparison_markdown(_compare(candidate, [replace(candidate[0], run_id="c-run-1")]), None)
+    assert "more picks that could not be judged" not in same
