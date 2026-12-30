@@ -93,7 +93,12 @@ def request_text(request: WebRequest) -> str:
 
 
 def ask_the_web(
-    request: WebRequest, *, seconds: float, provider: str = "gemini", run: Run | None = None
+    request: WebRequest,
+    *,
+    seconds: float,
+    provider: str = "gemini",
+    run: Run | None = None,
+    model: str | None = None,
 ) -> HelperAnswer[WebFinds]:
     """Ask the web for up to three real books for one idea. One model call, which searches.
 
@@ -102,15 +107,17 @@ def ask_the_web(
         seconds: How long it may take.
         provider: Who answers: the provider of the conversation.
         run: A provider's function in place of the registered one.
+        model: The model, in place of the provider's in `MODELS`: for a provider that has none there yet (Claude,
+            GH #190, until its model is chosen).
 
     Returns:
         The finds, at most `FINDS_PER_IDEA`, or a problem to carry on without.
     """
-    if provider not in MODELS:
+    if not model and provider not in MODELS:
         return HelperAnswer(problem="failed", detail=f"no model for provider {provider!r}")
     question = HelperRequest(
         helper=HELPER,
-        model=MODELS[provider](),
+        model=model or MODELS[provider](),
         instructions=CHAT_PROMPTS.load(PROMPT).render(),
         text=request_text(request),
         answer=WebFinds,

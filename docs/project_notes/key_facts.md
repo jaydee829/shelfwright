@@ -1703,6 +1703,32 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
      mark (`docs/purpose.md`).
 
 
+## Claude's web search and structured answers in a helper call (GH #190 slice 4, 2026-12-29)
+
+`agents/claude_helper.py` (`ClaudeHelper`, a `helpers.Run`; `make_client`) and `agents/claude_explorer.py` (the
+Explorer as a function tool). Not wired: no route, `_PROVIDERS` entry or model map selects them. Read in anthropic 2.25.0's
+source and the API documentation of 2026-12-29:
+
+- **Asked for:** `tools=[{"type": "web_search_20260209", "name": "web_search", "max_uses": N, "allowed_callers":
+  ["direct"]}]` (without `allowed_callers` the 20260209 tool filters results in code, "dynamic filtering"; a newer
+  `web_search_20260318` exists), with `output_config.format` (`json_schema`, made strict by `anthropic.transform_schema`)
+  and `thinking: {"type": "adaptive"}`. The API accepts web search with a schema; the JSON then carries no citations.
+- **Read:** the answer is the LAST text block (earlier ones can hold what the model wrote around a search), so not
+  `messages.parse`, which reads the first. Real links come only from `web_search_tool_result` blocks (`url`, `title`,
+  `encrypted_content`); a failed search is a 200 whose block `content` is an error object, not a list.
+  `usage.server_tool_use.web_search_requests` is the billed count ($10 per 1,000; failed searches unbilled), complete,
+  unlike Gemini's lower bound; cache reads and writes are their own usage fields.
+- **`pause_turn`:** each paused response goes back unchanged and in order (a continuation holds only new content;
+  thinking and encrypted results included), with no new
+  user message, at most twice and only with 3 s left. Stop reasons `refusal`, `max_tokens`,
+  `model_context_window_exceeded` and `schema_enforcement_failed` map onto `helpers.Problem`.
+- **Client rules beyond the slice 1 note:** `ANTHROPIC_CUSTOM_HEADERS` is merged in the constructor even under explicit
+  headers and an `Authorization` line in it replaces the key, so `make_client` empties `client._custom_headers` after
+  construction (private, pinned by a test), and refuses the client unless its credential, headers, address and
+  transport (`trust_env=False`: no proxy, certificate or key-log variable) are ours; `copy()` and `with_options()` raise,
+  since they merge the variable anew. The SDK logs every request body at DEBUG ("Request options"); a filter on
+  `anthropic._base_client` drops that line. `max_retries=0`: the SDK sleeps any `retry-after`, uncapped.
+
 ## Trope clean-up (ADR-135, GH #377)
 - **Tool**: `scripts/trope_cleanup.py` / `python -m agentic_librarian.etl.trope_cleanup`; runbook `docs/runbooks/trope-cleanup.md`.
   `plan --rule genre-mood-words [--min-works 10]` or `plan --list <file>`; `apply --report --expect-report-sha256
