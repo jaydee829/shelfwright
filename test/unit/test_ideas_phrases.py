@@ -1077,8 +1077,8 @@ def test_a_non_before_a_name_is_a_refusal_only_with_the_names() -> None:
     assert plain_refusals(["non-war books"], None) == []
     assert plain_refusals(["non-human narrator", "non-linear"], MORE_NAMES) == []
     assert refusals_missing(["war"], ["non-war books"], [], NAMES) == []
-    # It holds war all the same; the limit put back beside it does no harm.
-    assert refusals_missing(["war"], ["non-war fiction"], [], NAMES) == ["war"]
+    # Read as the names read it, "war" and not {war, fiction}: put back, it was counted so and listed twice (GH #407).
+    assert refusals_missing(["war"], ["non-war fiction"], [], NAMES) == []
     assert refusals_missing(["war"], ["non-war books"], [], None) == ["war"]
 
 
