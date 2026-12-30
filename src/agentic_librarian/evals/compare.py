@@ -357,6 +357,13 @@ def _reading(difference: Difference | None, direction: str | None) -> str:
     return "better" if rose == (direction == HIGHER) else "worse"
 
 
+def _judge_reading(reading: str, base: Agreement | None, candidate: Agreement | None) -> str:
+    """A judge's reading, ending in "(judge unchecked)" unless the owner's labels have checked it on both sides."""
+    if base is not None and base.trusted and candidate is not None and candidate.trusted:
+        return reading
+    return reading + " (judge unchecked)"
+
+
 # --- the comparison ---------------------------------------------------------------------------
 
 
@@ -407,14 +414,9 @@ class ScorerRow:
         as read on both sides, so an unconfirmed judge's word is never read bare.
         """
         reading = _reading(self.difference, self.direction)
-        if self.is_judge and not (
-            self.base_agreement is not None
-            and self.base_agreement.trusted
-            and self.candidate_agreement is not None
-            and self.candidate_agreement.trusted
-        ):
-            reading += " (judge unchecked)"
-        return reading
+        if not self.is_judge:
+            return reading
+        return _judge_reading(reading, self.base_agreement, self.candidate_agreement)
 
 
 @dataclass(frozen=True)
@@ -1087,6 +1089,56 @@ def _repeats_phrase(c: Comparison) -> str:
     return f"{b} repeats per side" if b == k else f"{b} base and {k} candidate repeats"
 
 
+def book_fit_section(c: Comparison) -> list[str]:
+    """Both sides' books by the judge's verdict on each (``books_fit_idea``) in one table, the gap read against noise.
+
+    Nothing when neither side has a book judged. The gap is read by ``paired_difference`` over the cases both sides
+    judged a book in, on each case's share of books that fit (the mean over its repeats), as every row of the scorer
+    table is: so it weighs cases alike, where the pooled share weighs books alike. The reading is qualified by the
+    owner's labels of the same judge as its case-level row is.
+    """
+    base, candidate = c.base.book_fit, c.candidate.book_fit
+    if not base.judged and not candidate.judged:
+        return []
+    judge = next((r for r in c.scorers if r.name == FEEDBACK_PREFIX + report.BOOK_FIT_RUBRIC), None)
+    agreements = (None, None) if judge is None else (judge.base_agreement, judge.candidate_agreement)
+    difference = paired_difference(
+        {case: list(values) for case, values in base.per_case.items()},
+        {case: list(values) for case, values in candidate.per_case.items()},
+    )
+    gap = (
+        f"Per case (each case's share of its books that fit, the mean over repeats; {difference.cases} cases judged on"
+        f" both sides): base {difference.base_mean:.1%}, candidate {difference.candidate_mean:.1%}, difference"
+        f" {difference.diff * 100:+.1f} pts, 95% interval [{difference.low * 100:+.1f}, {difference.high * 100:+.1f}]"
+        f" pts: {_judge_reading(_reading(difference, HIGHER), *agreements)}."
+        if difference is not None
+        else f"Per case: {_reading(None, HIGHER)} with a book judged on both sides, so the gap is not read."
+    )
+    rows = zip(report.book_fit_rows(base), report.book_fit_rows(candidate), strict=True)
+    return [
+        "",
+        f"Books fit what they were found for (judge `{report.BOOK_FIT_RUBRIC}`, book by book). The owner's labels check"
+        " one marked book of a case each.",
+        "",
+        "| Books | Base | Candidate |",
+        "|---|---|---|",
+        *(f"| {label} | {b} | {c_} |" for (label, b), (_, c_) in rows),
+        "",
+        gap,
+        "",
+        "Both sides are asked the same question: does the book have more than half of the story elements it was looked"
+        " for with, and nothing its search was asked to avoid. A book `find_books` handed over is held to its idea's"
+        " three story elements and the Librarian's `avoid` of that call; a book a catalog search returned, to that"
+        " search's target tropes and its exclusions. The kind of book, the idea's sentence and a search's genres and"
+        " style are context only, and a story element counts only when the description or the stored data show it,"
+        " never the reason alone. So a side whose books are new to the catalog, with less stored, has more that could"
+        " not be told, counted as not fitting in the second row. A low share with many 'could not be told' means 'not"
+        " shown by the description or the stored data', not 'does not fit': today's side's books carry the very tags"
+        " its search matched on, while the new cycle's books mostly have only a description. Compare the"
+        " not-applicable rows and the rows by number of story elements before reading the shares.",
+    ]
+
+
 def _marks_line(c: Comparison) -> list[str]:
     """Cost in percent and the median time, as the owner's marks for a switch are worded (GH #182);
     no line when a side has no message step or cost nothing."""
@@ -1215,6 +1267,8 @@ def comparison_markdown(c: Comparison, tracking_uri: str | None) -> str:
         lines.append(f"- left out: {name} (see the warnings under What each side ran)")
     for label, summary in ((BASE, c.base), (CANDIDATE, c.candidate)):
         lines += report.wanted_kind_lines(summary.wanted_kind_rule, label)
+        lines += report.pick_count_lines(summary.pick_count_rule, label)
+    lines += book_fit_section(c)
     unjudged = (c.base.wanted_kind.not_checkable, c.candidate.wanted_kind.not_checkable)
     if unjudged[1] > unjudged[0]:
         lines += [

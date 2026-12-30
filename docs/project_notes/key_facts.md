@@ -1336,7 +1336,9 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 
 ## Ideas, the catalog and the web: how the chat finds books with CHAT_IDEAS (ADR-122, ADR-124, GH #347, 2026-12-28)
 - **Switch**: `CHAT_IDEAS=on` (`switches.ideas_on()`), read when the agents are built, when a turn is planned and when
-  it starts. Off by default; production does not set it (it is not in `deploy.yml`). The eval knows it (ADR-127); see
+  it starts. Off by default. Production takes it from the repo Variable `CHAT_IDEAS` (`deploy.yml`, `off` when unset;
+  GH #360); it goes on together with `CHAT_CYCLE_CRITIC`: set both to `on` and redeploy, and set both to `off` and
+  redeploy to roll back (`docs/runbooks/new-cycle-switch-on.md`). The eval knows it (ADR-127); see
   "Measuring the search by ideas" below.
 - **On**: the Librarian has `find_books(request, count, avoid, rereads)` in the place of the Analyst and of the candidate
   search, and the instruction `librarian_ideas.md`. `CHAT_GENRE_SEARCH` has no effect then, and
@@ -1365,7 +1367,9 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 - **The web is searched for every idea**, whatever the catalog holds (the owner, 2026-12-28, PR #359). `met` only
   decides whether the nearest books are named.
 - **The Critic as a step** (ADR-130, GH #360): `CHAT_CYCLE_CRITIC=on`, which counts only with `CHAT_IDEAS` on
-  (`switches.cycle_critic_on()`). Off by default, not deployed; the eval measures it (ADR-133). `ideas/critic.py` has the text, the
+  (`switches.cycle_critic_on()`). Off by default; production takes it from the repo Variable `CHAT_CYCLE_CRITIC`
+  (`deploy.yml`, `off` when unset), and it changes nothing there while `CHAT_IDEAS` is off. Switching on and the
+  rollback: `docs/runbooks/new-cycle-switch-on.md`. The eval measures it (ADR-133). `ideas/critic.py` has the text, the
   call and what counts of the answer (`judge`); model `CRITIC_IDEAS_MODEL`, or `gemini-3.5-flash-lite`; seven seconds on
   top of a search's 30 (`Limits.critic`). The Librarian then holds no Critic.
   - **Five reasons to leave a book out, and no others** (the owner). "Unfamiliar", "unlike their books" and "not in our
@@ -1382,8 +1386,8 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   - **Before it is switched on for a comparison**: `python scripts/critic_trial.py` prints the plan of a trial with planted
     faults; `--run` makes 24 paid calls (about 5 cents, never more than `--cap`) and needs the owner's go-ahead.
 - **The finding scouts** (ADR-131, GH #360 slice 3): `CHAT_FINDING_SCOUTS=on`, which counts only with `CHAT_IDEAS` on
-  (`switches.finding_scouts_on()`). Off by default and **not in `deploy.yml`, like `CHAT_CYCLE_CRITIC`: it is set nowhere in
-  production. It must not go on before the app shows a credit line for Hardcover where its data is shown** (Hardcover's
+  (`switches.finding_scouts_on()`). Off by default and **not in `deploy.yml` (unlike `CHAT_IDEAS` and `CHAT_CYCLE_CRITIC`,
+  which are passed from repo Variables since GH #360): it is set nowhere in production. It must not go on before the app shows a credit line for Hardcover where its data is shown** (Hardcover's
   terms for aggregate data on a public site; the line is a visual change of its own).
   - **Conditions before it goes on** (ADR-131): the credit line, and whether aggregated moods may be used cleared with
     Hardcover or covered by it; `CHAT_CYCLE_CRITIC` on as well (the sources' requests carry no refusals);
@@ -1560,7 +1564,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   8. The owner: `pairs --comparison ideas-1`, ten pairs, about twenty minutes. **He chooses before he reads the report of the
      comparison, and nobody tells him what it says.** Then `pairs --comparison ideas-1 --result`, which also says how many
      answers of each side had no book and so are in no pair.
-  9. The owner, for the judge: `label <run ids> --rubric justification_supported`, about 13 answers (ADR-126), then `agreement`.
+  9. The owner, for the judge: `label <run ids> [--comparison <name>] [--n <traces>]` (it takes no `--rubric`: it queues a sample of every rubric's unlabelled verdicts, one queue per rubric; answer the `justification_supported` queue), about 13 answers (ADR-126), then `agreement`.
 - **What it costs**: $13.93 for the comparison and $0.67 for the first look by the suite's estimate, **$14.60 in all**, of $15 a
   comparison and $60 a month. No turn of the estimate searches twice. By ADR-124's counts at December's costs about $10 in all. Nine tenths of the ideas side are web
   searches.
@@ -1686,7 +1690,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   7. `judge <the six run ids>` (the owner's Claude sign-in, no dollars), then `compare` again.
   8. The owner: `pairs --comparison critic-1`, ten pairs, before he reads the report. Then `pairs --comparison critic-1
      --result`. What the Critic wrote for a book reaches him only in the Librarian's own words.
-  9. The owner, for the judge: `label <run ids> --rubric justification_supported`, then `agreement`.
+  9. The owner, for the judge: `label <run ids> [--comparison <name>] [--n <traces>]` (it takes no `--rubric`: it queues a sample of every rubric's unlabelled verdicts, one queue per rubric; answer the `justification_supported` queue), then `agreement`.
   10. \* Optional, **$0.57**, its own approval (with it the main comparison would pass $15): `run --config
       evals/configs/ideas-critic.toml --cases critic_step --repeats 1 --comparison critic-step-look-1 --template
       eval_base_20261229`, and read "The Critic's step" and the five conversations.

@@ -87,11 +87,14 @@ def test_it_gets_every_book_of_the_set_and_everything_that_was_asked_for_and_ref
     for book in world.library.books:
         book.year = 2026
 
-    look(world, "New ones, nothing long.", message="What is new?", avoid=["gore"])
+    look(world, "New ones, nothing long.", message="What is new? No sad endings.", avoid=["gore"])
 
     (request,) = world.requests_to("Critic")
     assert sorted(told_books(request.text)) == sorted(ALL)
-    assert 'READER\'S MESSAGE\n"What is new?"' in request.text and '"New ones, nothing long."' in request.text
+    assert (
+        'READER\'S MESSAGE\n"What is new? No sad endings."' in request.text
+        and '"New ones, nothing long."' in request.text
+    )
     assert "ASKED FOR\nA1. not too long\nA2. a new book\n" in request.text
     # What the Librarian passed on and the Analyst dropped is there too.
     assert "(A new book: first published in 2025 or 2026.)" in request.text

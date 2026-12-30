@@ -67,10 +67,20 @@ def system_text(body: dict) -> str:
     return system
 
 
+HELPER_EXPLORER = "Explorer helper"
+
+
 def agent_of(body: dict) -> str:
-    """The mesh agent a request is from, read off the identity line ADK puts in every agent's system prompt."""
+    """The mesh agent a request is from, read off the identity line ADK puts in every agent's system prompt.
+
+    A helper call (`claude_helper`, slice 3) is no ADK agent and has no identity line; one that offers the web search
+    is the Claude Explorer's, scripted under `HELPER_EXPLORER`."""
     match = _AGENT_NAME.search(system_text(body))
-    return match.group(1) if match else "?"
+    if match:
+        return match.group(1)
+    if any(tool.get("name") == "web_search" for tool in body.get("tools") or []):
+        return HELPER_EXPLORER
+    return "?"
 
 
 def usage(

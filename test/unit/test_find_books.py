@@ -148,7 +148,8 @@ def test_what_nobody_checked_is_said_and_the_two_lists_are_given_word_for_word(l
         sources={"Walls": SOURCE},
     )
 
-    answer = look(world, message='New, short, and nothing "sad"!')
+    # "sad endings" stands on the message's "sad" (GH #433); nobody but the Librarian gave "war".
+    answer = look(world, message='New, short, and nothing "sad"!', avoid=["war"])
 
     assert answer["asked_for"] == [
         {"words": "nothing but short books", "our_tags_can_tell": "nothing"},
@@ -534,6 +535,7 @@ def test_the_log_and_the_trace_hold_counts_and_no_word_of_anybody(look, lines) -
     for private in ("secret", "Hidden", "New Heist", HEIST, "heist novel", str(READER)):
         assert private not in text, private
     assert line["request"] == {
+        "avoid_nobody_gave": 0,
         "avoid_of_the_request": 0,
         "refusals_put_back": 1,
         "unsettled": 0,

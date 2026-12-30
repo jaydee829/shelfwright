@@ -12,6 +12,15 @@ This file tracks work history and ticket references.
 
 ## Log
 
+### 2026-12-30 - GH #433: a refusal only the Analyst wrote, which nobody gave, is not applied
+- **Status**: In review (branch `fix/433-invented-refusal`). No paid call, no eval run.
+- **Description**: `cycle._without_refusals_nobody_gave` keeps an Analyst refusal only when it shares a word with the
+  reader's message, the Librarian's request or the turn's passed-on refusals, not counting refusing words like "no"; a
+  profile dislike is no source (GH #258). See bugs.md of the same date for the cause and the residuals (another form
+  of the reader's word is dropped when the Librarian did not pass it on; a wished-for or everyday word can keep an
+  invented one).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/433
+
 ### 2026-12-30 - GH #56: generic shorteners are refused before anything is sent
 - **Status**: In review (branch `feat/56-refuse-shorteners`). Not wired into the chat; no paid call.
 - **Description**: `core/links.SHORTENERS` (ten hosts) is refused by name, with the refusal `shortener`. The owner
@@ -1512,6 +1521,25 @@ This file tracks work history and ticket references.
   `make_client` now also refuses an HTTP client that reads the environment (proxies, certificates, key log), checks
   the built client's credential, headers, address and transport, and forbids `copy()`/`with_options()` (they merge
   `ANTHROPIC_CUSTOM_HEADERS` anew). How a request is asked and read: key_facts.md.
+
+### 2026-12-30 - GH #190: thinking and prompt caching on the Claude route (slice 3, step 5)
+- **Status**: In review (branch `feat/190-claude-thinking-caching`, stacked on #425 and #423); eval only, production unchanged.
+- **Description**: thinking kept out of the reply and everything stored; `disabled` sent to models that accept it,
+  `CLAUDE_THINKING=on` to let them think; output-limit floor 8,192 / 16,384; prompt caching (ADK's breakpoints) on
+  unless `CLAUDE_PROMPT_CACHE=off`; only five model ids accepted, default `CLAUDE_DEFAULT_MODEL` (Haiku 5.5) (ADR-139).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: Next: usage columns for cache counts and searches (step 6, a migration on the owner's word). The PR text
+  lists what only the paid smoke turn (slice 6) can confirm.
+
+### 2026-12-30 - GH #190: one whole turn on Claude, offline (slice 3, step 4)
+- **Status**: In review (branch `feat/190-claude-turn`, stacked on `feat/190-claude-via-adk`); eval only, production unchanged.
+- **Description**: `agents/claude_chat.py`: `ClaudeChatBackend` (one async and one sync client per turn, closed however
+  the turn ends; the mesh on a model factory; the Claude Explorer as a function tool; usage rows `anthropic` with the
+  key source; `ChatBackendError` with `tools_ran`). Selected only by the eval's `CHAT_PROVIDER=claude` (ADR-139).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: Next: thinking kept out of the reply, the thinking token budget, prompt caching (step 5); usage columns
+  for cache counts and searches (step 6, a migration on the owner's word); Claude prices and an eval configuration
+  (slice 5); the paid smoke turn (slice 6, the owner's word).
 
 ### 2026-12-30 - GH #190: the ADK route's pinned async Claude client (slice 3, first part)
 - **Status**: In review (branch `feat/190-claude-via-adk`); nothing builds the client, production unchanged.

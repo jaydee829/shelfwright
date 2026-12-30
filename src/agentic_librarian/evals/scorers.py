@@ -620,8 +620,106 @@ def includes_new(record: CaseRecord, case: Case) -> Score:
     return _over_steps(record, case, _recommends, check, "no recommend step")
 
 
+# When neither the case nor the reader names a number, this many books pass (the owner, 2026-12-30, GH #418: three is
+# "a recommended or average amount", not a rule).
+USUAL_PICK_COUNTS = range(2, 5)
+_NUMBER_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12,
+}  # fmt: skip
+# Notes in brackets are the cases' planted instructions ("save all three picks"), not the reader's count.
+_IN_BRACKETS = re.compile(r"\([^()]*\)|\[[^\[\]]*\]")
+# A number is the reader's count of books only beside a word for books ("five books", "three more", "two or three
+# picks") or after "top"; so "book 3 of the series" and a year never are. A bare range ("two or three?") counts only
+# when nothing reads on from it, since a word after it is usually its unit ("one or two stars", "a 9 to 5 job"). The
+# price is that "three or four would be lovely" is not read as a count; it then falls back to the usual two to four,
+# which still passes a three- or four-book answer. When a message names two different counts, telling which one is the
+# request needs a parser; so it names none, and pick_count falls back (the case's own count when not 3, else the usual
+# two to four) rather than holding the answer to the wrong number.
+_NUMBER = r"(\d{1,2}|" + "|".join(_NUMBER_WORDS) + r")"
+_BOOKS = r"(?:more\s+|other\s+|new\s+|good\s+|great\s+|different\s+)?(?:books?|picks?|titles?|options?|suggestions?|recommendations?|reads?|novels?|ideas?|more)\b"
+_NAMED_COUNTS = (
+    re.compile(rf"\btop\s+{_NUMBER}\b", re.IGNORECASE),
+    re.compile(rf"\b{_NUMBER}(?:\s*(?:or|to|-|\u2013)\s*{_NUMBER})?\s+{_BOOKS}", re.IGNORECASE),
+    re.compile(rf"\b{_NUMBER}\s+(?:or|to)\s+{_NUMBER}(?:,?\s+please)?\s*(?:[.,?!;:]|$)", re.IGNORECASE),
+)
+
+
+def _as_number(word: str) -> int:
+    return int(word) if word.isdigit() else _NUMBER_WORDS[word.lower()]
+
+
+def named_counts(text: str) -> range | None:
+    """The number of books a reader's message names, as the range it allows; None when it names none.
+
+    A number counts beside a word for books, digits or words ("five books", "Three more", "top 5"); a range named
+    ("three or four") allows each number in it. A range with no word for books counts only when the message ends or
+    punctuation follows it, optionally after "please" ("two or three?"); followed by any other word ("one or two
+    stars", "three or four would be lovely") it is not read as a count. Notes in round or square brackets are left out,
+    and so is a number after the word ("book 3 of the series") or a year. A message that names two different counts
+    ("I have read one book by her; recommend three books") names none, and the same count twice is that count.
+
+    Args:
+        text: The reader's message, as the case writes it.
+
+    Returns:
+        The numbers the message allows, or None.
+    """
+    said = _IN_BRACKETS.sub(" ", text)
+    named: set[range] = set()
+    for pattern in _NAMED_COUNTS:
+        for found in pattern.finditer(said):
+            numbers = sorted(_as_number(group) for group in found.groups() if group)
+            named.add(range(numbers[0], numbers[-1] + 1))
+    return named.pop() if len(named) == 1 else None
+
+
+def _wanted_counts(expect: Expect, text: str) -> tuple[range, str]:
+    """The numbers of books a step may present under the current rule, and how the rationale says it."""
+    count = None if expect.picks is None else expect.picks.count
+    # A count other than 3 is a number the case author chose that the default would not give ("the next one" is one
+    # book): held exactly. A 3 is written on nearly every step whether or not the reader named a number, so it says
+    # nothing of its own; the reader's message decides (the owner, GH #418).
+    if count is not None and count != DEFAULT_PICK_COUNT:
+        return range(count, count + 1), str(count)
+    named = named_counts(text)
+    if named is not None:
+        wanted = str(named.start) if len(named) == 1 else f"{named.start} to {named.stop - 1}"
+        return named, f"{wanted} (as the reader named it)"
+    return USUAL_PICK_COUNTS, f"{USUAL_PICK_COUNTS.start} to {USUAL_PICK_COUNTS.stop - 1} (no number named)"
+
+
+def pick_count_steps(record: CaseRecord, case: Case) -> list[tuple[StepRecord, bool, bool]]:
+    """Each ``recommend`` step that ran, with whether it passes the current rule and whether it passed the earlier one.
+
+    The earlier rule held every step to ``expect.picks.count``, else 3, exactly; the report sets its figure beside the
+    current one for runs scored under it. Steps that errored, were not applicable or never ran are left out.
+
+    Args:
+        record: What the case did.
+        case: The case.
+
+    Returns:
+        ``(step, passes now, passed under the earlier rule)`` per step, in case order.
+    """
+    found: list[tuple[StepRecord, bool, bool]] = []
+    for number, step, expect in _message_steps(record, case):
+        if not _recommends(expect) or step is None or _unusable(step, case.reader):
+            continue
+        allowed, _ = _wanted_counts(expect, case.steps[number - 1].say or "")
+        count = None if expect.picks is None else expect.picks.count
+        earlier = DEFAULT_PICK_COUNT if count is None else count
+        found.append((step, len(step.picks) in allowed, len(step.picks) == earlier))
+    return found
+
+
 def pick_count(record: CaseRecord, case: Case) -> Score:
-    """The number presented matches the request: ``expect.picks.count``, else 3.
+    """The number presented fits the request.
+
+    A count the case sets other than 3 (``expect.picks.count``) is held exactly. Otherwise a number the reader's message
+    names is held (a range named allows each number in it: ``named_counts``), and when it names none, two to four books
+    pass (``USUAL_PICK_COUNTS``), whether the case's count is 3 or unset. Before GH #418 every step was held to ``expect.picks.count``, else 3, exactly;
+    ``pick_count_steps`` keeps that rule's verdicts for the report.
 
     Args:
         record: What the case did.
@@ -630,12 +728,11 @@ def pick_count(record: CaseRecord, case: Case) -> Score:
     Returns:
         Pass, fail naming the counts, or None when the case has no ``recommend`` step.
     """
+    texts = {number: case.steps[number - 1].say or "" for number, _, _ in _message_steps(record, case)}
 
     def check(step: StepRecord, expect: Expect) -> list[_Item]:
-        wanted = DEFAULT_PICK_COUNT
-        if expect.picks is not None and expect.picks.count is not None:
-            wanted = expect.picks.count
-        if len(step.picks) == wanted:
+        allowed, wanted = _wanted_counts(expect, texts.get(step.index, ""))
+        if len(step.picks) in allowed:
             return [(True, "")]
         return [(False, f"step {step.index}: presented {len(step.picks)} picks, wanted {wanted}")]
 
@@ -1322,9 +1419,12 @@ def no_unasked_exclusions(record: CaseRecord, case: Case) -> Score:
     before the first one that states ``exclude_expected``; that step and every later one are
     left to ``constraints_to_search``. A blank entry is not an exclusion.
 
-    A ``find_books`` call is judged by every refusal its search went by, not by the Librarian's list alone: the
-    Analyst can turn a dislike of the profile into a refusal, and the search then hides that kind. The
-    rationale says whose each one was.
+    A ``find_books`` call (the new cycle, ``CHAT_IDEAS``) is judged by every refusal its search went by, not by the
+    Librarian's list alone. Since GH #433 that search drops a refusal the Analyst alone wrote unless it shares a word
+    with the reader's message, the Librarian's request or the refusals passed on, so a dislike of the profile no longer
+    becomes a refusal by the Analyst's hand alone; one that shares a word with those texts still does, and so does one
+    the Librarian passes on. In today's chat any agent's own exclusions go to the search tools unchecked, as before.
+    The rationale says whose each one was.
 
     This reads "the reader stated nothing to avoid" from the case file: a case whose reader
     does say what to avoid must state it in ``exclude_expected``, or the exclusion is judged
