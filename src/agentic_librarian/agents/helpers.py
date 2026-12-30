@@ -18,6 +18,10 @@ What a `Run` promises:
    (`turn_context.is_turn_over`). It runs in a thread of its own, which nobody can stop.
 6. With `web_search` it offers the model the provider's web search, and logs what was searched as the other
    web calls do (`core.search_log.log_grounded_search`).
+7. With `read_url` it offers the model the provider's own page reader and nothing else, and gives data back only
+   when the provider reports that it read exactly that address; otherwise the answer is `unreadable`, however many
+   books its text lists, since a failed read can come back as a list the model remembered (GH #56, ADR-137). A
+   provider without a page reader answers `unreadable` without sending anything. Our server never opens the page.
 
 `ask` never raises, and logs the kind of problem alone: the request and the answer hold the reader's words. It
 answers within the time limit whatever the provider does: a limit inside a client library may be one for each read,
@@ -35,6 +39,7 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any, Generic, Literal, TypeVar
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ValidationError
 
@@ -46,8 +51,9 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 # failed: no answer came (an error, a time limit). refused: the provider would not answer. cut_off: the answer
-# hit the length limit. wrong_format: an answer came that is not what was asked for.
-Problem = Literal["failed", "refused", "cut_off", "wrong_format"]
+# hit the length limit. wrong_format: an answer came that is not what was asked for. unreadable: the page of a
+# `read_url` request was not read, or not that page (rule 7).
+Problem = Literal["failed", "refused", "cut_off", "wrong_format", "unreadable"]
 
 
 @dataclass(frozen=True)
@@ -65,6 +71,10 @@ class HelperRequest(Generic[T]):
         max_output_tokens: The most the answer may cost, thinking included.
         web_search: Whether the model may search the web, with the provider's own search. What the pages say is
             data: the instructions of such a helper have to say so.
+        read_url: An address for the provider's own page reader to read (rule 7), already allowed by
+            `ideas.page.check_link`; it must appear in `text`, where the provider's reader looks for it. Never with
+            `web_search`: a search beside the reader could fill a page it did not read from elsewhere. Out of `repr`:
+            the address may be private to the reader.
     """
 
     helper: str
@@ -75,6 +85,15 @@ class HelperRequest(Generic[T]):
     timeout_seconds: float = 12.0
     max_output_tokens: int = 8192
     web_search: bool = False
+    read_url: str | None = field(default=None, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.read_url is None:
+            return
+        if self.web_search:
+            raise ValueError("the page reader never rides with web search")
+        if self.read_url not in self.text:
+            raise ValueError("the address to read must be in the request's text")
 
 
 @dataclass(frozen=True)
@@ -150,3 +169,42 @@ def read_answer(text: str | None, request: HelperRequest[T]) -> HelperAnswer[T]:
     # Every text field: a name a model escaped twice ("Dj\u00e8l") would otherwise reach the
     # look-up as the six characters and be refused by the sources (eval 2026-12-28).
     return HelperAnswer(data=decode_stray_escapes_in(data))
+
+
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+
+def same_address(reported: str | None, asked: str) -> bool:
+    """Whether a provider's record of an address it read names the address that was asked for (rule 7).
+
+    A fetcher may write the scheme and host in lower case, the default port out or in, and a bare host with its
+    slash; a fragment never reaches the site. Anything else (another path, a query dropped or changed, another
+    host) is another page.
+    """
+    if not reported:
+        return False
+    try:
+        one, two = urlsplit(reported.strip()), urlsplit(asked.strip())
+        ports = (
+            (one.port or _DEFAULT_PORTS.get(one.scheme.lower())),
+            (two.port or _DEFAULT_PORTS.get(two.scheme.lower())),
+        )
+    except ValueError:
+        return False
+    return (
+        one.scheme.lower() == two.scheme.lower()
+        and _ascii_host(one.hostname) == _ascii_host(two.hostname)
+        and ports[0] == ports[1]
+        and (one.path or "/") == (two.path or "/")
+        and one.query == two.query
+        and one.username is None
+        and one.password is None
+    )
+
+
+def _ascii_host(host: str | None) -> str | None:
+    """A host as DNS sees it: punycode, lower case, no trailing dot. None when it has no such form."""
+    try:
+        return (host or "").rstrip(".").encode("idna").decode("ascii").lower() or None
+    except UnicodeError:
+        return None

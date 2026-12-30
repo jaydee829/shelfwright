@@ -314,6 +314,9 @@ class ClaudeHelper:
 
     def __call__(self, request: HelperRequest[T]) -> HelperAnswer[T]:
         """Send one request to Claude (a `helpers.Run`). Never raises."""
+        if request.read_url is not None:
+            # Claude's page reader is slice 5 of GH #56; until then an answer could only come from memory (rule 7).
+            return HelperAnswer(problem="unreadable", detail="unreadable:not_on_this_provider")
         over = time.monotonic() + request.timeout_seconds
         messages: list[dict[str, Any]] = [{"role": "user", "content": request.text}]
         try:

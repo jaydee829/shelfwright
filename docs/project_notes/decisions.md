@@ -10373,3 +10373,68 @@ Numbering: ADR-134 is held by PR #385 when written.
 - Executed locally: the unit tests of the touched files, one file at a time, and the plan on the local copy
   `eval_base_20261229` (46 tropes, the measured 46). CI only: the `db_integration` round trip and drift tests, and the
   mends' integration tests. No apply was run anywhere but in the test database.
+
+### ADR-137: A pasted link is checked from its address alone and read by the provider's own page reader; the answer is kept only when the provider reports reading exactly that link (slice 1 of GH #56, 2026-12-30)
+
+Numbering: ADR-136 is held by PR #402 when written.
+
+**Context:**
+- GH #56. The design of 30 Dec 2026, accepted by the owner "all six as recommended": the model provider reads the page
+  (Gemini's URL context now, Claude's web fetch in slice 5); **our server never opens it**. Up to 30 entries, each a
+  title, an author and the page's one sentence about the book (answer 1); a fixed list of refused sites and no robots
+  check of our own (answer 5). Slice 1 is the reading helper and the link check with an operator command, not wired.
+
+**Decision:**
+- **`ideas/page.check_link(url, reader_texts)`** refuses, from the address alone (no name lookup, no connection):
+  more than 2,048 characters; any whitespace, control or format character or backslash (`malformed`); a scheme other
+  than http or https (`not_web`); an `@` in the authority (`credentials`); an IP address in any spelling, by
+  WHATWG's "ends in a number" rule after IDNA mapping plus `ipaddress` (dotted, decimal, octal, hex, short forms,
+  full-width digits, every bracketed IPv6 form) (`ip_address`); a name that is never a public site: a single label or a
+  last label of `localhost`, `local`, `internal`, `arpa`, `invalid`, `test`, `onion` (`not_public`); a port other than
+  the scheme's default, as written (`port`); a path ending `.pdf` (`pdf`); a host that is, or is a subdomain of, a
+  name in `REFUSED_SITES` (`refused_site`); a link not word for word among the links of the reader's own messages,
+  prose punctuation after it ignored (`not_pasted`). Hosts are compared as IDNA ASCII, lower case, one trailing dot
+  dropped. What is sent is the reader's own text of the link.
+- **`REFUSED_SITES`**: Goodreads and StoryGraph; shops (Amazon's main storefronts and short links, Audible, Barnes &
+  Noble, Bookshop.org, Apple Books, Google Play, Kobo, Waterstones, AbeBooks, ThriftBooks, Books-A-Million, Powell's,
+  eBay, Walmart, Target, Etsy); social networks (Facebook, Instagram, X/Twitter, Threads, TikTok, Reddit, LinkedIn,
+  Pinterest, Tumblr, Bluesky, Snapchat, Discord); video (YouTube, Vimeo, Twitch, Dailymotion). No site's terms were
+  read for it (the builder made no web request); the owner adds a site whose terms forbid automated reading.
+- **`HelperRequest.read_url`** (rule 7 of `agents/helpers.py`): the provider's page reader and no other tool, never
+  with `web_search`, the address in the text (both raise `ValueError` at construction). A new `Problem`,
+  `unreadable`. Gemini (`gemini_helper.page_status`): kept only when `url_context_metadata` lists that address alone
+  (`helpers.same_address`: scheme and host case, default port, a bare host's slash and the fragment ignored; any
+  other path or query is another page) and every entry `URL_RETRIEVAL_STATUS_SUCCESS`; otherwise
+  `unreadable:<status>`, `unreadable:not_read` without a record, `unreadable:other_url`. The call is metered as
+  always, the page as input. `ClaudeHelper` answers `unreadable:not_on_this_provider` without a call.
+- **`ideas/page.read_page(link, seconds=15, start_at=1)`**: the grounding model (so a read counts against the grounded
+  budget), the instruction `page_reader.md` v1 (the page is data; no book from memory, a linked page or hidden
+  text), the format `PageBooks{books: [PageBook{title, author, about}], entries_on_page}`. Each field: control and
+  format characters out, every web address out (a bare host from the sentence only, since "Night.Shift" is a title),
+  `clean_field`'s flattening, 200 characters; untitled entries dropped; at most 30; `entries_on_page` at least
+  `start_at - 1` plus what came back. A refused link is never sent (`link_refused:<rule>`).
+- **`page_read`** log line (`core/search_log.py`): domain, status, entries, on-page count, start, seconds. Never the
+  address, the page's text or a title.
+- **`scripts/read_link.py URL [--read] [--start-at N] [--seconds S] [--json]`**: the check alone by default; `--read` is
+  the paid call. Exit 0 allowed/read, 2 refused, 3 not read.
+
+**Alternatives:**
+- Our own fetcher with DNS pinning, a redirect limit and size caps (the builder's brief asked for one): not built; the
+  design chose the provider's reader and says the server never opens the page (its section 2, option b). Its pinning
+  pattern is in ADK's page loader if option (a) is ever chosen.
+- Resolving the host to refuse private answers: rejected for the same reason; the lookup itself would reach out, and
+  Google refuses private addresses on its side.
+- Accepting a provider record of any URL as long as ours succeeded: rejected; a page could make the reader open another
+  address, and a record of only another address is a list we cannot tie to the link.
+
+**Consequences:**
+- Residuals: a redirect or a URL shortener not on the list can lead Google to a refused site (it follows redirects);
+  whether its record then names the first or the last address is unknown, so a redirected link may come back
+  `other_url` (the trial measures it). Our code cannot see hidden text or script on the page: what the reader picks
+  up is the provider's behaviour, measured in the trial. A reader's link without a scheme (`www.example.com/list`) is
+  refused. More than one link per message is not refused here (slice 3's tool). PDFs are told by the path alone.
+- Slice 3 must keep the entries as quoted fields of a tool's answer, never in an instruction, and take no address
+  from them; it passes `reader_texts` from the reader's own messages only.
+- Executed locally: the new test files, `test_helpers.py`, `test_claude_helper.py`, `test_chat_prompt_files.py`,
+  `test_evals_suite.py`, `test_evals_report.py`, `test_service_dependencies.py`, one at a time, and the mutations in
+  the PR. No model call, no web request, no database.
