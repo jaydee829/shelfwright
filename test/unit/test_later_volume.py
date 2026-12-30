@@ -68,7 +68,17 @@ def _pick(work: UUID, **extra) -> dict:
 
 
 def _call(
-    tool, picks, rows=(), *, completions=None, block=None, reader_texts=(), siblings=(), unplaced=None, listed=()
+    tool,
+    picks,
+    rows=(),
+    *,
+    completions=None,
+    block=None,
+    reader_texts=(),
+    siblings=(),
+    unplaced=None,
+    listed=(),
+    now=None,
 ):
     """Run a presenting tool against a mocked session; returns (result, mocks)."""
 
@@ -88,7 +98,7 @@ def _call(
 
     with (
         as_user(ME),
-        as_turn(uuid4(), uuid4()),
+        as_turn(uuid4(), uuid4(), reader_message=now),
         patch.object(server, "db_manager") as db,
         patch.object(server, "advisory_xact_lock"),
         patch.object(server, "_next_turn_position", return_value=0),
@@ -101,6 +111,7 @@ def _call(
         patch.object(server.series_place, "unplaced_reads", return_value=unplaced or {}) as unplaced_reads,
         patch.object(server.toread, "active_work_ids", return_value=set(listed)) as on_list,
         patch.object(server.pitches, "block_reason", return_value=block) as block_reason,
+        patch.object(server.pitches, "dismissal_holds", return_value=block == "dismissed") as dismissal_holds,
         patch.object(server.pitches, "clear_dismissal") as clear_dismissal,
         patch.object(server.pitches, "validate_because", return_value=([], None)) as validate_because,
         patch.object(server.pitches, "record_pitch", side_effect=_record) as record_pitch,
@@ -119,6 +130,7 @@ def _call(
         on_list=on_list,
         latest=latest,
         block_reason=block_reason,
+        dismissal_holds=dismissal_holds,
         clear_dismissal=clear_dismissal,
         validate_because=validate_because,
         record_pitch=record_pitch,
@@ -584,7 +596,7 @@ def test_reader_asked_without_the_title_is_refused_and_writes_nothing(text) -> N
 )
 def test_reader_asked_lifts_it_when_the_reader_wrote_the_series_and_its_number(text) -> None:
     """As its title does, an older Not for me included (ADR-128)."""
-    out, mocks = _on([_pick(THIRD, reader_asked=True)], _brass(), reader_texts=[text], block="dismissed")
+    out, mocks = _on([_pick(THIRD, reader_asked=True)], _brass(), reader_texts=[text], block="dismissed", now=text)
     assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
     mocks.record_pitch.assert_called_once()
     mocks.clear_dismissal.assert_called_once()
@@ -606,6 +618,24 @@ def test_a_number_goes_by_any_series_of_the_book_and_not_only_the_one_that_refus
     rows = [*_brass(), _row(THIRD, "9", WORLD), _row(ALONE, "1", WORLD)]
     out, _ = _on([_pick(THIRD, reader_asked=True)], rows, reader_texts=["The Whole Shelf 9"])
     assert (_presented(out), out["refused"]) == ([str(THIRD)], [])
+
+
+@pytest.mark.parametrize("tool", [server.present_recommendations, server.present_recommendations_in_order])
+def test_a_number_does_not_lift_a_not_for_me_on_a_volume_that_is_not_held_back(tool) -> None:
+    """GH #392: a Not for me is lifted by the check its other hold uses. The series and number name a later volume
+    (ADR-128), so they lift that volume's Not for me with it; a book held by its Not for me alone needs its title."""
+    out, mocks = _call(
+        tool,
+        [_pick(SECOND, reader_asked=True)],
+        _brass(FIRST),
+        reader_texts=["Brass Cycle 2"],
+        block="dismissed",
+        now="Brass Cycle 2",
+    )
+    assert _refused(out) == [(str(SECOND), "dismissed")]
+    assert out["refused"][0]["message"] == server._unnamed_dismissal(TITLES[SECOND])
+    mocks.volumes.assert_not_called()
+    _wrote_nothing(mocks)
 
 
 def test_a_number_alone_does_not_lift_it_without_reader_asked() -> None:
