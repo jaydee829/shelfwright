@@ -12,7 +12,8 @@ from datetime import date
 
 import pytest
 
-from agentic_librarian.ideas.finds import MOST_KEPT_WITHOUT_CATALOG
+from agentic_librarian.ideas import cycle, finds
+from agentic_librarian.ideas.finds import MOST_KEPT_WITHOUT_CATALOG, SECOND_FIND_GRACE, SECOND_LANES_AT_ONCE
 from agentic_librarian.ideas.turn_state import MAX_NEW_BOOKS
 from test.unit.find_books_harness import (
     SOURCE,
@@ -297,4 +298,273 @@ def test_the_two_look_ups_of_an_idea_run_side_by_side_not_one_after_the_other(lo
     answer = look(world)
 
     assert time.monotonic() - started < 3 and not both.broken
+    assert titles(answer["books"]) == ["First", "Second"] and sorted(world.stored) == ["First", "Second"]
+
+
+# --- review of PR #424: the order of places, a place given back, the grace, the catalog's answer ------------------------
+
+
+def test_the_webs_best_find_is_not_displaced_by_its_second_when_the_turn_is_full(look, lines) -> None:
+    """Best's sources answer a second later than its second's. Places go in the web's order, so Best holds the heist's
+    first place whichever answers first, and the second finds no room (on main the heist kept Best alone)."""
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={
+            "heist novel": [web_book("Best"), web_book("Second")],
+            "siege story": [web_book("Siege Find")],
+            "garden memoir": [web_book("Garden Find")],
+        },
+        sources=_new("Best", "Second", "Siege Find", "Garden Find"),
+        before=lambda what, detail: time.sleep(1.0) if (what, detail) == ("sources", "Best") else None,
+    )
+
+    answer = look(world)
+
+    assert sorted(world.stored) == ["Best", "Garden Find", "Siege Find"]
+    assert titles(answer["books"]) == ["Best", "Garden Find", "Siege Find"] and "in_reserve" not in answer
+    heist = lines()[0]["ideas"][0]
+    assert (heist["kept"], heist["also_kept"], heist["dropped"]) == ("new", [], {"no_room": 1})
+
+
+def test_a_place_given_back_lets_the_waiting_lane_take_it_at_once(look, lines) -> None:
+    """The heist's first find takes the place and its write fails, while its second waits for the siege, whose look-up
+    outlasts the heist's limit. The second takes the place given back at once (on main: Bad fails, then Good)."""
+
+    def hooks(what: str, detail: str) -> None:
+        if (what, detail) == ("web", "siege story"):
+            time.sleep(0.5)
+        elif (what, detail) == ("sources", "Slow"):
+            time.sleep(4)
+        elif (what, detail) == ("sources", "Good"):
+            time.sleep(0.1)
+        elif (what, detail) == ("stored", "Bad"):
+            time.sleep(0.3)
+            raise RuntimeError("the write failed")
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("Bad"), web_book("Good")], "siege story": [web_book("Slow")]},
+        sources=_new("Bad", "Good", "Slow"),
+        before=hooks,
+    )
+    look.limits(look_up=1.5)
+
+    answer = look(world)
+
+    assert titles(answer["books"]) == ["Good"] and world.stored == ["Good"] and world.queued == [str(key("Good"))]
+    heist = lines()[0]["ideas"][0]
+    assert (heist["kept"], heist["also_kept"], heist["dropped"]) == ("new", [], {"failed": 1})
+
+
+def test_no_session_is_open_while_a_lane_waits_for_a_place(look, monkeypatch) -> None:
+    """House rule 3, measured: the heist's second waits for the siege's first while holding no session."""
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")], "siege story": [web_book("Siege Find")]},
+        sources=_new("First", "Second", "Siege Find"),
+        before=lambda what, detail: time.sleep(0.5) if (what, detail) == ("sources", "Siege Find") else None,
+    )
+    at_the_wait: list[tuple[int, int]] = []
+    real = finds._OneIdea.take_place
+
+    def counted(self, place: int) -> bool:
+        at_the_wait.append((world._open[threading.get_ident()], self._places))
+        return real(self, place)
+
+    monkeypatch.setattr(finds._OneIdea, "take_place", counted)
+
+    answer = look(world)
+
+    assert sorted(titles(answer["books"])) == ["First", "Second", "Siege Find"]
+    assert any(places for _, places in at_the_wait)  # a further place was waited for
+    assert [open_ for open_, _ in at_the_wait] == [0] * len(at_the_wait)
+
+
+def test_a_lane_that_raises_holds_neither_the_other_ideas_nor_the_reply(look, monkeypatch) -> None:
+    real = finds._look_up
+
+    def breaks(find, *args, **kwargs):
+        if find.title == "Breaks":
+            time.sleep(0.3)
+            raise RuntimeError("the lane broke")
+        return real(find, *args, **kwargs)
+
+    monkeypatch.setattr(finds, "_look_up", breaks)
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")], "siege story": [web_book("Breaks")]},
+        sources=_new("First", "Second"),
+    )
+    started = time.monotonic()
+
+    answer = look(world)
+
+    assert time.monotonic() - started < 3
+    assert titles(answer["books"]) == ["First", "Second"] and sorted(world.stored) == ["First", "Second"]
+
+
+def test_an_idea_whose_web_failed_holds_no_place_open(look) -> None:
+    """The siege's web fails before anything is looked up: the heist's second does not wait for it."""
+
+    def hooks(what: str, detail: str) -> None:
+        if (what, detail) == ("web", "siege story"):
+            raise RuntimeError("the web is down")
+        if (what, detail) == ("sources", "Second"):
+            time.sleep(0.2)  # the first takes the first place, so the second is a further one and would wait
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")]},
+        sources=_new("First", "Second"),
+        before=hooks,
+    )
+    started = time.monotonic()
+
+    answer = look(world)
+
+    assert time.monotonic() - started < 5
+    assert titles(answer["books"]) == ["First", "Second"] and sorted(world.stored) == ["First", "Second"]
+
+
+def test_the_wait_for_a_place_ends_with_the_ideas_time_when_another_idea_looks_past_it(look, lines) -> None:
+    def hooks(what: str, detail: str) -> None:
+        if (what, detail) == ("sources", "Siege Slow"):
+            time.sleep(3)
+        elif (what, detail) == ("sources", "Second"):
+            time.sleep(0.2)
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")], "siege story": [web_book("Siege Slow")]},
+        sources=_new("First", "Second", "Siege Slow"),
+        before=hooks,
+    )
+    look.limits(look_up=1.0)
+    started = time.monotonic()
+
+    answer = look(world)
+
+    assert time.monotonic() - started < 2.5
+    assert titles(answer["books"]) == ["First"] and world.stored == ["First"]
+    heist = lines()[0]["ideas"][0]
+    assert (heist["kept"], heist["also_kept"], heist["dropped"]) == ("new", [], {"late": 1})  # late, not no_room
+
+
+def test_once_the_rest_is_settled_a_slow_second_find_has_only_its_grace(look, lines) -> None:
+    """The heist keeps a book of ours at once; its second's sources take long. The reply waits the grace, not the
+    look-up: on main it answered when the other ideas were done."""
+    known = Book("Known", ("War",), authors=("Wil Webb",))
+    world = World(
+        Library([UNRELATED, known]),
+        THREE,
+        web={"heist novel": [web_book("Known"), web_book("Slow New")]},
+        sources=_new("Slow New"),
+        before=lambda what, detail: time.sleep(4) if (what, detail) == ("sources", "Slow New") else None,
+    )
+    started = time.monotonic()
+
+    answer = look(world)
+    took = time.monotonic() - started
+
+    assert SECOND_FIND_GRACE <= took < SECOND_FIND_GRACE + 1.5
+    assert titles(answer["books"]) == ["Known"]
+    assert wait_for(lambda: not [t for t in threading.enumerate() if t.name.startswith("find-books")])
+    assert world.stored == [] and world.queued == []  # closed: its sources answered after the grace, nothing stored
+    (record,) = lines()
+    assert (record["ideas"][0]["also_kept"], record["ideas"][0]["dropped"]) == ([], {"late": 1})
+    assert record["late"] == ["look_up_1"]  # an idea that kept a book counts as late for its second (unlike main)
+
+
+def test_at_most_two_second_lanes_run_at_once_for_the_databases_pool(look) -> None:
+    """Three ideas that our catalog does not meet: three first lanes and two second ones look up at once, not six."""
+    together: list[int] = []
+    now = [0]
+    lock = threading.Lock()
+
+    def counted(what: str, _detail: str) -> None:
+        if what != "sources":
+            return
+        with lock:
+            now[0] += 1
+            together.append(now[0])
+        time.sleep(0.3)
+        with lock:
+            now[0] -= 1
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={
+            kind: [web_book(f"{kind} 1"), web_book(f"{kind} 2")]
+            for kind in ("heist novel", "siege story", "garden memoir")
+        },
+        sources=_new(*(f"{kind} {n}" for kind in ("heist novel", "siege story", "garden memoir") for n in (1, 2))),
+        before=counted,
+    )
+
+    look(world)
+
+    assert SECOND_LANES_AT_ONCE == 2 and max(together) == 3 + SECOND_LANES_AT_ONCE
+    assert len(world.looked_up) == 6  # the third second lane ran when one was free
+
+
+def test_two_spellings_of_one_book_in_two_lanes_are_kept_once(look, lines) -> None:
+    """The catalog's creation lock gives both one work: the second is the same book, not a second find."""
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("Le Livre"), web_book("The Book")]},
+        sources=_new("Le Livre"),
+    )
+    real = world.find_existing
+
+    def one_work(session, title: str, author: str):
+        return real(session, "Le Livre" if title == "The Book" else title, author)
+
+    world.find_existing = one_work
+    world.sources["The Book"] = SOURCE
+
+    answer = look(world)
+
+    assert titles(answer["books"]) == ["Le Livre"]
+    heist = lines()[0]["ideas"][0]
+    assert (heist["kept"], heist["also_kept"], heist["dropped"]) == ("new", [], {"same_book": 1})
+
+
+def test_a_catalog_that_answers_too_late_leaves_the_idea_one_find(look, lines) -> None:
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")]},
+        sources=_new("First", "Second"),
+        before=lambda what, detail: time.sleep(1.0) if (what, detail) == ("session", "find-books-catalog") else None,
+    )
+    look.limits(catalog=0.3)
+
+    answer = look(world)
+
+    assert titles(answer["books"]) == ["First"] and world.looked_up == ["First"] and world.stored == ["First"]
+    assert lines()[0]["ideas"][0]["also_kept"] == []
+
+
+def test_a_catalog_whose_search_failed_leaves_the_idea_two_finds(look, monkeypatch) -> None:
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("the catalog is down")
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")]},
+        sources=_new("First", "Second"),
+    )
+    with look.turn(world):
+        monkeypatch.setattr(cycle, "search_for_ideas", broken)
+        answer = cycle.find_books("One.")
+
     assert titles(answer["books"]) == ["First", "Second"] and sorted(world.stored) == ["First", "Second"]

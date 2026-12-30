@@ -73,7 +73,8 @@ class ForIdea:
         idea: The idea.
         catalog: What the catalog holds; None when it could not be searched.
         web: The web's find that may be offered; None when there is none.
-        more_web: Its finds after that one, in the web's order (`finds.MOST_KEPT_WITHOUT_CATALOG`).
+        more_web: Its finds after that one, in the web's order (`finds.MOST_KEPT_WITHOUT_CATALOG`); empty without
+            ``web``.
     """
 
     number: int
@@ -122,7 +123,7 @@ def choose(ideas: Sequence[ForIdea], *, rereads: bool, given: Sequence[Given]) -
     finds = [
         Pick(kept.book, one.number, kept.find, in_catalog_search=False, new=kept.new)
         for one in ideas
-        for kept in ((one.web, *one.more_web) if one.web else one.more_web)
+        for kept in ((one.web, *one.more_web) if one.web else ())
     ]
     new = {one.number: _in_order(one, finds) for one in ideas}
     again = {one.number: _re_reads(one) for one in ideas}
@@ -227,7 +228,7 @@ def shown(picks: Iterable[Pick], count: int) -> tuple[list[Pick], list[Pick]]:
 
 def found_something(one: ForIdea) -> bool:
     """Whether there is a new book for an idea, given already or not."""
-    return one.web is not None or bool(one.more_web) or bool(one.catalog and one.catalog.good)
+    return one.web is not None or bool(one.catalog and one.catalog.good)
 
 
 def _re_reads(one: ForIdea) -> list[Pick]:

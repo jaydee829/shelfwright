@@ -518,7 +518,7 @@ class _Search:
         try:
             self._ask_the_web_for(number, one, reader, ours)
         finally:
-            reader.seeking.found(number)  # also when nothing was looked up: no other idea keeps a place free for it
+            reader.seeking.settled(number)  # also when nothing was looked up: no other idea waits for it
 
     def _ask_the_web_for(self, number: int, one: _OnTheWeb, reader: Reader, ours: _Ours) -> None:
         brainstorm = reader.brainstorm
