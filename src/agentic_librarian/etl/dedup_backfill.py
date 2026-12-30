@@ -112,7 +112,7 @@ from agentic_librarian.db.models import (
     WorkTrope,
     edition_narrators,
 )
-from agentic_librarian.enrichment import two_phase
+from agentic_librarian.enrichment import alternative_titles, two_phase
 from agentic_librarian.enrichment.two_phase import _normalize
 from agentic_librarian.etl import series_link_merge, style_tag_merge
 from agentic_librarian.etl.series_backfill import _main_volume
@@ -3324,6 +3324,37 @@ def _refuse_stale_titles(session: Session, compositions: list[WorkMergeCompositi
             )
 
 
+class LoserHoldsAlternativeTitlesError(ValueError):
+    """A work the merge would delete holds alternative titles (GH #373, ADR-136). Its foreign key has no ON DELETE
+    action, so the delete would fail; slice 3 moves the titles to the survivor. Until then the merge refuses."""
+
+
+def refuse_if_losers_hold_alternative_titles(session: Session, compositions: Sequence[WorkMergeComposition]) -> None:
+    """Refuse, before anything is written, when a work the merge would delete holds an alternative title. Asks
+    nothing before migration b4c5d6e7f8a9 (`alternative_titles.readable`), and reads two named columns: the merge
+    runs against databases from before it, and never entity-loads that table.
+
+    Raises:
+        LoserHoldsAlternativeTitlesError: Naming each such work and its titles.
+    """
+    losers = sorted({wid for comp in compositions for wid in comp.delete_work_ids}, key=str)
+    if not losers or not alternative_titles.readable(session):
+        return
+    held: dict[UUID, list[str]] = defaultdict(list)
+    for work_id, title in session.execute(alternative_titles.of_works_select(losers)).all():
+        held[work_id].append(title)
+    if held:
+        listed = "; ".join(
+            f"work {work_id} ({', '.join(repr(t) for t in sorted(titles))})"
+            for work_id, titles in sorted(held.items(), key=lambda i: str(i[0]))
+        )
+        raise LoserHoldsAlternativeTitlesError(
+            f"REFUSING the works merge: a work it would delete holds alternative titles: {listed}. Nothing was "
+            "changed. Moving them to the survivor is GH #373 slice 3; until then leave this pair, or undo the report "
+            "that added the titles (scripts/retitle_works.py --undo) and run this again."
+        )
+
+
 def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str, int]:
     """--merge-works-apply is a SEPARATE invocation from the reviewed --merge-works dry-run.
     Re-plans FRESH (plan_works_merge_apply — same function the dry-run report was built from)
@@ -3368,6 +3399,7 @@ def apply_works_merge(session: Session, reviewed_report_path: Path) -> dict[str,
     legacy_styles.refuse_if_referenced(
         session, work_ids=[wid for comp in fresh_compositions for wid in comp.delete_work_ids]
     )
+    refuse_if_losers_hold_alternative_titles(session, fresh_compositions)
 
     # Orphan-author pointer (deliverable 1.6): every author id linked to ANY loser Work in this
     # apply, gathered NOW — before any loser Work row (and its cascaded WorkContributor rows)

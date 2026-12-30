@@ -1443,6 +1443,126 @@ class LLMTropeScout(LLMScout):
 # --- THE MANAGER ---
 
 
+# GH #399: the sources whose credits name a role, by `source_name` (as `work_rebuild`'s
+# recorded stand-ins are named too). Every other source's names are judged as names with no
+# role (the safe default, review of PR #400): Google Books' `authors` and Open Library's
+# `author_name` list every name on a volume, and the scouts call each an Author; recorded
+# live, publishers ("Aethon", "Perfection Learning Corporation"), a narrator, a translator,
+# and the author again in another spelling. The model scouts list no contributors. A
+# Hardcover credit with no role is read as an Author (`HardcoverScout._book_to_metadata`),
+# its convention for the main credit.
+SOURCES_WITH_ROLES = frozenset({"HardcoverScout"})
+AUTHOR_ROLE = "Author"
+# What a role-carrying source's role says about a name a source without roles lists as an
+# Author. Whole words of the role, case ignored, in this order: a foreword, introduction or
+# afterword vetoes ("Foreword Writer", "Author of the Foreword"); then an author or writer
+# vouches ("Translator and Author", "Co-Author", "coauthor", "Ghostwriter": a word ending in
+# "writer"); then a translator, editor, narrator or cover artist vetoes ("Editor-in-Chief");
+# anything else is neutral ("Creditor", "Authorized by", "Illustrator", words in other
+# languages).
+VOUCHES, VETOES, NEUTRAL = "vouches", "vetoes", "neutral"
+_PIECE_WORDS = frozenset({"foreword", "forewords", "introduction", "introductions", "afterword", "afterwords"})
+_AUTHOR_WORDS = frozenset({"author", "authors", "coauthor", "coauthors"})
+_NOT_AUTHOR_WORDS = frozenset(
+    {"translator", "translators", "translation", "editor", "editors", "narrator", "narrators"}
+)
+
+
+def _role_says(role: object) -> str:
+    """Whether a role-carrying source's role for a person vouches for them as an Author
+    (`VOUCHES`), says they are not one (`VETOES`), or neither (`NEUTRAL`). No role, or an
+    empty one, vouches: Hardcover's convention for the main credit. See the rule above."""
+    if role is None:
+        return VOUCHES
+    if not isinstance(role, str):
+        return NEUTRAL
+    words = re.findall(r"[a-z]+", role.casefold())
+    if not words:
+        return VOUCHES
+    if _PIECE_WORDS.intersection(words):
+        return VETOES
+    if _AUTHOR_WORDS.intersection(words) or any(word.endswith("writer") for word in words):
+        return VOUCHES
+    cover_artist = any(a == "cover" and b == "artist" for a, b in zip(words, words[1:], strict=False))
+    if cover_artist or _NOT_AUTHOR_WORDS.intersection(words) or narrators.is_narrator_role(role):
+        return VETOES
+    return NEUTRAL
+
+
+def _same_person(a: str, b: str) -> bool:
+    """The merge's comparison of two names (`ScoutManager._merge_contributors`), not widened
+    by GH #399: "Darrin P. Lunde" is not "Darrin Lunde" to it."""
+    # Imported here: persist imports the scouts package.
+    from agentic_librarian.etl.persist import same_author_spelling
+
+    if not isinstance(a, str) or not isinstance(b, str):
+        # An Author asked as None (no caller does; persist's rule takes text only).
+        return person_key(a) == person_key(b)
+    return person_key(a) == person_key(b) or same_author_spelling(a, b)
+
+
+def _asked_parts(author: str) -> tuple[str, ...]:
+    """The people a credit asked for names: each part of a joined credit ("A and B", "A & B",
+    "A, B") by the author-credit repair's own splitter (`credit_shape`), else the credit."""
+    # Imported here: etl imports the scouts package.
+    from agentic_librarian.etl.author_credit_names import COMBINED, credit_shape
+
+    shape = credit_shape(author)
+    return shape.parts if shape.kind == COMBINED else (author,)
+
+
+def _the_asked_author_means(name: str, credits: list[tuple[str, dict]], author: str) -> bool:
+    """Whether `name` is a source's spelling of (a part of) the Author asked for.
+
+    For a part of the asked credit, the people the sources list are compared to it by the
+    record guard's own check (`author_listed`). The name counts only when it is the ONE such
+    person (distinct by `_same_person`), it is not a shorter name than the part ("Neil" for
+    "Neil Gaiman" says less than the reader did). A source listing the part's own spelling is
+    one such person, so another's variant of it makes two and is not vouched for ("Darrin P.
+    Lunde" beside a listed "Darrin Lunde"). "Brandon Sanderson" for "Sanderson" counts; "Will
+    Smith" beside "Zadie Smith" for "Smith" does not.
+    """
+    for part in _asked_parts(author):
+        matching: list[str] = []
+        for _source, credit in credits:
+            listed = credit["name"]
+            if author_listed(part, [listed]) is True and not any(_same_person(listed, m) for m in matching):
+                matching.append(listed)
+        if len(matching) != 1 or not _same_person(matching[0], name):
+            continue
+        name_words, part_words = person_key(name), person_key(part)
+        if isinstance(name_words, frozenset) and isinstance(part_words, frozenset) and name_words < part_words:
+            continue
+        return True
+    return False
+
+
+def _why_not_vouched(name: str, source: str, credits: list[tuple[str, dict]], author: str) -> str | None:
+    """Why a name that `source`, a source without roles, lists is NOT an Author (GH #399);
+    None when it is one. In this order:
+
+    1. A source with roles lists the person: a role that vouches makes them an Author; one
+       that vetoes (`_role_says`) keeps them out, whatever else says otherwise (Hardcover's
+       "Christopher Tolkien", Editor, for a book asked as "Tolkien"). A neutral role counts
+       for neither.
+    2. They are the source's spelling of the Author asked for (`_the_asked_author_means`).
+    3. Another source without roles lists them too. A name one source lists twice is still
+       one source.
+    """
+    others = [(other, credit) for other, credit in credits if other != source and _same_person(credit["name"], name)]
+    roles = [credit.get("role") for other, credit in others if other in SOURCES_WITH_ROLES]
+    said = [_role_says(role) for role in roles]
+    if VOUCHES in said:
+        return None
+    if VETOES in said:
+        return f"Hardcover lists them as {roles[said.index(VETOES)]}"
+    if _the_asked_author_means(name, credits, author):
+        return None
+    if any(other not in SOURCES_WITH_ROLES for other, _credit in others):
+        return None
+    return "no second source confirms"
+
+
 class ScoutManager:
     """Orchestrates multiple scouts and merges their results."""
 
@@ -1453,6 +1573,56 @@ class ScoutManager:
         """Registers a scout with a given priority (lower = higher priority)."""
         self.scouts.append((scout, priority))
         self.scouts.sort(key=lambda x: x[1])
+
+    @staticmethod
+    def _merge_contributors(held: list[dict], credits: list[tuple[str, dict]], *, title: str, author: object) -> None:
+        """Add the sources' credits to `held` (the Author asked for), one per person and role.
+
+        A person is their name's words, ignoring case, accents and punctuation (`person_key`:
+        Open Library writes "R. F. Kuang" where Hardcover and the reader write "R.F. Kuang"),
+        or the same spelling in other spacing or punctuation (persist's author-row rule,
+        `same_author_spelling`: the guard accepts a record by "C.G. Drews" for a book asked
+        under "CG Drews", GH #300). The FIRST spelling held is kept: the one asked for, which
+        the lookup and persist find the work and its author row by, then the higher-priority
+        source's.
+
+        GH #399: a credit from a source not in `SOURCES_WITH_ROLES` is kept only when
+        `_why_not_vouched` has no reason against it. The rest are dropped, under no role, and
+        counted in one warning that says why. `held`'s first entry, the Author asked for, is
+        never dropped: it is not a credit here. With no Author asked for (an import row with
+        a blank author), nothing is judged: the sources' names are then the book's only
+        credits, as before the rule.
+
+        Args:
+            held: The merged row's contributors so far; extended in place.
+            credits: (source name, contributor with a usable name) of every merged record, in
+                priority order.
+            title: The title asked for, for the warning.
+            author: The Author asked for.
+        """
+        judged = isinstance(author, str) and bool(author.strip())
+        dropped: list[tuple[str, str, str]] = []
+        for source, credit in credits:
+            name, role = credit["name"], credit.get("role")
+            if any(c.get("role") == role and _same_person(c["name"], name) for c in held):
+                continue
+            why = (
+                _why_not_vouched(name, source, credits, author) if judged and source not in SOURCES_WITH_ROLES else None
+            )
+            if why is not None:
+                # Counted once per person and source: Open Library repeats names.
+                if not any(other == source and _same_person(listed, name) for other, listed, _why in dropped):
+                    dropped.append((source, name, why))
+                continue
+            held.append(credit)
+        if dropped:
+            # Catalog data only: the title asked for and the names a source listed.
+            logger.warning(
+                "%r: %d name(s) from a source without roles left out of the credits: %s (GH #399)",
+                title,
+                len(dropped),
+                "; ".join(f"{name!r} ({source}: {why})" for source, name, why in dropped),
+            )
 
     @staticmethod
     def _merge_narrators(merged_data: dict, names: object, source: str) -> None:
@@ -1723,11 +1893,9 @@ class ScoutManager:
             format: The format asked for.
 
         Returns:
-            The merged row, or {} when no answer was merged (GH #98).
+            The merged row, or {} when no answer was merged (GH #98). Its contributors start
+            with `author` as an Author; the sources' credits follow (`_merge_contributors`).
         """
-        # Imported here: persist imports the scouts package.
-        from agentic_librarian.etl.persist import same_author_spelling
-
         places = {id(scout): place for place, (scout, _) in enumerate(self.scouts)}
         found = sorted(found, key=lambda pair: places.get(id(pair[0]), len(places)))
         merged_data = {
@@ -1743,6 +1911,8 @@ class ScoutManager:
             "enriched_tropes": [],
         }
         isbn_candidates: list[tuple[str, str]] = []
+        # (source name, contributor) of every merged record, in priority order.
+        credits: list[tuple[str, dict]] = []
 
         for scout, res in found:
             refusal = judge_record(res, title=title, author=author)
@@ -1800,28 +1970,12 @@ class ScoutManager:
             if new_tropes := res.get("tropes"):
                 merged_data["enriched_tropes"].extend(new_tropes)
 
-            # Merge Contributors: one per person and role. A person is their name's words,
-            # ignoring case, accents and punctuation: Open Library writes "R. F. Kuang" where
-            # Hardcover and the reader write "R.F. Kuang", and persist would make two authors.
-            # Or the same spelling in another spacing or punctuation (persist's author-row
-            # rule): the guard accepts a record by "C.G. Drews" for a book asked under "CG
-            # Drews" (GH #300), and the row must not then carry both as Authors. The FIRST
-            # spelling held is kept: the one asked for, which the lookup and persist find
-            # the work and its author row by, then the higher-priority source's.
-            held = merged_data["contributors"]
-            existing_contributors = {(person_key(c["name"]), c["role"]) for c in held}
-            for new_c in res.get("contributors", []):
+            # Contributors are merged after the loop: whether a name from a source without
+            # roles is kept depends on what the other sources list (GH #399).
+            for new_c in res.get("contributors") or []:
                 name = new_c.get("name") if isinstance(new_c, dict) else None
-                if not isinstance(name, str) or not name.strip():
-                    continue
-                role = new_c.get("role")
-                key = (person_key(name), role)
-                if key in existing_contributors:
-                    continue
-                if any(c.get("role") == role and same_author_spelling(c["name"], name) for c in held):
-                    continue
-                held.append(new_c)
-                existing_contributors.add(key)
+                if isinstance(name, str) and name.strip():
+                    credits.append((scout.source_name, new_c))
 
             self._merge_narrators(
                 merged_data, res.get("narrator_names"), getattr(scout, "narrator_source", narrators.MODEL)
@@ -1852,6 +2006,8 @@ class ScoutManager:
                 year = plausible_publication_year(scout._extract_year(orig_date), source=scout.source_name, title=title)
                 if year:
                     merged_data["original_publication_year"] = year
+
+        self._merge_contributors(merged_data["contributors"], credits, title=title, author=author)
 
         # Final clean up
         merged_data["genres"] = list(merged_data["genres"])

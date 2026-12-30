@@ -70,6 +70,7 @@ from agentic_librarian.ideas.phrases import (
     Dictionary,
     Tags,
     ToCheck,
+    held_beside_a_wish,
     idea_is_refused,
     plain_refusal,
     plain_refusals,
@@ -277,6 +278,14 @@ class _Scouting:
     deadline: float
 
 
+def _without_names_taken_back(entry: str, gone: Collection[frozenset[str]], dictionary: Dictionary) -> str:
+    """A "non-" beside a wish without the names that the Librarian took back: "fantasy" for "non-romance fantasy" once
+    romance is gone, so that it is let go like any other refusal (GH #407). Any other entry as it is."""
+    names, wish = held_beside_a_wish(entry, dictionary)
+    kept = [name for name in names if refused_thing(name) not in gone]
+    return entry if len(kept) == len(names) else " ".join([*(f"non-{name}" for name in kept), wish])
+
+
 @dataclass
 class _Search:
     """One search for books."""
@@ -401,10 +410,11 @@ class _Search:
         gone = decided - passed_on
         read = [limit for limit in map(plain_refusal, answer.avoid) if refused_thing(limit) not in gone]
         dictionary = names.dictionary
+        # Compared as the catalog's names read it: "non-war fiction" refuses war, not {war, fiction} (GH #407).
         asked_for = [
             said
-            for said in answer.asked_for
-            if refused_thing(said) not in gone or not plain_refusals([said], dictionary)
+            for said in (_without_names_taken_back(said, gone, dictionary) for said in answer.asked_for)
+            if not plain_refusals([said], dictionary) or refused_thing(refused_said(said, dictionary)) not in gone
         ]
         put_back = refusals_missing(self.limits, asked_for, read, dictionary)
         avoid = []
@@ -422,13 +432,16 @@ class _Search:
                 if wishes:
                     self._hold_in_doubt(limit)
         # A plain refusal among the wishes ("non-war books", "no gore") is held as the thing it refuses, under to_avoid:
-        # what the Librarian, the eval, the Analyst of the next search and the web read (review of PR #388).
-        plain = plain_refusals(asked_for, dictionary)
+        # what the Librarian, the eval, the Analyst of the next search and the web read (review of PR #388). So is a name
+        # held beside a wish ("romance" of "non-romance fantasy"): else the next search, asked for fantasy, offers
+        # romances (GH #407).
+        plain = [refused_said(entry, dictionary) for entry in plain_refusals(asked_for, dictionary)]
+        plain += [name for entry in asked_for for name in held_beside_a_wish(entry, dictionary)[0]]
         held = {refused_thing(limit) for limit in avoid}
-        for entry in plain:
-            if refused_thing(entry) not in held:
-                avoid.append(refused_said(entry, dictionary))
-                held.add(refused_thing(entry))
+        for said in plain:
+            if refused_thing(said) not in held:
+                avoid.append(said)
+                held.add(refused_thing(said))
         self.record.request["refusals_put_back"] = len(put_back)
         self.record.request["unsettled"] = len(self.unsettled)
         self.state.hold_to(avoid)

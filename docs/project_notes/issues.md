@@ -1505,3 +1505,15 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/377
 - **Notes**: the local plan selects the same 46 tropes as the measurement. Next: production's plan, the owner's reading,
   backup, apply; then lists for the 34 rarer words and the 29 joined slash tropes.
+
+### 2026-12-30 - GH #373 slice 1: a book known under two titles is found under either
+- **Status**: In review (branch `feat/373-alternative-titles`). Needs the owner's word for the migration on production
+  (before the merge), then for the two-line Mistborn list (dry run, his reading, backup, apply).
+- **Description**: table `work_alternative_titles` (migration `b4c5d6e7f8a9`); the catalog lookup reads it under its one
+  rule, a stored-title match first, one `alternative_title_match` log line per match; `other_works_titled` and the
+  rename tool's refusals count it; "also" lines and their undo in the rename tool, which takes the titles' creation
+  locks before it plans again (ADR-136).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/373
+- **Notes**: Next: slice 2 (chat checks, "because" match, ideas copies, library search), slice 3 (merge moves titles,
+  renames keep the old title, record guard), slice 4 ("Title, or Another Title" by rule), slice 5 (proposal list).
+  Until slice 3, a works merge whose loser holds an alternative title fails at the delete and rolls back.

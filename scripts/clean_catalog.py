@@ -314,6 +314,11 @@ def _run_merge_works(manager: DatabaseManager, safe: str) -> int:
             dedup_backfill.compose_cluster_merge(session, cluster)
             for cluster in dedup_backfill.applyable_works_merge_clusters(clusters)
         ]
+        try:
+            dedup_backfill.refuse_if_losers_hold_alternative_titles(session, compositions)
+        except dedup_backfill.LoserHoldsAlternativeTitlesError as exc:
+            print(f"\n{exc}")
+            return 1
         # Written before anything is printed, so the terminal can name it as the place to read
         # what it does not print in full.
         report_path = dedup_backfill.write_works_merge_apply_report(clusters, compositions, db_target=safe)

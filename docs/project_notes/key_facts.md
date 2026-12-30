@@ -535,6 +535,15 @@ This file tracks important project configuration, constants, and environment det
     names, `display.read_links` the links.
   - `import_rows.raw_title` keeps the reader's own words. `suggestions.because_title` keeps the title a card named,
     in either form.
+- **Alternative titles** (ADR-136, GH #373 slice 1): `work_alternative_titles` (migration `b4c5d6e7f8a9`) holds other
+  titles a book is known under ("The Final Empire" for "Mistborn"), added only by the owner through `also` lines of
+  `scripts/retitle_works.py` (runbook `retitle-works.md` section 6; NONE in production as of 2026-12-30). The lookup
+  (`two_phase.find_work_matches`) compares them exactly like the stored title; a stored-title match ranks first; each
+  match through one writes an `alternative_title_match` stdout line (work id, title asked). The shown title is always
+  the stored one.
+  - Read it only after `enrichment/alternative_titles.readable(session)`, column-explicit; no relationship from `Work`.
+  - A new reader of titles (chat checks, library search, works merge) treats an alternative title as a title, by the
+    same rule (slices 2 and 3), never a rule of its own; no source's list of other titles is evidence.
 - **Sources**: Hardcover's `book_series` block in the scout's book request (every link; the
   canonical series of a duplicate row); the title's Goodreads-style label; Open Library only
   to settle a disagreement (its search's `series_name`/`series_position`, its editions'
@@ -584,6 +593,15 @@ This file tracks important project configuration, constants, and environment det
   is "C.G. Drews"; "Jo Walton" is not "J. O. Walton"). It is narrower than the catalog
   lookup's author fold (`two_phase._author_key`). The merge keeps one spelling per person
   and role: the one asked for.
+- **Which names the merge stores** (GH #399, ADR-075 amendment): the Author asked for always;
+  Hardcover's credits with their roles (no role = Author); a name from any other source
+  (judged as giving no roles: `SOURCES_WITH_ROLES` holds Hardcover alone) by, in order:
+  Hardcover's role first (author/coauthor/...writer vouches; foreword/introduction/afterword,
+  then translator/editor/narrator/cover artist veto; others neutral); then being the one
+  listed person the guard's `author_listed` matches to the asked author (or a part of a
+  joined asked credit), no shorter than it; then the other roleless source listing them too.
+  A blank asked author: no judging. The rest are dropped and counted, with the reason, in a
+  `... left out of the credits ... (GH #399)` warning.
 - **Locks**: the apply holds `series` and `work_series` in SHARE ROW EXCLUSIVE for a few
   statements (bulk inserts, 500 rows each). The live write path's series writes wait at most
   3 s for a lock (`series.service.SERIES_LOCK_WAIT`), then the book is stored without links

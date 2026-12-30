@@ -15,6 +15,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy.dialects import postgresql
 
+from agentic_librarian.enrichment import alternative_titles
 from agentic_librarian.etl import retitle as rt
 from agentic_librarian.etl.merge_repair import DriftError, PlanError, RepairRefusedError, ReportError
 from agentic_librarian.series.display import LinkRow
@@ -420,7 +421,7 @@ def test_the_report_round_trips_and_says_all_that_a_reviewer_needs():
     assert payload["summary"] == {
         "works": 4,
         "operations": 3,
-        "by_kind": {"drop_label": 1, "trim": 1, "set_title": 1},
+        "by_kind": {"drop_label": 1, "trim": 1, "set_title": 1, "also_titled": 0},
         "left_alone": {rt.NOT_IN_THE_SERIES: 1},
         "corrections": {"lines": 1, "already_in_force": 0, "not_planned": 0},
         "because_lines": {"cards_that_name_a_book": 1, "shown_before": 1, "shown_after": 1, "lost": 0},
@@ -481,11 +482,14 @@ def test_a_report_that_is_not_this_tools_or_was_altered_is_refused(edit):
 
 
 class _Session:
-    """Holds a catalog of titles; answers the locks, and what `_write` sends and reads back."""
+    """Holds a catalog of titles; answers the locks, and what `_write` sends and reads back. A database without the
+    table of alternative titles (GH #373): the title operations as they ran before it; test_retitle_also.py has the
+    rest."""
 
     def __init__(self, titles: dict[UUID, str], *, refuses=(), loses=()):
         self.titles, self.refuses, self.loses = dict(titles), refuses, loses
         self.log: list[str] = []
+        self.info = {alternative_titles.READABLE: False}
 
     def get_bind(self):
         return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))

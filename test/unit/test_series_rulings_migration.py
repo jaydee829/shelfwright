@@ -39,7 +39,8 @@ def test_it_sits_on_top_of_the_series_tables(migration):
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
     later = [r.revision for r in ScriptDirectory.from_config(config).walk_revisions("f2a3b4c5d6e7", "heads")][:-1]
-    assert later == ["a3b4c5d6e7f8"]  # the rating screen's skip mark (ADR-121)
+    # The rating screen's skip mark (ADR-121), then the alternative titles (ADR-136).
+    assert later == ["b4c5d6e7f8a9", "a3b4c5d6e7f8"]
     assert (migration.revision, migration.down_revision) == ("f2a3b4c5d6e7", "e1f2a3b4c5d6")
     # The new code reads the new columns, so this is migrate-then-deploy (ADR-058).
     assert getattr(migration, "POST_DEPLOY", False) is False

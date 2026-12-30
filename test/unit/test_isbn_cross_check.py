@@ -451,7 +451,9 @@ def test_the_cross_check_changes_the_isbn_and_nothing_else(answers, expected_isb
     [
         pytest.param("R.F. Kuang", "R. F. Kuang", ["R.F. Kuang"], id="initials_spacing"),
         pytest.param("J.K. Rowling", "J. K. ROWLING", ["J.K. Rowling"], id="case_and_spacing"),
-        pytest.param("Dennis Taylor", "Dennis E. Taylor", ["Dennis Taylor", "Dennis E. Taylor"], id="another_name"),
+        # Another name to the merge's comparison, which only Open Library lists: since GH #399
+        # it needs a second source to be an Author.
+        pytest.param("Dennis Taylor", "Dennis E. Taylor", ["Dennis Taylor"], id="another_name"),
     ],
 )
 def test_one_person_spelled_two_ways_is_one_contributor(first, second, expected):
@@ -482,7 +484,7 @@ def test_an_accepted_records_respelled_author_is_not_a_second_author_of_the_row(
                 {"name": "C.G. Drews", "role": "Author"},
                 {"name": "MK Lee", "role": "Illustrator"},
                 {"name": "C.G. Drews", "role": "Illustrator"},  # another role is another credit
-                {"name": "J. O. Walton", "role": "Author"},  # not "Jo Walton": both are kept
+                {"name": "J. O. Walton", "role": "Author"},  # not "Jo Walton" to the merge
             ],
         },
     )
@@ -493,6 +495,7 @@ def test_an_accepted_records_respelled_author_is_not_a_second_author_of_the_row(
             "contributors": [
                 {"name": "C. G. Drews", "role": "Author"},
                 {"name": "M. K. Lee", "role": "Illustrator"},
+                # Not "J. O. Walton" to the merge, and only Open Library lists it (GH #399).
                 {"name": "Jo Walton", "role": "Author"},
             ],
         },
@@ -509,7 +512,6 @@ def test_an_accepted_records_respelled_author_is_not_a_second_author_of_the_row(
         {"name": "MK Lee", "role": "Illustrator"},
         {"name": "C.G. Drews", "role": "Illustrator"},
         {"name": "J. O. Walton", "role": "Author"},
-        {"name": "Jo Walton", "role": "Author"},
     ]
 
 
