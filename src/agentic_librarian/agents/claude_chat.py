@@ -30,6 +30,9 @@ What a turn on it is:
   (`thinking_plan`); the others (Sonnet 5.5, Opus 5.5, Fable, Mythos) think, with the text omitted by the API.
   `CLAUDE_THINKING=on` lets every model think. No agent may ask for the text (ADK's negative budget is refused). The
   output limit (`CLAUDE_MAX_OUTPUT_TOKENS`) has a floor: 8,192, doubled where a model may think.
+- **Prompt caching** (step 5): on unless `CLAUDE_PROMPT_CACHE=off`. ADK marks each agent's last tool, its system
+  instruction and the end of its conversation; the instructions and tools are the same bytes for every reader and
+  date (the date, the app note and the brief are in the messages), so the head is cached across turns and readers.
 
 Not yet: the ideas search (`CHAT_IDEAS`, refused here: its helpers ask Gemini) and the reader's own key (#192).
 """
@@ -80,6 +83,10 @@ EXPLORER_SECONDS = 45.0
 # above); Sonnet 5.5's lowest setting is `between_tools`, which ADK 2.17.1 cannot send; Opus 5.5, Fable and Mythos
 # always think. A model not listed is sent no `thinking` field, never a value it may refuse.
 THINKING_SETTING = "CLAUDE_THINKING"
+# Prompt caching (the API's prompt-caching pages, 2026-12-30): on unless `off`. ADK marks the last tool, the system
+# instruction and the end of the conversation when the app has a cache config; its default lifetime (1,800 s) is
+# under an hour, so the cache is the five-minute one, whose writes cost a quarter more than input and reads a tenth.
+CACHE_SETTING = "CLAUDE_PROMPT_CACHE"
 _ACCEPTS_DISABLED = frozenset({"claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-sonnet-4-6"})
 # The output limit covers thinking and the answer together (`max_tokens`). Adaptive thinking takes no budget of its
 # own, so the floor is all the route can do: the answer's 8,192 (AnthropicLlm's own default), doubled where the
@@ -180,6 +187,18 @@ def thinking_on() -> bool:
     return value == "on"
 
 
+def caching_on() -> bool:
+    """Whether the route marks its requests for the prompt cache (`CLAUDE_PROMPT_CACHE`, on unless `off`).
+
+    Raises:
+        ValueError: For a value other than empty, `on` or `off`.
+    """
+    value = os.environ.get(CACHE_SETTING, "").strip().lower()
+    if value not in ("", "off", "on"):
+        raise ValueError(f"{CACHE_SETTING}={value!r}: the Claude route knows off and on")
+    return value != "off"
+
+
 def output_limit(value: str | None, *, thinking_may_run: bool) -> int:
     """The output limit of every model call (`max_tokens`): `value`, or the floor when it is None or empty.
 
@@ -260,7 +279,12 @@ def _meter(key_source: str) -> claude_helper.Meter:
 
 
 def build_runner(
-    clients: TurnClients, *, chosen: dict[str, str], key_source: str, thinking: Thinking | None = None
+    clients: TurnClients,
+    *,
+    chosen: dict[str, str],
+    key_source: str,
+    thinking: Thinking | None = None,
+    cache: bool | None = None,
 ) -> Runner:
     """The mesh on Claude around this turn's clients, in a metered runner.
 
@@ -269,6 +293,7 @@ def build_runner(
         chosen: The model id by agent (`models`).
         key_source: Whose key pays, for the usage rows.
         thinking: Which agents stop thinking, and the output limit; None works it out (`thinking_plan`).
+        cache: Whether requests are marked for the prompt cache; None reads `CLAUDE_PROMPT_CACHE`.
 
     Returns:
         A fresh runner; its agents hold this turn's async client and nothing else.
@@ -276,6 +301,7 @@ def build_runner(
     Raises:
         ValueError: When an agent is set to ask for its thinking text (ADK's negative thinking budget).
     """
+    from google.adk.agents.context_cache_config import ContextCacheConfig  # noqa: PLC0415
     from google.adk.models.anthropic_llm import AnthropicLlm  # noqa: PLC0415 - imports the SDK: only on this route
     from google.adk.sessions import InMemorySessionService  # noqa: PLC0415
 
@@ -291,8 +317,14 @@ def build_runner(
         _stop_thinking(mesh[role])
     for role in ("librarian", "analyst", "critic"):
         _refuse_thinking_text(role, mesh[role])
+    marked = caching_on() if cache is None else cache
     return metering.metered_runner(
-        mesh["librarian"], runtime.APP_NAME, InMemorySessionService(), vendor=VENDOR, key_source=key_source
+        mesh["librarian"],
+        runtime.APP_NAME,
+        InMemorySessionService(),
+        vendor=VENDOR,
+        key_source=key_source,
+        context_cache=ContextCacheConfig() if marked else None,
     )
 
 
@@ -355,7 +387,7 @@ class ClaudeChatBackend:
 
         Raises:
             ValueError: For another route, no key, a model that is not Claude's, `CHAT_IDEAS` on, an unknown
-                `CLAUDE_THINKING`, or an output limit under its floor.
+                `CLAUDE_THINKING` or `CLAUDE_PROMPT_CACHE`, or an output limit under its floor.
         """
         if request.route != CLAUDE_APP_ROUTE:
             raise ValueError(f"the claude backend cannot serve route {request.route!r}")
@@ -370,6 +402,7 @@ class ClaudeChatBackend:
             api_key=api_key,
             chosen=chosen,
             thinking=thinking_plan(chosen),
+            cache=caching_on(),
             http_clients=self._http_clients,
             on_runner=self._on_runner,
         )
@@ -385,6 +418,7 @@ class ClaudeConversation:
         api_key: str,
         chosen: dict[str, str],
         thinking: Thinking,
+        cache: bool,
         http_clients: HttpClients | None,
         on_runner: Callable[[Runner], None] | None,
     ) -> None:
@@ -393,6 +427,7 @@ class ClaudeConversation:
         self._api_key = api_key
         self._chosen = chosen
         self._thinking = thinking
+        self._cache = cache
         self._http_clients = http_clients
         self._on_runner = on_runner
 
@@ -426,7 +461,11 @@ class ClaudeConversation:
         try:
             async with turn_clients(self._api_key, http_clients=self._http_clients) as clients:
                 runner = build_runner(
-                    clients, chosen=self._chosen, key_source=self._request.route.key_source, thinking=self._thinking
+                    clients,
+                    chosen=self._chosen,
+                    key_source=self._request.route.key_source,
+                    thinking=self._thinking,
+                    cache=self._cache,
                 )
                 if self._on_runner is not None:
                     self._on_runner(runner)
