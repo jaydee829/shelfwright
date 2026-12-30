@@ -25,10 +25,18 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   become an exclusion), so in the new cycle a profile dislike can no longer become a refusal by the Analyst's hand
   alone. A count goes to the log (`avoid_nobody_gave`), never the words. On the newest 30 local runs the rule (in its
   stricter all-words form) would have dropped 3 refusals, all in this case, none a refusal the case expects.
-- **Prevention**: residuals: an Analyst refusal put wholly in its own words ("graphic violence" for "nothing gory") is
-  dropped when the Librarian did not pass the reader's on; an invented one sharing any word with those texts is still
-  applied (also a dislike whose name shares one); plain refusals the Analyst writes among the wishes ("no gore") are
-  not checked.
+  Refusing words (`phrases._NO`: "no", "nothing", ...) are no shared words. An entry of words that say little by
+  themselves ("novels") stands when a text has it as written, singular or plural.
+- **Prevention**: residuals. (1) A refusal the Analyst writes in another form of the reader's word, or in another word,
+  is dropped when the Librarian did not pass the reader's on: "gore" for "nothing gory", "violence" for "nothing too
+  violent", "spice" for "nothing too spicy", "insta-love" for "no instalove", "grimdark" for "nothing grim dark",
+  "horror" for "nothing scary", "tragedy" for "nothing sad", "military fiction" for "no more war stuff", and "story
+  collections" (both words say little by themselves). Main applied all of these. What still protects the reader: the
+  Librarian's instruction to pass every refusal in `avoid` (69 of 75 refusals in the local records came that way) and
+  the Critic's check against the request. (2) An invented refusal can stand on a word the reader asked FOR ("something
+  cosy" keeps an invented "cozy mysteries"). (3) The Librarian's request can carry the profile ("something outside the
+  fantasy they usually read"), and the Analyst's "fantasy" then stands on it. (4) Everyday words ("same", "always",
+  "usual", "thing") count as shared. (5) Plain refusals the Analyst writes among the wishes ("no gore") are not checked.
 
 ### 2026-12-30 - An operator command left a logger's level changed for the rest of the test run
 - **Issue**: CI run 52699415572 on PR #412: `test_usage_recorder.py` found no "usage metering failed" warning in

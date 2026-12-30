@@ -463,6 +463,31 @@ def test_a_refusal_that_only_the_analyst_wrote_and_nobody_gave_is_not_applied(lo
     assert MIND not in json.dumps(lines()) and "gore" not in json.dumps(lines())
 
 
+def test_a_refusing_word_is_no_shared_word(look, lines) -> None:
+    """ "No" in the message refuses nothing of an invented refusal that also has a "no" in it."""
+    world = World(Library([UNRELATED]), brainstorm(CLOSE, OTHER, STRETCH, avoid=["books with no happy ending"]))
+
+    answer = look(world, message="No idea what I want")
+
+    assert answer["to_avoid"] == [] and lines()[0]["request"]["avoid_nobody_gave"] == 1
+
+
+@pytest.mark.parametrize(
+    ("message", "meant"),
+    [("No gore, please", "Their next book."), ("What next?", "Something tense, with no gore.")],
+    ids=["in the reader's message", "only in the Librarian's request"],
+)
+def test_a_refusal_whose_word_was_given_stands_beside_a_refusing_word(look, lines, message, meant) -> None:
+    world = World(Library([UNRELATED]), brainstorm(CLOSE, OTHER, STRETCH, avoid=["gore"]))
+
+    with look.turn(world, message):
+        answer = find_books(meant)
+
+    assert [entry["words"] for entry in answer["to_avoid"]] == ["gore"]
+    assert all("MUST NOT HAVE\n- gore" in asked.text for asked in world.requests_to("Explorer"))
+    assert lines()[0]["request"]["avoid_nobody_gave"] == 0
+
+
 @pytest.mark.parametrize(
     ("message", "meant", "avoid"),
     [
@@ -541,8 +566,11 @@ def test_a_refusal_the_analyst_alone_writes_of_the_request_itself_is_dropped(
     tagged = vault("Asked For", **(ROMANCE if thing == "romance" else STARS))
     world = World(Library([tagged]), brainstorm(CLOSE, OTHER, STRETCH, asked_for=asked_for, avoid=[thing, "gore"]))
 
-    with look.turn(world, message):
-        answer = find_books(meant, avoid=["fantasy", "gore"])
+    # Gore is the Analyst's alone, from the message (GH #433); a refusing word there would hold the request back. Where
+    # the whole message is the request, a word more would make it no longer so: there the Librarian passes gore on.
+    whole = not asked_for
+    with look.turn(world, message if whole else f"{message} Gore is too much for me."):
+        answer = find_books(meant, avoid=["fantasy", *(["gore"] if whole else [])])
         again = find_books("Another.")
 
     assert _all(answer) == ["Asked For"] and "unsettled" not in answer

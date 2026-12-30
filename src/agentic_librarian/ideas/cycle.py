@@ -68,6 +68,7 @@ from agentic_librarian.ideas.critic import CriticRequest
 from agentic_librarian.ideas.finds import LookedUp, Reader, Seeking, look_up_finds
 from agentic_librarian.ideas.names import NO_NAMES, CatalogNames
 from agentic_librarian.ideas.phrases import (
+    _NO,
     Dictionary,
     Tags,
     ToCheck,
@@ -422,7 +423,12 @@ class _Search:
         word of a text is: it stands when a word of the message or the request is written so, singular or plural.
         """
         texts = (message, self.request)
-        given = set().union(*map(words, texts), *map(refused_thing, self.limits))
+        # A refusing word ("no") shares nothing: "No idea what I want" gave no "books with no happy ending".
+        given = {
+            word
+            for word in set().union(*map(words, texts), *map(refused_thing, self.limits))
+            if not _NO.fullmatch(word)
+        }
         written = {_singular(fold(word)) for text in texts for word in text.split()}
 
         def stands(limit: str) -> bool:
