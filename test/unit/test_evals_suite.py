@@ -6,6 +6,7 @@ store. Nothing here opens a database or calls a model.
 
 from __future__ import annotations
 
+import logging
 import os
 import subprocess
 import sys
@@ -22,7 +23,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from agentic_librarian.agents.genre_list import SEED_GENRES
-from agentic_librarian.evals import runner, suite
+from agentic_librarian.evals import money, runner, suite, terminal
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import EvalConfig, SpendLedger
 from agentic_librarian.evals.guard import NotAnEvalDatabaseError
@@ -1216,7 +1217,8 @@ def test_each_charged_repeat_names_its_run_and_cost_on_the_terminal_even_when_th
     (run,) = faked.runs()
     said = [r.getMessage() for r in caplog.records if r.name == TERMINAL_LOGGER]
     usd = run.data.metrics["measured_usd"]
-    assert f"repeat 1: MLflow run {run.info.run_id}, ${usd:.2f} charged" in said
+    # Under a dollar the amount shows four decimals (GH #190): this one is $0.1756, not $0.18.
+    assert f"repeat 1: MLflow run {run.info.run_id}, {money.usd(usd)} charged" in said
 
 
 def test_usage_rows_the_traces_did_not_see_are_logged_and_warned_about(
@@ -2340,3 +2342,39 @@ def test_a_case_whose_evidence_fails_loses_only_the_evidence_and_logs_the_type_o
     assert faked.ledger.month_total(date.today()) == pytest.approx(control_ledger.month_total(date.today()))
     assert faked.ledger.pending(date.today()) == []
     assert "RuntimeError" in caplog.text and "zzq-secret-text" not in caplog.text
+
+
+def test_a_kept_database_is_named_in_its_runs_params_on_the_terminal_and_to_the_caller(
+    faked: Suite, caplog: pytest.LogCaptureFixture
+) -> None:
+    """GH #190: the first Claude smoke turn kept its database and recorded its name nowhere, so its usage rows could not
+    be checked row by row. Names only; the URL (with its password) never."""
+    import mlflow
+
+    caplog.set_level(logging.INFO)
+    kept: list[str] = []
+
+    run_ids = faked.run(TWO_CASES, keep_database=True, kept_databases=kept)
+
+    names = [f"eval_run_{r}" for r in faked.created]
+    assert faked.dropped == []
+    assert kept == names
+    assert [mlflow.get_run(r).data.params[suite.KEPT_DATABASE_PARAM] for r in run_ids] == names
+    said = [r.getMessage() for r in caplog.records if r.name == terminal.TERMINAL_LOGGER]
+    for repeat, name in enumerate(names, start=1):
+        assert any(line.startswith(f"repeat {repeat}: run database {name} kept") for line in said)
+    everything = " ".join(said) + repr([mlflow.get_run(r).data.params for r in run_ids])
+    assert "u:p@" not in everything and "postgresql://" not in everything
+
+
+def test_a_dropped_database_leaves_no_kept_name_anywhere(faked: Suite, caplog: pytest.LogCaptureFixture) -> None:
+    import mlflow
+
+    caplog.set_level(logging.INFO)
+    kept: list[str] = []
+
+    run_ids = faked.run(TWO_CASES, kept_databases=kept)
+
+    assert kept == [] and len(faked.dropped) == 2
+    assert all(suite.KEPT_DATABASE_PARAM not in mlflow.get_run(r).data.params for r in run_ids)
+    assert not any("kept" in r.getMessage() for r in caplog.records if r.name == terminal.TERMINAL_LOGGER)
