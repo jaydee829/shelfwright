@@ -2,6 +2,9 @@
 and NEVER raises — bookkeeping must not kill a conversation."""
 
 import logging
+from decimal import Decimal
+
+import pytest
 
 from agentic_librarian.core import usage
 from agentic_librarian.core.user_context import DEFAULT_USER_ID, as_user, current_user_id
@@ -142,3 +145,73 @@ def test_numeric_strings_and_floats_are_counted_as_whole_numbers(monkeypatch) ->
 
     (row,) = capture.rows
     assert (row.cache_read_input_tokens, row.cache_creation_input_tokens, row.web_search_requests) == (40, 10, 0)
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        float("inf"),
+        float("-inf"),
+        float("nan"),
+        Decimal("Infinity"),
+        Decimal("NaN"),
+        2.9,  # a fraction is not a count
+        "5.0",  # a string is a count only when it is written as a whole number
+        "two",
+        "+5",
+        "1_000",
+        True,  # a bool is not a count, though Python calls it an int
+        -1,
+        2**31,  # past the INTEGER column: Postgres would refuse the whole row at flush
+        2**40,
+        object(),
+    ],
+    ids=repr,
+)
+def test_a_count_that_does_not_fit_the_column_is_logged_and_left_out_and_the_row_is_written(
+    monkeypatch, caplog, bad
+) -> None:
+    from uuid import UUID
+
+    capture = _Capture()
+    monkeypatch.setattr(usage, "db_manager", capture)
+    monkeypatch.setattr(usage, "get_required_user_id", lambda: UUID(int=7))
+
+    with caplog.at_level(logging.WARNING):
+        usage.record_llm_call(
+            vendor="anthropic",
+            model="claude-haiku-5-5",
+            input_tokens=1150,
+            output_tokens=10,
+            cache_read_input_tokens=bad,
+            cache_creation_input_tokens=50,
+            web_search_requests=1,
+        )
+
+    (row,) = capture.rows
+    written = _written(row)
+    assert "cache_read_input_tokens" not in written
+    assert (written["cache_creation_input_tokens"], written["web_search_requests"]) == (50, 1)
+    assert (written["input_tokens"], written["output_tokens"]) == (1150, 10)
+    assert "cache_read_input_tokens" in caplog.text and "usage metering failed" not in caplog.text
+    # Named, and its value never logged: the one warning is the fixed sentence.
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+        "usage metering: cache_read_input_tokens is not a whole number from 0 to 2**31 - 1; the row is written"
+        " without it"
+    ]
+
+
+@pytest.mark.parametrize(("given", "kept"), [(0, 0), (2**31 - 1, 2**31 - 1), (7.0, 7), (Decimal("12"), 12), ("40", 40)])
+def test_a_whole_number_that_fits_the_column_is_written(monkeypatch, given, kept) -> None:
+    from uuid import UUID
+
+    capture = _Capture()
+    monkeypatch.setattr(usage, "db_manager", capture)
+    monkeypatch.setattr(usage, "get_required_user_id", lambda: UUID(int=7))
+
+    usage.record_llm_call(
+        vendor="anthropic", model="claude-haiku-5-5", input_tokens=1, output_tokens=1, web_search_requests=given
+    )
+
+    (row,) = capture.rows
+    assert _written(row)["web_search_requests"] == kept

@@ -11,6 +11,7 @@ the context, so the user identity still resolves in the worker thread."""
 from __future__ import annotations
 
 import logging
+import math
 from uuid import UUID
 
 from agentic_librarian.core.user_context import get_required_user_id
@@ -26,6 +27,35 @@ def set_db_manager(new_manager: DatabaseManager):
     """Override the global db_manager (primarily for testing) — mcp/server.py pattern."""
     global db_manager
     db_manager = new_manager
+
+
+# The largest value a Postgres INTEGER column holds.
+_INTEGER_MAX = 2**31 - 1
+
+
+def _column_count(value: object) -> int | None:
+    """The value as a count for an INTEGER column, or None when it is not a whole number from 0 to ``_INTEGER_MAX``.
+
+    Never raises, whatever the value's type does.
+    """
+    try:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, int):
+            number = value
+        elif isinstance(value, str):
+            digits = value.strip()
+            if not (digits.isascii() and digits.isdigit()):
+                return None  # int() would also take "+5", "1_000" and other spellings of a number
+            number = int(digits)
+        else:
+            as_float = float(value)  # type: ignore[arg-type]
+            if not math.isfinite(as_float) or not as_float.is_integer():
+                return None
+            number = int(value)  # type: ignore[call-overload]
+    except Exception:  # noqa: BLE001 - a count that cannot be read is left out, never raised
+        return None
+    return number if 0 <= number <= _INTEGER_MAX else None
 
 
 def record_llm_call(
@@ -47,8 +77,11 @@ def record_llm_call(
     maps them with ``FetchedValue`` and no eager defaults, so a row without them (every Gemini row) is written by an
     INSERT that names none of them, and works on the schema before migration d7e8f9a0b1c2.
 
-    A count that is not a whole number is logged by name and left out (NULL: not reported, which the eval prices at
-    the dearest input rate); the row is still written with the rest."""
+    A count is written only when it is a whole number from 0 to 2**31 - 1, the range of its INTEGER column: an int (not
+    a bool), a finite float or Decimal with no fraction (7.0), or a string of digits ("40"). Anything else (a fraction
+    such as 2.9 or "5.0", a negative, nan, inf, 2**31 or more, a bool) is logged by name, never its value, and left out
+    (NULL: not reported, which the eval prices at the dearest input rate); the row is still written with the rest, so
+    a value Postgres would refuse never costs the whole row."""
     counts: dict[str, int] = {}
     for name, value in (
         ("cache_read_input_tokens", cache_read_input_tokens),
@@ -57,11 +90,14 @@ def record_llm_call(
     ):
         if value is None:
             continue
-        try:
-            counts[name] = int(value)
-        except (TypeError, ValueError):
+        count = _column_count(value)
+        if count is None:
             # The name only: the value came from a provider's response.
-            logger.warning("usage metering: %s is not a whole number; the row is written without it", name)
+            logger.warning(
+                "usage metering: %s is not a whole number from 0 to 2**31 - 1; the row is written without it", name
+            )
+        else:
+            counts[name] = count
     try:
         user_id = get_required_user_id()
         with db_manager.get_session() as session:
