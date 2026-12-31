@@ -7,11 +7,12 @@ and does not mean as a volume. What stays refused although a reader may mean it 
 
 from __future__ import annotations
 
+import random
 import time
 
 import pytest
 
-from agentic_librarian.pitches.volume_match import SeriesVolume, names_volume
+from agentic_librarian.pitches.volume_match import SeriesVolume, _within_one, names_volume
 from agentic_librarian.series.names import series_key
 
 DRESDEN, CRADLE = "The Dresden Files", "Cradle"
@@ -352,24 +353,70 @@ def test_without_a_name_or_a_number_there_is_nothing_to_find() -> None:
     assert names_volume(["Longest Series 120"], [SeriesVolume(("longest series",), 120)])
 
 
-@pytest.mark.parametrize(
-    "text",
-    [
-        "cradle " * 5000,
-        "cradle (" * 4000,
-        "the third " * 4000,
-        "book 7 " * 5000,
-        "cradle book " * 4000,
-        "book 7 of cradle cradle " * 2000,
-        " " * 40000,
-        "the seventh " + '"' * 20000 + " cradle",
-        "the seventh cradle " + '"' * 20000 + " book",
-        "cradle " + '"' * 20000 + " 7",
-        "cradle " + " (" * 10000 + "7",
-    ],
-)
-def test_a_pathological_message_is_cheap_to_read(text) -> None:
-    """Python holds every other reader of the process while it matches."""
-    started = time.perf_counter()
-    names_volume([text], [SeriesVolume(("cradle", "the cradle of cradle"), 7)], ["cradle cradle"])
-    assert time.perf_counter() - started < 2
+# Each builds the message at a size: `k` is 1 at the test's own size.
+_PATHOLOGICAL = {
+    "name repeated": lambda k: "cradle " * (5000 * k),
+    "name and parenthesis": lambda k: "cradle (" * (4000 * k),
+    "ordinal repeated": lambda k: "the third " * (4000 * k),
+    "book and number repeated": lambda k: "book 7 " * (5000 * k),
+    "name and book repeated": lambda k: "cradle book " * (4000 * k),
+    "inside a longer name, repeated": lambda k: "book 7 of cradle cradle " * (2000 * k),
+    "spaces": lambda k: " " * (40000 * k),
+    "ordinal, quotes, name": lambda k: "the seventh " + '"' * (20000 * k) + " cradle",
+    "ordinal and name, quotes, book": lambda k: "the seventh cradle " + '"' * (20000 * k) + " book",
+    "name, quotes, number": lambda k: "cradle " + '"' * (20000 * k) + " 7",
+    "name, parentheses, number": lambda k: "cradle " + " (" * (10000 * k) + "7",
+    # Every find is refused by what stands before it: the look before a find must stay a few characters long.
+    "refused by what precedes it, repeated": lambda k: "i gave cradle 7 " * (2500 * k),
+}
+
+
+def _cpu_seconds(text: str) -> float:
+    """The least of three runs, in this thread's CPU time: other processes on a loaded runner do not count."""
+    runs = []
+    for _ in range(3):
+        started = time.thread_time()
+        names_volume([text], [SeriesVolume(("cradle", "the cradle of cradle"), 7)], ["cradle cradle"])
+        runs.append(time.thread_time() - started)
+    return min(runs)
+
+
+@pytest.mark.parametrize("make", list(_PATHOLOGICAL.values()), ids=list(_PATHOLOGICAL))
+def test_a_pathological_message_is_cheap_to_read(make) -> None:
+    """Python holds every other reader of the process while it matches, so the cost must grow with the message's
+    length and no faster (GH #449: a wall-clock bound failed by chance on a slow runner).
+
+    A message four times as long may cost at most eight times as much, plus 0.25 s for the clock's step (about 16 ms
+    on Windows) and noise. Measured here, each input took 15 to 50 ms at the test's size and four times that at four
+    times the size; a cost that grows by the square takes sixteen times as long (before #449's fix, the "inside a
+    longer name" input went from 0.36 s to over 5 s). Four times and not twice: at these sizes the clock's step is a
+    large part of a doubling.
+    """
+    wall = time.perf_counter()
+    single, quadruple = _cpu_seconds(make(1)), _cpu_seconds(make(4))
+    assert quadruple < 8 * single + 0.25, f"{single:.3f}s at the test's size, {quadruple:.3f}s at four times it"
+    # Only stops a hung test; far from any runner's time.
+    assert time.perf_counter() - wall < 30
+
+
+def _reference_inside(spans: list[tuple[int, int]], start: int, end: int) -> bool:
+    """The check as it was before #449, every find against every span: what `_within_one` must answer."""
+    return any(left <= start and end <= right for left, right in spans)
+
+
+def test_within_one_span_answers_as_every_span_checked_in_turn() -> None:
+    rng = random.Random(449)
+    compared = 0
+    for _case in range(3000):
+        spans = []
+        for _span in range(rng.choice([0, 1, 2, 3, 5, 8])):
+            left = rng.randrange(-20, 40)  # below zero too: no starting value may stand in for a span
+            spans.append((left, left + rng.randrange(0, 12)))  # empty, touching, overlapping and nested ones
+        rng.shuffle(spans)
+        within = _within_one(spans)
+        for _find in range(8):
+            start = rng.randrange(-25, 50)
+            end = start + rng.randrange(0, 10)
+            assert within(start, end) == _reference_inside(spans, start, end), (spans, start, end)
+            compared += 1
+    assert compared == 24000

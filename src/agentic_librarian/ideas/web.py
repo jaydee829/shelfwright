@@ -26,16 +26,16 @@ from pydantic import BaseModel, Field
 from agentic_librarian.agents.helpers import HelperAnswer, HelperRequest, Run, ask
 from agentic_librarian.agents.prompts import CHAT_PROMPTS
 from agentic_librarian.chat.thread_note import MAX_NOTE_ITEMS, clean_field, date_line
-from agentic_librarian.core import claude_models
-from agentic_librarian.core.tiers import grounding_model_name
+from agentic_librarian.core import claude_models, ideas_models
 from agentic_librarian.ideas.answer import NEW_FOR_YEARS, Idea
 
 HELPER = "Explorer"
 PROMPT = "explorer_ideas"
-# For each provider, its model that searches the web. Gemini's is the one of the chat's Explorer and of the scouts;
-# Claude's (eval only, GH #190) the Claude Explorer's (`core.claude_models`), None for a model the route does not run.
+# For each provider, its model that searches the web. Gemini's is the one of the chat's Explorer and of the scouts, by
+# `core.ideas_models.gemini_model_of`, which the eval's estimate reads too; Claude's (eval only, GH #190) the Claude
+# Explorer's (`core.claude_models`), None for a model the route does not run.
 MODELS: dict[str, Callable[[], str | None]] = {
-    "gemini": grounding_model_name,
+    "gemini": lambda: ideas_models.gemini_model_of("web", os.environ),
     "claude": lambda: claude_models.model_of("explorer", os.environ),
 }
 
