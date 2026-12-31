@@ -46,8 +46,11 @@ from agentic_librarian.evals.records import FIND_BOOKS_TOOL, HelperCall, ModelCa
 
 logger = logging.getLogger(__name__)
 
-# A helper's own limit is 8 seconds at most (ideas/cycle.Limits), and a request that was sent ends by its
-# read limit of 10.
+# Counted from the end of a case, which comes after every helper's own limit (15 s at most, the web's share in
+# ideas/cycle.Limits). A request left behind ends by its own limit: on Claude the time its call had left; on Gemini a
+# read limit of that call's limit or 10 s, whichever is longer, and a second try may start up to 11.5 s into the call,
+# so it ends by about 26.5 s after the call began, while the case ended 15 s after it at the soonest. An answer that
+# trickles in past its read limit is charged at HELPER_TOKENS.
 WAIT_SECONDS = 20.0
 
 

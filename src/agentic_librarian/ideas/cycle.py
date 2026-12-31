@@ -19,9 +19,10 @@ says what the reader means; everything after that is fixed:
 The design's two rounds are not built: a new version of an idea that found nothing (Rethink) would come between 3 and
 4, and a substitute for an idea whose books the Critic all left out (Substitute) between 4 and 5.
 
-**Time.** One limit for the search, and a share of it for each part (`Limits`), so that a slow part cannot use up what
-the next one needs. The Critic's share comes on top, so that it is there however slow the others were. What is late is
-left out, and the answer says so.
+**Time.** One limit for the search, and a share of it for each part (`Limits`), so that a part that does not answer is
+left behind at its share. The shares of the parts that follow each other add up to more than the whole, so a slow
+part takes time from the next one, never from the whole. The Critic's share comes on top, so that it is there however
+slow the others were. What is late is left out, and the answer says so.
 
 **Failure.** Every part can fail by itself, and the others go on. Without ideas it is today's search of the
 catalog with the Librarian's words, its books held against the same rules. Without the Critic it is code's own order,
@@ -129,7 +130,16 @@ REREAD_YEARS_WHEN_ASKED = 2.0
 
 @dataclass(frozen=True)
 class Limits:
-    """How long the parts may take, in seconds. Those that follow each other add up to the whole.
+    """How long the parts may take, in seconds.
+
+    Each part is held to its own share and to what is left of the whole (`TimeLeft(share, within=whole)`), so no part
+    and no search runs past the whole. The shares of the parts that follow each other (prepare, analyst, web, look_up:
+    3 + 7 + 15 + 12 = 37) add up to more than the whole's 30, so a part that uses much of its share leaves the next one
+    less. After an Analyst of 5 s and a web answer of 12, the look-up still has its 12 (13 are left); after the same
+    Analyst and a web answer that took all of its 15, it has 10; after names-and-profile, Analyst and web that each took
+    all of their shares (3 + 7 + 15), only 5. A new book took 5.0 s to look up in the first look (#347), 7.2 at most:
+    10 s hold two look-ups one after the other at the usual time, not two at the slowest; 5 s hold one at the usual
+    time, not one at the slowest.
 
     Attributes:
         whole: One search, from the Librarian's call to its answer, but for the Critic.
@@ -138,7 +148,12 @@ class Limits:
         analyst: The ideas. The small model took 1.8 s in the trial and never more than 2.3; this leaves room for a
             second try. A stronger model took 6.4 s and up to 9.3: a change of model needs a look here.
         catalog: The catalog's search, beside the web. It takes less than half a second.
-        web: The web's answer for one idea. The chat's Explorer takes 1.9 s; room for a second try.
+        web: The web's answer for one idea, one number for every provider (ADR-147): an answer that is ready sooner is
+            used at once. On Gemini the chat's Explorer takes 1.9 s. On Claude six requests sent as the cycle sends them
+            (31 Dec 2026, #190) took 5.3, 7.4, 7.9, 8.7, 9.6 and 12.0 s; at 8 s, 5 of 6 in the smoke run before were
+            late. 15 s leaves 3 over the slowest of six. A provider's second try after an error that may pass starts
+            only with 3.5 s left (`gemini_helper`, `claude_helper`), so with this share after a first that failed
+            within 11.5 s, where 8 s allowed it within 4.5.
         look_up: Looking up what the web named for one idea. A book new to the catalog took 5.0 s to look up in the
             first look (#347), 7.2 at most, and the sources are asked one after another: this is room for a second
             look-up after a first that fell, which 7 s were not (17 of 18 ideas had a find, 13 kept one).
@@ -158,7 +173,7 @@ class Limits:
     prepare: float = 3.0
     analyst: float = 7.0
     catalog: float = 8.0
-    web: float = 8.0
+    web: float = 15.0
     look_up: float = 12.0
     scouts: float = 4.0
     critic: float = 7.0

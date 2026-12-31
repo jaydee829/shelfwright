@@ -1346,7 +1346,9 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   `CHAT_AGENT_BRIEF` work with it. The mesh still builds today's Analyst, and nobody calls it.
 - **The order of the steps, the limits in seconds and what happens when a part fails** are in `ideas/cycle.py`
   (`Limits`), ADR-124 and ADR-130. *2026-12-29:* an idea's look-ups 12 s (were 7), a search 30 (25), a turn 42 (37), with
-  the Critic 37 and 56 (32, 51): in the first look 7 s left no time for a second look-up (#347). The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
+  the Critic 37 and 56 (32, 51): in the first look 7 s left no time for a second look-up (#347). *2026-12-31
+  (ADR-147):* an idea's web request 15 s (was 8), one number for every provider; the search's 30 and the turn's 42 did not
+  move, so a web answer that takes most of its 15 leaves the look-up less than its 12. The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
   catalog), `web.py` (one web request for each idea), `finds.py` (looking up what the web named), `reply.py` (which
   books, in what order and words), `turn_state.py` (two searches and three new books a turn, and what the reader
   refuses), `record.py`.

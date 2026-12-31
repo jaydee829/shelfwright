@@ -9117,11 +9117,12 @@ the number lifts it too, ADR-128.)
 | The names of the catalog and the profile | 3 | A cold start waits 2 s for the names |
 | The ideas | 7 | 1.8 s in the trial, 2.3 at most; room for a second try when the first fails within 3.5 s |
 | The catalog, beside the web | 8 | Under half a second as a rule |
-| The web, for each idea side by side | 8 | 1.9 s for today's Explorer; the design's ten would leave the look-up too little |
+| The web, for each idea side by side | 15 (was 8) | 1.9 s for today's Explorer; up to 12.0 s on Claude (ADR-147) |
 | The look-ups, for each idea side by side | 12 | 5.0 s for a new book in the first look, 7.2 at most: room for a second after a first that fell |
-| **One search** | **30** | the sum of those that follow each other |
+| **One search** | **30** | was the sum of those that follow each other; since ADR-147 they add up to 37, and each is held to what is left of the 30 |
 | **All searches of a turn** | **42** | a second search after a slow first is a short one: 12 s after a first that used its 30 |
 
+- **2026-12-31, the web 8 → 15 s for every provider, one search and a turn unchanged (ADR-147).**
 - **2026-12-29, the look-ups 7 → 12 s (one search 25 → 30, a turn 37 → 42):** in the first look (#347) the look-ups were
   late in 6 of 6 searches. A new book took 5.0 s to look up and 7.2 at most, so an idea whose first find fell had no time
   for its second: 17 of 18 ideas had a find and 13 kept one. The search as a whole took 11.8 s, 12.7 at most.
@@ -11341,3 +11342,51 @@ the reader took back. That changes the tool's declaration and the Librarian's in
 - A refusal worded without naming the thing ("nothing about the fighting") is only asked about, as before.
 - No prompt changed. The Librarian prompts' "'unsettled' is both asked for and refused: go by their last word, or ask"
   is still right for a questioned refusal; for a held one, going by a take-back is possible only in the next reply.
+
+### ADR-147: An idea's web request may take 15 seconds, one number for every provider; the search's 30 and the turn's 42 stay (GH #190, 2026-12-31)
+
+**Context:**
+- `cycle.Limits.web` was 8 s, set on Gemini (the chat's Explorer takes 1.9 s). In the new-cycle smoke run on the Claude
+  route 5 of 6 web requests were late at 8 s.
+- A timing trial on 31 Dec 2026 (#190) sent six requests exactly as the cycle sends them, with a 30 s limit: all six
+  answered with three books each, in 5.3, 7.4, 7.9, 8.7, 9.6 and 12.0 s.
+
+**Decision** (the owner's direction of 31 Dec 2026):
+- `Limits.web` is 15.0 for every provider: one field, no table by provider. An answer that is ready sooner is used at
+  once, so the higher cap costs a quicker provider nothing in the ordinary case.
+- `whole` (30) and `turn` (42) do not move, nor do `catalog` (8, beside the web and needed only at the end and by a
+  second find's question, which reads an answer that came in time whatever the clock says) and `scouts` (4, counted
+  from the same moment as the web, so the web's longer share does not lengthen theirs). Every part is taken with
+  `TimeLeft(share, within=whole)`, so the worst case of a search (30 s, 37 with the Critic) and of a turn (42, 56) is
+  what it was. The shares that follow each other now add up to 37, not 30: a slow web answer takes its extra time
+  from the look-up that follows, never from the whole.
+
+**Rejected:** a share by provider (8 on Gemini, 15 on Claude): two numbers to keep in step with two providers'
+speeds, for no gain in the ordinary case, where an answer is used as soon as it comes.
+
+**Consequences:**
+- **Gemini, ordinary case:** nothing changes. **A hung request** (no answer at all) now holds its idea up to 7 s longer
+  before the search goes on without the web for it; the search's own limit is unchanged.
+- **A second paid try in a wider window.** Both helpers send one more request after an error that may pass (a 429, a
+  5xx, a broken connection or a timeout) only with at least 3.5 s of the call's limit left (`gemini_helper._send`,
+  `claude_helper._send`; `_WORTH_TRYING_SECONDS` 3 plus a pause of 0.5). With 8 s that was a first try that failed
+  within 4.5 s; with 15 s it is within 11.5 s. The most a request sends is unchanged (two tries), and a hung request
+  still gets no second try: Gemini's read limit (now 15 s, was 10) and Claude's limit (the time left) end the first one
+  after the window. On Claude a paused search (`pause_turn`) is sent back only with 3 s left, so a continuation, another
+  billed request, is possible for a pause that comes within 12 s, where it was within 5. A second try that starts late
+  in the window has 3.5 to 4 s, less than the quickest Claude answer of the trial (5.3 s): it would most likely be
+  billed and thrown away, as one that started late in the old window would have been. No try count was changed.
+- **The look-up has less after a slow web answer.** After an Analyst of 5 s and a web answer of 12, 13 s are left and
+  the look-up has its full 12. After a web answer of 15 it has 10; after a slow names-and-profile, Analyst and web
+  (3 + 7 + 15) only 5. A new book took 5.0 s to look up in the first look (#347), 7.2 at most.
+- **A web answer that comes after its 15 s is thrown away and billed,** as before at 8; such answers are now rarer.
+- The search without ideas waits for the plain catalog search up to `web + look_up` (now 27 s, was 20), within the
+  whole as before.
+- The eval's per-turn timeout (300 s) is far above a turn's 56; `evals/helper_calls.WAIT_SECONDS` (20 s from the end of
+  a case) still covers a request left behind.
+
+**Residuals:**
+- 15 s leaves 3 over the slowest of the six Claude answers; six requests are a small sample. A slower day on Claude
+  would show as `web_N` in the record's `late` again.
+- Not measured: how often a Gemini request answers between 8 and 15 s, and how often the look-up's shorter time now
+  costs an idea its find.
