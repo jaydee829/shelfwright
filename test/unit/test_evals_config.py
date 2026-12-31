@@ -412,6 +412,8 @@ def test_every_shipped_configuration_loads_under_the_settings_check(path: Path) 
         "ideas-critic-scouts.toml",
         "claude.toml",
         "claude-ideas-critic.toml",
+        "claude-smoke2.toml",
+        "claude-smoke2-sonnet.toml",
     }
     assert set(load_config(path).settings) <= KNOWN_SETTINGS
 
@@ -879,6 +881,9 @@ _COMPARED_WITH = {
     "claude.toml": "series-order.toml",
     # Production's new cycle with every agent and every helper behind find_books on Claude (GH #190).
     "claude-ideas-critic.toml": "ideas-critic.toml",
+    # The second smoke turn (GH #190): claude.toml once, with a short history window; then the same on Sonnet 5.5.
+    "claude-smoke2.toml": "claude.toml",
+    "claude-smoke2-sonnet.toml": "claude-smoke2.toml",
 }
 # The model that thinks up the ideas is part of the switch: nobody asks it without (GH #347).
 # And the two of that comparison run one case at a time, which the series rule's own, now done, did not.
@@ -912,6 +917,16 @@ _ONE_CHANGE = {
         "settings.CLAUDE_THINKING",
         "settings.CRITIC_IDEAS_MODEL",
     ],
+    # A smoke turn: one repeat, and three earlier messages so that a third turn's history starts with a reply.
+    "claude-smoke2.toml": ["settings.CHAT_HISTORY_SEED_LIMIT", "repeats"],
+    # The model, and nothing else: every agent and the Explorer on Sonnet 5.5, which thinks.
+    "claude-smoke2-sonnet.toml": [
+        "models.librarian",
+        "models.analyst",
+        "models.critic",
+        "settings.CLAUDE_DEFAULT_MODEL",
+        "settings.CLAUDE_EXPLORER_MODEL",
+    ],
 }
 
 
@@ -936,6 +951,8 @@ def test_each_candidate_config_differs_from_its_base_in_one_thing() -> None:
         "ideas-critic-scouts.toml",
         "claude.toml",
         "claude-ideas-critic.toml",
+        "claude-smoke2.toml",
+        "claude-smoke2-sonnet.toml",
     }
     for path in candidates:
         candidate, base = load_config(path), load_config(CONFIGS_DIR / _COMPARED_WITH.get(path.name, "baseline.toml"))
@@ -968,13 +985,14 @@ def test_the_candidates_change_what_their_names_say() -> None:
 )
 def test_a_candidate_costs_and_caps_what_its_base_does(name: str, base: str) -> None:
     """Both arms of the comparison run the same cases under the same cap, at the same estimate."""
-    from agentic_librarian.evals.cases import load_cases
+    from agentic_librarian.evals.cases import default_cases, load_cases
     from agentic_librarian.evals.personas import load_personas
 
     baseline = load_config(CONFIGS_DIR / f"{base}.toml")
     candidate = load_config(CONFIGS_DIR / f"{name}.toml")
     personas = load_personas(REPO_ROOT / "evals" / "personas")
-    cases = load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"])
+    # A run without --cases: the Claude smoke turn's cases are not in it (GH #190).
+    cases = default_cases(load_cases(REPO_ROOT / "evals" / "cases", [*personas, "reader_a", "reader_b"]))
     prices = load_prices(REPO_ROOT / "evals" / "prices.toml")
 
     assert candidate.models == baseline.models and candidate.max_usd == baseline.max_usd

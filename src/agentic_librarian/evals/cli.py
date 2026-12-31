@@ -44,8 +44,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, TextIO
 from urllib.parse import urlparse
 
-from agentic_librarian.evals import review
-from agentic_librarian.evals.cases import Case, case_set_hash, load_cases, read_case_file
+from agentic_librarian.evals import money, review
+from agentic_librarian.evals.cases import Case, case_set_hash, default_cases, load_cases, read_case_file
 from agentic_librarian.evals.cli_db import (
     RefusedError,
     admin_url,
@@ -116,6 +116,11 @@ def cmd_cases_check(args: argparse.Namespace) -> int:
     """Validate the personas and cases and count the cases by tag and by reader."""
     cases = _load_cases(args.personas_dir, args.cases_dir)
     print(f"{len(cases)} cases, {_message_steps(cases)} message steps. Case-set hash: {case_set_hash(cases)}")
+    default = default_cases(cases)
+    print(
+        f"A run without --cases: {len(default)} cases, {_message_steps(default)} message steps. Case-set hash:"
+        f" {case_set_hash(default)}"
+    )
     for heading, counts in (
         ("By tag", Counter(tag for case in cases for tag in case.tags)),
         ("By reader", Counter(case.reader for case in cases)),
@@ -127,14 +132,14 @@ def cmd_cases_check(args: argparse.Namespace) -> int:
 
 
 def select_cases(cases: list[Case], selector: str | None, personas_dir: Path) -> list[Case]:
-    """The cases ``--cases`` names: every case, those carrying a tag, those carrying any of several tags written with
+    """The cases ``--cases`` names: every case but those of ``cases.APART_TAGS`` (named only by their tag), those carrying a tag, those carrying any of several tags written with
     commas between them ("new_release,precise,scouts"), each once and in the order of the files, or those in one file.
 
     Raises:
         RefusedError: If nothing matches, or one of several tags matches no case (a typo would leave its cases out).
     """
     if selector is None:
-        selected = cases
+        selected = default_cases(cases)
     elif Path(selector).is_file():
         path = Path(selector)
         # Read through the loader's own check, so a malformed file is the same CaseFileError.
@@ -189,15 +194,17 @@ def cmd_run(args: argparse.Namespace) -> int:
     cap = min(config.max_usd, COMPARISON_CAP_USD)
     steps = _message_steps(cases)
     print(f"Plan: {len(cases)} cases, {steps} message steps per repeat, {config.repeats} repeats.")
-    print(f"Estimate: ${estimate:.2f} (this run's cap ${cap:.2f}; ${cap - estimate:.2f} left under it).")
     print(
-        f"Spent this month: ${spent:.2f} of ${MONTH_CAP_USD:.2f}; ${MONTH_CAP_USD - spent - estimate:.2f} left"
+        f"Estimate: {money.usd(estimate)} (this run's cap {money.usd(cap)}; {money.usd(cap - estimate)} left under it)."
+    )
+    print(
+        f"Spent this month: {money.usd(spent)} of {money.usd(MONTH_CAP_USD)}; {money.usd(MONTH_CAP_USD - spent - estimate)} left"
         " after this estimate."
     )
     pending = ledger.pending(today)
     if pending:
         print(
-            f"Of that, ${sum(float(e['usd']) for e in pending):.2f} is {len(pending)} pending entr"
+            f"Of that, {money.usd(sum(float(e['usd']) for e in pending))} is {len(pending)} pending entr"
             f"{'y' if len(pending) == 1 else 'ies'} from today at the estimate: a run under way, or one that"
             " was killed before it was charged."
         )
@@ -217,6 +224,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     in_flight = suite.InFlight()
     experiments: dict[str, str] = {}
+    kept: list[str] = []
     with run_logging(args.experiment, held=in_flight) as log:
         print(f"Log file: {log.path}", file=log.terminal, flush=True)
         run_ids = suite.run_suite(
@@ -235,8 +243,13 @@ def cmd_run(args: argparse.Namespace) -> int:
             comparison=args.comparison,
             role=role,
             experiment_ids=experiments,
+            kept_databases=kept,
         )
     print(f"MLflow runs: {' '.join(run_ids)}")
+    if kept:
+        # Names only: the row-by-row usage check reads them (GH #190).
+        print(f"Kept run databases: {' '.join(kept)}")
+        print(f"Check their usage rows: librarian-eval usage-rows {' '.join(run_ids)}")
     for run_id in run_ids:
         link = review.run_link(tracking_uri, experiments[run_id], run_id) if run_id in experiments else None
         if link is not None:
@@ -338,6 +351,40 @@ def run_logging(experiment: str, held: Callable[[], bool] = lambda: False) -> It
             app.setLevel(saved[3])
             app.propagate = saved[4]
             log_stream.close()
+
+
+def cmd_usage_rows(args: argparse.Namespace) -> int:
+    """Hold each traced model call of the runs against the usage rows of each run's kept database (GH #190).
+
+    Reads only: the tracking store, and each run's own kept database (its ``kept_database`` parameter, which must
+    name an ``eval_run_...`` database) in sessions that are read-only at the server. Prints one table per run and
+    exits 1 when any run shows a difference. Calls no model.
+    """
+    tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
+    import mlflow
+    from mlflow.exceptions import MlflowException
+
+    from agentic_librarian.evals import report, usage_rows
+
+    mlflow.set_tracking_uri(tracking_uri)
+    admin = admin_url()
+    differences = 0
+    for run_id in args.run_ids:
+        try:
+            repeat = report.read_repeat(run_id, None)
+        except MlflowException:
+            raise RefusedError(
+                f"MLflow could not read run {run_id!r}: check the run id and MLFLOW_TRACKING_URI"
+            ) from None
+        database = usage_rows.kept_database(repeat.params)
+        calls, assumed = usage_rows.traced_calls(result.record for result in repeat.cases)
+        with usage_rows.kept_session(admin, database) as session:
+            rows = usage_rows.read_rows(session)
+        check = usage_rows.compare(calls, rows)
+        differences += check.differences
+        print(*usage_rows.markdown(run_id, database, check, assumed=assumed), sep="\n")
+        print()
+    return 1 if differences else 0
 
 
 def cmd_report(args: argparse.Namespace) -> int:
@@ -532,16 +579,23 @@ def _plural(count: int, noun: str) -> str:
 
 # Where the owner finds a trace's review view: MLflow 3.18.1's review pane shows the trace's
 # previews and never its tags, and the trace view that shows the tags also shows the judge's
-# feedback (labels.py's module docstring has the evidence).
+# feedback (labels.py's module docstring has the evidence). Walked in a browser on 2026-12-30
+# (GH #418): the tags sit behind a small "N tags" label in that view, in a pop-up card that does
+# not scroll, with long keys shortened, Markdown shown raw and no copying on click.
 REVIEW_VIEW_WHERE = (
-    "In the queues whose names end in -tag, the custom view does not hold what the judge was shown (the trace ran"
-    " before the evidence was saved, or its saved evidence differs from the judge's input rebuilt now). There it"
-    " is in the trace tag eval.review.<rubric>: the numbered steps and which of them the question is about,"
-    " every book with its stored genres, tropes and style tags, the case note, the reader's profile. MLflow's"
-    " review pane does not show trace tags: in the pane click 'View full trace', then in the Tags row at the top"
-    " of the trace view hover over the eval.review.<rubric> tag to read it, or click it to copy it and paste it"
-    " into a text editor. That trace view also shows the judge's verdicts and reasons in its right-hand pane, so"
-    " this route is not blind: read the tag, not that pane, until the question is answered."
+    "In the queues whose names end in -tag (other than a question asked book by book, which has reading pages), the"
+    " custom view does not hold what the judge was shown (the trace ran before the evidence was saved, or its saved"
+    " evidence differs from the judge's input rebuilt now). It is in the trace tag eval.review.<rubric>. MLflow's"
+    " review pane does not show trace tags; they are only behind 'View full trace', under the small 'N tags' label at"
+    " the top of the trace view, in a pop-up card that shows Markdown raw and does not scroll, so a long view cannot"
+    " be read whole there. That trace view also shows the judge's verdicts and reasons, so this route is not blind."
+)
+PAGES_WHERE = (
+    "    To label it: open the index page below in a browser, read a case's page (the question, the case, every step"
+    " and each book's block, the marked book highlighted with its description under it), then answer in MLflow's"
+    " review pane through the page's 'Answer in MLflow' link. Before answering, do not open 'View full trace', 'Assess'"
+    " or the Traces list: they show the judge's verdict. Label on a desktop browser: MLflow's review pane does not fit"
+    " a phone."
 )
 CUSTOM_VIEW_WHERE = (
     "In the queues whose names do not end in -tag, switch the display above the trace from the default view to"
@@ -574,15 +628,10 @@ def _print_review_views(views: Any) -> None:
         print(f"Review views written on {_plural(views.traces, 'trace')} (trace tags eval.review.<rubric>):")
         for name, count in views.written.items():
             print(f"  judge.{name}: {count}")
-    for name, count in getattr(views, "refused_cut", {}).items():
-        print(
-            f"{_plural(count, 'trace')} of judge.{name} queued nowhere: a part of the review view would still be cut"
-            " at the 8000 characters a trace tag holds, and the owner must see every book he is asked about whole."
-        )
     if views.cut:
         print(
-            f"{_plural(views.cut, 'view')} longer than a trace tag holds (8000 characters) end in a note saying"
-            " where the rest was cut."
+            f"{_plural(views.cut, 'view')} longer than MLflow serves of a trace tag"
+            f" ({review.conversation_tag_limit()} characters) end in a note saying where the rest was cut."
         )
 
 
@@ -591,7 +640,8 @@ def _print_where(views: Any) -> None:
 
     if views.in_evidence:
         print(CUSTOM_VIEW_WHERE.format(name=CUSTOM_VIEW_NAME))
-    if views.traces:
+    asked_by_book = {name for _, name in getattr(views, "book_views", {})}
+    if any(name not in asked_by_book for name in views.tag_traces):
         print(REVIEW_VIEW_WHERE)
 
 
@@ -612,6 +662,124 @@ def _install_view(experiment_id: str) -> None:
         )
 
 
+def _paged(call: Any, *args: Any, **kwargs: Any) -> list[Any]:
+    found: list[Any] = []
+    token = None
+    while True:
+        page = call(*args, page_token=token, **kwargs)
+        found += list(page)
+        token = page.token
+        if not token:
+            return found
+
+
+def _runs_of(trace_ids: Any) -> list[str]:
+    """The runs the traces were logged in, as their metadata names them (run ids only, never trace content)."""
+    import mlflow
+    from mlflow.tracing.constant import TraceMetadataKey
+
+    runs = set()
+    for trace_id in trace_ids:
+        trace = mlflow.get_trace(trace_id)
+        run = trace.info.request_metadata.get(TraceMetadataKey.SOURCE_RUN) if trace is not None else None
+        runs.add(run or "a run not recorded on the trace")
+    return sorted(runs)
+
+
+def _queue_pages(
+    queue_name: str,
+    queue_id: str,
+    experiment_id: str,
+    rubric_name: str,
+    args: argparse.Namespace,
+    rubrics: Any,
+    real_readers: str,
+    tracking_uri: str,
+) -> tuple[Any, int]:
+    """Write the reading pages of every trace in a book-by-book queue; returns the index's path and the page count.
+
+    The pages are built from the queue's own items, whatever this call added, in ``label_pages.page_order`` (by trace
+    id: never the sample's order, which rotates over the judge's verdicts). A queued trace no view can be built for
+    from the runs given would lose its page, so the queue is refused, before any page of it is written, naming the
+    runs to add.
+    """
+    from mlflow.genai.review_queues import list_review_queue_items
+
+    from agentic_librarian.evals import label_pages, labels
+
+    items = label_pages.page_order(item.item_id for item in _paged(list_review_queue_items, queue_id))
+    book_views = labels.build_book_views(
+        args.run_ids,
+        {rubric_name: rubrics[rubric_name]},
+        real_readers=real_readers,
+        personas_dir=args.personas_dir,
+        only={rubric_name: set(items)},
+        allow_changed_personas=args.allow_changed_personas,
+    )
+    missing = [t for t in items if (t, rubric_name) not in book_views]
+    if missing:
+        others = [run for run in _runs_of(missing) if run not in args.run_ids]
+        where = (
+            f"name the run(s) they came from too: {', '.join(others)}"
+            if others
+            else "no review view can be built for them from these runs (a real reader's case under real_readers"
+            ' = "none")'
+        )
+        raise EvalInputError(
+            f"review queue {queue_name}: {_plural(len(missing), 'queued trace')} would get no reading page; {where}."
+            " No page of this queue was written or removed. Then run: librarian-eval label <all its run ids>"
+            " --pages-only"
+        )
+    views = [book_views[(t, rubric_name)] for t in items]
+    links = {v.trace_id: label_pages.answer_link(tracking_uri, experiment_id, queue_id, v.trace_id) for v in views}
+    index = label_pages.write_pages(
+        label_pages.queue_folder(queue_name, queue_id),
+        views,
+        labels.owner_question(rubric_name),
+        queue_name=queue_name,
+        links=links,
+    )
+    return index, len(views)
+
+
+def _print_pages(index: Any, written: int) -> None:
+    print(PAGES_WHERE)
+    print(f"    Reading pages ({_plural(written, 'case')}): {index}")
+
+
+def _pages_only(args: argparse.Namespace, rubrics: Any, real_readers: str, tracking_uri: str) -> int:
+    """(Re)write the reading pages of the existing queues asked book by book; reads MLflow only, writes local files."""
+    from mlflow.genai.label_schemas import list_label_schemas
+    from mlflow.genai.review_queues import list_review_queues
+
+    from agentic_librarian.evals import labels
+    from agentic_librarian.evals.rubrics import BOOK_BY_BOOK
+    from agentic_librarian.evals.verdicts import FEEDBACK_PREFIX
+
+    experiment_id = labels._experiment_of(args.run_ids)
+    names = {str(s.schema_id): s.name for s in _paged(list_label_schemas, experiment_id)}
+    wanted = []
+    for queue in _paged(list_review_queues, experiment_id=experiment_id):
+        asked = [names.get(str(schema_id), "") for schema_id in queue.schema_ids]
+        if len(asked) != 1 or not asked[0].startswith(FEEDBACK_PREFIX):
+            continue
+        rubric_name = asked[0].removeprefix(FEEDBACK_PREFIX)
+        if rubric_name in BOOK_BY_BOOK and rubric_name in rubrics:
+            wanted.append((queue, rubric_name))
+    if not wanted:
+        print("No review queue of the runs' experiment asks a question asked book by book: no pages written.")
+        return 0
+    for queue, rubric_name in wanted:
+        print(f"  {queue.name} (judge.{rubric_name}):")
+        _print_pages(
+            *_queue_pages(
+                queue.name, str(queue.queue_id), experiment_id, rubric_name, args, rubrics, real_readers, tracking_uri
+            )
+        )
+    print("Nothing was written to MLflow: no queue, label or tag was changed.")
+    return 0
+
+
 def cmd_label(args: argparse.Namespace) -> int:
     """Queue a sample of judged traces for the owner, one review queue per rubric; or refresh the review views.
 
@@ -623,7 +791,11 @@ def cmd_label(args: argparse.Namespace) -> int:
     the queues (``labels.create_queues``: the pairs the custom view serves apart from the pairs
     whose evidence is in the tag), and print each queue's name, trace count and link. With
     ``--refresh-view``: the same views and custom view for every case trace of the runs the judge
-    pass would judge, and no queue. With ``--install-view``: only the custom view. Prints counts,
+    pass would judge, and no queue. With ``--install-view``: only the custom view. For a queue whose
+    question is asked book by book (``rubrics.BOOK_BY_BOOK``) it also writes reading pages, one per
+    case and an index, under ``label_pages.PAGES_DIR`` and prints the index's path. With
+    ``--pages-only``: only those pages, for the queues that already exist; nothing is written to
+    MLflow. Prints counts,
     queue names and links only; never a queue's members, a case id, a reason or anything of a
     review view. The owner labels in the UI; the labels' comments and the views stay in MLflow.
     """
@@ -633,6 +805,11 @@ def cmd_label(args: argparse.Namespace) -> int:
 
     tracking_uri = require_env(os.environ, TRACKING_URI_ENV)
     comparison = None if args.comparison is None else check_comparison(args.comparison)
+    if args.pages_only and (comparison is not None or args.refresh_view or args.install_view):
+        raise RefusedError(
+            "--pages-only writes the reading pages of the existing queues only; it takes no --comparison,"
+            " --refresh-view or --install-view"
+        )
     if args.refresh_view and comparison is not None:
         raise RefusedError("--refresh-view writes the review views only; it takes no --comparison")
     if args.install_view and (comparison is not None or args.refresh_view):
@@ -653,6 +830,11 @@ def cmd_label(args: argparse.Namespace) -> int:
         except MlflowException as error:
             raise _mlflow_refused(error) from None
         return 0
+    if args.pages_only:
+        try:
+            return _pages_only(args, rubrics, real_readers, tracking_uri)
+        except MlflowException as error:
+            raise _mlflow_refused(error) from None
     if args.refresh_view:
         try:
             views = labels.write_review_views(
@@ -694,10 +876,19 @@ def cmd_label(args: argparse.Namespace) -> int:
         link = queue.link or "no link (the tracking store is not an HTTP server)"
         where = "; evidence in the trace tag, not blind" if queue.tag else ""
         print(f"  {queue.name} ({queue.question}, {_plural(queue.queued, 'trace')}{where}): {link}")
-        if queue.question.removeprefix("judge.") in BOOK_BY_BOOK:
-            print(
-                "    One marked book per trace: read its view in the trace tags eval.review.<question>, .02, .03 ... in"
-                " order, and answer before opening the assessments pane, which shows the judge's verdicts."
+        rubric_name = queue.question.removeprefix("judge.")
+        if rubric_name in BOOK_BY_BOOK:
+            _print_pages(
+                *_queue_pages(
+                    queue.name,
+                    queue.queue_id,
+                    queue.experiment_id,
+                    rubric_name,
+                    args,
+                    rubrics,
+                    real_readers,
+                    tracking_uri,
+                )
             )
     if labelling.left_out:
         print(
@@ -966,6 +1157,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--rubrics-dir", type=Path, default=RUBRICS_DIR, help="the rubric files that decide which judge verdicts count"
     )
 
+    sub = add(
+        commands,
+        "usage-rows",
+        cmd_usage_rows,
+        "hold each traced model call against the usage rows of the run's kept database (--keep-database; read-only,"
+        " no model call)",
+    )
+    sub.add_argument("run_ids", nargs="+", metavar="run_id")
+
     sub = add(commands, "compare", cmd_compare, "compare a base and a candidate set of runs, case by case")
     sides = sub.add_mutually_exclusive_group(required=True)
     sides.add_argument("--comparison", help="the runs tagged eval.comparison=<name>, split by eval.role")
@@ -1028,6 +1228,12 @@ def build_parser() -> argparse.ArgumentParser:
         "--install-view",
         action="store_true",
         help="only save the custom view that shows a trace's review evidence on the runs' experiment (idempotent)",
+    )
+    sub.add_argument(
+        "--pages-only",
+        action="store_true",
+        help="only (re)write the local reading pages of the existing queues asked book by book; reads MLflow, writes"
+        " nothing to it",
     )
     sub.add_argument(
         "--allow-changed-personas",

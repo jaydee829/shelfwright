@@ -11,6 +11,9 @@ the context, so the user identity still resolves in the worker thread."""
 from __future__ import annotations
 
 import logging
+import numbers
+import operator
+from decimal import Decimal
 from uuid import UUID
 
 from agentic_librarian.core.user_context import get_required_user_id
@@ -26,6 +29,39 @@ def set_db_manager(new_manager: DatabaseManager):
     """Override the global db_manager (primarily for testing) — mcp/server.py pattern."""
     global db_manager
     db_manager = new_manager
+
+
+# The largest value a Postgres INTEGER column holds.
+_INTEGER_MAX = 2**31 - 1
+
+
+def _column_count(value: object) -> int | None:
+    """The value as a plain ``int`` for an INTEGER column, or None when it is not a count (``record_llm_call``'s rule).
+
+    Never raises, whatever the value's type does: every step, the range check included, is inside the ``try``, and
+    an int subclass (an ``IntEnum``, say) is made a plain ``int`` first, so its own comparisons are never called.
+    """
+    try:
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, str):
+            digits = value.strip()
+            if not (digits.isascii() and digits.isdigit()):
+                return None  # int() would also take "+5", "1_000" and other spellings of a number
+            number = int(digits)
+        elif isinstance(value, numbers.Integral):
+            number = int(operator.index(value))
+        elif isinstance(value, (float, Decimal, numbers.Rational)):
+            # Compared as itself, not through float, which would round a tiny fraction away.
+            whole = int(value)  # raises on nan and inf
+            if whole != value:
+                return None
+            number = whole
+        else:
+            return None  # bytes, numpy's bool and anything else are no count
+        return number if 0 <= number <= _INTEGER_MAX else None
+    except Exception:  # noqa: BLE001 - a count that cannot be read is left out, never raised
+        return None
 
 
 def record_llm_call(
@@ -45,16 +81,31 @@ def record_llm_call(
     ``input_tokens`` is every input token; the cache counts say how many of them were read from or written to the
     prompt cache, and ``web_search_requests`` how many searches the call ran. Each is set only when given; the model
     maps them with ``FetchedValue`` and no eager defaults, so a row without them (every Gemini row) is written by an
-    INSERT that names none of them, and works on the schema before migration d7e8f9a0b1c2."""
-    counts = {
-        name: int(value)
-        for name, value in (
-            ("cache_read_input_tokens", cache_read_input_tokens),
-            ("cache_creation_input_tokens", cache_creation_input_tokens),
-            ("web_search_requests", web_search_requests),
-        )
-        if value is not None
-    }
+    INSERT that names none of them, and works on the schema before migration d7e8f9a0b1c2.
+
+    A count is written, as a plain ``int``, only when it is a whole number from 0 to 2**31 - 1 (the range of its
+    INTEGER column) given as an ``int`` or other integral number (not a bool), as a string of ASCII digits (surrounding
+    spaces allowed: " 12 " is 12), or as a ``float``, ``Decimal`` or ``Fraction`` exactly equal to a whole number
+    (7.0), compared as itself. Anything else (a fraction such as 2.9, "5.0" or Decimal("5.0000000000000000001"), a
+    negative, nan, inf, 2**31 or more, a bool or numpy's bool, bytes, any other type) is logged by name, never its
+    value, and left out (NULL: not reported, which the eval prices at the dearest input rate); the row is still written
+    with the rest, so a value Postgres would refuse never costs the whole row."""
+    counts: dict[str, int] = {}
+    for name, value in (
+        ("cache_read_input_tokens", cache_read_input_tokens),
+        ("cache_creation_input_tokens", cache_creation_input_tokens),
+        ("web_search_requests", web_search_requests),
+    ):
+        if value is None:
+            continue
+        count = _column_count(value)
+        if count is None:
+            # The name only: the value came from a provider's response.
+            logger.warning(
+                "usage metering: %s is not a whole number from 0 to 2**31 - 1; the row is written without it", name
+            )
+        else:
+            counts[name] = count
     try:
         user_id = get_required_user_id()
         with db_manager.get_session() as session:

@@ -12,6 +12,20 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-30 - The books_fit_idea labelling route could not be read, and six of twelve queued views were cut at 4,096 (For #418)
+- **Issue**: Walked in a browser before any label: MLflow 3.18.1's review pane shows no ★, no "Found for" and no
+  description; the `eval.review.books_fit_idea` tags are only behind "View full trace" in a non-scrolling card beside
+  the judge's verdict; and 6 of the 12 queued traces had a step part served at exactly 4,096 characters, cut mid-word
+  (in one, inside the ★ book's own block).
+- **Root Cause**: `review.conversation_tag_limit` read the `trace_tags.value` column (`String(8000)`), but MLflow serves
+  every trace through `TraceInfo.to_proto`, which cuts tag values to `MAX_CHARS_IN_TRACE_INFO_TAGS_VALUE = 4096`. The
+  tags were stored whole. The unit test asserted the limit equalled the column; the sqlite store in tests never serves
+  a trace through `to_proto`. The judge was not affected: its input comes from the records, never from tags.
+- **Solution**: the limit is the served 4,096; a long part is split into more tags, never cut; `label` writes local
+  reading pages per case (`label_pages`) built from the judge's input, and `label --pages-only` rewrites them.
+- **Prevention**: a limit of a store is checked by a round trip through the path the reader uses (here
+  `TraceInfo.to_proto`), not by the column. A labelling route is walked in the browser before it is handed over.
+
 ### 2026-12-30 - The Librarian invented a format when a reader started a book without naming one (GH #429)
 - **Issue**: "I'll start with the first one" about a book just suggested, no format named: the Librarian called
   `update_reading_status` (reading) with `format="ebook"` in 6 of 6 repeats of the comparison `critic-1` (#347), on
@@ -218,6 +232,27 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
      listed war twice (`refusals_missing`, `_settle`): mended too.
   Residuals: a "non-" entry kept or rewritten shows the lower-cased, rewritten words ("sciencefiction"); a carried held
   name is put in doubt only as a plain one is (never by the same search's other wishes).
+- **Follow-up for #409 (2026-12-30), the two gaps the review of PR #408 found:**
+  1. *"No romance or war" brought a taken-back war back:* real, in both lists. It refuses {romance, war}, never equal
+     to what was taken back ({war}), so it stayed whole. `_settle` now lets go thing by thing
+     (`_without_things_taken_back`, which splits as `read_request` refuses, in lower case: `phrases.refused_things`):
+     "no romance" stays, kept things are joined with "or" so the entry stays a plain refusal of each, and an entry
+     whose every thing was taken back goes, as before. A comma list whose every part is a plain refusal ("no war, no
+     romance") is let go part by part. Shipped in PR #440.
+  2. *A refusal carried from the wishes was never questioned:* real, NOT mended. A mend that ran those refusals
+     through the doubt check was built and taken out of PR #440 after its independent review: `wishes_naming` fires on
+     ordinary words ("post-war" names war, "romantic suspense" names romance), and the Librarian's silence in the
+     second call then let go a refusal the reader gave in that very message ("No war novels, but something set in
+     post-war Britain": war books offered in search 2). Back to GH #409 for a design decision; guard tests pin main's
+     behaviour (`test_a_refusal_among_the_wishes_holds_beside_a_wish_that_names_its_word`, `..._for_a_kind_that_shares_its_word`).
+  Residuals (all as on main): an entry among the wishes that refuses and goes on after "and" or "but", or after a comma
+  with a part that is no plain refusal ("no war and romance", "no war, set in space"), is read by `read_request` as
+  refusing its first thing, which `_settle` never lets go; an invented compound refusal survives #436's filter through
+  the word that is then let go, and its other half is applied (main applied all of it); `to_avoid` can show a
+  near-duplicate ("romance or horror" beside "romance"); the odd spacing of a rewritten wish is not touched; the
+  Oxford-comma forms ("no horror, no war, and no romance", "..., or no romance") are not let go; a rewritten plain
+  refusal is shown lower-cased ("no Stephen King or war" -> "no stephen king"), while a part that keeps all its things
+  keeps its case.
 - **Prevention**: when a count of good matches is 0 for every idea, read `asked_for` before anything else.
 - **Not changed**: alternatives that the Analyst writes as separate wishes ("engaging thriller", "hard science
   fiction", "captivating biography" in `ideas-look-1`, step 2) are still each required, and also left no good

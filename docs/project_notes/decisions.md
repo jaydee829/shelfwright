@@ -11101,9 +11101,20 @@ turn-id column (for #192's daily cap).
   longer prompts may make it 60 to 90.
 - **The owner labels one book a case**: the view marks one book with ★ (a hash of the trace id over the books asked
   about, `rubrics.starred_book`), the question asks about it alone, and `agreement` compares the answer with that
-  book's verdict. The view is several trace tags in reading order (head, one per step, one per description), so each
-  holds under MLflow's 8,000 characters; `label` queues no trace whose view would still be cut. This question's views
-  are always written as tags, never served from the evidence span.
+  book's verdict. The view is several trace tags in reading order (head, one per step, one per description). This
+  question's views are always written as tags, never served from the evidence span.
+  *Corrected 2026-12-30 (For #418, walked in a browser):* the tags were not readable as the owner's route. MLflow 3.18.1
+  stores 8,000 characters of a tag but serves 4,096 (`MAX_CHARS_IN_TRACE_INFO_TAGS_VALUE`, applied in
+  `TraceInfo.to_proto` to every trace the server returns), so six of the twelve queued views had a step part cut when
+  read (stored whole); and the tags sit behind "View full trace" in a non-scrolling card beside the judge's verdict. The
+  judge was not affected: its input is built in memory from the stored records (`judging._stored_record`,
+  `prepare_judge_call`), never from tags. Now a part longer than 4,095 characters is split into more tags (never cut,
+  never refused), `review.conversation_tag_limit` is the served 4,096 (which also shortens the cut of `eval.conversation`
+  and of the other questions' single-tag views to what MLflow serves), and `label` writes local reading pages per case
+  under `~/.shelfwright-eval/label-pages/<queue name>-<queue id>/`, in trace-id order (never the sample's order, which
+  rotates over the verdicts), built from the judge's input, with a link to each trace's item in the
+  review queue; `label --pages-only` rewrites them for queues already made, writing nothing to MLflow. The owner reads the
+  page and answers in the review pane.
 - **`pick_count`**: held exactly when the reader's message names the number beside a word for books ("five books",
   "three or four" allows 3 or 4, "top 5"; not in round or square brackets, not "book 3", not a year; a range with no
   word for books only when the message ends or punctuation follows it, so "two or three?" counts and "one or two

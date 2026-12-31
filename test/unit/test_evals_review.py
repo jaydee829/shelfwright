@@ -192,7 +192,32 @@ def test_the_limits_are_the_ones_the_installed_mlflow_enforces() -> None:
     assert review.response_preview_limit() <= TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS
     assert review.request_preview_limit() == SqlTraceInfo.request_preview.type.length
     assert review.request_preview_limit() <= TRACE_REQUEST_RESPONSE_PREVIEW_MAX_LENGTH_OSS
-    assert review.conversation_tag_limit() == SqlTraceTag.value.type.length
+    # The column stores more than MLflow serves back: the served limit is the one that counts (GH #418).
+    assert review.conversation_tag_limit() < SqlTraceTag.value.type.length
+
+
+def test_a_tag_value_at_the_limit_comes_back_whole_from_the_server_and_one_longer_does_not() -> None:
+    """The cut GH #418 found: every trace the REST server serves passes ``TraceInfo.to_proto``, which cuts its tags.
+
+    The earlier test compared the limit with the column only, and the sqlite store the other tests use never serves a
+    trace through ``to_proto``, so nothing saw the 4,096-character cut.
+    """
+    from mlflow.entities import TraceInfo, TraceLocation, TraceState
+
+    limit = review.conversation_tag_limit()
+    whole, longer = "x" * limit, "y" * (limit + 1)
+    info = TraceInfo(
+        trace_id="tr-1",
+        trace_location=TraceLocation.from_experiment_id("0"),
+        request_time=0,
+        state=TraceState.OK,
+        tags={"whole": whole, "longer": longer},
+    )
+
+    served = TraceInfo.from_proto(info.to_proto()).tags
+
+    assert served["whole"] == whole
+    assert len(served["longer"]) == limit
 
 
 def test_steps_that_did_not_run_are_counted_not_invented() -> None:
