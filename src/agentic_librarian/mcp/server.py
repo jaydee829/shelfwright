@@ -1475,8 +1475,8 @@ def add_book_to_history(
     a READ EVENT. History is a log of read events: a re-read (different completion date)
     inserts a new row; the same work+date is a duplicate and is not double-logged.
     date_completed defaults to today (the Phase-4 UI will auto-fill it visibly).
-    format is one of ebook, audiobook, paperback, hardcover (with none, the read is logged
-    without a format); any other value is refused and nothing is written."""
+    format is one of ebook, audiobook, paperback, hardcover (with none, the read takes the
+    format on the reader's To Read entry, else none); any other value is refused and nothing is written."""
     if not _valid_name(title):
         return "Error: title must be a non-empty string of at most 500 characters."
     if not _valid_name(author):
