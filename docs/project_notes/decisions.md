@@ -11344,6 +11344,10 @@ the reader took back. That changes the tool's declaration and the Librarian's in
 
 ### ADR-144: A web chat turn's route comes from an allow-list that is empty by default; an allow-listed account runs on Claude with models its route carries, and every fault is Gemini (GH #190 slice 7, S1, 2026-12-31)
 
+**Amended by ADR-148 (31 Dec 2026):** an allow-listed account whose route cannot be used (no key, settings, failed
+warm-up, or a routing fault after the list check) is no longer answered on Gemini: the turn stops and asks. A fault
+before the list is read, and every account not on it, stay Gemini.
+
 Numbering: ADR-142 and ADR-143 are held by open branches `fix/429-format-neighbours` and `fix/409-refusal-also-wished`.
 
 **Context:**
@@ -11444,6 +11448,10 @@ skips its bad entries (a typo could change who is admitted); routing inside `pla
 
 ### ADR-145: On the web's Claude route a failure before any tool falls back to Gemini and says so; any other failure stops with its kind; 30 model calls and 240 seconds a turn (GH #190 slice 7, S2, 2026-12-31)
 
+**Superseded in part by ADR-148 (31 Dec 2026):** the fallback, the `notice` event and `FALLBACK_KINDS` are gone; a
+failure before any tool stops and offers the standard model. The typed kinds, `unavailable`, the ceilings and the
+eval's backend below stand.
+
 Numbering: ADR-143 is held by `fix/409-refusal-also-wished`, ADR-144 by slice 1 (PR #448), on which this branch is stacked.
 
 **Context:**
@@ -11535,6 +11543,9 @@ fake) keeps today's frame, so the rule is the route's and not an accident of wha
 
 ### ADR-146: A stored reply says who answered it, in four nullable columns, only when it was not a plain Gemini turn; one shape, `answered_by`, stored, streamed and returned (GH #190 slice 7, S4, 2026-12-31)
 
+**Amended by ADR-148 (31 Dec 2026):** the Gemini-answered rows are now only turns the reader chose the standard model
+for (`fallback_reason` = the stopped turn's kind, or `unknown`); no fallback or "not set up" row is written any more.
+
 Numbering: ADR-143 is held by `fix/409-refusal-also-wished`; ADR-144 and ADR-145 by slices 1 and 2 (PRs #448, #455), on
 which this branch is stacked.
 
@@ -11597,3 +11608,98 @@ disagree); a read of who answered on every load with the list empty (one more st
 - `model` for a Gemini answer is the Librarian's configured model (`services.model_for`), not the response's own
   model version; for Claude it is the route's.
 - The `db_integration` test has never run on the build host; CI is its first run.
+
+### ADR-148: In the web chat a failure before any tool stops the turn and asks; no model but the route's answers unless the reader presses "Answer with the standard model" (GH #190, 2026-12-31)
+
+Numbering: ADR-147 is held by open PR #459.
+
+**Context:**
+- Claude in the web chat merged switched off in five slices (PRs #448, #455, #456, #457, #458): an allow-listed
+  account's turn that failed at Claude before any tool was answered on Gemini inside the same request, with a
+  `notice` event and a label under the reply (ADR-145, ADR-146); an allow-listed account whose route was not set up
+  was answered on Gemini with a warning in the logs (ADR-144).
+- The owner, 31 Dec: *"it's sort of a quiet fail until the response is received and the provider shows. [...] if the
+  first Librarian turn is refused, we need to come back to the user and let them know rather than silently
+  redirecting them."* His decision, verbatim: *"190 web: a failed first call stops and asks including your advice to
+  stop mid-turn."* This replaces decision 1 (a) of the design of 16 Dec for the web chat.
+
+**Decision:**
+- **No second model inside one request.** `chat.turn.run_turn` no longer falls back: a failure is raised as it came.
+  Removed: `TurnPlan.fallback`, `RouteChoice.fallback`, `FALLBACK_KINDS`, `_OnceLibrarian`, `_may_fall_back`, the
+  `NOTICE` event and its SSE frame, the search state's switch of provider, `TurnResult.fallback_reason`, and the
+  activity trail's notice line in the frontend.
+- **The offer.** On a turn of an allow-listed account (`turn.typed_failures`: a route other than Gemini's, or a route
+  that was not available), the `error` event carries `kind` as before and, for a `ChatBackendError` with `tools_ran`
+  false and a kind in `turn.OFFER_KINDS`, `"offer": "standard_model"`. Nothing is stored for the stopped turn (no
+  reader message, no reply), as on any failed turn.
+- **Routing that cannot use Claude stops too.** For a listed account with no key, a refused preset or setting, a failed
+  warm-up, or a routing fault after the account was found on the list (`routing_failed`, new), `web_route` returns
+  `unavailable` and `run_turn` raises `ChatBackendError("unavailable")` before anything is opened; the stream offers
+  the standard model. A fault before the list is read, or for an account not on it, is still Gemini: a routing fault
+  never costs an ordinary reader the turn.
+- **"Answer with the standard model"** is a new request: the same message with `standard_model: true` and
+  `standard_model_reason: <kind>`. `web_route(..., standard=True)` returns `STANDARD_CHOICE` (Gemini's route) for a
+  listed account right after the list check, reading nothing of Claude; for any other account it changes nothing.
+  Only a real `True` counts; a non-boolean body value is a 422 before anything is planned. The field can only move a
+  turn to Gemini: no field selects Claude, a preset or a key, and unknown body fields are not read. The reply is
+  stored with ADR-146's four columns: `gemini`, Gemini's Librarian model, `app`, and `fallback_reason` = the kind when
+  it is in `OFFER_KINDS`, else the fixed word `unknown` (`turn.chosen_reason`): never the client's text.
+- **The daily limit** counts stored reader messages (`budgets.chat_turns_today`), and a failed turn stores none, on
+  Gemini as on Claude (unchanged). Before: a key failure before any tool cost one turn (the Gemini answer); a busy or
+  failing provider cost none and the resend one. Now: a stopped turn costs none; "Try again" or "Answer with the
+  standard model" costs one, if it answers. Each request still passes the limit check before its stream.
+- **The 300 s question of ADR-145's review is gone:** one request now runs at most one route's turn, so a late Claude
+  failure can no longer be followed by a whole Gemini turn in the same request. Checked: `run_turn` opens one backend;
+  the endpoint plans one turn; the chosen standard turn is a request of its own.
+- **One log line,** `chat_route` (`core/search_log.py`, stdout JSON, INFO when answered, WARNING otherwise), for every
+  turn of an allow-listed account, written by `chat.stream.sse_turn` when the turn ends: `provider` (`anthropic`,
+  `gemini`, or `none` when stopped at routing), `why` (`allow_listed`, `chosen_standard`, `unavailable:<reason>`),
+  `outcome` (`answered`, `stopped`, `left`), and for a stopped turn `kind` (`untyped` for an error without one) and
+  `offered`. Nothing about the account, the reader or the message. An ordinary turn writes nothing new. The switch-on
+  runbook's check reads it (`jsonPayload.message="chat_route"`); its plain-text warnings stay.
+- **The eval** is untouched: its plan never carries `unavailable` or `chosen_standard`, `run_turn` raises, and the
+  offer is the web stream's alone.
+
+**The kinds** (Claude route of an allow-listed account; "offer" = the two buttons):
+
+| Kind | Before any tool | After a tool |
+|---|---|---|
+| `key_invalid`, `key_no_permission`, `no_credit`, `spend_limit` | stops, offer | stops, no offer |
+| `rate_limited` (after the client's one retry) | stops, offer | stops, no offer |
+| `provider_busy`, `provider_error` | stops, offer (newly offered: nothing was written, Gemini shares neither key nor provider) | stops, no offer |
+| `unavailable` (the route could not start, or routing could not use it) | stops, offer | not reachable |
+| `call_ceiling` (the 240 s deadline; the 30-call ceiling needs tools) | stops, offer (Claude did not answer in time; nothing written) | stops, no offer |
+| `refused` (Claude's own refusal) | stops, no offer (offering another model would route around the refusal) | stops, no offer |
+| an error without a kind on the Claude route | today's sentence, no offer | same |
+| any failure of a chosen standard turn (Gemini's route) | today's frame byte for byte, no offer | same |
+
+**Pinned by** `test/unit/test_api_chat_claude_fallback.py` (through the endpoint: frames, the backends opened, what
+is stored, usage rows, the `chat_route` line): each kind before and after a tool; `unavailable` from the client and
+from `open`; the chosen standard turn for every offered kind (Gemini opened alone, Claude never asked, one reader
+message and one reply, `answered_by` with the kind); junk reasons stored as `unknown`; extra fields and a non-boolean
+`standard_model`; the field from accounts not on a valid list byte for byte (frames, routes, stored rows with
+`answered_by` absent, usage rows, logs, stdout); routing unavailable for each reason and the chosen turn after it; a
+routing fault for an ordinary account; the eval's opener; the ceilings; the reader leaving; the key and the reader's
+words in no log, stdout line, error, span, row or frame on seven failing paths. `test_chat_routing.py`: the standard
+choice reads only the list; only `True` counts; a fault after the list check is `routing_failed`. Frontend
+(`ChatView.test.tsx`, `ChatView.answeredBy.test.tsx`, `client.test.ts`): the block, its two buttons, the request body,
+the double-press guard (mutation-checked), focus, a second failure, a new message instead, New chat.
+
+**Rejected:** the silent fallback with a notice (the owner's "quiet fail"); carrying a half-done turn over to the other
+model after a tool ran (the owner agreed to keep the stop; to be reconsidered only if such failures prove common);
+offering the standard model after Claude's own refusal; a "Try again" button after a tool ran (unchanged by decision);
+naming the button's reason with free text from the client.
+
+**Residuals:**
+- A stopped turn may leave an empty conversation row when it was the first message of a new conversation (as any
+  failed turn does today); the retry continues that conversation.
+- On a stop after Claude's deadline or a cancellation, ADR-145's residual stands: tool threads may run on and write
+  pitch rows with the stopped turn's id; before any tool there are none.
+- "Try again" after a routing stop (`no_key`, `settings`, `warm_failed`) will stop again until a redeploy; the
+  standard-model button is the way on.
+- The sentences say "the Claude key", which is the app's today and may be the reader's with #192; the error event does
+  not say whose key failed, so a "your key" wording would need the key source on the event.
+- The column keeps its name `fallback_reason` (no migration); it now means "the kind the reader chose the standard model
+  after". Rows written under ADR-145/146 with routing words (`no_key`, `settings`, `warm_failed`) cannot exist in
+  production (the list was empty), and the label reads any reason the same way.
+- The `chat_route` line is written when the stream ends; a process killed mid-turn writes none.

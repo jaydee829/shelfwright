@@ -4,20 +4,25 @@ The allow-list, `CLAUDE_WEB_ALLOWED_USERS`, holds Shelfwright account ids (`user
 or sign-in ids. In production it comes from Secret Manager (the repo and its Actions logs are public). It is empty by
 default, and empty, every turn is Gemini's exactly as before.
 
-`web_route` fails closed to Gemini, in this order:
+`web_route` decides, in this order:
 
 1. the list unset or blank: Gemini, nothing logged (every reader, today);
 2. any entry that is not exactly an account id in its canonical form (36 characters, hex and hyphens; upper case is
    read as lower): the whole list is ignored, so a typo can switch Claude off but never widen who gets it;
-3. the reader not on the list: Gemini, and nothing about Claude is read (not the key, not the models);
-4. on the list, but no key in `CLAUDE_CHAT_API_KEY`, a setting the route would refuse (`CLAUDE_WEB_PRESET` naming no
-   preset among them), or a warm-up that failed at start-up and again on the first allow-listed turn:
-   Gemini, with the reason named on the choice (`unavailable`), so the owner can be told;
-5. otherwise Claude on the app's key, with its models on the route, and Gemini named as the fallback.
+3. the reader not on the list: Gemini, and nothing about Claude is read (not the key, not the models); a request for
+   the standard model changes nothing here;
+4. on the list and asking for the standard model for this turn (the reader pressed the button after a stopped turn):
+   Gemini, and nothing about Claude is read;
+5. on the list, but no key in `CLAUDE_CHAT_API_KEY`, a setting the route would refuse (`CLAUDE_WEB_PRESET` naming no
+   preset among them), or a warm-up that failed at start-up and again on the first allow-listed turn: the reason is
+   named on the choice (`unavailable`) and the turn stops and asks the reader (ADR-148), never answered elsewhere;
+6. otherwise Claude on the app's key, with its models on the route.
 
-Anything raised on the way is Gemini too. Logs name a reason and a count, never the list, an entry, the reader's id, a
-setting's value or the key; only the key's presence is read here. Standard library and `core.claude_models` only: with
-the list empty nothing of the Claude route is loaded (a fresh-process test measures it).
+Anything raised before the reader is known to be on the list is Gemini: a routing fault must never cost an ordinary
+reader the turn. Raised after it, the choice is `unavailable` (`routing_failed`). Logs name a reason and a count, never
+the list, an entry, the reader's id, a setting's value or the key; only the key's presence is read here. Standard
+library and `core.claude_models` only: with the list empty nothing of the Claude route is loaded (a fresh-process test
+measures it).
 """
 
 from __future__ import annotations
@@ -51,25 +56,32 @@ _ACCOUNT_ID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a
 # lazy import of the SDK would block the loop on a cold instance's first Claude turn).
 _WARM_MODULES = ("anthropic", "google.adk.models.anthropic_llm", "agentic_librarian.agents.claude_chat")
 
-Unavailable = Literal["no_key", "settings", "warm_failed"]
+Unavailable = Literal["no_key", "settings", "warm_failed", "routing_failed"]
 
 
 @dataclass(frozen=True)
 class RouteChoice:
-    """The route of one web turn, what it may fall back to, and why an allow-listed account got Gemini.
+    """The route of one web turn, and for an allow-listed account why it is not Claude's.
 
     Attributes:
         route: The route the turn runs on.
-        fallback: The route a turn that fails as it starts may be answered on; None when there is none.
-        unavailable: For an allow-listed account answered on Gemini, why Claude was not used; None otherwise.
+        unavailable: For an allow-listed account whose Claude route cannot be used, why; the turn stops and asks.
+            None otherwise.
+        standard: True when an allow-listed reader asked for the standard model for this turn.
     """
 
     route: Route
-    fallback: Route | None = None
     unavailable: Unavailable | None = None
+    standard: bool = False
+
+    @property
+    def listed(self) -> bool:
+        """Whether the account was found on the allow-list (every choice but `GEMINI_CHOICE`)."""
+        return self.route != GEMINI_APP_ROUTE or self.unavailable is not None or self.standard
 
 
 GEMINI_CHOICE = RouteChoice(route=GEMINI_APP_ROUTE)
+STANDARD_CHOICE = RouteChoice(route=GEMINI_APP_ROUTE, standard=True)
 
 
 class _Warm:
@@ -84,7 +96,8 @@ def _warm_again() -> bool:
     """After a failed start-up warm-up, load the route once more, on the first allow-listed turn; True once loaded.
 
     Called from `web_route`, which runs in the chat endpoint's worker thread (a sync endpoint), off the event loop. Only
-    one try for the instance: a second failure leaves allow-listed accounts on Gemini until the instance is replaced.
+    one try for the instance: a second failure stops every allow-listed turn (`warm_failed`) until the instance is
+    replaced.
     The try is made holding the lock, so a listed turn that arrives meanwhile waits for its result and takes the same
     answer. What bounds that wait is the import itself: three modules read from the image's disk, no network, the same
     work start-up does; listed turns are the allow-list's accounts alone, and the endpoint's worker threads (32) are not
@@ -98,7 +111,7 @@ def _warm_again() -> bool:
         _Warm.retried = True
         try:
             _import_route()
-        except Exception as error:  # noqa: BLE001 - the turn runs on Gemini
+        except Exception as error:  # noqa: BLE001 - the turn stops and asks (`warm_failed`)
             logger.warning("could not load the Claude route on a second try (%s)", type(error).__name__)
             return False
         _Warm.failed = False
@@ -127,48 +140,57 @@ def _blank(value: object) -> bool:
     return not isinstance(value, str) or not value.strip()
 
 
-def web_route(user_id: UUID, settings: Mapping[str, str] | None = None) -> RouteChoice:
+def web_route(user_id: UUID, settings: Mapping[str, str] | None = None, *, standard: bool = False) -> RouteChoice:
     """The route of one web chat turn (the module says how it is chosen).
 
     Args:
         user_id: The reader's account id, from the verified sign-in (`AuthenticatedUser.id`).
         settings: The environment to read; None is the process's.
+        standard: The request asks for the standard model for this turn. It only ever moves an allow-listed account
+            to Gemini's route; for anyone else it changes nothing.
 
     Returns:
         The choice. Never raises.
     """
     env = os.environ if settings is None else settings
+    listed = False
     try:
         raw = env.get(ALLOW_SETTING)
         if _blank(raw):
             return GEMINI_CHOICE
         if not isinstance(user_id, UUID) or user_id not in _allowed(raw.strip()):
             return GEMINI_CHOICE
+        listed = True
+        if standard is True:
+            return STANDARD_CHOICE
         if _blank(env.get(KEY_SETTING)):
-            logger.warning("chat turn of an allow-listed account on Gemini: %s is not set", KEY_SETTING)
+            logger.warning("chat turn of an allow-listed account stopped: %s is not set", KEY_SETTING)
             return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="no_key")
         try:
             models = claude_models.web_models(env)
         except ValueError:
             logger.warning(
-                "chat turn of an allow-listed account on Gemini: %s names no preset", claude_models.PRESET_SETTING
+                "chat turn of an allow-listed account stopped: %s names no preset", claude_models.PRESET_SETTING
             )
             return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="settings")
         problems = claude_models.route_setting_problems(env, models)
         if problems:
             logger.warning(
-                "chat turn of an allow-listed account on Gemini: the Claude route refuses %s", ", ".join(problems)
+                "chat turn of an allow-listed account stopped: the Claude route refuses %s", ", ".join(problems)
             )
             return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="settings")
         if _Warm.failed and not _warm_again():
-            logger.warning("chat turn of an allow-listed account on Gemini: the Claude route failed to load")
+            logger.warning("chat turn of an allow-listed account stopped: the Claude route failed to load")
             return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="warm_failed")
         logger.info("chat turn on claude (allow-listed)")
         route = Route(
             provider=CLAUDE, key_source="app", models=tuple((role, models[role]) for role in claude_models.ROLES)
         )
-        return RouteChoice(route=route, fallback=GEMINI_APP_ROUTE)
-    except Exception as error:  # noqa: BLE001 - a routing fault must never cost a reader the turn
+        return RouteChoice(route=route)
+    except Exception as error:  # noqa: BLE001 - a routing fault must never cost an ordinary reader the turn
+        if listed:
+            logger.warning("chat routing failed (%s); the allow-listed account's turn stops", type(error).__name__)
+            return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="routing_failed")
         logger.warning("chat routing failed (%s); the turn runs on Gemini", type(error).__name__)
         return GEMINI_CHOICE
 
@@ -214,8 +236,8 @@ def _import_route() -> None:
 async def warm_claude(settings: Mapping[str, str] | None = None) -> None:
     """At start-up: load the Claude route's modules in a worker thread when the list is in use; nothing otherwise.
 
-    A failure is logged by its class alone and turns every allow-listed account's turns to Gemini (`warm_failed`);
-    start-up never fails because of it.
+    A failure is logged by its class alone; every allow-listed account's turn then stops and asks (`warm_failed`) unless
+    the second try on its first turn loads the route. Start-up never fails because of it.
     """
     if not claude_in_use(settings):
         return
@@ -224,5 +246,6 @@ async def warm_claude(settings: Mapping[str, str] | None = None) -> None:
     except Exception as error:  # noqa: BLE001 - never block or fail start-up on this
         _Warm.failed = True
         logger.warning(
-            "could not load the Claude route at start-up (%s); allow-listed turns run on Gemini", type(error).__name__
+            "could not load the Claude route at start-up (%s); allow-listed turns will stop and ask",
+            type(error).__name__,
         )

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from datetime import date
 from uuid import UUID, uuid4
 
@@ -26,16 +26,26 @@ from agentic_librarian.ideas.turn_state import TurnState
 
 logger = logging.getLogger(__name__)
 
-# The failures, as the turn starts, that a turn with a fallback route is answered on that route for (GH #190 slice 7,
-# S2): the key itself failed (the owner's decision 1 of 2026-12-16 and appendix J), a rate limit the client's one retry
-# did not clear (appendix C), or the route could not start and sent nothing. A busy or failing provider is not among
-# them (appendix C: stop with a message).
-FALLBACK_KINDS = frozenset(
-    {"key_invalid", "key_no_permission", "no_credit", "spend_limit", "rate_limited", "unavailable"}
+# The failures before any tool after which the web chat offers the reader the standard model (GH #190, ADR-148): the
+# turn stops and asks; no other model answers until the reader presses the button. Nothing was written yet, and
+# Gemini does not share the Claude route's key, quota or provider, so it can answer each of them. A refusal by
+# Claude's own model is left out: offering it elsewhere would route around the refusal.
+OFFER_KINDS = frozenset(
+    {
+        "key_invalid",
+        "key_no_permission",
+        "no_credit",
+        "spend_limit",
+        "rate_limited",
+        "provider_busy",
+        "provider_error",
+        "unavailable",
+        "call_ceiling",
+    }
 )
-# What the notice event says: only that the standard model is answering this turn.
-NOTICE = "notice"
-NOTICE_STANDARD_MODEL = "standard_model"
+# What a stored reply of a chosen standard turn says for a reason the client sent that is not one of `OFFER_KINDS`:
+# the stored column never holds the client's own text.
+UNKNOWN_REASON = "unknown"
 
 
 @dataclass(frozen=True)
@@ -51,10 +61,12 @@ class TurnPlan:
     route: Route = GEMINI_APP_ROUTE
     offered: tuple[dict, ...] = ()
     today: date = field(default_factory=get_today)
-    # GH #190 slice 7: what a web turn may fall back to, and why an allow-listed account got the default route
-    # (`chat.routing.RouteChoice`). Both None for every other turn, and for every eval turn.
-    fallback: Route | None = None
+    # GH #190 (ADR-148), web turns of an allow-listed account only; None for every other turn and every eval turn.
+    # `unavailable`: why its Claude route could not be used (`chat.routing.Unavailable`); the turn stops before anything
+    # is opened. `chosen_standard`: the reader pressed "Answer with the standard model" after a turn stopped with this
+    # kind (`chosen_reason`); the turn runs on Gemini's route.
     unavailable: str | None = None
+    chosen_standard: str | None = None
 
 
 @dataclass(frozen=True)
@@ -70,8 +82,6 @@ class TurnResult:
     conversation_id: UUID
     turn_id: UUID
     brief: Brief | None = None
-    # GH #190 slice 7: the kind of the failure the reply fell back for, when it was answered on the plan's fallback.
-    fallback_reason: str | None = None
     # GH #190 slice 7 (S4): who answered, when it was not a plain Gemini turn; stored with the reply and streamed.
     answered_by: transcript.AnsweredBy | None = None
 
@@ -96,8 +106,8 @@ def plan_turn(
     continue_conversation: UUID | None = None,
     today: date | None = None,
     route: Route = GEMINI_APP_ROUTE,
-    fallback: Route | None = None,
     unavailable: str | None = None,
+    chosen_standard: str | None = None,
 ) -> TurnPlan:
     """Pick the conversation this turn goes into and build this turn's app note.
 
@@ -114,8 +124,8 @@ def plan_turn(
             None. The agents are told it, and the history tools take it for today.
         route: The route the turn runs on. The web endpoint passes what its routing chose
             (`chat.routing.web_route`); everyone else, the eval included, gets the default.
-        fallback: The route a turn that fails as it starts may be answered on, or None.
-        unavailable: Why an allow-listed account got the default route, or None.
+        unavailable: Why an allow-listed account's Claude route could not be used, or None. Set, the turn stops.
+        chosen_standard: The kind an allow-listed reader chose the standard model after (`chosen_reason`), or None.
 
     Returns:
         The plan for one turn, with a fresh turn id.
@@ -136,58 +146,59 @@ def plan_turn(
         route=route,
         offered=offered,
         today=today,
-        fallback=fallback,
         unavailable=unavailable,
+        chosen_standard=chosen_standard,
     )
 
 
-def _may_fall_back(plan: TurnPlan, error: ChatBackendError) -> bool:
-    """Whether the failed open or send may be answered on the plan's fallback route: only before any tool ran (the line
-    the design draws: a tool may already have written), only for `FALLBACK_KINDS`, and only when the plan has one."""
-    return plan.fallback is not None and not error.tools_ran and error.kind in FALLBACK_KINDS
+def chosen_reason(raw: object) -> str:
+    """The reason a chosen standard turn is stored with: the kind the client sent when it is one of `OFFER_KINDS`, else
+    `UNKNOWN_REASON`. Only an offered kind can lead to the button; anything else is not a reason the server gave."""
+    return raw if isinstance(raw, str) and raw in OFFER_KINDS else UNKNOWN_REASON
 
 
-class _OnceLibrarian:
-    """Passes events through and drops a repeated agent event: after a fallback the second backend names the Librarian
-    again, which the reader's screen has already been told."""
-
-    def __init__(self, on_event: Callable[[str, str], None]) -> None:
-        self._on_event = on_event
-        self._agents: set[str] = set()
-
-    def __call__(self, kind: str, detail: str) -> None:
-        if kind == "agent":
-            if detail in self._agents:
-                return
-            self._agents.add(detail)
-        self._on_event(kind, detail)
+def offers_standard_model(error: BaseException) -> bool:
+    """Whether the web chat offers the standard model after this failure: a typed failure before any tool ran, of a
+    kind in `OFFER_KINDS`. The caller decides whether the turn's route may offer at all (`typed_failures`)."""
+    return isinstance(error, ChatBackendError) and not error.tools_ran and error.kind in OFFER_KINDS
 
 
-def answered_by(plan: TurnPlan, fallback_reason: str | None) -> transcript.AnsweredBy | None:
-    """Who answered the turn, when it was not a plain Gemini turn (GH #190 slice 7, S4; ADR-146); None when it was.
+def typed_failures(plan: TurnPlan) -> bool:
+    """Whether a failure of this turn tells the client its kind: a turn that did not start on Gemini's route, or whose
+    Claude route was not available. A Gemini turn's failure is what it has always been."""
+    return plan.route != GEMINI_APP_ROUTE or plan.unavailable is not None
+
+
+def route_why(plan: TurnPlan) -> str | None:
+    """Why the turn has its route, for the `chat_route` line; None for a turn that writes none (a plain Gemini turn)."""
+    if plan.unavailable is not None:
+        return f"unavailable:{plan.unavailable}"
+    if plan.chosen_standard is not None:
+        return "chosen_standard"
+    if plan.route != GEMINI_APP_ROUTE:
+        return "allow_listed"
+    return None
+
+
+def answered_by(plan: TurnPlan) -> transcript.AnsweredBy | None:
+    """Who answered the turn, when it was not a plain Gemini turn (GH #190; ADR-146, ADR-148); None when it was.
 
     Args:
         plan: The turn's plan.
-        fallback_reason: The kind the turn fell back to its fallback route for, or None.
 
     Returns:
-        On a fallback: the fallback route's vendor and Librarian model, and the kind. On a non-Gemini route: its vendor,
-        its Librarian's model (`routing.librarian_model_of`) and whose key paid. For an allow-listed account answered on
-        Gemini because its route was not set up: Gemini, and the reason. Otherwise None.
+        For a turn the reader chose the standard model for: Gemini, its Librarian model, whose key paid, and the kind
+        that led to it. On a non-Gemini route: its vendor, its Librarian's model (`routing.librarian_model_of`) and whose
+        key paid. Otherwise None.
     """
-    if fallback_reason is not None and plan.fallback is not None:
-        route = plan.fallback
+    if plan.chosen_standard is not None:
         return transcript.AnsweredBy(
-            routing.vendor_of(route.provider), routing.librarian_model_of(route), route.key_source, fallback_reason
+            "gemini", routing.librarian_model_of(GEMINI_APP_ROUTE), plan.route.key_source, plan.chosen_standard
         )
     if plan.route != GEMINI_APP_ROUTE:
         route = plan.route
         return transcript.AnsweredBy(
             routing.vendor_of(route.provider), routing.librarian_model_of(route), route.key_source
-        )
-    if plan.unavailable is not None:
-        return transcript.AnsweredBy(
-            "gemini", routing.librarian_model_of(GEMINI_APP_ROUTE), plan.route.key_source, plan.unavailable
         )
     return None
 
@@ -240,13 +251,14 @@ async def run_turn(
 
     Raises:
         Exception: Whatever opening, sending or storing raised. Nothing is stored when the
-            send fails.
+            send fails. `ChatBackendError("unavailable")` before anything is opened when the plan's Claude route
+            was not available (`plan.unavailable`).
     """
+    if plan.unavailable is not None:
+        # ADR-148: an allow-listed account is never answered by another model without asking; the stream offers it.
+        raise ChatBackendError("unavailable", "the Claude route is not available for this turn", tools_ran=False)
     conv = None
     brief = Brief(offered=plan.offered) if switches.agent_brief_on() else None
-    # Only a turn that may fall back has its events filtered; every other turn's go through as they always have.
-    events = _OnceLibrarian(on_event) if on_event is not None and plan.fallback is not None else on_event
-    fallback_reason: str | None = None
     try:
         search_state = _search_state(plan, on_event)
         with (
@@ -268,35 +280,17 @@ async def run_turn(
                 user_id=str(user_id),
                 session_id=plan.ctx.conversation_id.hex,
                 history=plan.ctx.history,
-                on_event=events,
+                on_event=on_event,
                 route=plan.route,
             )
             agent_message = compose_agent_message(plan.note, message)
-            try:
-                conv = await open_conversation(request)
-                sent = await conv.asend(agent_message)
-            except ChatBackendError as error:
-                if not _may_fall_back(plan, error):
-                    raise
-                fallback_reason = error.kind
-            if fallback_reason is not None:
-                # GH #190 slice 7, S2: no tool ran, so nothing was written; the turn is answered on the fallback route,
-                # and the reader is told, before the reply, that the standard model is answering.
-                if conv is not None:
-                    conv.close()
-                    conv = None
-                logger.warning("chat turn answered on its fallback route (%s)", fallback_reason)
-                if events is not None:
-                    events(NOTICE, NOTICE_STANDARD_MODEL)
-                if search_state is not None:
-                    search_state.provider = plan.fallback.provider
-                conv = await open_conversation(replace(request, route=plan.fallback))
-                sent = await conv.asend(agent_message)
+            conv = await open_conversation(request)
+            sent = await conv.asend(agent_message)
             reply = without_links(sent)
             # INF-030: persist off the event loop (sync INSERT). to_thread copies the
             # context, so append_message's get_required_user_id still resolves this user.
             await asyncio.to_thread(transcript.append_message, plan.ctx.conversation_id, "user", message)
-            who = answered_by(plan, fallback_reason)
+            who = answered_by(plan)
             # Passed only for a turn that says who answered, so a plain turn's call is what it was.
             stored_who = {} if who is None else {"answered_by": who}
             await asyncio.to_thread(
@@ -318,7 +312,6 @@ async def run_turn(
             conversation_id=plan.ctx.conversation_id,
             turn_id=plan.turn_id,
             brief=brief,
-            fallback_reason=fallback_reason,
             answered_by=who,
         )
     finally:

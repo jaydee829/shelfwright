@@ -59,8 +59,9 @@ class AnsweredBy:
         provider: `anthropic` or `gemini`.
         model: The Librarian's model, as the turn asked for it.
         key_source: `app`, or `reader` with a reader's own key (#192).
-        fallback_reason: The kind a turn fell back to Gemini for (`chat.backend.ERROR_KINDS`), or the reason an
-            allow-listed account was answered on Gemini (`chat.routing.Unavailable`); None for a turn on Claude.
+        fallback_reason: For a turn the reader chose the standard model for (ADR-148), the kind the stopped turn
+            before it ended with (`chat.turn.OFFER_KINDS`, or `chat.turn.UNKNOWN_REASON`); None for a turn on Claude.
+            The column's name predates ADR-148, when such a turn was a silent fallback.
     """
 
     provider: str

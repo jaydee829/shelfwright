@@ -13,8 +13,7 @@
 }
 
 /* separator between consecutive steps (connector line treatment) */
-.activity-trail .trail-step + .trail-step,
-.activity-trail .trail-notice + .trail-step {
+.activity-trail .trail-step + .trail-step {
   border-top: 1px solid var(--border);
   padding-top: var(--space-1);
 }
@@ -49,12 +48,6 @@
 }
 
 .trail-text {
-  color: var(--text-muted);
-}
-
-/* a line about the turn (#190: the standard model is answering): quiet, like the steps */
-.trail-notice {
-  margin: 0;
   color: var(--text-muted);
 }
 

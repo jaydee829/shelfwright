@@ -642,13 +642,20 @@ def chat(
     message: str = Body(..., embed=True),
     conversation_id: UUID | None = Body(None, embed=True),  # noqa: B008
     time_zone: str | None = Body(None, embed=True),
+    standard_model: bool = Body(False, embed=True),
+    standard_model_reason: str | None = Body(None, embed=True),
 ):
     """One chat turn as an SSE stream. `conversation_id` is the conversation the client is
     showing (GH #264); the turn goes there while it is the reader's most recent and not
     expired; into the reader's newest conversation when the id is an older one of theirs and
     the newest is active (`moved`); otherwise into a new conversation. The stream's first
     event says which. `time_zone` is the name of the client's zone, which gives the turn the
-    reader's own date; without it, or with an unknown one, the turn has the server's."""
+    reader's own date; without it, or with an unknown one, the turn has the server's.
+
+    `standard_model` (GH #190, ADR-148): the reader of an account on the Claude allow-list pressed "Answer with the
+    standard model" after a turn stopped with the kind in `standard_model_reason`; this turn runs on Gemini's route and
+    its reply is stored with that kind (validated: anything else is stored as one fixed word). For any other account
+    both fields change nothing."""
     max_chars = tiers.chat_message_max_chars()
     if len(message) > max_chars:
         raise HTTPException(
@@ -659,15 +666,15 @@ def chat(
     if not allowed:
         # Must reject BEFORE the StreamingResponse exists — SSE cannot carry an HTTP 429.
         raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
-    # GH #190 slice 7: Gemini for every reader unless the account is on the allow-list (empty by default).
-    choice = routing.web_route(user.id)
+    # GH #190: Gemini for every reader unless the account is on the allow-list (empty by default).
+    choice = routing.web_route(user.id, standard=standard_model)
     plan = turn.plan_turn(
         user.id,
         continue_conversation=conversation_id,
         today=reader_date.today_in(time_zone),
         route=choice.route,
-        fallback=choice.fallback,
         unavailable=choice.unavailable,
+        chosen_standard=turn.chosen_reason(standard_model_reason) if choice.standard else None,
     )
     prior = None
     if plan.ctx.moved:

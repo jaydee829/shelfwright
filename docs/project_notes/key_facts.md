@@ -1837,9 +1837,16 @@ source and the API documentation of 2026-12-29:
   measured; prints the token counts) / `--show-metadata` (Google's record, our trial pages only); exit 0/2/3/4.
   Runbook `docs/runbooks/read-link.md`.
 
-## Claude in the web chat (ADR-144, GH #190 slice 7, 2026-12-31)
+## Claude in the web chat (ADR-144, ADR-148, GH #190 slice 7, 2026-12-31)
 - **Off by default.** Every web turn is Gemini's unless the account is on `CLAUDE_WEB_ALLOWED_USERS`. Routing:
   `chat/routing.py::web_route`.
+- **No silent fallback (ADR-148).** A listed account's turn that Claude cannot start (any failure before a tool ran,
+  except Claude's own refusal; or a route that cannot be used at all: no key, a refused setting, a failed load, a
+  routing fault) STOPS: the error event carries its `kind` and `"offer": "standard_model"`, and the reader gets
+  "Try again" and "Answer with the standard model". Pressing the second sends the same message with
+  `standard_model: true` and the kind; that turn is Gemini's from the start. After a tool ran: stops, no offer. No
+  model but the route's ever answers without that press; one request never runs two models. Every listed turn writes
+  one `chat_route` line (stdout JSON: `provider`, `why`, `outcome`, `kind`, `offered`); an ordinary turn writes none.
 - **How the list must be written:** exactly `id` or `id1,id2`, each a `users.id` in its canonical form
   (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`; upper case is read as lower). A trailing newline or CRLF and spaces around
   the whole value or around an entry are fine (stripped). A trailing, leading or doubled comma, `;` or a newline or a
@@ -1847,20 +1854,21 @@ source and the API documentation of 2026-12-29:
   list: one warning (a count, no id), and every turn, the listed account's included, is Gemini with no reason shown.
 - **Settings** (names only; none exists in production yet): `CLAUDE_WEB_ALLOWED_USERS` and `CLAUDE_CHAT_API_KEY`, to
   come from Secret Manager secrets `librarian-claude-web-allow` and `librarian-claude-chat-key`; `CLAUDE_WEB_PRESET`:
-  `economy` (the default when unset or blank), `balanced` or `best`: surrounding whitespace stripped (a pasted newline is fine), then the lower-case name exactly: `Best`, `BALANCED`, `economy,best` or a zero-width character refuse; a refused value puts the listed account on Gemini (`core.claude_models.PRESETS`). A leftover `CLAUDE_WEB_MODEL` (the first draft's setting) is ignored: it no longer exists.
-  Never an `ANTHROPIC_*` name; never set `ANTHROPIC_LOG` (the route then refuses and the turn is Gemini's).
+  `economy` (the default when unset or blank), `balanced` or `best`: surrounding whitespace stripped (a pasted newline is fine), then the lower-case name exactly: `Best`, `BALANCED`, `economy,best` or a zero-width character refuse; a refused value stops every turn of the listed account as `unavailable` (`settings`) with the two buttons (`core.claude_models.PRESETS`). A leftover `CLAUDE_WEB_MODEL` (the first draft's setting) is ignored: it no longer exists.
+  Never an `ANTHROPIC_*` name; never set `ANTHROPIC_LOG` (the route then refuses and the listed account's turns stop as `unavailable`).
 - **A change to the list or the key needs a redeploy**: Secret Manager values are read when an instance starts.
 - **Memory:** with a list and a key set, every instance loads the Anthropic SDK and ADK's Anthropic module at start-up;
   watch instance memory (production has had out-of-memory kills). A failed load is tried once more on the first
-  allow-listed turn; a second failure keeps that instance's listed turns on Gemini until it is replaced.
+  allow-listed turn; a second failure stops that instance's listed turns (`warm_failed`) until it is replaced.
 - **Usage rows** of such a turn: `vendor="anthropic"`, `key_source="app"`; the daily chat limit counts the turn as
   any other; grounded budgets and the global governor do not count Claude rows or Claude's web searches.
 - **Who answered** (ADR-146, migration `e8f9a0b1c2d3`, parent `d7e8f9a0b1c2`): `messages.provider`, `model`,
-  `key_source`, `fallback_reason`, nullable, NULL on every plain Gemini turn; written only for a turn on Claude, a
-  fallback, or a listed account's turn with Claude not set up. Returned as `answered_by` only while the allow-list is in
+  `key_source`, `fallback_reason`, nullable, NULL on every plain Gemini turn; written only for a turn on Claude or a
+  turn the listed reader chose the standard model for (`fallback_reason` = the stopped turn's kind, validated against
+  `chat.turn.OFFER_KINDS`, else `unknown`). Returned as `answered_by` only while the allow-list is in
   use. Rollout: back up, migrate, merge, deploy.
 - **Enabling** is the owner's (plan section 7): secrets, IAM, the deploy wiring (slice S3), a redeploy. The list stays
-  empty until the frontend slice (S5) shows a fallback.
+  empty until the stop-and-ask change (ADR-148) is merged and deployed.
 
 ## Security Guidelines
 - **DO NOT** store real passwords or secrets here.

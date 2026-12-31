@@ -20,18 +20,18 @@ import pytest
 
 from agentic_librarian.agents import services
 from agentic_librarian.chat import routing, transcript
-from agentic_librarian.chat.backend import ERROR_KINDS, GEMINI_APP_ROUTE
+from agentic_librarian.chat import turn as chat_turn
+from agentic_librarian.chat.backend import GEMINI_APP_ROUTE
 from agentic_librarian.chat.transcript import AnsweredBy, TurnContext
 from agentic_librarian.core import claude_models
 from test.unit import claude_wire as cw
 from test.unit.chat_conformance import REPLY, USER, Reply
 from test.unit.test_api_chat_claude_fallback import (
     FAILURES,
-    FALLS_BACK,
     MESSAGE,
     PHRASE,
-    STOPS,
     Wire,
+    _choose_standard,
     _tool_then,
     frames_of,
 )
@@ -71,7 +71,7 @@ def _assert_clean(who: AnsweredBy) -> None:
     for leaked in (KEY, "OFFLINE-PROOF", str(USER), USER.hex, PHRASE, MESSAGE):
         assert leaked not in text
     assert who.provider in ("anthropic", "gemini") and who.key_source in ("app", "reader")
-    assert who.fallback_reason is None or who.fallback_reason in ERROR_KINDS | {"no_key", "settings", "warm_failed"}
+    assert who.fallback_reason is None or who.fallback_reason in chat_turn.OFFER_KINDS | {chat_turn.UNKNOWN_REASON}
 
 
 # --- 3. Each kind of turn stores exactly its four values and streams the same ------------------------------------
@@ -94,13 +94,13 @@ def test_a_claude_turn_stores_and_streams_anthropic_its_librarians_model_and_the
     _assert_clean(expected)
 
 
-@pytest.mark.parametrize("name", FALLS_BACK)
-def test_a_fallback_turn_stores_and_streams_geminis_model_and_the_kind(client, mesh, wire: Wire, name: str) -> None:
-    failure, kind = FAILURES[name]
-    wire.claude.scripts["Librarian"] = list(failure)
+@pytest.mark.parametrize("kind", ["key_invalid", "spend_limit", "unavailable"])
+def test_a_chosen_standard_turn_stores_and_streams_geminis_model_and_the_kind(
+    client, mesh, wire: Wire, kind: str
+) -> None:
     mesh.script("Librarian", [Reply(REPLY, 12, 2)])
 
-    body = _post(client, MESSAGE)
+    body = _choose_standard(client, kind)
 
     expected = AnsweredBy("gemini", services.model_for("librarian"), "app", kind)
     assert expected.model == "gemini-3.5-flash-lite"  # production's Librarian model, as `_allow` sets it
@@ -109,19 +109,19 @@ def test_a_fallback_turn_stores_and_streams_geminis_model_and_the_kind(client, m
     _assert_clean(expected)
 
 
-def test_a_turn_that_could_not_start_on_claude_stores_unavailable(client, mesh, wire: Wire, monkeypatch) -> None:
-    from agentic_librarian.agents import claude_client
-
-    async def refused(*_args, **_kwargs):
-        raise ValueError("refused")
-
-    monkeypatch.setattr(claude_client, "make_async_client", refused)
-    mesh.script("Librarian", [Reply(REPLY, 12, 2)])
+@pytest.mark.parametrize("tool_first", [True, False], ids=["after_a_tool", "before_any_tool"])
+@pytest.mark.parametrize("name", list(FAILURES))
+def test_a_turn_that_stops_stores_no_reply_so_no_values(client, mesh, wire: Wire, name: str, tool_first: bool) -> None:
+    failure, _kind = FAILURES[name]
+    if tool_first:
+        _tool_then(wire, failure)
+    else:
+        wire.claude.scripts["Librarian"] = list(failure)
 
     body = _post(client, MESSAGE)
 
-    expected = AnsweredBy("gemini", services.model_for("librarian"), "app", "unavailable")
-    assert mesh.stored.answered_by == [expected] and _answered_frames(body) == [expected.as_dict()]
+    assert mesh.stored == [] and mesh.stored.answered_by == []
+    assert _answered_frames(body) == []
 
 
 @pytest.mark.parametrize(
@@ -129,7 +129,7 @@ def test_a_turn_that_could_not_start_on_claude_stores_unavailable(client, mesh, 
     [({routing.KEY_SETTING: ""}, "no_key"), ({claude_models.PRESET_SETTING: "Best"}, "settings")],
     ids=["no_key", "settings"],
 )
-def test_a_listed_accounts_turn_with_claude_not_set_up_stores_geminis_model_and_the_reason(
+def test_a_listed_accounts_turn_with_claude_not_set_up_stops_and_stores_nothing(
     client, mesh, opened, monkeypatch, setting: dict, reason: str
 ) -> None:
     _allow(monkeypatch, USER)
@@ -139,21 +139,8 @@ def test_a_listed_accounts_turn_with_claude_not_set_up_stores_geminis_model_and_
 
     body = _post(client, MESSAGE)
 
-    assert opened.routes == [GEMINI_APP_ROUTE] and opened.plans[-1].unavailable == reason
-    expected = AnsweredBy("gemini", services.model_for("librarian"), "app", reason)
-    assert mesh.stored.answered_by == [expected] and _answered_frames(body) == [expected.as_dict()]
-    _assert_clean(expected)
-
-
-@pytest.mark.parametrize("name", STOPS)
-def test_a_turn_that_stops_stores_no_reply_so_no_values(client, mesh, wire: Wire, name: str) -> None:
-    failure, _kind = FAILURES[name]
-    _tool_then(wire, failure)
-
-    body = _post(client, MESSAGE)
-
-    assert mesh.stored == [] and mesh.stored.answered_by == []
-    assert _answered_frames(body) == []
+    assert opened.routes == [] and opened.plans[-1].unavailable == reason
+    assert mesh.stored == [] and _answered_frames(body) == []
 
 
 # --- 2. A plain Gemini turn: nothing new, for any reader not on a valid list --------------------------------------
@@ -173,6 +160,7 @@ def test_a_plain_gemini_turn_stores_its_reply_as_before_and_streams_no_answered_
     body = _post(client, MESSAGE)
 
     assert opened.plans[-1].route == GEMINI_APP_ROUTE and opened.plans[-1].unavailable is None
+    assert opened.plans[-1].chosen_standard is None
     assert mesh.stored.answered_by == [NOT_PASSED]  # `append_message` called exactly as before: no new argument
     assert "answered_by" not in body
 
@@ -298,7 +286,6 @@ def test_an_eval_claude_turn_stores_the_model_its_backend_chose_never_an_empty_n
     """The eval's route names no models: its backend picks them by `core.claude_models.resolve` over the environment,
     and the stored reply names that same Librarian model."""
     from agentic_librarian.agents.claude_chat import CLAUDE_APP_ROUTE, models
-    from agentic_librarian.chat import turn as chat_turn
 
     monkeypatch.delenv("LIBRARIAN_MODEL", raising=False)
     monkeypatch.delenv(claude_models.DEFAULT_MODEL_SETTING, raising=False)
@@ -307,7 +294,7 @@ def test_an_eval_claude_turn_stores_the_model_its_backend_chose_never_an_empty_n
     plan = chat_turn.TurnPlan(ctx=TurnContext(conversation_id=uuid4(), history=[]), note="", turn_id=uuid4())
     plan = chat_turn.TurnPlan(ctx=plan.ctx, note="", turn_id=plan.turn_id, route=CLAUDE_APP_ROUTE)
 
-    who = chat_turn.answered_by(plan, None)
+    who = chat_turn.answered_by(plan)
 
     assert who == AnsweredBy("anthropic", expected, "app", None)
     assert who.model == models()["librarian"] and who.model != ""

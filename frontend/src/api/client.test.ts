@@ -9,6 +9,7 @@ import {
   ApiError,
   addBook,
   chatErrorSentence,
+  chatOfferSentence,
   getAnalysis,
   getAvailability,
   probeAccess,
@@ -193,16 +194,55 @@ describe('api client', () => {
     const noop = { onActivity: () => {}, onText: () => {}, onError: () => {} }
     const claude = { provider: 'anthropic', model: 'claude-haiku-5-5', key_source: 'app', fallback_reason: null }
 
-    it('passes on the notice of a fallback, once, before the reply', async () => {
-      vi.mocked(fetch).mockResolvedValue(
-        sseStream([
-          'event: notice\ndata: {"answered_by":"standard_model"}\n\n',
-          'event: text\ndata: {"text":"Here you are."}\n\nevent: done\ndata: {}\n\n',
-        ]),
-      )
-      const order: string[] = []
-      await streamChat('hi', { ...noop, onNotice: () => order.push('notice'), onText: (t) => order.push(t) })
-      expect(order).toEqual(['notice', 'Here you are.'])
+    const failure = (data: Record<string, unknown>) =>
+      `event: error\ndata: ${JSON.stringify({ detail: 'The Librarian hit a problem. Please try again.', ...data })}\n\n`
+
+    it.each([
+      ['key_invalid', 'Claude could not answer this message: Anthropic did not accept the Claude key.'],
+      ['key_no_permission', 'Claude could not answer this message: the Claude key is not allowed to do this.'],
+      ['no_credit', 'Claude could not answer this message: Anthropic says the Claude key has no credit left.'],
+      ['spend_limit', 'Claude could not answer this message: the Claude key has reached its spend limit.'],
+      ['rate_limited', 'Claude could not answer this message: it is getting too many requests right now.'],
+      ['provider_busy', 'Claude could not answer this message: Anthropic is busy right now.'],
+      ['provider_error', "Claude could not answer this message: something went wrong on Anthropic's side."],
+      ['unavailable', 'Claude could not be started for this message.'],
+      ['call_ceiling', 'Claude took too long to answer this message.'],
+      ['a_kind_from_the_future', 'Claude could not answer this message.'],
+    ])('passes on the offer of the standard model with the %s failure, in its own sentence', async (kind, sentence) => {
+      vi.mocked(fetch).mockResolvedValue(sseStream([failure({ kind, offer: 'standard_model' })]))
+      const seen: unknown[] = []
+      await streamChat('hi', { ...noop, onError: (d, offer) => seen.push([d, offer]) })
+      expect(seen).toEqual([[sentence, { kind }]])
+      expect(chatOfferSentence(kind)).toBe(sentence)
+      expect(sentence).not.toMatch(/partway|_/)
+    })
+
+    it.each([
+      ['an offer with no kind', { offer: 'standard_model' }],
+      ['an offer that is not text', { kind: 'key_invalid', offer: true }],
+      ['an offer of something else', { kind: 'key_invalid', offer: 'claude' }],
+      ['a kind that is not text', { kind: 4, offer: 'standard_model' }],
+    ])('offers nothing for %s', async (_label, data) => {
+      vi.mocked(fetch).mockResolvedValue(sseStream([failure(data)]))
+      const seen: unknown[] = []
+      await streamChat('hi', { ...noop, onError: (_d, offer) => seen.push(offer) })
+      expect(seen).toEqual([undefined])
+    })
+
+    it('asks for the standard model, with the reason, only when told to; else the body is as before', async () => {
+      vi.mocked(fetch).mockResolvedValue(sseStream(['event: done\ndata: {}\n\n']))
+      await streamChat('hi', { ...noop, standardModel: { reason: 'no_credit' } })
+      const [, chosen] = vi.mocked(fetch).mock.lastCall!
+      expect(JSON.parse(chosen!.body as string)).toMatchObject({
+        message: 'hi',
+        standard_model: true,
+        standard_model_reason: 'no_credit',
+      })
+      vi.mocked(fetch).mockResolvedValue(sseStream(['event: done\ndata: {}\n\n']))
+      await streamChat('hi', noop)
+      const [, plain] = vi.mocked(fetch).mock.lastCall!
+      const body = JSON.parse(plain!.body as string)
+      expect(Object.keys(body).filter((k) => k.startsWith('standard'))).toEqual([])
     })
 
     it('passes on who answered, after the text', async () => {
@@ -219,7 +259,7 @@ describe('api client', () => {
 
     it.each([
       ['a fallback', { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'no_credit' }],
-      ['not set up', { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'warm_failed' }],
+      ['a reason not known', { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'unknown' }],
       ["the reader's key", { provider: 'anthropic', model: 'claude-sonnet-5-5', key_source: 'reader', fallback_reason: null }],
     ])('passes on who answered for %s whole, reason and key source included', async (_label, who) => {
       vi.mocked(fetch).mockResolvedValue(
@@ -243,7 +283,7 @@ describe('api client', () => {
       expect(seen).toEqual([])
     })
 
-    it('says a typed failure in its own sentence, never the server detail or the kind', async () => {
+    it('says a typed failure without the offer in its own sentence, never the server detail or the kind', async () => {
       vi.mocked(fetch).mockResolvedValue(
         sseStream(['event: error\ndata: {"detail":"The Librarian hit a problem. Please try again.","kind":"provider_busy"}\n\n']),
       )
@@ -287,7 +327,7 @@ describe('api client', () => {
       vi.mocked(fetch).mockResolvedValue(
         sseStream([
           'event: something_new\ndata: {"x":1}\n\n',
-          'event: notice\ndata: {"answered_by":"standard_model"}\n\n',
+          'event: notice\ndata: {"answered_by":"standard_model"}\n\n',  // an older server's event: skipped
           'event: text\ndata: {"text":"ok"}\n\n',
           `event: answered_by\ndata: ${JSON.stringify(claude)}\n\nevent: done\ndata: {}\n\n`,
         ]),

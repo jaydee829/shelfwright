@@ -421,7 +421,7 @@ class Message(Base):
     # the Save-from-chat PR; shipped with the to_read revision so prod is migrated once.
     turn_id: Mapped[UUID | None] = mapped_column(PG_UUID(as_uuid=True), nullable=True)
     # GH #190 slice 7 (S4, migration e8f9a0b1c2d3): who answered a reply, only when it was not a plain Gemini turn
-    # (a turn on the web's Claude route, a fallback, a listed account's turn with Claude not set up); NULL in all four
+    # (a turn on the web's Claude route, or one the reader chose the standard model for, ADR-148); NULL in all four
     # otherwise. As `Usage`'s counts (rule 11): deferred, so an entity load names none of them; FetchedValue (no DDL
     # default), so an INSERT that does not set them leaves them out; the mapper's eager_defaults off, so no RETURNING
     # fetches them back. So code on the schema before the migration never names them unless it sets them.
