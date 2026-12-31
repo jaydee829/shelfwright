@@ -47,6 +47,12 @@ What a turn on it is:
   their models are the roles' (`core.claude_models.model_of`: the Analyst's, the Critic's, the Explorer's). What stays
   on Gemini: the vectors of the catalog's search, and the grounded scouts that look up the titles the web named.
 
+- **The web route's limits** (`ClaudeWebChatBackend`, the one the registry opens; GH #190 slice 7, S2): 30 model calls
+  per ADK invocation (`RunConfig.max_llm_calls`) and 240 s for the whole turn, each ending as `call_ceiling`; a refusal
+  by the Librarian's model that leaves no reply ends as `refused`; settings `open` refuses, or a client that refuses to
+  build, end as `unavailable` (nothing was sent). The eval's `ClaudeChatBackend` keeps none of these: its own limits
+  and its ceiling detection (ADK's error by name) are the eval's.
+
 Not yet: the reader's own key (#192).
 """
 
@@ -96,6 +102,16 @@ VENDOR = claude_helper.VENDOR
 
 CALL_SECONDS = 60.0
 EXPLORER_SECONDS = 45.0
+# The web route's ceilings (the design's section 6, applied to the owner's allow-listed turns by the plan of 31 Dec):
+# under Cloud Run's request deadline (300 s, its default: deploy.yml sets no --timeout), so a Claude turn ends with a
+# typed error before the connection is cut.
+WEB_TURN_SECONDS = 240.0
+WEB_MAX_LLM_CALLS = 30
+# ADK's error when a run passes `RunConfig.max_llm_calls` (`google.adk.agents.invocation_context`), matched by name as
+# the eval matches it (`evals.runner.CALL_CEILING_ERROR`), so ADK is not imported for it.
+_CALL_CEILING_ERROR = "LlmCallsLimitExceededError"
+# The Librarian's agent name (`services.LibrarianAgent`), whose refusal alone ends a turn as `refused`.
+_LIBRARIAN = "Librarian"
 # The most searches of one Claude Explorer call; a web request of the search for books names its own
 # (`ideas.web.CLAUDE_SEARCHES`).
 EXPLORER_SEARCHES = 3
@@ -318,6 +334,42 @@ def search_helper(clients: TurnClients, *, key_source: str, cache: bool, thinkin
     )
 
 
+@dataclass(frozen=True)
+class WebLimits:
+    """The web route's limits on one turn.
+
+    Attributes:
+        turn_seconds: The whole turn, every model call, tool and helper included.
+        max_llm_calls: Model calls per ADK invocation (the Librarian's run; each specialist call is its own).
+    """
+
+    turn_seconds: float = WEB_TURN_SECONDS
+    max_llm_calls: int = WEB_MAX_LLM_CALLS
+
+
+def refusal_watch() -> Any:
+    """An ADK plugin for one turn's runner that notes whether the Librarian's model refused: Claude's `refusal` stop,
+    which ADK 2.17.1 maps to `FinishReason.SAFETY` (`models/anthropic_llm.py`). Its `librarian_refused` is read once the
+    turn has answered. A specialist's refusal is not the Librarian's: the Librarian is told of it and goes on."""
+    from google.adk.plugins.base_plugin import BasePlugin  # noqa: PLC0415 - ADK only on this route
+    from google.genai import types  # noqa: PLC0415
+
+    class RefusalWatch(BasePlugin):
+        def __init__(self) -> None:
+            super().__init__(name="claude_refusal_watch")
+            self.librarian_refused = False
+
+        async def after_model_callback(self, *, callback_context: Any, llm_response: Any) -> None:
+            if (
+                getattr(llm_response, "finish_reason", None) == types.FinishReason.SAFETY
+                and getattr(callback_context, "agent_name", None) == _LIBRARIAN
+            ):
+                self.librarian_refused = True
+            return None
+
+    return RefusalWatch()
+
+
 def build_runner(
     clients: TurnClients,
     *,
@@ -325,6 +377,7 @@ def build_runner(
     key_source: str,
     thinking: Thinking | None = None,
     cache: bool | None = None,
+    extra_plugins: tuple[Any, ...] = (),
 ) -> Runner:
     """The mesh on Claude around this turn's clients, in a metered runner.
 
@@ -334,6 +387,7 @@ def build_runner(
         key_source: Whose key pays, for the usage rows.
         thinking: Which agents stop thinking, and the output limit; None works it out (`thinking_plan`).
         cache: Whether requests are marked for the prompt cache; None reads `CLAUDE_PROMPT_CACHE`.
+        extra_plugins: ADK plugins beside the metering one (the web route's `refusal_watch`).
 
     Returns:
         A fresh runner; its agents hold this turn's async client and nothing else.
@@ -378,6 +432,7 @@ def build_runner(
         vendor=VENDOR,
         key_source=key_source,
         context_cache=ContextCacheConfig() if marked else None,
+        extra_plugins=extra_plugins,
     )
 
 
@@ -450,6 +505,9 @@ class ClaudeChatBackend:
         self._http_clients = http_clients
         self._on_runner = on_runner
 
+    # The eval's backend has no web limits; `ClaudeWebChatBackend` sets them.
+    limits: WebLimits | None = None
+
     def __repr__(self) -> str:
         return "ClaudeChatBackend()"
 
@@ -486,7 +544,41 @@ class ClaudeChatBackend:
             cache=caching_on(),
             http_clients=self._http_clients,
             on_runner=self._on_runner,
+            limits=self.limits,
         )
+
+
+class ClaudeWebChatBackend(ClaudeChatBackend):
+    """The backend the web chat's registry opens (`chat.backend`, name `claude`): the eval's, with the web route's
+    limits, and with a refusal of its settings as `unavailable` (GH #190 slice 7, S2)."""
+
+    limits = WebLimits()
+
+    def __repr__(self) -> str:
+        return "ClaudeWebChatBackend()"
+
+    async def open(self, request: TurnRequest) -> ClaudeConversation:
+        """As `ClaudeChatBackend.open`, but a refusal of the route's settings, key or models is
+        `ChatBackendError("unavailable")`: nothing was sent, so the turn may be answered on its fallback route.
+
+        Raises:
+            ChatBackendError: Kind `unavailable`, with a fixed message, linked to nothing.
+        """
+        try:
+            return await super().open(request)
+        except ValueError:
+            pass
+        # Raised outside the handler, so that it links to nothing; the refusal's own words stay out of it.
+        raise ChatBackendError("unavailable", "the Claude route refused to open the turn", tools_ran=False)
+
+
+def _run_config(limits: WebLimits | None) -> Any:
+    """The web route's `RunConfig` (its model-call ceiling), or None on the eval's route, which sends none."""
+    if limits is None:
+        return None
+    from google.adk.agents.run_config import RunConfig  # noqa: PLC0415 - ADK only on this route
+
+    return RunConfig(max_llm_calls=limits.max_llm_calls)
 
 
 class ClaudeConversation:
@@ -502,8 +594,12 @@ class ClaudeConversation:
         cache: bool,
         http_clients: HttpClients | None,
         on_runner: Callable[[Runner], None] | None,
+        limits: WebLimits | None = None,
     ) -> None:
         """Creates the conversation; see `ClaudeChatBackend.open`."""
+        self._limits = limits
+        self._reply = ""
+        self._tools_called = False
         self._request = request
         self._api_key = api_key
         self._chosen = chosen
@@ -527,49 +623,89 @@ class ClaudeConversation:
         Raises:
             ChatBackendError: When a Claude request failed, with its kind; it links to no other error.
         """
-        tools_called = False
+        self._tools_called = False
 
         def on_event(kind: str, detail: str) -> None:
-            nonlocal tools_called
             if kind == "tool":
-                tools_called = True
+                self._tools_called = True
             if self._request.on_event is not None:
                 self._request.on_event(kind, detail)
 
         # As the Gemini path does before it builds a runner (GH #220, #334).
         await asyncio.gather(style_tags.awarm(), genre_list.awarm())
+        limits = self._limits
         failure: ChatBackendError | None = None
+        deadline = asyncio.timeout(limits.turn_seconds) if limits is not None else None
         try:
-            async with (
-                turn_clients(self._api_key, http_clients=self._http_clients) as clients,
-                _serving(
-                    search_helper(
-                        clients, key_source=self._request.route.key_source, cache=self._cache, thinking=self._thinking
-                    )
-                ),
-                _serving_models(self._chosen if self._request.route.models else None),
-            ):
+            async with deadline if deadline is not None else contextlib.nullcontext():
+                failure = await self._run(message, on_event, limits)
+                if failure is None:
+                    return self._reply
+        except ClaudeCallError as error:
+            failure = ChatBackendError(error.kind, str(error), tools_ran=self._tools_called)
+        except TimeoutError:
+            if deadline is None or not deadline.expired():
+                raise
+            failure = ChatBackendError("call_ceiling", "the turn passed its time limit", tools_ran=self._tools_called)
+        except Exception as error:
+            if limits is None or not any(cls.__name__ == _CALL_CEILING_ERROR for cls in type(error).__mro__):
+                raise
+            failure = ChatBackendError(
+                "call_ceiling", "the turn passed its model-call limit", tools_ran=self._tools_called
+            )
+        # Raised here, outside the handlers, so that it has no context leading back into the turn.
+        raise failure
+
+    async def _run(
+        self, message: str, on_event: Callable[[str, str], None], limits: WebLimits | None
+    ) -> ChatBackendError | None:
+        """Build the turn's clients and runner and run the turn; the reply goes to `self._reply`.
+
+        Returns:
+            None when the turn answered; on the web route, a failure to raise once the clients are closed: `unavailable`
+            when the route could not start (nothing was sent), `refused` when the Librarian's model refused.
+        """
+        watch = refusal_watch() if limits is not None else None
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                clients = await stack.enter_async_context(turn_clients(self._api_key, http_clients=self._http_clients))
+                helper = search_helper(
+                    clients, key_source=self._request.route.key_source, cache=self._cache, thinking=self._thinking
+                )
+                await stack.enter_async_context(_serving(helper))
+                await stack.enter_async_context(_serving_models(self._chosen if self._request.route.models else None))
                 runner = build_runner(
                     clients,
                     chosen=self._chosen,
                     key_source=self._request.route.key_source,
                     thinking=self._thinking,
                     cache=self._cache,
+                    extra_plugins=(watch,) if watch is not None else (),
                 )
                 if self._on_runner is not None:
                     self._on_runner(runner)
+                run_config = _run_config(limits)
                 conversation = await runtime.astart_conversation(
                     user_id=self._request.user_id,
                     runner=runner,
                     session_id=self._request.session_id,
                     history=self._request.history,
                     on_event=on_event,
+                    **({"run_config": run_config} if run_config is not None else {}),
                 )
-                return await conversation.asend(message)
-        except ClaudeCallError as error:
-            failure = ChatBackendError(error.kind, str(error), tools_ran=tools_called)
-        # Raised here, outside the handler, so that it has no context leading back into the turn.
-        raise failure
+            except ValueError:
+                if limits is None:
+                    raise
+                started = False
+            else:
+                started = True
+            if not started:
+                failure = ChatBackendError("unavailable", "the Claude route could not start the turn", tools_ran=False)
+                return failure
+            self._reply = await conversation.asend(message)
+        if watch is not None and watch.librarian_refused and self._reply == runtime.NO_RESPONSE:
+            return ChatBackendError("refused", "the model declined to answer", tools_ran=self._tools_called)
+        return None
 
     def close(self) -> None:
         """Nothing to release: the clients were closed when `asend` ended."""

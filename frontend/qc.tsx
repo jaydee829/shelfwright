@@ -279,6 +279,28 @@ const rereadMessages = [
     ],
   },
 ]
+// #190: `?chat=labels` is a conversation whose replies show every kind of label: a plain Gemini
+// reply (no label, as every reader off the Claude allow-list sees), a Claude reply, a fallback and
+// "not set up". `&key=reader` makes the Claude reply one paid by the reader's own key (#192);
+// `&model=<id>` gives it another model id (a long unknown one checks the label wraps).
+const claudeBy = { provider: 'anthropic', model: params.get('model') ?? 'claude-haiku-5-5', key_source: params.get('key') === 'reader' ? 'reader' : 'app', fallback_reason: null }
+const fallbackBy = { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'no_credit' }
+const notSetUpBy = { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'no_key' }
+const labelMessages = [
+  { role: 'user', content: 'Something quiet for a long train journey?' },
+  { role: 'assistant', content: 'Try **The Quiet Orrery**: a clockmaker, a snowed-in town and very little hurry.' },
+  { role: 'user', content: 'Lovely. One more, a little stranger?' },
+  {
+    role: 'assistant',
+    content: '**Saltglass Harbour** is stranger: a town where the tide brings back lost letters, a few years late.',
+    answered_by: claudeBy,
+    recommendations: [rec({ pitch_id: 'l1', work_id: 'l-w1', title: 'Saltglass Harbour', authors: ['Peregrine Holt'] })],
+  },
+  { role: 'user', content: 'And something short?' },
+  { role: 'assistant', content: 'A novella: **The Lamplighter of Vell** is ninety pages and warm.', answered_by: fallbackBy },
+  { role: 'user', content: 'Anything funny?' },
+  { role: 'assistant', content: '**A Ledger of Small Disasters** is a comedy of errors in a seaside bookshop.', answered_by: notSetUpBy },
+]
 // `?chat=long` repeats the exchange above to 34 messages (scroll tests for the sticky toolbar);
 // `?chat=short` is two plain messages; `?chat=empty` is no messages.
 const chatMode = new URLSearchParams(location.search).get('chat')
@@ -296,6 +318,8 @@ const conversation = {
           ? []
           : chatMode === 'reread'
             ? rereadMessages
+            : chatMode === 'labels'
+              ? labelMessages
             : inSeries
               ? SERIES_CHAT
               : baseConversation.messages,
@@ -309,6 +333,34 @@ const currentConversation =
     : chatMode === 'expired'
       ? { id: null, messages: [], resumable: null }
       : { ...conversation, resumable: null }
+// #190: what a sent message streams back. `?turn=notice` holds the turn open after a fallback's
+// notice and one step (the mid-turn state); `?turn=fallback` and `?turn=claude` finish with the
+// reply and its label; `?turn=errors` ends each send with the next typed failure, in this order.
+// Without `turn` a send gets today's benign answer.
+const ERROR_KINDS = ['key_invalid', 'key_no_permission', 'no_credit', 'spend_limit', 'rate_limited', 'provider_busy', 'provider_error', 'unavailable', 'refused', 'call_ceiling', 'a_kind_from_the_future']
+let errorTurns = 0
+const sse = (event: string, data: unknown) => `event: ${event}
+data: ${JSON.stringify(data)}
+
+`
+function chatStream(mode: string): Response {
+  const opening = sse('conversation', { id: 'c1', started_new: false, moved: false })
+  const reply = sse('text', { text: 'Try **The Lamplighter of Vell**: ninety pages, and warm.' })
+  const frames: Record<string, () => string[]> = {
+    notice: () => [opening, sse('notice', { answered_by: 'standard_model' }), sse('activity', { kind: 'tool', detail: 'Explorer' })],
+    fallback: () => [opening, sse('notice', { answered_by: 'standard_model' }), reply, sse('answered_by', fallbackBy), sse('done', {})],
+    claude: () => [opening, reply, sse('answered_by', claudeBy), sse('done', {})],
+    errors: () => [opening, sse('error', { detail: 'The Librarian hit a problem. Please try again.', kind: ERROR_KINDS[errorTurns++ % ERROR_KINDS.length] })],
+  }
+  const chosen = (frames[mode] ?? (() => [opening, sse('done', {})]))()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const f of chosen) controller.enqueue(new TextEncoder().encode(f))
+      if (mode !== 'notice') controller.close()
+    },
+  })
+  return new Response(body, { status: 200, headers: { 'Content-Type': 'text/event-stream' } })
+}
 const chatBooks = (chatMode === 'dormant' ? baseConversation : conversation).messages.flatMap((m) => ('recommendations' in m ? m.recommendations ?? [] : []))
 
 // ---- fetch stub ----
@@ -402,6 +454,7 @@ window.fetch = (input: RequestInfo | URL, init?: RequestInit): Promise<Response>
     return slow > 0 ? new Promise<Response>((r) => setTimeout(() => r(answer), slow)) : Promise.resolve(answer)
   }
   if (path === '/conversations/current') return Promise.resolve(json(currentConversation))
+  if (path === '/chat' && params.has('turn')) return Promise.resolve(chatStream(params.get('turn')!))
   // fixture badges and links (the real endpoint queries OverDrive, which a no-backend harness cannot)
   if (path === '/availability') return Promise.resolve(json(availability))
   // other POST mutations (add / new conversation) — benign OK so the UI doesn't error

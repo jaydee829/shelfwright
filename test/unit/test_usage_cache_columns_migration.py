@@ -37,10 +37,12 @@ def _body(part: str) -> str:
     return {"upgrade": upgrade, "downgrade": downgrade}[part]
 
 
-def test_it_is_the_single_head_on_top_of_the_alternative_titles(migration) -> None:
+def test_it_sits_on_the_alternative_titles_and_under_the_messages_answered_by(migration) -> None:
+    """It was the single head until GH #190 slice 7's e8f9a0b1c2d3 (who answered a reply) was put on it."""
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["d7e8f9a0b1c2"]
+    script = ScriptDirectory.from_config(config)
+    assert script.get_revision("e8f9a0b1c2d3").down_revision == "d7e8f9a0b1c2"
     assert (migration.revision, migration.down_revision) == ("d7e8f9a0b1c2", "b4c5d6e7f8a9")
     assert getattr(migration, "POST_DEPLOY", False) is False  # migrate, then deploy (ADR-058)
 

@@ -231,6 +231,19 @@ jobs:
       # CHAT_FINDING_SCOUTS is not passed on purpose: it must stay unset until the conditions of ADR-131 are met
       # (key_facts.md, "The finding scouts").
       #
+      # GH #190 slice 7 (ADR-144): Claude in the web chat is OPT-IN via the repo Variable CLAUDE_WEB_SECRETS, as the
+      # request-access secrets are. Only when it is `enabled` (GitHub's == ignores case) does the deploy mount
+      # CLAUDE_WEB_ALLOWED_USERS (secret librarian-claude-web-allow: account ids) and CLAUDE_CHAT_API_KEY (secret
+      # librarian-claude-chat-key), and pass CLAUDE_WEB_PRESET from the Variable of that name only when it is one of
+      # the three presets (contains() ignores case, so `Best` passes and the app refuses it by name: a listed account
+      # gets Gemini with a reason). Any other value is not passed at all, so a comma, space or `=` in it cannot add a
+      # setting or a gcloud flag; the app then uses its default, economy. With CLAUDE_WEB_SECRETS unset or any other
+      # value, both blocks render to nothing and the flags are today's (test_claude_web_deploy_wiring.py).
+      # The list and the key never pass through a Variable: this repo and its Actions logs are public, and the deploy
+      # action prints its gcloud command, so only the secrets' names may appear here. A missing or unreadable secret
+      # fails the deploy and the revision before keeps serving; deleting the Variable and redeploying unmounts both
+      # (--set-secrets and --set-env-vars replace the whole set). The owner's steps: docs/runbooks/claude-web-chat-switch-on.md.
+      #
       # --min-instances=0 is a decision, not a default (ADR-067): one always-on instance at
       # 1 vCPU / 2Gi is $19.71/month at published idle rates against a $25 budget, and the
       # uptime probes keep an instance warm most of the time anyway. Pinned so it cannot drift.
@@ -246,8 +259,8 @@ jobs:
             --allow-unauthenticated
             --service-account=librarian-api-runtime@${{ vars.GCP_PROJECT_ID }}.iam.gserviceaccount.com
             --add-cloudsql-instances=${{ vars.GCP_CLOUDSQL_CONNECTION }}
-            --set-secrets=DATABASE_URL=librarian-db-url:latest,GEMINI_API_KEY=librarian-gemini-key:latest,GOOGLE_BOOKS_API_KEY=librarian-google-books-key:latest,HARDCOVER_API_KEY=librarian-hardcover-key:latest${{ vars.ACCESS_REQUEST_SECRETS == 'enabled' && ',SMTP_PASSWORD=librarian-smtp-password:latest,ACCESS_REQUEST_SIGNING_SECRET=librarian-access-signing-secret:latest' || '' }}
-            --set-env-vars=SIGNUP_MODE=invite,GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }},AGENT_BACKEND=adk,GEMINI_MODEL=gemini-3.1-flash-lite,LIBRARIAN_MODEL=gemini-3.5-flash-lite,CHAT_READER_PROFILE=${{ vars.CHAT_READER_PROFILE || 'off' }},CHAT_SERIES_ORDER=${{ vars.CHAT_SERIES_ORDER || 'off' }},CHAT_IDEAS=${{ vars.CHAT_IDEAS || 'off' }},CHAT_CYCLE_CRITIC=${{ vars.CHAT_CYCLE_CRITIC || 'off' }},CLOUD_TASKS_QUEUE=${{ vars.GCP_CLOUD_TASKS_QUEUE }},IMPORT_TASKS_QUEUE=${{ vars.GCP_IMPORT_TASKS_QUEUE }},ENRICH_TARGET_BASE_URL=${{ vars.GCP_RUN_BASE_URL }},ENRICH_INVOKER_SA=${{ vars.GCP_ENRICH_INVOKER_SA }},ENRICH_OIDC_AUDIENCE=${{ vars.GCP_RUN_BASE_URL }},APP_BASE_URL=https://shelfwright.app,SMTP_HOST=smtp.resend.com,SMTP_PORT=465,SMTP_USERNAME=resend,ACCESS_REQUEST_MAIL_FROM=access@shelfwright.app,ACCESS_REQUEST_NOTIFY_TO=shelfwright.app@gmail.com,STYLE_SCOUT_MODE=${{ vars.STYLE_SCOUT_MODE || 'tags' }},OPEN_LIBRARY_CONTACT=${{ vars.OPEN_LIBRARY_CONTACT || '' }},WEB_FALLBACK_MODE=${{ vars.WEB_FALLBACK_MODE || 'off' }},WEB_FALLBACK_DAILY_CAP=${{ vars.WEB_FALLBACK_DAILY_CAP || '25' }}
+            --set-secrets=DATABASE_URL=librarian-db-url:latest,GEMINI_API_KEY=librarian-gemini-key:latest,GOOGLE_BOOKS_API_KEY=librarian-google-books-key:latest,HARDCOVER_API_KEY=librarian-hardcover-key:latest${{ vars.ACCESS_REQUEST_SECRETS == 'enabled' && ',SMTP_PASSWORD=librarian-smtp-password:latest,ACCESS_REQUEST_SIGNING_SECRET=librarian-access-signing-secret:latest' || '' }}${{ vars.CLAUDE_WEB_SECRETS == 'enabled' && ',CLAUDE_WEB_ALLOWED_USERS=librarian-claude-web-allow:latest,CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest' || '' }}
+            --set-env-vars=SIGNUP_MODE=invite,GOOGLE_CLOUD_PROJECT=${{ vars.GCP_PROJECT_ID }},AGENT_BACKEND=adk,GEMINI_MODEL=gemini-3.1-flash-lite,LIBRARIAN_MODEL=gemini-3.5-flash-lite,CHAT_READER_PROFILE=${{ vars.CHAT_READER_PROFILE || 'off' }},CHAT_SERIES_ORDER=${{ vars.CHAT_SERIES_ORDER || 'off' }},CHAT_IDEAS=${{ vars.CHAT_IDEAS || 'off' }},CHAT_CYCLE_CRITIC=${{ vars.CHAT_CYCLE_CRITIC || 'off' }},CLOUD_TASKS_QUEUE=${{ vars.GCP_CLOUD_TASKS_QUEUE }},IMPORT_TASKS_QUEUE=${{ vars.GCP_IMPORT_TASKS_QUEUE }},ENRICH_TARGET_BASE_URL=${{ vars.GCP_RUN_BASE_URL }},ENRICH_INVOKER_SA=${{ vars.GCP_ENRICH_INVOKER_SA }},ENRICH_OIDC_AUDIENCE=${{ vars.GCP_RUN_BASE_URL }},APP_BASE_URL=https://shelfwright.app,SMTP_HOST=smtp.resend.com,SMTP_PORT=465,SMTP_USERNAME=resend,ACCESS_REQUEST_MAIL_FROM=access@shelfwright.app,ACCESS_REQUEST_NOTIFY_TO=shelfwright.app@gmail.com,STYLE_SCOUT_MODE=${{ vars.STYLE_SCOUT_MODE || 'tags' }},OPEN_LIBRARY_CONTACT=${{ vars.OPEN_LIBRARY_CONTACT || '' }},WEB_FALLBACK_MODE=${{ vars.WEB_FALLBACK_MODE || 'off' }},WEB_FALLBACK_DAILY_CAP=${{ vars.WEB_FALLBACK_DAILY_CAP || '25' }}${{ vars.CLAUDE_WEB_SECRETS == 'enabled' && contains(fromJSON('["economy","balanced","best"]'), vars.CLAUDE_WEB_PRESET) && format(',CLAUDE_WEB_PRESET={0}', vars.CLAUDE_WEB_PRESET) || '' }}
             --max-instances=2
             --min-instances=0
             --memory=2Gi

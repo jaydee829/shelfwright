@@ -193,6 +193,22 @@ This file tracks important project configuration, constants, and environment det
     DKIM/SPF/MX records plus `_dmarc` TXT `v=DMARC1; p=none;`).
   - **Unconfigured = off**: requests are stored; no mail; decision links answer 503.
     Never-notified requests are emailed on their requester's next visit once mail works.
+- **Claude in the web chat: deploy wiring (GH #190 slice 7 S3, 2026-12-31)**: opt-in behind the repo Variable
+  `CLAUDE_WEB_SECRETS`, the same pattern as `ACCESS_REQUEST_SECRETS`. Only `enabled` (GitHub's `==` ignores case, so
+  `Enabled` counts) appends `CLAUDE_WEB_ALLOWED_USERS=librarian-claude-web-allow:latest` and
+  `CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest` to `--set-secrets`, and `CLAUDE_WEB_PRESET=<Variable>` to
+  `--set-env-vars` only when the repo Variable `CLAUDE_WEB_PRESET` is one of `economy`, `balanced`, `best`
+  (`contains(fromJSON(...))`, which ignores case: `Best` passes and the app refuses it by name). Any other value is not
+  passed, so a comma, space or `=` in it cannot inject a setting or a gcloud flag; the app then uses economy. Unset or any other value: the flags are
+  exactly the earlier ones (`test_claude_web_deploy_wiring.py` renders the expressions as GitHub does). The list and
+  the key never pass through a Variable (public repo, public logs; the deploy action prints its gcloud command).
+  Turning the Variable off and redeploying unmounts both: gcloud's `run deploy` reference says of `--set-secrets` "All
+  existing secrets will be removed first" and of `--set-env-vars` "All existing environment variables will be removed
+  first". A missing or unreadable secret fails the deploy before any traffic moves (Cloud Run checks access at deploy;
+  an instance whose secret cannot be fetched does not start), so the old revision keeps serving; for the same reason,
+  never disable the `latest` version of either secret while the Variable is on. A switch-off deploy whose smoke fails
+  is rolled back to the revision before, which still has Claude on: check the serving revision after. Owner's steps:
+  `docs/runbooks/claude-web-chat-switch-on.md`; not before S4 and S5 are merged.
 
 ## Frontend Theming (light/dark)
 - **Design tokens**: semantic CSS custom properties live in `frontend/src/index.css` —
@@ -1844,6 +1860,10 @@ source and the API documentation of 2026-12-29:
   allow-listed turn; a second failure keeps that instance's listed turns on Gemini until it is replaced.
 - **Usage rows** of such a turn: `vendor="anthropic"`, `key_source="app"`; the daily chat limit counts the turn as
   any other; grounded budgets and the global governor do not count Claude rows or Claude's web searches.
+- **Who answered** (ADR-146, migration `e8f9a0b1c2d3`, parent `d7e8f9a0b1c2`): `messages.provider`, `model`,
+  `key_source`, `fallback_reason`, nullable, NULL on every plain Gemini turn; written only for a turn on Claude, a
+  fallback, or a listed account's turn with Claude not set up. Returned as `answered_by` only while the allow-list is in
+  use. Rollout: back up, migrate, merge, deploy.
 - **Enabling** is the owner's (plan section 7): secrets, IAM, the deploy wiring (slice S3), a redeploy. The list stays
   empty until the frontend slice (S5) shows a fallback.
 

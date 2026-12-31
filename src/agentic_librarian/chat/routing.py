@@ -173,6 +173,29 @@ def web_route(user_id: UUID, settings: Mapping[str, str] | None = None) -> Route
         return GEMINI_CHOICE
 
 
+# The vendor a route's provider bills as (the usage rows' word): the chat provider `claude` is Anthropic's.
+_VENDORS = {CLAUDE: "anthropic"}
+
+
+def vendor_of(provider: str) -> str:
+    """The vendor a route's provider bills as, the word a usage row and a stored reply use (GH #190 slice 7, S4)."""
+    return _VENDORS.get(provider, provider)
+
+
+def librarian_model_of(route: Route) -> str:
+    """The model the route's Librarian runs on, as a stored reply names it (ADR-146): never an empty name.
+
+    A Claude route that names its models (the web's) gives its own; one that does not (the eval's) gives what the eval's
+    backend chose by the same rule (`core.claude_models.resolve` over the environment, as `claude_chat.models`).
+    Gemini's is the Librarian's configured model (`services.model_for`), imported only when it is needed.
+    """
+    if route.provider == CLAUDE:
+        return dict(route.models).get("librarian") or claude_models.resolve(os.environ)["librarian"]
+    from agentic_librarian.agents.services import model_for  # noqa: PLC0415 - not on a plain turn's path
+
+    return model_for("librarian")
+
+
 def claude_in_use(settings: Mapping[str, str] | None = None) -> bool:
     """Whether an account may be routed to Claude at all: the list names one and the key is set. Never raises."""
     env = os.environ if settings is None else settings

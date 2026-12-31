@@ -376,6 +376,18 @@ the Librarian's; the ContextVars of the failed Claude open still set when Gemini
 
 **Owner action in production:** none.
 
+**As built (31 Dec, ADR-145), where it differs from the above:**
+- The registry names `ClaudeWebChatBackend`, a subclass of the eval's `ClaudeChatBackend` that carries the limits and
+  the `unavailable` wrapping; the eval's backend is unchanged.
+- The notice event is `{"answered_by": "standard_model"}`. The error event's `kind` is added only for a
+  `ChatBackendError` on a turn that did not start on Gemini; a raw exception (a failure of the Gemini fallback itself)
+  keeps today's frame.
+- Item 12 for Claude runs `test/data/evals/claude_trace_probe.py` in a process of its own (the eval's Claude route),
+  with a search of the record and the trace store for the key.
+- Item 1 on Claude found the Claude Explorer declaring its own docstring instead of the registry's description; mended
+  in `claude_explorer.py` (bugs.md, 31 Dec).
+- A refusal ends as `refused` only when it was the Librarian's and left `(no response)`.
+
 ### S3. Deploy wiring, opt-in (workflow only)
 
 **Ships:** `deploy.yml:249-250`: `${{ vars.CLAUDE_WEB_SECRETS == 'enabled' &&
@@ -431,6 +443,13 @@ catch of #427); the down migration losing anything but the four columns.
 
 **Owner action in production:** yes, in the house order, on his word: back up, migrate, read back (read-only),
 merge, deploy (section 7, O5). The startup guard refuses this slice's image until the migration has run.
+
+**As built (31 Dec, ADR-146), where it differs from the above:** the migration is `e8f9a0b1c2d3` (parent
+`d7e8f9a0b1c2`); `answered_by` is `{"provider", "model", "key_source", "fallback_reason"}`, absent on a plain turn; a
+listed account's not-set-up turn stores the routing reason (`no_key`, `settings`, `warm_failed`); the read of who
+answered runs only while the allow-list is in use, so with it empty a conversation loads with the statements it always
+did; the pre-migration test runs the transcript, the thread note and items, the server's history select and the daily
+count on the dropped columns.
 
 ### S5. What the owner sees: the label, the fallback notice, the typed errors (frontend, visual)
 

@@ -559,7 +559,12 @@ def test_the_key_is_in_no_log_error_span_row_frame_or_repr_of_a_web_turn(
     if path == "success":
         _claude_script(wire)
     else:
-        wire.scripts["Librarian"] = [cw.error(401, "authentication_error", f"invalid x-api-key {KEY}")]
+        # After a tool, so that no fallback answers it (slice 2): the turn stops with its kind. The API's message
+        # quotes the key, as a 401's can.
+        wire.scripts["Librarian"] = [
+            cw.message(cw.tool_use_block("toolu_1", "recall_pitches", {"description": "o"}), usage=cw.usage(10, 1)),
+            cw.error(401, "authentication_error", f"invalid x-api-key {KEY}"),
+        ]
 
     frames = _post(client)
 
@@ -567,12 +572,12 @@ def test_the_key_is_in_no_log_error_span_row_frame_or_repr_of_a_web_turn(
     if path == "success":
         assert "event: done" in frames and errors == []
     else:
-        # S1 keeps today's ending for any failed turn: one fixed sentence, no kind, nothing stored.
-        assert json.dumps({"detail": GENERIC_ERROR}) in frames and "event: done" not in frames
+        # The one fixed sentence, and since slice 2 the kind on a turn that did not start on Gemini; nothing stored.
+        assert json.dumps({"detail": GENERIC_ERROR, "kind": "key_invalid"}) in frames and "event: done" not in frames
         assert mesh.stored == []
         # ADK logs the failed model call too (the wrapped `ClaudeCallError`); the stream logs the backend's error.
         (error,) = [e for e in errors if type(e).__name__ == "ChatBackendError"]
-        assert error.kind == "key_invalid" and error.tools_ran is False
+        assert error.kind == "key_invalid" and error.tools_ran is True
         assert {type(e).__name__ for e in errors} <= {"ChatBackendError", "ClaudeCallError"}
     # The controls: the key was on the wire, so a search for it in what follows would find it.
     assert all(KEY in s.headers["authorization"] for s in wire.sent) and wire.sent

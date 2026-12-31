@@ -210,6 +210,25 @@ def test_a_whole_turn_runs_on_claude_with_the_explorer_as_a_function_tool(
     assert all(s.headers["authorization"] == f"Bearer {cw.FAKE_KEY}" for s in wire.sent)
 
 
+def test_the_claude_librarian_is_told_the_explorer_in_the_registrys_words(wire: cw.ClaudeWire, built: Built) -> None:
+    """Rule 2 of `chat.backend` (one source): the Explorer function tool is declared to the Claude Librarian with the
+    registry's name, description and parameters, as ADK's Explorer agent tool is to Gemini's. Before 31 Dec it declared
+    its own docstring (bugs.md); the two smoke runs and the timing trial of 31 Dec ran on that older wording."""
+    from agentic_librarian.agents.tool_registry import AgentToolSpec, agent_tools, declaration
+
+    wire.scripts["Librarian"] = [cw.message(cw.text_block(REPLY), usage=cw.usage(1, 1))]
+    asyncio.run(_turn(_backend(wire.handle)))
+
+    (sent,) = [t for t in wire.bodies("Librarian")[0]["tools"] if t["name"] == "Explorer"]
+    (spec,) = [s for s in agent_tools()["Librarian"] if isinstance(s, AgentToolSpec) and s.name == "Explorer"]
+    registry = declaration(spec)
+    assert (
+        sent["description"] == registry.description == "Discovers new/recent books from the web using grounded search."
+    )
+    assert sorted(sent["input_schema"]["properties"]) == [p.name for p in registry.parameters] == ["request"]
+    assert sorted(sent["input_schema"].get("required", [])) == [p.name for p in registry.parameters if p.required]
+
+
 def test_every_call_of_the_turn_is_a_usage_row_of_anthropics_on_the_apps_key(
     wire: cw.ClaudeWire, built: Built, tools_recorded, monkeypatch
 ) -> None:

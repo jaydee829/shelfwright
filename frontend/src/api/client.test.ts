@@ -5,7 +5,16 @@ vi.mock('../auth/firebase', () => ({
 }))
 
 import { getIdToken } from '../auth/firebase'
-import { ApiError, addBook, getAnalysis, getAvailability, probeAccess, searchLibraries, streamChat } from './client'
+import {
+  ApiError,
+  addBook,
+  chatErrorSentence,
+  getAnalysis,
+  getAvailability,
+  probeAccess,
+  searchLibraries,
+  streamChat,
+} from './client'
 
 function sseStream(chunks: string[]): Response {
   const body = new ReadableStream<Uint8Array>({
@@ -178,6 +187,117 @@ describe('api client', () => {
     let detail = ''
     await streamChat('hi', { onActivity: () => {}, onText: () => {}, onError: (d) => (detail = d) })
     expect(detail).toBe('boom')
+  })
+
+  describe('who answered, a fallback and a typed failure (#190)', () => {
+    const noop = { onActivity: () => {}, onText: () => {}, onError: () => {} }
+    const claude = { provider: 'anthropic', model: 'claude-haiku-5-5', key_source: 'app', fallback_reason: null }
+
+    it('passes on the notice of a fallback, once, before the reply', async () => {
+      vi.mocked(fetch).mockResolvedValue(
+        sseStream([
+          'event: notice\ndata: {"answered_by":"standard_model"}\n\n',
+          'event: text\ndata: {"text":"Here you are."}\n\nevent: done\ndata: {}\n\n',
+        ]),
+      )
+      const order: string[] = []
+      await streamChat('hi', { ...noop, onNotice: () => order.push('notice'), onText: (t) => order.push(t) })
+      expect(order).toEqual(['notice', 'Here you are.'])
+    })
+
+    it('passes on who answered, after the text', async () => {
+      vi.mocked(fetch).mockResolvedValue(
+        sseStream([
+          'event: text\ndata: {"text":"Here you are."}\n\n',
+          `event: answered_by\ndata: ${JSON.stringify(claude)}\n\nevent: done\ndata: {}\n\n`,
+        ]),
+      )
+      const seen: unknown[] = []
+      await streamChat('hi', { ...noop, onAnsweredBy: (a) => seen.push(a) })
+      expect(seen).toEqual([claude])
+    })
+
+    it.each([
+      ['a fallback', { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'no_credit' }],
+      ['not set up', { provider: 'gemini', model: 'gemini-3.5-flash', key_source: 'app', fallback_reason: 'warm_failed' }],
+      ["the reader's key", { provider: 'anthropic', model: 'claude-sonnet-5-5', key_source: 'reader', fallback_reason: null }],
+    ])('passes on who answered for %s whole, reason and key source included', async (_label, who) => {
+      vi.mocked(fetch).mockResolvedValue(
+        sseStream(['event: text\ndata: {"text":"ok"}\n\n', `event: answered_by\ndata: ${JSON.stringify(who)}\n\n`]),
+      )
+      const seen: unknown[] = []
+      await streamChat('hi', { ...noop, onAnsweredBy: (a) => seen.push(a) })
+      expect(seen).toEqual([who])
+    })
+
+    it('drops an answered_by frame it cannot read rather than pass on half a label', async () => {
+      vi.mocked(fetch).mockResolvedValue(
+        sseStream([
+          'event: answered_by\ndata: {"model":"claude-haiku-5-5"}\n\n',
+          'event: answered_by\ndata: "anthropic"\n\n',
+          'event: answered_by\ndata: {"provider":"anthropic","model":7}\n\n',
+        ]),
+      )
+      const seen: unknown[] = []
+      await streamChat('hi', { ...noop, onAnsweredBy: (a) => seen.push(a) })
+      expect(seen).toEqual([])
+    })
+
+    it('says a typed failure in its own sentence, never the server detail or the kind', async () => {
+      vi.mocked(fetch).mockResolvedValue(
+        sseStream(['event: error\ndata: {"detail":"The Librarian hit a problem. Please try again.","kind":"provider_busy"}\n\n']),
+      )
+      let detail = ''
+      await streamChat('hi', { ...noop, onError: (d) => (detail = d) })
+      expect(detail).toBe(chatErrorSentence('provider_busy'))
+      expect(detail).not.toMatch(/provider_busy|529|overloaded/i)
+    })
+
+    it.each([
+      ['key_invalid', 'Anthropic did not accept the Claude key, so the Librarian had to stop partway through this reply.'],
+      ['key_no_permission', 'The Claude key is not allowed to do this, so the Librarian had to stop partway through this reply.'],
+      ['no_credit', 'Anthropic says the Claude key has no credit left, so the Librarian had to stop partway through this reply.'],
+      ['spend_limit', 'The Claude key has reached its spend limit, so the Librarian had to stop partway through this reply.'],
+      ['rate_limited', 'Claude is getting too many requests right now. Please wait a little and try again.'],
+      ['provider_busy', 'Anthropic is busy right now. Please try again in a few minutes.'],
+      ['provider_error', "Claude hit a problem on Anthropic's side. Please try again."],
+      ['unavailable', 'Claude could not be started for this reply. Please try again.'],
+      ['refused', 'Claude declined this request. Try asking in a different way.'],
+      ['call_ceiling', 'The Librarian stopped because this reply was taking too much work. Try asking for less at once.'],
+    ])('the %s failure reads: %s', async (kind, sentence) => {
+      vi.mocked(fetch).mockResolvedValue(
+        sseStream([`event: error\ndata: {"detail":"The Librarian hit a problem. Please try again.","kind":"${kind}"}\n\n`]),
+      )
+      let detail = ''
+      await streamChat('hi', { ...noop, onError: (d) => (detail = d) })
+      expect(detail).toBe(sentence)
+    })
+
+    it.each([['an unknown kind', '"kind":"brand_new_kind",'], ['a kind that is not text', '"kind":4,'], ['no kind', '']])(
+      'keeps the server detail on %s',
+      async (_label, kind) => {
+        vi.mocked(fetch).mockResolvedValue(sseStream([`event: error\ndata: {${kind}"detail":"The Librarian hit a problem. Please try again."}\n\n`]))
+        let detail = ''
+        await streamChat('hi', { ...noop, onError: (d) => (detail = d) })
+        expect(detail).toBe('The Librarian hit a problem. Please try again.')
+      },
+    )
+
+    it('still ignores an event type it does not know, and works without the new handlers', async () => {
+      vi.mocked(fetch).mockResolvedValue(
+        sseStream([
+          'event: something_new\ndata: {"x":1}\n\n',
+          'event: notice\ndata: {"answered_by":"standard_model"}\n\n',
+          'event: text\ndata: {"text":"ok"}\n\n',
+          `event: answered_by\ndata: ${JSON.stringify(claude)}\n\nevent: done\ndata: {}\n\n`,
+        ]),
+      )
+      let text = ''
+      let errored = false
+      await streamChat('hi', { onActivity: () => {}, onText: (t) => (text += t), onError: () => (errored = true) })
+      expect(text).toBe('ok')
+      expect(errored).toBe(false)
+    })
   })
 
   it('streamChat surfaces the 429 quota detail message', async () => {
