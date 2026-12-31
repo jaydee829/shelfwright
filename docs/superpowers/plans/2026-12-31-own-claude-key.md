@@ -20,12 +20,31 @@ production. Every statement about the code comes from reading it. File and line 
 
 | Ref | Head | What it is |
 |---|---|---|
-| `#460` | `8dda5edc` | PR #460's branch, the state stage 5 starts from (routing, turn, stream, frontend) |
-| `main` | `f8c6e2a5` | `origin/main` today |
+| `#460` | `8dda5edc` | PR #460's branch, the state stage 5 starts from (routing, turn, stream, frontend); merged into main as `b7c93213` on 31 Dec |
+| `main` | `f8c6e2a5` | `origin/main` when the plan was first written |
 | `byok` | `e67e9c04` | `origin/feat/byok` (PR #157, parked); never merged or rebased |
 | `mock` | `d8a12436` | `origin/mock/192-own-key-settings` (PR #275, the approved mock-up) |
 
 Lines without a ref are at `#460`.
+
+## Decided, 31 Dec 2026
+
+The owner answered the five questions of section 9 and approved the rest of the plan ("The rest are approved,
+commence building 192 with subagents"). In his sense:
+
+1. **The dependency:** add `google-cloud-kms`. The lock's diff is shown to him with S1.
+2. **One rule everywhere: no model other than the reader's answers without the reader's press for that message.** A
+   key marked "not working" AND the reader's own daily cap (or Shelfwright's bound of 200) both stop the message and
+   ask: "Answer with the standard model" and "Open Settings". A label alone is too subtle a sign that the reader was
+   moved. The Settings sentence "After that, Shelfwright's standard model answers until tomorrow" changes to match.
+3. **No pilot phase.** `CLAUDE_OWN_KEYS` has two states: unset (off for every account) and on for every account. No
+   value limits it to the allow-list. The owner uses his own key in production before readers are told. Stage 4's
+   allow-listed route on the app's key stays for his testing; a reader's own key, when switched on, wins.
+4. **Presets as the mock-up:** Economy and Balanced offered, Best shown as coming later; default Balanced.
+5. **Limits as the design:** own-key turns do not count toward the free daily limit; Shelfwright's own bound is 200
+   own-key turns a day; the reader's cap is 1 to 200, default 30.
+
+PR #460 (ADR-148) is merged, so every slice builds on main.
 
 ---
 
@@ -65,8 +84,8 @@ Size is changed lines in the PR that lands it, tests included. Risk: **C** crede
 | KMS infra script | `byok`: `infra/10-kms.sh` | **Lifted** as `infra/14-kms.sh` (10 to 13 are taken on main). Grants `roles/cloudkms.cryptoKeyEncrypterDecrypter` to the API's runtime account. The owner runs it. | ~25 | C |
 | `KMS_KEY_NAME` deploy variable | `byok`: `.github/workflows/deploy.yml` (always set) | **Changed:** set only when a repo Variable says so, as stage 4's `CLAUDE_WEB_SECRETS` does (`main`: `deploy.yml:234-263`). Unset, the deploy's flags are today's. | ~15 | L |
 | Settings section: switch, paste field, presets with tooltip, daily limit, saved / switched off / not working / refused states | `mock`: `frontend/src/components/ClaudeKeySettings.tsx` (297), `.css` (122), `.test.tsx` (124), QC scenario `frontend/qc-claude-key.tsx` (112) | **Lifted with named changes** (section 2, slice S4). Not wired to anything today. | ~650 | V |
-| The line under a reply, including "Claude Sonnet 5.5, your key" | `#460`: `frontend/src/lib/replyModel.ts` (`replyModelText`, the `key_source === 'reader'` branch) | **As is** for own-key replies. New wording only for a reply at the daily cap (S5). | ~30 | V |
-| Stop-and-ask block with two buttons | `#460`: `frontend/src/components/ChatOffer.tsx`, sentences in `frontend/src/api/client.ts:552-590` | **Changed wording** for a reader's own key; "Open Settings" in place of "Try again" for a key that Anthropic refused (section 5.6). | ~120 | V |
+| The line under a reply, including "Claude Sonnet 5.5, your key" | `#460`: `frontend/src/lib/replyModel.ts` (`replyModelText`, the `key_source === 'reader'` branch) | **As is** for own-key replies. No new wording: the cap stops and asks (decision 2), it does not label. | 0 | |
+| Stop-and-ask block with two buttons | `#460`: `frontend/src/components/ChatOffer.tsx`, sentences in `frontend/src/api/client.ts:552-590` | **Changed wording** for a reader's own key; "Open Settings" in place of "Try again" for a key that Anthropic refused, a marked key and the daily cap (section 5.6). | ~150 | V |
 | Route with `key_source` | `chat/backend.py:61-80` ("A route never carries a key", `:64`) | **As is.** `key_source="reader"` already exists in the type. | 0 | |
 | Routing | `chat/routing.py:143-191` (`web_route`), `:194-198` (`chosen_standard`) | **Grows** (section 5). Today it reads only the environment. | ~200 | L |
 | The Claude web backend | `agents/claude_chat.py:514-548` (`open`), `:551-575` (`ClaudeWebChatBackend`) | **Changed:** `open` refuses a route whose key source is `reader` today (`:528-531`). It gains a reader branch that decrypts the key off the event loop. | ~120 | C, L |
@@ -84,13 +103,13 @@ Size is changed lines in the PR that lands it, tests included. Risk: **C** crede
 Every slice is one PR that leaves main working and changes nothing for a reader without a key. Order is the order of
 dependency.
 
-**Before #460 merges:** S1, S2 and S4 can be built and merged; they do not touch the chat path. **After #460
-merges:** S3 and S5, which build on its routing, offer and sentences. S6 can be written any time and is merged last.
+PR #460 is merged (main `b7c93213`), so no slice waits for it. S1, S2 and S4 do not touch the chat path and can be
+built side by side; S3 needs S1 (and S2's check call for the mark to clear); S5 needs S3; S6 is merged last.
 
 ### S1. The key store and its columns (one migration)
 
 - **Ships:** `core/claude_keys.py` (lifted from `byok/core/byok.py` with the changes in section 1), the secret type
-  `ReaderKey`, the dependency (section 7; the owner decides first), the migration (section 4.6), the model changes,
+  `ReaderKey`, the dependency (section 7; decided 31 Dec), the migration (section 4.6), the model changes,
   `infra/14-kms.sh` (not run), the runbook `docs/runbooks/own-claude-key-migration.md` modelled on
   `messages-answered-by-migration.md`. An ADR.
 - **Must not change:** anything a reader sees; any code path that runs today. Nothing calls the module yet.
@@ -112,7 +131,7 @@ merges:** S3 and S5, which build on its routing, offer and sentences. S6 can be 
     and `tiers.effective_tier` still answers, as `test_usage_cache_columns_db.py:75` does for the cache columns.
 - **Review:** independent security review (crypto, binding, error wrapping, the import guard).
 - **Migration:** yes. **Screenshots:** no.
-- **The owner's:** the dependency decision (before the PR is built); the production migration, by the runbook, before
+- **The owner's:** reading the lock's diff in the PR; the production migration, by the runbook, before
   any image that names the columns deploys (the start-up guard refuses such an image on an older schema).
 - **Size:** about 750 lines.
 
@@ -141,7 +160,7 @@ merges:** S3 and S5, which build on its routing, offer and sentences. S6 can be 
 - **The owner's:** nothing to merge it. KMS must exist before it does anything in production (S6).
 - **Size:** about 1,100 lines.
 
-### S3. A turn on the reader's key (after #460)
+### S3. A turn on the reader's key
 
 - **Ships:** `web_route` grows (section 5); the budget check moves after routing; the reader branch of the Claude
   backend's `open` (decrypt in a worker thread; a KMS failure is `unavailable`); `turn_id` on own-key usage rows; the
@@ -159,7 +178,7 @@ merges:** S3 and S5, which build on its routing, offer and sentences. S6 can be 
   - **E2e-shaped, through `/api/chat`** with a fake Anthropic transport and fake KMS (extend
     `test_api_chat_claude_fallback.py`): every kind before and after a tool on a reader's route (frames, the offer,
     `key_source` on the frame, what is stored, usage rows with `turn_id`, the mark); a marked key stops at routing; the
-    cap reached; the 200 bound; "Answer with the standard model" after a reader's stop; a key removed while a turn runs
+    cap reached and the 200 bound stop at routing with the offer (no Anthropic call, nothing stored); "Answer with the standard model" after a reader's stop; a key removed while a turn runs
     (the turn finishes with the key it holds); switch off mid-conversation takes effect on the next message.
   - **Leak test:** the canary key through a successful turn and every failing path above. It is in no log record,
     stdout line, frame, stored message, usage row, span attribute (an in-memory exporter) or exception `repr`. Extends
@@ -178,21 +197,24 @@ merges:** S3 and S5, which build on its routing, offer and sentences. S6 can be 
 ### S4. The Settings section (screenshots)
 
 - **Ships:** `ClaudeKeySettings` lifted from the mock-up, wired to S2's API in `SettingsView`; shown only when status
-  says the feature is available to this account. Named changes from the mock-up:
+  says the feature is on (`KMS_KEY_NAME` set). Named changes from the mock-up:
   1. "helpers" becomes "agents" in the tooltip (the record on #192).
   2. Fresh screenshots of the not-working state with the restyled radio buttons (the record on #192).
   3. The daily limit's input allows 1 to 200, not 1 to 500 (`mock`: `ClaudeKeySettings.tsx`, `max={500}`), matching
      Shelfwright's bound (spec section 6).
   4. "Add credit" shows only when the reason is no credit; the mock-up shows it for every broken key.
-  5. The not-working line follows the owner's answer to question 2 (the mock-up says "Your chats are answered by
-     Shelfwright's standard model", which ADR-148 may no longer allow).
+  5. Decision 2: the not-working line and the daily limit's line no longer promise the standard model. The mock-up's
+     "Your chats are answered by Shelfwright's standard model, within the free daily limit" and "After that,
+     Shelfwright's standard model answers until tomorrow" become, for example, "Until it works again, each message
+     stops and asks whether the standard model should answer" and "After that, each message stops and asks whether
+     Shelfwright's standard model should answer, until tomorrow." Final words are the owner's at the screenshots.
   6. One sentence on what goes to Anthropic (spec "Security and privacy"); the mock-up has none.
-  7. Presets offered and the default follow question 4 (the mock-up disables Best as "coming later" and shows
-     "cost estimate to come" for Economy).
+  7. Decision 4: Economy and Balanced offered, Best shown as coming later (as the mock-up), default Balanced.
+     Economy's "cost estimate to come" gets a figure or stays, at the owner's look.
   8. The draft key is cleared from component state on success and on leaving the page, and the client never logs or
      caches the request body.
-- **Must not change:** the Libraries section; anything for an account the feature is not available to (the section
-  is not rendered; a test pins it).
+- **Must not change:** the Libraries section; anything while the feature is off (the section is not rendered; a test
+  pins it).
 - **Tests:** component tests of every state and transition; the API client's requests and its errors; a test that the
   key never reaches `localStorage`, `sessionStorage` or a URL; the QC scenario updated.
 - **Review:** ordinary review. **Migration:** no.
@@ -200,14 +222,14 @@ merges:** S3 and S5, which build on its routing, offer and sentences. S6 can be 
 - **The owner's:** the look.
 - **Size:** about 650 lines (about 540 lifted).
 
-### S5. The chat's words for a reader's own key (after #460 and S3; screenshots)
+### S5. The chat's words for a reader's own key (after S3; screenshots)
 
 - **Ships:** the reader-key sentences (section 5.6); "Open Settings" in place of "Try again" for a key Anthropic
-  refused; the stop at routing for a marked key; the reply label at the daily cap.
+  refused, a marked key and the daily cap; the two stops at routing (marked key, daily cap) with their sentences.
 - **Must not change:** every sentence and button for the app's key (stage 4's allow-listed route) and for Gemini
   turns; pinned by the existing `client.test.ts` tables.
-- **Tests:** `client.test.ts` tables for both key sources; `ChatView` tests of the block with "Open Settings"; the
-  label at the cap.
+- **Tests:** `client.test.ts` tables for both key sources; `ChatView` tests of the block with "Open Settings" for each
+  kind that has it, and of the standard-model press after a stop at the cap.
 - **Review:** ordinary review. **Migration:** no.
 - **Screenshots:** yes, desktop and phone, light and dark.
 - **The owner's:** the look.
@@ -215,8 +237,9 @@ merges:** S3 and S5, which build on its routing, offer and sentences. S6 can be 
 
 ### S6. The switch (deploy and runbook)
 
-- **Ships:** the deploy change (section 6.4); `docs/runbooks/own-claude-key-switch-on.md` (KMS, IAM, the Variable,
-  the deploy, the owner's own key first, checks, switch off), modelled on `claude-web-chat-switch-on.md`.
+- **Ships:** the deploy change (section 6.4: `CLAUDE_OWN_KEYS` unset is off, `enabled` is on for every account);
+  `docs/runbooks/own-claude-key-switch-on.md` (KMS, IAM, the Variable, the deploy, the owner's own key first, checks,
+  then readers are told, switch off), modelled on `claude-web-chat-switch-on.md`.
 - **Must not change:** with the Variable unset, the deploy's flags byte for byte (a test of the workflow text, as
   stage 4's S3 has).
 - **Tests:** the workflow test; nothing else runs.
@@ -227,14 +250,14 @@ merges:** S3 and S5, which build on its routing, offer and sentences. S6 can be 
 
 ### Summary
 
-| Slice | Size | Migration | Owner steps | Before #460 merges |
+| Slice | Size | Migration | Owner steps | Needs first |
 |---|---|---|---|---|
-| S1 key store | ~750 | yes | dependency decision; prod migration | yes |
-| S2 endpoints | ~1,100 | no | none to merge | yes |
-| S3 turn on the reader's key | ~1,350 | no | none to merge | no |
-| S4 Settings section | ~650 | no | the look (screenshots) | yes |
-| S5 chat words | ~330 | no | the look (screenshots) | no |
-| S6 the switch | ~230 | no | KMS, IAM, Variable, deploy, first use | yes (merge last) |
+| S1 key store | ~750 | yes | see the lock's diff; prod migration | nothing |
+| S2 endpoints | ~1,100 | no | none to merge | S1 |
+| S3 turn on the reader's key | ~1,350 | no | none to merge | S1 (S2 for the mark to clear) |
+| S4 Settings section | ~650 | no | the look (screenshots) | S2 |
+| S5 chat words | ~350 | no | the look (screenshots) | S3 |
+| S6 the switch | ~230 | no | KMS, IAM, Variable, deploy, his own key first, then tell readers | S1 to S5 (merged last) |
 
 ---
 
@@ -337,15 +360,18 @@ tools and the eval never decrypt.
 On `user_credentials` (empty in production as far as the code shows: nothing on main writes it; the runbook's
 pre-check counts its rows read-only and refuses on any):
 
-| Column | Type | Default |
+Every column is nullable with no default, so the migration is additive and changes the catalog only; the code reads
+an empty value as the default in the third column. (Amended 31 Dec: the first draft had `NOT NULL` with defaults.)
+
+| Column | Type | Empty reads as |
 |---|---|---|
-| `key_hint` | `VARCHAR(4)` | nullable |
-| `enabled` | `BOOLEAN NOT NULL` | `false` |
-| `preset` | `VARCHAR NOT NULL` | the default of question 4 |
-| `daily_cap` | `INTEGER NOT NULL` | 30, with a check of 1 to 200 |
-| `status` | `VARCHAR NOT NULL` | `'working'` |
-| `status_reason` | `VARCHAR` | nullable (an error kind) |
-| `status_at` | `TIMESTAMPTZ` | nullable |
+| `key_hint` | `VARCHAR(4)` | no hint |
+| `enabled` | `BOOLEAN` | off |
+| `preset` | `VARCHAR` | `balanced` (decision 4) |
+| `daily_cap` | `INTEGER` | 30; a check constraint allows 1 to 200 when set (decision 5) |
+| `status` | `VARCHAR` | working |
+| `status_reason` | `VARCHAR` | none (an error kind when set) |
+| `status_at` | `TIMESTAMPTZ` | none |
 
 On `usage`: `turn_id UUID` nullable, mapped deferred with `FetchedValue` like the cache columns (`db/models.py`, the
 `Usage` class), so a row that does not set it is written by an INSERT that does not name it. It is set only on rows
@@ -363,17 +389,17 @@ Today (`routing.py:143-191`): list unset, or the reader not on it, is Gemini; on
 preset from `CLAUDE_WEB_PRESET`, or `unavailable` with a reason. It reads only the environment, and it imports nothing
 of the Claude route when the list is empty (a fresh-process test measures it).
 
-Stage 5 puts one step in front of the list, and only when the own-key feature is on for this account (section 6.4):
+Stage 5 puts one step in front of the list, and only when the own-key feature is on (section 6.4):
 read the reader's `anthropic` row's columns (one primary-key lookup, never `encrypted_key`) and today's own-key count.
 
 ### 5.2 The order
 
 | # | Condition | Route | Offer |
 |---|---|---|---|
-| 1 | Feature off, or not on for this account | Exactly stage 4 (rows 6 to 8) | as today |
+| 1 | Feature off (`CLAUDE_OWN_KEYS` unset) | Exactly stage 4 (rows 6 to 8) | as today |
 | 2 | No row, or the row switched off | Rows 6 to 8 | as today |
-| 3 | Row on, marked "not working" | Stops at routing with the stored kind (question 2) | "Answer with the standard model" and "Open Settings" |
-| 4 | Row on, working, today's own-key turns at the reader's cap or at 200 | Gemini, labelled "Standard model: your daily limit on your Claude key is reached" | none: the reader set this |
+| 3 | Row on, marked "not working" | Stops at routing with the stored kind, no Anthropic call (decision 2) | "Answer with the standard model" and "Open Settings" |
+| 4 | Row on, working, today's own-key turns at the reader's cap or at 200 | Stops at routing, kind `daily_cap`, no Anthropic call (decision 2) | "Answer with the standard model" and "Open Settings" |
 | 5 | Row on, working, under the cap | `Route("claude", "reader", models=<the row's preset>)` | on failure, ADR-148 |
 | 6 | Not on the allow-list | Gemini (`GEMINI_CHOICE`) | none |
 | 7 | On the list, stage 4's route usable | `Route("claude", "app", ...)` | ADR-148 |
@@ -388,9 +414,10 @@ protects the reader's money, so it fails closed.
 ### 5.3 The allow-list stays
 
 Stage 4's route stays for accounts on the list that have no key switched on: it is how the owner tests on the app's
-key, and section 6.4 uses the same list to limit the first phase to him. A reader's own key switched on always wins,
+key (decision 3). The list does not gate the own-key feature: there is no pilot phase, and the feature is off or on for
+every account. A reader's own key switched on always wins,
 so the owner's own turns on his own key are `reader` rows, and switching his own key off returns him to the app's key,
-not to Gemini. Retiring stage 4's route is a later decision (question 3).
+not to Gemini. Retiring stage 4's route is a later decision, on the owner's word.
 
 ### 5.4 `key_source = reader`
 
@@ -408,7 +435,10 @@ message of the same turn too, so the free count can leave the turn out without a
   successful Try again in Settings, by a successful turn, or by Replace. The key is never deleted by the app (owner,
   16 Dec).
 - **The cap.** `count(DISTINCT turn_id)` over today's `reader` usage rows (spec appendix J), compared with the row's
-  `daily_cap` and with Shelfwright's bound of 200. A turn counts once one of its calls has returned. Residuals: a call
+  `daily_cap` and with Shelfwright's bound of 200. At either, the message stops at routing and asks (row 4, decision
+  2): no Anthropic call, nothing stored; "Answer with the standard model" sends it again as a chosen standard turn,
+  which counts toward the free limit like any. A new kind, `daily_cap`, joins `turn.OFFER_KINDS`. A turn counts once
+  one of its calls has returned. Residuals: a call
   cut off before it returns writes no row; two turns started at cap minus one both run (the reader set a soft cap;
   Anthropic's spend limit is the hard stop, which Settings says).
 - **The free limit.** Own-key turns do not count toward the tier's daily chat limit (spec section 6): the count leaves
@@ -427,8 +457,10 @@ ADR-148 holds as written. Two additions:
 
 - The error frame carries `key_source` when the route's key is the reader's (ADR-148's residual: "a 'your key' wording
   would need the key source on the event").
-- For a reader's key refused by Anthropic (the four key kinds), and for row 3, the block offers "Open Settings" in place
-  of "Try again": trying again cannot help until the reader changes something.
+- For a reader's key refused by Anthropic (the four key kinds), for row 3 (a marked key) and for row 4 (the daily
+  cap), the block offers "Open Settings" in place of "Try again": trying again cannot help until the reader changes
+  something. One rule everywhere (decision 2): no model other than the reader's answers without the reader's press for
+  that message.
 
 Sentences that change (reader's key only; the app key's stay byte for byte):
 
@@ -438,6 +470,7 @@ Sentences that change (reader's key only; the app key's stay byte for byte):
 | `key_no_permission` | Claude could not answer this message: your Claude key is not allowed to do this. | Your Claude key is not allowed to do this, so the Librarian had to stop partway through this reply. |
 | `no_credit` | Claude could not answer this message: Anthropic says your Claude key has no credit left. | Anthropic says your Claude key has no credit left, so the Librarian had to stop partway through this reply. |
 | `spend_limit` | Claude could not answer this message: your Claude key has reached its spend limit. | Your Claude key has reached its spend limit, so the Librarian had to stop partway through this reply. |
+| `daily_cap` (at the reader's cap or Shelfwright's 200) | Claude did not answer this message: your Claude key has reached its daily limit. | not reachable |
 | `unavailable` with reason `key_state` or a KMS failure | Claude could not be started for this message: your key could not be read just now. | not reachable |
 
 The rest (`rate_limited`, `provider_busy`, `provider_error`, `call_ceiling`, `refused`, the generic one) keep their
@@ -455,9 +488,9 @@ Nothing here is done by an assistant. Each step is the owner's, on his word for 
 | O2 | Run the S1 migration on production: back up, pre-check (read-only, refuses on any other state, counts `user_credentials` rows), upgrade, read back, health of the previous image, then merge S1 | A production change | `docs/runbooks/own-claude-key-migration.md` (S1) |
 | O3 | Create the key ring and key: `infra/14-kms.sh` (`gcloud kms keyrings create`, `gcloud kms keys create ... --purpose=encryption`) | Creates infrastructure in his project | `docs/runbooks/own-claude-key-switch-on.md` (S6) |
 | O4 | Grant `roles/cloudkms.cryptoKeyEncrypterDecrypter` on that key alone to `librarian-api-runtime` | IAM | same |
-| O5 | Set the repo Variable `CLAUDE_OWN_KEYS` (`listed` first) and deploy; the deploy then sets `KMS_KEY_NAME` | A deploy setting | same |
-| O6 | Paste his own key in Settings in production, chat on it, read the `chat_route` lines and the usage rows (counts only), compare with Anthropic's console | Spends his money; the spec's gate before any other reader is told | same |
-| O7 | Set `CLAUDE_OWN_KEYS=everyone` and tell readers | Changes what readers see | same |
+| O5 | Set the repo Variable `CLAUDE_OWN_KEYS=enabled` and deploy; the deploy then sets `KMS_KEY_NAME`, and the feature is on for every account | A deploy setting | same |
+| O6 | Before any reader is told: paste his own key in Settings in production, chat on it, read the `chat_route` lines and the usage rows (counts only), compare with Anthropic's console | Spends his money; the spec's gate before any other reader is told | same |
+| O7 | Tell readers | His announcement | same |
 
 ### 6.2 What IAM can and cannot do here
 
@@ -474,10 +507,12 @@ makes every stored key unreadable at once, for an emergency.
 
 ### 6.4 The gate in the deploy
 
-`CLAUDE_OWN_KEYS`: unset or anything else, the flags are today's. `listed`: `KMS_KEY_NAME` is set and the feature is on
-only for accounts on `CLAUDE_WEB_ALLOWED_USERS` (the secret is then mounted even without `CLAUDE_WEB_SECRETS`).
-`everyone`: on for every account. The key ring's resource name is built from `vars.GCP_PROJECT_ID`, as the parked
-deploy did; it is not a secret.
+`CLAUDE_OWN_KEYS` has two states (decision 3). Unset, or any value but `enabled`: the deploy's flags are today's
+byte for byte, `KMS_KEY_NAME` is absent, and the feature is off for every account. `enabled`: `KMS_KEY_NAME` is set
+and the feature is on for every account. Nothing reads the allow-list for it. Between O5 and O7 the section is
+visible to any signed-in reader who opens Settings; the gate before readers use it is that they have not been told,
+which the owner accepted. The key ring's resource name is built from `vars.GCP_PROJECT_ID`, as the parked deploy did;
+it is not a secret.
 
 ---
 
@@ -496,8 +531,8 @@ client repository.
 | Size | One wheel of a few MB in the image; gRPC is already there through `google-cloud-tasks` | none | none |
 | Fit | The parked code and tests were written against it; the design chose it (approach 4a, owner's decision 2) | The design's option b | The design's option c |
 
-Recommended: `google-cloud-kms`, constraint `>=3.19,<4`. Against it: one more Google client for two calls, and a lock
-that moves with Google's releases.
+Decided (31 Dec): `google-cloud-kms`. Against it: one more Google client for two calls, and a lock that moves with
+Google's releases. The lock's diff goes to the owner with S1.
 
 ---
 
@@ -510,40 +545,20 @@ that moves with Google's releases.
 | The eval on readers' keys | Never. The eval runs on the owner's key from its environment. |
 | A usage or cost page for the reader | Spec "Non-goals". Settings shows estimates only. |
 | Showing the Explorer's search sources | Owner's decision 7 of 16 Dec: not at first. |
-| Retiring stage 4's app-key route | Later, on the owner's word (question 3). |
+| Retiring stage 4's app-key route | Later, on the owner's word. |
 | Scouts, enrichment, embeddings on the reader's key | Spec "Non-goals": they stay on Shelfwright's Gemini key. |
 
 ---
 
-## 9. Questions for the owner
+## 9. Decisions (were the questions, answered 31 Dec 2026)
 
-Most important first. Each has a recommended answer and a reply to copy.
-
-1. **The dependency.** Add `google-cloud-kms` (section 7), or call KMS over REST with no new package?
-   Recommended: add it. All its dependencies are already in the lock; the REST route is about 120 lines of our own
-   HTTP code on the path of every own-key turn.
-   Reply: `192: kms library yes` (or `192: kms over REST`).
-2. **A reader's key that is switched on but marked "not working".** The design (16 Dec) answered such a reader on the
-   standard model; ADR-148 (31 Dec) says no model but the route's answers without the reader's choice.
-   Recommended: each message stops at routing, without calling Anthropic, with the reason, "Answer with the standard
-   model" and "Open Settings". A reader who wants the standard model for a while switches the key off. At the daily cap
-   the standard model answers with a label, as the approved Settings copy already says ("After that, Shelfwright's
-   standard model answers until tomorrow").
-   Reply: `192: not working stops and asks; the cap answers with a label`.
-3. **Who sees it first, and does stage 4's route stay?**
-   Recommended: a first phase where the Settings section exists only for accounts on the existing allow-list (you),
-   then everyone on your word after you have used your own key in production. Stage 4's app-key route stays for listed
-   accounts without a key switched on; your own key, when on, wins.
-   Reply: `192: pilot on the list, keep the app route`.
-4. **Presets and the default.** The mock-up offers Economy and Balanced and shows Best as "coming later"; the design's
-   default is Balanced; only Economy has run on the web route so far.
-   Recommended: as the mock-up, default Balanced; you try Balanced on your own key during the pilot before anyone is
-   told; Best waits for its comparison.
-   Reply: `192: presets as the mock-up, Balanced default`.
-5. **Limits for a reader with a key.** Recommended, as the design: own-key turns do not count toward the free daily
-   limit; Shelfwright's own bound is 200 own-key turns a day (embeddings and lookups still cost us); the reader's cap is
-   1 to 200, default 30 (the mock-up allows up to 500).
-   Reply: `192: limits as the design, cap 1 to 200`.
+| # | Question | Decision |
+|---|---|---|
+| 1 | The dependency | `google-cloud-kms`; its lock diff is shown with S1. |
+| 2 | A key marked "not working", and the reader's daily cap | Both stop the message and ask ("Answer with the standard model", "Open Settings"), with no Anthropic call. No label-only answer anywhere: no model other than the reader's answers without the reader's press for that message. The Settings copy changes to say so (S4). |
+| 3 | Who sees it first; does stage 4's route stay | No pilot: `CLAUDE_OWN_KEYS` unset is off for everyone, `enabled` is on for everyone. The owner uses his own key before readers are told. Stage 4's app-key route stays for his testing; a reader's own key, when on, wins. |
+| 4 | Presets and the default | As the mock-up: Economy and Balanced offered, Best shown as coming later; default Balanced. |
+| 5 | Limits | Own-key turns outside the free daily limit; Shelfwright's bound 200 own-key turns a day; the reader's cap 1 to 200, default 30. |
 
 ---
 
@@ -566,8 +581,7 @@ Most important first. Each has a recommended answer and a reply to copy.
 - **Anthropic's terms** for a third-party app taking its users' keys. Accepted by the owner on 16 Dec (decision 8);
   the feature is withdrawn if Anthropic objects.
 - **New Anthropic accounts' rate and ramp limits:** a reader's first turns may be rate limited (spec "Residual risks").
-- **PR #460's final shape.** This plan reads its head `8dda5edc`; if review changes the offer or the frame, S3 and S5
-  follow it.
+- **PR #460's final shape.** This plan read its head `8dda5edc`; it merged as `b7c93213`. S3 and S5 read main.
 - **The state of PRs #275 and #157 on GitHub.** Read from their branches; the GitHub API was rate-limited when this was
   written.
 - **No account deletion exists** in the API (searched `api/`), and `user_credentials.user_id` has no `ON DELETE`
