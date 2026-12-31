@@ -47,6 +47,21 @@ def lines(capsys):
     return log_lines(capsys)
 
 
+@pytest.fixture
+def ideas_here(monkeypatch) -> list[finds._OneIdea]:
+    """The ideas' look-ups begun in this test. A probe on `_OneIdea` heeds only these: a late thread of an earlier test
+    may still call into the class after its reply (GH #442)."""
+    made: list[finds._OneIdea] = []
+    real = finds._OneIdea.__init__
+
+    def init(self, *args, **kwargs) -> None:
+        real(self, *args, **kwargs)
+        made.append(self)
+
+    monkeypatch.setattr(finds._OneIdea, "__init__", init)
+    return made
+
+
 def _new(*names: str) -> dict[str, dict]:
     return dict.fromkeys(names, SOURCE)
 
@@ -362,20 +377,35 @@ def test_a_place_given_back_lets_the_waiting_lane_take_it_at_once(look, lines) -
     assert (heist["kept"], heist["also_kept"], heist["dropped"]) == ("new", [], {"failed": 1})
 
 
-def test_no_session_is_open_while_a_lane_waits_for_a_place(look, monkeypatch) -> None:
-    """House rule 3, measured: the heist's second waits for the siege's first while holding no session."""
+def test_no_session_is_open_while_a_lane_waits_for_a_place(look, monkeypatch, ideas_here) -> None:
+    """House rule 3, measured: the heist's second waits for the siege's first while holding no session. The order is
+    pinned: the second asks once the first holds its place, and the siege's find answers only after that."""
+    first_stored, further_asked = threading.Event(), threading.Event()
+
+    def hooks(what: str, detail: str) -> None:
+        if (what, detail) == ("stored", "First"):
+            first_stored.set()
+        elif (what, detail) == ("sources", "Second"):
+            assert first_stored.wait(5)
+        elif (what, detail) == ("sources", "Siege Find"):
+            assert further_asked.wait(5)
+
     world = World(
         Library([UNRELATED]),
         THREE,
         web={"heist novel": [web_book("First"), web_book("Second")], "siege story": [web_book("Siege Find")]},
         sources=_new("First", "Second", "Siege Find"),
-        before=lambda what, detail: time.sleep(0.5) if (what, detail) == ("sources", "Siege Find") else None,
+        before=hooks,
     )
     at_the_wait: list[tuple[int, int]] = []
     real = finds._OneIdea.take_place
 
     def counted(self, place: int) -> bool:
+        if self not in ideas_here:
+            return real(self, place)
         at_the_wait.append((world._open[threading.get_ident()], self._places))
+        if self.number == 0 and self._places:
+            further_asked.set()
         return real(self, place)
 
     monkeypatch.setattr(finds._OneIdea, "take_place", counted)
@@ -435,12 +465,85 @@ def test_an_idea_whose_web_failed_holds_no_place_open(look) -> None:
     assert titles(answer["books"]) == ["First", "Second"] and sorted(world.stored) == ["First", "Second"]
 
 
-def test_the_wait_for_a_place_ends_with_the_ideas_time_when_another_idea_looks_past_it(look, lines) -> None:
+class _Closings:
+    """When each idea's look-ups were closed (`_OneIdea.ended`), by its place in the search, and an event for each.
+    Its late look-ups are counted by then, so a reply made afterwards has them in its record."""
+
+    def __init__(self) -> None:
+        self.at: dict[int, list[float]] = {number: [] for number in range(3)}
+        self.event = {number: threading.Event() for number in range(3)}
+
+
+@pytest.fixture
+def closings(monkeypatch, ideas_here) -> _Closings:
+    noted = _Closings()
+    real = finds._OneIdea.ended
+
+    def ended(self) -> None:
+        real(self)
+        if self not in ideas_here:
+            return
+        noted.at[self.number].append(time.monotonic())
+        noted.event[self.number].set()
+
+    monkeypatch.setattr(finds._OneIdea, "ended", ended)
+    return noted
+
+
+def test_the_wait_for_a_place_ends_with_the_ideas_time_when_another_idea_looks_past_it(look, lines, closings) -> None:
+    """Each idea's time runs from its own web answer, so which idea's time ends first is pinned with events (GH #442:
+    on a busy runner the siege's answer came first, its time ended while the heist's second still had some, and the
+    second rightly took the place, as in the test below). Here the siege's web answers only once the heist's look-ups
+    are closed, so the siege may need a place for its first find all through the heist's time."""
+    first_stored, release = threading.Event(), threading.Event()
+    heist_answered: list[float] = []
+
     def hooks(what: str, detail: str) -> None:
-        if (what, detail) == ("sources", "Siege Slow"):
-            time.sleep(6)  # far past the heist's limit: a wait that ran to it would take this long
+        if (what, detail) == ("web", "heist novel"):
+            heist_answered.append(time.monotonic())
+        elif (what, detail) == ("stored", "First"):
+            first_stored.set()
         elif (what, detail) == ("sources", "Second"):
-            time.sleep(0.2)
+            assert first_stored.wait(5)  # the first holds the first place, so the second's is a further one
+        elif (what, detail) == ("web", "siege story"):
+            assert closings.event[0].wait(5)
+        elif (what, detail) == ("sources", "Siege Slow"):
+            release.wait(10)  # far past both limits: a wait that ran to it would take this long
+
+    world = World(
+        Library([UNRELATED]),
+        THREE,
+        web={"heist novel": [web_book("First"), web_book("Second")], "siege story": [web_book("Siege Slow")]},
+        sources=_new("First", "Second", "Siege Slow"),
+        before=hooks,
+    )
+    look.limits(look_up=1.0)
+
+    try:
+        answer = look(world)
+    finally:
+        release.set()
+
+    # The heist's wait ran to its limit (1 s) and ended with it: a wide margin for a busy host, far short of the siege's.
+    (heist_closed,) = closings.at[0]
+    assert 1.0 <= heist_closed - heist_answered[0] < 1.0 + 1.5
+    assert titles(answer["books"]) == ["First"] and world.stored == ["First"] and world.queued == [str(key("First"))]
+    heist, siege_, _ = lines()[0]["ideas"]
+    assert (heist["kept"], heist["also_kept"], heist["dropped"]) == ("new", [], {"late": 1})  # late, not no_room
+    # Not the siege's late count: the reply does not wait for its look-ups to be closed (`_what_came`).
+    assert siege_["kept"] is None
+
+
+def test_once_another_ideas_time_is_up_a_further_find_takes_the_place(look, lines, closings) -> None:
+    """The other order of the test above (GH #442): the siege's time ends before the heist's second asks. The siege
+    needs no place any more (its look-up is closed and stores nothing), so the second takes one within its own time."""
+    release = threading.Event()
+
+    def hooks(what: str, detail: str) -> None:
+        if (what, detail) == ("web", "heist novel"):
+            assert closings.event[1].wait(5)  # the heist's time starts once the siege's has ended
+        elif (what, detail) == ("sources", "Siege Slow"):
+            release.wait(10)
 
     world = World(
         Library([UNRELATED]),
@@ -452,13 +555,17 @@ def test_the_wait_for_a_place_ends_with_the_ideas_time_when_another_idea_looks_p
     look.limits(look_up=1.0)
     started = time.monotonic()
 
-    answer = look(world)
+    try:
+        answer = look(world)
+    finally:
+        release.set()
 
-    # The heist's limit (1 s) and a wide margin for a busy host; well short of the siege's 6 s.
-    assert time.monotonic() - started < 1.0 + 2.5
-    assert titles(answer["books"]) == ["First"] and world.stored == ["First"]
-    heist = lines()[0]["ideas"][0]
-    assert (heist["kept"], heist["also_kept"], heist["dropped"]) == ("new", [], {"late": 1})  # late, not no_room
+    assert time.monotonic() - started < 1.0 + 2.5  # the siege's limit, then the heist's two finds at once
+    assert titles(answer["books"]) == ["First", "Second"] and sorted(world.stored) == ["First", "Second"]
+    assert sorted(world.queued) == sorted([str(key("First")), str(key("Second"))])
+    heist, siege_, _ = lines()[0]["ideas"]
+    assert (heist["kept"], heist["also_kept"], heist["dropped"]) == ("new", ["new"], {})
+    assert (siege_["kept"], siege_["dropped"]) == (None, {"late": 1})
 
 
 def test_once_the_rest_is_settled_a_slow_second_find_has_only_its_grace(look, lines) -> None:
@@ -487,7 +594,14 @@ def test_once_the_rest_is_settled_a_slow_second_find_has_only_its_grace(look, li
 
 
 def test_the_lanes_of_a_search_hold_at_most_their_share_of_the_pool(look) -> None:
-    """Six lanes, each with a session at the same moment: they hold no more than `LANE_SESSIONS` at once."""
+    """Six lanes, each with a session at the same moment: they hold no more than `LANE_SESSIONS` at once. A lane's
+    session is held until the share is full (or 2 s), so that a slow start of some lanes does not keep them apart."""
+
+    def hold(what: str, detail: str) -> None:
+        if what == "session" and detail.startswith("find-books-look-up"):
+            wait_for(lambda: world.most_lane_sessions >= LANE_SESSIONS, 2.0)
+            time.sleep(0.2)  # room for a lane past the share, if the share leaked, to be counted
+
     world = World(
         Library([UNRELATED]),
         THREE,
@@ -496,9 +610,7 @@ def test_the_lanes_of_a_search_hold_at_most_their_share_of_the_pool(look) -> Non
             for kind in ("heist novel", "siege story", "garden memoir")
         },
         sources=_new(*(f"{kind} {n}" for kind in ("heist novel", "siege story", "garden memoir") for n in (1, 2))),
-        before=lambda what, detail: (
-            time.sleep(0.2) if what == "session" and detail.startswith("find-books-look-up") else None
-        ),
+        before=hold,
     )
 
     look(world)
@@ -662,17 +774,21 @@ def test_the_reply_waits_at_most_the_grace_for_a_second_whose_sources_are_slow(l
 
     answer = look(world)
 
-    assert titles(answer["books"]) == ["First"] and time.monotonic() - started < SECOND_FIND_GRACE + 0.8
+    assert titles(answer["books"]) == ["First"] and time.monotonic() - started < SECOND_FIND_GRACE + 1.5
 
 
 def test_the_grace_begins_only_once_the_other_ideas_are_settled(look) -> None:
-    """The siege's find takes 2 s, the heist's second 3 s: the grace runs from the siege's, so the second is kept."""
+    """The siege's find takes 2 s, longer than the grace, and the heist's second answers once the siege's is stored: the
+    grace runs from the siege's, so the second is kept (a grace from the heist's first would have ended at 1.5 s)."""
+    siege_stored = threading.Event()
 
     def hooks(what: str, detail: str) -> None:
         if (what, detail) == ("sources", "Siege Find"):
             time.sleep(2.0)
+        elif (what, detail) == ("stored", "Siege Find"):
+            siege_stored.set()
         elif (what, detail) == ("sources", "Second"):
-            time.sleep(3.0)
+            assert siege_stored.wait(5)
 
     world = World(
         Library([UNRELATED]),
@@ -932,7 +1048,9 @@ def test_an_earlier_idea_with_its_first_write_under_way_keeps_its_turn_for_a_fur
     assert sorted(world.stored) == stored and time.monotonic() - started < 3
 
 
-def test_a_known_first_find_is_kept_before_its_look_up_stops_holding_back_the_second(look, lines, monkeypatch) -> None:
+def test_a_known_first_find_is_kept_before_its_look_up_stops_holding_back_the_second(
+    look, lines, monkeypatch, ideas_here
+) -> None:
     """Codex, PR #424: between the known first find's look-up ending and its being kept, the second lane must not read
     "nothing kept, no place, nothing earlier under way" and take a first place. The second is made to wait for its place
     behind the first, and the gap is held open until the second has answered, so that it is tested, not hoped for."""
@@ -957,12 +1075,13 @@ def test_a_known_first_find_is_kept_before_its_look_up_stops_holding_back_the_se
     real_place, real_keep = finds._OneIdea.take_place, finds.LookedUp.keep
 
     def place(self, at: int) -> bool:
-        if self.number == 0:
+        heist = self.number == 0 and self in ideas_here
+        if heist:
             second_asked.set()
         try:
             return real_place(self, at)
         finally:
-            if self.number == 0:
+            if heist:
                 answered.set()
 
     def keep(self, at: int, kept) -> None:

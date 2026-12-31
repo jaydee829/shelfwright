@@ -354,11 +354,11 @@ def test_the_nearest_books_are_marked_since_nobody_has_checked_them(look) -> Non
 
 def test_the_critics_time_is_not_taken_from_the_second_search(look) -> None:
     world = _world()
-    world.before = lambda what, _detail: time.sleep(0.4) if what == "critic" else None
+    world.before = lambda what, _detail: time.sleep(1.0) if what == "critic" else None
 
     with look.turn(world) as state:
         find_books("One.")
-        assert state.spent < 0.35
+        assert state.spent < 1.0  # with the Critic's time it would be more; the margin is for a busy host
 
     # So a search takes this at most, and the searches of a turn this, beside the 300 seconds after which Cloud Run
     # ends a request.
