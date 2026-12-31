@@ -1591,3 +1591,11 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/190
 - **Notes**: the Claude route still refuses the new cycle (`CHAT_IDEAS`): the eval's turn plan keeps Gemini's route,
   so `find_books`' helpers would ask Gemini; lifting it is its own slice.
+### 2026-12-31 - GH #190 slice 7, S1: the web chat's route from an allow-list, dark
+- **Status**: In review (branch `feat/190-claude-web-chat`). Nothing enabled; no secret, Variable or setting created.
+- **Description**: `chat/routing.py::web_route`; `Route.models`; `claude` in the registry; the Claude backend on a
+  route's own models with `claude_models.serving_models`; `plan_turn(route=, fallback=, unavailable=)`; the start-up
+  warm-up when a list and a key are set (ADR-144). Plan: `docs/superpowers/plans/2026-12-31-claude-web-chat.md`.
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190
+- **Notes**: S2 (fallback, typed errors, ceilings), S3 (deploy wiring), S4 (message columns, a migration), S5
+  (frontend, screenshots), S6 (the owner's enablement) follow.

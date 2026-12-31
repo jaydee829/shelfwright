@@ -1,9 +1,11 @@
-"""The Claude chat backend: the same ADK mesh, every agent on Claude, for the eval only (GH #190 slice 3, ADR-139).
+"""The Claude chat backend: the same ADK mesh, every agent on Claude (GH #190 slice 3, ADR-139; the web, slice 7).
 
-Nothing in the web app can select it. It is not in `chat.backend`'s registry, which is how the API opens a turn
-(`api.main._open_conversation` calls `chat.backend.open_backend`, and `chat.turn.plan_turn` gives every turn
-`GEMINI_APP_ROUTE`). The one way in is the eval's opener (`evals.runner.open_eval_conversation`) with the eval-only
-setting `CHAT_PROVIDER=claude`, which only that module reads; the API process never imports it.
+Two ways in. The eval's opener (`evals.runner.open_eval_conversation`) with the eval-only setting
+`CHAT_PROVIDER=claude`, on `CLAUDE_APP_ROUTE`, whose models are the agents' settings. And the web chat: `chat.backend`'s
+registry names this backend `claude`, and the API opens it only for a turn whose route `chat.routing.web_route` made
+Claude's, which it does only for an account on `CLAUDE_WEB_ALLOWED_USERS` (empty by default). Such a route carries its
+models (`Route.models`), never the key; the backend runs exactly those, and `core.claude_models.serving_models` hands
+them to the helpers behind `find_books` for the length of the turn.
 
 What a turn on it is:
 
@@ -82,7 +84,7 @@ PROVIDER = "claude"
 CLAUDE_APP_ROUTE: Route = Route(provider=PROVIDER, key_source="app")
 # Server configuration: the key Shelfwright's own Claude turns pay with. Not an `ANTHROPIC_*` name, which the SDK
 # and other tools read by themselves; read here, when a turn opens, and nowhere else.
-KEY_SETTING = "CLAUDE_CHAT_API_KEY"
+KEY_SETTING = claude_models.KEY_SETTING
 EXPLORER_MODEL_SETTING = claude_models.EXPLORER_MODEL_SETTING
 # The model of every agent whose own setting is unset. Named, so that leaving a setting unset never picks a model
 # that thinks on every call: Haiku 5.5, the cheapest, which accepts `disabled` (the API's model pages, 2026-12-30).
@@ -102,18 +104,18 @@ EXPLORER_SEARCHES = 3
 # `disabled` is accepted by these models (Haiku 5.5 and Opus 5 only at effort high or lower, which no agent sets
 # above); Sonnet 5.5's lowest setting is `between_tools`, which ADK 2.17.1 cannot send; Opus 5.5, Fable and Mythos
 # always think. A model not listed is sent no `thinking` field, never a value it may refuse.
-THINKING_SETTING = "CLAUDE_THINKING"
+THINKING_SETTING = claude_models.THINKING_SETTING
 # Prompt caching (the API's prompt-caching pages, 2026-12-30): on unless `off`. ADK marks the last tool, the system
 # instruction and the end of the conversation when the app has a cache config; its default lifetime (1,800 s) is
 # under an hour, so the cache is the five-minute one, whose writes cost a quarter more than input and reads a tenth.
-CACHE_SETTING = "CLAUDE_PROMPT_CACHE"
-_ACCEPTS_DISABLED = frozenset({"claude-haiku-5-5", "claude-opus-5", "claude-sonnet-5", "claude-sonnet-4-6"})
+CACHE_SETTING = claude_models.CACHE_SETTING
+_ACCEPTS_DISABLED = claude_models.ACCEPTS_DISABLED_THINKING
 # The output limit covers thinking and the answer together (`max_tokens`). Adaptive thinking takes no budget of its
 # own, so the floor is all the route can do: the answer's 8,192 (AnthropicLlm's own default), doubled where the
 # model may think. A floor, not a split: thinking can still use more of the limit than the answer.
-OUTPUT_LIMIT_SETTING = "CLAUDE_MAX_OUTPUT_TOKENS"
-ANSWER_FLOOR = 8192
-THINKING_FLOOR = 2 * ANSWER_FLOOR
+OUTPUT_LIMIT_SETTING = claude_models.OUTPUT_LIMIT_SETTING
+ANSWER_FLOOR = claude_models.ANSWER_FLOOR
+THINKING_FLOOR = claude_models.THINKING_FLOOR
 
 # Two HTTP clients on the transports tests choose: the async one for ADK, the sync one for the helper.
 HttpClients = Callable[[], tuple["httpx2.AsyncClient", "httpx2.Client"]]
@@ -412,8 +414,21 @@ async def _serving(helper: ClaudeHelper) -> AsyncIterator[None]:
         yield
 
 
+@contextlib.asynccontextmanager
+async def _serving_models(chosen: dict[str, str] | None) -> AsyncIterator[None]:
+    """`claude_models.serving_models` around a turn whose route named its models (the web's), so the helpers behind
+    `find_books` take them and not the agents' settings; set before the runner is built, reset before the clients
+    close. Nothing for a route without them (the eval's), whose helpers read the same settings the agents do."""
+    if chosen is None:
+        yield
+        return
+    with claude_models.serving_models(chosen):
+        yield
+
+
 class ClaudeChatBackend:
-    """Opens a Librarian conversation on the mesh with every agent on Claude, for the eval (see the module)."""
+    """Opens a Librarian conversation on the mesh with every agent on Claude, for the eval and the allow-listed web
+    chat (see the module)."""
 
     name = PROVIDER
 
@@ -451,14 +466,18 @@ class ClaudeChatBackend:
             ValueError: For another route, no key, a model that is not Claude's, an unknown `CLAUDE_THINKING` or
                 `CLAUDE_PROMPT_CACHE`, or an output limit under its floor.
         """
-        if request.route != CLAUDE_APP_ROUTE:
-            raise ValueError(f"the claude backend cannot serve route {request.route!r}")
+        route = request.route
+        # The key source as well as the provider: this backend pays with the app's key (or the one it was handed), so a
+        # route that says a reader's own key pays must never be served by it.
+        if (route.provider, route.key_source) != (CLAUDE_APP_ROUTE.provider, CLAUDE_APP_ROUTE.key_source):
+            raise ValueError(f"the claude backend cannot serve route {route!r}")
         api_key = self._api_key or os.environ.get(KEY_SETTING)
         if not api_key:
             raise ValueError(
                 f"the Claude route reads its API key from the setting {KEY_SETTING}, which is not set (or is blank)"
             )
-        chosen = models()
+        # The web's route names its models (the agents' settings hold Gemini ids in production); the eval's does not.
+        chosen = claude_models.check_models(dict(route.models)) if route.models else models()
         return ClaudeConversation(
             request,
             api_key=api_key,
@@ -528,6 +547,7 @@ class ClaudeConversation:
                         clients, key_source=self._request.route.key_source, cache=self._cache, thinking=self._thinking
                     )
                 ),
+                _serving_models(self._chosen if self._request.route.models else None),
             ):
                 runner = build_runner(
                     clients,
