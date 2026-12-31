@@ -30,9 +30,9 @@ from sqlalchemy import Select, select
 from sqlalchemy.engine import make_url
 from sqlalchemy.orm import Session
 
+from agentic_librarian.evals import guard
 from agentic_librarian.evals.constants import READ_ONLY_SESSION
 from agentic_librarian.evals.errors import EvalInputError
-from agentic_librarian.evals.guard import assert_eval_database
 from agentic_librarian.evals.records import CaseRecord
 from agentic_librarian.evals.snapshot import _RUN_ID, RUN_PREFIX, _check_identifier
 from agentic_librarian.evals.usage_check import EMBEDDING_MARKER
@@ -366,7 +366,7 @@ def kept_session(admin_url: str, database: str) -> Iterator[Session]:
 
     check_database_name(database)
     url = make_url(admin_url).set(database=database).render_as_string(hide_password=False)
-    assert_eval_database(url, connect=True)
+    guard.assert_eval_database(url, connect=True)
     engine = cli_db.make_engine(url, connect_args={"options": READ_ONLY_SESSION})
     try:
         with Session(engine) as session:

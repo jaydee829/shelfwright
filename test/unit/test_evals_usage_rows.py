@@ -325,3 +325,54 @@ def test_the_command_refuses_a_run_that_kept_no_run_database_before_opening_anyt
 
     assert faked.opened == []
     assert said in capsys.readouterr().err
+
+
+# --- the real session ------------------------------------------------------------------------------
+
+
+class _Opened:
+    """Records what `kept_session` hands the guard and the engine, in order, on a throwaway sqlite engine."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from sqlalchemy import create_engine
+
+        from agentic_librarian.evals import cli_db, guard
+
+        self.order: list[tuple[str, Any]] = []
+
+        def assert_eval_database(url: str, *, connect: bool = True) -> None:
+            self.order.append(("guard", (url, connect)))
+
+        def make_engine(url: str, **kwargs: Any) -> Any:
+            self.order.append(("engine", (url, kwargs)))
+            return create_engine("sqlite://")
+
+        monkeypatch.setattr(guard, "assert_eval_database", assert_eval_database)
+        monkeypatch.setattr(cli_db, "make_engine", make_engine)
+
+
+def test_kept_session_checks_the_name_guards_the_url_and_opens_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    from agentic_librarian.evals.constants import READ_ONLY_SESSION
+
+    opened = _Opened(monkeypatch)
+    url = "postgresql://evaluser:pw-local-321@localhost:5432/eval_run_20261230_ab12cd34_1"
+
+    with usage_rows.kept_session(ADMIN, "eval_run_20261230_ab12cd34_1") as session:
+        assert session is not None
+
+    (guarded, engine) = opened.order
+    assert guarded == ("guard", (url, True))
+    assert engine[0] == "engine" and engine[1][0] == url
+    assert engine[1][1] == {"connect_args": {"options": READ_ONLY_SESSION}}
+
+
+@pytest.mark.parametrize("name", ["eval_base_20261215", "postgres", "eval_run_X"])
+def test_kept_session_refuses_any_other_name_before_the_guard_or_an_engine(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    opened = _Opened(monkeypatch)
+
+    with pytest.raises(NotAnEvalDatabaseError), usage_rows.kept_session(ADMIN, name):
+        pass
+
+    assert opened.order == []
