@@ -13,6 +13,7 @@ import asyncio
 import hashlib
 import logging
 import threading
+import time
 from contextlib import contextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -364,31 +365,47 @@ def test_awarm_loads_off_the_event_loop_and_never_waits_past_its_bound(caplog):
 
 def test_many_turns_waiting_on_a_hung_first_load_share_one_load_and_one_thread():
     release = threading.Event()
+    started = threading.Event()
     calls = 0
 
     def stuck_loader() -> Vocabulary:
         nonlocal calls
         calls += 1
-        release.wait(5)
+        started.set()
+        release.wait(30)
         return _changed()
 
     cache = ApprovedVocabularyCache(stuck_loader)
-    threads_before = threading.active_count()
-    peak: list[int] = []
+    # Only the cache's own loader threads, and only new ones: threading.active_count() also saw a
+    # daemon loader of an earlier test that ended mid-test (CI got [0], #449), and any executor or
+    # timer thread would count too.
+    loader_name = f"{style_tags.logger.name}-refresh"
+    before = set(threading.enumerate())
+
+    def new_loaders() -> int:
+        return sum(1 for t in threading.enumerate() if t.name == loader_name and t not in before)
+
+    counts: list[int] = []
 
     async def main():
         turns = [asyncio.create_task(style_tags.awarm(cache, timeout=0.3)) for _ in range(20)]
-        await asyncio.sleep(0.1)
-        peak.append(threading.active_count() - threads_before)
+        # Polled on the loop, not waited on in a thread: a waiting thread would be one more thread.
+        deadline = time.monotonic() + 30
+        while not started.is_set() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        counts.append(new_loaders())
         await asyncio.gather(*turns)
+        # Every turn has asked for the load by now and given up waiting; the load still hangs.
+        counts.append(new_loaders())
 
     try:
         asyncio.run(main())
     finally:
         release.set()
-    cache.start_refresh().result(5)
+    cache.start_refresh().result(30)
+    assert started.is_set()
     assert calls == 1
-    assert peak == [1]
+    assert counts == [1, 1]
 
 
 def test_awarm_does_not_leave_the_loop_when_the_cache_is_fresh(monkeypatch):

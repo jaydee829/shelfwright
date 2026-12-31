@@ -12,6 +12,40 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-31 - A refusal the reader gave in this very message was let go when a wish shared its word (For #409, gap 2)
+- **Issue**: on the live cycle, "No war novels, but something set in post-war Britain" with war under the Analyst's
+  `avoid`: search 1 held war and told the Librarian "search again without it in avoid"; search 2, with the Librarian's
+  `avoid` empty, offered the war book. The same whether the Librarian had passed war in call 1 or never (S7, S7b; also
+  M3 "Loved the romance in that one! But no romance this time ... a romantic city" and M4, a romance refusal from
+  earlier in the chat beside "Paris, a romantic city"). Run offline through `find_books` on main before the build: every
+  case of the proposal's table behaved as its column A says.
+- **Root Cause**: `_settle` put any refusal that a wish named in doubt (`wishes_naming` matches ordinary words), and
+  `TurnState.begin` lets a doubted refusal go when the Librarian does not pass it again. Nothing asked whether the
+  reader had asked for the thing. A refusal among the wishes took the other path: never questioned, never told, so M1
+  ("I'm torn between a fantasy and a romance", "non-romance fantasy" beside "a romance or a mystery") got no romance.
+- **Solution**: rule C, the owner's decision of 31 Dec (ADR-143), as built after two reviews. A refusal the Analyst
+  wrote among its wishes always holds, as on main; only the note and the count are new (so M1 is held, and the
+  Librarian can ask). A refusal on an avoid list is questioned only when the reader's latest message plainly asks for
+  the thing (`phrases.reader_asks_for`: an asking phrase right before the thing as a word of its own, in the only clause
+  that mentions it, no question mark, and no refusing, avoiding or comparing wording anywhere); otherwise held for the
+  whole reply. Nothing held so is given up later in the turn, and nothing the Librarian passes in a call is given up
+  in that call (`TurnState.hold_firmly`). Counts `collisions_held` / `collisions_asked` / `collisions_given_up`, each
+  refusal once a turn. 21 existing test functions changed on purpose (PR text lists them).
+- **The first version was a regression (review of PR #446):** it read "questioned" as "no refusing word in a clause
+  that names the thing", and read "I'd like" as asking. On refusals among the wishes, which main always held, 16
+  messages were then questioned and let go by the Librarian's silence ("I would like to stay away from war", "I'd like
+  to give romance a miss", "War? No thanks.", "hard pass", "I'm sick of war", "I loved War and Peace", ...).
+- **The second version had a structural hole (recheck):** "Romance? No thanks. Something set in Paris." held romance
+  in search 1, and in search 2 ADR-124's give-up at once (which reads `passed_on` from the turn's limits, so also the
+  refusal search 1 held) read "Romance?" as plain when the Analyst wrote the bare wish "romance": the book was offered
+  even with the Librarian passing romance in both calls. "I dont want romance" was read as asking.
+- **Lesson:** a check that decides to LET GO must be a positive, narrow test, and a path that main always held must
+  stay held by construction, not by a longer list. Lists of the reader's wordings never finish; the sturdy fix (release
+  only on the Librarian's explicit word) needs a tool change and is not built.
+- **Prevention**: residuals in ADR-143. A doubt that a silence resolves must check that the reader asked for the thing,
+  not that a word was shared; a scenario table run through the real tool on main before the build caught that the
+  live avoid path, not only the reviewed wishes path, broke the promise.
+
 ### 2026-12-30 - The books_fit_idea labelling route could not be read, and six of twelve queued views were cut at 4,096 (For #418)
 - **Issue**: Walked in a browser before any label: MLflow 3.18.1's review pane shows no ★, no "Found for" and no
   description; the `eval.review.books_fit_idea` tags are only behind "View full trace" in a non-scrolling card beside
@@ -59,6 +93,37 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   must only ever add a question, bounded, never pick a value: a word list cannot read negations, comparisons or other
   languages, and a guard with no way past it loops. Not done here: status `read` and `add_book_to_history` still log
   the format passed (and `add_book_to_history` defaults to "ebook"), with the same harm possible.
+- **Neighbours (second PR for GH #429, PR #439; ADR-142)**: a finished read (status `read`, `add_book_to_history`)
+  inside a chat turn is logged at once, in the format the reader's latest message names (`_reader_format`, as for a
+  start), else the format on the reader's To Read entry for the book (trusted: set at Start reading, which since
+  PR #430 asks once when the reader named none), else with NO format; no question is asked (the owner's decision;
+  the PR's first version asked once and logged nothing until answered). The work's single stored edition (for most
+  chat-added books the ebook it was catalogued as: the review's one fault in the first version) is never used. A read
+  with no format sits on the work's format-less edition (`editions.format` NULL, one per work under
+  `uq_editions_work_format` NULLS NOT DISTINCT; no migration) and queues no edition fill. It is asked for explicitly
+  (`add_read_event(no_format=True)`, the chat tools only); a bare `fmt=None` from any other caller is still refused
+  (GH #81). The first version took a bare None, and CI's `test_add_read_event_with_an_unrecognised_format_writes_nothing[None]`
+  caught it. The reply says it is logged
+  without a format and how to add one: the History page's format edit (already handles a NULL row), or the same tool
+  again with the format and the same date, which moves that read to the format's edition (`add_read_event`
+  `fill_format`, chat tools in a turn only, only when that date's read has no format). `add_read_event` takes a
+  per-(reader, work) advisory lock on Postgres so two parallel calls cannot write two rows for one read. Found on the
+  way: the deep pass took `work.editions[0].format` (no fixed order), which on the format-less edition reached
+  `format.lower()` in the scouts and failed for ever; it now takes the first edition with a format.
+  Residuals: a book new to the catalog is still stored with an ebook first edition (the catalog's default, as when a
+  book is saved to To Read by title); the read is not on it. No column records who chose an entry's format, and a
+  chat start from before PR #430 could hold a model's guess, which a finished read then takes. The format named later fills
+  only the format: a rating or notes sent with it are not written to the existing read, and the reply says so and
+  points to the History page, which edits both. The four Librarian prompts (`librarian.md` v5 and its three
+  siblings) say what `add_book_to_history` does with no format, in a commit of its own the owner may drop.
+  `librarian.md`'s "If the tool says it needs a format ... nothing was logged" is now stale for a finished read in
+  a turn (the tool no longer asks), and was left as it is. `add_read_event`'s lock is in a class of its own
+  (`READ_LOCK_NAMESPACE` 429, through `db/get_or_create.advisory_xact_lock`).
+  Residual (PR #430's test, reused): "I finished Dune on audiobook and Hyperion last month" writes the model's format
+  for Hyperion too (the audiobook copied from Dune, or a guess), since the message mentions a format; which book a
+  format word belongs to is not told apart.
+  Residual (PR #430's test, reused): after a start's question earlier in the conversation, a later "I finished it"
+  writes the model's format, whatever the reader wrote.
 
 ### 2026-12-30 - The Analyst's own refusal, which nobody gave, was applied to the search (GH #433)
 - **Issue**: the look `f712a042` (made-up readers, `CHAT_IDEAS` + `CHAT_CYCLE_CRITIC`): "Surprise me: three books I'd
@@ -239,7 +304,7 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
      "no romance" stays, kept things are joined with "or" so the entry stays a plain refusal of each, and an entry
      whose every thing was taken back goes, as before. A comma list whose every part is a plain refusal ("no war, no
      romance") is let go part by part. Shipped in PR #440.
-  2. *A refusal carried from the wishes was never questioned:* real, NOT mended. A mend that ran those refusals
+  2. *A refusal carried from the wishes was never questioned:* real; mended 2026-12-31 by rule C (ADR-143, entry at the top). Before that: A mend that ran those refusals
      through the doubt check was built and taken out of PR #440 after its independent review: `wishes_naming` fires on
      ordinary words ("post-war" names war, "romantic suspense" names romance), and the Librarian's silence in the
      second call then let go a refusal the reader gave in that very message ("No war novels, but something set in
@@ -1265,3 +1330,43 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
   it was made.
 - **Prevention**: a status change is only as good as its readers. Before a tool changes a status in bulk, list every
   query on the table and its links and say what each does with the new status.
+
+### 2026-12-31 - Two timing tests failed by chance on a slow runner; the volume match's inside-a-longer-name check was quadratic (#449)
+- **Issue**: one CI job (run 52898432976) failed two tests that pass almost always.
+  (1) `test_many_turns_waiting_on_a_hung_first_load_share_one_load_and_one_thread` got `[0]` for `assert peak == [1]`.
+  (2) `test_a_pathological_message_is_cheap_to_read[text0]` took 2.5 s against a 2 s wall-clock bound.
+- **Root Cause (1)**: not the one the issue named. The test counted `threading.active_count() - threads_before` after a
+  fixed 0.1 s sleep, but the loader cannot still be unstarted then (the turns run before the sleep's timer, and
+  `Thread.start()` returns only once the thread runs). So `[0]` means some OTHER thread counted in `threads_before`
+  ended in the window, most likely a daemon loader of an earlier test in the file (deduced, not reproduced). A
+  process-wide count measures every thread, not the cache's.
+- **Root Cause (2)**: a wall-clock bound measures the runner as much as the work (`text0` costs 0.03-0.12 s here). And
+  measuring it found a real cost: `names_volume` checked every find against every span of a longer series name
+  (`any(...)` over `inside`), O(finds x spans). `"book 7 of cradle cradle " * 2000` cost 0.36-0.66 s and about 4x per
+  doubling. Real-world size: the live caller (`mcp/server.py` `_names_pick`, via `_reader_texts`) passes only the
+  reader's own messages (this turn's and the user rows among the newest 30 stored), each capped at 4,000 characters
+  by the chat endpoint and matched one at a time. At 4,000 characters the quadratic part is about 1 ms a message
+  (4.4 ms old, 3.2 ms new), so the fix is for the property, not for an outage.
+- **Solution (1)**: the loader sets a `started` event; the test polls it on the loop (no helper thread, which would be
+  one more thread) with a 30 s bound that only stops a broken test, then counts only NEW threads named
+  `<logger>-refresh`, once at that moment and once after all twenty turns gave up waiting while the load still holds
+  on `release`: `counts == [1, 1]`, plus `calls == 1`. Mutation check: with the in-flight sharing in
+  `LoadedCache.start_refresh` disabled, it fails with `[20, 20]` (`calls` stays 1 there: the other loaders queue on
+  the cache lock, so the thread count is the assertion that guards the sharing).
+- **Solution (2)**: `_within_one(spans)` sorts the spans by start and keeps a running maximum of their ends. A find
+  lies within one span exactly when the furthest end among spans starting at or before it reaches its end: one
+  `bisect` per find. The spans are NOT merged: a find across two touching or overlapping spans lies within neither,
+  and merging would change that answer. Equivalence: a test compares it with the old `any()` on 24,000 seeded random
+  (spans, find) pairs; a scratch run compared the whole function against origin/main's on 911 messages (the eleven
+  pathological ones and 900 generated, 271 true) with none differing. The test now holds the match to its growth:
+  per input, least-of-three thread CPU time at 1x and 4x the size, `4x < 8 * 1x + 0.25 s` (linear is about 4x, square
+  16x; 4x and not 2x because at 15-50 ms the Windows clock step of ~16 ms is a large part of a doubling), plus a 30 s
+  wall backstop only for a hung test. Mutation check: with the old `any()` back, the quadratic input fails
+  (0.203 s at 1x, 3.078 s at 4x) and the others pass. A twelfth shape from review, `"i gave cradle 7 "` repeated (every
+  find refused by what precedes it), catches a look-behind searched from 0: 1.6 s at 1x, 25.9 s at 4x. The bound lets
+  through a square-time part under about 40-47 ms at 1x (under about 0.5 ms a message at the 4,000 cap), and growth by
+  n^1.5 is not caught. `_within_one`'s running maximum starts at -inf (review: -1 gave a wrong True for spans ending
+  below -1, which `re` never yields); the equivalence test now draws negative spans.
+- **Prevention**: count what the test is about (the cache's own threads by name and identity) and wait on a signal the
+  code gives, never a fixed sleep. Bound the growth of a cost, not its wall time; and when a wall bound fails, measure
+  before loosening it, since the bound may be all that stands between a quadratic term and the event loop.

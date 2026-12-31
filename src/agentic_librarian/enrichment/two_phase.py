@@ -36,7 +36,7 @@ from agentic_librarian.core import search_log
 from agentic_librarian.core.formats import require_format
 from agentic_librarian.core.llm_json import decode_stray_escapes
 from agentic_librarian.core.user_context import current_user_id, get_required_user_id
-from agentic_librarian.db.get_or_create import get_or_create
+from agentic_librarian.db.get_or_create import advisory_xact_lock, get_or_create
 from agentic_librarian.db.models import (
     Author,
     DetectedDuplicate,
@@ -838,7 +838,20 @@ def _resolve_active_pick(session, *, work_id: UUID, user_id: UUID) -> bool:
     return True
 
 
-def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str | None, fmt: str) -> dict:
+# GH #429: the lock class of one reader's reads of one work (`add_read_event`), apart from every other class.
+READ_LOCK_NAMESPACE = 429
+
+
+def add_read_event(
+    work_id: UUID,
+    *,
+    completed,
+    rating: int | None,
+    notes: str | None,
+    fmt: str | None,
+    no_format: bool = False,
+    fill_format: bool = False,
+) -> dict:
     """Log a read-event for the current user against work_id (the existing
     add_book_to_history semantics: a re-read on a new date is a new row; the same
     work+date is a no-op). Requires user context (as_user / the auth dependency).
@@ -861,18 +874,42 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
     (best-effort, `edition_fill.request`). Nothing is queued when the edition already
     existed or the read was already logged.
 
+    GH #429: `no_format=True` (with `fmt` None) is a read stored without a format, asked for
+    explicitly; only the Librarian's two tools pass it, inside a chat turn, when no format may be
+    written (ADR-142). Every other caller keeps GH #81's guard: `fmt` None is refused. It is
+    logged on the work's format-less edition, which
+    `uq_editions_work_format` (NULLS NOT DISTINCT) keeps to one per work; nothing is queued
+    for it, since there is no format to look up. With `fill_format`, a call in a format for
+    a date whose read sits on that format-less edition moves that read to the format's edition
+    instead of reporting it as already logged: the reader named the format after the read was
+    logged. Only a read whose edition has no format is moved, and only when no read of that
+    date is in the format already.
+
     Returns:
         `read_number`, `already_logged`, `pick_resolved`, `to_read_resolved`, and `title`: the
         work's title as stored (None when the work is gone), so a caller can say which book
-        the read is on when it was asked for under another spelling.
+        the read is on when it was asked for under another spelling. `format_added` (True) is
+        there only when `fill_format` moved a format-less read; `already_logged` is then True.
 
     Raises:
-        UnknownFormatError: `fmt` is not one of the four formats or a known spelling of one.
-            Raised before any session is opened: no entry or pick is resolved, nothing is
-            written."""
-    fmt = require_format(fmt)
+        UnknownFormatError: `fmt` is not one of the four formats or a known spelling of one
+            (None included), unless `no_format` is set.
+        ValueError: `no_format` is set and a format was passed too.
+        Both are raised before any session is opened: no entry or pick is resolved, nothing
+        is written."""
+    if no_format:
+        if fmt is not None:
+            raise ValueError(f"no_format=True with a format ({fmt!r}): a read has a format or it has none")
+    else:
+        fmt = require_format(fmt)
     user_id = get_required_user_id()
+    edition_created = False
     with db_manager.get_session() as session:
+        # GH #429: one reader's reads of one work, one at a time (Postgres only; the helper does nothing elsewhere).
+        # Without it two calls of one turn (sent in parallel) could both pass the check below and write two rows for
+        # one read: on two editions (a format and none) the unique index cannot see it. Taken before the To Read
+        # row's lock, and nothing that holds that lock takes this one, so the two cannot deadlock. Released on commit.
+        advisory_xact_lock(session, READ_LOCK_NAMESPACE, f"{user_id}:{work_id}")
         # Entry before pick: mark_finished locks the To Read row, and every other writer of
         # both (toread.save / restore clearing a dismissal, the Librarian's
         # update_suggestion_status) takes them in that order. Reversed, two could deadlock
@@ -886,37 +923,46 @@ def add_read_event(work_id: UUID, *, completed, rating: int | None, notes: str |
             .all()
         )
         stored_title = session.execute(select(Work.title).where(Work.id == work_id)).scalar()
-        if any(r.date_completed == completed for r in prior_reads):
-            return {
+        same_day = [r for r in prior_reads if r.date_completed == completed]
+        if same_day:
+            event = {
                 "read_number": len(prior_reads),
                 "already_logged": True,
                 "pick_resolved": pick_resolved,
                 "to_read_resolved": to_read_resolved,
                 "title": stored_title,
             }
-        # GH #95: uq_editions_work_format backstops this get-then-create against a
-        # concurrent add_read_event/persist race for the same (work_id, format).
-        edition, edition_created = get_or_create(session, Edition, work_id=work_id, format=fmt)
-        session.add(
-            ReadingHistory(
-                edition_id=edition.id,
-                user_id=user_id,
-                date_completed=completed,
-                user_rating=rating,
-                user_notes=notes,
+            format_less = [r for r in same_day if r.edition.format is None] if fill_format and fmt else []
+            if format_less and all(r.edition.format != fmt for r in same_day):
+                edition, edition_created = get_or_create(session, Edition, work_id=work_id, format=fmt)
+                format_less[0].edition = edition
+                session.flush()
+                event["format_added"] = True
+        else:
+            # GH #95: uq_editions_work_format backstops this get-then-create against a
+            # concurrent add_read_event/persist race for the same (work_id, format).
+            edition, edition_created = get_or_create(session, Edition, work_id=work_id, format=fmt)
+            session.add(
+                ReadingHistory(
+                    edition_id=edition.id,
+                    user_id=user_id,
+                    date_completed=completed,
+                    user_rating=rating,
+                    user_notes=notes,
+                )
             )
-        )
-        session.flush()
-        event = {
-            "read_number": len(prior_reads) + 1,
-            "already_logged": False,
-            "pick_resolved": pick_resolved,
-            "to_read_resolved": to_read_resolved,
-            "title": stored_title,
-        }
+            session.flush()
+            event = {
+                "read_number": len(prior_reads) + 1,
+                "already_logged": False,
+                "pick_resolved": pick_resolved,
+                "to_read_resolved": to_read_resolved,
+                "title": stored_title,
+            }
     # GH #304. Here, not in the callers, so that every path that logs a read gets it; and
     # below the `with`, so the edition is committed and no session is open (edition_fill, ORDER).
-    if edition_created:
+    # A format-less edition has nothing to look up (GH #429).
+    if edition_created and fmt is not None:
         edition_fill.request(work_id, fmt, user_id=user_id)
     return event
 
@@ -1379,7 +1425,9 @@ def _enrich_deep_pass(work_id: UUID, completed: list[UUID]) -> str:
         if author is None:
             return "missing"
         title = work.title  # scalars captured before close (detached-instance rule)
-        fmt = work.editions[0].format if work.editions else "ebook"
+        # GH #429: never the format-less edition a read with no format sits on: the scouts need a format, and
+        # persist would write what they find into that edition.
+        fmt = next((e.format for e in work.editions if e.format is not None), "ebook")
 
     row = _run_scouts(create_deep_scout_manager(), title=title, author=author, fmt=fmt)
     if row is None:

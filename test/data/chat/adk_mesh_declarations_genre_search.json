@@ -274,7 +274,7 @@
   "Librarian": {
     "after_model_callbacks": [],
     "description": "The entry point for users. Orchestrates the recommendation process.",
-    "instruction_sha256": "9af0c850ed6d8e0ac41d44f120ca2ea53c8343115665c01aa1958bb95883142d",
+    "instruction_sha256": "4a5743291bc5ba2d3fd472661d4fbfbd4587593856a2e7eee26108d4dcfe7e6e",
     "model": "gemini-3.1-flash-lite",
     "name": "Librarian",
     "output_key": null,
@@ -455,7 +455,7 @@
       {
         "class": "FunctionTool",
         "declaration": {
-          "description": "Add ONE book to the reading history (single-title import). Enriches + persists the\nwork first if it isn't in the catalog (fast metadata in seconds; the deep trope/style\nanalysis runs in the background \u2014 the return message says when that applies), then logs\na READ EVENT. History is a log of read events: a re-read (different completion date)\ninserts a new row; the same work+date is a duplicate and is not double-logged.\ndate_completed defaults to today (the Phase-4 UI will auto-fill it visibly).\nformat is one of ebook, audiobook, paperback, hardcover (default ebook); any other\nvalue is refused and nothing is written.",
+          "description": "Add ONE book to the reading history (single-title import). Enriches + persists the\nwork first if it isn't in the catalog (fast metadata in seconds; the deep trope/style\nanalysis runs in the background \u2014 the return message says when that applies), then logs\na READ EVENT. History is a log of read events: a re-read (different completion date)\ninserts a new row; the same work+date is a duplicate and is not double-logged.\ndate_completed defaults to today (the Phase-4 UI will auto-fill it visibly).\nformat is one of ebook, audiobook, paperback, hardcover (with none, the read takes the\nformat on the reader's To Read entry, else none); any other value is refused and nothing is written.",
           "name": "add_book_to_history",
           "parameters_json_schema": {
             "properties": {
@@ -476,9 +476,16 @@
                 "title": "Date Completed"
               },
               "format": {
-                "default": "ebook",
-                "title": "Format",
-                "type": "string"
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "default": null,
+                "title": "Format"
               },
               "notes": {
                 "anyOf": [
