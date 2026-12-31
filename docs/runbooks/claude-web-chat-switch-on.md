@@ -135,17 +135,22 @@ gcloud run revisions describe "$SERVING" --region "$REGION" --project "$PROJECT"
 ```
 
 - **Health:** the run's step "Live smoke test (/health + auth enforcement)" is green.
-- **One chat turn of your own**, then the routing lines of the revision (they name a reason and a count, never an id):
+- **One chat turn of your own**, then the routing warnings of the revision (they name a reason and a count, never an
+  id). The app configures no logging, so only warnings are written, as plain text on stderr: Cloud Logging holds them
+  in `textPayload`, without a severity. The line for a turn that ran on Claude (`chat turn on claude (allow-listed)`)
+  is INFO and is NOT written in production, so this query shows why Claude was not used and nothing when it was:
 
 ```bash
-gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.revision_name=\"$SERVING\" AND (jsonPayload.message:\"chat turn\" OR jsonPayload.message:\"Claude route\" OR jsonPayload.message:\"CLAUDE_WEB_ALLOWED_USERS\")" \
-  --project "$PROJECT" --freshness=1h --limit=20 --format 'value(timestamp,severity,jsonPayload.message)'
+gcloud logging read "resource.type=\"cloud_run_revision\" AND resource.labels.revision_name=\"$SERVING\" AND (textPayload:\"chat turn\" OR textPayload:\"Claude route\" OR textPayload:\"CLAUDE_WEB_ALLOWED_USERS\" OR textPayload:\"chat routing failed\")"   --project "$PROJECT" --freshness=1h --limit=20 --format 'value(timestamp,textPayload)'
 ```
 
-  Expect `chat turn on claude (allow-listed)` for your turn. Any of these means Claude was not used, and why:
+  Expect no line. Any of these means Claude was not used, and why:
   `CLAUDE_WEB_ALLOWED_USERS has N entr... not an account id; the list is ignored` (the list's format, section 3),
   `...: CLAUDE_CHAT_API_KEY is not set`, `...: CLAUDE_WEB_PRESET names no preset`, `...: the Claude route refuses ...`,
-  `could not load the Claude route at start-up (...)`.
+  `...: the Claude route failed to load`, `could not load the Claude route at start-up (...)`,
+  `could not load the Claude route on a second try (...)`, `chat routing failed (...); the turn runs on Gemini`.
+  No line is not proof that Claude answered (an account that is not on the list writes none either): the usage rows
+  below are the proof, and, once slice 5 is live, the label under the reply.
 - **Usage rows** (read-only, through the proxy as in section 3): a count, not their contents.
   `select count(*), min(created_at), max(created_at) from usage where vendor = 'anthropic' and key_source = 'app' and created_at > now() - interval '1 hour'`
   should be above zero after your turn.
