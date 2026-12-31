@@ -139,6 +139,7 @@ ErrorKind = Literal[
     "provider_error",
     "refused",
     "call_ceiling",
+    "unavailable",
 ]
 
 ERROR_KINDS: frozenset[str] = frozenset(
@@ -152,6 +153,9 @@ ERROR_KINDS: frozenset[str] = frozenset(
         "provider_error",
         "refused",
         "call_ceiling",
+        # The route could not start and sent nothing: its client refused to build, or `open` refused its settings
+        # (GH #190 slice 7, S2).
+        "unavailable",
     }
 )
 
@@ -197,7 +201,7 @@ class ChatBackendError(Exception):
 # `claude` is opened only for a route `chat.routing.web_route` made (an allow-listed account) or the eval's opener.
 _BACKENDS: dict[str, tuple[str, str]] = {
     "gemini": ("agentic_librarian.agents.gemini_chat", "GeminiChatBackend"),
-    "claude": ("agentic_librarian.agents.claude_chat", "ClaudeChatBackend"),
+    "claude": ("agentic_librarian.agents.claude_chat", "ClaudeWebChatBackend"),
 }
 
 

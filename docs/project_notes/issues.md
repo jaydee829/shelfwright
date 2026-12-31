@@ -1599,3 +1599,10 @@ This file tracks work history and ticket references.
 - **URL**: https://github.com/jaydee829/shelfwright/issues/190
 - **Notes**: S2 (fallback, typed errors, ceilings), S3 (deploy wiring), S4 (message columns, a migration), S5
   (frontend, screenshots), S6 (the owner's enablement) follow.
+### 2026-12-31 - GH #190 slice 7, S2: fallback, typed errors and ceilings on the web's Claude route
+- **Status**: In review (branch `feat/190-web-fallback`, stacked on `feat/190-claude-web-chat`, PR #448). Nothing
+  enabled.
+- **Description**: fallback to Gemini with a `notice` event before any tool; `unavailable`; 30 model calls and 240 s on
+  the web route as `call_ceiling`; `refused`; the error event's `kind` off Gemini; the conformance suite on Claude with
+  items 11 and 12 (ADR-145).
+- **URL**: https://github.com/jaydee829/shelfwright/issues/190

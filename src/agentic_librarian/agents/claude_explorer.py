@@ -20,9 +20,17 @@ from typing import Any
 from agentic_librarian.agents import prompts
 from agentic_librarian.agents.helpers import HelperRequest, Run, ask
 from agentic_librarian.agents.schemas import Discoveries
+from agentic_librarian.agents.tool_registry import AgentToolSpec, agent_tools
 from agentic_librarian.chat import brief
 
 NAME = "Explorer"
+
+
+def registry_description() -> str:
+    """The Explorer's description as the tool registry holds it for the Librarian (rule 2 of `chat.backend`: one
+    source), which ADK's Explorer agent tool also declares. Found missing by the conformance suite's item 1 on Claude
+    (GH #190 slice 7, S2): the function's own docstring had been declared in its place."""
+    return next(s.description for s in agent_tools()["Librarian"] if isinstance(s, AgentToolSpec) and s.name == NAME)
 
 
 def make_explorer_tool(run: Run, *, model: str, seconds: float) -> Callable[[str], dict[str, Any]]:
@@ -63,4 +71,6 @@ def make_explorer_tool(run: Run, *, model: str, seconds: float) -> Callable[[str
         return answer.data.model_dump()
 
     explorer.__name__ = explorer.__qualname__ = NAME
+    # What the Librarian is told the tool does: the registry's words, as Gemini's Librarian is told them.
+    explorer.__doc__ = registry_description()
     return explorer
