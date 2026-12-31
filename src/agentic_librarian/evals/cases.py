@@ -385,6 +385,13 @@ def load_cases(directory: Path, personas: Collection[str]) -> list[Case]:
                     else f"'holdout' is true but the case lacks the {HOLDOUT_TAG!r} tag; add it to tags"
                 )
                 raise CaseFileError(f"{path.name}: case {case.id!r}: field 'holdout': {problem}")
+            apart = sorted(APART_TAGS & set(case.tags))
+            if apart and len(set(case.tags)) > 1:
+                # Another tag would put the case in that tag's runs, which the apart tag exists to keep it out of.
+                raise CaseFileError(
+                    f"{path.name}: case {case.id!r}: field 'tags': a case tagged {apart[0]!r} carries that tag alone,"
+                    " so that no other selection runs it"
+                )
             if case.id in origin:
                 raise CaseFileError(f"{path.name}: case {case.id!r}: duplicate case id (also in {origin[case.id]})")
             origin[case.id] = path.name

@@ -1125,3 +1125,27 @@ def test_only_their_own_tag_selects_the_claude_smoke_cases(selector: str | None,
     assert sum(1 for c in chosen if "claude_smoke" in c.tags) == smoke_cases
     if selector == "claude_smoke":
         assert len(chosen) == 3
+
+
+@pytest.mark.parametrize("tags", ['["claude_smoke", "recommend"]', '["explorer", "claude_smoke"]'])
+def test_a_case_with_an_apart_tag_and_another_tag_is_refused_when_cases_load(tmp_path: Path, tags: str) -> None:
+    """GH #190: another tag would let `--cases <it>` run a Claude smoke case; the loader refuses it."""
+    (tmp_path / "mixed.toml").write_text(
+        f'[[case]]\nid = "mixed"\nreader = "cosy"\ntags = {tags}\n\n[[case.steps]]\nsay = "Hello"\n'
+        '[case.steps.expect]\nmove = "answer"\n',
+        encoding="utf-8",
+    )
+
+    with pytest.raises(CaseFileError, match=r"mixed.toml: case 'mixed': field 'tags': a case tagged 'claude_smoke'"):
+        load_cases(tmp_path, ["cosy"])
+
+
+def test_a_case_with_the_apart_tag_alone_loads(tmp_path: Path) -> None:
+    (tmp_path / "alone.toml").write_text(
+        '[[case]]\nid = "alone"\nreader = "cosy"\ntags = ["claude_smoke"]\n\n[[case.steps]]\nsay = "Hello"\n'
+        '[case.steps.expect]\nmove = "answer"\n',
+        encoding="utf-8",
+    )
+
+    (case,) = load_cases(tmp_path, ["cosy"])
+    assert case.tags == ["claude_smoke"]
