@@ -38,11 +38,15 @@ def test_it_sits_on_top_of_the_series_rulings_under_the_alternative_titles(migra
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
     later = [r.revision for r in ScriptDirectory.from_config(config).walk_revisions("a3b4c5d6e7f8", "heads")][:-1]
-    assert later == [
-        "e8f9a0b1c2d3",
-        "d7e8f9a0b1c2",
-        "b4c5d6e7f8a9",
-    ]  # who answered (ADR-146), the usage cache counts (ADR-139), the alternative titles (ADR-136)
+    assert (
+        later
+        == [
+            "f9a0b1c2d3e4",
+            "e8f9a0b1c2d3",
+            "d7e8f9a0b1c2",
+            "b4c5d6e7f8a9",
+        ]
+    )  # the own-key store (ADR-149), who answered (ADR-146), the usage cache counts (ADR-139), the alternative titles (ADR-136)
     assert (migration.revision, migration.down_revision) == ("a3b4c5d6e7f8", "f2a3b4c5d6e7")
     # The new code writes the column, so this is migrate-then-deploy (ADR-058).
     assert getattr(migration, "POST_DEPLOY", False) is False

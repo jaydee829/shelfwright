@@ -46,8 +46,9 @@ def test_it_sits_on_top_of_the_trope_review_status_and_only_the_rulings_follow_i
     # The series rulings (f2a3b4c5d6e7, ADR-110) add three columns to `series` on top of it; the
     # skip mark of the rating screen (a3b4c5d6e7f8, ADR-121) and the alternative titles (b4c5d6e7f8a9,
     # ADR-136) come after and are not about series, nor the usage cache counts (d7e8f9a0b1c2, ADR-139), nor who
-    # answered a reply (e8f9a0b1c2d3, ADR-146).
+    # answered a reply (e8f9a0b1c2d3, ADR-146), nor the own-key store (f9a0b1c2d3e4, ADR-149).
     assert [revision.revision for revision in script.walk_revisions("e1f2a3b4c5d6", "heads")][:-1] == [
+        "f9a0b1c2d3e4",
         "e8f9a0b1c2d3",
         "d7e8f9a0b1c2",
         "b4c5d6e7f8a9",

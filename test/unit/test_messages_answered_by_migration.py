@@ -37,10 +37,11 @@ def _body(part: str) -> str:
     return {"upgrade": upgrade, "downgrade": downgrade}[part]
 
 
-def test_it_is_the_single_head_on_top_of_the_usage_cache_counts(migration) -> None:
+def test_it_sits_on_top_of_the_usage_cache_counts_under_the_own_key_store(migration) -> None:
     config = Config(str(REPO / "alembic.ini"))
     config.set_main_option("script_location", str(REPO / "alembic"))
-    assert ScriptDirectory.from_config(config).get_heads() == ["e8f9a0b1c2d3"]
+    later = [r.revision for r in ScriptDirectory.from_config(config).walk_revisions("e8f9a0b1c2d3", "heads")][:-1]
+    assert later == ["f9a0b1c2d3e4"]  # the own-key store (GH #192, ADR-149)
     assert (migration.revision, migration.down_revision) == ("e8f9a0b1c2d3", "d7e8f9a0b1c2")
     assert getattr(migration, "POST_DEPLOY", False) is False  # migrate, then deploy (ADR-058)
 

@@ -11809,3 +11809,116 @@ naming the button's reason with free text from the client.
 - The `chat_route` line is written when the stream ends; a process killed mid-turn writes none. A turn that finished
   while the stream was paused at a frame, before the reader went away, is logged as it ended (`answered` or
   `stopped`), not as `left`.
+
+### ADR-149: A reader's own key is sealed with Cloud KMS, bound to its reader and vendor, under one KMS key fixed for the process; the plaintext is a type that does not print; nothing uses the store yet (GH #192 slice 1, 2026-12-31)
+
+**Context:**
+- Stage 5 of `docs/superpowers/specs/2026-12-16-own-claude-key-design.md`, planned in
+  `docs/superpowers/plans/2026-12-31-own-claude-key.md` (six slices; the owner's decisions of 31 Dec at its top: add
+  `google-cloud-kms`; a marked key and the daily cap stop and ask; no pilot; presets as the mock-up, Balanced default;
+  limits as the design).
+- The parked key store (`feat/byok`, PR #157, never merged) had the shape but not the safety the design asks for:
+  no binding of a ciphertext to its row (a row copied onto another reader decrypted as theirs); `KMS_KEY_NAME` re-read
+  on every call "so an operator can point at a new key without a redeploy", and decrypt ignored the row's stored key
+  name; `decrypt_key` returned a bare `str`; errors chained the KMS error (`from e`). Its fake KMS reversed the bytes
+  and ignored any binding, so its tests could not have caught a missing one.
+
+**Decision:**
+- **`core/claude_keys.py`**, lifted from `byok/core/byok.py`: `KeyStore(kms_key_name, client_factory=)` with `seal`
+  and `open`; `default_store()` reads `KMS_KEY_NAME` once, on first use, and keeps the store for the life of the
+  process (`set_default_store` is the test seam). A name that is not a crypto key's resource name (a version, a
+  blank, anything else) is `not_configured`.
+- **Bound to the row:** KMS additional authenticated data `shelfwright/user_credentials/v1/<user_id>/<vendor>` on
+  both calls; the vendor must be a short lower-case word and the reader a UUID, so no two rows share a binding.
+- **One key:** `open` refuses a row whose `kms_key_name` is not the store's before asking KMS (`key_name_mismatch`).
+  Rotation by key version is safe; pointing the service at another key name is not.
+- **Integrity:** CRC32C of plaintext, data and ciphertext sent and checked as Google's samples do; a response that fails
+  a check, or names a key version of another key, is `integrity`. `google-crc32c` (already locked through
+  `google-genai`) is declared because our code imports it.
+- **The plaintext:** `ReaderKey`, a slotted type that prints `ReaderKey(***)` however it is formatted, refuses pickling,
+  copying, JSON and change, has no `__dict__`, and gives its value only to `reveal()` (and its last four to `hint`).
+- **Errors:** `KeyStoreError(reason)` with a fixed message, raised outside any handler (no cause, no context), from a
+  frame whose locals hold the key only as a `ReaderKey`: the KMS request and response, which hold the plaintext, are
+  locals of helpers that have returned by then (and are cleared in a `finally`, so a cancellation leaving through a
+  helper finds them empty), and a KMS error becomes a reason there and is dropped. A response that cannot be checked
+  (an unset checksum, a plaintext that is not UTF-8) is `integrity`, not `kms_failed`. Logs name the reason and the
+  error's class, never its message.
+- **The KMS client's own logging (after the security review of #463).** google-cloud-kms's generated gRPC transport
+  attaches a `_LoggingClientInterceptor` to every channel; per call, when its module logger
+  `google.cloud.kms_v1.services.key_management_service.transports.grpc` is enabled for DEBUG, it serialises the whole
+  request and response into a debug record (an encrypt's plaintext, a decrypt's plaintext).
+  `google.api_core.client_logging.initialize_logging`, run when a client is built, gives the loggers named by
+  `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` DEBUG and a stdout handler, but skips a logger that already has a level, a handler
+  or propagation off (read in the published source, 31 Dec 2026). So the store (a) pins the KMS client's module loggers
+  (`KMS_LOGGERS`: the gRPC, async gRPC and REST transports and the client) to WARNING with propagation off before the
+  client is built, and (b) before every call refuses with `logging_unsafe`, making no call, while
+  `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` is set at all or any of those loggers is enabled for DEBUG (the interceptor's own
+  test). The same refusal while `GRPC_TRACE` is set (second review pass): gRPC's trace flags `secure_endpoint`
+  ("Bytes flowing through encrypted channels"), `tcp` and `event_engine_endpoint_data` write a channel's bytes to stderr
+  before TLS (grpc/grpc `doc/trace_flags.md`). Operator rule: **never set `GOOGLE_SDK_PYTHON_LOGGING_SCOPE` or
+  `GRPC_TRACE` on the service** (runbook, key_facts).
+- **Who may use it:** only the Claude web backend (a reader's turn, slice 3) and the key endpoints (slice 2). IAM cannot
+  draw this line (the enrichment handlers run in the same service as the same account), so a test parses every file of
+  `src/agentic_librarian/`, `scripts/` and `alembic/` except the store's own file (left out by its full path, so another
+  file named `claude_keys.py` is read) with Python's own parser and fails on any that names the module: an `import` or `from ... import` resolving to it (relative imports resolved against the file's package; any
+  spacing, parentheses or semicolons), `*` from its package, any attribute access `.claude_keys`, or any string
+  constant other than a docstring containing `claude_keys`. Today nothing does. What it cannot see: a name assembled
+  from pieces at run time, or reached through `getattr` with such a name; tests are not scanned.
+- **Dependency:** `google-cloud-kms>=3.19,<4`; `uv lock` (uv 0.13.13, CI's) added that one package and moved nothing.
+  Imported only inside `_kms_client`, so importing the module loads no Google client (a fresh-process test measures
+  that the API loads neither the store nor the client).
+- **No automatic rotation of the KMS key** (decided with the review): `infra/14-kms.sh` sets no rotation period.
+  What it seals are readers' own API keys, which each reader rotates at Anthropic and replaces in Settings; a KMS
+  rotation would not re-seal stored rows, so it adds a schedule to watch without changing what an attacker with a
+  stored ciphertext needs. A new version made by hand, or a period added later, stays readable (decrypt names the key,
+  not a version).
+- **Migration `f9a0b1c2d3e4`**: seven nullable columns beside the ciphertext (`key_hint`, `enabled`, `preset`,
+  `daily_cap`, `status`, `status_reason`, `status_at`), a check of `daily_cap` (empty or 1 to 200), and nullable
+  `usage.turn_id` for the daily cap's count. No DDL defaults: an empty setting reads as its default in code (off,
+  Balanced, 30, working). Mapped deferred with FetchedValue and no eager defaults (rule 11). `infra/14-kms.sh` creates
+  ring `librarian`, key `reader-keys` and one grant on that key alone; the owner runs it later (slice 6).
+
+**Pinned by** `test/unit/test_claude_keys.py` (strict fake KMS `test/unit/fake_kms.py`: a row copied to another
+reader, another vendor, or opened by a store on another key does not decrypt; a row naming another key is refused
+without a KMS call; every failure path searched for a canary key in the error, its args, chain, traceback rendered with
+locals, everything reachable from it, logs at DEBUG and stdout; the secret type printed every way; the source pin and its
+positive controls (the five forms the review found a regular expression missed among them); the logging pin and guard;
+an interrupt from inside the KMS call; the bounds of a key's length; the fresh-process test; one shape test against the
+real package, CI only), and
+`test_own_claude_key_store_migration.py` and `test/integration/test_own_claude_key_store_db.py` (CI only: up and down,
+today's reads and writes on the schema before it, the previous image's INSERTs after it, the new columns read back,
+the cap's check at 1 and 200 accepted and 0, 201 and -5 refused; the exact check text is pinned without a database), and `test_own_claude_key_migration_runbook.py` (the runbook's scripts parse and call no git; the pre-check's
+blob id, computed in Python, is the pinned migration file's; the read-back's normalised check definition).
+
+**Rejected:** KMS over REST with `google-auth` (our own HTTP code on every own-key turn) and an envelope with a master
+key from Secret Manager (the key in every instance, no record per decrypt), both laid out for the owner in the plan's
+section 7; `NOT NULL` columns with DDL defaults (an additive, catalog-only migration was preferred); re-reading
+`KMS_KEY_NAME` per call (the parked design).
+
+**Residuals:**
+- Python cannot wipe a `str`: after `reveal()` the plaintext lives in memory until it is collected; only a memory dump of
+  the instance could show it.
+- A `BaseException` (a cancellation) raised during the KMS call itself is never caught here; it leaves through the
+  helper's frame, whose plaintext and response locals the `finally` has cleared (pinned), but through Google's library
+  frames too, which hold the request (and, on decrypt, the response) by nature. An error reporter that renders frame
+  locals stays forbidden in production (ADR-139's operator rule).
+- The logging guard is measured on a fake client: the real interceptor is not run in the tests (the CI-only shape test
+  checks that the pinned logger names are the real modules' `_LOGGER`s and that the interceptor still exists). A future
+  google-cloud-kms that logs through another logger name, or past the module logger, would pass the guard until that
+  test is updated. Building a KMS client also sets the `google` logger's propagation off if it is unconfigured (the
+  library's own set-up, which google-cloud-tasks already does in production).
+- `GRPC_TRACE` is read by gRPC once per process, at the first `grpc_init` (in Python, the first channel, which may be
+  another client's before any key call), and cached (`config_vars.cc`, `trace.cc`); the store reads the environment at
+  each call, so a value present at start-up and removed from the environment since keeps tracing on unseen. The
+  operator rule is the gate for that.
+- Another thread could switch a KMS logger to DEBUG between the check and the call; named, negligible (only code in the
+  same process can, and such code could read the key anyway).
+- Anyone who can deploy can ship code that decrypts: the deployer account may act as `librarian-api-runtime`
+  (`infra/05-iam-wif.sh`, `roles/iam.serviceAccountUser`), and the runtime account holds the KMS grant. Review of what
+  merges to main is the gate, as for every other secret the service reads.
+- KMS's refusal of a mismatched binding has been read in Google's documentation and seen only against the fake; it is
+  first proven against real KMS in the owner's own-key step (slice 6).
+- A caller that passes a plain `str` to `seal` is refused (`bad_input`), but its own frame still holds that string.
+- The source pin cannot see a module name built from pieces at run time; review is the gate for that.
+- Not run against real KMS: the request and response shapes are pinned to the locked package in CI; the first real call
+  is the owner's own key in production (slice 6).

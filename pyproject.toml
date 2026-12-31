@@ -63,7 +63,14 @@ dependencies = [
     "google-cloud-tasks>=2.16",
     # Operator-tool reports in Cloud Storage (style re-scout Cloud Run jobs, ADR-081). Already
     # in the lock through google-cloud-aiplatform; declared because our code imports it.
-    "google-cloud-storage>=3.18"
+    "google-cloud-storage>=3.18",
+    # A reader's own Claude key, encrypted with Cloud KMS (GH #192, ADR-149; the owner's decision of 31 Dec 2026).
+    # Imported lazily in core/claude_keys.py, only where a key is encrypted or decrypted. The cap: a new major of a
+    # generated Google client can rename request fields, and the binding to reader and vendor rides on one of them.
+    "google-cloud-kms>=3.19,<4",
+    # CRC32C integrity checks on the KMS requests and responses (core/claude_keys.py). Already in the lock through
+    # google-genai; declared because our code imports it.
+    "google-crc32c>=1.5",
 ]
 
 [project.scripts]

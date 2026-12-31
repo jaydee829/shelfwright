@@ -522,16 +522,31 @@ class Usage(Base):
     web_search_requests: Mapped[int | None] = mapped_column(
         Integer, nullable=True, deferred=True, server_default=FetchedValue()
     )
+    # The turn a call on a reader's own key belongs to (GH #192, migration f9a0b1c2d3e4): the daily cap counts distinct
+    # turns. Set only on `key_source = 'reader'` rows, so every other row's INSERT stays as it was. Mapped as the counts.
+    turn_id: Mapped[UUID | None] = mapped_column(
+        PG_UUID(as_uuid=True), nullable=True, deferred=True, server_default=FetchedValue()
+    )
 
     __mapper_args__ = {"eager_defaults": False}
 
 
+# A reader's own daily cap on their key, in turns (GH #192; the owner's decision of 31 Dec 2026: 1 to 200).
+CLAUDE_DAILY_CAP_CHECK_SQL = "daily_cap IS NULL OR (daily_cap >= 1 AND daily_cap <= 200)"
+
+
 class UserCredential(Base):
-    """BYOK placeholder (Lift 1 schema; the FEATURE lands in Lift 3). encrypted_key is
-    KMS ciphertext ONLY — never plaintext, never logged (security.md). NO code reads or
-    writes this table in Lift 1; it exists so BYOK needs no schema migration."""
+    """A reader's own API key for one vendor (GH #192, ADR-149). `encrypted_key` is Cloud KMS ciphertext only, bound to
+    the row's reader and vendor (`core.claude_keys`); `kms_key_name` is the KMS key it was sealed with. Never plaintext,
+    never logged. Only the key store reads `encrypted_key`.
+
+    The settings beside it (migration f9a0b1c2d3e4) are nullable with no default; an empty one reads as its default in
+    the code that reads it (off, the Balanced preset, a cap of 30, working). Mapped as `usage`'s counts (rule 11):
+    deferred, so an entity load names none of them; FetchedValue, so an INSERT that does not set them leaves them out;
+    no eager defaults, so no RETURNING fetches them. Code on the schema before the migration never names them."""
 
     __tablename__ = "user_credentials"
+    __table_args__ = (CheckConstraint(CLAUDE_DAILY_CAP_CHECK_SQL, name="ck_user_credentials_daily_cap"),)
 
     user_id: Mapped[UUID] = mapped_column(ForeignKey("users.id"), primary_key=True)
     vendor: Mapped[str] = mapped_column(String, primary_key=True)
@@ -546,6 +561,23 @@ class UserCredential(Base):
         onupdate=lambda: datetime.now(UTC),
         nullable=False,
     )
+    # The last four characters of the key, the only part ever shown back (GH #192).
+    key_hint: Mapped[str | None] = mapped_column(String(4), nullable=True, deferred=True, server_default=FetchedValue())
+    # The reader's switch; only the reader changes it.
+    enabled: Mapped[bool | None] = mapped_column(Boolean, nullable=True, deferred=True, server_default=FetchedValue())
+    # One of `core.claude_models.PRESETS`.
+    preset: Mapped[str | None] = mapped_column(String, nullable=True, deferred=True, server_default=FetchedValue())
+    daily_cap: Mapped[int | None] = mapped_column(Integer, nullable=True, deferred=True, server_default=FetchedValue())
+    # 'working' or 'not_working': the app's finding about the key, with the error kind and when it was found.
+    status: Mapped[str | None] = mapped_column(String, nullable=True, deferred=True, server_default=FetchedValue())
+    status_reason: Mapped[str | None] = mapped_column(
+        String, nullable=True, deferred=True, server_default=FetchedValue()
+    )
+    status_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True, deferred=True, server_default=FetchedValue()
+    )
+
+    __mapper_args__ = {"eager_defaults": False}
 
 
 class UserLibrary(Base):

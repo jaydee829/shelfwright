@@ -77,3 +77,6 @@ data/raw/*.csv
 # scripts/style_trial.py reports (operator output)
 style_trial_out/
 style_trial_input*.json
+
+# The own-key migration pre-check snapshot (counts and index/constraint names only; docs/runbooks/own-claude-key-migration.md).
+own-key-precheck.json
