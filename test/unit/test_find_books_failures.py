@@ -20,7 +20,7 @@ from agentic_librarian.agents.helpers import HelperAnswer
 from agentic_librarian.core import background
 from agentic_librarian.ideas import cycle, finds
 from agentic_librarian.ideas import record as record_module
-from agentic_librarian.ideas.cycle import LIMITS, Limits, find_books
+from agentic_librarian.ideas.cycle import LIMITS, Limits, find_books, web_seconds
 from agentic_librarian.ideas.turn_state import MAX_CALLS
 from test.unit.find_books_harness import (
     SOURCE,
@@ -268,64 +268,126 @@ def test_an_idea_whose_first_look_up_fails_slowly_still_gets_its_second(look, mo
     assert "look_up_3" not in record["late"]
 
 
-def test_the_whole_and_the_turn_stay_as_they_were_when_the_webs_share_grew() -> None:
-    """The web's share went from 8 to 15 s (#190, ADR-147) and nothing else moved: the worst case of a search and of a
-    turn is what it was. The shares of the parts that follow each other now add up to more than the whole, so a web
-    answer that uses all of its share leaves the look-up less (`test_a_slow_web_answer_takes_its_time_from_the_look_up`).
-    """
-    assert (LIMITS.whole, LIMITS.turn, LIMITS.look_up, LIMITS.web) == (30, 42, 12, 15)
-    assert LIMITS.prepare + LIMITS.analyst + max(LIMITS.web, LIMITS.scouts) + LIMITS.look_up > LIMITS.whole
+def test_the_shares_add_up_to_the_whole() -> None:
+    """The web's share went from 8 to 15 s (#190, ADR-147), and the whole from 30 to 37 with it, so that the parts that
+    follow each other fit in it again: a web answer that uses its whole share leaves the look-up its 12."""
+    per_idea = max(LIMITS.web, LIMITS.scouts) + LIMITS.look_up
+    assert LIMITS.prepare + LIMITS.analyst + max(LIMITS.catalog, per_idea) == LIMITS.whole == 37
+    assert (LIMITS.web, LIMITS.web_at_least, LIMITS.look_up_kept, LIMITS.look_up) == (15, 8, 7, 12)
     assert LIMITS.whole < LIMITS.turn < MAX_CALLS * LIMITS.whole
     # A second search after a first that used all of its time still has as long as one idea's look-ups.
-    assert LIMITS.turn - LIMITS.whole == LIMITS.look_up
+    assert LIMITS.turn - LIMITS.whole == LIMITS.look_up == 12 and LIMITS.turn == 49
 
 
-def _on_the_clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
-    """A clock that a made-up helper or source moves on, read by every time limit of the search and by its record, so
-    that the real limits hold without waiting for them. Every wait looks at it often: a jump is seen at once."""
-    clock = _Clock()
+def test_a_first_search_never_holds_the_web_to_mains_time() -> None:
+    """The least a first search has left when the web is asked is the whole less the shares before it: still enough for
+    the web's 15 and the look-up's 7, so `web_seconds` acts only in a search that starts with less, a second one."""
+    least_left = LIMITS.whole - LIMITS.prepare - LIMITS.analyst
+    assert least_left == 27 and least_left >= LIMITS.web + LIMITS.look_up_kept
+    assert web_seconds(least_left, LIMITS) == LIMITS.web
+
+
+def test_the_longest_a_reader_can_wait() -> None:
+    """One search with the Critic 44 s (was 37), the two searches of a reply with two Critic steps 63 (was 56): far under
+    the 300 s after which Cloud Run ends a request and the eval's timeout of a turn."""
+    assert LIMITS.whole + LIMITS.critic == 44
+    assert LIMITS.turn + MAX_CALLS * LIMITS.critic == 63
+
+
+# --- the web's time for one idea (ADR-147) ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("left", "seconds"),
+    [
+        (30.0, 15.0),  # plenty left: the whole share
+        (22.0, 15.0),  # the share and the time kept for the look-up just fit
+        (20.0, 13.0),  # more than main's 8 only as far as 7 s stay for the look-up
+        (15.5, 8.5),
+        (15.0, 8.0),  # where it starts to give more than main
+        (14.5, 8.0),  # main's 8, though it leaves the look-up less than 7
+        (9.5, 8.0),
+        (8.0, 8.0),
+        (5.0, 5.0),  # never more than is left
+        (0.0, 0.0),
+    ],
+)
+def test_the_web_gets_up_to_its_share_only_while_time_stays_for_the_look_up(left, seconds) -> None:
+    assert web_seconds(left, LIMITS) == pytest.approx(seconds)
+
+
+def test_the_webs_time_is_never_less_than_mains_never_more_than_is_left_and_keeps_the_look_ups_time() -> None:
+    for tenths in range(0, 401):
+        left = tenths / 10
+        seconds = web_seconds(left, LIMITS)
+        assert seconds <= left and seconds <= LIMITS.web, left
+        assert seconds >= min(LIMITS.web_at_least, left), left
+        if seconds > LIMITS.web_at_least:
+            assert left - seconds >= LIMITS.look_up_kept - 1e-9, left
+
+
+# --- the web's time in a search, on a clock that the made-up parts move on -----------------------------------------------
+
+
+class _FrozenClock:
+    """The clock of the search's time limits and of its record, which moves only when a made-up part moves it: no real
+    time counts, so what each limit leaves is exact however slow the machine is. A part that moves it past a limit
+    must then wait (`released`): an answer that came at the moment of the jump would be taken, since a wait sees an
+    answer that is there before it sees the time."""
+
+    def __init__(self) -> None:
+        self.now = time.monotonic()
+        self.waited_for: set = set()  # every future that a time limit has waited for
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def moves_on(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _on_the_clock(monkeypatch: pytest.MonkeyPatch) -> _FrozenClock:
+    """Every time limit of the search and its record read `_FrozenClock`; every wait looks at it every 0.05 s of real
+    time, so that a jump is seen."""
+    clock = _FrozenClock()
     for module in (background, cycle, record_module):
         monkeypatch.setattr(module, "time", clock)
-    monkeypatch.setattr(
-        background,
-        "wait_for_any",
-        lambda futures, timeout=None, return_when=None: futures_wait(futures, min(timeout or 0.05, 0.05), return_when),
-    )
+
+    def wait_for_any(futures, timeout=None, return_when=None):
+        clock.waited_for.update(futures)
+        return futures_wait(futures, min(timeout or 0.05, 0.05), return_when)
+
+    monkeypatch.setattr(background, "wait_for_any", wait_for_any)
     return clock
 
 
 def _when_the_others_are_done(monkeypatch: pytest.MonkeyPatch) -> Callable[[], bool]:
-    """Waits until the two ideas without a web find have ended their look-ups, which also waited for the catalog's
-    answer (`_Ours.do_not_meet`): a clock moved on before then would make them, or the catalog, late as well."""
+    """Waits until the threads of the two ideas without a web find have ended, with all they write in the record; their
+    look-ups also waited for the catalog's answer (`_Ours.do_not_meet`). A clock moved on before then would make them,
+    or the catalog, late as well."""
     ended = threading.Semaphore(0)
-    real = cycle.look_up_finds
+    real = cycle._Search._ask_the_web
 
-    def look_up_finds(finds, *args, **kwargs):
+    def ask_the_web(search, number, *args, **kwargs):
         try:
-            return real(finds, *args, **kwargs)
+            return real(search, number, *args, **kwargs)
         finally:
-            if not finds:
+            if number != 2:
                 ended.release()
 
-    monkeypatch.setattr(cycle, "look_up_finds", look_up_finds)
+    monkeypatch.setattr(cycle._Search, "_ask_the_web", ask_the_web)
     return lambda: ended.acquire(timeout=5) and ended.acquire(timeout=5)
-
-
-def _moves_on(clock: _Clock, seconds: float) -> None:
-    """The clock moved on in steps that every wait sees (`_on_the_clock` looks every 0.05 s): an answer that comes after
-    a limit is late, as it is when real time passes, and not taken because it is there when the waiter looks. The real
-    time of the steps counts towards ``seconds``."""
-    until = clock.monotonic() + seconds
-    while (left := until - clock.monotonic()) > 0:
-        clock.ahead += min(1.0, left)
-        if left > 1.0:
-            time.sleep(0.1)
 
 
 def _garden_alone(before) -> World:
     """Only the garden idea, which our catalog does not meet, has a book on the web: a clock moved on while another
     idea's look-up ran would make that one late too."""
     return _world(web={"garden memoir": [web_book("New Garden")]}, before=before)
+
+
+def _the_web_asked_for(world: World) -> float:
+    (asked,) = [one for one in world.requests_to("Explorer") if "garden memoir" in one.text]
+    return asked.timeout_seconds
 
 
 @pytest.mark.parametrize("seconds", [8.5, 12.0, 14.0])
@@ -339,7 +401,7 @@ def test_a_web_answer_after_eight_seconds_but_within_its_share_is_used(look, mon
     def takes_its_time(what: str, detail: str) -> None:
         if (what, detail) == ("web", "garden memoir"):
             assert others_done()
-            _moves_on(clock, seconds)
+            clock.moves_on(seconds)
         if what == "sources":
             look_up_had.append(background.seconds_left_here())
 
@@ -347,15 +409,17 @@ def test_a_web_answer_after_eight_seconds_but_within_its_share_is_used(look, mon
 
     answer = look(world)
 
+    # The whole 30 s were left when the web was asked: it had its whole share, which this answer is within.
+    assert _the_web_asked_for(world) == LIMITS.web
     assert world.looked_up == ["New Garden"] and world.stored == ["New Garden"]
     assert titles(answer["books"]) == ["Vault", "New Garden", "Siege"] and "missing" not in answer
     (record,) = lines()
     assert record["late"] == [] and record["failed"] == []
     assert record["ideas"][2]["web_named"] == 1 and record["ideas"][2]["web_problem"] is None
     assert record["ideas"][2]["kept"] == "new"
-    assert seconds <= record["seconds"]["web"] < LIMITS.web
-    # The whole had more than 12 s left after the web: the look-up had its own share in full.
-    assert look_up_had and LIMITS.look_up - 0.5 < look_up_had[0] <= LIMITS.look_up
+    assert record["seconds"]["web"] == pytest.approx(seconds, abs=0.01)
+    # More than 12 s of the whole were left after the web: the look-up had its own share in full.
+    assert look_up_had == [LIMITS.look_up]
 
 
 def test_a_web_answer_later_than_its_share_is_late_and_the_catalogs_books_stay(look, monkeypatch, lines) -> None:
@@ -366,7 +430,7 @@ def test_a_web_answer_later_than_its_share_is_late_and_the_catalogs_books_stay(l
     def hangs(what: str, detail: str) -> None:
         if (what, detail) == ("web", "garden memoir"):
             assert others_done()
-            _moves_on(clock, LIMITS.web + 1)
+            clock.moves_on(LIMITS.web + 1)
             released.wait(20)
 
     world = _garden_alone(hangs)
@@ -376,7 +440,8 @@ def test_a_web_answer_later_than_its_share_is_late_and_the_catalogs_books_stay(l
     took = time.monotonic() - started
     released.set()
 
-    assert took < 8  # not the 20 s the hung request waits
+    assert took < 10  # not the 20 s the hung request waits
+    assert _the_web_asked_for(world) == LIMITS.web
     assert titles(answer["books"]) == ["Vault", "Siege"] and world.looked_up == [] and world.stored == []
     assert answer["missing"] == ["For idea 3 the web did not answer in time."]
     assert [one["idea"] for one in answer["nothing_found"]] == [3]
@@ -384,41 +449,121 @@ def test_a_web_answer_later_than_its_share_is_late_and_the_catalogs_books_stay(l
     assert record["late"] == ["web_3"] and record["failed"] == []
     assert [one["web_problem"] for one in record["ideas"]] == [None, None, "web late"]
     assert record["ideas"][2]["web_named"] == 0 and record["ideas"][0]["good"] == 1 and record["ideas"][1]["good"] == 1
-    assert LIMITS.web <= record["seconds"]["web"] < LIMITS.web + 2
+    assert record["seconds"]["web"] == pytest.approx(LIMITS.web + 1, abs=0.01)
     assert wait_for(lambda: not _threads())
 
 
-def test_a_slow_web_answer_takes_its_time_from_the_look_up(look, monkeypatch, lines) -> None:
-    """An Analyst of 5 s and a web answer that used nearly all of its 15 leave the look-up 11 s of the whole's 30, not
-    its 12; a source that is slower than that is late, and the search ends with the whole."""
-    analyst, web = 5.0, LIMITS.web - 1.0
+def _takes_its_time(clock: _FrozenClock, web: Callable[[], None], look_up_had: list[float], analyst: float = 0.0):
+    def takes_its_time(what: str, detail: str) -> None:
+        if what == "analyst":
+            clock.moves_on(analyst)
+        if (what, detail) == ("web", "garden memoir"):
+            web()
+        if what == "sources":
+            look_up_had.append(background.seconds_left_here())
+
+    return takes_its_time
+
+
+def _second_search(look, world: World, left: float) -> dict:
+    """A second search of a reply, which starts with ``left`` seconds of the turn."""
+    with look.turn(world) as state:
+        state.spent = LIMITS.turn - left
+        return find_books("Another.")
+
+
+def test_in_a_second_search_with_20_seconds_the_web_is_cut_at_13_so_that_7_stay(look, monkeypatch, lines) -> None:
+    """The review of #459: nothing kept time back for the look-up, so a web answer that used most of its 15 s could leave
+    too little to look its books up, and the reply was slower than on main for nothing. With the whole at 37 that can
+    happen only in a search that starts with less than the whole: the second of a reply."""
+    clock = _on_the_clock(monkeypatch)
+    others_done = _when_the_others_are_done(monkeypatch)
+    released = threading.Event()
+
+    def hangs_past_13() -> None:
+        assert others_done()
+        clock.moves_on(14.0)
+        released.wait(20)
+
+    world = _garden_alone(_takes_its_time(clock, hangs_past_13, []))
+    started = time.monotonic()
+
+    answer = _second_search(look, world, 20.0)
+    took = time.monotonic() - started
+    released.set()
+
+    assert took < 10  # not the 20 s the hung request waits
+    assert _the_web_asked_for(world) == 20.0 - LIMITS.look_up_kept == 13.0
+    assert titles(answer["books"]) == ["Vault", "Siege"] and world.looked_up == [] and world.stored == []
+    assert answer["missing"] == ["For idea 3 the web did not answer in time."]
+    (record,) = lines()
+    assert record["late"] == ["web_3"] and record["failed"] == []
+    assert [one["web_problem"] for one in record["ideas"]] == [None, None, "web late"]
+    assert record["seconds"]["web"] == pytest.approx(14.0, abs=0.01)
+    assert wait_for(lambda: not _threads())
+
+
+def test_in_a_second_search_with_20_seconds_an_answer_within_13_has_7_to_be_looked_up(look, monkeypatch, lines) -> None:
+    clock = _on_the_clock(monkeypatch)
+    others_done = _when_the_others_are_done(monkeypatch)
+    look_up_had: list[float] = []
+
+    def answers_at_12_5() -> None:
+        assert others_done()
+        clock.moves_on(12.5)
+
+    world = _garden_alone(_takes_its_time(clock, answers_at_12_5, look_up_had))
+
+    answer = _second_search(look, world, 20.0)
+
+    assert _the_web_asked_for(world) == 13.0
+    assert look_up_had == [pytest.approx(20.0 - 12.5)] and look_up_had[0] >= LIMITS.look_up_kept
+    assert world.stored == ["New Garden"] and "New Garden" in titles(answer["books"]) and "missing" not in answer
+    (record,) = lines()
+    assert record["late"] == [] and record["failed"] == [] and record["ideas"][2]["kept"] == "new"
+    assert record["seconds"]["web"] == pytest.approx(12.5, abs=0.01)
+
+
+def test_when_every_part_before_it_uses_its_whole_share_the_look_up_still_has_its_12(look, monkeypatch, lines) -> None:
+    """The shares add up to the whole again (37 = 3 + 7 + 15 + 12): names and profile, the Analyst and the web each just
+    within their shares leave the look-up its 12. With the whole at 30 it would have had 5. A source slower than that is
+    late, and the search ends with the whole."""
+    prepare, analyst, web = LIMITS.prepare - 0.01, LIMITS.analyst - 0.01, LIMITS.web - 0.01
     clock = _on_the_clock(monkeypatch)
     others_done = _when_the_others_are_done(monkeypatch)
     released = threading.Event()
     look_up_had: list[float] = []
 
-    def takes_its_time(what: str, detail: str) -> None:
-        if what == "analyst":
-            clock.ahead += analyst
-        if (what, detail) == ("web", "garden memoir"):
-            assert others_done()
-            _moves_on(clock, web)
+    def answers() -> None:
+        assert others_done()
+        clock.moves_on(web)
+
+    takes_its_time = _takes_its_time(clock, answers, look_up_had, analyst=analyst)
+
+    def and_the_source_hangs(what: str, detail: str) -> None:
+        takes_its_time(what, detail)
         if what == "sources":
-            look_up_had.append(background.seconds_left_here())
-            _moves_on(clock, 10.0)
+            clock.moves_on(look_up_had[-1] + 0.01)
             released.wait(20)
 
-    world = _garden_alone(takes_its_time)
+    world = _garden_alone(and_the_source_hangs)
     started = time.monotonic()
+    with look.turn(world):
+        names = cycle.catalog_names.for_turn
 
-    answer = look(world)
+        def slow_names(*args, **kwargs):
+            clock.moves_on(prepare)
+            return names(*args, **kwargs)
+
+        monkeypatch.setattr(cycle.catalog_names, "for_turn", slow_names)
+        answer = find_books("Their next book.")
     took = time.monotonic() - started
     released.set()
 
-    assert took < 8
-    left_for_the_look_up = LIMITS.whole - analyst - web
-    assert left_for_the_look_up < LIMITS.look_up
-    assert look_up_had and left_for_the_look_up - 0.5 < look_up_had[0] <= left_for_the_look_up
+    assert took < 10
+    assert _the_web_asked_for(world) == LIMITS.web
+    assert look_up_had == [LIMITS.look_up]
+    assert LIMITS.whole - prepare - analyst - web > LIMITS.look_up > 30 - prepare - analyst - web
     assert titles(answer["books"]) == ["Vault", "Siege"] and world.stored == []
     assert answer["missing"] == [
         "For idea 3 the web named books that could not be looked up in time. They are left out."
@@ -426,24 +571,77 @@ def test_a_slow_web_answer_takes_its_time_from_the_look_up(look, monkeypatch, li
     (record,) = lines()
     assert record["late"] == ["look_up_3"] and record["failed"] == []
     assert record["ideas"][2]["web_named"] == 1 and record["ideas"][2]["web_problem"] == "look_up late"
-    assert web <= record["seconds"]["web"] < LIMITS.web
-    assert record["seconds"]["look_up"] <= left_for_the_look_up + 0.5
-    assert LIMITS.whole - 0.5 < record["seconds"]["whole"] < LIMITS.whole + 1
+    assert record["seconds"]["prepare"] == pytest.approx(prepare, abs=0.01)
+    assert record["seconds"]["analyst"] == pytest.approx(analyst, abs=0.01)
+    assert record["seconds"]["web"] == pytest.approx(web, abs=0.01)
+    assert record["seconds"]["look_up"] == pytest.approx(LIMITS.look_up + 0.01, abs=0.02)
+    assert record["seconds"]["whole"] == pytest.approx(prepare + analyst + web + LIMITS.look_up + 0.01, abs=0.05)
+    assert record["seconds"]["whole"] <= LIMITS.whole
+    assert wait_for(lambda: not _threads())
+
+
+@pytest.mark.parametrize(("left", "web"), [(12.0, 8.0), (10.0, 8.0), (6.0, 6.0)])
+def test_in_a_second_search_the_web_has_what_main_gave_it_and_no_more_than_is_left(
+    look, monkeypatch, left, web
+) -> None:
+    """The review of #459: the web's time was taken from the whole, but no test said so. A short second search gets
+    main's 8 s, or what is left."""
+    _on_the_clock(monkeypatch)
+    world = _world()
+    _second_search(look, world, left)
+
+    asked = world.requests_to("Explorer")
+    assert len(asked) == 3 and {one.timeout_seconds for one in asked} == {web}
+
+
+def test_without_ideas_the_plain_search_is_waited_for_as_long_as_on_main(look, monkeypatch, lines) -> None:
+    """Not the web's longer share: the plain search of the catalog asks no web, and a stuck one is left at main's 20 s."""
+    clock = _on_the_clock(monkeypatch)
+    released = threading.Event()
+    threads: dict = {}
+    start = background.start
+
+    def named(work, name, *more, **options):
+        came = threads[name] = start(work, name, *more, **options)
+        return came
+
+    monkeypatch.setattr(background, "start", named)
+
+    def hangs(what: str, detail: str) -> None:
+        if (what, detail) == ("session", "find-books-plain"):
+            # Moved on only once the search waits for it, so that its wait began before the jump.
+            assert wait_for(lambda: threads.get(detail) in clock.waited_for, 5)
+            clock.moves_on(LIMITS.web_at_least + LIMITS.look_up + 0.5)
+            released.wait(20)
+
+    world = _world(brainstorm=RuntimeError("down"), before=hangs)
+    started = time.monotonic()
+
+    answer = look(world)
+    took = time.monotonic() - started
+    released.set()
+
+    assert took < 10
+    assert answer["books"] == []
+    assert answer["missing"] == ["Neither ideas nor a search of our catalog came through. Nothing was found."]
+    (record,) = lines()
+    assert record["late"] == ["catalog"] and record["failed"] == ["analyst"]
+    assert record["seconds"]["whole"] == pytest.approx(LIMITS.web_at_least + LIMITS.look_up + 0.5, abs=0.05)
     assert wait_for(lambda: not _threads())
 
 
 @pytest.mark.parametrize("provider", ["gemini", "claude"])
-def test_the_webs_share_is_one_number_for_every_provider(look, provider) -> None:
+def test_the_webs_share_is_one_number_for_every_provider(look, monkeypatch, provider) -> None:
     """The owner's direction of 31 Dec 2026 (#190, ADR-147): one cap for every provider. An answer that is ready earlier
     is used at once, so a higher cap costs a quicker provider nothing in the ordinary case."""
     assert {one.name: one.type for one in fields(Limits)}["web"] == "float"
+    _on_the_clock(monkeypatch)
     world = _world()
     with look.turn(world, provider=provider):
         find_books("Their next book.")
 
     asked = world.requests_to("Explorer")
-    assert len(asked) == 3
-    assert all(LIMITS.web - 1 < one.timeout_seconds <= LIMITS.web == 15.0 for one in asked)
+    assert len(asked) == 3 and {one.timeout_seconds for one in asked} == {LIMITS.web} == {15.0}
 
 
 def test_the_evals_turn_outlasts_the_searches_of_a_turn() -> None:

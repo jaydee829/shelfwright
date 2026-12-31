@@ -9117,12 +9117,12 @@ the number lifts it too, ADR-128.)
 | The names of the catalog and the profile | 3 | A cold start waits 2 s for the names |
 | The ideas | 7 | 1.8 s in the trial, 2.3 at most; room for a second try when the first fails within 3.5 s |
 | The catalog, beside the web | 8 | Under half a second as a rule |
-| The web, for each idea side by side | 15 (was 8) | 1.9 s for today's Explorer; up to 12.0 s on Claude (ADR-147) |
+| The web, for each idea side by side | 15 (was 8) | 1.9 s for today's Explorer; up to 12.0 s on Claude (ADR-147); in a search that starts short, more than 8 only while 7 stay for the look-up |
 | The look-ups, for each idea side by side | 12 | 5.0 s for a new book in the first look, 7.2 at most: room for a second after a first that fell |
-| **One search** | **30** | was the sum of those that follow each other; since ADR-147 they add up to 37, and each is held to what is left of the 30 |
-| **All searches of a turn** | **42** | a second search after a slow first is a short one: 12 s after a first that used its 30 |
+| **One search** | **37** (was 30) | the sum of those that follow each other |
+| **All searches of a turn** | **49** (was 42) | a second search after a slow first is a short one: 12 s after a first that used its 37 |
 
-- **2026-12-31, the web 8 → 15 s for every provider, one search and a turn unchanged (ADR-147).**
+- **2026-12-31, the web 8 → 15 s for every provider, one search 30 → 37 and a turn 42 → 49 (with the Critic 44 and 63), and in a search that starts short the web held to 8 s unless 7 stay for the look-up (ADR-147).**
 - **2026-12-29, the look-ups 7 → 12 s (one search 25 → 30, a turn 37 → 42):** in the first look (#347) the look-ups were
   late in 6 of 6 searches. A new book took 5.0 s to look up and 7.2 at most, so an idea whose first find fell had no time
   for its second: 17 of 18 ideas had a find and 13 kept one. The search as a whole took 11.8 s, 12.7 at most.
@@ -11343,50 +11343,76 @@ the reader took back. That changes the tool's declaration and the Librarian's in
 - No prompt changed. The Librarian prompts' "'unsettled' is both asked for and refused: go by their last word, or ask"
   is still right for a questioned refusal; for a held one, going by a take-back is possible only in the next reply.
 
-### ADR-147: An idea's web request may take 15 seconds, one number for every provider; the search's 30 and the turn's 42 stay (GH #190, 2026-12-31)
+### ADR-147: One web time limit of 15 seconds for every provider; a search may take 37 seconds and a turn's searches 49, so the shares add up again; a short search holds the web to main's 8 unless 7 stay for the look-up (GH #190, 2026-12-31)
 
 **Context:**
 - `cycle.Limits.web` was 8 s, set on Gemini (the chat's Explorer takes 1.9 s). In the new-cycle smoke run on the Claude
   route 5 of 6 web requests were late at 8 s.
 - A timing trial on 31 Dec 2026 (#190) sent six requests exactly as the cycle sends them, with a 30 s limit: all six
   answered with three books each, in 5.3, 7.4, 7.9, 8.7, 9.6 and 12.0 s.
+- The first version of this decision raised the web to 15 s and left the whole at 30. Its review showed what that costs:
+  names-and-profile 3 s, Analyst 7 s and a web answer at 14 s left the look-up 6 s against a new book's 5.0 to 7.2, so
+  the reply could run to 30 s where main ended at about 18 s, without a web book either way; in a second search with
+  14.5 s left, a web answer at 12 s left 2.5 s to look up.
 
-**Decision** (the owner's direction of 31 Dec 2026):
-- `Limits.web` is 15.0 for every provider: one field, no table by provider. An answer that is ready sooner is used at
-  once, so the higher cap costs a quicker provider nothing in the ordinary case.
-- `whole` (30) and `turn` (42) do not move, nor do `catalog` (8, beside the web and needed only at the end and by a
-  second find's question, which reads an answer that came in time whatever the clock says) and `scouts` (4, counted
-  from the same moment as the web, so the web's longer share does not lengthen theirs). Every part is taken with
-  `TimeLeft(share, within=whole)`, so the worst case of a search (30 s, 37 with the Critic) and of a turn (42, 56) is
-  what it was. The shares that follow each other now add up to 37, not 30: a slow web answer takes its extra time
-  from the look-up that follows, never from the whole.
+**Decision** (three parts; the first is the owner's direction of 31 Dec 2026, the second answers his question of the
+same day, "what about lifting the total time limit to accommodate the lifted search budget?", and the third is an
+addition made after the review, beyond his questions, which he can reverse):
+1. **One web share for every provider: `Limits.web` = 15.** No table by provider. An answer that is ready sooner is used
+   at once, so the higher cap costs a quicker provider nothing in the ordinary case.
+2. **The whole 30 → 37 and the turn 42 → 49,** so that the shares of the parts that follow each other add up to the
+   whole again: prepare 3 + analyst 7 + web 15 + look_up 12 = 37. In a first search a web answer that uses its whole
+   share takes nothing from the look-up. `turn - whole` stays 12: a second search after a first that used all of its
+   37 has 12 s, as before. Worst cases: a search 37 s, 44 with the Critic's 7 on top; a reply's two searches 49, 63
+   with two Critic steps (were 30, 37, 42, 56). Every part is used as soon as it is ready, so an ordinary reply is as
+   quick as before.
+3. **A search that starts with less than the whole holds the web to main's time unless the look-up keeps 7 s:**
+   `cycle.web_seconds(left, LIMITS)` = `min(left, 15, max(8, min(15, left - 7)))`, with `left` what is left of the
+   whole when the web is asked (`Limits.web_at_least` 8, `Limits.look_up_kept` 7). The web never has less than on main
+   (8 s, or what is left), and more than 8 only while 7 s stay after it. In a first search `left` is at least
+   37 - 3 - 7 = 27, so the rule never acts there; it acts in the second search of a reply. With 20 left the web gets
+   13; with 15 or less, 8 or what is left, as on main. **`look_up_kept` is 7 s:** a new book took 5.0 s to look up in
+   the first look (#347), 7.2 at most, and 4.6 (6.9 at most) in the second, write and check included; the tail after
+   the sources answered is 1 to 1.5 s. 7 s hold one look-up at its usual time with room and nearly the slowest seen; not
+   a second after a first that fell.
+- `catalog` (8, beside the web, needed only at the end and by a second find's question, which reads an answer that
+  came in time whatever the clock says) and `scouts` (4, counted from the same moment as the web) do not move.
+- The backstop wait for a stuck web thread stays `web + look_up` (27) within the whole: it bounds a thread that keeps
+  both of its own limits. The search without ideas, which asks no web, waits for its plain catalog search as on main,
+  `web_at_least + look_up` (20).
 
-**Rejected:** a share by provider (8 on Gemini, 15 on Claude): two numbers to keep in step with two providers'
-speeds, for no gain in the ordinary case, where an answer is used as soon as it comes.
+**Rejected:**
+- A share by provider (8 on Gemini, 15 on Claude): two numbers to keep in step with two providers' speeds, for no gain
+  in the ordinary case, where an answer is used as soon as it comes.
+- 15 s with the whole left at 30 (this PR's first version): see the review's timelines above.
+- A whole of 40: three seconds that no part of a first search can use. Each part already waits for its own result only,
+  and the work between the parts (choosing, the answer) is not given a share on main either; nothing found needs slack.
 
 **Consequences:**
-- **Gemini, ordinary case:** nothing changes. **A hung request** (no answer at all) now holds its idea up to 7 s longer
-  before the search goes on without the web for it; the search's own limit is unchanged.
+- **Gemini, ordinary case:** nothing changes. **A web request that does not answer at all** in a first search holds its
+  idea up to 15 s, 7 more than on main, with nothing gained, and a search whose parts are all slow can run 7 s longer
+  (37 against 30). That is the price of the higher limits. In a short second search the rule brings the web back to 8.
 - **A second paid try in a wider window.** Both helpers send one more request after an error that may pass (a 429, a
-  5xx, a broken connection or a timeout) only with at least 3.5 s of the call's limit left (`gemini_helper._send`,
-  `claude_helper._send`; `_WORTH_TRYING_SECONDS` 3 plus a pause of 0.5). With 8 s that was a first try that failed
-  within 4.5 s; with 15 s it is within 11.5 s. The most a request sends is unchanged (two tries), and a hung request
-  still gets no second try: Gemini's read limit (now 15 s, was 10) and Claude's limit (the time left) end the first one
-  after the window. On Claude a paused search (`pause_turn`) is sent back only with 3 s left, so a continuation, another
-  billed request, is possible for a pause that comes within 12 s, where it was within 5. A second try that starts late
-  in the window has 3.5 to 4 s, less than the quickest Claude answer of the trial (5.3 s): it would most likely be
-  billed and thrown away, as one that started late in the old window would have been. No try count was changed.
-- **The look-up has less after a slow web answer.** After an Analyst of 5 s and a web answer of 12, 13 s are left and
-  the look-up has its full 12. After a web answer of 15 it has 10; after a slow names-and-profile, Analyst and web
-  (3 + 7 + 15) only 5. A new book took 5.0 s to look up in the first look (#347), 7.2 at most.
-- **A web answer that comes after its 15 s is thrown away and billed,** as before at 8; such answers are now rarer.
-- The search without ideas waits for the plain catalog search up to `web + look_up` (now 27 s, was 20), within the
-  whole as before.
-- The eval's per-turn timeout (300 s) is far above a turn's 56; `evals/helper_calls.WAIT_SECONDS` (20 s from the end of
-  a case) still covers a request left behind.
+  5xx, a broken connection or a timeout) only with at least 3.5 s of the request's time left (`gemini_helper._send`,
+  `claude_helper._send`; `_WORTH_TRYING_SECONDS` 3 plus a pause of 0.5): within 11.5 s of a first try given 15, within
+  4.5 of one given 8. A hung request still gets no second try: Gemini's read limit (15 s for a 15 s request, was 10)
+  and Claude's limit (the time left) end the first one after the window. A second try that starts late in the window
+  has 3.5 to 4 s, less than the quickest Claude answer of the trial (5.3 s): it would most likely be billed and thrown
+  away.
+- **How many requests one web call can send.** On Gemini at most two, as before. On Claude (eval only today) a paused
+  search (`pause_turn`) is sent back at most twice (`ClaudeHelper.max_continuations`), only with 3 s left, and each of
+  those sends may itself be tried once more: up to 3 billed responses and, in theory, 6 HTTP requests in one call, as
+  before; the window for a continuation is now a pause within 12 s of a 15 s request (was within 5 of 8), which makes
+  the longer chains more reachable.
+- **A web answer that comes after its time is thrown away and billed,** as before at 8; such answers are now rarer.
+- The eval's per-turn timeout (300 s) and Cloud Run's request limit (300 s, the default; `deploy.yml` sets none) are far
+  above a reply's 63 s of searches. `evals/helper_calls.WAIT_SECONDS` (20 s from the end of a case) covers a Gemini
+  second try left behind, which ends at most 12 s after the case.
+- No session is held across a wait that grew: the catalog's search has its own short session, the look-ups take theirs
+  only while writing (`finds.LANE_SESSIONS`), and nothing waits for a source with a session open.
 
 **Residuals:**
-- 15 s leaves 3 over the slowest of the six Claude answers; six requests are a small sample. A slower day on Claude
-  would show as `web_N` in the record's `late` again.
-- Not measured: how often a Gemini request answers between 8 and 15 s, and how often the look-up's shorter time now
-  costs an idea its find.
+- 15 s leaves 3 over the slowest of the six Claude answers; six requests are a small sample. A slower day would show as
+  `web_N` in the record's `late` again.
+- In a short second search 7 s for the look-up is below the slowest look-up seen (7.2 s).
+- Not measured: how often a Gemini request answers between 8 and 15 s, and how often a search now runs past 30 s.

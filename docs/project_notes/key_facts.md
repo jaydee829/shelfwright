@@ -1347,8 +1347,10 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
 - **The order of the steps, the limits in seconds and what happens when a part fails** are in `ideas/cycle.py`
   (`Limits`), ADR-124 and ADR-130. *2026-12-29:* an idea's look-ups 12 s (were 7), a search 30 (25), a turn 42 (37), with
   the Critic 37 and 56 (32, 51): in the first look 7 s left no time for a second look-up (#347). *2026-12-31
-  (ADR-147):* an idea's web request 15 s (was 8), one number for every provider; the search's 30 and the turn's 42 did not
-  move, so a web answer that takes most of its 15 leaves the look-up less than its 12. The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
+  (ADR-147):* an idea's web request 15 s (was 8) on every provider, a search 37 (30), a turn's searches 49 (42), with the
+  Critic 44 and 63 (37, 56): the shares add up to the whole again. In a search that starts with less (the second of a
+  reply) the web gets more than main's 8 only while 7 s stay for the look-up (`cycle.web_seconds`). A web request that
+  hangs in a first search holds its idea up to 7 s longer than on main. The other modules: `analyst.py` (the ideas), `search.py` with `match.py` and `phrases.py` (the
   catalog), `web.py` (one web request for each idea), `finds.py` (looking up what the web named), `reply.py` (which
   books, in what order and words), `turn_state.py` (two searches and three new books a turn, and what the reader
   refuses), `record.py`.
@@ -1373,7 +1375,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   (`deploy.yml`, `off` when unset), and it changes nothing there while `CHAT_IDEAS` is off. Switching on and the
   rollback: `docs/runbooks/new-cycle-switch-on.md`. The eval measures it (ADR-133). `ideas/critic.py` has the text, the
   call and what counts of the answer (`judge`); model `CRITIC_IDEAS_MODEL`, or `gemini-3.5-flash-lite`; seven seconds on
-  top of a search's 30 (`Limits.critic`). The Librarian then holds no Critic.
+  top of a search's 37 (`Limits.critic`). The Librarian then holds no Critic.
   - **Five reasons to leave a book out, and no others** (the owner). "Unfamiliar", "unlike their books" and "not in our
     catalog" are none, and the Critic is not told which books are ours. "Not for me" may lower a book and never removes it.
   - **Code can check little of any reason,** only whether it could be true. A new check is a plain rule in `judge`. A book
@@ -1404,7 +1406,7 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
     makes one list per idea, which is looked up as the web's alone is: at most three look-ups an idea.
   - **The words** are the Analyst's own (`search_words`, `analyst_ideas_words.md`), else a fixed rule (`scouts.words_for`).
     Whether the Analyst's are good is **not measured**.
-  - **Limits:** 4 s for a source (`Limits.scouts`), beside the web; the search's 30 s and the turn's 42 s are unchanged by it. At
+  - **Limits:** 4 s for a source (`Limits.scouts`), beside the web; the search's 37 s and the turn's 49 s are unchanged by it. At
     most 20 Hardcover requests from the scouts in any minute per process (`scouts.HARDCOVER_PER_MINUTE`), 3 a search; Open
     Library through its own process-wide pace. Clients: `HardcoverScout._graphql(light=True)`, `OpenLibraryScout._fetch_json`.
   - **Hardcover's search filter is undocumented**; a filter it cannot read shows as `failed` scouts in the record. Its date
