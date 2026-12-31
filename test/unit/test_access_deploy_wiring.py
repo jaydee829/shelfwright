@@ -32,6 +32,16 @@ def _flag(name: str) -> str:
     return value
 
 
+# An opt-in block, `${{ vars.X == 'enabled' && ... || '' }}` at the end of a list, renders to nothing unless its
+# Variable says `enabled`. Its literals hold commas of their own, so it is taken out before the list is split.
+_OPT_IN = re.compile(r"\$\{\{ vars\.\w+ == 'enabled' &&.*?\}\}")
+
+
+def _env_pairs() -> list[str]:
+    """The pairs of `--set-env-vars` that every deploy sets, as the workflow source writes them."""
+    return _OPT_IN.sub("", _flag("set-env-vars")).split(",")
+
+
 _MAIL_KEYS = (
     "APP_BASE_URL",
     "SMTP_HOST",
@@ -43,7 +53,7 @@ _MAIL_KEYS = (
 
 
 def _literal_env() -> dict[str, str]:
-    return dict(pair.split("=", 1) for pair in _flag("set-env-vars").split(",") if "${{" not in pair)
+    return dict(pair.split("=", 1) for pair in _env_pairs() if "${{" not in pair)
 
 
 def test_new_secrets_are_referenced_only_behind_the_opt_in_variable():
@@ -59,7 +69,7 @@ def test_new_secrets_are_referenced_only_behind_the_opt_in_variable():
         "HARDCOVER_API_KEY=",
     ):
         assert required in unconditional
-    (gate,) = re.findall(r"\$\{\{(.*?)\}\}", secrets_flag)
+    (gate,) = [g for g in re.findall(r"\$\{\{(.*?)\}\}", secrets_flag) if "ACCESS_REQUEST_SECRETS" in g]
     assert "vars.ACCESS_REQUEST_SECRETS == 'enabled'" in gate
     assert gate.strip().endswith("|| ''")  # unset Variable → nothing appended
     assert "SMTP_PASSWORD=librarian-smtp-password:latest" in gate
@@ -91,7 +101,7 @@ def test_workflow_env_plus_opt_in_secrets_yield_a_working_config(monkeypatch):
 def test_mail_env_values_survive_gcloud_comma_splitting():
     """--set-env-vars splits on every comma and the flag list on whitespace, so a value
     containing either would be silently truncated (and the tail read as another variable)."""
-    pairs = _flag("set-env-vars").split(",")
+    pairs = _env_pairs()
     assert all("=" in pair for pair in pairs)  # no fragment left over from a split value
     names = [pair.split("=", 1)[0] for pair in pairs]
     assert len(names) == len(set(names))

@@ -193,6 +193,22 @@ This file tracks important project configuration, constants, and environment det
     DKIM/SPF/MX records plus `_dmarc` TXT `v=DMARC1; p=none;`).
   - **Unconfigured = off**: requests are stored; no mail; decision links answer 503.
     Never-notified requests are emailed on their requester's next visit once mail works.
+- **Claude in the web chat: deploy wiring (GH #190 slice 7 S3, 2026-12-31)**: opt-in behind the repo Variable
+  `CLAUDE_WEB_SECRETS`, the same pattern as `ACCESS_REQUEST_SECRETS`. Only `enabled` (GitHub's `==` ignores case, so
+  `Enabled` counts) appends `CLAUDE_WEB_ALLOWED_USERS=librarian-claude-web-allow:latest` and
+  `CLAUDE_CHAT_API_KEY=librarian-claude-chat-key:latest` to `--set-secrets`, and `CLAUDE_WEB_PRESET=<Variable>` to
+  `--set-env-vars` only when the repo Variable `CLAUDE_WEB_PRESET` is one of `economy`, `balanced`, `best`
+  (`contains(fromJSON(...))`, which ignores case: `Best` passes and the app refuses it by name). Any other value is not
+  passed, so a comma, space or `=` in it cannot inject a setting or a gcloud flag; the app then uses economy. Unset or any other value: the flags are
+  exactly the earlier ones (`test_claude_web_deploy_wiring.py` renders the expressions as GitHub does). The list and
+  the key never pass through a Variable (public repo, public logs; the deploy action prints its gcloud command).
+  Turning the Variable off and redeploying unmounts both: gcloud's `run deploy` reference says of `--set-secrets` "All
+  existing secrets will be removed first" and of `--set-env-vars` "All existing environment variables will be removed
+  first". A missing or unreadable secret fails the deploy before any traffic moves (Cloud Run checks access at deploy;
+  an instance whose secret cannot be fetched does not start), so the old revision keeps serving; for the same reason,
+  never disable the `latest` version of either secret while the Variable is on. A switch-off deploy whose smoke fails
+  is rolled back to the revision before, which still has Claude on: check the serving revision after. Owner's steps:
+  `docs/runbooks/claude-web-chat-switch-on.md`; not before S4 and S5 are merged.
 
 ## Frontend Theming (light/dark)
 - **Design tokens**: semantic CSS custom properties live in `frontend/src/index.css` —
@@ -1617,6 +1633,53 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   step of `ideas.toml` is $0.11122; the Critic adds (3,400 × 0.30 + 670 × 2.50) / 10^6 = $0.00269, so $0.11391; the
   scouts add the Analyst's words, (250 × 0.30 + 60 × 2.50) / 10^6 = $0.000225, so $0.11414. Base: $0.0486. A talking step
   is $0.00345 everywhere. Hardcover and Open Library charge nothing.
+- **Each helper at its own model (GH #193, 2026-12-30).** The ideas Analyst's call (and its search words), each web
+  request and the Critic's call are priced at the model that helper will call, read by the helpers' own rule
+  (`core/ideas_models.gemini_model_of`, standard library and `core` only, so `evals/config.py` may import it) over the
+  run's environment (`config.gemini_helper_models`); the web request's is `models.explorer`. Before, every one of them,
+  and the talking steps, took the dearest of the configuration, so one Gemini 4 helper priced them all at Gemini 4. The
+  helpers' models now take no part in the talking steps' dearest (no helper is asked outside a search). On every
+  configuration where all of them were one price nothing moved: `ideas-critic.toml` on `ideas` at 2 repeats is $6.6138
+  before and after. A helper's model without a price still refuses the run by name.
+- **The web request's own model, `EXPLORER_IDEAS_MODEL` (GH #193, 2026-12-30).** Unset (production), the web request
+  for each idea asks the grounding model exactly as before (`test_ideas_web_model.py` pins the whole request). Set, it
+  moves that request alone: the look-up scouts, the Explorer for one named book, the page reader, the ideas Analyst and
+  the Critic keep theirs. Its usage rows still count against the reader's grounded calls (`tiers.grounded_model_names`,
+  as `STYLE_RESEARCH_MODEL`). In the eval it is a known setting, recorded as `env.EXPLORER_IDEAS_MODEL`, refused when
+  set only around a run, allowed only with `CHAT_IDEAS` on, refused on a Claude configuration (the web request there
+  takes `CLAUDE_EXPLORER_MODEL`). Unlike its two siblings it may be left out.
+  - **Operator rule: set it only to a model no chat agent uses, or the grounded budgets over-count.** The budgets count
+    usage rows by model name (`core/budgets.py`), so every Librarian, Analyst or Critic row on that model would count as
+    a grounded call. The same over-count already exists on main for the grounding model itself, since production's
+    Librarian runs on it (the budget's over-count issue). An eval run is not affected by the budgets' limits in practice;
+    a production use of the setting is.
+- **The comparisons of models (GH #193, plan of 2026-12-30)**: one base, `ideas-critic.toml`; candidates
+  `models-critic.toml` (`CRITIC_IDEAS_MODEL = "gemini-helium"`) and `models-web.toml`
+  (`EXPLORER_IDEAS_MODEL = "gemini-helium"`), each one change. The 22 `ideas` cases at `--repeats 2`: base $6.61, Critic
+  $7.04, web $7.85; base plus Critic $13.66, base plus web $14.46, both under $15. First looks (`ideas_look`, once): $0.73
+  and $0.81; with its look the web's comparison is $15.27, over $15, so it runs without a look or with the owner's word.
+  - **The base is not refused at 3 repeats: pass --repeats 2.** At the files' own 3 repeats a candidate passes its $10
+    cap and is refused, but the base ($9.92) is not, and base at 3 with a candidate at 2 is $16.97 or $17.77. `run` has
+    no per-run cap option (`evals/cli.py` has `--repeats`, no `--max-usd`), so nothing refuses a forgotten flag on the
+    base: read each command before it runs.
+  - The commands, from the main checkout with #450 and #451 merged, one at a time; each starred one is paid and needs the
+    owner's go-ahead. `--template` may be added; without it the newest `eval_base_` template is used. Run both sides on
+    the same day, before 12 Jan 2027 if possible (Gemini 4's paid cache writes start then and are not counted).
+    1. `uv run librarian-eval cases check`, `git status --short` (prints nothing), `git rev-parse --short HEAD`. No
+       `EXPLORER_IDEAS_MODEL`, `CRITIC_IDEAS_MODEL` or chat switch in the environment or `.env`.
+    2. \* Optional, $0.73: `uv run librarian-eval run --config evals/configs/models-critic.toml --cases ideas_look
+       --repeats 1 --comparison models-critic-look-1`
+    3. \* **Base, $6.61**: `uv run librarian-eval run --config evals/configs/ideas-critic.toml --cases ideas --repeats 2
+       --comparison models-1 --role base`
+    4. \* **Comparison 1, $7.04**: `uv run librarian-eval run --config evals/configs/models-critic.toml --cases ideas
+       --repeats 2 --comparison models-1`
+    5. \* **Comparison 2, $7.85**: `uv run librarian-eval run --config evals/configs/models-web.toml --cases ideas
+       --repeats 2 --comparison models-1`
+    6. `uv run librarian-eval compare --comparison models-1 --candidate-config models-critic`, then the same with
+       `--candidate-config models-web`. Each pair must differ in its one `settings.` line, its `env.` line and the name.
+  - Residual: a helium call answered under a `model_version` that is not a dated build of `gemini-helium` would count
+    as rerouted and be priced at the dearest Gemini row (Carbon, $4 / $20), which could trip the budget check between
+    repeats. It cannot be tested without a call; read "rerouted" in the first repeat's report.
 - **What it costs** (the suite's estimate; arithmetic in ADR-133):
 
   | Run | Cases (messages, recommending) | Repeats | Estimate |

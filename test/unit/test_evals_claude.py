@@ -232,6 +232,8 @@ def test_its_settings_reach_the_backend(isolated_environ) -> None:
             {"settings": {"CHAT_IDEAS": "on", "CHAT_CYCLE_CRITIC": "on", "CRITIC_IDEAS_MODEL": "claude-haiku-5-5"}},
             "CRITIC_IDEAS_MODEL",
         ),
+        # The web request's Gemini model (GH #193): on Claude it takes CLAUDE_EXPLORER_MODEL.
+        ({"settings": {"CHAT_IDEAS": "on", "EXPLORER_IDEAS_MODEL": "gemini-helium"}}, "EXPLORER_IDEAS_MODEL cannot"),
         ({"settings": {"CHAT_INTERACTIONS_API": "on"}}, "CHAT_INTERACTIONS_API"),
         ({"models": {"critic": "claude-fable-5-2"}}, "claude-fable-5-2"),
         ({"settings": {"CLAUDE_EXPLORER_MODEL": "gemini-3.5-flash-lite"}}, "explorer"),
@@ -727,6 +729,7 @@ def test_the_smoke_run_of_the_claude_side_of_the_new_cycle_fits_its_cap(prices, 
     [
         ({"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "ANALYST_IDEAS_MODEL"),
         ({"CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "CRITIC_IDEAS_MODEL"),
+        ({"EXPLORER_IDEAS_MODEL": "gemini-3.5-flash-lite"}, "EXPLORER_IDEAS_MODEL"),
         (
             {"ANALYST_IDEAS_MODEL": "gemini-3.5-flash-lite", "CRITIC_IDEAS_MODEL": "gemini-3.5-flash-lite"},
             "ANALYST_IDEAS_MODEL, CRITIC_IDEAS_MODEL",
@@ -736,7 +739,7 @@ def test_the_smoke_run_of_the_claude_side_of_the_new_cycle_fits_its_cap(prices, 
 def test_the_ideas_models_in_the_environment_are_refused_on_claude_with_the_one_cure_there_is(
     ambient: dict, named: str
 ) -> None:
-    """A Claude configuration may not set these two, so the refusal does not offer [settings] (review of PR #443)."""
+    """A Claude configuration may not set these, so the refusal does not offer [settings] (review of PR #443)."""
     config = load_config(NEW_CYCLE)
 
     with pytest.raises(EvalInputError) as refused:
