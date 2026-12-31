@@ -79,7 +79,7 @@ RECALLED = [{"title": "The Quiet Orchard", "status": "pitched"}]
 HISTORY_CHECK = {"read": False}
 
 # Librarian prompt version 4 (GH #282): a recent read counts only by the title the reader wrote.
-LIBRARIAN_SYSTEM_SHA256 = "614f9635d9644ff11fa8dbd83bdd28a60b718aeb13f1815a2c651969f18ad263"
+LIBRARIAN_SYSTEM_SHA256 = "90d775ab44062a7273b0dd6c7b6d4cc48d6fb64d28ffafd3dc18241f0074e8ac"
 # What each agent's model call is told before the conversation: its instruction plus what ADK
 # adds (its identity; the Analyst's set_model_response note). Taken on main.
 SYSTEM_SHA256 = {
