@@ -10,6 +10,7 @@ values fall back to the defaults below."""
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
@@ -97,7 +98,12 @@ DEFAULT_GROUNDING_MODEL = "gemini-3.5-flash-lite"
 def grounding_model_name() -> str:
     """Single source of truth for the grounded-scout model id — budgets count usage rows
     by this name, and scouts/grounded_llm.py resolves its model from it."""
-    return os.environ.get("GROUNDING_MODEL") or os.environ.get("EXPLORER_MODEL") or DEFAULT_GROUNDING_MODEL
+    return grounding_model_from(os.environ)
+
+
+def grounding_model_from(settings: Mapping[str, str]) -> str:
+    """``grounding_model_name``'s rule over any environment: the eval's estimate reads it over the one its run will have."""
+    return settings.get("GROUNDING_MODEL") or settings.get("EXPLORER_MODEL") or DEFAULT_GROUNDING_MODEL
 
 
 def grounded_model_names() -> tuple[str, ...]:

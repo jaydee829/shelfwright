@@ -1617,6 +1617,14 @@ and each configuration has a cap of its own, `max_usd` ($9 for `baseline.toml` a
   step of `ideas.toml` is $0.11122; the Critic adds (3,400 × 0.30 + 670 × 2.50) / 10^6 = $0.00269, so $0.11391; the
   scouts add the Analyst's words, (250 × 0.30 + 60 × 2.50) / 10^6 = $0.000225, so $0.11414. Base: $0.0486. A talking step
   is $0.00345 everywhere. Hardcover and Open Library charge nothing.
+- **Each helper at its own model (GH #193, 2026-12-30).** The ideas Analyst's call (and its search words), each web
+  request and the Critic's call are priced at the model that helper will call, read by the helpers' own rule
+  (`core/ideas_models.gemini_model_of`, standard library and `core` only, so `evals/config.py` may import it) over the
+  run's environment (`config.gemini_helper_models`); the web request's is `models.explorer`. Before, every one of them,
+  and the talking steps, took the dearest of the configuration, so one Gemini 4 helper priced them all at Gemini 4. The
+  helpers' models now take no part in the talking steps' dearest (no helper is asked outside a search). On every
+  configuration where all of them were one price nothing moved: `ideas-critic.toml` on `ideas` at 2 repeats is $6.6138
+  before and after. A helper's model without a price still refuses the run by name.
 - **What it costs** (the suite's estimate; arithmetic in ADR-133):
 
   | Run | Cases (messages, recommending) | Repeats | Estimate |
