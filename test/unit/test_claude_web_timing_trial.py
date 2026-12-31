@@ -70,7 +70,7 @@ def _usage(
     )
 
 
-def _money(cap: float = 0.5) -> object:
+def _money(cap: float = 100.0) -> object:  # room for rounds at the hard worst case (about $1.96 a request)
     config = trial.load_config(trial.CONFIG)
     with trial.applied(config):
         return trial.Money.for_model(MODEL, cap=cap, request=trial.plan_requests(30.0, TODAY)[0].request)
@@ -194,13 +194,22 @@ def test_the_cap_stops_between_rounds_when_failures_are_charged_their_ceiling(ap
     assert any("cap" in line for line in said)
 
 
-def test_the_worst_case_is_worked_out_from_the_prices_file(applied: object) -> None:
+def test_the_worst_case_is_bounded_by_the_context_window_not_the_price_breakpoint(applied: object) -> None:
+    """The review of #445: 100,000 tokens is where Haiku 5.5's dearer rates begin, not a limit on the input. What bounds
+    a response's input is the model's context window, which the API enforces (1M on Haiku 5.5): that many tokens at the
+    long cache-write rate, the dearest, and 8,192 output tokens at the long output rate, for each of three responses (a
+    call and its two continuations), plus two searches."""
     money = _money()
-    # Haiku 5.5: 100,000 input tokens (the prices file's short-rate ceiling) at the cache-write rate, the dearer one,
-    # and 8,192 output tokens, for each of three responses (a call and its two continuations), plus two searches.
-    per_response = 100_000 * 0.125 / 1e6 + 8192 * 0.50 / 1e6
+    per_response = 1_000_000 * 0.625 / 1e6 + 8192 * 2.50 / 1e6
     assert money.ceiling == pytest.approx(3 * per_response + 2 * 10.0 / 1000)
-    assert 6 * money.ceiling <= trial.CAP_USD
+    # So the default cap holds the hard bound for no request at all: the operator raises --cap, or nothing is sent.
+    assert money.ceiling > trial.CAP_USD
+
+
+def test_a_model_without_a_known_context_window_has_no_worst_case(applied: object, monkeypatch) -> None:
+    monkeypatch.setattr(trial, "CONTEXT_WINDOW_TOKENS", {})
+    with pytest.raises(trial.RefusedError, match="context window"):
+        _money()
 
 
 # --- the report ------------------------------------------------------------------------------------------------------
@@ -400,7 +409,7 @@ def test_a_run_on_the_wire_keeps_the_key_out_of_every_output(
     monkeypatch.setattr(trial, "HTTP_CLIENTS", lambda: _http_pair(wire.handle))
     caplog.set_level(logging.DEBUG)
 
-    code = trial.main(["--seconds", "10", "--together", "3"])
+    code = trial.main(["--seconds", "10", "--together", "3", "--cap", "20"])
     out, err = capsys.readouterr()
 
     assert code == 0
@@ -478,7 +487,8 @@ def test_a_dry_run_sends_nothing_and_prints_the_plan(monkeypatch: pytest.MonkeyP
     assert code == 0
     assert out.count("| close |") + out.count("| stretch |") == 6
     assert "2 rounds of 3" in out
-    assert "worst case $0.4187" in out
+    assert "worst case $11.7386 ($1.9564 a request)" in out  # 6 x (3 x (1M x $0.625 + 8,192 x $2.50) / 1e6 + $0.02)
+    assert "allows none of them" in out  # the default cap of 0.50 holds the hard bound for no request
     assert "estimate $0.1306" in out  # 6 x (3,000 x $0.125 + 2,800 x $0.50) / 1e6 + 6 x 2 x $0.01 = $0.13065
     assert "Nothing was sent" in out
 
@@ -489,7 +499,7 @@ def test_a_run_prints_each_round_as_it_ends_and_a_summary(
     monkeypatch.setenv(trial.KEY_SETTING, cw.FAKE_KEY)
     monkeypatch.setattr(trial, "HTTP_CLIENTS", lambda: _http_pair(WebWire().handle))
 
-    assert trial.main(["--seconds", "10", "--together", "3"]) == 0
+    assert trial.main(["--seconds", "10", "--together", "3", "--cap", "20"]) == 0
     out = capsys.readouterr().out
 
     assert out.index("Round 1:") < out.index("Round 2:") < out.index("Summary of the 6 requests measured:")
@@ -576,11 +586,96 @@ def test_a_key_failure_sends_no_further_round(applied: object) -> None:
         return run
 
     rows = trial.run_trial(
-        trial.plan_requests(30.0, TODAY), together=3, money=_money(cap=5.0), make_run=make_run, out=said.append
+        trial.plan_requests(30.0, TODAY), together=3, money=_money(cap=100.0), make_run=make_run, out=said.append
     )
 
     assert len(rows) == 3 and len(sent) == 3
     assert any("Round 2 not sent: failed (no_credit 400)" in line for line in said)
+
+
+def test_a_second_ctrl_c_keeps_every_dispatched_request_in_the_rows(applied: object, monkeypatch) -> None:
+    """The review of #445: a second Ctrl-C while a round runs left the round out of the summary, though its requests
+    were sent and billed. Those that answered keep their usage; those still out are charged their worst case."""
+    released = threading.Event()
+    first = threading.Lock()
+
+    entered: list[int] = []
+
+    def make_run(watch: object):
+        def run(request: HelperRequest) -> HelperAnswer:
+            entered.append(1)
+            if not first.acquire(blocking=False):  # one answers at once; the others are still out at the Ctrl-C
+                released.wait(10)
+            watch.meter(MODEL, _usage(output=500))
+            return HelperAnswer(data=WebFinds(books=[]))
+
+        return run
+
+    def interrupted(futures):
+        # All three were sent, and the first has answered, when the second Ctrl-C comes.
+        deadline = time.monotonic() + 5
+        while (len(entered) < 3 or not any(f.done() for f in futures)) and time.monotonic() < deadline:
+            time.sleep(0.01)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(trial, "wait_all", interrupted)
+    money = _money(cap=100.0)
+    rows: list = []
+    said: list[str] = []
+    planned = trial.plan_requests(30.0, TODAY)[:3]
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            trial.run_trial(planned, together=3, money=money, make_run=make_run, out=said.append, rows=rows)
+    finally:
+        released.set()
+
+    assert len(rows) == 3
+    answered = [row for row in rows if row.answered]
+    assert len(answered) == 1 and answered[0].watch.total().output_tokens == 500
+    out = [row for row in rows if not row.answered]
+    assert {row.state for row in out} == {"failed (interrupted)"}
+    assert money.charged_total(rows) == pytest.approx(money.measured(answered[0].watch) + 2 * money.ceiling)
+    assert "Answered with data: 1 of 3 sent" in trial.summary(rows, money)
+    assert any("interrupted" in line for line in said)
+
+
+def test_a_request_ask_never_sent_is_not_waited_for_nor_charged(applied: object, monkeypatch) -> None:
+    """The review of #445: when `ask` returns before handing the request to the helper (its time already up), the count
+    stayed busy, the trial waited out its grace and printed "still out ... charged its worst case" for nothing sent."""
+    sent: list[str] = []
+
+    def make_run(watch: object):
+        return lambda request: sent.append(request.text) or HelperAnswer(data=WebFinds(books=[]))
+
+    def gives_up_at_once(request, *, seconds, provider, run):
+        return HelperAnswer(problem="failed", detail="TimeoutError")
+
+    planned = trial.plan_requests(30.0, TODAY)[:1]  # built by the real `ask_the_web`, before it is replaced
+    money = _money(cap=100.0)
+    monkeypatch.setattr(trial.web, "ask_the_web", gives_up_at_once)
+    said: list[str] = []
+    started = time.monotonic()
+
+    rows = trial.run_trial(planned, together=1, money=money, make_run=make_run, out=said.append, grace=2.0)
+
+    assert time.monotonic() - started < 1.5  # the 2 s grace was not waited out
+    assert sent == [] and len(rows) == 1
+    (row,) = rows
+    assert row.state == "failed (not sent)" and not row.cut_off and not row.watch.sent
+    assert money.charged(row) == 0.0
+    assert not any("still out" in line for line in said)
+
+
+def test_a_late_run_after_ask_gave_up_before_it_began_sends_nothing(applied: object) -> None:
+    """When `ask` gave up before its worker thread entered the run, the run that starts afterwards sends nothing: the
+    count was settled already, and an answer nobody waits for would only be paid for."""
+    watch = trial.Watch()
+    sent: list[str] = []
+    run = watch.working(lambda request: sent.append("sent") or HelperAnswer(data=WebFinds(books=[])))
+    watch.begin()
+    assert watch.settle_unsent() is True
+    answer = run(trial.plan_requests(30.0, TODAY)[0].request)
+    assert sent == [] and answer.detail == "not sent" and watch.wait_idle(0.1)
 
 
 def test_the_grace_wait_covers_late_metering(applied: object) -> None:

@@ -28,17 +28,25 @@ start without the key, while `ANTHROPIC_LOG` is set, or with a chat switch or Cl
 configuration does not set (`evals.config.refuse_stray_switches`).
 
 **The cap** (`--cap`, dollars, default 0.50) is checked before each round, against what has been charged so far plus
-the worst case of every request of the round: the prices file's short-rate input ceiling (100,000 tokens on Haiku 5.5)
-at the dearer of the input and the cache-write rates, and the request's whole output limit, for the call and each
-continuation it may send, plus every search it may run. A round that could pass the cap is not sent. A request without a
+the worst case of every request of the round. A response's input is bounded only by the model's context window, which
+the API enforces (`CONTEXT_WINDOW_TOKENS`: 1M on Haiku 5.5); the prices file's 100,000 is where the dearer rates begin,
+not a limit. So the worst case is a full context window at the dearest input rate that applies to it (the long
+cache-write rate), and the request's whole output limit at the long output rate, for the call and each continuation it
+may send, plus every search it may run: about $1.96 a request on Haiku 5.5, so the default cap of 0.50 allows no request
+at all and a trial needs `--cap` raised for the guarantee to hold (the trial of 31 Dec measured $0.116 for six). It
+assumes a request that fails is not billed, as the API does for an error; a request that answers is billed by its usage.
+A round that could pass the cap is not sent. A request without a
 usable answer is charged its worst case, since it may still be billed after nobody waits for it. What is measured is
 not added to the eval's monthly ledger: `scripts/critic_trial.py` adds nothing to it either.
 
 What is printed holds counts and times only, no title from an answer, so that it can be pasted into a public issue:
 the plan, then each round's lines as soon as the round has ended, then a summary of what was measured, which is printed
 also after an error or Ctrl-C. Timing figures are over the requests that answered; one our limit cut off is counted
-apart as "at least" the limit, and failures apart by kind. The first Ctrl-C sends no further round; a key failure
-(an invalid key, no permission, no credit, a spend limit) sends no further round either.
+apart as "at least" the limit, and failures apart by kind. The first Ctrl-C sends no further round; a second stops
+waiting, and the round's requests are in the summary all the same, those still out charged their worst case. A key
+failure (an invalid key, no permission, no credit, a spend limit) sends no further round either. A request that `ask`
+gave up on before handing it to the helper (its time already up) was never sent: it shows as "not sent" and costs
+nothing.
 """
 
 from __future__ import annotations
@@ -54,7 +62,8 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import wait as wait_all
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -93,6 +102,9 @@ CAP_USD = 0.50
 # The times the summary counts answers within, besides the cycle's share (`bands`): the share when the trial ran, and two
 # longer ones a decision might pick.
 FIXED_BANDS = (8.0, 12.0, 20.0)
+# The most input tokens one response can be billed for: the model's context window, which the API enforces (a longer
+# prompt is refused). Claude API models table, read 2026-12-31. The prices file has no such column.
+CONTEXT_WINDOW_TOKENS = {"claude-haiku-5-5": 1_000_000}
 # After a round, how long to wait for a request our limit stopped waiting for: the helper's own deadline is the limit,
 # with at least a second for its last read (`ClaudeHelper._send`), so its usage arrives within about a second more.
 GRACE_SECONDS = 2.0
@@ -229,6 +241,8 @@ class Watch:
         self.thinking_blocks = 0
         self._busy = 0
         self._idle = threading.Condition()
+        self._began = False  # the helper's call began: the request may have been sent
+        self._settled = False  # `ask` returned without the helper's call having begun: nothing was or will be sent
 
     def meter(self, model: str, usage: ClaudeUsage) -> None:
         """The helper's `Meter`: in memory, in the place of a usage row."""
@@ -256,12 +270,32 @@ class Watch:
         """
 
         def counted(request: HelperRequest[Any]) -> HelperAnswer[Any]:
+            with self._idle:
+                if self._settled:  # `ask` has given up already: an answer nobody waits for would only be paid for
+                    return HelperAnswer(problem="failed", detail="not sent")
+                self._began = True
             try:
                 return run(request)
             finally:
                 self.end()
 
         return counted
+
+    @property
+    def sent(self) -> bool:
+        """Whether the helper's call began, so that the request may have been sent and billed."""
+        with self._idle:
+            return self._began
+
+    def settle_unsent(self) -> bool:
+        """After `ask` returned: end the count for a call that never began, and keep it from beginning. Whether it did."""
+        with self._idle:
+            if self._began or self._settled:
+                return False
+            self._settled = True
+            self._busy -= 1
+            self._idle.notify_all()
+            return True
 
     def begin(self) -> None:
         with self._idle:
@@ -381,14 +415,16 @@ class Money:
                 cycle's helper's (`ClaudeHelper.max_continuations` + 1).
 
         Raises:
-            RefusedError: When the file gives the model no search price or no input ceiling, so no worst case can be known.
+            RefusedError: When the file gives the model no search price, or no context window is known for it
+                (`CONTEXT_WINDOW_TOKENS`), so no worst case can be known.
         """
         prices = load_prices(PRICES)
         price = prices.price_of(model)
-        if price.search_per_1000_usd is None or price.long_over_input_tokens is None:
-            raise RefusedError(
-                f"{model} has no search price or no input ceiling in {PRICES.name}: no worst case, no cap"
-            )
+        if price.search_per_1000_usd is None:
+            raise RefusedError(f"{model} has no search price in {PRICES.name}: no worst case, no cap")
+        window = CONTEXT_WINDOW_TOKENS.get(model)
+        if window is None:
+            raise RefusedError(f"no context window is known for {model}: no worst case, no cap")
         if responses is None:
             responses = 1 + cycle_helper().max_continuations
         searches = request.max_searches or 0
@@ -401,7 +437,8 @@ class Money:
                 _cost(prices, model, input_tokens, output_tokens, written=input_tokens),
             )
 
-        ceiling = responses * tokens_usd(price.long_over_input_tokens, request.max_output_tokens) + search_usd
+        # The prices file's rule picks the rates that apply to a prompt of that size (the long ones above its breakpoint).
+        ceiling = responses * tokens_usd(window, request.max_output_tokens) + search_usd
         # As the eval estimates one web request (`evals.config._claude_search_usd`): its helper tokens, output times
         # the thinking allowance (a call with web search always thinks), every search it may run.
         tokens_in, tokens_out = HELPER_TOKENS[EXPLORER_AGENT_NAME]
@@ -429,7 +466,9 @@ class Money:
     def charged(self, row: Row) -> float:
         """What a request counts against the cap: what it cost, or, without a usable answer, its worst case."""
         measured = self.measured(row.watch)
-        return measured if row.answer.problem is None else max(measured, self.ceiling)
+        if row.answer.problem is None or not row.watch.sent:
+            return measured
+        return max(measured, self.ceiling)
 
     def charged_total(self, rows: Sequence[Row]) -> float:
         return sum(self.charged(row) for row in rows)
@@ -498,13 +537,28 @@ def run_trial(
                 f" {len(one_round)} x ${money.ceiling:.4f}, could pass the cap of ${money.cap:.2f}."
             )
             break
-        with ThreadPoolExecutor(max_workers=len(one_round)) as pool:
-            sent = list(pool.map(lambda one: _send(one, make_run, clock), one_round))
+        first = len(rows) + 1
+        pool = ThreadPoolExecutor(max_workers=len(one_round))
+        watches = [Watch() for _ in one_round]
+        started = clock()
+        futures = [
+            pool.submit(_send, one, make_run, clock, watch) for one, watch in zip(one_round, watches, strict=True)
+        ]
+        try:
+            wait_all(futures)
+        except BaseException:
+            # A second Ctrl-C: what was dispatched is paid for, so it goes into the rows and the summary all the same.
+            pool.shutdown(wait=False, cancel_futures=True)
+            sent = _collected(one_round, futures, watches, clock() - started)
+            rows.extend(sent)
+            out(f"\nRound {number} (interrupted):\n{table(sent, money, first=first)}")
+            raise
+        pool.shutdown(wait=True)
+        sent = [future.result() for future in futures]
+        rows.extend(sent)
         for row in sent:
             if not row.watch.wait_idle(grace):
                 out(f"{row.label}: still out {grace:g} s after the round; charged its worst case.")
-        first = len(rows) + 1
-        rows.extend(sent)
         out(f"\nRound {number}:\n{table(sent, money, first=first)}")
         failed = sorted({row.state for row in sent if row.key_failure})
         if failed and number < len(rounds):
@@ -513,17 +567,35 @@ def run_trial(
     return rows
 
 
-def _send(one: Planned, make_run: Callable[[Watch], Run], clock: Callable[[], float]) -> Row:
-    watch = Watch()
+def _send(one: Planned, make_run: Callable[[Watch], Run], clock: Callable[[], float], watch: Watch) -> Row:
     run = watch.working(make_run(watch))
     started = clock()
     watch.begin()
     try:
         answer = web.ask_the_web(one.web, seconds=one.request.timeout_seconds, provider="claude", run=run)
-    except BaseException:
-        watch.end()
-        raise
+    finally:
+        # `ask` may return before it hands the request to the helper (its time already up): nothing was sent then.
+        unsent = watch.settle_unsent()
+    if unsent:
+        answer = HelperAnswer(problem="failed", detail="not sent")
     return Row(one.label, one.web.idea.reach, clock() - started, answer, watch)
+
+
+def _collected(
+    one_round: Sequence[Planned], futures: Sequence[Future[Row]], watches: Sequence[Watch], seconds: float
+) -> list[Row]:
+    """What a round dispatched, when it was interrupted: a finished request as it went, one still out as interrupted
+    (charged its worst case, with whatever usage it has metered); one that never started is left out."""
+    rows = []
+    for one, future, watch in zip(one_round, futures, watches, strict=True):
+        if future.cancelled():
+            continue
+        if future.done() and future.exception() is None:
+            rows.append(future.result())
+            continue
+        interrupted = HelperAnswer(problem="failed", detail="interrupted")
+        rows.append(Row(one.label, one.web.idea.reach, seconds, interrupted, watch))
+    return rows
 
 
 # --- what is printed -------------------------------------------------------------------------------------------------
@@ -611,7 +683,7 @@ def summary(rows: Sequence[Row], money: Money) -> str:
 
 def _plan_lines(planned: Sequence[Planned], money: Money, together: int) -> list[str]:
     rounds = -(-len(planned) // together)
-    return [
+    lines = [
         plan_table(planned),
         "",
         f"Plan: {len(planned)} requests, {rounds} rounds of {together}, limit {planned[0].request.timeout_seconds:g} s"
@@ -620,6 +692,15 @@ def _plan_lines(planned: Sequence[Planned], money: Money, together: int) -> list
         f" of a web request); worst case ${money.ceiling * len(planned):.4f} (${money.ceiling:.4f} a request);"
         f" cap ${money.cap:.2f}.",
     ]
+    allowed = int(money.cap // money.ceiling)
+    if allowed < len(planned):
+        held = "none of them" if allowed == 0 else f"only {allowed} of them"
+        lines.append(
+            f"The cap allows {held} at the worst case, which a full context window sets (the API's own limit on a"
+            f" request's input): a round of {together} needs --cap ${together * money.ceiling:.2f} at least,"
+            f" all {len(planned)} ${len(planned) * money.ceiling:.2f}."
+        )
+    return lines
 
 
 # --- the command -----------------------------------------------------------------------------------------------------
