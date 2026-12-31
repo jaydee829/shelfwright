@@ -305,10 +305,7 @@ class _Entry:
         """Read what is refused, thing by thing. What is one name stays one thing ("cat and mouse"), unless its
         parts are names too ("romance and fantasy"). A "sequel" is no thing that a name shows, nor a reason to
         leave out a first volume: it is handed on."""
-        things = [thing for thing in re.split(r"[,;/&]|\b(?:and|n?or|but)\b", text) if thing.strip()]
-        if len(things) > 1 and names.is_name(text) and not all(map(names.is_name, things)):
-            things = [text]
-        for thing in (_STARTS_WITH_NO.sub(" ", thing) for thing in things):
+        for thing in (_STARTS_WITH_NO.sub(" ", thing) for thing in refused_things(text, names)):
             phrase = _phrase(thing)
             if _SERIES >= phrase - _NOT_IN_NAMES > set():
                 self.standalone = True
@@ -576,6 +573,21 @@ def refusals_missing(
         if refused_thing(limit) not in there:
             missing.setdefault(refused_thing(limit), limit)
     return list(missing.values())
+
+
+_LISTED = re.compile(r"[,;/&]|\b(?:and|n?or|but)\b")
+
+
+def refused_things(text: str, names: Dictionary) -> list[str]:
+    """The things a refusal lists, as `read_request` refuses them one by one: "romance " and " war" for "romance or
+    war". What is one name stays one thing ("cat and mouse"), unless its parts are names too ("romance and fantasy").
+    Read as the rules read it (`_prepared`, lower case): "Romance Or War" lists two things, as `read_request` reads it.
+    """
+    text = _prepared(text)
+    things = [thing for thing in _LISTED.split(text) if thing.strip()]
+    if len(things) > 1 and names.is_name(text) and not all(map(names.is_name, things)):
+        return [text]
+    return things
 
 
 def refused_thing(entry: str, *, same: bool = True) -> frozenset[str]:
