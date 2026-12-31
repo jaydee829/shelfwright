@@ -667,7 +667,9 @@ def chat(
         # Must reject BEFORE the StreamingResponse exists — SSE cannot carry an HTTP 429.
         raise HTTPException(status_code=429, detail={"code": "chat_quota", "message": why})
     # GH #190: Gemini for every reader unless the account is on the allow-list (empty by default).
-    choice = routing.web_route(user.id, standard=standard_model)
+    choice = routing.web_route(user.id)
+    if standard_model:
+        choice = routing.chosen_standard(choice)
     plan = turn.plan_turn(
         user.id,
         continue_conversation=conversation_id,

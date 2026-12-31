@@ -9,14 +9,14 @@ default, and empty, every turn is Gemini's exactly as before.
 1. the list unset or blank: Gemini, nothing logged (every reader, today);
 2. any entry that is not exactly an account id in its canonical form (36 characters, hex and hyphens; upper case is
    read as lower): the whole list is ignored, so a typo can switch Claude off but never widen who gets it;
-3. the reader not on the list: Gemini, and nothing about Claude is read (not the key, not the models); a request for
-   the standard model changes nothing here;
-4. on the list and asking for the standard model for this turn (the reader pressed the button after a stopped turn):
-   Gemini, and nothing about Claude is read;
-5. on the list, but no key in `CLAUDE_CHAT_API_KEY`, a setting the route would refuse (`CLAUDE_WEB_PRESET` naming no
+3. the reader not on the list: Gemini, and nothing about Claude is read (not the key, not the models);
+4. on the list, but no key in `CLAUDE_CHAT_API_KEY`, a setting the route would refuse (`CLAUDE_WEB_PRESET` naming no
    preset among them), or a warm-up that failed at start-up and again on the first allow-listed turn: the reason is
    named on the choice (`unavailable`) and the turn stops and asks the reader (ADR-148), never answered elsewhere;
-6. otherwise Claude on the app's key, with its models on the route.
+5. otherwise Claude on the app's key, with its models on the route.
+
+A request for the standard model (the reader pressed the button after a stopped turn) is applied to the choice
+afterwards by `chosen_standard`: it moves a listed account to Gemini and changes nothing for anyone else.
 
 Anything raised before the reader is known to be on the list is Gemini: a routing fault must never cost an ordinary
 reader the turn. Raised after it, the choice is `unavailable` (`routing_failed`). Logs name a reason and a count, never
@@ -140,14 +140,12 @@ def _blank(value: object) -> bool:
     return not isinstance(value, str) or not value.strip()
 
 
-def web_route(user_id: UUID, settings: Mapping[str, str] | None = None, *, standard: bool = False) -> RouteChoice:
+def web_route(user_id: UUID, settings: Mapping[str, str] | None = None) -> RouteChoice:
     """The route of one web chat turn (the module says how it is chosen).
 
     Args:
         user_id: The reader's account id, from the verified sign-in (`AuthenticatedUser.id`).
         settings: The environment to read; None is the process's.
-        standard: The request asks for the standard model for this turn. It only ever moves an allow-listed account
-            to Gemini's route; for anyone else it changes nothing.
 
     Returns:
         The choice. Never raises.
@@ -161,8 +159,6 @@ def web_route(user_id: UUID, settings: Mapping[str, str] | None = None, *, stand
         if not isinstance(user_id, UUID) or user_id not in _allowed(raw.strip()):
             return GEMINI_CHOICE
         listed = True
-        if standard is True:
-            return STANDARD_CHOICE
         if _blank(env.get(KEY_SETTING)):
             logger.warning("chat turn of an allow-listed account stopped: %s is not set", KEY_SETTING)
             return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="no_key")
@@ -193,6 +189,13 @@ def web_route(user_id: UUID, settings: Mapping[str, str] | None = None, *, stand
             return RouteChoice(route=GEMINI_APP_ROUTE, unavailable="routing_failed")
         logger.warning("chat routing failed (%s); the turn runs on Gemini", type(error).__name__)
         return GEMINI_CHOICE
+
+
+def chosen_standard(choice: RouteChoice) -> RouteChoice:
+    """The choice for a turn whose request asks for the standard model (ADR-148): Gemini's route for an account on the
+    allow-list, whatever its own route was; the choice unchanged for any other account, so the field can only move a
+    listed account's turn to Gemini and never reaches Claude."""
+    return STANDARD_CHOICE if choice.listed else choice
 
 
 # The vendor a route's provider bills as (the usage rows' word): the chat provider `claude` is Anthropic's.

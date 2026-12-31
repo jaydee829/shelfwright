@@ -11638,9 +11638,13 @@ Numbering: ADR-147 is held by open PR #459.
   the standard model. A fault before the list is read, or for an account not on it, is still Gemini: a routing fault
   never costs an ordinary reader the turn.
 - **"Answer with the standard model"** is a new request: the same message with `standard_model: true` and
-  `standard_model_reason: <kind>`. `web_route(..., standard=True)` returns `STANDARD_CHOICE` (Gemini's route) for a
-  listed account right after the list check, reading nothing of Claude; for any other account it changes nothing.
-  Only a real `True` counts; a non-boolean body value is a 422 before anything is planned. The field can only move a
+  `standard_model_reason: <kind>`. The endpoint routes as always (`routing.web_route(user.id)`, still its one routing
+  call, pinned by `test_claude_chat.py`) and then applies `routing.chosen_standard`: `STANDARD_CHOICE` (Gemini's route)
+  for a listed account, whatever its own route was; the choice unchanged for any other account. Routing has by then
+  read the key's presence and the preset as on any listed turn, and may write its plain-text "stopped" warning for an
+  unavailable route although the chosen turn goes on; the `chat_route` line says `chosen_standard`. A non-boolean body
+  value is a 422 before anything is planned. `chat/turn.py` names no provider (pinned): it speaks of the route and the
+  allow-listed route. The field can only move a
   turn to Gemini: no field selects Claude, a preset or a key, and unknown body fields are not read. The reply is
   stored with ADR-146's four columns: `gemini`, Gemini's Librarian model, `app`, and `fallback_reason` = the kind when
   it is in `OFFER_KINDS`, else the fixed word `unknown` (`turn.chosen_reason`): never the client's text.

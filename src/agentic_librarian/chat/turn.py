@@ -28,8 +28,8 @@ logger = logging.getLogger(__name__)
 
 # The failures before any tool after which the web chat offers the reader the standard model (GH #190, ADR-148): the
 # turn stops and asks; no other model answers until the reader presses the button. Nothing was written yet, and
-# Gemini does not share the Claude route's key, quota or provider, so it can answer each of them. A refusal by
-# Claude's own model is left out: offering it elsewhere would route around the refusal.
+# the standard route shares neither the failed route's key, quota nor provider, so it can answer each of them. A
+# refusal by the route's own model is left out: offering it elsewhere would route around the refusal.
 OFFER_KINDS = frozenset(
     {
         "key_invalid",
@@ -62,7 +62,7 @@ class TurnPlan:
     offered: tuple[dict, ...] = ()
     today: date = field(default_factory=get_today)
     # GH #190 (ADR-148), web turns of an allow-listed account only; None for every other turn and every eval turn.
-    # `unavailable`: why its Claude route could not be used (`chat.routing.Unavailable`); the turn stops before anything
+    # `unavailable`: why its allow-listed route could not be used (`chat.routing.Unavailable`); the turn stops before anything
     # is opened. `chosen_standard`: the reader pressed "Answer with the standard model" after a turn stopped with this
     # kind (`chosen_reason`); the turn runs on Gemini's route.
     unavailable: str | None = None
@@ -124,7 +124,7 @@ def plan_turn(
             None. The agents are told it, and the history tools take it for today.
         route: The route the turn runs on. The web endpoint passes what its routing chose
             (`chat.routing.web_route`); everyone else, the eval included, gets the default.
-        unavailable: Why an allow-listed account's Claude route could not be used, or None. Set, the turn stops.
+        unavailable: Why an allow-listed account's route could not be used, or None. Set, the turn stops.
         chosen_standard: The kind an allow-listed reader chose the standard model after (`chosen_reason`), or None.
 
     Returns:
@@ -165,7 +165,7 @@ def offers_standard_model(error: BaseException) -> bool:
 
 def typed_failures(plan: TurnPlan) -> bool:
     """Whether a failure of this turn tells the client its kind: a turn that did not start on Gemini's route, or whose
-    Claude route was not available. A Gemini turn's failure is what it has always been."""
+    allow-listed route was not available. A Gemini turn's failure is what it has always been."""
     return plan.route != GEMINI_APP_ROUTE or plan.unavailable is not None
 
 
@@ -251,12 +251,12 @@ async def run_turn(
 
     Raises:
         Exception: Whatever opening, sending or storing raised. Nothing is stored when the
-            send fails. `ChatBackendError("unavailable")` before anything is opened when the plan's Claude route
+            send fails. `ChatBackendError("unavailable")` before anything is opened when the plan's allow-listed route
             was not available (`plan.unavailable`).
     """
     if plan.unavailable is not None:
         # ADR-148: an allow-listed account is never answered by another model without asking; the stream offers it.
-        raise ChatBackendError("unavailable", "the Claude route is not available for this turn", tools_ran=False)
+        raise ChatBackendError("unavailable", "the allow-listed route is not available for this turn", tools_ran=False)
     conv = None
     brief = Brief(offered=plan.offered) if switches.agent_brief_on() else None
     try:

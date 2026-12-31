@@ -106,7 +106,7 @@ def test_an_account_on_the_list_runs_on_claude_with_no_other_route_named(allowed
 )
 def test_without_the_account_on_the_list_the_turn_is_geminis_exactly(allowed: str | None) -> None:
     assert routing.web_route(OWNER, _settings(allowed)) is routing.GEMINI_CHOICE
-    assert routing.web_route(OWNER, _settings(allowed), standard=True) is routing.GEMINI_CHOICE
+    assert routing.chosen_standard(routing.web_route(OWNER, _settings(allowed))) is routing.GEMINI_CHOICE
     assert routing.RouteChoice(route=GEMINI_APP_ROUTE, unavailable=None, standard=False) == routing.GEMINI_CHOICE
     assert not routing.GEMINI_CHOICE.listed
 
@@ -386,7 +386,7 @@ def test_anything_raised_before_the_reader_is_known_to_be_listed_is_gemini(monke
     caplog.set_level(logging.DEBUG)
 
     assert routing.web_route(OWNER, _settings(str(OWNER))) is routing.GEMINI_CHOICE
-    assert routing.web_route(OWNER, _settings(str(OWNER)), standard=True) is routing.GEMINI_CHOICE
+    assert routing.chosen_standard(routing.web_route(OWNER, _settings(str(OWNER)))) is routing.GEMINI_CHOICE
     assert "RuntimeError" in caplog.text and str(OWNER) not in caplog.text
 
 
@@ -411,23 +411,16 @@ def test_anything_raised_after_the_reader_is_known_to_be_listed_stops_the_turn(m
     [{}, {routing.KEY_SETTING: ""}, {"CLAUDE_WEB_PRESET": "Best"}],
     ids=["claude_ready", "no_key", "bad_preset"],
 )
-def test_asking_for_the_standard_model_moves_a_listed_account_to_gemini_and_reads_nothing_of_claude(
-    more: dict,
-) -> None:
-    settings = Reads(_settings(str(OWNER), **more))
-
-    choice = routing.web_route(OWNER, settings, standard=True)
+def test_asking_for_the_standard_model_moves_a_listed_account_to_gemini_whatever_its_route(more: dict) -> None:
+    choice = routing.chosen_standard(routing.web_route(OWNER, _settings(str(OWNER), **more)))
 
     assert choice is routing.STANDARD_CHOICE and choice.route == GEMINI_APP_ROUTE and choice.listed
-    assert choice.unavailable is None
-    assert settings.read == [routing.ALLOW_SETTING]
+    assert choice.unavailable is None and choice.standard
 
 
-@pytest.mark.parametrize("value", ["true", 1, "claude", object()], ids=["text", "one", "word", "object"])
-def test_only_a_real_true_asks_for_the_standard_model(value: object) -> None:
-    choice = routing.web_route(OWNER, _settings(str(OWNER)), standard=value)  # type: ignore[arg-type]
-
-    assert choice.route == CLAUDE_ROUTE and not choice.standard
+def test_asking_for_the_standard_model_changes_nothing_for_an_account_not_listed() -> None:
+    assert routing.chosen_standard(routing.GEMINI_CHOICE) is routing.GEMINI_CHOICE
+    assert routing.chosen_standard(routing.web_route(OTHER, _settings(str(OWNER)))) is routing.GEMINI_CHOICE
 
 
 # --- One rule with the route's own refusals ------------------------------------------------------------------------
