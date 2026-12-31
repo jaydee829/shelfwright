@@ -477,10 +477,13 @@ class _Search:
         after it goes by, and it can drop a refusal that was made earlier in the chat.
 
         **When a wish names what a refusal names,** the reader may have changed their mind, or somebody may have
-        misread them. The Librarian, who knows the chat, is told, and has the last word: what it passes on after that
-        stands, and what it leaves out is gone, whatever the Analyst reads. Until then the refusal is held to. Only one
-        that the Librarian passed on, from earlier in the chat as a rule, is given up at once, when a wish names that
-        thing and no more AND the reader's OWN message asks for it plainly (`phrases.plainly_asks_for`).
+        misread them. Wherever the refusal was written (`avoid`, the Analyst's avoid list or among its wishes), it is
+        questioned only when the reader's latest message plainly asks for the thing (`_settle_collision`, ADR-143): the
+        Librarian, who knows the chat, is told, and has the last word: what it passes on after that stands, and what it
+        leaves out is gone, whatever the Analyst reads. Otherwise it holds for the whole reply, and the Librarian is told
+        that it holds. Only one that the Librarian passed on, from earlier in the chat as a rule, is given up at once,
+        when a wish names that thing and no more AND the reader's OWN message asks for it plainly
+        (`phrases.plainly_asks_for`).
         """
         passed_on, decided = set(map(refused_thing, self.limits)), self.state.in_doubt()
         gone = decided - passed_on
@@ -511,11 +514,13 @@ class _Search:
                 asked_for.append(said)
         put_back = refusals_missing(self.limits, asked_for, read, dictionary)
         avoid = []
+        collisions: Counter[str] = Counter()
         for limit in dict.fromkeys([*read, *put_back]):
             thing = refused_thing(limit)
             wishes = [] if thing in decided else wishes_naming(limit, asked_for)
             if thing in passed_on and thing in wishes and plainly_asks_for(message, limit):
                 self.state.doubt(limit)
+                collisions["asked"] += 1
                 self.unsettled.append(
                     f'"{limit}" was in avoid, and the reader asks for it in this message: no book was left out for it.'
                     " If they still refuse it, pass it on again."
@@ -523,7 +528,7 @@ class _Search:
             else:
                 avoid.append(limit)
                 if wishes:
-                    self._hold_in_doubt(limit)
+                    collisions[self._settle_collision(limit, message)] += 1
         # A plain refusal among the wishes ("non-war books", "no gore") is held as the thing it refuses, under to_avoid:
         # what the Librarian, the eval, the Analyst of the next search and the web read (review of PR #388). So is a name
         # held beside a wish ("romance" of "non-romance fantasy"): else the next search, asked for fantasy, offers
@@ -532,13 +537,36 @@ class _Search:
         plain += [name for entry in asked_for for name in held_beside_a_wish(entry, dictionary)[0]]
         held = {refused_thing(limit) for limit in avoid}
         for said in plain:
-            if refused_thing(said) not in held:
+            thing = refused_thing(said)
+            if thing not in held:
                 avoid.append(said)
-                held.add(refused_thing(said))
+                held.add(thing)
+                # The same rule as for a refusal under avoid (GH #409, gap 2): wherever the refusal was written.
+                if thing not in decided and wishes_naming(said, asked_for):
+                    collisions[self._settle_collision(said, message)] += 1
         self.record.request["refusals_put_back"] = len(put_back)
         self.record.request["unsettled"] = len(self.unsettled)
+        # Counts only: how often a wish named a refusal, and which way rule C went (ADR-143).
+        self.record.request["collisions_held"] = collisions["held"]
+        self.record.request["collisions_asked"] = collisions["asked"]
         self.state.hold_to(avoid)
         return answer.model_copy(update={"asked_for": asked_for, "avoid": avoid})
+
+    def _settle_collision(self, limit: str, message: str) -> str:
+        """A refusal that a wish names (ADR-143, rule C, the owner's decision of 2026-12-31). It may be questioned only
+        when the reader's latest message plainly asks for the thing: then it is held in this search and the Librarian is
+        asked (`_hold_in_doubt`). Else it holds for the whole reply, and the Librarian is told so; its silence in a
+        second search does not let it go, since nothing put it in doubt. A wrong "held" costs a second message, a wrong
+        "taken back" breaks a promise. Returns which: "asked" or "held"."""
+        if plainly_asks_for(message, limit, like_asks=True):
+            self._hold_in_doubt(limit)
+            return "asked"
+        self.unsettled.append(
+            f'"{limit}" is both asked for and refused, and the reader\'s latest message does not plainly ask for it:'
+            " the refusal holds for this whole reply, and every book that shows it was left out. If the reader may"
+            " want it after all, say so or ask them."
+        )
+        return "held"
 
     def _hold_in_doubt(self, limit: str) -> None:
         """Hold to a refusal that the reader may have taken back, and tell the Librarian, who knows the chat. If it

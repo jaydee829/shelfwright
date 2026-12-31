@@ -11193,3 +11193,46 @@ up to $0.09 a search for books in searches alone).
   with it off the ideas Analyst and the Critic run without thinking, and the web requests and the Explorer think: the
   claude-api reference warns that with thinking off a model may skip a needed tool call under a JSON output format.
   Whether the shares (7-8 s) fit is unmeasured; zero searches on a web request is the smoke run's signal of a miss.
+
+### ADR-143: A refusal that a wish also names holds for the whole reply unless the reader's latest message plainly asks for the thing; wherever the refusal was written (GH #409, gap 2, 2026-12-31)
+
+**Context:**
+- ADR-124 asks the Librarian (`unsettled`) when a wish of the Analyst's names a thing the reader refuses, and lets the
+  refusal go when the Librarian leaves it out of a second search. `phrases.wishes_naming` fires on ordinary words
+  ("post-war" names war, "a romantic city" names romance), so on main the Librarian's silence let go refusals the reader
+  gave in the very message: "No war novels, but something set in post-war Britain", war under the Analyst's `avoid`,
+  offered the war book in search 2 (whether the Librarian had passed war once or never).
+- A refusal the Analyst wrote AMONG ITS WISHES ("no romance", the "romance" of "non-romance fantasy") was never
+  questioned and the Librarian was not told, so "I'm torn between a fantasy and a romance" got no romance at all.
+- The owner decided between three rules on 31 Dec 2026 ("409: rule c").
+
+**Decision (rule C, decided by the owner on 31 Dec 2026):** one check for every collision, whichever list the refusal
+came from (the Librarian's `avoid`, the Analyst's avoid list, a refusal among its wishes; `cycle._settle_collision`):
+- It may be QUESTIONED only when the reader's latest message plainly asks for the thing (`phrases.plainly_asks_for`
+  with `like_asks`): some clause names it, and no clause that names it holds a refusing or comparing word. Clauses end
+  at punctuation. "I like", "I'd like", "I would like", "we'd like" ask; any other "like" compares ("something like
+  X"). Then, as before: held in this search, the Librarian told to search again without it, let go if it does.
+- Otherwise it HOLDS for the whole reply. Nothing is put in doubt, so the Librarian's silence in a second search does
+  not let it go; the Librarian is told that it holds (one sentence under `unsettled`), so it can say so or ask.
+- ADR-124's one immediate give-up is unchanged: a limit the Librarian passed, a wish that is that thing and no more,
+  and a plain ask in the reader's message (read without `like_asks`, as before).
+- The record counts `collisions_held` and `collisions_asked` (no words), and the eval's report shows them under "What
+  the searches for books did".
+
+**Alternatives considered:**
+- **A, no change:** breaks promises today (S7 with war under `avoid`; M3, M4 when the Librarian is silent) and gives
+  M1's reader none of what they asked for.
+- **B, the issue's first proposal (hold only what the latest message refuses, question the rest):** a refusal from
+  earlier in the chat, passed by the Librarian, is let go by its silence when a wish only shares the word ("Something
+  set in Paris" beside "a romantic city", M4). `_held_back` (#416) reads M3 as no refusal, so B would also need a
+  clause reader. Why not: a wrong "taken back" breaks a promise; a wrong "held" costs a second message.
+
+**Consequences / residuals:**
+- A refusal worded without naming the thing ("nothing about the fighting") is only asked about, as under A and B.
+- Refusing words `_NO` does not know ("nah", "sick of") count as none; a take-back that does not name the thing, or
+  that shares a clause or a sentence with its old refusal ("I said no romance, but a romance is fine now"), holds
+  until the reader's next message.
+- A refusal the Analyst invents among its wishes is held for the reply (#433's filter covers only the avoid list), and
+  the Librarian is told; books with the thing are lost for that reply (M5).
+- No prompt changed. The Librarian prompts' "'unsettled' is both asked for and refused: go by their last word, or ask"
+  is still right for a questioned refusal; for a held one, going by a take-back is possible only in the next reply.

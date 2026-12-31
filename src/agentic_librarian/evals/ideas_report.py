@@ -178,6 +178,9 @@ class SearchTotals:
         dropped: Finds that fell, by reason.
         put_back: Refusals that the Analyst had dropped and code put back.
         unsettled: Things that were both asked for and refused, which the Librarian was told of.
+        collisions_held: Of those, refusals that held for the whole reply: the reader's latest message did not plainly
+            ask for the thing (ADR-143).
+        collisions_asked: Refusals that were questioned instead, because that message plainly asked for the thing.
         passed_on: Refusals the Librarian passed on.
         handed: Books handed over to present, in reserve, and found outside the catalog alone.
         shown_from_web: Presented books that were found outside the catalog alone: by the web, or by a finding scout.
@@ -210,6 +213,8 @@ class SearchTotals:
     dropped: Counter[str] = field(default_factory=Counter)
     put_back: int = 0
     unsettled: int = 0
+    collisions_held: int = 0
+    collisions_asked: int = 0
     passed_on: int = 0
     handed: Counter[str] = field(default_factory=Counter)
     shown_from_web: int = 0
@@ -279,6 +284,8 @@ def _add_search(totals: SearchTotals, search: IdeaSearch) -> None:
     asked = did.get("request") or {}
     totals.put_back += int(asked.get("refusals_put_back") or 0)
     totals.unsettled += int(asked.get("unsettled") or 0)
+    totals.collisions_held += _number(asked.get("collisions_held"))
+    totals.collisions_asked += _number(asked.get("collisions_asked"))
     totals.ideas_refused += int(asked.get("ideas_refused") or 0)
     books = did.get("books") or {}
     totals.handed.update({name: int(books.get(name) or 0) for name in ("presented", "in_reserve", "from_web_alone")})
@@ -526,6 +533,10 @@ def ideas_markdown(records: Iterable[CaseRecord], cases: Mapping[str, Case]) -> 
         ("Refusals the Librarian passed on", str(t.passed_on)),
         ("Refusals the Analyst dropped and code put back", str(t.put_back)),
         ("Things both asked for and refused", str(t.unsettled)),
+        (
+            "A wish named a refusal: held for the whole reply / questioned, as the reader asked for it",
+            f"{t.collisions_held} / {t.collisions_asked}",
+        ),
         ("Parts that were late", _listed(t.late)),
         ("Parts that failed", _listed(t.failed)),
         ("Answers of helpers that could not be used", _listed(t.unusable)),

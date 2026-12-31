@@ -38,6 +38,10 @@ from test.unit.ideas_harness import Book, Library, brainstorm, idea, key
 
 ROMANCE = {"genres": ("Romance",)}
 HORROR = Dictionary({"Horror": 1}, (), {})
+# A refusal is questioned only when the reader's latest message plainly asks for the thing (GH #409, ADR-143). The wish
+# says more than the thing, so that a limit the Librarian passed is put in doubt and not given up at once.
+WAR_WISH, ASKS_FOR_WAR = "war books set in Europe", "War books set in Europe would be fine now"
+ROMANCE_WISH, ASKS_FOR_ROMANCE = "a romance set in Paris", "A romance set in Paris would be lovely"
 
 
 @pytest.fixture
@@ -274,8 +278,9 @@ def test_the_web_is_told_of_horror_and_not_of_anything_but_horror(look) -> None:
     assert [request.text.count("MUST NOT HAVE\n- horror") for request in world.requests_to("Explorer")] == [1, 1, 1]
 
 
-def test_anything_but_horror_beside_a_wish_for_horror_is_in_doubt(look) -> None:
-    """Then a model may have meant that they want nothing else."""
+def test_anything_but_horror_beside_a_wish_for_horror_is_held_and_told_as_any_refusal_is(look) -> None:
+    """Then a model may have meant that they want nothing else. The reader's message does not ask for horror, so the
+    refusal holds for the whole reply and the Librarian is told so (GH #409, rule C); on main it was put in doubt."""
     world = World(
         Library([vault("Dread", genres=("Horror",))]), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["horror"])
     )
@@ -284,7 +289,8 @@ def test_anything_but_horror_beside_a_wish_for_horror_is_in_doubt(look) -> None:
         first = find_books("One.", avoid=["anything but horror"])
         second = find_books("They want horror.")
 
-    assert (_all(first), _all(second)) == ([], ["Dread"]) and len(first["unsettled"]) == 1
+    assert (_all(first), _all(second)) == ([], []) and len(first["unsettled"]) == 1
+    assert "holds for this whole reply" in first["unsettled"][0]
 
 
 # --- an idea that is itself refused ---------------------------------------------------------------------------------------
@@ -387,9 +393,10 @@ def test_a_refusal_that_the_librarian_repeats_after_the_note_stands(look) -> Non
 def test_a_refusal_that_only_the_analyst_repeats_after_the_note_goes(look, passed_on, again) -> None:
     """ "Search again without it" would lead nowhere if the Analyst could write it down once more."""
     world = _romance_world()
-    world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["romance"], avoid=["romance"])
+    # GH #409: a message that plainly asks, so that it is questioned at all ("I said no romance, but ..." now holds).
+    world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=[ROMANCE_WISH], avoid=["romance"])
 
-    with look.turn(world, "I said no romance, but a romance is fine now"):
+    with look.turn(world, ASKS_FOR_ROMANCE):
         first = find_books("One.", avoid=passed_on)
         world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, **{"asked_for": ["romance"], **again})
         second = find_books("They have taken it back.")
@@ -407,16 +414,23 @@ def test_a_refusal_that_only_the_analyst_repeats_after_the_note_goes(look, passe
         "No romance. Or well, a romance with dragons.",
     ],
 )
-def test_a_refusal_in_doubt_is_kept_and_the_librarian_is_told(look, message) -> None:
-    """The Analyst lists it as a wish. That alone breaks no promise."""
-    answer = look(_romance_world(), message=message, avoid=["romance"])
+def test_a_refusal_the_message_does_not_plainly_ask_for_is_kept_and_the_librarian_is_told(look, message) -> None:
+    """The Analyst lists it as a wish. That alone breaks no promise. GH #409, rule C: it holds for the whole reply, and
+    the Librarian is told that (on main it was told to search again without it)."""
+    with look.turn(_romance_world(), message):
+        answer = find_books("Their next book.", avoid=["romance"])
+        again = find_books("Another.", avoid=[])
 
-    assert _all(answer) == [] and [entry["words"] for entry in answer["to_avoid"]] == ["romance"]
-    assert "search again without it in avoid" in answer["unsettled"][0]
+    assert _all(answer) == [] == _all(again)
+    assert [entry["words"] for entry in answer["to_avoid"]] == ["romance"] == [e["words"] for e in again["to_avoid"]]
+    assert "holds for this whole reply" in answer["unsettled"][0]
 
 
 def test_a_refusal_in_doubt_goes_when_the_librarian_does_not_repeat_it(look) -> None:
-    with look.turn(_romance_world(), "Something else, please"):
+    world = _romance_world()
+    world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=[ROMANCE_WISH])  # GH #409: questioned only so
+
+    with look.turn(world, ASKS_FOR_ROMANCE):
         find_books("One.", avoid=["romance", "gore"])
         second = find_books("They do want romance.", avoid=[])
 
@@ -585,7 +599,8 @@ def test_a_refusal_the_analyst_alone_writes_of_the_request_itself_is_dropped(
 
 
 def test_a_refusal_of_the_request_itself_stands_when_the_librarian_passed_it(look, lines) -> None:
-    """The Librarian knows the chat: what it passes is asked about, as before, never dropped."""
+    """The Librarian knows the chat: what it passes is never dropped. The message does not ask for it, so it holds and
+    the Librarian is told so (GH #409, rule C; on main it was asked about)."""
     world = World(
         Library([vault("Asked For", **STARS)]),
         brainstorm(CLOSE, OTHER, STRETCH, asked_for=["science fiction"], avoid=["science fiction"]),
@@ -594,7 +609,7 @@ def test_a_refusal_of_the_request_itself_stands_when_the_librarian_passed_it(loo
     answer = look(world, message="Something else, please", avoid=["science fiction"])
 
     assert _all(answer) == [] and [entry["words"] for entry in answer["to_avoid"]] == ["science fiction"]
-    assert "search again without it in avoid" in answer["unsettled"][0]
+    assert "holds for this whole reply" in answer["unsettled"][0]
     # Kept by the Analyst's own list, not dropped and then put back from the Librarian's.
     noted = lines()[0]["request"]
     assert (noted["avoid_of_the_request"], noted["refusals_put_back"]) == (0, 0)
@@ -647,10 +662,10 @@ def test_without_the_analyst_a_wish_takes_nothing_back_and_the_librarian_is_told
 
 
 def test_a_book_that_fell_for_a_refusal_may_come_once_it_is_taken_back(look) -> None:
-    world = World(Library([UNRELATED]), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["romance"]))
+    world = World(Library([UNRELATED]), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[ROMANCE_WISH]))
     world.web, world.sources = {"heist novel": [web_book("Hearts")]}, {"Hearts": {"genres": ["Romance"]}}
 
-    with look.turn(world, "Something else, please"):
+    with look.turn(world, ASKS_FOR_ROMANCE):  # GH #409: questioned only when the message asks for it
         first = find_books("One.", avoid=["romance"])
         second = find_books("They do want romance.")
 
@@ -769,9 +784,9 @@ def test_a_wish_that_needs_a_refused_name_makes_no_book_impossible(look, misread
 def test_a_refusal_taken_back_is_no_longer_guarded(look) -> None:
     """The Librarian stops passing it on after the note: then war is no refusal of the search, and the wish counts."""
     books = [vault("Tagged", genres=("War",)), vault("Clean")]
-    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[WAR_WISH]))
 
-    with look.turn(world, "I need a break from war books"):
+    with look.turn(world, ASKS_FOR_WAR):  # GH #409: "I need a break from war books" now holds war for the reply
         first = find_books("One.", avoid=["war"])
         second = find_books("They want war books after all.", avoid=[])
 
@@ -890,9 +905,9 @@ def test_a_refusal_taken_back_is_not_brought_back_by_the_analysts_non_wish(look,
     words ({war, fiction}) were compared with what was taken back ({war}) before the catalog's names read the "non-",
     so the entry stayed and was then read as "war": war books were left out against the Librarian's word."""
     books = [vault("Tagged", genres=("War",)), vault("Clean")]
-    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[WAR_WISH]))
 
-    with look.turn(world, "I need a break from war books"):
+    with look.turn(world, ASKS_FOR_WAR):  # GH #409: questioned only when the message asks for it
         first = find_books("One.", avoid=["war"])
         world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=[refusal])
         second = find_books("They want war books after all.", avoid=[])
@@ -905,9 +920,9 @@ def test_a_refusal_taken_back_is_not_brought_back_by_the_analysts_non_wish(look,
 def test_a_refusal_taken_back_is_not_brought_back_by_a_non_beside_a_wish(look) -> None:
     """GH #407: a name held beside a wish is let go like any other refusal. The Librarian took romance back after the
     note, and the Analyst wrote "non-romance fantasy": the wish for fantasy stands, and romance is no refusal."""
-    world = _fantasy_world("a romance")
+    world = _fantasy_world(ROMANCE_WISH)
 
-    with look.turn(world, "Something else, please"):
+    with look.turn(world, ASKS_FOR_ROMANCE):  # GH #409: questioned only when the message asks for it
         first = find_books("One.", avoid=["romance"])
         world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["non-romance fantasy"])
         second = find_books("They do want romance.", avoid=[])
@@ -992,10 +1007,10 @@ def test_a_refusal_taken_back_is_not_brought_back_by_an_entry_that_refuses_it_be
     {romance, war}, which is not what was taken back ({war}), so it stayed whole and the war book was left out again
     against the Librarian's word. Only the thing taken back is let go; romance is still refused."""
     books = [vault("Tagged", genres=("War",)), vault("Stolen Hearts", genres=("Romance",)), vault("Clean")]
-    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[WAR_WISH]))
     entry = {"asked_for": [f"no {refusal}"]} if where == "asked_for" else {"avoid": [refusal]}
 
-    with look.turn(world, "I need a break from war books and from romance"):
+    with look.turn(world, f"{ASKS_FOR_WAR}. Still no romance."):  # GH #409: war questioned only so
         first = find_books("One.", avoid=["war", "romance"])
         world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, **entry)
         second = find_books("They want war books after all.", avoid=["romance"] if romance_passed_on else [])
@@ -1012,9 +1027,10 @@ def test_a_refusal_taken_back_is_not_brought_back_by_an_entry_that_refuses_it_be
 def test_an_entry_whose_every_thing_was_taken_back_goes_whole(look) -> None:
     """GH #409: as before, an entry that refuses only what was taken back is dropped."""
     books = [vault("Tagged", genres=("War",)), vault("Stolen Hearts", genres=("Romance",)), vault("Clean")]
-    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books", "romance"]))
+    world = World(Library(books), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[WAR_WISH, ROMANCE_WISH]))
 
-    with look.turn(world, "I need a break from war books and from romance"):
+    # GH #409: both questioned only when the message asks for both.
+    with look.turn(world, "War books set in Europe or a romance set in Paris would be fine now"):
         first = find_books("One.", avoid=["war", "romance"])
         world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["no romance or war"])
         second = find_books("They want both after all.", avoid=[])
@@ -1040,9 +1056,9 @@ def _war_romance_horror() -> Library:
 )
 def test_a_capitalised_list_in_avoid_lets_go_only_what_was_taken_back(look, refusal, left) -> None:
     """Review of PR #440: the list is split as `read_request` reads it, in lower case, so "Or" and "AND" list too."""
-    world = World(_war_romance_horror(), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+    world = World(_war_romance_horror(), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[WAR_WISH]))
 
-    with look.turn(world, "I need a break from war books, romance and horror"):
+    with look.turn(world, f"{ASKS_FOR_WAR}. Still no romance or horror."):  # GH #409: war questioned only so
         first = find_books("One.", avoid=["war", "romance", "horror"])
         world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, avoid=[refusal])
         second = find_books("They want war books after all.", avoid=[])
@@ -1056,9 +1072,9 @@ def test_a_capitalised_list_in_avoid_lets_go_only_what_was_taken_back(look, refu
 def test_three_things_among_the_wishes_keep_the_two_not_taken_back_as_one_refusal(look) -> None:
     """The kept things are joined with "or": "no romance or horror" is still a plain refusal of both, carried under
     to_avoid; joined with "and" it would be read as a refusal of romance and a wish."""
-    world = World(_war_romance_horror(), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+    world = World(_war_romance_horror(), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[WAR_WISH]))
 
-    with look.turn(world, "I need a break from war books"):
+    with look.turn(world, ASKS_FOR_WAR):  # GH #409: war questioned only so
         find_books("One.", avoid=["war"])
         world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["no romance or war or horror"])
         second = find_books("They want war books after all.", avoid=[])
@@ -1075,9 +1091,9 @@ def test_a_wish_written_as_nothing_but_is_left_whole_when_its_thing_was_taken_ba
 
 def test_a_comma_list_of_refusals_among_the_wishes_lets_go_only_what_was_taken_back(look) -> None:
     """ "No war, no romance" is no plain refusal (a comma), but each part is one: war is let go, romance is not."""
-    world = World(_war_romance_horror(), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+    world = World(_war_romance_horror(), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[WAR_WISH]))
 
-    with look.turn(world, "I need a break from war books and from romance"):
+    with look.turn(world, f"{ASKS_FOR_WAR}. Still no romance."):  # GH #409
         find_books("One.", avoid=["war", "romance"])
         world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=["no war, no romance"])
         second = find_books("They want war books after all.", avoid=["romance"])
@@ -1087,10 +1103,10 @@ def test_a_comma_list_of_refusals_among_the_wishes_lets_go_only_what_was_taken_b
     assert [entry["words"] for entry in second["to_avoid"]] == ["romance"]
 
 
-# --- a refusal carried from the wishes holds for the whole turn (GH #409, gap 2 left open) --------------------------------
+# --- a refusal carried from the wishes holds for the whole turn (GH #409, gap 2) ------------------------------------------
 # A mend that put such a refusal in doubt when another wish of the search named it was built and taken out: the
-# Librarian's silence in a second call then let go a refusal the reader gave in that very message. These pin main's
-# behaviour for whoever takes gap 2 up.
+# Librarian's silence in a second call then let go a refusal the reader gave in that very message. Rule C (ADR-143,
+# `test_find_books_collisions.py`) holds it, and now tells the Librarian that it holds.
 
 
 @pytest.mark.parametrize("passed_first", [[], ["war"]], ids=["never passed", "passed once"])
@@ -1105,7 +1121,7 @@ def test_a_refusal_among_the_wishes_holds_beside_a_wish_that_names_its_word(look
 
     assert "Trenches" not in json.dumps([first, second])
     assert [entry["words"] for entry in first["to_avoid"]] == ["war"] == [e["words"] for e in second["to_avoid"]]
-    assert "unsettled" not in first and "unsettled" not in second
+    assert all("holds for this whole reply" in answer["unsettled"][0] for answer in (first, second))
 
 
 def test_a_refusal_among_the_wishes_holds_beside_a_wish_for_a_kind_that_shares_its_word(look) -> None:
@@ -1128,9 +1144,9 @@ def test_a_refusal_among_the_wishes_holds_beside_a_wish_for_a_kind_that_shares_i
 def test_a_comma_list_with_a_part_that_is_no_plain_refusal_stays_whole_as_on_main(look, entry) -> None:
     """Review of PR #440 (M13): only a list whose EVERY part is a plain refusal is let go part by part. Else "no war,
     please" would become "please", and "no horror, no war and romance" a refusal of romance that main never made."""
-    world = World(_war_romance_horror(), brainstorm(CLOSE, OTHER, STRETCH, asked_for=["war books"]))
+    world = World(_war_romance_horror(), brainstorm(CLOSE, OTHER, STRETCH, asked_for=[WAR_WISH]))
 
-    with look.turn(world, "I need a break from war books"):
+    with look.turn(world, ASKS_FOR_WAR):  # GH #409: war questioned only so
         find_books("One.", avoid=["war"])
         world.brainstorm = brainstorm(CLOSE, OTHER, STRETCH, asked_for=[entry])
         second = find_books("They want war books after all.", avoid=[])

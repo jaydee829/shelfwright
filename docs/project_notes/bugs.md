@@ -12,6 +12,26 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
 
 ## Log
 
+### 2026-12-31 - A refusal the reader gave in this very message was let go when a wish shared its word (For #409, gap 2)
+- **Issue**: on the live cycle, "No war novels, but something set in post-war Britain" with war under the Analyst's
+  `avoid`: search 1 held war and told the Librarian "search again without it in avoid"; search 2, with the Librarian's
+  `avoid` empty, offered the war book. The same whether the Librarian had passed war in call 1 or never (S7, S7b; also
+  M3 "Loved the romance in that one! But no romance this time ... a romantic city" and M4, a romance refusal from
+  earlier in the chat beside "Paris, a romantic city"). Run offline through `find_books` on main before the build: every
+  case of the proposal's table behaved as its column A says.
+- **Root Cause**: `_settle` put any refusal that a wish named in doubt (`wishes_naming` matches ordinary words), and
+  `TurnState.begin` lets a doubted refusal go when the Librarian does not pass it again. Nothing asked whether the
+  reader had asked for the thing. A refusal among the wishes took the other path: never questioned, never told, so M1
+  ("I'm torn between a fantasy and a romance", "non-romance fantasy" beside "a romance or a mystery") got no romance.
+- **Solution**: rule C, the owner's decision of 31 Dec (ADR-143). One check for every collision, from either list:
+  questioned only when the reader's latest message plainly asks for the thing (clause by clause, "I'd like" asks);
+  otherwise held for the whole reply, with a sentence under `unsettled` that says so. Counts `collisions_held` /
+  `collisions_asked` in the record and the eval's report. 17 existing test functions changed on purpose (PR text lists them):
+  most set up a take-back with a message that refused the thing ("I need a break from war books"), which now holds.
+- **Prevention**: residuals in ADR-143. A doubt that a silence resolves must check that the reader asked for the thing,
+  not that a word was shared; a scenario table run through the real tool on main before the build caught that the
+  live avoid path, not only the reviewed wishes path, broke the promise.
+
 ### 2026-12-30 - The books_fit_idea labelling route could not be read, and six of twelve queued views were cut at 4,096 (For #418)
 - **Issue**: Walked in a browser before any label: MLflow 3.18.1's review pane shows no ★, no "Found for" and no
   description; the `eval.review.books_fit_idea` tags are only behind "View full trace" in a non-scrolling card beside
@@ -239,7 +259,7 @@ This file tracks project bugs, their root causes, solutions, and prevention stra
      "no romance" stays, kept things are joined with "or" so the entry stays a plain refusal of each, and an entry
      whose every thing was taken back goes, as before. A comma list whose every part is a plain refusal ("no war, no
      romance") is let go part by part. Shipped in PR #440.
-  2. *A refusal carried from the wishes was never questioned:* real, NOT mended. A mend that ran those refusals
+  2. *A refusal carried from the wishes was never questioned:* real; mended 2026-12-31 by rule C (ADR-143, entry at the top). Before that: A mend that ran those refusals
      through the doubt check was built and taken out of PR #440 after its independent review: `wishes_naming` fires on
      ordinary words ("post-war" names war, "romantic suspense" names romance), and the Librarian's silence in the
      second call then let go a refusal the reader gave in that very message ("No war novels, but something set in

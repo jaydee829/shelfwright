@@ -372,6 +372,31 @@ def test_only_a_plain_wish_in_the_readers_own_words_counts(message, plain) -> No
     assert plainly_asks_for(message, "no romance") is plain
 
 
+@pytest.mark.parametrize(
+    ("message", "plain"),
+    [
+        ("I'd like a romance", True),
+        ("I’d like a romance", True),
+        ("I would really like a romance", True),
+        ("We would like a romance set in Paris", True),
+        ("I like romance", True),
+        ("Something like a romance", False),  # a comparison, as without the option
+        ("I'd like something like a romance", False),  # the second "like" still compares
+        ("I wouldn't like a romance", False),
+        ("I don't like romance", False),
+        ("I'd like a fantasy, no romance", False),
+        ("Loved the romance in that one! But no romance this time. A romantic city.", False),  # M3 of GH #409
+        ("I'm torn between a fantasy and a romance. Surprise me!", True),  # M1 of GH #409
+        ("No war novels but something set in post-war Britain", False),  # one clause, with its refusal
+    ],
+)
+def test_a_like_after_i_or_would_asks_when_the_option_says_so(message, plain) -> None:
+    """GH #409, rule C: "I'd like a romance" asks for one; without the option it reads as a comparison, as before."""
+    refusal = "war" if "war" in message else "romance"
+    assert plainly_asks_for(message, refusal, like_asks=True) is plain
+    assert plainly_asks_for("I'd like a romance", "romance") is False
+
+
 def test_plain_refusals_among_the_wishes() -> None:
     wishes = [
         "no romance",

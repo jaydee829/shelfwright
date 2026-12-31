@@ -649,15 +649,28 @@ def wishes_naming(refusal: str, asked_for: Iterable[str]) -> list[frozenset[str]
     return [wish for wish in wishes if refused_thing(refusal) <= wish]
 
 
-def plainly_asks_for(message: str, refusal: str) -> bool:
+def plainly_asks_for(message: str, refusal: str, *, like_asks: bool = False) -> bool:
     """Whether the reader's own message names, as a wish, the thing that an earlier refusal of theirs names.
 
     It must stand in a clause without any word that refuses or compares, and in no other clause that has one: "I said
-    no romance, but a romance is fine" is not plain, and neither is "I don't mind romance".
+    no romance, but a romance is fine" is not plain, and neither is "I don't mind romance". With ``like_asks`` a "like"
+    after "I", "we" or "would" asks ("I'd like a romance"); any other "like" still compares ("something like X").
+
+    Clauses end at punctuation only (`_CLAUSE_END`). So a refusing word anywhere in a clause that names the thing makes
+    it not plain ("no war novels but something set after the war", written without a comma), which errs towards
+    holding. Not read: a take-back that never names the thing ("ok, that's fine after all"), refusing words `_NO` does
+    not know ("nah", "sick of"), and a title in quotes with a comma in it, which is split like any other text.
     """
     thing = refused_thing(refusal)
-    clauses = [clause for clause in re.split(r"[.,;:!?\n]", message) if thing <= frozenset(words(clause))]
+    clauses = [clause for clause in re.split(_CLAUSE_END, message) if thing <= frozenset(words(clause))]
+    if like_asks:
+        clauses = [_ASKING_LIKE.sub(r"\g<who> want", clause.lower().replace("’", "'")) for clause in clauses]
     return bool(clauses) and not any(map(_refuses_or_compares, clauses))
+
+
+_CLAUSE_END = r"[.,;:!?\n]"
+# "I like", "I'd like", "we would really like", "would like": a wish, where "like" alone compares (`_NOT_A_WISH`).
+_ASKING_LIKE = re.compile(r"\b(?P<who>i|we|i'd|we'd|would|(?:i|we) would)(?: really)? like\b")
 
 
 # As much of the reader's message as the Analyst reads (`ideas.analyst.MAX_MESSAGE_CHARS`): a longer text may hold a

@@ -539,6 +539,8 @@ def test_the_log_and_the_trace_hold_counts_and_no_word_of_anybody(look, lines) -
         "avoid_of_the_request": 0,
         "refusals_put_back": 1,
         "unsettled": 0,
+        "collisions_held": 0,
+        "collisions_asked": 0,
         "ideas_refused": 0,
         "open": True,
         "recent": False,
