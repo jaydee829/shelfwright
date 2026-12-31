@@ -625,3 +625,61 @@ def test_the_explorers_estimate_keeps_the_thinking_allowance_and_the_librarians_
     share, (tin, tout) = cfg.RECOMMEND_LIBRARIAN_SHARE, cfg.RECOMMEND_TURN_TOKENS
     rest = max(1 - share, 0)
     assert without == pytest.approx((tin * rate_in + tout * p.output_per_million_usd) / 1e6 * (share + rest))
+
+
+# --- 8. The second smoke turn (not run) ------------------------------------------------------------------------------
+
+SMOKE2 = {"claude-smoke2.toml": "claude-haiku-5-5", "claude-smoke2-sonnet.toml": "claude-sonnet-5-5"}
+
+
+def _smoke2_cases():
+    from agentic_librarian.evals.cli import _load_cases, select_cases
+    from agentic_librarian.evals.constants import DEFAULT_CASES, DEFAULT_PERSONAS
+
+    return select_cases(_load_cases(DEFAULT_PERSONAS, DEFAULT_CASES), "claude_smoke", DEFAULT_PERSONAS)
+
+
+def test_the_second_smoke_cases_exercise_each_gap_of_the_first_by_design() -> None:
+    """The Explorer's search, the Critic, and a history that starts with a reply (GH #190, the first smoke turn's
+    analysis); made-up readers only, and no case of the first smoke turn's set or of the main comparison's."""
+    from agentic_librarian.evals.constants import REAL_READERS
+
+    cases = {case.id: case for case in _smoke2_cases()}
+
+    assert set(cases) == {"claude-smoke-explorer-searches", "claude-smoke-critic-ranks", "claude-smoke-three-turns"}
+    assert cases["claude-smoke-explorer-searches"].steps[0].expect.tools_any == ["Explorer"]
+    assert cases["claude-smoke-critic-ranks"].steps[0].expect.tools_any == ["Critic"]
+    turns = cases["claude-smoke-three-turns"].steps
+    assert [step.expect.move for step in turns] == ["recommend", "recommend", "answer"]
+    for case in cases.values():
+        assert case.reader not in REAL_READERS
+        assert not {"smoke", "ideas"} & set(case.tags)
+
+
+@pytest.mark.parametrize(("name", "model"), SMOKE2.items())
+def test_each_second_smoke_configuration_runs_one_model_everywhere_with_a_history_window_of_three(
+    name: str, model: str
+) -> None:
+    """Three earlier messages: the third turn's history is (reply, message, reply), so it starts with a reply."""
+    config = load_config(REPO_ROOT / "evals" / "configs" / name)
+
+    assert cfg.claude_models(config) == dict.fromkeys(cfg.CLAUDE_ROLES, model)
+    assert config.settings["CHAT_HISTORY_SEED_LIMIT"] == "3" and config.repeats == 1
+    assert claude_chat.accepts_disabled_thinking(model) is (model == "claude-haiku-5-5")
+    cfg.refuse_stray_switches(config, {})
+
+
+@pytest.mark.parametrize(
+    ("name", "estimate", "cap"), [("claude-smoke2.toml", 0.16, 0.5), ("claude-smoke2-sonnet.toml", 1.09, 2.0)]
+)
+def test_the_second_smoke_estimates_and_caps_are_the_figures_the_owner_is_shown(
+    prices, name: str, estimate: float, cap: float
+) -> None:
+    """Five message steps once. The first smoke turn measured $0.0043 against an estimate of $0.08: the estimate leans
+    high, and each cap leaves room for a turn that loops."""
+    config = load_config(REPO_ROOT / "evals" / "configs" / name)
+
+    figure = estimate_usd(_smoke2_cases(), config, prices)
+
+    assert figure == pytest.approx(estimate, abs=0.005)
+    assert config.max_usd == cap and figure < cap

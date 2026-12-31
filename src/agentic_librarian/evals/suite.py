@@ -34,7 +34,7 @@ from sqlalchemy.pool import NullPool
 
 from agentic_librarian.db.models import User, Work
 from agentic_librarian.db.session import DatabaseManager
-from agentic_librarian.evals import evidence, review, series_data, terminal
+from agentic_librarian.evals import evidence, money, review, series_data, terminal
 from agentic_librarian.evals.cases import SERIES_ORDER_TAG, Case, case_set_hash
 from agentic_librarian.evals.config import (
     COMPARISON_CAP_USD,
@@ -90,6 +90,7 @@ from agentic_librarian.evals.usage_check import (
     read_claude_rows,
     read_usage,
 )
+from agentic_librarian.evals.usage_rows import KEPT_DATABASE_PARAM
 
 logger = logging.getLogger(__name__)
 
@@ -825,6 +826,7 @@ def run_suite(
     experiment_ids: dict[str, str] | None = None,
     rubrics_dir: Path = DEFAULT_RUBRICS,
     real_profile: Callable[[str, str], str] | None = None,
+    kept_databases: list[str] | None = None,
 ) -> list[str]:
     """Run every case ``config.repeats`` times, one MLflow evaluation run per repeat.
 
@@ -873,7 +875,8 @@ def run_suite(
     ``config.turn_timeout_seconds``, ``models.<agent>``, ``settings.<key>``,
     ``git_revision``, ``git_dirty``, ``snapshot_id``, ``case_set_hash``, ``today``,
     ``seeded_on``, ``template``, ``alembic_head``, ``personas_sha256`` (the persona files),
-    ``template_readers_sha256`` (each case reader's template row counts), ``prices_sha256``
+    ``template_readers_sha256`` (each case reader's template row counts), ``kept_database`` (only with
+    ``keep_database``: the run database's name), ``prices_sha256``
     (the prices file's bytes; both file digests read CRLF as LF, ``config.crlf_to_lf``), ``env.<NAME>`` for each ``AMBIENT_SETTINGS`` entry,
     ``gemini_key.source`` and ``gemini_key.sha256_8`` (never the key), and for
     each chat prompt (every one ``prompt_versions`` lists, whichever the
@@ -908,6 +911,8 @@ def run_suite(
         rubrics_dir: The rubric files and ``judge.toml`` the review evidence is built with.
         real_profile: ``(template, reader key) -> profile`` for the real readers' evidence;
             the judge pass's own loader on ``admin_url`` when None.
+        kept_databases: Filled with the name of each run database kept by ``keep_database``, in repeat order (also
+            the run parameter ``KEPT_DATABASE_PARAM`` and a terminal line), so a later check can find its usage rows.
 
     Returns:
         The MLflow run ids, one per repeat.
@@ -1012,6 +1017,8 @@ def run_suite(
             hold.control = control
             pending: str | None = None
             charged = False
+            # Set once MLflow has started the repeat's run: a kept database is announced with it.
+            started_run = ""
             run_url = create_run_database(admin_url, template, run_key)
             try:
                 # Before the guard's connection and before any case: the cases run on the models' schema.
@@ -1036,7 +1043,9 @@ def run_suite(
                     run_database(run_url, config.workers, hold) as manager,
                     mlflow.start_run(run_name=f"{config.name}-{repeat}") as run,
                 ):
-                    mlflow.log_params({**params, "alembic_head": alembic_head})
+                    started_run = run.info.run_id
+                    kept = {KEPT_DATABASE_PARAM: database} if keep_database else {}
+                    mlflow.log_params({**params, "alembic_head": alembic_head, **kept})
                     mlflow.set_tags(
                         {
                             **review.run_tags(config, comparison, role, params["case_set_hash"], revision),
@@ -1088,6 +1097,10 @@ def run_suite(
             finally:
                 if not keep_database and not hold():
                     drop_run_database(admin_url, database)
+                elif keep_database:
+                    terminal.database_kept(repeat, database, started_run)
+                    if kept_databases is not None:
+                        kept_databases.append(database)
             spent_in_run += cost.usd
             if cost.untraced_steps:
                 # Tracing itself is broken: every later repeat would be charged blind.
@@ -1097,7 +1110,7 @@ def run_suite(
                 )
             if control.over_budget:
                 raise OverBudgetError(
-                    f"repeat {repeat} measured ${control.spent_usd:.2f}, past the ${control.budget_usd:.2f} the run"
+                    f"repeat {repeat} measured {money.usd(control.spent_usd)}, past the {money.usd(control.budget_usd)} the run"
                     " had left under its caps; the cases after that were not run and the run stopped"
                 )
             if cost.errored_share > ERRORED_STOP_SHARE:
@@ -1238,7 +1251,7 @@ def _best_effort_settle(ledger: SpendLedger, entry_id: str, usd: float, run: str
     try:
         ledger.settle(entry_id, usd, run, pending=pending)
     except Exception:  # noqa: BLE001 - the entry stays at its estimate, which counts as spent
-        logger.error("could not update ledger entry %s to $%.2f for %s", entry_id, usd, run, exc_info=True)
+        logger.error("could not update ledger entry %s to %s for %s", entry_id, money.usd(usd), run, exc_info=True)
 
 
 def _wait_for_cases(
@@ -1335,9 +1348,9 @@ def _charge(
         cost = run_cost(records, cases, config, prices)
     except Exception as error:
         logger.error(
-            "could not work out the spend of run %s; its estimate $%.2f is recorded instead",
+            "could not work out the spend of run %s; its estimate %s is recorded instead",
             run_id,
-            estimate,
+            money.usd(estimate),
             exc_info=True,
         )
         terminal.spend_unknown(run_id, error)
@@ -1360,8 +1373,8 @@ def _charge(
     except Exception as error:
         terminal.ledger_write_failed(run_id, cost.usd, error)
         logger.error(
-            "could not record $%.2f of spend for run %s in the ledger (the ledger write failed); add it by hand",
-            cost.usd,
+            "could not record %s of spend for run %s in the ledger (the ledger write failed); add it by hand",
+            money.usd(cost.usd),
             run_id,
             exc_info=True,
         )
@@ -1382,8 +1395,8 @@ def _charge(
     except Exception as error:
         terminal.metrics_not_logged(run_id, cost.usd, error)
         logger.error(
-            "$%.2f of spend for run %s is in the ledger, but logging it to MLflow failed",
-            cost.usd,
+            "%s of spend for run %s is in the ledger, but logging it to MLflow failed",
+            money.usd(cost.usd),
             run_id,
             exc_info=True,
         )

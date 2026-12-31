@@ -31,8 +31,9 @@ from itertools import combinations
 from pathlib import Path
 from typing import Any
 
+from agentic_librarian.core import claude_models
 from agentic_librarian.core.search_log import is_rerouted
-from agentic_librarian.evals import constants
+from agentic_librarian.evals import constants, money
 from agentic_librarian.evals.cases import Case
 from agentic_librarian.evals.config import Prices, calls_usd, errored_message_steps, load_prices, text_sha256
 from agentic_librarian.evals.errors import EvalInputError
@@ -70,6 +71,13 @@ CASE_EXPECTATION = "case"
 # suite.run_suite logs prompt.<name>.version and prompt.<name>.sha256 for each chat prompt.
 PROMPT_PARAM_PREFIX = "prompt."
 PROMPT_DIGEST_WIDTH = 12
+# On a Claude run (GH #190) the stored `models.explorer` is still GROUNDING_MODEL, the look-up scouts' Gemini model; the
+# Explorer itself ran on Claude. The key stays as stored (old runs read the same); the row says what it holds, and a row
+# beside it names the Claude Explorer's model, worked out from the settings by the route's own rule.
+EXPLORER_PARAM = "models.explorer"
+SCOUTS_MODEL_LABEL = "models.explorer (the look-up scouts' Gemini model, not the Explorer's on Claude)"
+CLAUDE_EXPLORER_LABEL = "Claude Explorer model (from settings.CLAUDE_EXPLORER_MODEL / CLAUDE_DEFAULT_MODEL)"
+NOT_ON_CLAUDE = "(not on Claude)"
 DEFAULT_PRICES = constants.DEFAULT_PRICES
 # Run metrics suite.run_suite logs per repeat; older runs lack them, which reads as zero.
 CALLS_NOT_TRACED = "steps_calls_not_traced"
@@ -979,10 +987,38 @@ def _joined(params: Sequence[Mapping[str, str]], key: str, width: int | None = N
     return " / ".join(dict.fromkeys(v[:width] if width else v for v in values))
 
 
+def on_claude(params: Mapping[str, str]) -> bool:
+    """Whether a run ran every agent on Claude (its ``settings.CHAT_PROVIDER``)."""
+    return str(params.get("settings.CHAT_PROVIDER", "")).strip().lower() == "claude"
+
+
+def claude_explorer_model(params: Mapping[str, str]) -> str:
+    """The model the Claude Explorer of a run called, by ``core.claude_models``' rule; ``NOT_ON_CLAUDE`` on Gemini."""
+    if not on_claude(params):
+        return NOT_ON_CLAUDE
+    return (
+        params.get(f"settings.{claude_models.EXPLORER_MODEL_SETTING}")
+        or params.get(f"settings.{claude_models.DEFAULT_MODEL_SETTING}")
+        or claude_models.DEFAULT_MODEL
+    )
+
+
+def parameter_label(key: str, params: Sequence[Mapping[str, str]]) -> str:
+    """The label of a parameter's row: the key, except ``models.explorer`` when any of the runs was on Claude."""
+    return SCOUTS_MODEL_LABEL if key == EXPLORER_PARAM and any(on_claude(p) for p in params) else key
+
+
+def joined_claude_explorer(params: Sequence[Mapping[str, str]]) -> str:
+    """The Claude Explorer's model across runs, as ``_joined`` joins a parameter."""
+    return " / ".join(dict.fromkeys(claude_explorer_model(p) for p in params))
+
+
 def _parameter_rows(params: Sequence[Mapping[str, str]]) -> list[str]:
     keys = sorted({key for p in params for key in p if not key.startswith(PROMPT_PARAM_PREFIX)})
     rows = ["| Parameter | Value |", "|---|---|"]
-    rows += [f"| {key} | {_joined(params, key)} |" for key in keys]
+    rows += [f"| {parameter_label(key, params)} | {_joined(params, key)} |" for key in keys]
+    if any(on_claude(p) for p in params):
+        rows.append(f"| {CLAUDE_EXPLORER_LABEL} | {joined_claude_explorer(params)} |")
     prompts = sorted(
         {key.split(".")[1] for p in params for key in p if key.startswith(PROMPT_PARAM_PREFIX) and key.count(".") == 2}
     )
@@ -1511,11 +1547,11 @@ def to_markdown(summary: RunSummary) -> str:
     if summary.rerouted_calls:
         lines.append(f"- {summary.rerouted_calls} calls were rerouted to another model than the one requested")
     lines += [""]
-    lines += [f"Measured cost of the runs: ${summary.measured_usd:.2f}", ""]
+    lines += [f"Measured cost of the runs: {money.usd(summary.measured_usd)}", ""]
     calls, dollars = summary.behind_tools
     if calls:
         lines += [
-            f"Of that, ${dollars:.2f} is for {calls} model calls that code made behind find_books. They are in the"
+            f"Of that, {money.usd(dollars)} is for {calls} model calls that code made behind find_books. They are in the"
             " app's usage rows and not in the traces. Each web request is charged at least two searches.",
             "",
         ]
